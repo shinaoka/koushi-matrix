@@ -5,18 +5,18 @@
 //! executor settles tasks by hand, time is a `Duration` the test advances. No
 //! Matrix, network, LLM or renderer.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use koushi_core::display_demand::{
     AttachmentId, ConnectionId, DISPLAY_PINNED_BYTES_MAX, DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
     DISPLAY_TASKS_ACTIVE_MAX, DISPLAY_TASKS_UNSETTLED_MAX, DemandCounts, DemandEffect, DemandEntry,
     DemandError, DemandSourceValidator, DisplayDemandLedger, DisplayPurpose, EntryRefusal,
-    HandleKind, Invalidation, JobId, OpenOutcome, PDF_AUTO_THUMBNAIL_MAX_BYTES,
-    PDF_THUMBNAIL_JOB_RESERVED_BYTES, PaneId, Rendition, SettledReason, SlotKey, SourceValidity,
-    SourceVersion, TIMELINE_DEMAND_SET_ENTRIES_MAX, TIMELINE_DEMAND_VIEW_EXPIRY,
-    TIMELINE_DEMAND_VIEWS_MAX, TaskOutcome, ViewId, ViewScope, WorkKey,
-    pdf_thumbnail_canvas_pixel_budget,
+    HandleKind, Invalidation, JobId, MediaFacts, MediaShape, OpenOutcome,
+    PDF_AUTO_THUMBNAIL_MAX_BYTES, PDF_THUMBNAIL_JOB_RESERVED_BYTES, PaneId, Rendition,
+    SettledReason, SlotKey, SourceValidity, SourceVersion, TIMELINE_DEMAND_SET_ENTRIES_MAX,
+    TIMELINE_DEMAND_VIEW_EXPIRY, TIMELINE_DEMAND_VIEWS_MAX, TaskOutcome, ViewId, ViewScope,
+    WorkKey, pdf_thumbnail_canvas_pixel_budget, select_rendition,
 };
 use koushi_protocol::{AccountKey, TimelineKey};
 
@@ -29,6 +29,8 @@ struct FakeProjection {
     redacted: BTreeSet<String>,
     /// Current revision per edited event; older revisions are `Replaced`.
     current: Vec<(String, u64)>,
+    /// Media facts per event; a lossy plaintext still image otherwise.
+    facts: BTreeMap<String, MediaFacts>,
 }
 
 impl FakeProjection {
@@ -57,6 +59,13 @@ impl DemandSourceValidator for FakeProjection {
 
     fn validate_open(&self, source: &SourceVersion) -> SourceValidity {
         self.validity(source)
+    }
+
+    fn media_facts(&self, source: &SourceVersion) -> MediaFacts {
+        self.facts
+            .get(&source.event_id)
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -238,24 +247,37 @@ fn pdf_thumbnail_canvas_fits_the_reservation_at_the_source_cap() {
 }
 
 #[test]
-fn automatic_display_never_selects_the_original() {
+fn a_thumbnail_rendition_is_selected_whenever_one_exists() {
+    // A lossy plaintext still image never uses the original: every purpose
+    // gets its thumbnail rendition ("do not use the original when a
+    // thumbnail rendition exists").
+    let still = MediaFacts::default();
+    for (purpose, rendition) in [
+        (DisplayPurpose::InlineMedia, Rendition::InlineThumbnail),
+        (DisplayPurpose::QuoteThumbnail, Rendition::QuoteThumbnail),
+        (DisplayPurpose::FilePreview, Rendition::BoundedPreview),
+        (DisplayPurpose::Avatar, Rendition::Thumbnail),
+        (DisplayPurpose::LinkPreview, Rendition::Thumbnail),
+        (DisplayPurpose::ReceiptImage, Rendition::Thumbnail),
+    ] {
+        assert_eq!(select_rendition(purpose, &still), rendition);
+        assert_eq!(purpose.rendition(), rendition);
+        assert!(!rendition.is_original());
+    }
+    // Purposes without an original-derived variant never select one, even
+    // for media that would be inline originals.
+    let animated = MediaFacts {
+        shape: MediaShape::Animated,
+        ..MediaFacts::default()
+    };
     for purpose in [
-        DisplayPurpose::InlineMedia,
         DisplayPurpose::FilePreview,
-        DisplayPurpose::QuoteThumbnail,
         DisplayPurpose::Avatar,
         DisplayPurpose::LinkPreview,
         DisplayPurpose::ReceiptImage,
     ] {
-        assert!(matches!(
-            purpose.rendition(),
-            Rendition::Thumbnail | Rendition::BoundedPreview
-        ));
+        assert!(!select_rendition(purpose, &animated).is_original());
     }
-    assert_eq!(
-        DisplayPurpose::QuoteThumbnail.rendition(),
-        Rendition::Thumbnail
-    );
 }
 
 // ----- views ----------------------------------------------------------------
@@ -731,6 +753,7 @@ fn deferred_demand_starts_in_the_account_wide_order() {
             .request_interim(
                 SourceVersion::new(format!("$fill{n}"), 1),
                 DisplayPurpose::Avatar,
+                &MediaFacts::default(),
             )
             .unwrap();
     }
@@ -744,7 +767,11 @@ fn deferred_demand_starts_in_the_account_wide_order() {
         .unwrap();
     let late = h
         .ledger
-        .request_interim(SourceVersion::new("$i1", 1), DisplayPurpose::Avatar)
+        .request_interim(
+            SourceVersion::new("$i1", 1),
+            DisplayPurpose::Avatar,
+            &MediaFacts::default(),
+        )
         .unwrap();
     assert!(started(&h.ledger.take_effects()).is_empty());
 
@@ -780,6 +807,7 @@ fn a_released_interim_consumer_drops_its_deferred_entry() {
             .request_interim(
                 SourceVersion::new(format!("$fill{n}"), 1),
                 DisplayPurpose::Avatar,
+                &MediaFacts::default(),
             )
             .unwrap();
     }
@@ -789,6 +817,7 @@ fn a_released_interim_consumer_drops_its_deferred_entry() {
         .request_interim(
             SourceVersion::new("$waiting", 1),
             DisplayPurpose::LinkPreview,
+            &MediaFacts::default(),
         )
         .unwrap();
     assert_eq!(h.counts().deferred_works, 1);
@@ -801,10 +830,12 @@ fn a_released_interim_consumer_drops_its_deferred_entry() {
 
 #[test]
 fn preview_entry_max_bytes_accepts_4_mib_and_refuses_one_byte_more() {
+    // A generated preview with no original fallback (file preview): one byte
+    // over the cap settles `TooLarge`.
     let mut h = Harness::new();
     let view = h.open(1, 0, "!a:example.invalid");
-    let fits = inline("$fits", 1);
-    let large = inline("$large", 2);
+    let fits = entry("$fits", 1, "$fits", DisplayPurpose::FilePreview);
+    let large = entry("$large", 2, "$large", DisplayPurpose::FilePreview);
     h.replace(view, vec![fits.clone(), large.clone()]).unwrap();
     let starts = started(&h.ledger.take_effects());
     h.ledger
@@ -966,7 +997,11 @@ fn logout_retires_every_owner_and_fences_settling_work() {
     let starts = started(&h.ledger.take_effects());
     h.ledger.complete_task(starts[0].0, published(10, 1));
     h.ledger
-        .request_interim(SourceVersion::new("$avatar", 1), DisplayPurpose::Avatar)
+        .request_interim(
+            SourceVersion::new("$avatar", 1),
+            DisplayPurpose::Avatar,
+            &MediaFacts::default(),
+        )
         .unwrap();
     h.ledger.logout();
     let counts = h.counts();
@@ -1582,6 +1617,7 @@ fn cached_reordered_and_interim_demand_follow_one_strict_account_wide_order() {
             .request_interim(
                 SourceVersion::new(format!("$f{n}"), 1),
                 DisplayPurpose::Avatar,
+                &MediaFacts::default(),
             )
             .unwrap();
     }
@@ -1603,10 +1639,18 @@ fn cached_reordered_and_interim_demand_follow_one_strict_account_wide_order() {
     .unwrap();
     let i1 = h
         .ledger
-        .request_interim(SourceVersion::new("$i1", 1), DisplayPurpose::Avatar)
+        .request_interim(
+            SourceVersion::new("$i1", 1),
+            DisplayPurpose::Avatar,
+            &MediaFacts::default(),
+        )
         .unwrap();
     h.ledger
-        .request_interim(SourceVersion::new("$i2", 1), DisplayPurpose::Avatar)
+        .request_interim(
+            SourceVersion::new("$i2", 1),
+            DisplayPurpose::Avatar,
+            &MediaFacts::default(),
+        )
         .unwrap();
     h.replace(older, vec![v1.clone(), v2.clone()]).unwrap();
     // The older view reorders: it is now the latest accepted revision.
@@ -1885,6 +1929,7 @@ fn shared_head_order(all_at_once: bool) -> Vec<String> {
                 .request_interim(
                     SourceVersion::new(format!("$fill{n}"), 1),
                     DisplayPurpose::Avatar,
+                    &MediaFacts::default(),
                 )
                 .unwrap();
         }
@@ -1895,7 +1940,11 @@ fn shared_head_order(all_at_once: bool) -> Vec<String> {
     let a = h.open(1, 0, "!a:example.invalid");
     let b = h.open(1, 1, "!b:example.invalid");
     h.ledger
-        .request_interim(SourceVersion::new("$i", 1), DisplayPurpose::InlineMedia)
+        .request_interim(
+            SourceVersion::new("$i", 1),
+            DisplayPurpose::InlineMedia,
+            &MediaFacts::default(),
+        )
         .unwrap();
     let x = |row: &str, attachment| entry(row, attachment, "$x", DisplayPurpose::InlineMedia);
     h.replace(b, vec![x("$b-x", 1), inline("$z", 2)]).unwrap();
@@ -1933,6 +1982,7 @@ fn occupy_every_place(h: &mut Harness) -> Vec<JobId> {
             .request_interim(
                 SourceVersion::new(format!("$fill{n}"), 1),
                 DisplayPurpose::Avatar,
+                &MediaFacts::default(),
             )
             .unwrap();
     }
@@ -2009,7 +2059,11 @@ fn a_view_moving_ahead_of_the_last_served_keeps_its_turn_in_the_pass() {
         .unwrap();
     let late = h
         .ledger
-        .request_interim(SourceVersion::new("$i1", 1), DisplayPurpose::Avatar)
+        .request_interim(
+            SourceVersion::new("$i1", 1),
+            DisplayPurpose::Avatar,
+            &MediaFacts::default(),
+        )
         .unwrap();
 
     let mut order = Vec::new();
@@ -2071,7 +2125,11 @@ fn an_invalidated_version_held_by_a_handle_is_never_readmitted_or_overwritten() 
     // An interim path names the invalidated version: settled, no writer.
     let interim = h
         .ledger
-        .request_interim(slot.source.clone(), DisplayPurpose::InlineMedia)
+        .request_interim(
+            slot.source.clone(),
+            DisplayPurpose::InlineMedia,
+            &MediaFacts::default(),
+        )
         .unwrap();
     let effects = h.ledger.take_effects();
     assert!(started(&effects).is_empty(), "{effects:?}");
@@ -2107,7 +2165,11 @@ fn an_invalidated_version_held_by_a_handle_is_never_readmitted_or_overwritten() 
     assert!(h.ledger.release_interim(interim));
     let again = h
         .ledger
-        .request_interim(slot.source.clone(), DisplayPurpose::InlineMedia)
+        .request_interim(
+            slot.source.clone(),
+            DisplayPurpose::InlineMedia,
+            &MediaFacts::default(),
+        )
         .unwrap();
     assert!(started(&h.ledger.take_effects()).is_empty());
     assert_eq!(h.counts().cache_entries, 0);
@@ -2202,7 +2264,11 @@ fn a_version_known_only_to_a_retiring_job_is_never_readmitted() {
     let slot = inline("$img", 1);
     let first = h
         .ledger
-        .request_interim(slot.source.clone(), DisplayPurpose::InlineMedia)
+        .request_interim(
+            slot.source.clone(),
+            DisplayPurpose::InlineMedia,
+            &MediaFacts::default(),
+        )
         .unwrap();
     let job = started(&h.ledger.take_effects())[0].0;
     assert!(h.ledger.release_interim(first));
@@ -2218,7 +2284,11 @@ fn a_version_known_only_to_a_retiring_job_is_never_readmitted() {
 
     let again = h
         .ledger
-        .request_interim(slot.source.clone(), DisplayPurpose::InlineMedia)
+        .request_interim(
+            slot.source.clone(),
+            DisplayPurpose::InlineMedia,
+            &MediaFacts::default(),
+        )
         .unwrap();
     let effects = h.ledger.take_effects();
     assert!(started(&effects).is_empty(), "{effects:?}");

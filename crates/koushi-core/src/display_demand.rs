@@ -149,22 +149,154 @@ pub enum DisplayPurpose {
     FilePreview,
 }
 
-/// An automatic display rendition. There is deliberately no `Original`
-/// variant: a cached original never becomes an inline image (Media source
-/// rule 1); originals belong to handles.
+/// An automatic display rendition, chosen by Core ([`select_rendition`]).
+///
+/// The original-derived variants (`InlineOriginal`, `QuoteOriginal`) are the
+/// original's bytes used as the inline or quote rendition. Core uses one only
+/// when no thumbnail rendition exists for that purpose (animated or lossless
+/// image, sticker, encrypted source without an adequate `thumbnail_file`) or
+/// after the thumbnail rendition failed or exceeded
+/// `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`; a cached original never replaces a
+/// thumbnail rendition that exists (Media source rule 1). Their cache entries
+/// are rendition-scoped, so the original kept for a save handle is never
+/// reused or overwritten by them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rendition {
+    /// Avatar, link-preview and receipt image thumbnails.
     Thumbnail,
+    /// File preview (bounded text read, PDF thumbnail).
     BoundedPreview,
+    /// Inline image: server `Thumbnail { 800, 600 }`, or for an encrypted
+    /// source its `thumbnail_file`.
+    InlineThumbnail,
+    /// Reply quote: server `Thumbnail { 480, 360 }`, or for an encrypted
+    /// source its `thumbnail_file`.
+    QuoteThumbnail,
+    /// The original used as the inline rendition.
+    InlineOriginal,
+    /// The original used as the quote rendition.
+    QuoteOriginal,
+}
+
+impl Rendition {
+    /// Original-derived: no `TooLarge` cap; reserves the declared size.
+    pub fn is_original(self) -> bool {
+        matches!(self, Self::InlineOriginal | Self::QuoteOriginal)
+    }
+
+    /// The original-derived rendition this thumbnail rendition falls back to
+    /// when it fails or exceeds `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`.
+    pub fn original_fallback(self) -> Option<Self> {
+        match self {
+            Self::InlineThumbnail => Some(Self::InlineOriginal),
+            Self::QuoteThumbnail => Some(Self::QuoteOriginal),
+            _ => None,
+        }
+    }
+
+    fn is_quote(self) -> bool {
+        matches!(self, Self::QuoteThumbnail | Self::QuoteOriginal)
+    }
+}
+
+/// Server thumbnail size of an inline image (plaintext source).
+pub const INLINE_THUMBNAIL_SIZE: (u32, u32) = (800, 600);
+/// Server thumbnail size of a reply quote (plaintext source): 2x the
+/// 240x160 CSS preview box.
+pub const QUOTE_THUMBNAIL_SIZE: (u32, u32) = (480, 360);
+/// Shortest long edge of an encrypted `thumbnail_file` used inline; a smaller
+/// one would degrade the image, so the original is used instead.
+pub const INLINE_THUMBNAIL_FILE_MIN_LONG_EDGE: u32 = 800;
+/// Shortest long edge of an encrypted `thumbnail_file` used for a quote.
+pub const QUOTE_THUMBNAIL_FILE_MIN_LONG_EDGE: u32 = 480;
+/// Reservation of an original-derived entry whose `info.size` is unknown.
+pub const ORIGINAL_UNKNOWN_SIZE_RESERVED_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The image shape that decides whether a thumbnail rendition exists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MediaShape {
+    /// A lossy still image (JPEG, lossy WebP, ...).
+    #[default]
+    StillImage,
+    /// PNG or lossless WebP: kept original inline so text screenshots are
+    /// not degraded.
+    LosslessStill,
+    /// GIF, animated WebP or APNG.
+    Animated,
+    /// Not an image (video poster, file): no original-derived rendition.
+    Other,
+}
+
+/// What Core's projection knows about a source's media, as rendition
+/// selection needs it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MediaFacts {
+    pub shape: MediaShape,
+    pub sticker: bool,
+    /// The media is an encrypted file (no server thumbnail).
+    pub encrypted: bool,
+    /// Long edge of the encrypted source's `thumbnail_file`, if it has one.
+    pub thumbnail_file_long_edge: Option<u32>,
+    /// The original's declared `info.size`.
+    pub declared_size: Option<u64>,
+}
+
+/// Core's rendition choice for `purpose` (Media source rule 1).
+///
+/// - Inline, plaintext still image: `InlineThumbnail` (server
+///   `Thumbnail { 800, 600 }`), except PNG and lossless WebP, which stay
+///   original.
+/// - Inline, encrypted: `InlineThumbnail` (its `thumbnail_file`) when that
+///   file's long edge is at least 800 px, else the original.
+/// - Animated images and stickers: the original.
+/// - Quotes follow the same rules at 480x360 (`QUOTE_THUMBNAIL_FILE_MIN_LONG_EDGE`
+///   for an encrypted `thumbnail_file`); a lossless still image is quoted
+///   through the thumbnail, because the quote box is small.
+/// - A thumbnail that fails or exceeds `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`
+///   falls back to the original at completion
+///   ([`Rendition::original_fallback`]).
+pub fn select_rendition(purpose: DisplayPurpose, facts: &MediaFacts) -> Rendition {
+    match purpose {
+        DisplayPurpose::InlineMedia => {
+            if uses_original(facts, INLINE_THUMBNAIL_FILE_MIN_LONG_EDGE, true) {
+                Rendition::InlineOriginal
+            } else {
+                Rendition::InlineThumbnail
+            }
+        }
+        DisplayPurpose::QuoteThumbnail => {
+            if uses_original(facts, QUOTE_THUMBNAIL_FILE_MIN_LONG_EDGE, false) {
+                Rendition::QuoteOriginal
+            } else {
+                Rendition::QuoteThumbnail
+            }
+        }
+        other => other.rendition(),
+    }
+}
+
+fn uses_original(facts: &MediaFacts, min_long_edge: u32, lossless_stays_original: bool) -> bool {
+    match facts.shape {
+        MediaShape::Other => false,
+        MediaShape::Animated => true,
+        _ if facts.sticker => true,
+        MediaShape::LosslessStill if lossless_stays_original => true,
+        _ if facts.encrypted => facts
+            .thumbnail_file_long_edge
+            .is_none_or(|edge| edge < min_long_edge),
+        _ => false,
+    }
 }
 
 impl DisplayPurpose {
+    /// The thumbnail rendition of `purpose`, before media facts are known
+    /// (a lossy plaintext still image). Core picks with [`select_rendition`].
     pub fn rendition(self) -> Rendition {
         match self {
-            Self::QuoteThumbnail | Self::Avatar | Self::LinkPreview | Self::ReceiptImage => {
-                Rendition::Thumbnail
-            }
-            Self::InlineMedia | Self::FilePreview => Rendition::BoundedPreview,
+            Self::Avatar | Self::LinkPreview | Self::ReceiptImage => Rendition::Thumbnail,
+            Self::QuoteThumbnail => Rendition::QuoteThumbnail,
+            Self::InlineMedia => Rendition::InlineThumbnail,
+            Self::FilePreview => Rendition::BoundedPreview,
         }
     }
 }
@@ -187,10 +319,10 @@ pub struct DemandEntry {
 }
 
 impl DemandEntry {
-    fn work_key(&self) -> WorkKey {
+    fn work_key(&self, facts: &MediaFacts) -> WorkKey {
         WorkKey {
             source: self.source.clone(),
-            rendition: self.purpose.rendition(),
+            rendition: select_rendition(self.purpose, facts),
         }
     }
 }
@@ -232,6 +364,8 @@ pub trait DemandSourceValidator {
     /// Validate an independent original acquisition (Core demand rule 2, the
     /// exit-wins order).
     fn validate_open(&self, source: &SourceVersion) -> SourceValidity;
+    /// The media facts rendition selection needs ([`select_rendition`]).
+    fn media_facts(&self, source: &SourceVersion) -> MediaFacts;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,6 +477,21 @@ pub enum DemandEffect {
         work: WorkKey,
         reason: SettledReason,
     },
+    /// The thumbnail rendition `from` failed or exceeded
+    /// `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`: its consumers now demand the
+    /// original-derived rendition `to` (the slot stays `Pending`, no
+    /// placeholder). `to` starts in the account-wide order like any work.
+    RenditionFallback {
+        from: WorkKey,
+        to: WorkKey,
+        reason: SettledReason,
+    },
+    /// The last consumer of a quote rendition of `source` is gone: drop the
+    /// quote's per-pane fetch state (`reply_quote_thumbnails`), so it never
+    /// outlives its grants and never becomes a history key.
+    QuoteReleased {
+        source: SourceVersion,
+    },
     /// The settled job's output is dropped: discard its own staging files.
     DiscardStaging {
         job: JobId,
@@ -427,6 +576,31 @@ enum Queue {
 struct Work {
     consumers: BTreeSet<Consumer>,
     state: WorkState,
+    /// The original's declared `info.size`, reserved by an original-derived
+    /// task (and by a fallback to one).
+    declared_size: Option<u64>,
+}
+
+impl Work {
+    fn new(state: WorkState, declared_size: Option<u64>) -> Self {
+        Self {
+            consumers: BTreeSet::new(),
+            state,
+            declared_size,
+        }
+    }
+}
+
+/// Pinned bytes a task for `work` reserves until it publishes or settles: a
+/// generated thumbnail reserves `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`, an
+/// original-derived rendition its declared `info.size`
+/// (`ORIGINAL_UNKNOWN_SIZE_RESERVED_BYTES` when unknown).
+fn task_reservation(rendition: Rendition, declared_size: Option<u64>) -> u64 {
+    if rendition.is_original() {
+        declared_size.unwrap_or(ORIGINAL_UNKNOWN_SIZE_RESERVED_BYTES)
+    } else {
+        DISPLAY_PREVIEW_ENTRY_MAX_BYTES
+    }
 }
 
 #[derive(Debug)]
@@ -434,6 +608,8 @@ struct Job {
     work: WorkKey,
     retiring: bool,
     cancellable: bool,
+    /// Pinned bytes reserved from start until the job settles.
+    reserved: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -730,12 +906,19 @@ impl DisplayDemandLedger {
             .cloned()
             .collect();
         let mut seen = BTreeSet::new();
-        let granted: Vec<DemandEntry> = entries
+        let granted: Vec<Granted> = entries
             .iter()
             .filter(|entry| {
                 !refused_slots.contains_key(&entry.slot) && seen.insert(entry.slot.clone())
             })
-            .cloned()
+            .map(|entry| {
+                let facts = validator.media_facts(&entry.source);
+                Granted {
+                    work: entry.work_key(&facts),
+                    declared_size: facts.declared_size,
+                    entry: entry.clone(),
+                }
+            })
             .collect();
         self.install(
             view,
@@ -819,7 +1002,7 @@ impl DisplayDemandLedger {
         revision: u64,
         seq: u64,
         payload: AcceptedPayload,
-        granted: Vec<DemandEntry>,
+        granted: Vec<Granted>,
     ) {
         let Some(state) = self.views.get_mut(&view) else {
             return;
@@ -833,10 +1016,19 @@ impl DisplayDemandLedger {
         let mut order = Vec::with_capacity(granted.len());
         let mut added = Vec::new();
         let mut released = Vec::new();
-        for entry in granted {
-            let work = entry.work_key();
+        for Granted {
+            entry,
+            work,
+            declared_size,
+        } in granted
+        {
             let kept = match old.remove(&entry.slot) {
-                Some(grant) if grant.attachment == entry.attachment && grant.work == work => {
+                // A grant whose thumbnail fell back to the original keeps
+                // its (original-derived) work.
+                Some(grant)
+                    if grant.attachment == entry.attachment
+                        && (grant.work == work || is_fallback_of(&grant.work, &work)) =>
+                {
                     Some(grant)
                 }
                 Some(departing) => {
@@ -850,7 +1042,12 @@ impl DisplayDemandLedger {
                 None => {
                     let id = self.next_grant;
                     self.next_grant += 1;
-                    added.push((work.clone(), Consumer::Grant(view, id)));
+                    added.push((
+                        entry.slot.clone(),
+                        work.clone(),
+                        declared_size,
+                        Consumer::Grant(view, id),
+                    ));
                     Grant {
                         id,
                         attachment: entry.attachment,
@@ -869,8 +1066,15 @@ impl DisplayDemandLedger {
         for grant in released {
             self.release_consumer(&grant.work, Consumer::Grant(view, grant.id));
         }
-        for (work, consumer) in added {
-            self.add_consumer(work, consumer);
+        for (slot, work, declared_size, consumer) in added {
+            let joined = self.add_consumer(work, declared_size, consumer);
+            if let Some(grant) = self
+                .views
+                .get_mut(&view)
+                .and_then(|state| state.grants.get_mut(&slot))
+            {
+                grant.work = joined;
+            }
         }
     }
 
@@ -879,10 +1083,13 @@ impl DisplayDemandLedger {
     /// A consumer on an interim path (`DownloadMedia` for an inline slot,
     /// `RequestReplyQuoteThumbnail`, the avatar bridge, a link-preview image).
     /// It shares the task and byte accounting with replace demand.
+    /// `facts` are the projection's media facts of `source`; Core selects the
+    /// rendition from them as for replace demand.
     pub fn request_interim(
         &mut self,
         source: SourceVersion,
         purpose: DisplayPurpose,
+        facts: &MediaFacts,
     ) -> Result<InterimId, DemandError> {
         if self.retired {
             return Err(DemandError::SessionRetired);
@@ -891,10 +1098,10 @@ impl DisplayDemandLedger {
         self.next_interim += 1;
         let work = WorkKey {
             source,
-            rendition: purpose.rendition(),
+            rendition: select_rendition(purpose, facts),
         };
-        self.interim.insert(id, work.clone());
-        self.add_consumer(work, Consumer::Interim(id));
+        let work = self.add_consumer(work, facts.declared_size, Consumer::Interim(id));
+        self.interim.insert(id, work);
         self.pump();
         Ok(id)
     }
@@ -921,7 +1128,30 @@ impl DisplayDemandLedger {
     /// Add a consumer. New work for an invalidated version is never
     /// admitted: it settles `Invalidated` at once, so it can neither start a
     /// writer nor be served by the retired entry of that version.
-    fn add_consumer(&mut self, work: WorkKey, consumer: Consumer) {
+    ///
+    /// A new consumer of a thumbnail rendition joins live work that already
+    /// fell back to the original for the same version instead of retrying
+    /// the thumbnail. Returns the work the consumer joined.
+    fn add_consumer(
+        &mut self,
+        work: WorkKey,
+        declared_size: Option<u64>,
+        consumer: Consumer,
+    ) -> WorkKey {
+        let work = match work.rendition.original_fallback() {
+            Some(rendition) if !self.works.contains_key(&work) => {
+                let fallback = WorkKey {
+                    source: work.source.clone(),
+                    rendition,
+                };
+                let fell_back = self
+                    .works
+                    .get(&fallback)
+                    .is_some_and(|state| !matches!(state.state, WorkState::Settled(_)));
+                if fell_back { fallback } else { work }
+            }
+            _ => work,
+        };
         if !self.works.contains_key(&work) && self.invalidated.contains(&work.source) {
             self.effects.push(DemandEffect::WorkSettled {
                 work: work.clone(),
@@ -929,20 +1159,18 @@ impl DisplayDemandLedger {
             });
             self.works.insert(
                 work.clone(),
-                Work {
-                    consumers: BTreeSet::new(),
-                    state: WorkState::Settled(SettledReason::Invalidated),
-                },
+                Work::new(
+                    WorkState::Settled(SettledReason::Invalidated),
+                    declared_size,
+                ),
             );
         }
         self.works
-            .entry(work)
-            .or_insert_with(|| Work {
-                consumers: BTreeSet::new(),
-                state: WorkState::Deferred,
-            })
+            .entry(work.clone())
+            .or_insert_with(|| Work::new(WorkState::Deferred, declared_size))
             .consumers
             .insert(consumer);
+        work
     }
 
     /// Deferred work whose version turned out to be invalidated settles
@@ -969,6 +1197,16 @@ impl DisplayDemandLedger {
             return;
         }
         let state = self.works.remove(work).map(|work| work.state);
+        if work.rendition.is_quote()
+            && !self
+                .works
+                .keys()
+                .any(|other| other.rendition.is_quote() && other.source == work.source)
+        {
+            self.effects.push(DemandEffect::QuoteReleased {
+                source: work.source.clone(),
+            });
+        }
         match state {
             Some(WorkState::Running(job)) => self.retire_job(job),
             Some(WorkState::Ready { .. }) => {
@@ -1019,10 +1257,27 @@ impl DisplayDemandLedger {
             return false;
         }
         let work_key = state.work;
+        let fallback = work_key.rendition.original_fallback();
         let next = match outcome {
-            TaskOutcome::Published { bytes, .. } if bytes > DISPLAY_PREVIEW_ENTRY_MAX_BYTES => {
+            // The `TooLarge` cap applies only to generated thumbnails; an
+            // original-derived rendition is accepted at its real size.
+            TaskOutcome::Published { bytes, .. }
+                if !work_key.rendition.is_original() && bytes > DISPLAY_PREVIEW_ENTRY_MAX_BYTES =>
+            {
                 self.effects.push(DemandEffect::DiscardStaging { job });
+                if let Some(rendition) = fallback {
+                    self.fall_back_to_original(work_key, rendition, SettledReason::TooLarge);
+                    self.pump();
+                    return true;
+                }
                 WorkState::Settled(SettledReason::TooLarge)
+            }
+            TaskOutcome::Failed if fallback.is_some() => {
+                if let Some(rendition) = fallback {
+                    self.fall_back_to_original(work_key, rendition, SettledReason::Failed);
+                }
+                self.pump();
+                return true;
             }
             TaskOutcome::Published { bytes, digest } => {
                 match self.cache.get(&work_key) {
@@ -1079,6 +1334,46 @@ impl DisplayDemandLedger {
         true
     }
 
+    /// The thumbnail work `from` failed or was too large: move its consumers
+    /// (grants and interim) to the original-derived rendition of the same
+    /// version, which is then admitted in the account-wide order with the
+    /// declared size reserved.
+    fn fall_back_to_original(
+        &mut self,
+        from: WorkKey,
+        rendition: Rendition,
+        reason: SettledReason,
+    ) {
+        let Some(old) = self.works.remove(&from) else {
+            return;
+        };
+        let to = WorkKey {
+            source: from.source.clone(),
+            rendition,
+        };
+        for grant in self
+            .views
+            .values_mut()
+            .flat_map(|view| view.grants.values_mut())
+            .filter(|grant| grant.work == from)
+        {
+            grant.work = to.clone();
+        }
+        for work in self.interim.values_mut().filter(|work| **work == from) {
+            *work = to.clone();
+        }
+        self.effects.push(DemandEffect::RenditionFallback {
+            from,
+            to: to.clone(),
+            reason,
+        });
+        self.works
+            .entry(to)
+            .or_insert_with(|| Work::new(WorkState::Deferred, old.declared_size))
+            .consumers
+            .extend(old.consumers);
+    }
+
     fn active_tasks(&self) -> usize {
         self.jobs.values().filter(|job| !job.retiring).count()
     }
@@ -1092,7 +1387,15 @@ impl DisplayDemandLedger {
                 _ => 0,
             })
             .sum();
-        ready + self.jobs.len() as u64 * DISPLAY_PREVIEW_ENTRY_MAX_BYTES
+        ready + self.jobs.values().map(|job| job.reserved).sum::<u64>()
+    }
+
+    /// Pinned-byte admission: `bytes` fit under `DISPLAY_PINNED_BYTES_MAX`,
+    /// or nothing else is pinned (a single entry larger than the cap still
+    /// goes in alone).
+    fn fits_pinned(&self, bytes: u64) -> bool {
+        let pinned = self.pinned_bytes();
+        pinned == 0 || pinned + bytes <= DISPLAY_PINNED_BYTES_MAX
     }
 
     /// The admission queues in the account-wide order (Bounds item 3): views
@@ -1210,7 +1513,7 @@ impl DisplayDemandLedger {
                     self.settle_invalidated(&work);
                     continue;
                 }
-                if self.pinned_bytes() + bytes <= DISPLAY_PINNED_BYTES_MAX {
+                if self.fits_pinned(bytes) {
                     if let Some(state) = self.works.get_mut(&work) {
                         state.state = WorkState::Ready { bytes };
                     }
@@ -1223,9 +1526,13 @@ impl DisplayDemandLedger {
                 }
                 break;
             }
+            let reserved = task_reservation(
+                work.rendition,
+                self.works.get(&work).and_then(|state| state.declared_size),
+            );
             if self.active_tasks() >= DISPLAY_TASKS_ACTIVE_MAX
                 || self.jobs.len() >= DISPLAY_TASKS_UNSETTLED_MAX
-                || self.pinned_bytes() + DISPLAY_PREVIEW_ENTRY_MAX_BYTES > DISPLAY_PINNED_BYTES_MAX
+                || !self.fits_pinned(reserved)
             {
                 break;
             }
@@ -1237,6 +1544,7 @@ impl DisplayDemandLedger {
                     work: work.clone(),
                     retiring: false,
                     cancellable: true,
+                    reserved,
                 },
             );
             if let Some(state) = self.works.get_mut(&work) {
@@ -1699,6 +2007,18 @@ impl DisplayDemandLedger {
     pub fn view_live(&self, view: ViewId) -> bool {
         self.views.contains_key(&view)
     }
+}
+
+/// One granted entry of an accepted set with the work Core selected for it.
+struct Granted {
+    entry: DemandEntry,
+    work: WorkKey,
+    declared_size: Option<u64>,
+}
+
+/// `held` is the original-derived fallback of the thumbnail work `selected`.
+fn is_fallback_of(held: &WorkKey, selected: &WorkKey) -> bool {
+    held.source == selected.source && selected.rendition.original_fallback() == Some(held.rendition)
 }
 
 fn refusals(
