@@ -408,7 +408,7 @@ enum WorkState {
 }
 
 /// A queue of the account-wide order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Queue {
     View(ViewId),
     Interim,
@@ -454,6 +454,9 @@ struct View {
     /// Granted slots, in the entry order of the accepted revision.
     order: Vec<SlotKey>,
     grants: BTreeMap<SlotKey, Grant>,
+    /// Why each first occurrence of a slot of the accepted set holds no
+    /// grant: refused when installed, or revoked since.
+    refused: BTreeMap<SlotKey, EntryRefusal>,
 }
 
 #[derive(Debug)]
@@ -482,13 +485,18 @@ pub struct DisplayDemandLedger {
     next_interim: u64,
     next_grant: u64,
     next_seq: u64,
-    last_served: Option<Queue>,
+    /// Queues that had their turn in the current pass of the account-wide
+    /// order. A pass ends when no other queue with deferred work is left.
+    served: BTreeSet<Queue>,
     views: BTreeMap<ViewId, View>,
     interim: BTreeMap<InterimId, WorkKey>,
     works: BTreeMap<WorkKey, Work>,
     jobs: BTreeMap<JobId, Job>,
     cache: BTreeMap<WorkKey, CacheEntry>,
     handles: BTreeMap<HandleId, Handle>,
+    /// Source versions invalidated in this session. They are never admitted
+    /// again, so a retired entry a holder still reads is never replaced.
+    invalidated: BTreeSet<SourceVersion>,
     effects: Vec<DemandEffect>,
 }
 
@@ -534,6 +542,7 @@ impl DisplayDemandLedger {
                 last_renewal: now,
                 order: Vec::new(),
                 grants: BTreeMap::new(),
+                refused: BTreeMap::new(),
             },
         );
         Ok(id)
@@ -646,6 +655,7 @@ impl DisplayDemandLedger {
     }
 
     fn retire_view(&mut self, view: ViewId) {
+        self.served.remove(&Queue::View(view));
         if let Some(state) = self.views.remove(&view) {
             for (_, grant) in state.grants {
                 self.release_consumer(&grant.work, Consumer::Grant(view, grant.id));
@@ -682,12 +692,9 @@ impl DisplayDemandLedger {
             }
             if revision == accepted {
                 return match &state.accepted {
-                    AcceptedPayload::Entries(accepted) if *accepted == entries => Ok(ReplaceAck {
-                        view,
-                        revision,
-                        replayed: true,
-                        refused: refusals(&timeline, &entries, validator),
-                    }),
+                    AcceptedPayload::Entries(accepted) if *accepted == entries => {
+                        Ok(self.replay(view, &timeline, &entries, validator))
+                    }
                     AcceptedPayload::Oversized { len, digest }
                         if *len == entries.len() && *digest == digest_of(&entries) =>
                     {
@@ -708,15 +715,17 @@ impl DisplayDemandLedger {
             return Err(DemandError::DemandSetTooLarge);
         }
         let refused = refusals(&timeline, &entries, validator);
-        let refused_slots: BTreeSet<&SlotKey> = refused
+        let refused_slots: BTreeMap<SlotKey, EntryRefusal> = refused
             .iter()
             .filter(|(_, refusal)| matches!(refusal, EntryRefusal::Invalid(_)))
-            .map(|(slot, _)| slot)
+            .cloned()
             .collect();
         let mut seen = BTreeSet::new();
         let granted: Vec<DemandEntry> = entries
             .iter()
-            .filter(|entry| !refused_slots.contains(&entry.slot) && seen.insert(entry.slot.clone()))
+            .filter(|entry| {
+                !refused_slots.contains_key(&entry.slot) && seen.insert(entry.slot.clone())
+            })
             .cloned()
             .collect();
         self.install(
@@ -726,6 +735,9 @@ impl DisplayDemandLedger {
             AcceptedPayload::Entries(entries),
             granted,
         );
+        if let Some(state) = self.views.get_mut(&view) {
+            state.refused = refused_slots;
+        }
         self.pump();
         Ok(ReplaceAck {
             view,
@@ -733,6 +745,62 @@ impl DisplayDemandLedger {
             replayed: false,
             refused,
         })
+    }
+
+    /// An identical replay of the accepted revision. The acknowledgement
+    /// describes the installed set: an entry refused at installation (or
+    /// revoked since) is reported with that refusal, and an entry whose grant
+    /// no longer validates loses the grant in this step before it is reported
+    /// as refused. A replay never grants an entry the installed set refused.
+    fn replay(
+        &mut self,
+        view: ViewId,
+        timeline: &TimelineKey,
+        entries: &[DemandEntry],
+        validator: &dyn DemandSourceValidator,
+    ) -> ReplaceAck {
+        let revision = self
+            .views
+            .get(&view)
+            .and_then(|state| state.accepted_revision)
+            .unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        let mut refused = Vec::new();
+        for entry in entries {
+            if !seen.insert(&entry.slot) {
+                refused.push((entry.slot.clone(), EntryRefusal::DuplicateSlot));
+                continue;
+            }
+            let Some(state) = self.views.get_mut(&view) else {
+                break;
+            };
+            if let Some(refusal) = state.refused.get(&entry.slot) {
+                refused.push((entry.slot.clone(), *refusal));
+                continue;
+            }
+            let validity = validator.validate_entry(timeline, &entry.slot.row, &entry.source);
+            if validity == SourceValidity::Valid {
+                continue;
+            }
+            let refusal = EntryRefusal::Invalid(validity);
+            state.refused.insert(entry.slot.clone(), refusal);
+            if let Some(grant) = state.grants.remove(&entry.slot) {
+                state.order.retain(|key| *key != entry.slot);
+                self.release_consumer(&grant.work, Consumer::Grant(view, grant.id));
+                self.effects.push(DemandEffect::GrantRevoked {
+                    view,
+                    slot: entry.slot.clone(),
+                });
+            }
+            refused.push((entry.slot.clone(), refusal));
+        }
+        self.pump();
+        ReplaceAck {
+            view,
+            revision,
+            replayed: true,
+            refused,
+        }
     }
 
     /// Apply additions and removals of one accepted set in a single step.
@@ -750,6 +818,7 @@ impl DisplayDemandLedger {
         state.accepted_revision = Some(revision);
         state.accepted = payload;
         state.accepted_seq = seq;
+        state.refused.clear();
         let mut old = std::mem::take(&mut state.grants);
         let mut new_grants = BTreeMap::new();
         let mut order = Vec::with_capacity(granted.len());
@@ -840,7 +909,23 @@ impl DisplayDemandLedger {
 
     // ----- shared work -------------------------------------------------
 
+    /// Add a consumer. New work for an invalidated version is never
+    /// admitted: it settles `Invalidated` at once, so it can neither start a
+    /// writer nor be served by the retired entry of that version.
     fn add_consumer(&mut self, work: WorkKey, consumer: Consumer) {
+        if !self.works.contains_key(&work) && self.invalidated.contains(&work.source) {
+            self.effects.push(DemandEffect::WorkSettled {
+                work: work.clone(),
+                reason: SettledReason::Invalidated,
+            });
+            self.works.insert(
+                work.clone(),
+                Work {
+                    consumers: BTreeSet::new(),
+                    state: WorkState::Settled(SettledReason::Invalidated),
+                },
+            );
+        }
         self.works
             .entry(work)
             .or_insert_with(|| Work {
@@ -849,6 +934,18 @@ impl DisplayDemandLedger {
             })
             .consumers
             .insert(consumer);
+    }
+
+    /// Deferred work whose version turned out to be invalidated settles
+    /// without a writer.
+    fn settle_invalidated(&mut self, work: &WorkKey) {
+        if let Some(state) = self.works.get_mut(work) {
+            state.state = WorkState::Settled(SettledReason::Invalidated);
+        }
+        self.effects.push(DemandEffect::WorkSettled {
+            work: work.clone(),
+            reason: SettledReason::Invalidated,
+        });
     }
 
     /// Core release (Core demand rule 4): drop one consumer; with the last
@@ -926,7 +1023,18 @@ impl DisplayDemandLedger {
                         self.effects.push(DemandEffect::DiscardStaging { job });
                         WorkState::Ready { bytes: entry.bytes }
                     }
-                    _ => {
+                    // A retired entry is an invalidated version a holder may
+                    // still read: it is never replaced, and its version is
+                    // never served again.
+                    Some(_) => {
+                        self.effects.push(DemandEffect::DiscardStaging { job });
+                        WorkState::Settled(SettledReason::Invalidated)
+                    }
+                    None if self.invalidated.contains(&work_key.source) => {
+                        self.effects.push(DemandEffect::DiscardStaging { job });
+                        WorkState::Settled(SettledReason::Invalidated)
+                    }
+                    None => {
                         self.cache.insert(
                             work_key.clone(),
                             CacheEntry {
@@ -978,14 +1086,11 @@ impl DisplayDemandLedger {
         ready + self.jobs.len() as u64 * DISPLAY_PREVIEW_ENTRY_MAX_BYTES
     }
 
-    /// Deferred work in the account-wide order (Bounds item 3): views by
-    /// descending acceptance of their latest revision (ties by view id), one
-    /// entry per view per pass, entry order within a view; interim consumers
-    /// form one further queue in request order, after the views in each pass.
-    /// A pass continues across admissions: it resumes after the queue that was
-    /// served last, so a view never takes a second entry before the others
-    /// had their turn.
-    fn deferred_order(&self) -> Vec<(WorkKey, Queue)> {
+    /// The admission queues in the account-wide order (Bounds item 3): views
+    /// by descending acceptance of their latest revision (ties by view id),
+    /// then the interim queue. Each queue lists its deferred work in entry
+    /// (request) order.
+    fn queues(&self) -> Vec<(Queue, Vec<WorkKey>)> {
         let mut views: Vec<(&ViewId, &View)> = self.views.iter().collect();
         views.sort_by(|(a_id, a), (b_id, b)| {
             b.accepted_seq.cmp(&a.accepted_seq).then(a_id.cmp(b_id))
@@ -1015,29 +1120,58 @@ impl DisplayDemandLedger {
                 .cloned()
                 .collect(),
         ));
-        let start = self
-            .last_served
-            .and_then(|served| queues.iter().position(|(queue, _)| *queue == served))
-            .map_or(0, |index| index + 1);
-        let count = queues.len();
-        queues.rotate_left(start % count);
+        queues
+    }
+
+    /// Deferred work in the account-wide order, each item with the queue
+    /// whose turn admits it and the pass it belongs to. Pass 0 finishes the
+    /// current pass: the queues that have not had their turn in it, in the
+    /// current queue order, so a queue that moved (a new revision) neither
+    /// loses its turn nor takes a second one. Every later pass visits every
+    /// queue in queue order. In its turn a queue takes its first deferred
+    /// work not already taken by an earlier turn: work shared with an earlier
+    /// queue never costs a queue its turn, so the order is the same whether
+    /// places free one at a time or several at once.
+    fn deferred_order(&self) -> Vec<(WorkKey, Queue, usize)> {
+        let queues = self.queues();
+        let mut cursors = vec![0usize; queues.len()];
+        let mut taken = BTreeSet::new();
         let mut order = Vec::new();
-        let mut seen = BTreeSet::new();
-        let longest = queues
-            .iter()
-            .map(|(_, works)| works.len())
-            .max()
-            .unwrap_or(0);
-        for pass in 0..longest {
-            for (queue, works) in &queues {
-                if let Some(work) = works.get(pass)
-                    && seen.insert(work.clone())
-                {
-                    order.push((work.clone(), *queue));
+        let mut pass = 0;
+        loop {
+            let mut progressed = false;
+            for (index, (queue, works)) in queues.iter().enumerate() {
+                if pass == 0 && self.served.contains(queue) {
+                    continue;
+                }
+                let cursor = &mut cursors[index];
+                while let Some(work) = works.get(*cursor) {
+                    *cursor += 1;
+                    if taken.insert(work.clone()) {
+                        order.push((work.clone(), *queue, pass));
+                        progressed = true;
+                        break;
+                    }
                 }
             }
+            if !progressed && pass > 0 {
+                return order;
+            }
+            pass += 1;
         }
-        order
+    }
+
+    /// Record that `queue` had its turn; end the pass when no queue that has
+    /// not had its turn still has deferred work.
+    fn mark_served(&mut self, queue: Queue) {
+        self.served.insert(queue);
+        let pass_open = self
+            .queues()
+            .iter()
+            .any(|(queue, works)| !works.is_empty() && !self.served.contains(queue));
+        if !pass_open {
+            self.served.clear();
+        }
     }
 
     /// Start deferred work in the account-wide order while a task place or
@@ -1048,13 +1182,22 @@ impl DisplayDemandLedger {
     /// cache hit is looked up when its turn comes, so an entry evicted while
     /// its work was deferred is a miss and starts a task.
     fn pump(&mut self) {
-        for (work, queue) in self.deferred_order() {
-            let hit = self
-                .cache
-                .get(&work)
-                .filter(|entry| !entry.retired)
-                .map(|entry| entry.bytes);
-            if let Some(bytes) = hit {
+        let mut current_pass = 0;
+        for (work, queue, pass) in self.deferred_order() {
+            if pass > current_pass {
+                // Every queue with deferred work had its turn: a new pass.
+                self.served.clear();
+                current_pass = pass;
+            }
+            let hit = self.cache.get(&work).map(|entry| (entry.bytes, entry.retired));
+            if let Some((bytes, retired)) = hit {
+                if retired {
+                    // A retired entry belongs to an invalidated version that
+                    // a holder may still read: never re-admitted, never
+                    // overwritten.
+                    self.settle_invalidated(&work);
+                    continue;
+                }
                 if self.pinned_bytes() + bytes <= DISPLAY_PINNED_BYTES_MAX {
                     if let Some(state) = self.works.get_mut(&work) {
                         state.state = WorkState::Ready { bytes };
@@ -1063,7 +1206,7 @@ impl DisplayDemandLedger {
                         work,
                         from_cache: true,
                     });
-                    self.last_served = Some(queue);
+                    self.mark_served(queue);
                     continue;
                 }
                 break;
@@ -1088,7 +1231,7 @@ impl DisplayDemandLedger {
                 state.state = WorkState::Running(job);
             }
             self.effects.push(DemandEffect::StartTask { job, work });
-            self.last_served = Some(queue);
+            self.mark_served(queue);
         }
     }
 
@@ -1255,6 +1398,23 @@ impl DisplayDemandLedger {
     /// authorized handles keep reading until their last hold goes. Redaction
     /// and loss of authorization also revoke the grants.
     pub fn invalidate_source(&mut self, event_id: &str, reason: Invalidation) {
+        let of_event = |source: &SourceVersion| source.event_id == event_id;
+        let versions: Vec<SourceVersion> = self
+            .cache
+            .keys()
+            .chain(self.works.keys())
+            .chain(self.interim.values())
+            .map(|work| &work.source)
+            .chain(self.handles.values().map(|handle| &handle.source))
+            .chain(
+                self.views
+                    .values()
+                    .flat_map(|view| view.grants.values().map(|grant| &grant.work.source)),
+            )
+            .filter(|source| of_event(source))
+            .cloned()
+            .collect();
+        self.invalidated.extend(versions);
         for entry in self
             .cache
             .iter_mut()
@@ -1304,6 +1464,13 @@ impl DisplayDemandLedger {
                     && let Some(grant) = state.grants.remove(&slot)
                 {
                     state.order.retain(|key| *key != slot);
+                    state.refused.insert(
+                        slot.clone(),
+                        EntryRefusal::Invalid(match reason {
+                            Invalidation::Redacted => SourceValidity::Redacted,
+                            _ => SourceValidity::Unauthorized,
+                        }),
+                    );
                     self.release_consumer(&grant.work, Consumer::Grant(view, grant.id));
                     self.effects.push(DemandEffect::GrantRevoked { view, slot });
                 }
