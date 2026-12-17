@@ -3510,6 +3510,10 @@ root fetched from outside the window, a hydrated sent reply), so it projects
   the full file in the existing media viewer; the composer reply strip uses the
   same quote projection and a 32 px slot. Text, redacted, loading, failed,
   missing, and unsupported quotes render no slot.
+  Legacy request path (#2545): today React scans the projection for quote
+  requests and the command reuses a cached original `File`; both are
+  superseded by the visible slot set and the preview/original split in
+  [Display media demand and release](#display-media-demand-and-release-2545).
 - **Room media browser (#1969).** The room's main `TimelineActor` owns the
   gallery's `MediaGalleryPagination` (`Idle`, `Loading`, `ReachedStart`,
   `Failed`), published with every `MediaGalleryUpdated` and mirrored by the
