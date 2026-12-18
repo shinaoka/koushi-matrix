@@ -130,6 +130,7 @@ struct QuoteFixture {
     server: MatrixMockServer,
     client: matrix_sdk::Client,
     factory: EventFactory,
+    timeline: Arc<matrix_sdk_ui::timeline::Timeline>,
     key: TimelineKey,
     actor: TimelineActorHandle,
     actions: mpsc::Receiver<Vec<AppAction>>,
@@ -148,6 +149,8 @@ struct QuoteFixture {
     published: Vec<TimelineMediaDownloadState>,
     /// `MediaDownloadCompleted` events the actor emitted for `IMG`.
     completed_events: usize,
+    /// `TimelineEvent::ItemsUpdated` batches emitted by the actor.
+    batches_committed: usize,
     drain: crate::executor::JoinHandle<()>,
 }
 
@@ -219,7 +222,7 @@ impl QuoteFixture {
             .generation;
         let actor = TimelineActor::spawn_unclaimed(
             key.clone(),
-            timeline,
+            Arc::clone(&timeline),
             session,
             fake_rid(1),
             false,
@@ -257,6 +260,7 @@ impl QuoteFixture {
             server,
             client,
             factory,
+            timeline,
             key,
             actor,
             actions,
@@ -272,6 +276,7 @@ impl QuoteFixture {
             settled: Vec::new(),
             published: Vec::new(),
             completed_events: 0,
+            batches_committed: 0,
             drain,
         };
         fixture
@@ -321,6 +326,9 @@ impl QuoteFixture {
                         && event_id == IMG
                     {
                         self.completed_events += 1;
+                    }
+                    if matches!(event, TimelineEvent::ItemsUpdated { .. }) {
+                        self.batches_committed += 1;
                     }
                     commands.extend(self.core.observe_event(event));
                 }
@@ -473,19 +481,38 @@ impl QuoteFixture {
         commands
     }
 
-    /// Commit a `VectorDiff::Clear` batch through the actor's real diff relay
-    /// (`relay.rs`) and pump any resulting events and actions.
-    async fn inject_clear_batch(&mut self) {
-        let (acknowledged, wait) = oneshot::channel();
-        self.tx()
-            .send(TimelineActorMessage::TestInjectDiff {
-                diffs: vec![eyeball_im::VectorDiff::Clear],
-                projections: Default::default(),
-                acknowledged,
-            })
-            .await
-            .expect("actor mailbox");
-        wait.await.expect("the batch commits");
+    /// Evict all resident rows through the real SDK timeline (`timeline.clear()`),
+    /// driving the actor's real diff relay (`relay.rs`) and post-batch sweep.
+    async fn evict_all_rows(&mut self) {
+        let batches_before = self.batches_committed;
+        self.timeline.clear().await;
+        self.until("the clear batch commits through relay.rs", |fixture| {
+            fixture.batches_committed > batches_before && fixture.quote_revision().is_none()
+        })
+        .await;
+        // One barrier after the batch commits ensures the post-batch sweep in
+        // `relay.rs` has finished and any emitted actions are pumped.
+        self.barrier().await;
+        self.pump().await;
+    }
+
+    /// Commit a real unrelated text message through the mock homeserver and
+    /// SDK timeline so `relay.rs` runs a later committed batch end to end.
+    async fn commit_unrelated_batch(&mut self, id: &matrix_sdk::ruma::EventId) {
+        let room_id = room_id!("!quote-ownership:example.invalid");
+        let batches_before = self.batches_committed;
+        self.server
+            .sync_room(
+                &self.client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(self.factory.text_msg("unrelated follow-up").event_id(id)),
+            )
+            .await;
+        self.until("the unrelated batch commits through relay.rs", |fixture| {
+            fixture.batches_committed > batches_before
+        })
+        .await;
+        self.barrier().await;
         self.pump().await;
     }
 
@@ -668,17 +695,7 @@ async fn a_late_completion_after_release_and_row_eviction_pins_nothing() {
     assert_eq!(released.waiting_tickets, 1);
 
     // The last quoting row leaves the projection while the worker waits.
-    let (acknowledged, wait) = oneshot::channel();
-    fixture
-        .tx()
-        .send(TimelineActorMessage::TestInjectDiff {
-            diffs: vec![eyeball_im::VectorDiff::Clear],
-            projections: Default::default(),
-            acknowledged,
-        })
-        .await
-        .expect("actor mailbox");
-    wait.await.expect("the batch commits");
+    fixture.evict_all_rows().await;
     let evicted = fixture.probe().await;
     assert!(!evicted.quoted_by_resident_row);
     assert!(evicted.kept_for_interim, "a waiting job keeps the mark");
@@ -723,7 +740,9 @@ async fn a_late_completion_after_release_and_row_eviction_pins_nothing() {
     );
     // A later committed batch finds nothing to sweep.
     let published_after_settle = fixture.published.len();
-    fixture.inject_clear_batch().await;
+    fixture
+        .commit_unrelated_batch(event_id!("$later-unrelated:example.invalid"))
+        .await;
     assert_eq!(
         fixture.published.len(),
         published_after_settle,
@@ -754,6 +773,7 @@ async fn a_quote_kept_for_an_interim_consumer_is_cleared_when_its_last_resident_
     assert_eq!(fixture.probe().await.pinned_paths, vec![path.clone()]);
 
     // An interim consumer (composer / thread panel) registers for the quote.
+    let ready_before_interim = fixture.ready_refs().len();
     fixture
         .tx()
         .send(TimelineActorMessage::RequestReplyQuoteThumbnail {
@@ -762,7 +782,14 @@ async fn a_quote_kept_for_an_interim_consumer_is_cleared_when_its_last_resident_
         })
         .await
         .expect("actor mailbox");
-    assert!(fixture.probe().await.interim_registered);
+    fixture
+        .until("interim request settles", |fixture| {
+            fixture.ready_refs().len() > ready_before_interim
+        })
+        .await;
+    let interim_ready = fixture.probe().await;
+    assert!(interim_ready.interim_registered);
+    assert_eq!(interim_ready.task, None);
 
     // The row scrolls out of the viewport while remaining resident in the
     // timeline window: the ledger releases the quote, consuming the interim
@@ -779,7 +806,10 @@ async fn a_quote_kept_for_an_interim_consumer_is_cleared_when_its_last_resident_
     let kept = fixture.probe().await;
     assert!(kept.quoted_by_resident_row);
     assert!(!kept.interim_registered, "the registration is consumed");
-    assert!(kept.kept_for_interim, "kept while a quoting row is resident");
+    assert!(
+        kept.kept_for_interim,
+        "kept while a quoting row is resident"
+    );
     assert_eq!(kept.pinned_paths, vec![path.clone()]);
     assert!(
         fixture.published[published_before_release..].is_empty(),
@@ -791,7 +821,7 @@ async fn a_quote_kept_for_an_interim_consumer_is_cleared_when_its_last_resident_
     // sweep in `relay.rs` clears `kept_for_interim`, the pin, and publishes
     // `NotRequested` with no further `Release`.
     let published_before_eviction = fixture.published.len();
-    fixture.inject_clear_batch().await;
+    fixture.evict_all_rows().await;
     let evicted = fixture.probe().await;
     assert!(!evicted.quoted_by_resident_row);
     assert_cleared(&evicted, "after last quoting row leaves");
@@ -823,6 +853,7 @@ async fn a_release_after_the_last_resident_row_is_evicted_clears_without_another
     assert_eq!(fixture.probe().await.pinned_paths, vec![path.clone()]);
 
     // An interim consumer registers for the quote.
+    let ready_before_interim = fixture.ready_refs().len();
     fixture
         .tx()
         .send(TimelineActorMessage::RequestReplyQuoteThumbnail {
@@ -831,13 +862,20 @@ async fn a_release_after_the_last_resident_row_is_evicted_clears_without_another
         })
         .await
         .expect("actor mailbox");
-    assert!(fixture.probe().await.interim_registered);
+    fixture
+        .until("interim request settles", |fixture| {
+            fixture.ready_refs().len() > ready_before_interim
+        })
+        .await;
+    let interim_ready = fixture.probe().await;
+    assert!(interim_ready.interim_registered);
+    assert_eq!(interim_ready.task, None);
 
     // The last resident quoting row leaves in a committed batch *before* the
     // ledger's `Release` arrives: the batch's sweep sees nothing in
     // `kept_for_interim` yet, and the published Ready state is still up.
     let published_before_eviction = fixture.published.len();
-    fixture.inject_clear_batch().await;
+    fixture.evict_all_rows().await;
     let after_eviction = fixture.probe().await;
     assert!(!after_eviction.quoted_by_resident_row);
     assert!(after_eviction.interim_registered);
@@ -912,7 +950,7 @@ async fn a_release_while_running_after_row_eviction_clears_without_another_batch
     assert!(fixture.probe().await.interim_registered);
 
     // The last resident quoting row is evicted *before* the ledger releases.
-    fixture.inject_clear_batch().await;
+    fixture.evict_all_rows().await;
     assert!(!fixture.probe().await.quoted_by_resident_row);
 
     // Ledger releases while the non-cancellable worker still runs.
