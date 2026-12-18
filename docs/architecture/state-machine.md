@@ -871,6 +871,10 @@ from typed classification only:
   (`Offline`, `Error`, `Terminated`) restores `Running`, even when the loss came
   before the run's first room-list reconciliation was acknowledged: the
   first-response `Running` it replaced is not evidence of recovery.
+- While a replacement proof is installed (after `Error` or `Terminated`),
+  `Running` comes only from completing that proof pair. The first committed
+  response of the restarted service does not project `Running` on its own, even
+  when the loss came before the run's first committed response.
 
 Each decision records one private-safe `core.sync error_recovery` record with
 the sync owner, backend generation, error class, probe outcome and decision.

@@ -1656,7 +1656,13 @@ async fn observe_sync_service(
                 // retried on the next committed response instead of being lost.
                 let owner = diagnostics.owner();
                 let sequence = committed.sequence();
-                if !running_projected {
+                // #2569: once a loss (terminal Error or Terminated) installed
+                // a replacement proof, `Running` comes only from proof
+                // completion (`Recovered`), never from this path: a loss
+                // before the first committed response leaves
+                // `running_projected` false, and a fresh room-list response
+                // alone does not prove the replacement encryption connection.
+                if !running_projected && replacement_recovery.is_none() {
                     record_handoff_step(owner, run_generation, "handoff", "entered", sequence);
                     let _ = event_tx.send(CoreEvent::Sync(SyncEvent::Running));
                     let projected = send_sync_status(
@@ -1805,6 +1811,8 @@ async fn observe_sync_service(
                     );
                     if connected || running_lost {
                         connected = true;
+                        // `Recovered` projects `Running` in the actor.
+                        running_projected = true;
                         let _ = control_tx
                             .send(SyncActorControl::Recovered { run_generation })
                             .await;
@@ -1917,6 +1925,8 @@ async fn observe_sync_service(
                         );
                         if connected || running_lost {
                             connected = true;
+                            // `Recovered` projects `Running` in the actor.
+                            running_projected = true;
                             let _ = control_tx
                                 .send(SyncActorControl::Recovered { run_generation })
                                 .await;
