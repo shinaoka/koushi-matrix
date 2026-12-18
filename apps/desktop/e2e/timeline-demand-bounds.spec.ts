@@ -89,35 +89,60 @@ async function settleFrames(page: Page, frames = 4): Promise<void> {
   );
 }
 
-/** Set the timeline's scrollTop as a reader scroll (wheel intent, then scroll). */
+/**
+ * Set the timeline's scrollTop as a reader scroll (wheel intent, then scroll).
+ *
+ * For edge targets ("top" / "bottom"), repeat if an in-flight height-measurement
+ * transaction from the previous checkpoint compensates scrollTop off the edge
+ * while newly mounted rows settle.
+ */
 async function scrollTimelineTo(
   page: Page,
   target: "top" | "bottom" | number,
 ): Promise<number> {
-  const position = await page.evaluate(async (to) => {
-    const container = document.querySelector<HTMLElement>(
-      "[data-testid=timeline-view]",
-    )!;
-    const next =
-      to === "top"
-        ? 0
-        : to === "bottom"
-          ? container.scrollHeight
-          : (to as number);
-    container.dispatchEvent(
-      new WheelEvent("wheel", {
-        bubbles: true,
-        deltaY: next - container.scrollTop,
-      }),
-    );
-    container.scrollTop = next;
-    container.dispatchEvent(new Event("scroll", { bubbles: true }));
-    await new Promise((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(resolve)),
-    );
-    return container.scrollTop;
-  }, target);
-  await settleFrames(page, 3);
+  const maxAttempts = target === "top" || target === "bottom" ? 5 : 1;
+  let position = 0;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    await page.evaluate(async (to) => {
+      const container = document.querySelector<HTMLElement>(
+        "[data-testid=timeline-view]",
+      )!;
+      const next =
+        to === "top"
+          ? 0
+          : to === "bottom"
+            ? container.scrollHeight
+            : (to as number);
+      container.dispatchEvent(
+        new WheelEvent("wheel", {
+          bubbles: true,
+          deltaY: next - container.scrollTop,
+        }),
+      );
+      container.scrollTop = next;
+      container.dispatchEvent(new Event("scroll", { bubbles: true }));
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    }, target);
+    await settleFrames(page, 3);
+    const settled = await page.evaluate(() => {
+      const container = document.querySelector<HTMLElement>(
+        "[data-testid=timeline-view]",
+      )!;
+      return {
+        scrollTop: container.scrollTop,
+        atBottom:
+          container.scrollHeight -
+            container.clientHeight -
+            container.scrollTop <=
+          1,
+      };
+    });
+    position = settled.scrollTop;
+    if (target === "top" && settled.scrollTop === 0) break;
+    if (target === "bottom" && settled.atBottom) break;
+  }
   return position;
 }
 
@@ -224,7 +249,8 @@ async function scrollThroughAndReturn(
   let peakGrants = start.demand.liveGrants;
   const grantedOnTheWay = new Set(start.demand.grantedSources);
   for (let step = CHECKPOINTS - 1; step >= 0; step -= 1) {
-    const target = Math.floor((startPosition * step) / CHECKPOINTS);
+    const target =
+      step === 0 ? "top" : Math.floor((startPosition * step) / CHECKPOINTS);
     await scrollTimelineTo(page, target);
     const reached = await settledCheckpoint(
       page,
