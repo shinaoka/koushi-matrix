@@ -1,0 +1,1199 @@
+//! #2545 stage 5 ("Prove ownership"): the reply-quote executor driven end to
+//! end. A live `TimelineActor` (mock homeserver, real SDK timeline, real
+//! managed cache under a temporary data dir) receives the display demand
+//! service's commands from a real `DisplayDemandCore`; its tickets report back
+//! to that core. The actor's own bookkeeping is read through
+//! `TestReplyQuoteProbe`, the publications through its action and event
+//! streams, and the pins through the process-wide pin registry.
+
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use koushi_protocol::display_demand as wire;
+use koushi_protocol::event::{CoreEvent, TimelineEvent};
+use koushi_protocol::ids::{AccountKey, TimelineKey};
+use koushi_sdk::MatrixClientSession;
+use koushi_state::{AppAction, SessionInfo, TimelineMediaDownloadState};
+use matrix_sdk::ruma::events::room::message::{
+    ImageMessageEventContent, MessageType, RoomMessageEventContentWithoutRelation,
+};
+use matrix_sdk::ruma::{OwnedMxcUri, event_id, room_id};
+use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
+use matrix_sdk_ui::timeline::TimelineFocus;
+use tokio::sync::{broadcast, mpsc, oneshot};
+use wiremock::{
+    Mock, ResponseTemplate,
+    matchers::{method, path_regex},
+};
+
+use super::super::actor::{TimelineActor, TimelineActorHandle, TimelineActorMessage};
+use super::super::item_projection::sanitize_matrix_id_for_path;
+use super::super::media_cache_budget;
+use super::super::relay::koushi_timeline_builder;
+use super::super::test_support::{fake_rid, live_tail_test_manager};
+use super::{
+    MediaDownloadOutcome, MediaDownloadReady, REPLY_QUOTE_PREVIEW_SELECTION, ReplyQuoteProbe,
+    managed_media_download_entry,
+};
+use crate::display_demand::{JobId, TaskOutcome};
+use crate::display_demand_service::{DisplayDemandCore, JobReport, QuoteExecutorCommand};
+use crate::link_preview::LinkPreviewContext;
+
+const IMG: &str = "$quoted-image:example.invalid";
+const REPLY: &str = "$quoting-reply:example.invalid";
+const WAIT: Duration = Duration::from_secs(10);
+const T0: Duration = Duration::ZERO;
+
+/// Distinct bytes per source version: a PNG signature and a version tag.
+fn bytes_of(version: &str) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(format!("quote-preview-{version}-").as_bytes());
+    bytes.resize(256, version.as_bytes()[0]);
+    bytes
+}
+
+fn mxc(version: &str) -> OwnedMxcUri {
+    OwnedMxcUri::from(format!("mxc://example.invalid/{version}media"))
+}
+
+/// A media response held until released (a paused disk writer: the worker
+/// waits in its download, before it writes anything).
+struct HeldMedia {
+    entered: Option<oneshot::Receiver<()>>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl HeldMedia {
+    fn release(&self) {
+        let (lock, wake) = &*self.gate;
+        *lock.lock().unwrap() = true;
+        wake.notify_all();
+    }
+
+    async fn entered(&mut self) {
+        tokio::time::timeout(WAIT, self.entered.take().expect("awaited once"))
+            .await
+            .expect("the worker reaches the held download")
+            .expect("the responder signals entry");
+    }
+}
+
+impl Drop for HeldMedia {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+async fn serve_media(server: &MatrixMockServer, version: &str) {
+    Mock::given(method("GET"))
+        .and(path_regex(format!(
+            r"/(thumbnail|download)/example\.invalid/{version}media"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(bytes_of(version), "image/png"))
+        .mount(server.server())
+        .await;
+}
+
+async fn hold_media(server: &MatrixMockServer, version: &str) -> HeldMedia {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let waiting = Arc::clone(&gate);
+    let (entered_tx, entered) = oneshot::channel();
+    let entered_tx = Mutex::new(Some(entered_tx));
+    let body = bytes_of(version);
+    Mock::given(method("GET"))
+        .and(path_regex(format!(
+            r"/(thumbnail|download)/example\.invalid/{version}media"
+        )))
+        .respond_with(move |_: &wiremock::Request| {
+            if let Some(sender) = entered_tx.lock().unwrap().take() {
+                let _ = sender.send(());
+            }
+            let (lock, wake) = &*waiting;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = wake.wait(released).unwrap();
+            }
+            ResponseTemplate::new(200).set_body_raw(body.clone(), "image/png")
+        })
+        .mount(server.server())
+        .await;
+    HeldMedia {
+        entered: Some(entered),
+        gate,
+    }
+}
+
+/// A ledger-driven actor: the real core issues the commands, the real actor
+/// runs them, and the actor's tickets report back to the core.
+struct QuoteFixture {
+    server: MatrixMockServer,
+    client: matrix_sdk::Client,
+    factory: EventFactory,
+    timeline: Arc<matrix_sdk_ui::timeline::Timeline>,
+    key: TimelineKey,
+    actor: TimelineActorHandle,
+    actions: mpsc::Receiver<Vec<AppAction>>,
+    events: broadcast::Receiver<CoreEvent>,
+    data_dir: tempfile::TempDir,
+    core: DisplayDemandCore,
+    reports: mpsc::UnboundedReceiver<JobReport>,
+    connection: wire::DisplayRendererConnectionId,
+    view: Option<wire::DisplayViewId>,
+    view_generations: Option<(u64, u64)>,
+    revision: u64,
+    attachment: u64,
+    /// Every report the core received, in order.
+    settled: Vec<(JobId, TaskOutcome)>,
+    /// Every quote state the actor published for `IMG`, in order.
+    published: Vec<TimelineMediaDownloadState>,
+    /// `MediaDownloadCompleted` events the actor emitted for `IMG`.
+    completed_events: usize,
+    /// `TimelineEvent::ItemsUpdated` batches emitted by the actor.
+    batches_committed: usize,
+    drain: crate::executor::JoinHandle<()>,
+}
+
+impl Drop for QuoteFixture {
+    fn drop(&mut self) {
+        self.drain.abort();
+    }
+}
+
+impl QuoteFixture {
+    async fn new() -> Self {
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .logged_in_with_token("synthetic".into(), User::Alice.into(), "SYNTHETIC".into())
+            .build()
+            .await;
+        let room_id = room_id!("!quote-ownership:example.invalid");
+        let room = server.sync_joined_room(&client, room_id).await;
+        let factory = EventFactory::new().room(room_id).sender(User::Alice);
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(
+                        factory
+                            .image("v1.png".to_owned(), mxc("v1"))
+                            .event_id(event_id!("$quoted-image:example.invalid")),
+                    )
+                    .add_timeline_event(
+                        factory
+                            .text_msg("a reply quoting the image")
+                            .reply_to(event_id!("$quoted-image:example.invalid"))
+                            .event_id(event_id!("$quoting-reply:example.invalid")),
+                    ),
+            )
+            .await;
+        let timeline = Arc::new(
+            koushi_timeline_builder(
+                &room,
+                TimelineFocus::Live {
+                    hide_threaded_events: false,
+                },
+            )
+            .build()
+            .await
+            .expect("live timeline"),
+        );
+        let session = Arc::new(MatrixClientSession::from_client_for_testing(
+            client.clone(),
+            SessionInfo {
+                homeserver: server.uri(),
+                user_id: User::Alice.to_string(),
+                device_id: "SYNTHETIC".into(),
+                authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+            },
+        ));
+        let key = TimelineKey::room(AccountKey(User::Alice.to_string()), room_id.to_string());
+        let data_dir = tempfile::tempdir().expect("temporary data dir");
+        let mut manager = live_tail_test_manager(Default::default());
+        let (action_tx, actions) = mpsc::channel(256);
+        manager.action_tx = action_tx;
+        manager.event_tx = broadcast::channel(1024).0;
+        let events = manager.event_tx.subscribe();
+        let actor_generation = manager
+            .timeline_actor_generations
+            .activate_after_quiescence(&key)
+            .await
+            .generation;
+        let actor = TimelineActor::spawn_unclaimed(
+            key.clone(),
+            Arc::clone(&timeline),
+            session,
+            fake_rid(1),
+            false,
+            manager.action_tx.clone(),
+            manager.event_tx.clone(),
+            None,
+            Default::default(),
+            Some(data_dir.path().to_path_buf()),
+            LinkPreviewContext::default(),
+            manager.account_work.clone(),
+            manager.thread_root_projection_service.clone(),
+            false,
+            true,
+            manager.timeline_actor_generations.clone(),
+            actor_generation,
+            None,
+            Default::default(),
+            manager.terminal_ingress.clone(),
+            manager.msg_tx.clone(),
+            None,
+            Default::default(),
+        )
+        .await;
+        // The actor reports to its manager; drain that mailbox so the actor
+        // never waits on it, and keep the rest of the manager alive.
+        let mut manager_rx = std::mem::replace(&mut manager.msg_rx, mpsc::channel(1).1);
+        let drain = crate::executor::spawn(async move {
+            let _manager = manager;
+            while manager_rx.recv().await.is_some() {}
+        });
+        let (report_tx, reports) = mpsc::unbounded_channel();
+        let mut core = DisplayDemandCore::new(report_tx);
+        let (connection, _) = core.begin_connection();
+        let mut fixture = Self {
+            server,
+            client,
+            factory,
+            timeline,
+            key,
+            actor,
+            actions,
+            events,
+            data_dir,
+            core,
+            reports,
+            connection,
+            view: None,
+            view_generations: None,
+            revision: 0,
+            attachment: 0,
+            settled: Vec::new(),
+            published: Vec::new(),
+            completed_events: 0,
+            batches_committed: 0,
+            drain,
+        };
+        fixture
+            .until("the quoting row is projected", |fixture| {
+                fixture.quote_revision().is_some()
+            })
+            .await;
+        fixture
+    }
+
+    fn tx(&self) -> mpsc::Sender<TimelineActorMessage> {
+        self.actor.tx.clone()
+    }
+
+    async fn barrier(&self) {
+        let (done, wait) = oneshot::channel();
+        self.tx()
+            .send(TimelineActorMessage::Barrier(done))
+            .await
+            .expect("actor mailbox");
+        wait.await.expect("actor barrier");
+    }
+
+    async fn probe(&mut self) -> ReplyQuoteProbe {
+        let (response, wait) = oneshot::channel();
+        self.tx()
+            .send(TimelineActorMessage::TestReplyQuoteProbe {
+                quoted_event_id: IMG.to_owned(),
+                response,
+            })
+            .await
+            .expect("actor mailbox");
+        let probe = wait.await.expect("actor probe");
+        self.pump().await;
+        probe
+    }
+
+    /// Feed every published projection to the core, deliver the core's
+    /// commands to the actor and every ticket report back to the core, and
+    /// record what the actor published for `IMG`.
+    async fn pump(&mut self) {
+        loop {
+            let mut commands = Vec::new();
+            while let Ok(event) = self.events.try_recv() {
+                if let CoreEvent::Timeline(event) = &event {
+                    if let TimelineEvent::MediaDownloadCompleted { event_id, .. } = event
+                        && event_id == IMG
+                    {
+                        self.completed_events += 1;
+                    }
+                    if matches!(event, TimelineEvent::ItemsUpdated { .. }) {
+                        self.batches_committed += 1;
+                    }
+                    commands.extend(self.core.observe_event(event));
+                }
+            }
+            while let Ok(actions) = self.actions.try_recv() {
+                for action in actions {
+                    if let AppAction::ReplyQuoteThumbnailUpdated {
+                        quoted_event_id,
+                        state,
+                        ..
+                    } = action
+                        && quoted_event_id == IMG
+                    {
+                        self.published.push(state);
+                    }
+                }
+            }
+            while let Ok(report) = self.reports.try_recv() {
+                self.settled.push((report.job(), report.outcome().clone()));
+                commands.extend(self.core.task_reported(report));
+            }
+            if commands.is_empty() {
+                return;
+            }
+            self.deliver(commands).await;
+        }
+    }
+
+    async fn deliver(&mut self, commands: Vec<QuoteExecutorCommand>) {
+        for command in commands {
+            self.tx()
+                .send(TimelineActorMessage::DisplayExecutor(command))
+                .await
+                .expect("actor mailbox");
+        }
+        self.barrier().await;
+    }
+
+    /// Wait (bounded) until `done` holds, pumping between checks.
+    async fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            self.barrier().await;
+            self.pump().await;
+            if done(self) {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out: {what}; mirror {:?}; published {:?}",
+                self.core.mirror_quote(&self.key, &Self::reply_row()),
+                self.published
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn reply_row() -> String {
+        crate::display_demand_service::display_row_identity(
+            &koushi_protocol::event::TimelineItemId::Event {
+                event_id: REPLY.to_owned(),
+            },
+        )
+    }
+
+    fn quote_revision(&self) -> Option<u64> {
+        self.core
+            .mirror_quote(&self.key, &Self::reply_row())
+            .and_then(|(_, _, revision)| revision)
+    }
+
+    /// Replace the view's demand: the quoting row's quote slot when `shown`.
+    async fn show_quote(&mut self, shown: bool) -> Vec<QuoteExecutorCommand> {
+        let row = Self::reply_row();
+        let (actor_generation, timeline_generation, revision) = self
+            .core
+            .mirror_quote(&self.key, &row)
+            .expect("the projection is mirrored");
+        let view = match self.view {
+            Some(view) => view,
+            None => {
+                let view = self
+                    .core
+                    .open_view(
+                        wire::OpenDisplayView {
+                            connection: self.connection,
+                            pane: wire::DisplayPaneId(1),
+                            timeline: self.key.clone(),
+                            actor_generation,
+                            timeline_generation,
+                        },
+                        T0,
+                    )
+                    .expect("the view opens");
+                self.view = Some(view);
+                view
+            }
+        };
+        self.view_generations = Some((actor_generation, timeline_generation));
+        self.revision += 1;
+        self.attachment += 1;
+        let entries = if shown {
+            vec![wire::DemandEntry {
+                slot: wire::SlotKey {
+                    row,
+                    slot: "quote".to_owned(),
+                },
+                attachment: wire::DisplayAttachmentId(self.attachment),
+                source_event_id: IMG.to_owned(),
+                source_revision: revision.expect("the reply quotes the image"),
+                purpose: wire::DisplayPurpose::QuoteThumbnail,
+            }]
+        } else {
+            Vec::new()
+        };
+        let (ack, commands) = self.core.replace(
+            wire::ReplaceDisplayDemand {
+                view,
+                actor_generation,
+                timeline_generation,
+                revision: self.revision,
+                entries,
+            },
+            T0,
+        );
+        let ack = ack.expect("the set is accepted");
+        assert!(ack.refused.is_empty(), "{ack:?}");
+        commands
+    }
+
+    /// Replace the open view's demand with an empty set, even after the
+    /// quoting row has left the projection mirror.
+    async fn clear_demand(&mut self) -> Vec<QuoteExecutorCommand> {
+        let view = self.view.expect("view is open");
+        let (actor_generation, timeline_generation) =
+            self.view_generations.expect("view generations recorded");
+        self.revision += 1;
+        let (ack, commands) = self.core.replace(
+            wire::ReplaceDisplayDemand {
+                view,
+                actor_generation,
+                timeline_generation,
+                revision: self.revision,
+                entries: Vec::new(),
+            },
+            T0,
+        );
+        let ack = ack.expect("the empty set is accepted");
+        assert!(ack.refused.is_empty(), "{ack:?}");
+        commands
+    }
+
+    /// Evict all resident rows through the real SDK timeline (`timeline.clear()`),
+    /// driving the actor's real diff relay (`relay.rs`) and post-batch sweep.
+    async fn evict_all_rows(&mut self) {
+        let batches_before = self.batches_committed;
+        self.timeline.clear().await;
+        self.until("the clear batch commits through relay.rs", |fixture| {
+            fixture.batches_committed > batches_before && fixture.quote_revision().is_none()
+        })
+        .await;
+        // One barrier after the batch commits ensures the post-batch sweep in
+        // `relay.rs` has finished and any emitted actions are pumped.
+        self.barrier().await;
+        self.pump().await;
+    }
+
+    /// Commit a real unrelated text message through the mock homeserver and
+    /// SDK timeline so `relay.rs` runs a later committed batch end to end.
+    async fn commit_unrelated_batch(&mut self, id: &matrix_sdk::ruma::EventId) {
+        let room_id = room_id!("!quote-ownership:example.invalid");
+        let batches_before = self.batches_committed;
+        self.server
+            .sync_room(
+                &self.client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(self.factory.text_msg("unrelated follow-up").event_id(id)),
+            )
+            .await;
+        self.until("the unrelated batch commits through relay.rs", |fixture| {
+            fixture.batches_committed > batches_before
+        })
+        .await;
+        self.barrier().await;
+        self.pump().await;
+    }
+
+    /// Replace the image's media through an edit from the homeserver.
+    async fn edit_image(&mut self, version: &str) {
+        let room_id = room_id!("!quote-ownership:example.invalid");
+        let new_content = RoomMessageEventContentWithoutRelation::new(MessageType::Image(
+            ImageMessageEventContent::plain(format!("{version}.png"), mxc(version)),
+        ));
+        self.server
+            .sync_room(
+                &self.client,
+                JoinedRoomBuilder::new(room_id).add_timeline_event(
+                    self.factory
+                        .image(format!("{version}.png"), mxc(version))
+                        .edit(event_id!("$quoted-image:example.invalid"), new_content),
+                ),
+            )
+            .await;
+        let expected = format!("mxc://example.invalid/{version}media");
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let probe = self.probe().await;
+            let current = probe.source.as_ref().map(|source| match &source.source {
+                matrix_sdk::ruma::events::room::MediaSource::Plain(uri) => uri.to_string(),
+                matrix_sdk::ruma::events::room::MediaSource::Encrypted(file) => {
+                    file.url.to_string()
+                }
+            });
+            if current.as_deref() == Some(expected.as_str()) {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the edit to {version} never reached the actor (source {current:?})"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn preview_entry(&self) -> (String, std::path::PathBuf) {
+        let room_hash = sanitize_matrix_id_for_path(self.key.room_id());
+        let event_hash = sanitize_matrix_id_for_path(IMG);
+        managed_media_download_entry(
+            self.data_dir.path(),
+            &room_hash,
+            &event_hash,
+            &REPLY_QUOTE_PREVIEW_SELECTION,
+        )
+        .expect("a managed preview entry")
+    }
+
+    fn take_ticket(commands: &[QuoteExecutorCommand]) -> Option<JobId> {
+        commands.iter().find_map(|command| match command {
+            QuoteExecutorCommand::Start { ticket, .. } => Some(ticket.job()),
+            _ => None,
+        })
+    }
+
+    fn outcome_of(&self, job: JobId) -> Vec<&TaskOutcome> {
+        self.settled
+            .iter()
+            .filter(|(settled, _)| *settled == job)
+            .map(|(_, outcome)| outcome)
+            .collect()
+    }
+
+    fn ready_refs(&self) -> Vec<String> {
+        self.published
+            .iter()
+            .filter_map(|state| match state {
+                TimelineMediaDownloadState::Ready { source_ref, .. } => Some(source_ref.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The message a worker sends when its download ends: the late completion of
+/// a worker that already passed its last await (`task`), carrying `bytes`
+/// staged at the quote's managed entry and the pin its consumer would hold.
+async fn worker_completion(
+    fixture: &QuoteFixture,
+    task: u64,
+    source: super::PrivateMediaEntry,
+) -> (TimelineActorMessage, std::path::PathBuf) {
+    let (source_ref, path) = fixture.preview_entry();
+    let pin = media_cache_budget::MediaCachePin::acquire(&path);
+    let ready = MediaDownloadReady {
+        download_state: TimelineMediaDownloadState::Ready {
+            source_ref: source_ref.clone(),
+            width: None,
+            height: None,
+            mime_type: Some("image/png".to_owned()),
+        },
+        source_ref,
+        path: path.clone(),
+        pin,
+        byte_count: 256,
+        mimetype: Some("image/png".to_owned()),
+        width: None,
+        height: None,
+    };
+    (
+        TimelineActorMessage::ReplyQuoteThumbnailFinished {
+            request_id: fake_rid(77),
+            quoted_event_id: IMG.to_owned(),
+            task,
+            source,
+            outcome: MediaDownloadOutcome::Ready(Box::new(ready)),
+        },
+        path,
+    )
+}
+
+fn assert_cleared(probe: &ReplyQuoteProbe, context: &str) {
+    assert_eq!(probe.task, None, "{context}: no worker");
+    assert_eq!(probe.waiting_tickets, 0, "{context}: no ticket waits");
+    assert!(
+        !probe.interim_registered,
+        "{context}: no interim registration"
+    );
+    assert!(!probe.kept_for_interim, "{context}: no kept mark");
+    assert!(!probe.released_while_running, "{context}: no release mark");
+    assert!(probe.pinned_paths.is_empty(), "{context}: no pin");
+}
+
+/// Audit item 1: a ledger `Release` that finds both a waiting ticket of a job
+/// that cannot be cancelled and an interim registration. The release records
+/// the quote as kept for the interim consumer and consumes the registration;
+/// the batch that evicts the last quoting row runs while the worker still
+/// waits; the worker's late completion then finds nothing that needs the
+/// quote. State, pin and tickets are all cleared and nothing is published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_completion_after_release_and_row_eviction_pins_nothing() {
+    let mut fixture = QuoteFixture::new().await;
+    let mut held = hold_media(&fixture.server, "v1").await;
+
+    // The ledger starts the quote's job; the job cannot be cancelled.
+    let commands = fixture.show_quote(true).await;
+    let job = QuoteFixture::take_ticket(&commands).expect("the quote starts");
+    fixture.core.ledger_mut().set_job_cancellable(job, false);
+    fixture.deliver(commands).await;
+    held.entered().await;
+    let running = fixture.probe().await;
+    let task = running.task.expect("the worker runs");
+
+    assert_eq!(running.waiting_tickets, 1);
+
+    // An interim consumer (the composer's staged quote) asks for it too.
+    fixture
+        .tx()
+        .send(TimelineActorMessage::RequestReplyQuoteThumbnail {
+            request_id: fake_rid(2),
+            quoted_event_id: IMG.to_owned(),
+        })
+        .await
+        .expect("actor mailbox");
+    assert!(fixture.probe().await.interim_registered);
+
+    // The row scrolls out: the ledger releases the quote without a cancel.
+    let commands = fixture.show_quote(false).await;
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, QuoteExecutorCommand::Release { .. })),
+        "{commands:?}"
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, QuoteExecutorCommand::Cancel { .. })),
+        "{commands:?}"
+    );
+    fixture.deliver(commands).await;
+    let released = fixture.probe().await;
+    assert!(!released.interim_registered, "the registration is consumed");
+    assert!(released.kept_for_interim, "the release is recorded");
+    assert_eq!(released.task, Some(task), "the worker still runs");
+    assert_eq!(released.waiting_tickets, 1);
+
+    // The last quoting row leaves the projection while the worker waits.
+    fixture.evict_all_rows().await;
+    let evicted = fixture.probe().await;
+    assert!(!evicted.quoted_by_resident_row);
+    assert!(evicted.kept_for_interim, "a waiting job keeps the mark");
+
+    // The worker resumes: its download ends, it writes the entry and its
+    // completion reaches the actor late.
+    let published_before = fixture.published.len();
+    let events_before = fixture.completed_events;
+    let (_, path) = fixture.preview_entry();
+    held.release();
+    fixture
+        .until(
+            "the worker's late completion settles its ticket",
+            |fixture| !fixture.outcome_of(job).is_empty(),
+        )
+        .await;
+    let settled = fixture.probe().await;
+    assert_cleared(&settled, "after the late completion");
+    assert!(
+        !media_cache_budget::is_pinned(&path),
+        "the dropped completion's pin is released"
+    );
+    assert_eq!(fixture.outcome_of(job), vec![&TaskOutcome::Cancelled]);
+    assert_eq!(fixture.completed_events, events_before, "nothing published");
+    assert!(
+        fixture.published[published_before..]
+            .iter()
+            .all(|state| matches!(state, TimelineMediaDownloadState::NotRequested)),
+        "{:?}",
+        &fixture.published[published_before..]
+    );
+    let counts = fixture.core.ledger().counts();
+    assert_eq!(
+        (
+            counts.live_grants,
+            counts.active_tasks,
+            counts.retiring_tasks,
+            counts.works
+        ),
+        (0, 0, 0, 0),
+        "{counts:?}"
+    );
+    // A later committed batch finds nothing to sweep.
+    let published_after_settle = fixture.published.len();
+    fixture
+        .commit_unrelated_batch(event_id!("$later-unrelated:example.invalid"))
+        .await;
+    assert_eq!(
+        fixture.published.len(),
+        published_after_settle,
+        "nothing extra published by a later committed batch: {:?}",
+        &fixture.published[published_after_settle..]
+    );
+    assert_cleared(&fixture.probe().await, "after a later committed batch");
+}
+
+/// Gap 1 (stage-5 audit): a quote published and kept through a ledger
+/// `Release` for an interim consumer (while a resident row still quotes it)
+/// is swept end to end by `relay.rs`'s post-batch sweep once the last
+/// resident quoting row leaves, clearing both `kept_for_interim` and the
+/// published `Ready` state. Removing `clear_reply_quotes_kept_past_their_consumers`
+/// from `relay.rs` fails this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quote_kept_for_an_interim_consumer_is_cleared_when_its_last_resident_row_is_evicted() {
+    let mut fixture = QuoteFixture::new().await;
+    serve_media(&fixture.server, "v1").await;
+    let (_, path) = fixture.preview_entry();
+
+    // The ledger starts the quote and v1 publishes Ready.
+    let commands = fixture.show_quote(true).await;
+    fixture.deliver(commands).await;
+    fixture
+        .until("v1 publishes", |fixture| !fixture.ready_refs().is_empty())
+        .await;
+    assert_eq!(fixture.probe().await.pinned_paths, vec![path.clone()]);
+
+    // An interim consumer (composer / thread panel) registers for the quote.
+    let ready_before_interim = fixture.ready_refs().len();
+    fixture
+        .tx()
+        .send(TimelineActorMessage::RequestReplyQuoteThumbnail {
+            request_id: fake_rid(10),
+            quoted_event_id: IMG.to_owned(),
+        })
+        .await
+        .expect("actor mailbox");
+    fixture
+        .until("interim request settles", |fixture| {
+            fixture.ready_refs().len() > ready_before_interim
+        })
+        .await;
+    let interim_ready = fixture.probe().await;
+    assert!(interim_ready.interim_registered);
+    assert_eq!(interim_ready.task, None);
+
+    // The row scrolls out of the viewport while remaining resident in the
+    // timeline window: the ledger releases the quote, consuming the interim
+    // registration and keeping the Ready state while the quoting row lives.
+    let published_before_release = fixture.published.len();
+    let commands = fixture.show_quote(false).await;
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, QuoteExecutorCommand::Release { .. })),
+        "{commands:?}"
+    );
+    fixture.deliver(commands).await;
+    let kept = fixture.probe().await;
+    assert!(kept.quoted_by_resident_row);
+    assert!(!kept.interim_registered, "the registration is consumed");
+    assert!(
+        kept.kept_for_interim,
+        "kept while a quoting row is resident"
+    );
+    assert_eq!(kept.pinned_paths, vec![path.clone()]);
+    assert!(
+        fixture.published[published_before_release..].is_empty(),
+        "Ready state is kept while the quoting row is resident: {:?}",
+        &fixture.published[published_before_release..]
+    );
+
+    // A committed batch evicts the last resident quoting row: the post-batch
+    // sweep in `relay.rs` clears `kept_for_interim`, the pin, and publishes
+    // `NotRequested` with no further `Release`.
+    let published_before_eviction = fixture.published.len();
+    fixture.evict_all_rows().await;
+    let evicted = fixture.probe().await;
+    assert!(!evicted.quoted_by_resident_row);
+    assert_cleared(&evicted, "after last quoting row leaves");
+    assert!(!media_cache_budget::is_pinned(&path));
+    assert_eq!(
+        &fixture.published[published_before_eviction..],
+        &[TimelineMediaDownloadState::NotRequested],
+        "the published Ready state is cleared by the batch sweep"
+    );
+}
+
+/// Blocking stage-5 audit fix: when the projection batch evicts the last
+/// resident quoting row *before* the ledger's `Release` arrives (the normal
+/// order once the renderer sees the batch), the `Release` that consumes the
+/// interim registration clears `kept_for_interim`, the pin, and the published
+/// `Ready` state immediately — without waiting for another committed batch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_release_after_the_last_resident_row_is_evicted_clears_without_another_batch() {
+    let mut fixture = QuoteFixture::new().await;
+    serve_media(&fixture.server, "v1").await;
+    let (_, path) = fixture.preview_entry();
+
+    // The ledger starts the quote and v1 publishes Ready.
+    let commands = fixture.show_quote(true).await;
+    fixture.deliver(commands).await;
+    fixture
+        .until("v1 publishes", |fixture| !fixture.ready_refs().is_empty())
+        .await;
+    assert_eq!(fixture.probe().await.pinned_paths, vec![path.clone()]);
+
+    // An interim consumer registers for the quote.
+    let ready_before_interim = fixture.ready_refs().len();
+    fixture
+        .tx()
+        .send(TimelineActorMessage::RequestReplyQuoteThumbnail {
+            request_id: fake_rid(11),
+            quoted_event_id: IMG.to_owned(),
+        })
+        .await
+        .expect("actor mailbox");
+    fixture
+        .until("interim request settles", |fixture| {
+            fixture.ready_refs().len() > ready_before_interim
+        })
+        .await;
+    let interim_ready = fixture.probe().await;
+    assert!(interim_ready.interim_registered);
+    assert_eq!(interim_ready.task, None);
+
+    // The last resident quoting row leaves in a committed batch *before* the
+    // ledger's `Release` arrives: the batch's sweep sees nothing in
+    // `kept_for_interim` yet, and the published Ready state is still up.
+    let published_before_eviction = fixture.published.len();
+    fixture.evict_all_rows().await;
+    let after_eviction = fixture.probe().await;
+    assert!(!after_eviction.quoted_by_resident_row);
+    assert!(after_eviction.interim_registered);
+    assert!(!after_eviction.kept_for_interim);
+    assert!(
+        fixture.published[published_before_eviction..].is_empty(),
+        "no clear before Release: {:?}",
+        &fixture.published[published_before_eviction..]
+    );
+
+    // Now the renderer drops demand and the ledger sends `Release`, with no
+    // further committed batch afterwards.
+    let published_before_release = fixture.published.len();
+    let commands = fixture.clear_demand().await;
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, QuoteExecutorCommand::Release { .. })),
+        "{commands:?}"
+    );
+    fixture.deliver(commands).await;
+
+    let after_release = fixture.probe().await;
+    assert_cleared(&after_release, "after release with no resident quoting row");
+    assert!(!media_cache_budget::is_pinned(&path));
+    assert_eq!(
+        &fixture.published[published_before_release..],
+        &[TimelineMediaDownloadState::NotRequested],
+        "the published Ready state is cleared on Release without another batch"
+    );
+    let counts = fixture.core.ledger().counts();
+    assert_eq!(
+        (
+            counts.live_grants,
+            counts.active_tasks,
+            counts.retiring_tasks,
+            counts.works
+        ),
+        (0, 0, 0, 0),
+        "{counts:?}"
+    );
+}
+
+/// Blocking stage-5 audit fix (running-worker ordering): when the last
+/// resident quoting row is evicted *before* a ledger `Release` arrives while
+/// a non-cancellable worker and an interim consumer are both waiting, the
+/// `Release` consumes the interim registration without leaving
+/// `kept_for_interim` set, and the worker's late completion drops everything
+/// without another committed batch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_release_while_running_after_row_eviction_clears_without_another_batch() {
+    let mut fixture = QuoteFixture::new().await;
+    let mut held = hold_media(&fixture.server, "v1").await;
+    let (_, path) = fixture.preview_entry();
+
+    let commands = fixture.show_quote(true).await;
+    let job = QuoteFixture::take_ticket(&commands).expect("the quote starts");
+    fixture.core.ledger_mut().set_job_cancellable(job, false);
+    fixture.deliver(commands).await;
+    held.entered().await;
+    let task = fixture.probe().await.task.expect("the worker runs");
+
+    // An interim consumer registers while the worker runs.
+    fixture
+        .tx()
+        .send(TimelineActorMessage::RequestReplyQuoteThumbnail {
+            request_id: fake_rid(12),
+            quoted_event_id: IMG.to_owned(),
+        })
+        .await
+        .expect("actor mailbox");
+    assert!(fixture.probe().await.interim_registered);
+
+    // The last resident quoting row is evicted *before* the ledger releases.
+    fixture.evict_all_rows().await;
+    assert!(!fixture.probe().await.quoted_by_resident_row);
+
+    // Ledger releases while the non-cancellable worker still runs.
+    let commands = fixture.clear_demand().await;
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, QuoteExecutorCommand::Release { .. })),
+        "{commands:?}"
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, QuoteExecutorCommand::Cancel { .. })),
+        "{commands:?}"
+    );
+    fixture.deliver(commands).await;
+    let released = fixture.probe().await;
+    assert!(!released.interim_registered, "the registration is consumed");
+    assert!(
+        !released.kept_for_interim,
+        "no resident row quotes the event, so kept_for_interim is not recorded"
+    );
+    assert!(
+        released.released_while_running,
+        "the running worker is marked to drop its output"
+    );
+    assert_eq!(released.task, Some(task));
+    assert_eq!(released.waiting_tickets, 1);
+
+    // Worker completes with no further committed batch: ticket settles
+    // Cancelled, nothing is published or pinned, and no mark remains.
+    let published_before = fixture.published.len();
+    let events_before = fixture.completed_events;
+    held.release();
+    fixture
+        .until(
+            "the worker's late completion settles its ticket",
+            |fixture| !fixture.outcome_of(job).is_empty(),
+        )
+        .await;
+    let settled = fixture.probe().await;
+    assert_cleared(&settled, "after late completion without another batch");
+    assert!(!media_cache_budget::is_pinned(&path));
+    assert_eq!(fixture.outcome_of(job), vec![&TaskOutcome::Cancelled]);
+    assert_eq!(fixture.completed_events, events_before, "nothing published");
+    assert_eq!(
+        &fixture.published[published_before..],
+        &[TimelineMediaDownloadState::NotRequested]
+    );
+    let counts = fixture.core.ledger().counts();
+    assert_eq!(
+        (
+            counts.live_grants,
+            counts.active_tasks,
+            counts.retiring_tasks,
+            counts.works
+        ),
+        (0, 0, 0, 0),
+        "{counts:?}"
+    );
+}
+
+/// "Prove ownership": the old-writer / source-replacement race. A published
+/// v1 preview is being read by an authorized save. The v2 writer is paused in
+/// its download; an edit replaces the source with v3 before it resumes. The
+/// v3 replacement publishes; the paused v2 writer then resumes, and a v2
+/// completion that passed its last await before the edit is delivered late.
+/// Neither publishes, pins or settles anything; the save still reads the v1
+/// bytes; the cache entry holds the v3 bytes; the actor owns exactly the v3
+/// pin, and a budget pass evicts neither.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_writer_resumed_after_a_source_replacement_neither_publishes_nor_pins() {
+    use std::io::Read;
+
+    let mut fixture = QuoteFixture::new().await;
+    serve_media(&fixture.server, "v1").await;
+    // The v2 writer pauses in its download for `V2_PAUSE` (an async delay:
+    // the mock server keeps serving the edits meanwhile).
+    const V2_PAUSE: Duration = Duration::from_secs(6);
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"/(thumbnail|download)/example\.invalid/v2media",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(bytes_of("v2"), "image/png")
+                .set_delay(V2_PAUSE),
+        )
+        .mount(fixture.server.server())
+        .await;
+    serve_media(&fixture.server, "v3").await;
+    let (source_ref, path) = fixture.preview_entry();
+    let cache_root = fixture.data_dir.path().join("media-downloads");
+
+    // v1 publishes.
+    let commands = fixture.show_quote(true).await;
+    let job_v1 = QuoteFixture::take_ticket(&commands).expect("v1 starts");
+    fixture.deliver(commands).await;
+    fixture
+        .until("v1 publishes", |fixture| !fixture.ready_refs().is_empty())
+        .await;
+    assert!(matches!(
+        fixture.outcome_of(job_v1).as_slice(),
+        [TaskOutcome::Published { .. }]
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes_of("v1"));
+    let v1 = fixture.probe().await;
+    assert_eq!(v1.pinned_paths, vec![path.clone()]);
+
+    // An authorized save holds the v1 entry and starts reading it.
+    let lease = media_cache_budget::acquire_media_cache_lease(&cache_root, &source_ref)
+        .expect("the save holds the published entry");
+    let mut save = std::fs::File::open(&path).expect("the save opens the entry");
+    let mut saved = vec![0_u8; 8];
+    save.read_exact(&mut saved).unwrap();
+
+    // Edit to v2: the v1 state is withdrawn; the v2 writer pauses in its
+    // download.
+    fixture.edit_image("v2").await;
+    let commands = fixture.show_quote(true).await;
+    fixture.deliver(commands).await;
+    let v2_paused_at = tokio::time::Instant::now();
+    fixture
+        .until("the v2 writer reaches its download", |_| true)
+        .await;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !fixture
+        .server
+        .server()
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .any(|request| request.url.path().contains("v2media"))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "v2 is never requested"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let v2 = fixture.probe().await;
+    let task_v2 = v2.task.expect("the v2 writer runs");
+    let source_v2 = v2.source.clone().expect("the v2 source");
+    assert!(
+        fixture.ready_refs().len() == 1,
+        "v2 has not published: {:?}",
+        fixture.published
+    );
+
+    // Edit to v3 before the v2 writer resumes; v3 publishes.
+    fixture.edit_image("v3").await;
+    let ready_before_v3 = fixture.ready_refs().len();
+    let commands = fixture.show_quote(true).await;
+    fixture.deliver(commands).await;
+    fixture
+        .until("v3 publishes", |fixture| {
+            fixture.ready_refs().len() > ready_before_v3
+        })
+        .await;
+    assert_eq!(std::fs::read(&path).unwrap(), bytes_of("v3"));
+    let v3 = fixture.probe().await;
+    assert_eq!(v3.task, None);
+    assert_eq!(v3.waiting_tickets, 0);
+    assert_eq!(
+        v3.pinned_paths,
+        vec![path.clone()],
+        "the actor owns the v3 pin"
+    );
+    let settled_before = fixture.settled.len();
+    let published_before = fixture.published.len();
+    let events_before = fixture.completed_events;
+
+    // The paused v2 writer's download resumes (its response arrives), and a
+    // v2 completion that passed its last await before the edit arrives late.
+    assert!(
+        v2_paused_at.elapsed() < V2_PAUSE,
+        "v3 published while the v2 writer was still paused"
+    );
+    tokio::time::sleep_until(v2_paused_at + V2_PAUSE + Duration::from_millis(500)).await;
+    let (completion, _) = worker_completion(&fixture, task_v2, source_v2).await;
+    fixture.tx().send(completion).await.expect("actor mailbox");
+    fixture.barrier().await;
+    let after = fixture.probe().await;
+
+    // Publication: nothing after the v3 ready state; ownership: the actor
+    // still owns exactly the v3 pin and no worker or ticket; no ticket was
+    // settled by the stale writer.
+    assert_eq!(
+        fixture.published.len(),
+        published_before,
+        "{:?}",
+        fixture.published
+    );
+    assert_eq!(fixture.completed_events, events_before);
+    assert_eq!(
+        fixture.settled.len(),
+        settled_before,
+        "{:?}",
+        fixture.settled
+    );
+    assert_eq!(after.task, None);
+    assert_eq!(after.waiting_tickets, 0);
+    assert_eq!(after.pinned_paths, vec![path.clone()]);
+    assert!(media_cache_budget::is_pinned(&path));
+    assert_eq!(
+        fixture.ready_refs().last(),
+        Some(&source_ref),
+        "the last published state names the entry"
+    );
+    // Both byte identities: the entry holds v3, the save still reads v1.
+    assert_eq!(std::fs::read(&path).unwrap(), bytes_of("v3"));
+    // Neither a budget pass nor the stale writer's cleanup invalidates the
+    // active reader or the pinned entry.
+    let _ = media_cache_budget::evict_managed_media_download_cache(&cache_root, 0, None);
+    assert!(path.exists(), "the pinned v3 entry survives eviction");
+    save.read_to_end(&mut saved).unwrap();
+    assert_eq!(saved, bytes_of("v1"), "the save reads the prior version");
+    assert!(media_cache_budget::lease_is_held(lease));
+    media_cache_budget::release_media_cache_lease(lease);
+
+    // The ledger's view of the same history: one live grant, nothing running
+    // or retiring, and every job settled exactly once.
+    let counts = fixture.core.ledger().counts();
+    assert_eq!(
+        (
+            counts.live_grants,
+            counts.active_tasks,
+            counts.retiring_tasks
+        ),
+        (1, 0, 0),
+        "{counts:?}"
+    );
+    let mut jobs: Vec<JobId> = fixture.settled.iter().map(|(job, _)| *job).collect();
+    let all = jobs.len();
+    jobs.sort();
+    jobs.dedup();
+    assert_eq!(
+        jobs.len(),
+        all,
+        "every ticket settles once: {:?}",
+        fixture.settled
+    );
+}

@@ -121,6 +121,8 @@ interface AppHarnessControl {
   /** Command arguments without transport metadata, for behavior assertions. */
   invocationsOf(command: string): IpcInvocation[];
   clearInvocations(): void;
+  /** #2545 stage 5: the fake Core's live display demand. */
+  displayDemandCounts(): { views: number; liveGrants: number; grantedSources: string[] };
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
    
   setCommandResponse(command: string, response: any): void;
@@ -4685,6 +4687,7 @@ const harnessControl: AppHarnessControl = {
       )
     })),
   clearInvocations: () => mock.clearInvocations(),
+  displayDemandCounts: () => mock.displayDemand.counts(),
   invoke: async (command, args = {}) => {
     await bootSettlement;
     return mock.invoke(command, args);

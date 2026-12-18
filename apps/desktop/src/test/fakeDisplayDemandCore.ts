@@ -88,6 +88,20 @@ export class FakeDisplayDemandCore {
     }
   }
 
+  /**
+   * #2545 stage 5: live demand for the bounds specs: open views, grants
+   * summed over views and the distinct quote sources they name.
+   */
+  counts(): { views: number; liveGrants: number; grantedSources: string[] } {
+    let liveGrants = 0;
+    for (const count of this.grants.values()) liveGrants += count;
+    return {
+      views: this.views.size,
+      liveGrants,
+      grantedSources: [...this.grants.keys()].sort(),
+    };
+  }
+
   /** Every view's grants go, as on a page reload or teardown. */
   reset(): void {
     for (const view of [...this.views.keys()]) this.dropView(view);

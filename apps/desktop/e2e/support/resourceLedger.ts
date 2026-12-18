@@ -11,6 +11,8 @@ export interface ResourceSnapshot {
   detachedObserverTargets: number;
   animationFrames: number;
   objectUrls: number;
+  /** Bytes of the Blobs behind the live object URLs (#2545). */
+  objectUrlBytes: number;
   objectUrlDoubleRevokes: number;
   objectUrlCreates: number;
   objectUrlRevokes: number;
@@ -392,7 +394,7 @@ export async function installResourceLedger(page: Page): Promise<void> {
       }) as AnyRecord[string];
     }
 
-    const liveObjectUrls = new Set<string>();
+    const liveObjectUrls = new Map<string, number>();
     const nativeCreateObjectUrl = URL.createObjectURL.bind(URL);
     const nativeRevokeObjectUrl = URL.revokeObjectURL.bind(URL);
     let objectUrlCreates = 0;
@@ -401,7 +403,7 @@ export async function installResourceLedger(page: Page): Promise<void> {
     URL.createObjectURL = (object: Blob | MediaSource): string => {
       const url = nativeCreateObjectUrl(object);
       objectUrlCreates += 1;
-      liveObjectUrls.add(url);
+      liveObjectUrls.set(url, object instanceof Blob ? object.size : 0);
       return url;
     };
     URL.revokeObjectURL = (url: string): void => {
@@ -508,6 +510,7 @@ export async function installResourceLedger(page: Page): Promise<void> {
           detachedObserverTargets,
           animationFrames: rafCallbacks.size,
           objectUrls: liveObjectUrls.size,
+          objectUrlBytes: [...liveObjectUrls.values()].reduce((sum, bytes) => sum + bytes, 0),
           objectUrlDoubleRevokes,
           objectUrlCreates,
           objectUrlRevokes,

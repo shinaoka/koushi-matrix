@@ -147,6 +147,14 @@ fn cache_root_of_entry(entry: &Path) -> Option<&Path> {
     entry.parent()?.parent()
 }
 
+/// Whether any consumer pins `path` (test probe).
+#[cfg(test)]
+pub(super) fn is_pinned(path: &Path) -> bool {
+    pinned_entries()
+        .as_ref()
+        .is_some_and(|map| map.contains_key(path))
+}
+
 impl std::fmt::Debug for MediaCachePin {
     // The path is private account data; only the fact of the hold is shown.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

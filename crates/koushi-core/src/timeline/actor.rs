@@ -496,6 +496,12 @@ pub(super) enum TimelineActorMessage {
         )>,
         acknowledged: oneshot::Sender<()>,
     },
+    /// #2545 stage 5: read the reply-quote bookkeeping of one quoted event.
+    #[cfg(test)]
+    TestReplyQuoteProbe {
+        quoted_event_id: String,
+        response: oneshot::Sender<super::media::ReplyQuoteProbe>,
+    },
     #[cfg(test)]
     Barrier(oneshot::Sender<()>),
 }
@@ -1082,6 +1088,9 @@ pub(super) struct TimelineActor {
     /// ledger requested (the composer's staged quote, the thread panel). Their
     /// thumbnail state is kept as before when the ledger releases the quote.
     pub(super) reply_quote_interim_consumers: HashSet<String>,
+    /// #2545 stage 5: quotes released by the ledger whose state still waits
+    /// for a worker or is kept for a consumed interim registration.
+    pub(super) reply_quote_release_marks: super::media::ReplyQuoteReleaseMarks,
     /// #2509: the managed cache entries this actor handed to the renderer, by
     /// event id. A held pin keeps the budget pass from evicting a `source_ref`
     /// the row or its inline player may still resolve; it is released when the
@@ -2644,6 +2653,7 @@ impl TimelineActor {
             next_reply_quote_thumbnail_task: 0,
             reply_quote_display_jobs: HashMap::new(),
             reply_quote_interim_consumers: HashSet::new(),
+            reply_quote_release_marks: Default::default(),
             media_cache_pins: Default::default(),
             reply_quote_media_pins: Default::default(),
             search_index_tx,
@@ -3593,6 +3603,7 @@ impl TimelineActor {
             } => {
                 self.reply_quote_interim_consumers
                     .insert(quoted_event_id.clone());
+                self.reply_quote_release_marks.on_demand(&quoted_event_id);
                 Box::pin(self.handle_request_reply_quote_thumbnail(request_id, quoted_event_id))
                     .await;
             }
@@ -3811,6 +3822,13 @@ impl TimelineActor {
             TimelineActorMessage::TestObserveDecryptRetryNetworkFinished { tx, acknowledged } => {
                 self.test_decrypt_retry_network_finished_tx = Some(tx);
                 let _ = acknowledged.send(());
+            }
+            #[cfg(test)]
+            TimelineActorMessage::TestReplyQuoteProbe {
+                quoted_event_id,
+                response,
+            } => {
+                let _ = response.send(self.reply_quote_probe(&quoted_event_id));
             }
             #[cfg(test)]
             TimelineActorMessage::Barrier(response) => {
