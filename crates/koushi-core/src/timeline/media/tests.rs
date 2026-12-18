@@ -990,8 +990,9 @@ fn a_release_while_a_worker_runs_drops_its_completion_without_a_cancel() {
     use super::{ReplyQuoteReleaseAction, ReplyQuoteReleaseMarks};
     let mut marks = ReplyQuoteReleaseMarks::default();
     let mut interim = std::collections::HashSet::new();
+    let resident = vec![quoting_row("$reply", "$img")];
     assert_eq!(
-        marks.on_release("$img", true, &mut interim),
+        marks.on_release("$img", true, &resident, &mut interim),
         ReplyQuoteReleaseAction::AwaitWorker
     );
     assert!(marks.take_released_completion("$img"));
@@ -1005,12 +1006,13 @@ fn a_new_demand_after_the_release_keeps_the_running_workers_output() {
     use super::{ReplyQuoteReleaseAction, ReplyQuoteReleaseMarks};
     let mut marks = ReplyQuoteReleaseMarks::default();
     let mut interim = std::collections::HashSet::new();
+    let resident = vec![quoting_row("$reply", "$img")];
     // A ledger `Start` after the release.
-    marks.on_release("$img", true, &mut interim);
+    marks.on_release("$img", true, &resident, &mut interim);
     marks.on_demand("$img");
     assert!(!marks.take_released_completion("$img"));
     // An interim consumer's request after the release.
-    marks.on_release("$img", true, &mut interim);
+    marks.on_release("$img", true, &resident, &mut interim);
     interim.insert("$img".to_owned());
     marks.on_demand("$img");
     assert!(!marks.take_released_completion("$img"));
@@ -1018,40 +1020,41 @@ fn a_new_demand_after_the_release_keeps_the_running_workers_output() {
     // consumes its registration and keeps the output only while a resident
     // row still quotes the event.
     assert_eq!(
-        marks.on_release("$img", true, &mut interim),
+        marks.on_release("$img", true, &resident, &mut interim),
         ReplyQuoteReleaseAction::AwaitWorker
     );
     assert!(interim.is_empty(), "the registration is consumed");
     assert!(marks.is_kept_for_interim("$img"));
     assert!(!marks.take_released_completion("$img"));
-    let resident = vec![quoting_row("$reply", "$img")];
     assert!(!marks.take_completion_to_drop("$img", &resident, &interim));
     assert!(marks.is_kept_for_interim("$img"), "swept with its rows");
     marks.sweep_kept_for_interim::<()>(&[], &interim, &Default::default());
     assert_eq!(marks.len(), 0);
     // An invalidation forgets the mark with the worker it aborted.
-    marks.on_release("$img", true, &mut interim);
-    marks.forget("$img");
+    marks.on_release("$img", true, &resident, &mut interim);
+    assert!(marks.forget("$img"));
     assert!(!marks.take_released_completion("$img"));
     assert_eq!(marks.len(), 0);
 }
 
 /// Gap 1 of the stage-4 audit: the release that consumes an interim
-/// registration keeps the quote's state for that consumer, and the kept state
-/// leaves with the last resident row quoting the event, unless the consumer
-/// registered again or the ledger demands it again. A second release clears.
+/// registration keeps the quote's state for that consumer while a resident row
+/// still quotes it, and the kept state leaves with the last resident row
+/// quoting the event, unless the consumer registered again or the ledger
+/// demands it again. If no resident row quotes the event when `Release`
+/// arrives, it clears immediately without leaving a `kept_for_interim` mark.
 #[test]
 fn a_quote_kept_for_an_interim_consumer_leaves_with_its_last_quoting_row() {
     use super::{ReplyQuoteReleaseAction, ReplyQuoteReleaseMarks};
     let no_jobs: std::collections::HashMap<String, ()> = Default::default();
+    let resident = vec![quoting_row("$reply", "$img")];
     let mut marks = ReplyQuoteReleaseMarks::default();
     let mut interim = std::collections::HashSet::from(["$img".to_owned()]);
     assert_eq!(
-        marks.on_release("$img", false, &mut interim),
+        marks.on_release("$img", false, &resident, &mut interim),
         ReplyQuoteReleaseAction::KeepForInterim
     );
     assert!(interim.is_empty(), "the registration is consumed");
-    let resident = vec![quoting_row("$reply", "$img")];
     // A resident row still quotes it: kept.
     assert!(
         marks
@@ -1070,9 +1073,33 @@ fn a_quote_kept_for_an_interim_consumer_leaves_with_its_last_quoting_row() {
     );
     assert_eq!(marks.len(), 0);
 
+    // If no resident row quotes the event when `Release` arrives, the interim
+    // registration is consumed and the quote clears immediately (no mark left).
+    interim.insert("$img".to_owned());
+    assert_eq!(
+        marks.on_release("$img", false, &[], &mut interim),
+        ReplyQuoteReleaseAction::Clear
+    );
+    assert!(interim.is_empty(), "the registration is consumed");
+    assert!(!marks.is_kept_for_interim("$img"));
+    assert_eq!(marks.len(), 0);
+
+    // Same with a waiting job and no resident quoting row: records
+    // `released_while_running` (not `kept_for_interim`) so the completion drops.
+    interim.insert("$img".to_owned());
+    assert_eq!(
+        marks.on_release("$img", true, &[], &mut interim),
+        ReplyQuoteReleaseAction::AwaitWorker
+    );
+    assert!(interim.is_empty(), "the registration is consumed");
+    assert!(!marks.is_kept_for_interim("$img"));
+    assert!(marks.is_released_while_running("$img"));
+    assert!(marks.take_completion_to_drop("$img", &resident, &interim));
+    assert_eq!(marks.len(), 0);
+
     // A consumer that registered again keeps it past its rows.
     interim.insert("$img".to_owned());
-    marks.on_release("$img", false, &mut interim);
+    marks.on_release("$img", false, &resident, &mut interim);
     interim.insert("$img".to_owned());
     assert!(
         marks
@@ -1095,7 +1122,7 @@ fn a_quote_kept_for_an_interim_consumer_leaves_with_its_last_quoting_row() {
             .is_empty()
     );
     assert_eq!(
-        marks.on_release("$img", false, &mut interim),
+        marks.on_release("$img", false, &resident, &mut interim),
         ReplyQuoteReleaseAction::Clear
     );
     assert_eq!(marks.len(), 0);
@@ -1111,9 +1138,9 @@ fn release_marks_do_not_grow_with_quote_churn() {
     let mut interim = std::collections::HashSet::new();
     for index in 0..10_000 {
         let quoted = format!("$img{index}");
-        interim.insert(quoted.clone());
-        marks.on_release(&quoted, false, &mut interim);
         let resident = vec![quoting_row(&format!("$reply{index}"), &quoted)];
+        interim.insert(quoted.clone());
+        marks.on_release(&quoted, false, &resident, &mut interim);
         marks.sweep_kept_for_interim(&resident, &interim, &no_jobs);
         assert!(marks.len() <= 1, "index={index}");
     }
@@ -1131,8 +1158,9 @@ fn a_release_with_a_waiting_ticket_and_an_interim_registration_drops_a_late_comp
     use super::{ReplyQuoteReleaseAction, ReplyQuoteReleaseMarks};
     let mut marks = ReplyQuoteReleaseMarks::default();
     let mut interim = std::collections::HashSet::from(["$img".to_owned()]);
+    let resident = vec![quoting_row("$reply", "$img")];
     assert_eq!(
-        marks.on_release("$img", true, &mut interim),
+        marks.on_release("$img", true, &resident, &mut interim),
         ReplyQuoteReleaseAction::AwaitWorker
     );
     assert!(interim.is_empty(), "the registration is consumed");

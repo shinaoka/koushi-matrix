@@ -154,6 +154,18 @@ fn quoted_event_ids(resident_items: &[TimelineItem]) -> HashSet<&str> {
         .collect()
 }
 
+/// Whether any resident row quotes `quoted_event_id`, by either the reply
+/// relation or the projected quote.
+fn is_quoted_by_resident_row(resident_items: &[TimelineItem], quoted_event_id: &str) -> bool {
+    resident_items.iter().any(|item| {
+        item.in_reply_to_event_id.as_deref() == Some(quoted_event_id)
+            || item
+                .reply_quote
+                .as_ref()
+                .is_some_and(|quote| quote.event_id == quoted_event_id)
+    })
+}
+
 pub(super) struct MediaDownloadReady {
     download_state: TimelineMediaDownloadState,
     /// Opaque cache handle for Core state/events; the local path stays private.
@@ -478,23 +490,28 @@ pub(super) struct ReplyQuoteReleaseMarks {
 
 impl ReplyQuoteReleaseMarks {
     /// Decide a ledger `Release`. `jobs_waiting`: a display job ticket of the
-    /// quote still waits for its worker. `interim_consumers` is the actor's
-    /// interim registration set; a consumed registration leaves it.
+    /// quote still waits for its worker. `resident_items`: the actor's current
+    /// resident timeline rows. `interim_consumers` is the actor's interim
+    /// registration set; a consumed registration leaves it.
     pub(super) fn on_release(
         &mut self,
         quoted_event_id: &str,
         jobs_waiting: bool,
+        resident_items: &[TimelineItem],
         interim_consumers: &mut HashSet<String>,
     ) -> ReplyQuoteReleaseAction {
         if jobs_waiting {
             // An interim consumer that waits for the same worker has its
-            // registration consumed here, as on the path without a worker,
-            // and the quote is kept for it: the worker's completion publishes
-            // only while a resident row still quotes the event or the
-            // consumer registered again (`take_completion_to_drop`), and the
-            // post-batch sweep sees the kept quote. Without an interim
-            // consumer the worker's output is dropped.
-            if interim_consumers.remove(quoted_event_id) {
+            // registration consumed here, as on the path without a worker.
+            // While a resident row still quotes the event, the quote is kept
+            // for it: the worker's completion publishes only while a resident
+            // row still quotes the event or the consumer registered again
+            // (`take_completion_to_drop`), and the post-batch sweep sees the
+            // kept quote. Without an interim consumer — or once no resident
+            // row quotes the event — the worker's output is dropped.
+            if interim_consumers.remove(quoted_event_id)
+                && is_quoted_by_resident_row(resident_items, quoted_event_id)
+            {
                 self.kept_for_interim.insert(quoted_event_id.to_owned());
             } else {
                 self.released_while_running
@@ -502,7 +519,9 @@ impl ReplyQuoteReleaseMarks {
             }
             return ReplyQuoteReleaseAction::AwaitWorker;
         }
-        if interim_consumers.remove(quoted_event_id) {
+        if interim_consumers.remove(quoted_event_id)
+            && is_quoted_by_resident_row(resident_items, quoted_event_id)
+        {
             self.kept_for_interim.insert(quoted_event_id.to_owned());
             return ReplyQuoteReleaseAction::KeepForInterim;
         }
@@ -518,14 +537,17 @@ impl ReplyQuoteReleaseMarks {
     }
 
     /// The quote's worker, state and pin were dropped by another path (a
-    /// `Cancel` that aborted the worker, an invalidation).
-    pub(super) fn forget(&mut self, quoted_event_id: &str) {
-        self.released_while_running.remove(quoted_event_id);
-        self.kept_for_interim.remove(quoted_event_id);
+    /// `Cancel` that aborted the worker, an invalidation). Returns `true` if
+    /// any release mark was present.
+    pub(super) fn forget(&mut self, quoted_event_id: &str) -> bool {
+        let released = self.released_while_running.remove(quoted_event_id);
+        let kept = self.kept_for_interim.remove(quoted_event_id);
+        released || kept
     }
 
     /// A current worker of the quote completed: `true` when the quote was
     /// released while it ran, so its output must not be published.
+    #[cfg(test)]
     pub(super) fn take_released_completion(&mut self, quoted_event_id: &str) -> bool {
         self.released_while_running.remove(quoted_event_id)
     }
@@ -548,7 +570,7 @@ impl ReplyQuoteReleaseMarks {
         if !self.kept_for_interim.contains(quoted_event_id) {
             return false;
         }
-        let needed = quoted_event_ids(resident_items).contains(quoted_event_id)
+        let needed = is_quoted_by_resident_row(resident_items, quoted_event_id)
             || interim_consumers.contains(quoted_event_id);
         if !needed {
             self.kept_for_interim.remove(quoted_event_id);
@@ -1150,11 +1172,12 @@ impl TimelineActor {
                     return;
                 };
                 let ticket = tickets.remove(position);
-                let others_wait = !tickets.is_empty()
+                let tickets_emptied = tickets.is_empty();
+                let others_wait = !tickets_emptied
                     || self
                         .reply_quote_interim_consumers
                         .contains(&quoted_event_id);
-                if tickets.is_empty() {
+                if tickets_emptied {
                     self.reply_quote_display_jobs.remove(&quoted_event_id);
                 }
                 if !others_wait
@@ -1163,14 +1186,13 @@ impl TimelineActor {
                 {
                     task.abort();
                     // A release recorded while this worker ran ends here.
-                    if self
-                        .reply_quote_release_marks
-                        .take_released_completion(&quoted_event_id)
-                    {
+                    if self.reply_quote_release_marks.forget(&quoted_event_id) {
                         self.reply_quote_media_pins.release_event(&quoted_event_id);
                     }
                     self.emit_reply_quote_thumbnail_cleared(&quoted_event_id)
                         .await;
+                } else if tickets_emptied {
+                    self.clear_reply_quotes_kept_past_their_consumers().await;
                 }
                 ticket.complete(crate::display_demand::TaskOutcome::Cancelled);
             }
@@ -1193,14 +1215,19 @@ impl TimelineActor {
                 //
                 // A consumer outside the ledger (the composer's staged quote,
                 // the thread panel) keeps the state it requested through this
-                // release, exactly as before. Its request is consumed here,
-                // and the kept state is cleared once no resident row quotes
-                // the event and nothing requested it again (a consumer still
-                // showing the quote then requests it again: the renderer
-                // re-requests a cleared quote).
+                // release only while a resident row still quotes the event.
+                // Its request is consumed here: if no resident row quotes the
+                // event right now (e.g. the projection batch evicted the last
+                // quoting row before this `Release` arrived), the quote clears
+                // immediately without waiting for another committed batch;
+                // otherwise the post-batch sweep (`relay.rs`) clears it once
+                // the last quoting row leaves. A consumer still showing the
+                // quote then requests it again (the renderer re-requests a
+                // cleared quote).
                 match self.reply_quote_release_marks.on_release(
                     &quoted_event_id,
                     self.reply_quote_display_jobs.contains_key(&quoted_event_id),
+                    &self.navigation_items,
                     &mut self.reply_quote_interim_consumers,
                 ) {
                     ReplyQuoteReleaseAction::AwaitWorker
@@ -1354,6 +1381,8 @@ impl TimelineActor {
             .reply_quote_media_source(&quoted_event_id)
             .is_some_and(|current| current.has_same_source(&source));
         if !still_current {
+            self.reply_quote_release_marks.forget(&quoted_event_id);
+            self.reply_quote_media_pins.release_event(&quoted_event_id);
             self.emit_reply_quote_thumbnail_cleared(&quoted_event_id)
                 .await;
             self.settle_reply_quote_display_jobs(
