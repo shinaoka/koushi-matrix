@@ -3827,7 +3827,15 @@ renews after 20 s without an accepted replace and silently reopens an expired,
 retired or unknown view. Reply quotes are the migrated slot kind; the other
 rows of the migration table below keep their interim paths. Composer and
 thread-panel quotes still use `RequestReplyQuoteThumbnail` as interim
-consumers, which a release never drops. Until they migrate in stage 5, the
+consumers. A ledger release that finds one keeps the quote's state for it and
+consumes its registration; the kept state and pin then leave after the first
+committed batch in which no resident row quotes the event, unless the consumer
+requested it again or the ledger demands it again (a consumer still showing
+the quote re-requests a cleared one). A release that finds a ticket of a
+retiring job still waiting (one the ledger could not cancel) is recorded, and
+that worker's completion settles its tickets as cancelled and publishes and
+pins nothing, so the completion fence does not depend on cancellability
+(stage 5). Until they migrate in stage 5, the
 avatar bridge (which carries the row receipt-avatar stack) and link-preview
 images count only in the account's shared display task counter
 (`display_task_places.rs`): each fetch waits for a place under the combined
