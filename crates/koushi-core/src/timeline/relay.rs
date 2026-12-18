@@ -854,6 +854,9 @@ impl TimelineActor {
             return;
         };
         drop(thread_summary_commit_lease);
+        // #2545 stage 5: a quote kept for a consumed interim registration
+        // leaves with the last resident row quoting it.
+        self.clear_reply_quotes_kept_past_their_consumers().await;
         // #1259: the batch committed; if a root's room-side summary changed, read the
         // SDK thread cache for it and repaint the chip dot. Bounded to changed roots.
         self.refresh_thread_unread_counts(false).await;
