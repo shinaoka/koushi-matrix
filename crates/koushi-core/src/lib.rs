@@ -24,6 +24,8 @@ pub mod composer_draft_lifecycle;
 mod direct_message_classification;
 pub mod direct_operations;
 pub mod display_demand;
+pub mod display_demand_service;
+pub mod display_task_places;
 mod event_projection;
 pub mod executor;
 pub mod gif_provider;

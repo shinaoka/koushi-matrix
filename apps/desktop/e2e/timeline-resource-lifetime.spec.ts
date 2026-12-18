@@ -10,7 +10,7 @@ import {
 import { layoutBudgetItem } from "./support/roomSwitch";
 
 /**
- * #2545 stage 1 — "reproduce before changing code".
+ * #2545 — timeline resource lifetimes within one room.
  *
  * One room, one mounted shell, a real measured viewport and synthetic rows.
  * Two replies near the live edge quote the same image; three replies far up in
@@ -18,10 +18,11 @@ import { layoutBudgetItem } from "./support/roomSwitch";
  * issue's "First failing test to write" table and asserts every release point
  * while the shell is still mounted — never at global teardown.
  *
- * Expected failure: the current implementation requests quote thumbnails for
- * the whole resident projection, keeps a row's thumbnail attached while the row
- * sits in overscan, and reattaches a thumbnail state that landed while no row
- * consumed it. Every #2545 assertion is a named claim; preconditions are
+ * Stage 4 derives quote demand from the measured viewport through the display
+ * demand protocol (the harness answers it with a headless stand-in for Core),
+ * so the demand, overscan release and return claims hold. The remaining
+ * expected failure is the removed-row element retention claim. Every #2545
+ * assertion is a named claim; preconditions are
  * ordinary assertions. By default the test requires that exactly the claims in
  * `FAILING_ON_CURRENT_MAIN` fail (TODO(#2545)) and every other assertion holds,
  * so an unrelated failure is never absorbed and a claim that starts to hold
@@ -52,28 +53,7 @@ const EVERY_REMEMBERED_ELEMENT = "every remembered row element";
  * expected reproduction.
  */
 const FAILING_ON_CURRENT_MAIN: readonly (readonly [string, unknown])[] = [
-  [
-    "setup: no thumbnail request for quotes outside the mounted range",
-    // Every offscreen quote is requested exactly once (sorted).
-    [...OFFSCREEN_QUOTED_IDS].sort()
-  ],
-  ["transition 1: the row that left the viewport released its thumbnail image", THUMBNAIL_URL],
-  ["transition 2: the first reply no longer holds the thumbnail", THUMBNAIL_URL],
-  ["transition 2: the second reply no longer holds the thumbnail", THUMBNAIL_URL],
-  ["transition 3: no element of the removed rows survives GC", EVERY_REMEMBERED_ELEMENT],
-  [
-    "transition 5: the first reply does not reattach a thumbnail state published while it was unmounted",
-    STALE_THUMBNAIL_URL
-  ],
-  [
-    "transition 5: the second reply does not reattach a thumbnail state published while it was unmounted",
-    STALE_THUMBNAIL_URL
-  ],
-  [
-    "transition 5: the returning rows send a fresh thumbnail request",
-    // Shared-quote requests before and after the return: the one first-visit request only.
-    { beforeReturn: 1, afterReturn: 1 }
-  ]
+  ["transition 3: no element of the removed rows survives GC", EVERY_REMEMBERED_ELEMENT]
 ];
 
 /**

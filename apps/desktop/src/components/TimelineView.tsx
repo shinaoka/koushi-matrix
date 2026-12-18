@@ -69,13 +69,19 @@ import {
 } from "./timeline/TimelineEventProjection";
 export { timelineRowsArePurePrependForTests } from "./timeline/TimelineEventProjection";
 import {
+  allocateDisplayDemandPane,
+  DisplayDemandViewClient,
+  type DisplayDemandSlot
+} from "./timeline/displayDemandClient";
+import { displayRowIdentity, sameDisplayRows } from "./timeline/displayDemandSlots";
+import {
   buildTimelineHeightModel, calculateTimelineItemIndexRange, calculateTimelineVirtualRange,
   EMPTY_TIMELINE_ITEM_INDEX_RANGE, EMPTY_TIMELINE_RANGE, FOCUSED_TARGET_PLACEMENT_ATTEMPTS,
   freezeEstimatedItemHeight,
   timelineIndexAtOffset,
   timelineItemHeightAtIndex, timelineItemIndexInRange, timelineItemIndexRangeEquals,
   timelineLiveEdgeScrollTop, timelineRangeIncludingIndex, TIMELINE_ESTIMATED_ITEM_HEIGHT_PX,
-  virtualRangeEquals,
+  timelineVisibleItemRange, virtualRangeEquals,
   type TimelineItemIndexRange, type TimelineHeightModel, type TimelineScheduledFrame,
   type TimelineViewportMetrics, type TimelineViewportModel, type TimelineVirtualRangeState, type TimelineVirtualWindow
 } from "./timeline/TimelineViewportVirtualization";
@@ -388,6 +394,7 @@ const EMPTY_STRINGS: string[] = [];
 const NO_EXPANDED_NOTICE_GROUPS: ReadonlySet<string> = new Set();
 const EMPTY_TEXT_RANGES: TextRange[] = [];
 const EMPTY_RECEIPTS: LiveReadReceipt[] = [];
+const EMPTY_DISPLAY_ROWS: readonly TimelineDisplayRow[] = [];
 const EMPTY_PROFILE_USERS: Record<string, UserProfile> = {};
 const EMPTY_FORWARD_DESTINATIONS: readonly TimelineForwardDestination[] = [];
 const EMPTY_SEARCH_HIGHLIGHTS: Record<string, { snippet: string; ranges: TextRange[] }> = {};
@@ -696,6 +703,14 @@ export const TimelineView = memo(function TimelineView({
   const virtualRangeRef = useRef<TimelineVirtualRangeState>(EMPTY_TIMELINE_RANGE);
   const [linkPreviewRequestRange, setLinkPreviewRequestRange] =
     useState<TimelineItemIndexRange>(EMPTY_TIMELINE_ITEM_INDEX_RANGE);
+  // #2545: the rows of the measured viewport for the committed range, with a
+  // visible (non-zero) height. Display media demand derives from these rows
+  // only, never from the resident projection or the mounted overscan. A
+  // hidden pane or a zero-height viewport has none.
+  const [measuredVisibleRows, setMeasuredVisibleRows] =
+    useState<readonly TimelineDisplayRow[]>(EMPTY_DISPLAY_ROWS);
+  const measuredVisibleRowsRef = useRef<readonly TimelineDisplayRow[]>(EMPTY_DISPLAY_ROWS);
+  const zeroMeasuredRowIdsRef = useRef<ReadonlySet<string>>(new Set());
   const linkPreviewRequestRangeRef = useRef<TimelineItemIndexRange>(
     EMPTY_TIMELINE_ITEM_INDEX_RANGE
   );
@@ -1655,6 +1670,12 @@ export const TimelineView = memo(function TimelineView({
       const list = listRef.current;
       const listWidth = list?.clientWidth ?? 0;
       if (list) {
+        // #2545: rows the DOM laid out at zero height have no visible area. The
+        // height cache keeps their estimate (a zero rect may mean "no layout at
+        // all"), so the demand side tracks them here — only when the same pass
+        // measured some row with a real height, i.e. layout exists.
+        const zeroMeasured = new Set<string>();
+        let laidOut = false;
         for (const node of Array.from(list.querySelectorAll<HTMLElement>(".timeline-item-frame"))) {
           const domId =
             node.dataset["frameItemId"] ??
@@ -1667,11 +1688,18 @@ export const TimelineView = memo(function TimelineView({
           if (!row) {
             continue;
           }
-          if (rowHeights.record(row, node.getBoundingClientRect().height, listWidth)) {
+          const measuredHeight = node.getBoundingClientRect().height;
+          if (measuredHeight > 0) {
+            laidOut = true;
+          } else {
+            zeroMeasured.add(row.row_id);
+          }
+          if (rowHeights.record(row, measuredHeight, listWidth)) {
             changedRows += 1;
           }
         }
         mountedItemDomIdsRef.current = mountedDomIds;
+        zeroMeasuredRowIdsRef.current = laidOut ? zeroMeasured : new Set();
       } else {
         for (const domId of mountedItemDomIdsRef.current) {
           mountedDomIds.add(domId);
@@ -2277,6 +2305,9 @@ export const TimelineView = memo(function TimelineView({
     lastPersistedViewportAnchorSignatureRef.current = null;
     linkPreviewRequestRangeRef.current = EMPTY_TIMELINE_ITEM_INDEX_RANGE;
     setLinkPreviewRequestRange(EMPTY_TIMELINE_ITEM_INDEX_RANGE);
+    measuredVisibleRowsRef.current = EMPTY_DISPLAY_ROWS;
+    zeroMeasuredRowIdsRef.current = new Set();
+    setMeasuredVisibleRows(EMPTY_DISPLAY_ROWS);
   }, [
     advanceViewportEpoch,
     resetActiveMeasurementDeferral,
@@ -2320,6 +2351,9 @@ export const TimelineView = memo(function TimelineView({
     viewportTransactionRef.current.invalidate("key");
     linkPreviewRequestRangeRef.current = EMPTY_TIMELINE_ITEM_INDEX_RANGE;
     setLinkPreviewRequestRange(EMPTY_TIMELINE_ITEM_INDEX_RANGE);
+    measuredVisibleRowsRef.current = EMPTY_DISPLAY_ROWS;
+    zeroMeasuredRowIdsRef.current = new Set();
+    setMeasuredVisibleRows(EMPTY_DISPLAY_ROWS);
     roomScrollAnchorRestorePendingRef.current = false;
     suppressScrollAnchorCaptureRef.current = false;
     viewportIntentRef.current =
@@ -2655,6 +2689,39 @@ export const TimelineView = memo(function TimelineView({
         linkPreviewRequestRangeRef.current = nextLinkPreviewRequestRange;
         setLinkPreviewRequestRange(nextLinkPreviewRequestRange);
       }
+      // #2545: the measured visible rows of this commit, recomputed whenever
+      // the visible boundaries move, even when the mounted range does not.
+      const visibleItemRange = timelineVisibleItemRange(
+        timelineHeightModel,
+        metrics,
+        visibleRows.length
+      );
+      const nextMeasuredVisibleRows: TimelineDisplayRow[] = [];
+      for (
+        let index = visibleItemRange.startIndex;
+        index < visibleItemRange.endIndex;
+        index += 1
+      ) {
+        const row = visibleRows[index];
+        const height =
+          (timelineHeightModel.offsets[index + 1] ?? 0) - (timelineHeightModel.offsets[index] ?? 0);
+        // Only rows the DOM has measured count: an estimated height is not a
+        // measured viewport, and a row laid out at zero has no visible area.
+        if (
+          row &&
+          height > 0 &&
+          rowHeightCacheRef.current?.heightFor(row) !== undefined &&
+          !zeroMeasuredRowIdsRef.current.has(row.row_id)
+        ) {
+          nextMeasuredVisibleRows.push(row);
+        }
+      }
+      if (!sameDisplayRows(measuredVisibleRowsRef.current, nextMeasuredVisibleRows)) {
+        const committed =
+          nextMeasuredVisibleRows.length === 0 ? EMPTY_DISPLAY_ROWS : nextMeasuredVisibleRows;
+        measuredVisibleRowsRef.current = committed;
+        setMeasuredVisibleRows(committed);
+      }
 
       const next = timelineRangeIncludingIndex(
         timelineHeightModel,
@@ -2853,15 +2920,71 @@ export const TimelineView = memo(function TimelineView({
       });
     }
   }, [mediaDownloads, roomId, sideEffectItems, transport]);
-  useEffect(() => {
-    // Quote thumbnails are demand-driven from the measured viewport, not the
-    // larger render window.
-    for (const row of visibleRows) {
+  // #2545 stage 4: the reply-quote slots of the measured viewport, in
+  // viewport order: rows that are both visible (measured, non-zero height) and
+  // mounted. A resident or overscan-only row is not a consumer, and its quote
+  // keeps a same-size placeholder with no attached source.
+  const visibleQuoteSlots = useMemo(() => {
+    const mounted = new Set(virtualWindow.items.map((row) => row.row_id));
+    const slots: DisplayDemandSlot[] = [];
+    const rows = new Set<string>();
+    for (const row of measuredVisibleRows) {
       const quote = row.item.reply_quote;
-      if (!quote || !replyQuoteHasThumbnail(quote)) {
+      if (!mounted.has(row.row_id) || !quote || !replyQuoteHasThumbnail(quote)) {
         continue;
       }
-      const quotedEventId = quote.event_id;
+      rows.add(row.row_id);
+      slots.push({
+        row: displayRowIdentity(row.item.id),
+        slot: "quote",
+        sourceEventId: quote.event_id,
+        sourceRevision: quote.media?.source_revision ?? 0,
+        purpose: "quoteThumbnail"
+      });
+    }
+    return { slots, rows };
+  }, [measuredVisibleRows, virtualWindow.items]);
+  // One display demand view per pane instance and exact timeline generation.
+  // Core releases a quote's thumbnail state when its last grant goes.
+  const displayDemandPort = transport.displayDemand;
+  const displayDemandPaneRef = useRef<string | null>(null);
+  displayDemandPaneRef.current ??= allocateDisplayDemandPane();
+  const displayDemandActorGeneration = timelineKeyState?.actorGeneration ?? 0;
+  const hasTimelineProjection = timelineKeyState != null;
+  const [displayDemandClient, setDisplayDemandClient] =
+    useState<DisplayDemandViewClient | null>(null);
+  useEffect(() => {
+    if (!displayDemandPort || !hasTimelineProjection) {
+      setDisplayDemandClient(null);
+      return;
+    }
+    const client = new DisplayDemandViewClient({
+      port: displayDemandPort,
+      pane: displayDemandPaneRef.current!,
+      timelineKey: timelineKeyRef.current,
+      actorGeneration: displayDemandActorGeneration,
+      timelineGeneration: generation
+    });
+    setDisplayDemandClient(client);
+    return () => client.dispose();
+  }, [
+    displayDemandActorGeneration,
+    displayDemandPort,
+    generation,
+    hasTimelineProjection,
+    timelineKeyHash
+  ]);
+  useEffect(() => {
+    displayDemandClient?.setSlots(visibleQuoteSlots.slots);
+  }, [displayDemandClient, visibleQuoteSlots]);
+  useEffect(() => {
+    // Interim path for a transport without display demand (browser fake,
+    // tests): the same visible slots, requested once per quoted event.
+    if (displayDemandPort) {
+      return;
+    }
+    for (const slot of visibleQuoteSlots.slots) {
+      const quotedEventId = slot.sourceEventId;
       const thumbnailState = replyQuoteThumbnails[quotedEventId];
       if (
         thumbnailState?.kind === "ready" ||
@@ -2886,7 +3009,7 @@ export const TimelineView = memo(function TimelineView({
           requestedReplyQuoteThumbnailIdsRef.current.delete(quotedEventId);
         });
     }
-  }, [replyQuoteThumbnails, roomId, timelineKey, transport, visibleRows]);
+  }, [displayDemandPort, replyQuoteThumbnails, roomId, timelineKey, transport, visibleQuoteSlots]);
   // Issue #1255: each timeline reads receipts from its own scope. The timeline
   // key is authoritative, so a focused permalink on a thread reply reads its
   // focused scope and never the thread root's.
@@ -5061,7 +5184,11 @@ export const TimelineView = memo(function TimelineView({
                 showThreadSummary={presentationContext !== "thread"}
                 mediaDownload={contentEventId ? mediaDownloads[contentEventId] : undefined}
                 replyQuoteThumbnail={
-                  item.reply_quote ? replyQuoteThumbnails[item.reply_quote.event_id] : undefined
+                  // #2545: only a visible quoting slot attaches the thumbnail;
+                  // an overscan row keeps the same-size placeholder.
+                  item.reply_quote && visibleQuoteSlots.rows.has(row.row_id)
+                    ? replyQuoteThumbnails[item.reply_quote.event_id]
+                    : undefined
                 }
                 onOpenQuotedMedia={openQuotedMedia}
                 receipts={

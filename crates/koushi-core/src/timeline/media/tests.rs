@@ -375,7 +375,7 @@ async fn one_reply_quote_thumbnail_fetch_is_shared_by_every_reply_to_the_picture
     ));
     // The first reply starts the fetch; the second reply to the same picture
     // sees the worker in the task map and coalesces into it.
-    tasks.insert(picture.to_owned(), super::executor::spawn(async {}));
+    tasks.insert(picture.to_owned(), (0, super::executor::spawn(async {})));
     assert!(super::reply_quote_thumbnail_fetch_is_pending(
         &tasks, picture
     ));
@@ -383,6 +383,37 @@ async fn one_reply_quote_thumbnail_fetch_is_shared_by_every_reply_to_the_picture
     tasks.remove(picture);
     assert!(!super::reply_quote_thumbnail_fetch_is_pending(
         &tasks, picture
+    ));
+}
+
+/// PR #2563 audit: a completion already queued when a `Cancel`, `Release` or
+/// invalidation removed its worker (or a later worker replaced it) is stale,
+/// so it publishes nothing and holds no pin.
+#[tokio::test]
+async fn a_reply_quote_completion_after_its_worker_was_removed_is_stale() {
+    let mut tasks = std::collections::HashMap::new();
+    let picture = "$picture:example.invalid";
+
+    tasks.insert(picture.to_owned(), (0, super::executor::spawn(async {})));
+    assert!(super::reply_quote_thumbnail_completion_is_current(
+        &tasks, picture, 0
+    ));
+
+    // `Cancel` / `Release` removed and aborted worker 0 before its queued
+    // completion ran.
+    tasks.remove(picture);
+    assert!(!super::reply_quote_thumbnail_completion_is_current(
+        &tasks, picture, 0
+    ));
+
+    // A later demand started worker 1: worker 0's completion still never
+    // answers for it, and worker 1's does.
+    tasks.insert(picture.to_owned(), (1, super::executor::spawn(async {})));
+    assert!(!super::reply_quote_thumbnail_completion_is_current(
+        &tasks, picture, 0
+    ));
+    assert!(super::reply_quote_thumbnail_completion_is_current(
+        &tasks, picture, 1
     ));
 }
 
@@ -412,6 +443,7 @@ fn a_resident_or_off_window_original_resolves_to_its_private_source() {
             width: Some(640),
             height: Some(480),
             has_thumbnail_source: false,
+            source_revision: 0,
         }),
         permalink: None,
         can_open: false,

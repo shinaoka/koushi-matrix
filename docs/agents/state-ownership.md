@@ -90,6 +90,16 @@ update procedures (this section owns those procedures):
   the update variable. The update run writes the artifact and returns before
   the equality assertion; it is not verification by itself.
 
+A display demand DTO change (`koushi-protocol`'s `display_demand` module, the
+#2545 view, demand and media-handle commands) changes three mirrors in the same
+PR: the Rust DTOs, `apps/desktop/src/domain/displayDemand.ts` and the
+`displayDemand` port of `tauriTimelineTransport.ts`, plus the headless stand-in
+`apps/desktop/src/test/fakeDisplayDemandCore.ts`. Regenerate
+`apps/desktop/src/domain/displayDemand.generated.json` with
+`UPDATE_DISPLAY_DEMAND_GOLDEN=1 cargo test -p koushi-desktop --lib display_demand_wire_format_matches_checked_in_contract_artifact`,
+then follow the same inspect-and-rerun procedure; `displayDemandWire.test.ts`
+checks the TypeScript literals against it.
+
 An `ActivityState` shape or Activity projection/resolution change also affects
 `apps/desktop/e2e/fixtures/activity-resolution-states.generated.json`, the
 Rust-produced Activity states the `activity-resolution-states.spec.ts` renderer

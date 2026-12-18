@@ -710,6 +710,9 @@ impl AccountActor {
             .load(std::sync::atomic::Ordering::Acquire);
         let semaphore = self.avatar_download_semaphore.clone();
         let account_work = self.account_work.clone();
+        let places = crate::display_task_places::DisplayTaskPlaces::for_account(
+            session.info.user_id.as_str(),
+        );
         let tx = self.self_tx.clone();
         let mxc_uri_clone = mxc_uri;
         let abort_key = mxc_uri_clone.clone();
@@ -721,6 +724,12 @@ impl AccountActor {
                 .acquire(crate::account_work::AccountWorkKind::MediaPrefetch)
                 .await;
             let _permit = semaphore.acquire().await;
+            // #2545 stage 4 (owner decision 4): the avatar bridge, which also
+            // carries the row receipt-avatar stack, counts in the account's
+            // shared display task counter. It holds no grant or pinned bytes;
+            // the place is held only while the fetch runs and is released
+            // when the task ends or is aborted.
+            let _display_place = places.acquire().await;
             let thumbnail = retry_avatar_thumbnail_fetch(|| {
                 download_avatar_thumbnail(&session, &mxc_uri_clone)
             })

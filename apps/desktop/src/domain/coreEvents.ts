@@ -965,6 +965,12 @@ export interface ReplyQuoteMedia {
   width?: number | null;
   height?: number | null;
   has_thumbnail_source?: boolean;
+  /**
+   * #2545: the quoted media source's revision (a stable digest Core projects;
+   * an edit that replaces the media changes it). The renderer names it in its
+   * display demand.
+   */
+  source_revision?: number;
 }
 
 export type ReplyQuoteState =

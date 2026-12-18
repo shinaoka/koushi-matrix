@@ -625,6 +625,7 @@ fn image_quote(event_id: &str, body: Option<&str>) -> ReplyQuote {
         width: Some(640),
         height: Some(480),
         has_thumbnail_source: false,
+        source_revision: 0,
     });
     quote
 }
@@ -740,6 +741,7 @@ fn a_loaded_lookup_keeps_the_media_source_it_resolved() {
             width: Some(640),
             height: Some(480),
             has_thumbnail_source: false,
+            source_revision: 0,
         }),
     });
     hydration.complete(ORIGINAL, 1, OriginalLookupOutcome::Loaded(loaded));

@@ -3050,19 +3050,27 @@ fn reply_quote_media_from_timeline_media(media: &TimelineMedia) -> ReplyQuoteMed
         width: media.width,
         height: media.height,
         has_thumbnail_source: media.thumbnail.is_some(),
+        source_revision: crate::display_demand::display_source_revision(&media.source.mxc_uri),
     }
 }
 
 fn reply_quote_media_from_sticker(
     info: &matrix_sdk::ruma::events::room::ImageInfo,
     body: &str,
+    source: &matrix_sdk::ruma::events::sticker::StickerMediaSource,
 ) -> ReplyQuoteMedia {
+    let identity = match source {
+        matrix_sdk::ruma::events::sticker::StickerMediaSource::Plain(uri) => uri.as_str(),
+        matrix_sdk::ruma::events::sticker::StickerMediaSource::Encrypted(file) => file.url.as_str(),
+        _ => "",
+    };
     ReplyQuoteMedia {
         kind: ReplyQuoteMediaKind::Sticker,
         animated: is_animated_media(info.mimetype.as_deref(), body),
         width: uint_to_u64(info.width.as_ref()),
         height: uint_to_u64(info.height.as_ref()),
         has_thumbnail_source: info.thumbnail_source.is_some(),
+        source_revision: crate::display_demand::display_source_revision(identity),
     }
 }
 
@@ -4402,7 +4410,8 @@ pub(super) fn raw_event_reply_quote_media(
             >(content)
             .ok()?;
             let entry = private_media_entry_from_sticker_content(&sticker);
-            let media = reply_quote_media_from_sticker(&sticker.info, &sticker.body);
+            let media =
+                reply_quote_media_from_sticker(&sticker.info, &sticker.body, &sticker.source);
             Some((entry, media))
         }
         _ => None,
@@ -4416,6 +4425,7 @@ pub(super) fn reply_quote_media_from_content(
         return Some(reply_quote_media_from_sticker(
             &sticker.content().info,
             &sticker.content().body,
+            &sticker.content().source,
         ));
     }
     let message = content.as_message()?;

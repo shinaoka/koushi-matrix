@@ -214,6 +214,8 @@ pub(crate) enum AccountMessage {
         room_id: Option<String>,
         completed: oneshot::Sender<crate::room::HistoryKeyRecoveryDiagnostics>,
     },
+    /// #2545 stage 4: display demand tasks, forwarded to the timeline manager.
+    DisplayExecutor(Vec<crate::display_demand_service::QuoteExecutorCommand>),
     ReadReceiptWindow {
         source: koushi_protocol::view::ReceiptSourceRef,
         start: u64,
@@ -962,6 +964,12 @@ pub struct AccountActorHandle {
     residency_room_operation_reached_count: Arc<AtomicUsize>,
     native_artifacts: Arc<dyn NativeArtifactPort>,
     account_work: crate::account_work::AccountWorkScheduler,
+}
+
+impl crate::display_demand_service::DisplayExecutorPort for AccountActorHandle {
+    async fn dispatch(&self, commands: Vec<crate::display_demand_service::QuoteExecutorCommand>) {
+        let _ = self.send(AccountMessage::DisplayExecutor(commands)).await;
+    }
 }
 
 impl AccountActorHandle {
@@ -2227,6 +2235,13 @@ impl AccountActor {
                             .collect();
                         let _ = self.action_tx.send(failures).await;
                     }
+                }
+                AccountMessage::DisplayExecutor(commands) => {
+                    let _ = Box::pin(
+                        self.timeline_manager
+                            .send(crate::timeline::TimelineMessage::DisplayExecutor(commands)),
+                    )
+                    .await;
                 }
                 AccountMessage::ReadReceiptWindow {
                     source,

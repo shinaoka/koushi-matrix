@@ -399,10 +399,24 @@ fn io_error_kind_token(kind: std::io::ErrorKind) -> &'static str {
 }
 
 fn reply_quote_thumbnail_fetch_is_pending(
-    tasks: &HashMap<String, executor::JoinHandle<()>>,
+    tasks: &HashMap<String, (u64, executor::JoinHandle<()>)>,
     quoted_event_id: &str,
 ) -> bool {
     tasks.contains_key(quoted_event_id)
+}
+
+/// #2545 stage 4: whether a reply-quote worker's completion is current: the
+/// map still holds the worker `task` for the quote. A worker removed by a
+/// `Cancel`, `Release` or invalidation (or replaced by a later one) while its
+/// completion was queued is stale.
+fn reply_quote_thumbnail_completion_is_current(
+    tasks: &HashMap<String, (u64, executor::JoinHandle<()>)>,
+    quoted_event_id: &str,
+    task: u64,
+) -> bool {
+    tasks
+        .get(quoted_event_id)
+        .is_some_and(|(current, _)| *current == task)
 }
 
 /// Resolve a quoted original's private source: resident rows use
@@ -867,6 +881,8 @@ impl TimelineActor {
         let actor_tx = self.msg_tx.clone();
         let quoted_event_id_for_task = quoted_event_id.clone();
         let source = entry.clone();
+        let task_id = self.next_reply_quote_thumbnail_task;
+        self.next_reply_quote_thumbnail_task += 1;
         let task = executor::spawn(async move {
             let outcome = Self::download_media_for(
                 session,
@@ -882,21 +898,136 @@ impl TimelineActor {
                 .send(TimelineActorMessage::ReplyQuoteThumbnailFinished {
                     request_id,
                     quoted_event_id: quoted_event_id_for_task,
+                    task: task_id,
                     source,
                     outcome,
                 })
                 .await;
         });
         self.reply_quote_thumbnail_tasks
-            .insert(quoted_event_id, task);
+            .insert(quoted_event_id, (task_id, task));
+    }
+
+    /// #2545 stage 4: report every display demand job waiting for this
+    /// quote's download.
+    fn settle_reply_quote_display_jobs(
+        &mut self,
+        quoted_event_id: &str,
+        outcome: crate::display_demand::TaskOutcome,
+    ) {
+        for ticket in self
+            .reply_quote_display_jobs
+            .remove(quoted_event_id)
+            .unwrap_or_default()
+        {
+            ticket.complete(outcome.clone());
+        }
+    }
+
+    /// #2545 stage 4: a reply-quote task of the display demand ledger. The
+    /// task is this actor's existing quote download; the ledger decides when
+    /// it starts, is cancelled and when the quote's state is released.
+    pub(super) async fn handle_display_executor(
+        &mut self,
+        command: crate::display_demand_service::QuoteExecutorCommand,
+    ) {
+        use crate::display_demand_service::QuoteExecutorCommand;
+        // Internal requests carry no renderer request identity.
+        let request_id = RequestId {
+            connection_id: koushi_protocol::ids::RuntimeConnectionId(0),
+            sequence: 0,
+        };
+        match command {
+            QuoteExecutorCommand::Start {
+                quoted_event_id,
+                ticket,
+                ..
+            } => {
+                self.reply_quote_display_jobs
+                    .entry(quoted_event_id.clone())
+                    .or_default()
+                    .push(ticket);
+                // Settles the ticket on every path: a cached file, a failure,
+                // a running download it joins, or a new download.
+                self.handle_request_reply_quote_thumbnail(request_id, quoted_event_id)
+                    .await;
+            }
+            QuoteExecutorCommand::Cancel {
+                quoted_event_id,
+                job,
+                ..
+            } => {
+                let Some(tickets) = self.reply_quote_display_jobs.get_mut(&quoted_event_id) else {
+                    return;
+                };
+                let Some(position) = tickets.iter().position(|ticket| ticket.job() == job) else {
+                    return;
+                };
+                let ticket = tickets.remove(position);
+                let others_wait = !tickets.is_empty()
+                    || self
+                        .reply_quote_interim_consumers
+                        .contains(&quoted_event_id);
+                if tickets.is_empty() {
+                    self.reply_quote_display_jobs.remove(&quoted_event_id);
+                }
+                if !others_wait
+                    && let Some((_, task)) =
+                        self.reply_quote_thumbnail_tasks.remove(&quoted_event_id)
+                {
+                    task.abort();
+                    self.emit_reply_quote_thumbnail_cleared(&quoted_event_id)
+                        .await;
+                }
+                ticket.complete(crate::display_demand::TaskOutcome::Cancelled);
+            }
+            QuoteExecutorCommand::Republish {
+                quoted_event_id, ..
+            } => {
+                self.handle_request_reply_quote_thumbnail(request_id, quoted_event_id)
+                    .await;
+            }
+            QuoteExecutorCommand::Release {
+                quoted_event_id, ..
+            } => {
+                // A ticket of a later start still waits: the quote is
+                // demanded again.
+                if self.reply_quote_display_jobs.contains_key(&quoted_event_id) {
+                    return;
+                }
+                // A consumer outside the ledger (the composer's staged quote,
+                // the thread panel) keeps the state it requested through this
+                // release, exactly as before. Its request is consumed here:
+                // the next release clears the state, and a consumer still
+                // showing the quote then requests it again (the renderer
+                // re-requests a cleared quote), so the set never holds an
+                // event forever.
+                if self.reply_quote_interim_consumers.remove(&quoted_event_id) {
+                    return;
+                }
+                if let Some((_, task)) = self.reply_quote_thumbnail_tasks.remove(&quoted_event_id) {
+                    task.abort();
+                }
+                self.reply_quote_media_pins.release_event(&quoted_event_id);
+                self.emit_reply_quote_thumbnail_cleared(&quoted_event_id)
+                    .await;
+            }
+        }
     }
 
     /// #1769: an edit that replaces the quoted media must not leave an old
     /// cached file or published thumbnail answering the new source.
     pub(super) async fn invalidate_reply_quote_thumbnail(&mut self, quoted_event_id: &str) {
-        if let Some(task) = self.reply_quote_thumbnail_tasks.remove(quoted_event_id) {
+        // The cleared state makes an interim consumer request the new source
+        // again, which registers it again.
+        self.reply_quote_interim_consumers.remove(quoted_event_id);
+        if let Some((_, task)) = self.reply_quote_thumbnail_tasks.remove(quoted_event_id) {
             task.abort();
         }
+        self.settle_reply_quote_display_jobs(
+            quoted_event_id,
+            crate::display_demand::TaskOutcome::Cancelled,
+        );
         self.emit_reply_quote_thumbnail_cleared(quoted_event_id)
             .await;
         if let Some(data_dir) = self.data_dir.clone() {
@@ -934,9 +1065,22 @@ impl TimelineActor {
         &mut self,
         request_id: RequestId,
         quoted_event_id: String,
+        task: u64,
         source: PrivateMediaEntry,
         outcome: MediaDownloadOutcome,
     ) {
+        // A completion queued before a `Cancel`, `Release` or invalidation
+        // removed (and aborted) its worker is stale: the one that removed it
+        // already cleared the quote's state and settled its tickets, and a
+        // later worker of the same quote (with its own tickets) may be
+        // running. It neither publishes, holds a pin nor settles a ticket.
+        if !reply_quote_thumbnail_completion_is_current(
+            &self.reply_quote_thumbnail_tasks,
+            &quoted_event_id,
+            task,
+        ) {
+            return;
+        }
         self.reply_quote_thumbnail_tasks.remove(&quoted_event_id);
         let still_current = self
             .reply_quote_media_source(&quoted_event_id)
@@ -944,6 +1088,10 @@ impl TimelineActor {
         if !still_current {
             self.emit_reply_quote_thumbnail_cleared(&quoted_event_id)
                 .await;
+            self.settle_reply_quote_display_jobs(
+                &quoted_event_id,
+                crate::display_demand::TaskOutcome::Cancelled,
+            );
             return;
         }
         match outcome {
@@ -974,6 +1122,13 @@ impl TimelineActor {
         ready: MediaDownloadReady,
     ) {
         self.reply_quote_media_pins.hold(quoted_event_id, ready.pin);
+        self.settle_reply_quote_display_jobs(
+            quoted_event_id,
+            crate::display_demand::TaskOutcome::Published {
+                bytes: ready.byte_count,
+                digest: crate::display_demand::display_source_revision(&ready.source_ref),
+            },
+        );
         self.emit(CoreEvent::Timeline(TimelineEvent::MediaDownloadCompleted {
             request_id,
             key: self.key.clone(),
@@ -993,11 +1148,15 @@ impl TimelineActor {
     }
 
     async fn emit_reply_quote_thumbnail_failed(
-        &self,
+        &mut self,
         request_id: RequestId,
         quoted_event_id: &str,
         kind: TimelineFailureKind,
     ) {
+        self.settle_reply_quote_display_jobs(
+            quoted_event_id,
+            crate::display_demand::TaskOutcome::Failed,
+        );
         self.emit(CoreEvent::Timeline(TimelineEvent::MediaDownloadFailed {
             request_id,
             key: self.key.clone(),

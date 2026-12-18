@@ -1,0 +1,144 @@
+{
+  "bounds": {
+    "timeline_demand_set_entries_max": 256,
+    "timeline_demand_view_expiry_ms": 60000
+  },
+  "closeDisplayView": {
+    "view": "5"
+  },
+  "closeMediaHandle": {
+    "handle": "10"
+  },
+  "errors": [
+    "viewCapacity",
+    "paneViewExists",
+    "viewRetired",
+    "unknownView",
+    "staleGeneration",
+    "staleRevision",
+    "conflictingRevision",
+    "demandSetTooLarge",
+    "sessionRetired"
+  ],
+  "handleOpened": {
+    "handle": "10",
+    "kind": "handle",
+    "preview_pinned": true
+  },
+  "handleUnavailable": {
+    "kind": "unavailable",
+    "validity": "redacted"
+  },
+  "openDisplayView": {
+    "actor_generation": "3",
+    "connection": "1",
+    "pane": "2",
+    "timeline": {
+      "account_key": "@member1:example.invalid",
+      "kind": {
+        "Room": {
+          "room_id": "!room:example.invalid"
+        }
+      }
+    },
+    "timeline_generation": "4"
+  },
+  "openMediaHandleExplicit": {
+    "origin": {
+      "kind": "explicit"
+    },
+    "source_event_id": "$quoted:example.invalid",
+    "source_revision": "8"
+  },
+  "openMediaHandleFromRow": {
+    "origin": {
+      "attachment": "7",
+      "kind": "row",
+      "slot": {
+        "row": "$row:example.invalid",
+        "slot": "quote"
+      },
+      "view": "5"
+    },
+    "source_event_id": "$quoted:example.invalid",
+    "source_revision": "8"
+  },
+  "openViewAccepted": {
+    "kind": "accepted",
+    "value": "5"
+  },
+  "openViewRefused": {
+    "error": "viewCapacity",
+    "kind": "refused"
+  },
+  "purposes": [
+    "inlineMedia",
+    "quoteThumbnail",
+    "avatar",
+    "linkPreview",
+    "receiptImage",
+    "filePreview"
+  ],
+  "rendererConnection": "18446744073709551615",
+  "renewAccepted": {
+    "kind": "accepted",
+    "value": null
+  },
+  "renewDisplayView": {
+    "view": "5"
+  },
+  "replaceAccepted": {
+    "kind": "accepted",
+    "value": {
+      "refused": [
+        {
+          "refusal": {
+            "kind": "invalid",
+            "validity": "unknown"
+          },
+          "slot": {
+            "row": "$row:example.invalid",
+            "slot": "quote"
+          }
+        },
+        {
+          "refusal": {
+            "kind": "duplicateSlot"
+          },
+          "slot": {
+            "row": "$row:example.invalid",
+            "slot": "quote"
+          }
+        }
+      ],
+      "replayed": false,
+      "revision": "6",
+      "view": "5"
+    }
+  },
+  "replaceDisplayDemand": {
+    "actor_generation": "3",
+    "entries": [
+      {
+        "attachment": "7",
+        "purpose": "quoteThumbnail",
+        "slot": {
+          "row": "$row:example.invalid",
+          "slot": "quote"
+        },
+        "source_event_id": "$quoted:example.invalid",
+        "source_revision": "9007199254740991"
+      }
+    ],
+    "revision": "6",
+    "timeline_generation": "4",
+    "view": "5"
+  },
+  "validities": [
+    "valid",
+    "redacted",
+    "replaced",
+    "unauthorized",
+    "unknown"
+  ]
+}

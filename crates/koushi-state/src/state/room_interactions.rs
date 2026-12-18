@@ -120,6 +120,11 @@ pub struct ReplyQuoteMedia {
     pub height: Option<u64>,
     #[serde(default)]
     pub has_thumbnail_source: bool,
+    /// #2545: the quoted media source's revision, a stable digest of its
+    /// source identity that changes when an edit replaces the media. The
+    /// renderer names it in its display demand; it reveals no MXC URI.
+    #[serde(default)]
+    pub source_revision: u64,
 }
 
 impl fmt::Debug for ReplyQuote {

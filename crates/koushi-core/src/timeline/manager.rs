@@ -261,6 +261,10 @@ fn classify_thread_backfill_error(
 
 /// Messages routed to the `TimelineManagerActor`.
 pub(crate) enum TimelineMessage {
+    /// #2545 stage 4: display demand tasks for the actors of their timelines.
+    /// A command for a timeline without an actor is dropped; a dropped start
+    /// reports its job cancelled.
+    DisplayExecutor(Vec<crate::display_demand_service::QuoteExecutorCommand>),
     RoomReadAcknowledged {
         room_id: String,
         event_id: String,
@@ -1164,6 +1168,16 @@ impl TimelineManagerActor {
                 }
                 TimelineMessage::BindHistoryRecovery(tx) => {
                     self.history_recovery = Some(tx);
+                }
+                TimelineMessage::DisplayExecutor(commands) => {
+                    for command in commands {
+                        if let Some(handle) = self.timelines.get(command.key()) {
+                            let _ = Box::pin(
+                                handle.send(TimelineActorMessage::DisplayExecutor(command)),
+                            )
+                            .await;
+                        }
+                    }
                 }
                 TimelineMessage::ReadReceiptWindow {
                     source,

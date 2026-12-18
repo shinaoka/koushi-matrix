@@ -21,6 +21,7 @@ import {
   KEY,
   baseTransport,
   message,
+  mockMeasuredViewport,
   navigationSnapshot
 } from "./timelineViewTestSupport";
 
@@ -714,6 +715,11 @@ describe("TimelineView", () => {
         />
       </TimelineStoreContext.Provider>
     );
+    // Both replies are in the measured viewport (#2545).
+    mockMeasuredViewport({
+      "$image-reply-a": { top: 0, height: 120 },
+      "$image-reply-b": { top: 120, height: 120 }
+    });
     const { rerender } = render(view({}));
     await waitFor(() =>
       expect(requestThumbnail).toHaveBeenCalledTimes(1)
@@ -794,6 +800,7 @@ describe("TimelineView", () => {
         />
       </TimelineStoreContext.Provider>
     );
+    mockMeasuredViewport({ "$placeholder-reply": { top: 0, height: 120 } });
     const { rerender } = render(view("pending"));
     let slot = screen.getByRole("button", { name: "Open image from Alice" });
     expect(slot.getAttribute("data-thumbnail-state")).toBe("pending");

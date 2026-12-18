@@ -20,6 +20,12 @@ import type {
   TimelineKey
 } from "../domain/coreEvents";
 import type { ComposerDocument, TimelineScrollAnchor } from "../domain/types";
+import type {
+  DecimalId,
+  DisplayDemandReply,
+  OpenMediaHandleOutcome,
+  ReplaceAck
+} from "../domain/displayDemand";
 
 let tauriCoreEventListenerReady: Promise<void> = Promise.resolve();
 
@@ -161,6 +167,20 @@ export function createTauriTimelineTransport(accountTabId?: string): TimelineTra
         quotedEventId,
         timelineKey
       });
+    },
+    displayDemand: {
+      beginRendererConnection: () =>
+        invokeAccount<DecimalId>("begin_display_renderer_connection"),
+      openView: (request) =>
+        invokeAccount<DisplayDemandReply<DecimalId>>("open_display_view", { request }),
+      replace: (request) =>
+        invokeAccount<DisplayDemandReply<ReplaceAck>>("replace_display_demand", { request }),
+      renew: (request) =>
+        invokeAccount<DisplayDemandReply<null>>("renew_display_view", { request }),
+      close: (request) => invokeAccount<boolean>("close_display_view", { request }),
+      openMediaHandle: (request) =>
+        invokeAccount<OpenMediaHandleOutcome>("open_media_handle", { request }),
+      closeMediaHandle: (request) => invokeAccount<boolean>("close_media_handle", { request })
     },
     async paginateMediaGallery(roomId: string) {
       await invokeAccount("paginate_media_gallery", { roomId });

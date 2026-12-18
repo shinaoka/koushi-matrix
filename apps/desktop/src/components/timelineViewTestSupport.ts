@@ -176,3 +176,20 @@ export function mockTimelineRects(
     } as DOMRect;
   });
 }
+
+/**
+ * A measured viewport for layoutless tests (#2545): the timeline list is
+ * `height` px tall and each listed row has the given rect, so the rows inside
+ * the viewport are measured visible and their quotes are demanded.
+ */
+export function mockMeasuredViewport(
+  rects: Record<string, { top: number; height: number }>,
+  height = 600
+) {
+  mockTimelineRects(rects, { top: 0, height });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.getAttribute("data-testid") === "timeline-view" ? height : 0;
+  });
+}

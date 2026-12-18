@@ -290,6 +290,8 @@ pub struct CoreConnection {
     /// #2367: the per-room SDK sender-name hints of the timeline rows this
     /// consumer was shown, so a profile-change patch is projected per room.
     timeline_sender_hints: std::sync::Mutex<crate::event_projection::TimelineSenderHints>,
+    /// #2545 stage 4: the account runtime's display demand service.
+    display_demand: crate::display_demand_service::DisplayDemandHandle,
 }
 
 /// Lightweight command submitter that can be cloned without cloning event or
@@ -357,6 +359,7 @@ impl CoreRuntime {
             sliding_sync_diagnostics: self.sliding_sync_diagnostics.clone(),
             next_sequence: AtomicU64::new(1),
             timeline_sender_hints: Default::default(),
+            display_demand: self.display_demand.clone(),
         }
     }
 }
@@ -1026,6 +1029,7 @@ impl CoreConnection {
                 sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
                 next_sequence: AtomicU64::new(1),
                 timeline_sender_hints: Default::default(),
+                display_demand: crate::display_demand_service::DisplayDemandHandle::detached(),
             },
             CoreConnectionTestControl {
                 command_rx,
@@ -1282,6 +1286,11 @@ impl CoreConnection {
     /// commands fail closed and must use [`Self::command_with_composer_lease`].
     pub async fn command(&self, command: CoreCommand) -> Result<(), CommandSubmitError> {
         self.command_handle().command(command).await
+    }
+
+    /// #2545 stage 4: the typed display demand operations of this account.
+    pub fn display_demand(&self) -> &crate::display_demand_service::DisplayDemandHandle {
+        &self.display_demand
     }
 
     pub fn begin_composer_draft_renderer_generation(

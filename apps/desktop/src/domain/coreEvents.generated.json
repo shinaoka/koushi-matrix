@@ -2418,6 +2418,7 @@
                 "has_thumbnail_source": false,
                 "height": 480,
                 "kind": "image",
+                "source_revision": 7,
                 "width": 640
               },
               "mentioned_user_ids": [

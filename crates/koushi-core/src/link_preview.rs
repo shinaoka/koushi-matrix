@@ -567,6 +567,13 @@ async fn download_preview_image(
     uri: &matrix_sdk::ruma::OwnedMxcUri,
     url: &str,
 ) -> Result<AvatarThumbnailState, PreviewImageDownloadError> {
+    // #2545 stage 4 (owner decision 4): a link-preview image counts in the
+    // account's shared display task counter while it downloads; it holds no
+    // grant or pinned bytes. The place goes with the task, also on abort.
+    let _display_place =
+        crate::display_task_places::DisplayTaskPlaces::for_account(session.info.user_id.as_str())
+            .acquire()
+            .await;
     let client = session.client();
     let bytes = client
         .media()

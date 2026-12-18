@@ -67,6 +67,25 @@ pub fn pdf_thumbnail_canvas_pixel_budget(source_bytes: u64) -> Option<u64> {
     Some((PDF_THUMBNAIL_JOB_RESERVED_BYTES - source_bytes) / CANVAS_BYTES_PER_PIXEL)
 }
 
+/// Largest integer a JavaScript number holds exactly (2^53 - 1).
+const JS_SAFE_INTEGER_MASK: u64 = (1 << 53) - 1;
+
+/// #2545 stage 4: the source revision Core projects for a media source, a
+/// stable digest (FNV-1a, 64-bit, masked to 53 bits so a JavaScript number
+/// holds it exactly) of the source identity (its MXC URI). An edit that
+/// replaces the media changes the identity and so the revision; the digest is
+/// independent of the Rust version, unlike `DefaultHasher`.
+pub fn display_source_revision(identity: &str) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for byte in identity.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash & JS_SAFE_INTEGER_MASK
+}
+
 macro_rules! id_type {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
@@ -194,7 +213,7 @@ impl Rendition {
         }
     }
 
-    fn is_quote(self) -> bool {
+    pub fn is_quote(self) -> bool {
         matches!(self, Self::QuoteThumbnail | Self::QuoteOriginal)
     }
 }
@@ -709,11 +728,31 @@ pub struct DisplayDemandLedger {
     quote_release_pending: BTreeSet<SourceVersion>,
     quote_release_batch: bool,
     effects: Vec<DemandEffect>,
+    /// The account's shared display task counter (#2545 stage 4), when the
+    /// runtime binds one: the interim avatar bridge and link-preview images
+    /// take their places there, so a ledger start is admitted against it too.
+    task_places: Option<std::sync::Arc<crate::display_task_places::DisplayTaskPlaces>>,
 }
 
 impl DisplayDemandLedger {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Share the task caps with the account's other display tasks. Deferred
+    /// work is started again if the counter has room.
+    pub fn bind_task_places(
+        &mut self,
+        places: Option<std::sync::Arc<crate::display_task_places::DisplayTaskPlaces>>,
+    ) {
+        self.task_places = places;
+        self.pump();
+    }
+
+    /// The shared counter changed (an external task settled): start deferred
+    /// work that now fits.
+    pub fn task_places_changed(&mut self) {
+        self.pump();
     }
 
     /// Drain the effects recorded since the last call.
@@ -800,6 +839,20 @@ impl DisplayDemandLedger {
             .collect();
         self.retire_views(&expired);
         expired
+    }
+
+    /// When the next view expires: the oldest renewal (an open, a renewal or
+    /// an accepted replacement) plus `TIMELINE_DEMAND_VIEW_EXPIRY`. `None`
+    /// without views.
+    pub fn next_expiry(&self) -> Option<Duration> {
+        if self.retired {
+            return None;
+        }
+        self.views
+            .values()
+            .map(|view| view.last_renewal)
+            .min()
+            .map(|renewal| renewal + TIMELINE_DEMAND_VIEW_EXPIRY)
     }
 
     /// Renderer reload, window destruction or terminal transport failure.
@@ -895,26 +948,34 @@ impl DisplayDemandLedger {
         {
             return Err(DemandError::StaleGeneration);
         }
-        state.last_renewal = now;
         let timeline = state.scope.timeline.clone();
         if let Some(accepted) = state.accepted_revision {
             if revision < accepted {
                 return Err(DemandError::StaleRevision);
             }
             if revision == accepted {
-                return match &state.accepted {
-                    AcceptedPayload::Entries(accepted) if *accepted == entries => {
-                        Ok(self.replay(view, &timeline, &entries, validator))
-                    }
-                    AcceptedPayload::Oversized { len, digest }
-                        if *len == entries.len() && *digest == digest_of(&entries) =>
-                    {
-                        Err(DemandError::DemandSetTooLarge)
-                    }
-                    _ => Err(DemandError::ConflictingRevision),
+                let (identical, oversized) = match &state.accepted {
+                    AcceptedPayload::Entries(accepted) => (*accepted == entries, false),
+                    AcceptedPayload::Oversized { len, digest } => (
+                        *len == entries.len() && *digest == digest_of(&entries),
+                        true,
+                    ),
+                };
+                if !identical {
+                    return Err(DemandError::ConflictingRevision);
+                }
+                // An identical replay restates the accepted set: it renews.
+                state.last_renewal = now;
+                return if oversized {
+                    Err(DemandError::DemandSetTooLarge)
+                } else {
+                    Ok(self.replay(view, &timeline, &entries, validator))
                 };
             }
         }
+        // Only an accepted replacement renews the view: a rejected one (stale
+        // generation, stale or conflicting revision) never extends it.
+        state.last_renewal = now;
         self.next_seq += 1;
         if entries.len() > TIMELINE_DEMAND_SET_ENTRIES_MAX {
             let payload = AcceptedPayload::Oversized {
@@ -1583,6 +1644,13 @@ impl DisplayDemandLedger {
             if self.active_tasks() >= DISPLAY_TASKS_ACTIVE_MAX
                 || self.jobs.len() >= DISPLAY_TASKS_UNSETTLED_MAX
                 || !self.fits_pinned(reserved)
+            {
+                break;
+            }
+            // Checked last: a successful admission records the start in the
+            // shared counter.
+            if let Some(places) = &self.task_places
+                && !places.try_admit_ledger(self.active_tasks(), self.jobs.len())
             {
                 break;
             }

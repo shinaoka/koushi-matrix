@@ -3808,8 +3808,36 @@ typed IPC and React. Stage 3 implements the Core side as a synchronous ledger
 in `crates/koushi-core/src/display_demand.rs` (the Bounds constants, views,
 replace demand, grants, shared work, task and pinned-byte accounting,
 completion fencing, handles and version-specific cache entries), proved by
-`crates/koushi-core/tests/core/display_demand.rs` with fakes; it is not yet
-wired to IPC, the reducer projections or the on-disk cache (stage 4). The PDF
+`crates/koushi-core/tests/core/display_demand.rs` with fakes. Stage 4 wires
+it: `display_demand_service.rs` owns the ledger per runtime, validates entries
+against a mirror of the published timeline projections (a lagged or
+inconsistent mirror validates permissively rather than refusing visible rows),
+expires a view at its own deadline (`TIMELINE_DEMAND_VIEW_EXPIRY` after its
+open, renewal or last accepted replace; a rejected replace never renews, and
+unrelated service activity never postpones the timer), and runs reply-quote work through the timeline
+actor, whose completion is reported back as the ledger's task outcome; a
+`QuoteReleased` effect drops the quote's `reply_quote_thumbnails` entry, and
+each published preview runs the unpinned-entry budget pass. The typed commands
+(`open_display_view`, `replace_display_demand`, `renew_display_view`,
+`close_display_view`, `open_media_handle`, `close_media_handle` and
+`begin_display_renderer_connection`) carry `koushi-protocol`'s
+`display_demand` DTOs, mirrored in `apps/desktop/src/domain/displayDemand.ts`
+and pinned by `displayDemand.generated.json`. The renderer's view client
+renews after 20 s without an accepted replace and silently reopens an expired,
+retired or unknown view. Reply quotes are the migrated slot kind; the other
+rows of the migration table below keep their interim paths. Composer and
+thread-panel quotes still use `RequestReplyQuoteThumbnail` as interim
+consumers, which a release never drops. Until they migrate in stage 5, the
+avatar bridge (which carries the row receipt-avatar stack) and link-preview
+images count only in the account's shared display task counter
+(`display_task_places.rs`): each fetch waits for a place under the combined
+`DISPLAY_TASKS_ACTIVE_MAX` and `DISPLAY_TASKS_UNSETTLED_MAX` caps and holds it
+while it runs, without a grant or pinned bytes; the ledger admits its own
+tasks against the same counter, so the sum never exceeds either cap. A session
+end carries the ended ledger's unsettled tasks in that counter as retiring
+until each reports, so a re-login of the same account cannot exceed the
+unsettled cap; the process drops an account's counter when nothing references
+it. The PDF
 thumbnail canvas is capped to `PDF_THUMBNAIL_JOB_RESERVED_BYTES` less the
 source in `pdfRenderer.ts`, on the final integer canvas sides, with the source
 length measured before pdf.js may detach it; a read above

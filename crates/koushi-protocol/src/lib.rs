@@ -3,6 +3,7 @@
 //! Transport-neutral public command/event identity and state-update DTOs.
 
 pub mod command;
+pub mod display_demand;
 pub mod event;
 pub mod failure;
 pub mod ids;
