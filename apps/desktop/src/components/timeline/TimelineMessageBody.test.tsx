@@ -5,8 +5,10 @@ import katex from "katex";
 import type { TimelineFormattedBody } from "../../domain/coreEvents";
 import {
   parseMarkdownDocument,
+  renderEmotePrefix,
   renderFormattedBody,
   renderMarkdownDocument,
+  renderMessageBody,
   renderPlainTextBody
 } from "./TimelineMessageBody";
 
@@ -486,5 +488,59 @@ describe("#2097 document dialect stays out of the message path", () => {
     const depth = 100;
     const html = `${"<blockquote>".repeat(depth)}deep${"</blockquote>".repeat(depth)}`;
     expect(() => documentMarkup(html)).not.toThrow();
+  });
+});
+
+describe("emote prefix spacing (#2573)", () => {
+  const renderEmote = (
+    sender: string | null,
+    body: string,
+    formatted: TimelineFormattedBody | null = null
+  ) =>
+    renderToStaticMarkup(
+      <div>
+        {renderEmotePrefix(sender)}
+        {renderMessageBody(
+          {
+            message_kind: "emote",
+            formatted,
+            spoiler_spans: [],
+            link_ranges: [],
+            mentioned_user_ids: [],
+            mentions_room: false
+          },
+          body,
+          {
+            codeBlockWrap: false,
+            onCopyText: () => undefined,
+            spoilerState: NO_SPOILERS,
+            onOpenMatrixTarget: undefined
+          }
+        )}
+      </div>
+    );
+  const textOf = (markup: string) => markup.replace(/<[^>]*>/g, "");
+
+  test("/me stretches from Alice Tester keeps exactly one space after the name", () => {
+    expect(textOf(renderEmote("Alice Tester", "stretches"))).toBe("* Alice Tester stretches");
+  });
+
+  test("trims leading whitespace an action body already carries", () => {
+    expect(textOf(renderEmote("Alice Tester", " stretches"))).toBe("* Alice Tester stretches");
+    expect(textOf(renderEmote("Alice Tester", "  \n stretches"))).toBe(
+      "* Alice Tester stretches"
+    );
+  });
+
+  test("trims leading whitespace in a formatted emote body too", () => {
+    expect(
+      textOf(
+        renderEmote("Alice Tester", " stretches", {
+          html: "<p> stretches</p>",
+          plain_text: " stretches",
+          code_blocks: []
+        })
+      )
+    ).toBe("* Alice Tester stretches");
   });
 });
