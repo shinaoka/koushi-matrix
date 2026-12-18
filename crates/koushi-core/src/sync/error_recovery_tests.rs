@@ -299,6 +299,14 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
+    harness_with(false).await
+}
+
+/// `hold_first_reconcile`: the fake room actor never acks the run's first
+/// room-list reconciliation, so the observer stays room-list unconnected
+/// after projecting `Running` (the #1634 window). Later reconciliations are
+/// acked immediately.
+async fn harness_with(hold_first_reconcile: bool) -> Harness {
     let fixture = Fixture::start();
     let client = matrix_sdk::Client::builder()
         .homeserver_url(format!("http://{}", fixture.address))
@@ -337,8 +345,16 @@ async fn harness() -> Harness {
     let (timeline_tx, mut timeline_rx) = mpsc::channel(64);
     let (account_tx, account_rx) = mpsc::channel(8);
     executor::spawn(async move {
+        let mut held_acks = Vec::new();
+        let mut hold_next = hold_first_reconcile;
         while let Some(message) = room_rx.recv().await {
             match message {
+                RoomMessage::ReconcileCommittedRange { ack, .. } if hold_next => {
+                    // Kept alive, never answered: a dropped sender would
+                    // fail the reconcile instead of leaving it pending.
+                    hold_next = false;
+                    held_acks.push(ack);
+                }
                 RoomMessage::ReconcileCommittedRange {
                     backend_generation,
                     response_sequence,
@@ -615,6 +631,37 @@ async fn unknown_token_with_confirmed_session_restarts_and_recovers() {
         .await;
     harness
         .wait_status("recovered after confirmed session", |status| {
+            matches!(status, SyncLifecycleStatus::Running)
+        })
+        .await;
+    assert_eq!(harness.fixture.read(|state| state.whoami_calls), 1);
+    harness.no_account_message();
+    harness.shutdown().await;
+}
+
+/// #2569 review: `Running` was projected by the run's first committed
+/// response, but that response's reconciliation is still un-acked
+/// (`connected` is false) when the terminal `Error` arrives. The Error
+/// projects `Reconnecting`; once the restarted service satisfies the
+/// replacement proof the status must return to `Running` even though the run
+/// never became room-list connected before the loss.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn error_before_first_reconcile_ack_still_recovers_to_running() {
+    let mut harness = harness_with(true).await;
+    harness.start_running().await;
+
+    harness.fixture.update(|state| {
+        state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
+        state.whoami = WhoamiFault::Ok;
+        state.heal_on_whoami = true;
+    });
+    harness
+        .wait_status("error before first reconcile ack", |status| {
+            matches!(status, SyncLifecycleStatus::Reconnecting { .. })
+        })
+        .await;
+    harness
+        .wait_status("recovered without a prior room-list handoff", |status| {
             matches!(status, SyncLifecycleStatus::Running)
         })
         .await;
