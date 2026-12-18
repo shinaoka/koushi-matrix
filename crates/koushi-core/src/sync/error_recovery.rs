@@ -219,7 +219,8 @@ pub(super) fn classify_session_probe<T>(result: &Result<T, matrix_sdk::HttpError
             matrix_sdk::RefreshTokenError::RefreshTokenRequired => {
                 SessionProbe::Rejected { soft_logout: false }
             }
-            matrix_sdk::RefreshTokenError::MatrixAuth(inner) => match inner.client_api_error_kind() {
+            matrix_sdk::RefreshTokenError::MatrixAuth(inner) => match inner.client_api_error_kind()
+            {
                 Some(ErrorKind::UnknownToken(data))
                     if inner.as_client_api_error().map(|e| e.status_code.as_u16()) == Some(401) =>
                 {

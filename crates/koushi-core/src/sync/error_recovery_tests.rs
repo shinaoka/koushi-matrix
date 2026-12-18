@@ -44,7 +44,9 @@ enum SyncFault {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WhoamiFault {
     Ok,
-    Unauthorized { soft_logout: bool },
+    Unauthorized {
+        soft_logout: bool,
+    },
     /// Hold the request until the fixture closes.
     Hold,
 }
@@ -554,11 +556,19 @@ async fn running_then_unknown_token_with_rejected_session_surfaces_auth_failure(
     // No restart loop on rejected credentials: the actor never re-enters the
     // SDK sync after the rejection was confirmed.
     assert!(!harness.credentials_rejected().await);
-    assert!(harness.failed_event_emitted(), "Core clients see the failure");
-    let rejected_requests = harness.fixture.read(|state| state.unauthorized_sync_responses);
+    assert!(
+        harness.failed_event_emitted(),
+        "Core clients see the failure"
+    );
+    let rejected_requests = harness
+        .fixture
+        .read(|state| state.unauthorized_sync_responses);
     assert_eq!(harness.fixture.read(|state| state.whoami_calls), 1);
     harness.shutdown().await;
-    assert!(rejected_requests <= 2, "one rejected request per connection");
+    assert!(
+        rejected_requests <= 2,
+        "one rejected request per connection"
+    );
 }
 
 /// RED for #2569 (Offline → Error): an `Error` published after the SDK left
@@ -647,7 +657,8 @@ async fn repeated_rejection_with_usable_probe_exhausts_bounded_restarts() {
         .into_iter()
         .map(|(_, _, decision)| decision)
         .collect();
-    let mut expected = vec!["restart".to_owned(); error_recovery::MAX_ERROR_RECOVERY_ATTEMPTS as usize];
+    let mut expected =
+        vec!["restart".to_owned(); error_recovery::MAX_ERROR_RECOVERY_ATTEMPTS as usize];
     expected.push("fail".to_owned());
     assert_eq!(decisions, expected);
     harness.no_account_message();
@@ -680,9 +691,13 @@ async fn stop_during_session_probe_cancels_recovery() {
             matches!(status, SyncLifecycleStatus::Stopped)
         })
         .await;
-    let rejected = harness.fixture.read(|state| state.unauthorized_sync_responses);
+    let rejected = harness
+        .fixture
+        .read(|state| state.unauthorized_sync_responses);
     // Releasing the held probe after the stop must not revive the run.
-    harness.fixture.update(|state| state.whoami = WhoamiFault::Ok);
+    harness
+        .fixture
+        .update(|state| state.whoami = WhoamiFault::Ok);
     harness.shutdown().await;
     assert!(rejected <= 2, "no restart after the stop");
 }
@@ -699,10 +714,11 @@ async fn soft_logout_probe_rejection_is_preserved() {
         state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
         state.whoami = WhoamiFault::Unauthorized { soft_logout: true };
     });
-    harness
-        .wait_status("soft logout", is_auth_failure)
-        .await;
-    assert!(harness.credentials_rejected().await, "soft_logout preserved");
+    harness.wait_status("soft logout", is_auth_failure).await;
+    assert!(
+        harness.credentials_rejected().await,
+        "soft_logout preserved"
+    );
     assert_eq!(
         harness.recovery_records(since),
         vec![(
@@ -793,13 +809,19 @@ mod decision {
             kind: SlidingSyncFailureKind::Http,
             ..SlidingSyncFailureDiagnostic::default()
         };
-        assert_eq!(classify_sync_error(&refresh, false), SyncErrorClass::RefreshFailed);
+        assert_eq!(
+            classify_sync_error(&refresh, false),
+            SyncErrorClass::RefreshFailed
+        );
         let supervisor = SlidingSyncFailureDiagnostic {
             kind: SlidingSyncFailureKind::Internal,
             stage: SlidingSyncFailureStage::Supervisor,
             ..SlidingSyncFailureDiagnostic::default()
         };
-        assert_eq!(classify_sync_error(&supervisor, false), SyncErrorClass::Recoverable);
+        assert_eq!(
+            classify_sync_error(&supervisor, false),
+            SyncErrorClass::Recoverable
+        );
         let store = SlidingSyncFailureDiagnostic {
             kind: SlidingSyncFailureKind::Store,
             ..SlidingSyncFailureDiagnostic::default()
@@ -825,7 +847,10 @@ mod decision {
             SyncErrorClass::RefreshFailed,
             SyncErrorClass::Recoverable,
         ] {
-            assert_eq!(decide_error_recovery(class, None, 0), RecoveryDecision::Probe);
+            assert_eq!(
+                decide_error_recovery(class, None, 0),
+                RecoveryDecision::Probe
+            );
             assert_eq!(
                 decide_error_recovery(class, Some(SessionProbe::Unavailable), 0),
                 RecoveryDecision::Fail(SyncFailureKind::Http)
@@ -886,9 +911,10 @@ mod decision {
     fn probe_classification_is_typed() {
         let ok: Result<(), matrix_sdk::HttpError> = Ok(());
         assert_eq!(classify_session_probe(&ok), SessionProbe::Usable);
-        let missing_refresh: Result<(), matrix_sdk::HttpError> = Err(
-            matrix_sdk::HttpError::RefreshToken(matrix_sdk::RefreshTokenError::RefreshTokenRequired),
-        );
+        let missing_refresh: Result<(), matrix_sdk::HttpError> =
+            Err(matrix_sdk::HttpError::RefreshToken(
+                matrix_sdk::RefreshTokenError::RefreshTokenRequired,
+            ));
         assert_eq!(
             classify_session_probe(&missing_refresh),
             SessionProbe::Rejected { soft_logout: false }

@@ -1984,8 +1984,10 @@ async fn observe_sync_service(
                         }
                         let diagnostic = classify_sync_service_error(&error);
                         diagnostics.failed(diagnostic);
-                        let class =
-                            classify_sync_error(&diagnostic, sync_service_error_soft_logout(&error));
+                        let class = classify_sync_error(
+                            &diagnostic,
+                            sync_service_error_soft_logout(&error),
+                        );
                         let mut probe = None;
                         let mut decision =
                             decide_error_recovery(class, probe, error_recovery_attempts);

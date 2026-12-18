@@ -1829,7 +1829,10 @@ async fn promoted_actor_with_session() -> (
             .send(AccountMessage::CurrentSessionForTesting { response })
             .await
     );
-    let session = session.await.expect("session response").expect("promoted session");
+    let session = session
+        .await
+        .expect("session response")
+        .expect("promoted session");
     (handle, action_rx, session)
 }
 
@@ -1932,7 +1935,11 @@ async fn stale_sync_credential_rejection_cannot_lock_another_session() {
             })
             .await
     );
-    assert!(drain_authentication_locks(&handle, &mut action_rx).await.is_empty());
+    assert!(
+        drain_authentication_locks(&handle, &mut action_rx)
+            .await
+            .is_empty()
+    );
     let runtime = inspect_session_runtime(&handle).await;
     assert!(runtime.0 && runtime.1, "the current session stays ready");
     drop(other);
