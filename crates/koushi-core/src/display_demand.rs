@@ -2061,6 +2061,14 @@ impl DisplayDemandLedger {
 
     // ----- inspection --------------------------------------------------
 
+    /// Bytes of the cache entries the ledger indexes, retired ones included.
+    pub fn cache_bytes(&self) -> u64 {
+        self.cache
+            .values()
+            .map(|entry| entry.bytes)
+            .fold(0u64, u64::saturating_add)
+    }
+
     pub fn counts(&self) -> DemandCounts {
         let active = self.active_tasks();
         DemandCounts {

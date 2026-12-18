@@ -1238,11 +1238,49 @@ fn window_entries(start: usize, len: usize, attachment: &mut u64) -> Vec<wire::D
         .collect()
 }
 
+/// What a walk observed at its settled checkpoints.
+struct WalkObservation {
+    /// Counts back at the first window.
+    returned: crate::display_demand::DemandCounts,
+    /// Cache bytes back at the first window.
+    returned_cache_bytes: u64,
+    /// The largest cache entry count and cache bytes seen at a checkpoint.
+    peak_cache_entries: usize,
+    peak_cache_bytes: u64,
+}
+
+const WALK_WINDOW: usize = 12;
+const WALK_PREVIEW_BYTES: u64 = 16 * 1024;
+
+/// The window starts of a walk: one window at a time, and a last window
+/// aligned to the end, so every row (the final `rows % WINDOW` included) is
+/// visible at some checkpoint.
+fn walk_starts(rows: usize) -> Vec<usize> {
+    let mut starts: Vec<usize> = (0..=rows - WALK_WINDOW).step_by(WALK_WINDOW).collect();
+    if starts.last() != Some(&(rows - WALK_WINDOW)) {
+        starts.push(rows - WALK_WINDOW);
+    }
+    starts
+}
+
 /// Scroll a fixed-height viewport through `rows` distinct quoting rows, one
 /// window at a time, settling each window's downloads, then return to the
-/// first window. Returns the counts at the returned checkpoint.
-fn scroll_through_and_return(rows: usize) -> crate::display_demand::DemandCounts {
-    const WINDOW: usize = 12;
+/// first window. At every settled checkpoint the granted slots are exactly
+/// the window's rows with the attachments just sent (identity, not only
+/// cardinality), and the cache stays under its explicit caps.
+fn scroll_through_and_return(rows: usize) -> WalkObservation {
+    use crate::display_demand::{
+        AttachmentId, DISPLAY_PINNED_BYTES_MAX, SlotKey, TIMELINE_DEMAND_SET_ENTRIES_MAX,
+    };
+    // The explicit caps of a settled checkpoint: the ledger's cache keeps only
+    // entries a live grant or handle pins (the post-write eviction drops the
+    // rest), so it holds at most one entry per granted slot, and their bytes
+    // are the pinned bytes, under `DISPLAY_PINNED_BYTES_MAX`.
+    const CACHE_ENTRIES_CAP: usize = WALK_WINDOW;
+    const CACHE_BYTES_CAP: u64 = WALK_WINDOW as u64 * WALK_PREVIEW_BYTES;
+    const _: () = assert!(CACHE_ENTRIES_CAP <= TIMELINE_DEMAND_SET_ENTRIES_MAX);
+    const _: () = assert!(CACHE_BYTES_CAP <= DISPLAY_PINNED_BYTES_MAX);
+
     let (tx, mut reports) = mpsc::unbounded_channel();
     let mut core = DisplayDemandCore::new(tx);
     let key = key("!room:example.invalid");
@@ -1263,6 +1301,7 @@ fn scroll_through_and_return(rows: usize) -> crate::display_demand::DemandCounts
             T0,
         )
         .expect("view opens");
+    let ledger_view = core.ledger_view(view).expect("a view of this session");
     let mut revision = 0;
     let mut attachment = 0;
     let mut replace = |core: &mut DisplayDemandCore, entries| {
@@ -1278,20 +1317,22 @@ fn scroll_through_and_return(rows: usize) -> crate::display_demand::DemandCounts
             T0,
         )
     };
-    let mut start = 0;
-    let mut peak_grants = 0;
-    while start + WINDOW <= rows {
-        let (ack, mut commands) =
-            replace(&mut core, window_entries(start, WINDOW, &mut attachment));
-        ack.expect("the window's set is accepted");
-        // The actor settles each started download; their reports may start
-        // deferred work, which settles too.
+    // Settle every started download (and the deferred work their reports
+    // start), returning the quotes that were started.
+    let mut settle = |core: &mut DisplayDemandCore, mut commands: Vec<QuoteExecutorCommand>| {
+        let mut started = Vec::new();
         loop {
             let mut progressed = false;
             for command in std::mem::take(&mut commands) {
-                if let QuoteExecutorCommand::Start { ticket, .. } = command {
+                if let QuoteExecutorCommand::Start {
+                    quoted_event_id,
+                    ticket,
+                    ..
+                } = command
+                {
+                    started.push(quoted_event_id);
                     ticket.complete(TaskOutcome::Published {
-                        bytes: 16 * 1024,
+                        bytes: WALK_PREVIEW_BYTES,
                         digest: 1,
                     });
                     progressed = true;
@@ -1304,55 +1345,117 @@ fn scroll_through_and_return(rows: usize) -> crate::display_demand::DemandCounts
                 break;
             }
         }
-        let counts = core.ledger().counts();
-        // At every settled checkpoint live demand is exactly the visible set.
-        assert_eq!(counts.live_grants, WINDOW, "rows={rows} start={start}");
-        assert_eq!(counts.active_tasks + counts.retiring_tasks, 0);
-        peak_grants = peak_grants.max(counts.live_grants);
-        start += WINDOW;
-    }
-    let (ack, commands) = replace(&mut core, window_entries(0, WINDOW, &mut attachment));
-    ack.expect("the return set is accepted");
-    for command in commands {
-        if let QuoteExecutorCommand::Start { ticket, .. } = command {
-            ticket.complete(TaskOutcome::Published {
-                bytes: 16 * 1024,
-                digest: 1,
-            });
+        started
+    };
+    let mut seen_rows = vec![false; rows];
+    let mut peak_cache_entries = 0;
+    let mut peak_cache_bytes = 0;
+    let mut checkpoint = |core: &DisplayDemandCore,
+                          start: usize,
+                          sent: &[wire::DemandEntry],
+                          started: &[String]| {
+        let context = format!("rows={rows} start={start}");
+        // Grant identity: exactly the window's rows, each with the attachment
+        // of the set just sent, in entry order.
+        let expected: Vec<(SlotKey, AttachmentId)> = sent
+            .iter()
+            .map(|entry| {
+                (
+                    SlotKey::new(entry.slot.row.clone(), entry.slot.slot.clone()),
+                    AttachmentId(entry.attachment.0),
+                )
+            })
+            .collect();
+        assert_eq!(core.ledger().granted(ledger_view), expected, "{context}");
+        // Every started download is a quote of the window.
+        for quoted in started {
+            assert!(
+                sent.iter().any(|entry| &entry.source_event_id == quoted),
+                "{context}: {quoted} started outside the window"
+            );
         }
+        for index in start..start + WALK_WINDOW {
+            seen_rows[index] = true;
+        }
+        let counts = core.ledger().counts();
+        assert_eq!(counts.live_grants, WALK_WINDOW, "{context}");
+        assert_eq!(counts.works, WALK_WINDOW, "{context}");
+        assert_eq!(counts.ready_works, WALK_WINDOW, "{context}");
+        assert_eq!(counts.active_tasks + counts.retiring_tasks, 0, "{context}");
+        assert_eq!(counts.deferred_works, 0, "{context}");
+        // The explicit caps hold during the walk, not only after it.
+        let cache_bytes = core.ledger().cache_bytes();
+        assert!(
+            counts.cache_entries <= CACHE_ENTRIES_CAP,
+            "{context}: {counts:?}"
+        );
+        assert!(cache_bytes <= CACHE_BYTES_CAP, "{context}: {cache_bytes}");
+        assert_eq!(counts.retired_cache_entries, 0, "{context}");
+        assert_eq!(counts.pinned_bytes, CACHE_BYTES_CAP, "{context}");
+        assert!(counts.pinned_bytes <= DISPLAY_PINNED_BYTES_MAX);
+        peak_cache_entries = peak_cache_entries.max(counts.cache_entries);
+        peak_cache_bytes = peak_cache_bytes.max(cache_bytes);
+    };
+    for start in walk_starts(rows) {
+        let entries = window_entries(start, WALK_WINDOW, &mut attachment);
+        let (ack, commands) = replace(&mut core, entries.clone());
+        ack.expect("the window's set is accepted");
+        let started = settle(&mut core, commands);
+        checkpoint(&core, start, &entries, &started);
     }
-    while let Ok(report) = reports.try_recv() {
-        core.task_reported(report);
+    let entries = window_entries(0, WALK_WINDOW, &mut attachment);
+    let (ack, commands) = replace(&mut core, entries.clone());
+    ack.expect("the return set is accepted");
+    let started = settle(&mut core, commands);
+    checkpoint(&core, 0, &entries, &started);
+    assert!(
+        seen_rows.iter().all(|seen| *seen),
+        "rows={rows}: every row, the final ones included, was visible at a checkpoint"
+    );
+    WalkObservation {
+        returned: core.ledger().counts(),
+        returned_cache_bytes: core.ledger().cache_bytes(),
+        peak_cache_entries,
+        peak_cache_bytes,
     }
-    assert_eq!(peak_grants, WINDOW);
-    core.ledger().counts()
 }
 
-/// "Prove bounds": after scrolling through 100, 1,000 and 10,000 distinct
-/// rows at fixed geometry and returning to the same viewport, live grants,
-/// works, tasks and pinned bytes match the current consumers, and the ledger's
-/// cache does not grow with the history scrolled through.
+/// "Prove bounds": scrolling through 100, 1,000 and 10,000 distinct rows at
+/// fixed geometry (every row visible once) and returning to the same
+/// viewport. Each settled checkpoint grants exactly the visible rows and
+/// keeps the cache under its entry and byte caps; back at the start, live
+/// grants, works, tasks, pinned bytes and the cache match the current
+/// consumers and do not depend on the history scrolled through.
 #[test]
 fn scrolling_through_history_and_returning_leaves_only_current_consumers() {
+    assert_eq!(walk_starts(100).last(), Some(&88));
     let small = scroll_through_and_return(100);
     let medium = scroll_through_and_return(1_000);
     let large = scroll_through_and_return(10_000);
-    for counts in [&small, &medium, &large] {
+    for walk in [&small, &medium, &large] {
+        let counts = &walk.returned;
         assert_eq!(counts.views, 1);
-        assert_eq!(counts.live_grants, 12);
-        assert_eq!(counts.works, 12);
+        assert_eq!(counts.live_grants, WALK_WINDOW);
+        assert_eq!(counts.works, WALK_WINDOW);
+        assert_eq!(counts.ready_works, WALK_WINDOW);
         assert_eq!(counts.interim_consumers, 0);
         assert_eq!(counts.deferred_works, 0);
         assert_eq!(counts.active_tasks, 0);
         assert_eq!(counts.retiring_tasks, 0);
-        assert!(counts.ready_works <= 12);
-        assert!(counts.pinned_bytes <= 12 * 16 * 1024, "{counts:?}");
-        assert!(counts.retired_cache_entries == 0, "{counts:?}");
+        assert_eq!(counts.handles, 0);
+        assert_eq!(counts.pinned_bytes, WALK_WINDOW as u64 * WALK_PREVIEW_BYTES);
+        assert_eq!(counts.cache_entries, WALK_WINDOW, "{counts:?}");
+        assert_eq!(counts.retired_cache_entries, 0, "{counts:?}");
+        assert_eq!(
+            walk.returned_cache_bytes,
+            WALK_WINDOW as u64 * WALK_PREVIEW_BYTES
+        );
     }
-    // The cache is bounded by its own budget, not by the rows scrolled past.
-    assert_eq!(
-        medium.cache_entries, large.cache_entries,
-        "{medium:?} {large:?}"
-    );
-    assert!(small.cache_entries <= medium.cache_entries);
+    // Identical at every history size, during the walk and after it.
+    for walk in [&medium, &large] {
+        assert_eq!(walk.returned, small.returned);
+        assert_eq!(walk.returned_cache_bytes, small.returned_cache_bytes);
+        assert_eq!(walk.peak_cache_entries, small.peak_cache_entries);
+        assert_eq!(walk.peak_cache_bytes, small.peak_cache_bytes);
+    }
 }
