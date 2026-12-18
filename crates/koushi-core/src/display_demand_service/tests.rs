@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 use super::{DisplayDemandCore, QuoteExecutorCommand, display_row_identity};
 use crate::display_demand::{
-    DISPLAY_PREVIEW_ENTRY_MAX_BYTES, JobId, TIMELINE_DEMAND_VIEW_EXPIRY, TaskOutcome,
+    DISPLAY_PREVIEW_ENTRY_MAX_BYTES, TIMELINE_DEMAND_VIEW_EXPIRY, TaskOutcome,
 };
 
 const REV: u64 = 11;
@@ -120,7 +120,7 @@ fn quote_entry(row: &str, attachment: u64, quoted: &str) -> wire::DemandEntry {
 
 struct Harness {
     core: DisplayDemandCore,
-    reports: mpsc::UnboundedReceiver<(JobId, TaskOutcome)>,
+    reports: mpsc::UnboundedReceiver<super::JobReport>,
     connection: wire::DisplayRendererConnectionId,
     key: TimelineKey,
 }
@@ -184,8 +184,8 @@ impl Harness {
     /// Settle every reported job through the service, as the task loop does.
     fn settle_reports(&mut self) -> Vec<QuoteExecutorCommand> {
         let mut commands = Vec::new();
-        while let Ok((job, outcome)) = self.reports.try_recv() {
-            commands.extend(self.core.task_settled(job, outcome));
+        while let Ok(report) = self.reports.try_recv() {
+            commands.extend(self.core.task_reported(report));
         }
         commands
     }

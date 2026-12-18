@@ -838,6 +838,20 @@ impl DisplayDemandLedger {
         expired
     }
 
+    /// When the next view expires: the oldest renewal (an open, a renewal or
+    /// an accepted replacement) plus `TIMELINE_DEMAND_VIEW_EXPIRY`. `None`
+    /// without views.
+    pub fn next_expiry(&self) -> Option<Duration> {
+        if self.retired {
+            return None;
+        }
+        self.views
+            .values()
+            .map(|view| view.last_renewal)
+            .min()
+            .map(|renewal| renewal + TIMELINE_DEMAND_VIEW_EXPIRY)
+    }
+
     /// Renderer reload, window destruction or terminal transport failure.
     pub fn connection_lost(&mut self, connection: ConnectionId) -> Vec<ViewId> {
         let lost: Vec<ViewId> = self
@@ -931,26 +945,34 @@ impl DisplayDemandLedger {
         {
             return Err(DemandError::StaleGeneration);
         }
-        state.last_renewal = now;
         let timeline = state.scope.timeline.clone();
         if let Some(accepted) = state.accepted_revision {
             if revision < accepted {
                 return Err(DemandError::StaleRevision);
             }
             if revision == accepted {
-                return match &state.accepted {
-                    AcceptedPayload::Entries(accepted) if *accepted == entries => {
-                        Ok(self.replay(view, &timeline, &entries, validator))
-                    }
-                    AcceptedPayload::Oversized { len, digest }
-                        if *len == entries.len() && *digest == digest_of(&entries) =>
-                    {
-                        Err(DemandError::DemandSetTooLarge)
-                    }
-                    _ => Err(DemandError::ConflictingRevision),
+                let (identical, oversized) = match &state.accepted {
+                    AcceptedPayload::Entries(accepted) => (*accepted == entries, false),
+                    AcceptedPayload::Oversized { len, digest } => (
+                        *len == entries.len() && *digest == digest_of(&entries),
+                        true,
+                    ),
+                };
+                if !identical {
+                    return Err(DemandError::ConflictingRevision);
+                }
+                // An identical replay restates the accepted set: it renews.
+                state.last_renewal = now;
+                return if oversized {
+                    Err(DemandError::DemandSetTooLarge)
+                } else {
+                    Ok(self.replay(view, &timeline, &entries, validator))
                 };
             }
         }
+        // Only an accepted replacement renews the view: a rejected one (stale
+        // generation, stale or conflicting revision) never extends it.
+        state.last_renewal = now;
         self.next_seq += 1;
         if entries.len() > TIMELINE_DEMAND_SET_ENTRIES_MAX {
             let payload = AcceptedPayload::Oversized {

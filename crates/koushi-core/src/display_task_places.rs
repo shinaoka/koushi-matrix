@@ -16,9 +16,18 @@
 //! under the same lock as an external start, and its counts drop only when the
 //! service publishes them after a step, so the recorded counts never fall
 //! below the real ones and the sum never exceeds either cap.
+//!
+//! A session end does not forget the ledger's started tasks: the ended
+//! ledger's tasks that are still unsettled are carried here as retiring tasks
+//! until each reports, so a re-login of the same account shares the counter
+//! with them and the unsettled cap holds across a logout and login.
+//!
+//! The process keeps a counter per account only while something references
+//! it (a service, a running external task or a carried task); the last
+//! reference removes the account's entry.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use tokio::sync::{Notify, watch};
 
@@ -29,18 +38,24 @@ struct PlacesState {
     ledger_active: usize,
     ledger_unsettled: usize,
     external: usize,
+    /// Started tasks of ended sessions' ledgers, still unsettled. They were
+    /// cancelled at the session end, so they count as retiring: against the
+    /// unsettled cap only, as they did in their ledger.
+    carried: usize,
 }
 
 impl PlacesState {
     fn admits(&self, active: usize, unsettled: usize) -> bool {
         active + self.external < DISPLAY_TASKS_ACTIVE_MAX
-            && unsettled + self.external < DISPLAY_TASKS_UNSETTLED_MAX
+            && unsettled + self.external + self.carried < DISPLAY_TASKS_UNSETTLED_MAX
     }
 }
 
 /// The shared display task counter of one account.
 #[derive(Debug)]
 pub struct DisplayTaskPlaces {
+    /// The account whose process-wide entry this is (`None` when unregistered).
+    account: Option<String>,
     state: Mutex<PlacesState>,
     /// Wakes external tasks waiting for a place.
     freed: Notify,
@@ -51,7 +66,14 @@ pub struct DisplayTaskPlaces {
 
 impl Default for DisplayTaskPlaces {
     fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl DisplayTaskPlaces {
+    fn new(account: Option<String>) -> Self {
         Self {
+            account,
             state: Mutex::new(PlacesState::default()),
             freed: Notify::new(),
             external: watch::Sender::new(0),
@@ -59,19 +81,34 @@ impl Default for DisplayTaskPlaces {
     }
 }
 
-static ACCOUNT_PLACES: LazyLock<Mutex<HashMap<String, Arc<DisplayTaskPlaces>>>> =
+/// The live counter of each account. An entry is weak: the counter lives
+/// while something references it, and its drop removes the entry.
+static ACCOUNT_PLACES: LazyLock<Mutex<HashMap<String, Weak<DisplayTaskPlaces>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+fn account_places() -> std::sync::MutexGuard<'static, HashMap<String, Weak<DisplayTaskPlaces>>> {
+    ACCOUNT_PLACES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl DisplayTaskPlaces {
-    /// The counter of the account `user_id` (one per account per process).
+    /// The counter of the account `user_id` (one per account per process
+    /// while it is referenced).
     pub fn for_account(user_id: &str) -> Arc<Self> {
-        let mut accounts = ACCOUNT_PLACES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        accounts
-            .entry(user_id.to_owned())
-            .or_insert_with(|| Arc::new(Self::default()))
-            .clone()
+        let mut accounts = account_places();
+        if let Some(places) = accounts.get(user_id).and_then(Weak::upgrade) {
+            return places;
+        }
+        let places = Arc::new(Self::new(Some(user_id.to_owned())));
+        accounts.insert(user_id.to_owned(), Arc::downgrade(&places));
+        places
+    }
+
+    /// Whether the process keeps a counter for `user_id`.
+    #[cfg(test)]
+    pub(crate) fn account_registered(user_id: &str) -> bool {
+        account_places().contains_key(user_id)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, PlacesState> {
@@ -117,6 +154,48 @@ impl DisplayTaskPlaces {
         }
     }
 
+    /// A session ended with `unsettled` of its ledger's tasks still running
+    /// or retiring: the ledger runs nothing here any more, and those tasks
+    /// stay counted as retiring until each settles through
+    /// [`settle_carried`](Self::settle_carried).
+    pub fn carry_ledger_tasks(&self, unsettled: usize) {
+        let freed = {
+            let mut state = self.lock();
+            let freed = state.ledger_active > 0 || state.ledger_unsettled > unsettled;
+            state.ledger_active = 0;
+            state.ledger_unsettled = 0;
+            state.carried += unsettled;
+            freed
+        };
+        if freed {
+            self.freed.notify_waiters();
+        }
+    }
+
+    /// One carried task of an ended session settled.
+    pub fn settle_carried(&self) {
+        let external = {
+            let mut state = self.lock();
+            state.carried = state.carried.saturating_sub(1);
+            state.external
+        };
+        // Wake waiting external tasks, and the services watching the count:
+        // their deferred demand may now fit.
+        self.external.send_replace(external);
+        self.freed.notify_waiters();
+    }
+
+    /// Running external tasks plus every ledger task, and every unsettled
+    /// task (active, retiring and carried), as the caps count them.
+    #[cfg(test)]
+    pub(crate) fn totals(&self) -> (usize, usize) {
+        let state = self.lock();
+        (
+            state.ledger_active + state.external,
+            state.ledger_unsettled + state.external + state.carried,
+        )
+    }
+
     /// Start one external task now if a place is free.
     pub fn try_acquire(self: &Arc<Self>) -> Option<DisplayTaskPlace> {
         let mut state = self.lock();
@@ -154,6 +233,23 @@ impl DisplayTaskPlaces {
         };
         self.external.send_replace(external);
         self.freed.notify_waiters();
+    }
+}
+
+impl Drop for DisplayTaskPlaces {
+    fn drop(&mut self) {
+        let Some(account) = &self.account else {
+            return;
+        };
+        // The last reference went: remove the account's entry unless a newer
+        // counter of the same account replaced it meanwhile.
+        let mut accounts = account_places();
+        if accounts
+            .get(account)
+            .is_some_and(|entry| entry.strong_count() == 0)
+        {
+            accounts.remove(account);
+        }
     }
 }
 

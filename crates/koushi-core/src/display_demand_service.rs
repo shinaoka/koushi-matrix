@@ -43,10 +43,6 @@ use crate::executor;
 #[cfg(test)]
 mod tests;
 
-/// How often the service checks for expired views. A view expires at most
-/// this long after `TIMELINE_DEMAND_VIEW_EXPIRY`.
-pub(crate) const DISPLAY_VIEW_EXPIRY_SWEEP: Duration = Duration::from_secs(5);
-
 /// Bits of a wire view or handle ID that carry the ledger's own ID; the bits
 /// above carry the session epoch, so an ID of an ended session never names a
 /// view or handle of the next one.
@@ -373,13 +369,24 @@ impl DemandSourceValidator for DisplaySourceMirror {
 
 // ----- executor commands ------------------------------------------------
 
+/// A display task's settlement, as its ticket reports it. The session epoch
+/// tells a task of an ended session (carried in the shared counter) from a
+/// task of the current ledger with the same job ID.
+#[derive(Debug)]
+pub(crate) struct JobReport {
+    session_epoch: u64,
+    job: JobId,
+    outcome: TaskOutcome,
+}
+
 /// Reports a display task's settlement back to the service. A task's report
 /// is sent at most once; a ticket dropped unreported reports `Cancelled`, so
 /// an actor that goes away never leaves a task counted as unsettled.
 #[derive(Debug)]
 pub(crate) struct DisplayJobTicket {
+    session_epoch: u64,
     job: JobId,
-    reporter: Option<mpsc::UnboundedSender<(JobId, TaskOutcome)>>,
+    reporter: Option<mpsc::UnboundedSender<JobReport>>,
 }
 
 impl DisplayJobTicket {
@@ -388,17 +395,23 @@ impl DisplayJobTicket {
     }
 
     pub(crate) fn complete(mut self, outcome: TaskOutcome) {
+        self.report(outcome);
+    }
+
+    fn report(&mut self, outcome: TaskOutcome) {
         if let Some(reporter) = self.reporter.take() {
-            let _ = reporter.send((self.job, outcome));
+            let _ = reporter.send(JobReport {
+                session_epoch: self.session_epoch,
+                job: self.job,
+                outcome,
+            });
         }
     }
 }
 
 impl Drop for DisplayJobTicket {
     fn drop(&mut self) {
-        if let Some(reporter) = self.reporter.take() {
-            let _ = reporter.send((self.job, TaskOutcome::Cancelled));
-        }
+        self.report(TaskOutcome::Cancelled);
     }
 }
 
@@ -472,14 +485,17 @@ pub(crate) struct DisplayDemandCore {
     /// thumbnail above `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`) settles from it
     /// instead of fetching the same bytes again.
     published_quotes: BTreeMap<SourceVersion, TaskOutcome>,
-    reporter: mpsc::UnboundedSender<(JobId, TaskOutcome)>,
+    reporter: mpsc::UnboundedSender<JobReport>,
+    /// Started tasks of ended sessions, still unsettled, and the counter that
+    /// carries each until its report arrives.
+    carried: BTreeMap<(u64, JobId), std::sync::Arc<crate::display_task_places::DisplayTaskPlaces>>,
     /// The account's shared display task counter (owner decision 4: the
     /// avatar bridge and link-preview images count only there in stage 4).
     task_places: Option<std::sync::Arc<crate::display_task_places::DisplayTaskPlaces>>,
 }
 
 impl DisplayDemandCore {
-    pub(crate) fn new(reporter: mpsc::UnboundedSender<(JobId, TaskOutcome)>) -> Self {
+    pub(crate) fn new(reporter: mpsc::UnboundedSender<JobReport>) -> Self {
         Self {
             ledger: DisplayDemandLedger::new(),
             mirror: DisplaySourceMirror::default(),
@@ -492,6 +508,7 @@ impl DisplayDemandCore {
             failed_quotes: BTreeSet::new(),
             published_quotes: BTreeMap::new(),
             reporter,
+            carried: BTreeMap::new(),
             task_places: None,
         }
     }
@@ -598,6 +615,15 @@ impl DisplayDemandCore {
         if self.current_connection != Some(ConnectionId(request.connection.0)) {
             return Err(wire::DemandError::ViewRetired);
         }
+        // A view opens under the generations of the projection Core
+        // published last; the renderer's projection of any other one is
+        // stale (its rows and sources no longer match the mirror).
+        if let Some(mirror) = self.mirror.timeline(&request.timeline)
+            && (mirror.actor_generation, mirror.timeline_generation)
+                != (request.actor_generation, request.timeline_generation)
+        {
+            return Err(wire::DemandError::StaleGeneration);
+        }
         let timeline = request.timeline.clone();
         let view = self
             .ledger
@@ -628,16 +654,12 @@ impl DisplayDemandCore {
             Ok(view) => view,
             Err(error) => return (Err(error), Vec::new()),
         };
-        if let Some(timeline) = self.view_timelines.get(&view) {
-            for entry in &request.entries {
-                if entry.purpose == wire::DisplayPurpose::QuoteThumbnail {
-                    self.quote_origin.insert(
-                        SourceVersion::new(entry.source_event_id.clone(), entry.source_revision),
-                        timeline.clone(),
-                    );
-                }
-            }
-        }
+        let quoted: Vec<SourceVersion> = request
+            .entries
+            .iter()
+            .filter(|entry| entry.purpose == wire::DisplayPurpose::QuoteThumbnail)
+            .map(|entry| SourceVersion::new(entry.source_event_id.clone(), entry.source_revision))
+            .collect();
         let entries = request.entries.into_iter().map(ledger_entry).collect();
         let result = self.ledger.replace_demand(
             view,
@@ -648,6 +670,16 @@ impl DisplayDemandCore {
             &self.mirror,
             now,
         );
+        // Only an accepted set names the timeline whose actor runs a quote's
+        // work; a rejected one leaves every quote's origin as it was. The
+        // set's starts are executed below (in `drain`), after this update.
+        if result.is_ok()
+            && let Some(timeline) = self.view_timelines.get(&view)
+        {
+            for source in quoted {
+                self.quote_origin.insert(source, timeline.clone());
+            }
+        }
         let result = result
             .map(|ack| wire::ReplaceAck {
                 view: wire::DisplayViewId(self.wire_id(ack.view.0)),
@@ -685,6 +717,11 @@ impl DisplayDemandCore {
         let closed = self.ledger.close_view(view);
         self.view_timelines.remove(&view);
         (closed, self.drain())
+    }
+
+    /// When the next view expires (see [`DisplayDemandLedger::next_expiry`]).
+    pub(crate) fn next_expiry(&self) -> Option<Duration> {
+        self.ledger.next_expiry()
     }
 
     pub(crate) fn expire(&mut self, now: Duration) -> Vec<QuoteExecutorCommand> {
@@ -749,15 +786,27 @@ impl DisplayDemandCore {
         (closed, self.drain())
     }
 
+    /// A ticket reported. A task of an ended session leaves the shared
+    /// counter that carried it; a task of this session settles in the ledger.
+    pub(crate) fn task_reported(&mut self, report: JobReport) -> Vec<QuoteExecutorCommand> {
+        if report.session_epoch == self.session_epoch {
+            return self.task_settled(report.job, report.outcome);
+        }
+        if let Some(places) = self.carried.remove(&(report.session_epoch, report.job)) {
+            places.settle_carried();
+            drop(places);
+            // The freed place may start deferred work of this session.
+            self.ledger.task_places_changed();
+            return self.drain();
+        }
+        Vec::new()
+    }
+
     /// A display task settled. A published rendition was written by the
     /// actor's download, whose post-write disk-budget pass ran just before
     /// this report; the ledger's unpinned cache index is reaped in the same
     /// pass (Media source rule 4).
-    pub(crate) fn task_settled(
-        &mut self,
-        job: JobId,
-        outcome: TaskOutcome,
-    ) -> Vec<QuoteExecutorCommand> {
+    fn task_settled(&mut self, job: JobId, outcome: TaskOutcome) -> Vec<QuoteExecutorCommand> {
         let published = matches!(outcome, TaskOutcome::Published { .. });
         if let Some((_, source)) = self.jobs.remove(&job) {
             match &outcome {
@@ -789,13 +838,20 @@ impl DisplayDemandCore {
         // The mirror keeps every published projection: a projection is keyed
         // by its account, and the next session's projections replace it.
         let mirror = std::mem::take(&mut self.mirror);
-        let task_places = self.task_places.take();
-        if let Some(places) = &task_places {
-            // The ended ledger's jobs are forgotten (their reports no longer
-            // match), so they hold no place in the counter either.
-            places.publish_ledger(0, 0);
+        let mut carried = std::mem::take(&mut self.carried);
+        if let Some(places) = self.task_places.take() {
+            // The ended ledger's started tasks keep their places until each
+            // reports (they are retiring now): a re-login of the same account
+            // shares the counter with them, so the caps hold across it.
+            // Every started task is a quote job here; any other start settles
+            // inline.
+            places.carry_ledger_tasks(self.jobs.len());
+            for job in self.jobs.keys() {
+                carried.insert((self.session_epoch, *job), std::sync::Arc::clone(&places));
+            }
         }
         *self = Self::new(reporter);
+        self.carried = carried;
         self.mirror = mirror;
         self.session_epoch = session_epoch;
         // Connection ids are never reused, even across sessions.
@@ -845,6 +901,7 @@ impl DisplayDemandCore {
                             key,
                             quoted_event_id: work.source.event_id,
                             ticket: DisplayJobTicket {
+                                session_epoch: self.session_epoch,
                                 job,
                                 reporter: Some(self.reporter.clone()),
                             },
@@ -1120,6 +1177,10 @@ async fn run_display_demand_service<P: DisplayExecutorPort>(
     }
     let mut events_open = true;
     loop {
+        // The expiry timer is armed for the earliest view deadline, which
+        // only an open, a renewal or an accepted replacement moves; other
+        // loop activity never postpones it.
+        let expiry = core.next_expiry();
         let commands = tokio::select! {
             request = requests.recv() => {
                 let Some(request) = request else { break };
@@ -1143,7 +1204,7 @@ async fn run_display_demand_service<P: DisplayExecutorPort>(
                 }
             },
             report = reports.recv() => match report {
-                Some((job, outcome)) => core.task_settled(job, outcome),
+                Some(report) => core.task_reported(report),
                 None => Vec::new(),
             },
             changed = snapshots.changed() => {
@@ -1172,12 +1233,21 @@ async fn run_display_demand_service<P: DisplayExecutorPort>(
                     Vec::new()
                 }
             }
-            () = executor::sleep(DISPLAY_VIEW_EXPIRY_SWEEP) => core.expire(origin.elapsed()),
+            () = sleep_until_expiry(origin, expiry) => core.expire(origin.elapsed()),
         };
         core.publish_task_counts();
         if !commands.is_empty() {
             port.dispatch(commands).await;
         }
+    }
+}
+
+/// Resolves at the view expiry deadline `expiry` (time since `origin`);
+/// never without views.
+async fn sleep_until_expiry(origin: executor::Instant, expiry: Option<Duration>) {
+    match expiry {
+        Some(expiry) => executor::sleep_until(origin + expiry).await,
+        None => std::future::pending().await,
     }
 }
 
