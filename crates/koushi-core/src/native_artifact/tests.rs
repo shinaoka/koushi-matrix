@@ -108,14 +108,51 @@ fn an_abandoned_staging_artifact_is_deleted_and_leaves_no_rejection_record() {
         "an abandoned staging file must be deleted"
     );
     assert!(registry.is_empty());
-    assert!(registry.rejected.lock().unwrap().is_empty());
+    assert!(registry.state.lock().unwrap().rejected.is_empty());
 
     // Core's rejection arriving after the timeout finds nothing to release.
     registry.unregister(id, kind);
-    assert!(registry.rejected.lock().unwrap().is_empty());
+    assert!(registry.state.lock().unwrap().rejected.is_empty());
     assert!(!registry.take_rejection(id, kind));
     // A handler that reaches the command after the timeout cannot take it.
     assert_eq!(registry.take(id, kind), Err(NativeArtifactError::Missing));
+}
+
+#[test]
+fn abandoning_during_rejection_cleanup_leaves_no_rejection_record() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let staging = directory.path().join("staged-keys.json");
+    std::fs::write(&staging, b"synthetic").expect("staging file");
+    let registry = NativeArtifactRegistry::new();
+    let id = request(1);
+    let kind = NativeArtifactKind::MigratedRoomKeysStaging;
+    registry.register(id, kind, staging.clone()).unwrap();
+
+    thread::scope(|scope| {
+        let (removed, wait_removed) = mpsc::channel();
+        let (resume, wait_resume) = mpsc::channel();
+        let registry = &registry;
+        let rejection = scope.spawn(move || {
+            registry.unregister_with_cleanup(id, kind, |path| {
+                removed.send(()).unwrap();
+                wait_resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                std::fs::remove_file(path).unwrap();
+            });
+        });
+
+        // Force the timeout to land after Core removes the registration but
+        // before cleanup finishes. Recording after cleanup would leak here.
+        wait_removed.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(registry.is_empty());
+        registry.abandon(id, kind);
+        resume.send(()).unwrap();
+        rejection.join().unwrap();
+    });
+
+    assert!(!staging.exists());
+    assert!(!registry.take_rejection(id, kind));
 }
 
 /// Abandoning after the handler already took the artifact changes nothing:
@@ -134,7 +171,7 @@ fn abandoning_a_taken_artifact_is_a_no_op() {
     registry.abandon(id, kind);
 
     assert!(staging.exists(), "the handler owns a taken file");
-    assert!(registry.rejected.lock().unwrap().is_empty());
+    assert!(registry.state.lock().unwrap().rejected.is_empty());
 }
 
 /// A user-picked path is released but never deleted by an abandon.
@@ -152,7 +189,7 @@ fn abandoning_a_user_picked_path_never_deletes_it() {
 
     assert!(picked.exists());
     assert!(registry.is_empty());
-    assert!(registry.rejected.lock().unwrap().is_empty());
+    assert!(registry.state.lock().unwrap().rejected.is_empty());
 }
 
 #[test]

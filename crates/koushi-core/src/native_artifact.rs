@@ -111,12 +111,17 @@ impl NativeArtifactPort for RejectingNativeArtifactPort {
 
 /// Narrow injectable registry used by the native adapter and Core test hooks.
 /// Paths are only retained until the exact request/kind is consumed or removed.
+#[derive(Default)]
 pub struct NativeArtifactRegistry {
-    entries: Mutex<HashMap<(RequestId, NativeArtifactKind), PathBuf>>,
-    /// Request/kind pairs whose staging file a rejection deleted. Kept apart
-    /// from `entries` (never locked together) so a reader cannot observe a
-    /// half-handled rejection.
-    rejected: Mutex<HashSet<(RequestId, NativeArtifactKind)>>,
+    state: Mutex<RegistryState>,
+}
+
+#[derive(Default)]
+struct RegistryState {
+    entries: HashMap<(RequestId, NativeArtifactKind), PathBuf>,
+    // Rejected staging artifacts. Shares the entries lock so abandon cannot
+    // miss a rejection that is in the middle of being recorded.
+    rejected: HashSet<(RequestId, NativeArtifactKind)>,
 }
 
 impl fmt::Debug for NativeArtifactRegistry {
@@ -126,21 +131,12 @@ impl fmt::Debug for NativeArtifactRegistry {
             .field(
                 "registered_count",
                 &self
-                    .entries
+                    .state
                     .lock()
-                    .map(|entries| entries.len())
+                    .map(|state| state.entries.len())
                     .unwrap_or(0),
             )
             .finish()
-    }
-}
-
-impl Default for NativeArtifactRegistry {
-    fn default() -> Self {
-        Self {
-            entries: Mutex::new(HashMap::new()),
-            rejected: Mutex::new(HashSet::new()),
-        }
     }
 }
 
@@ -150,10 +146,33 @@ impl NativeArtifactRegistry {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries
+        self.state
             .lock()
             .expect("native artifact registry lock")
+            .entries
             .is_empty()
+    }
+
+    fn unregister_with_cleanup(
+        &self,
+        request_id: RequestId,
+        kind: NativeArtifactKind,
+        cleanup: impl FnOnce(PathBuf),
+    ) {
+        let path = {
+            let mut state = self.state.lock().expect("native artifact registry lock");
+            let key = (request_id, kind);
+            let path = state.entries.remove(&key);
+            if path.is_some() && kind.deletes_itself_when_rejected() {
+                state.rejected.insert(key);
+                path
+            } else {
+                None
+            }
+        };
+        if let Some(path) = path {
+            cleanup(path);
+        }
     }
 }
 
@@ -163,11 +182,11 @@ impl Drop for NativeArtifactRegistry {
     /// staged plaintext keys would wait for the startup / hourly sweep. Delete
     /// every remaining self-deleting artifact; user-picked paths are left alone.
     fn drop(&mut self) {
-        let entries = match self.entries.get_mut() {
-            Ok(entries) => entries,
+        let state = match self.state.get_mut() {
+            Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
         };
-        for ((_, kind), path) in entries.drain() {
+        for ((_, kind), path) in state.entries.drain() {
             if kind.deletes_itself_when_rejected() {
                 let _ = std::fs::remove_file(path);
             }
@@ -182,8 +201,8 @@ impl NativeArtifactPort for NativeArtifactRegistry {
         kind: NativeArtifactKind,
         path: PathBuf,
     ) -> Result<(), NativeArtifactError> {
-        let mut entries = self.entries.lock().expect("native artifact registry lock");
-        match entries.entry((request_id, kind)) {
+        let mut state = self.state.lock().expect("native artifact registry lock");
+        match state.entries.entry((request_id, kind)) {
             Entry::Vacant(entry) => {
                 entry.insert(path);
                 Ok(())
@@ -197,40 +216,40 @@ impl NativeArtifactPort for NativeArtifactRegistry {
         request_id: RequestId,
         kind: NativeArtifactKind,
     ) -> Result<PathBuf, NativeArtifactError> {
-        self.entries
+        self.state
             .lock()
             .expect("native artifact registry lock")
+            .entries
             .remove(&(request_id, kind))
             .ok_or(NativeArtifactError::Missing)
     }
 
     fn unregister(&self, request_id: RequestId, kind: NativeArtifactKind) {
-        let released = self
-            .entries
-            .lock()
-            .expect("native artifact registry lock")
-            .remove(&(request_id, kind));
-        let Some(path) = released else {
-            return;
-        };
-        if !kind.deletes_itself_when_rejected() {
-            return;
-        }
-        // #1879: the command will never consume this staging file, and it is the
-        // only plaintext copy of those room keys. Deleting it here is what makes
-        // a rejected import safe; the age-based sweep stays as a crash backstop.
-        let _ = std::fs::remove_file(path);
-        self.rejected
-            .lock()
-            .expect("native artifact registry lock")
-            .insert((request_id, kind));
+        // #1879: delete rejected plaintext staging; the age-based sweep is a
+        // crash backstop. Filesystem cleanup does not hold the registry lock.
+        self.unregister_with_cleanup(request_id, kind, |path| {
+            let _ = std::fs::remove_file(path);
+        });
     }
 
     fn take_rejection(&self, request_id: RequestId, kind: NativeArtifactKind) -> bool {
-        self.rejected
+        self.state
             .lock()
             .expect("native artifact registry lock")
+            .rejected
             .remove(&(request_id, kind))
+    }
+
+    fn abandon(&self, request_id: RequestId, kind: NativeArtifactKind) {
+        let path = {
+            let mut state = self.state.lock().expect("native artifact registry lock");
+            let key = (request_id, kind);
+            state.rejected.remove(&key);
+            state.entries.remove(&key)
+        };
+        if let Some(path) = path.filter(|_| kind.deletes_itself_when_rejected()) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
