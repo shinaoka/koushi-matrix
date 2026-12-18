@@ -867,6 +867,10 @@ from typed classification only:
 - An unanswered probe or exhausted restarts end the run as restartable
   `Failed(sync_failed_http)`; neither locks the session.
 - Explicit stop cancels the probe and the backoff; a late probe answer is inert.
+- Completing the proof pair after any loss that projected `Reconnecting`
+  (`Offline`, `Error`, `Terminated`) restores `Running`, even when the loss came
+  before the run's first room-list reconciliation was acknowledged: the
+  first-response `Running` it replaced is not evidence of recovery.
 
 Each decision records one private-safe `core.sync error_recovery` record with
 the sync owner, backend generation, error class, probe outcome and decision.

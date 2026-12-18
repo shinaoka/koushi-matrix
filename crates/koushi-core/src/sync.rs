@@ -1786,6 +1786,12 @@ async fn observe_sync_service(
                             replacement_elapsed,
                         );
                     }
+                    // #2569: `reconnecting` means `Reconnecting` was
+                    // projected for a loss (Offline, Error, Terminated), which
+                    // replaced any `Running` from the first committed
+                    // response. Proof completion must restore it even when
+                    // the loss came before the first room-list handoff.
+                    let running_lost = reconnecting;
                     reconnecting = false;
                     replacement_recovery = None;
                     error_recovery_attempts = 0;
@@ -1797,7 +1803,8 @@ async fn observe_sync_service(
                         "entered",
                         requested_sequence,
                     );
-                    if connected {
+                    if connected || running_lost {
+                        connected = true;
                         let _ = control_tx
                             .send(SyncActorControl::Recovered { run_generation })
                             .await;
@@ -1810,8 +1817,9 @@ async fn observe_sync_service(
                         );
                     } else {
                         // #1634: `Running` was projected by this run's first
-                        // committed response, so the room-list handoff only
-                        // records that the run is now room-list connected.
+                        // committed response and no loss replaced it since, so
+                        // the room-list handoff only records that the run is
+                        // now room-list connected.
                         connected = true;
                         record_handoff_step(
                             owner,
@@ -1888,6 +1896,8 @@ async fn observe_sync_service(
                         );
                     }
                     if replacement_ready {
+                        // #2569: see the room-list handoff above.
+                        let running_lost = reconnecting;
                         reconnecting = false;
                         replacement_recovery = None;
                         error_recovery_attempts = 0;
@@ -1905,7 +1915,8 @@ async fn observe_sync_service(
                             "entered",
                             last_committed_sequence,
                         );
-                        if connected {
+                        if connected || running_lost {
+                            connected = true;
                             let _ = control_tx
                                 .send(SyncActorControl::Recovered { run_generation })
                                 .await;
