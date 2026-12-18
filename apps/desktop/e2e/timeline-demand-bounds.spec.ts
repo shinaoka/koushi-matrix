@@ -286,7 +286,19 @@ async function scrollTimelineTo(
     if (target === "top" && settled.scrollTop === 0) break;
     if (target === "bottom" && settled.atBottom) break;
   }
+  if (target === "top") {
+    expect(position, "the walk settled at the top edge").toBe(0);
+  }
   return position;
+}
+
+/** The timeline's current scrollTop. */
+async function readScrollTop(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      document.querySelector<HTMLElement>("[data-testid=timeline-view]")!
+        .scrollTop,
+  );
 }
 
 async function checkpoint(page: Page): Promise<Checkpoint> {
@@ -513,6 +525,12 @@ async function scrollThroughAndReturn(page: Page, rows: number): Promise<Run> {
     sawPartial ||= reached.partiallyVisibleRows > 0;
     for (const id of reached.demand.grantedSources) grantedOnTheWay.add(id);
     if (step === 0) {
+      // The top edge held through the settled checkpoint: no height
+      // compensation moved the viewport back off it.
+      expect(
+        await readScrollTop(page),
+        `rows=${rows}: the settled position is the top edge`,
+      ).toBe(0);
       // Positive control: the walk really reached the oldest row, which is
       // inside the viewport (not merely mounted) and holds its grant.
       expect(
