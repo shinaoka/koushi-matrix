@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.42.3] - 2026-12-18
+
+### Security
+
+- The vendored matrix-rust-sdk is pinned to 0.20.1 (c22c650ec) and carries the RustSec advisory fixes for GHSA-88h7-52fr-r3r8 and five other advisories (#2554–#2559).
+
 ## [0.42.2] - 2026-12-17
 
 Long-session memory reductions for the desktop app, plus updated investigation and QA coverage.
