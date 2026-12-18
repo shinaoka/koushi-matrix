@@ -56,6 +56,8 @@ struct FixtureState {
     whoami: WhoamiFault,
     /// After a successful `whoami`, heal sliding sync (new epoch).
     heal_on_whoami: bool,
+    /// Hold every healthy encryption-connection response until cleared.
+    hold_encryption: bool,
     epoch: u64,
     served: HashMap<&'static str, u64>,
     whoami_calls: u32,
@@ -77,6 +79,7 @@ impl Fixture {
                 sync_fault: SyncFault::None,
                 whoami: WhoamiFault::Ok,
                 heal_on_whoami: false,
+                hold_encryption: false,
                 epoch: 1,
                 served: HashMap::new(),
                 whoami_calls: 0,
@@ -243,6 +246,9 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
                     );
                     return;
                 }
+                SyncFault::None if conn == "encryption" && state.hold_encryption => {
+                    state = condvar.wait(state).unwrap();
+                }
                 SyncFault::None => {
                     let epoch = state.epoch;
                     if state.served.get(conn).copied().unwrap_or(0) < epoch {
@@ -296,6 +302,11 @@ struct Harness {
     account_rx: mpsc::Receiver<crate::account::AccountMessage>,
     session: Arc<MatrixClientSession>,
     owner: SyncDiagnosticsOwner,
+    /// Response sequence of every room-list reconciliation the fake room
+    /// actor received. The observer projects any first-response `Running`
+    /// before it requests that reconciliation, so a received sequence marks a
+    /// point after which such a projection is already in `actions`.
+    reconciles: mpsc::UnboundedReceiver<u64>,
 }
 
 async fn harness() -> Harness {
@@ -344,14 +355,20 @@ async fn harness_with(hold_first_reconcile: bool) -> Harness {
     let (room_tx, mut room_rx) = mpsc::channel::<RoomMessage>(64);
     let (timeline_tx, mut timeline_rx) = mpsc::channel(64);
     let (account_tx, account_rx) = mpsc::channel(8);
+    let (reconcile_tx, reconciles) = mpsc::unbounded_channel();
     executor::spawn(async move {
         let mut held_acks = Vec::new();
         let mut hold_next = hold_first_reconcile;
         while let Some(message) = room_rx.recv().await {
             match message {
-                RoomMessage::ReconcileCommittedRange { ack, .. } if hold_next => {
+                RoomMessage::ReconcileCommittedRange {
+                    response_sequence,
+                    ack,
+                    ..
+                } if hold_next => {
                     // Kept alive, never answered: a dropped sender would
                     // fail the reconcile instead of leaving it pending.
+                    let _ = reconcile_tx.send(response_sequence);
                     hold_next = false;
                     held_acks.push(ack);
                 }
@@ -361,6 +378,7 @@ async fn harness_with(hold_first_reconcile: bool) -> Harness {
                     ack,
                     ..
                 } => {
+                    let _ = reconcile_tx.send(response_sequence);
                     let _ = ack.send(RoomListReconcileAck::Projected {
                         backend_generation,
                         room_generation: 1,
@@ -397,6 +415,7 @@ async fn harness_with(hold_first_reconcile: bool) -> Harness {
         account_rx,
         session,
         owner,
+        reconciles,
     }
 }
 
@@ -452,6 +471,33 @@ impl Harness {
                 "{context}: unexpected failure, saw {seen:?}"
             );
         }
+    }
+
+    async fn start(&self) {
+        self.command(SyncCommand::Start {
+            request_id: request_id(1),
+        })
+        .await;
+    }
+
+    /// Every status already delivered to the action channel, without waiting.
+    fn drain_statuses(&mut self) -> Vec<SyncLifecycleStatus> {
+        let mut seen = Vec::new();
+        while let Ok(batch) = self.actions.try_recv() {
+            for action in batch {
+                if let AppAction::SyncStatusChanged { status, .. } = action {
+                    seen.push(status);
+                }
+            }
+        }
+        seen
+    }
+
+    async fn next_reconcile(&mut self, context: &str) -> u64 {
+        executor::timeout(STATUS_DEADLINE, self.reconciles.recv())
+            .await
+            .unwrap_or_else(|_| panic!("no room-list reconciliation before deadline: {context}"))
+            .expect("room actor alive")
     }
 
     async fn start_running(&mut self) {
@@ -603,9 +649,11 @@ async fn offline_then_unknown_token_is_not_swallowed() {
         .wait_status("offline then unknown token", is_auth_failure)
         .await;
     assert!(
-        seen.iter()
-            .any(|status| matches!(status, SyncLifecycleStatus::Reconnecting { .. })),
-        "offline mode projects Reconnecting first: {seen:?}"
+        seen.iter().any(|status| matches!(
+            status,
+            SyncLifecycleStatus::Reconnecting { reason } if reason == "network_offline"
+        )),
+        "offline mode projects Reconnecting(network_offline) first: {seen:?}"
     );
     assert!(!harness.credentials_rejected().await);
     harness.shutdown().await;
@@ -618,6 +666,8 @@ async fn offline_then_unknown_token_is_not_swallowed() {
 async fn unknown_token_with_confirmed_session_restarts_and_recovers() {
     let mut harness = harness().await;
     harness.start_running().await;
+    let pre_loss_sequence = harness.next_reconcile("initial room-list handoff").await;
+    let healthy_epoch = harness.fixture.read(|state| state.epoch);
 
     harness.fixture.update(|state| {
         state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
@@ -635,6 +685,37 @@ async fn unknown_token_with_confirmed_session_restarts_and_recovers() {
         })
         .await;
     assert_eq!(harness.fixture.read(|state| state.whoami_calls), 1);
+    // Both replacement proof inputs, checked independently of the status:
+    // the restarted room-list connection committed a response beyond the
+    // pre-loss one and handed it to the room actor, and the restarted
+    // encryption connection received a response of the healed epoch.
+    let mut replacement_sequence = None;
+    while let Ok(sequence) = harness.reconciles.try_recv() {
+        replacement_sequence = Some(sequence);
+    }
+    assert!(
+        replacement_sequence.is_some_and(|sequence| sequence > pre_loss_sequence),
+        "a fresh room-list response was reconciled after the loss: \
+         {replacement_sequence:?} vs {pre_loss_sequence}"
+    );
+    let (epoch, room_list_served, encryption_served) = harness.fixture.read(|state| {
+        (
+            state.epoch,
+            state.served.get("room-list").copied(),
+            state.served.get("encryption").copied(),
+        )
+    });
+    assert!(epoch > healthy_epoch, "the fixture healed into a new epoch");
+    assert_eq!(
+        room_list_served,
+        Some(epoch),
+        "room list answered after heal"
+    );
+    assert_eq!(
+        encryption_served,
+        Some(epoch),
+        "encryption answered after heal"
+    );
     harness.no_account_message();
     harness.shutdown().await;
 }
@@ -662,6 +743,63 @@ async fn error_before_first_reconcile_ack_still_recovers_to_running() {
         .await;
     harness
         .wait_status("recovered without a prior room-list handoff", |status| {
+            matches!(status, SyncLifecycleStatus::Running)
+        })
+        .await;
+    assert_eq!(harness.fixture.read(|state| state.whoami_calls), 1);
+    harness.no_account_message();
+    harness.shutdown().await;
+}
+
+/// #2569 re-review: a terminal `Error` before the run's first committed
+/// response installs the replacement proof while nothing has projected
+/// `Running` yet. The restarted room-list response must not take the
+/// first-response path and publish `Running` while the replacement encryption
+/// connection has not received a response: `Running` needs both proofs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_error_waits_for_both_replacement_proofs_before_running() {
+    let mut harness = harness().await;
+    harness.fixture.update(|state| {
+        state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
+        state.whoami = WhoamiFault::Ok;
+        state.heal_on_whoami = true;
+        state.hold_encryption = true;
+    });
+    harness.start().await;
+    let seen = harness
+        .wait_status("startup error enters recovery", |status| {
+            matches!(status, SyncLifecycleStatus::Reconnecting { .. })
+        })
+        .await;
+    assert!(
+        seen.iter()
+            .all(|status| !matches!(status, SyncLifecycleStatus::Running)),
+        "no Running before the first committed response: {seen:?}"
+    );
+    // The restarted room-list connection committed a response: any
+    // first-response `Running` would already be in the action channel.
+    harness
+        .next_reconcile("replacement room-list response")
+        .await;
+    let seen = harness.drain_statuses();
+    assert!(
+        seen.iter()
+            .all(|status| !matches!(status, SyncLifecycleStatus::Running)),
+        "no Running while the replacement encryption proof is pending: {seen:?}"
+    );
+    assert_eq!(
+        harness
+            .fixture
+            .read(|state| state.served.get("encryption").copied()),
+        None,
+        "the encryption connection is still held"
+    );
+
+    harness
+        .fixture
+        .update(|state| state.hold_encryption = false);
+    harness
+        .wait_status("recovered once both proofs hold", |status| {
             matches!(status, SyncLifecycleStatus::Running)
         })
         .await;
