@@ -524,7 +524,10 @@ function trimLeadingFormattedWhitespace(nodes: FormattedNode[]): boolean {
       continue;
     }
     if (node.children.length === 0) {
-      return true;
+      if (VOID_FORMATTED_TAGS.has(node.tagName)) {
+        return true;
+      }
+      continue;
     }
     if (trimLeadingFormattedWhitespace(node.children)) {
       return true;

@@ -542,5 +542,14 @@ describe("emote prefix spacing (#2573)", () => {
         })
       )
     ).toBe("* Alice Tester stretches");
+    expect(
+      textOf(
+        renderEmote("Alice Tester", " stretches", {
+          html: "<span></span> stretches",
+          plain_text: " stretches",
+          code_blocks: []
+        })
+      )
+    ).toBe("* Alice Tester stretches");
   });
 });
