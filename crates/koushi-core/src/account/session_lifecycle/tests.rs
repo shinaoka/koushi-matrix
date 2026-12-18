@@ -1808,6 +1808,137 @@ async fn admitted_unknown_token_records_exact_lock_diagnostics_for_both_soft_log
     }
 }
 
+/// #2569: drive a promoted actor and return its current session.
+async fn promoted_actor_with_session() -> (
+    AccountActorHandle,
+    mpsc::Receiver<Vec<AppAction>>,
+    Arc<koushi_sdk::MatrixClientSession>,
+) {
+    let (handle, mut action_rx) = crate::account::test_support::login_gated_actor().await;
+    consume_initial_unknown_trust_projection(&mut action_rx).await;
+    handle
+        .send(AccountMessage::CurrentDeviceTrustChanged {
+            generation: 2,
+            trust: koushi_state::CurrentDeviceTrustState::Verified,
+        })
+        .await;
+    acknowledge_next_verified_projection(&handle, &mut action_rx).await;
+    let (response, session) = oneshot::channel();
+    assert!(
+        handle
+            .send(AccountMessage::CurrentSessionForTesting { response })
+            .await
+    );
+    let session = session.await.expect("session response").expect("promoted session");
+    (handle, action_rx, session)
+}
+
+/// Every authentication lock dispatched so far. The inspect round trip is an
+/// actor barrier: every message sent before it has been handled.
+async fn drain_authentication_locks(
+    handle: &AccountActorHandle,
+    action_rx: &mut mpsc::Receiver<Vec<AppAction>>,
+) -> Vec<bool> {
+    let _ = inspect_session_runtime(handle).await;
+    let mut locks = Vec::new();
+    while let Ok(actions) = action_rx.try_recv() {
+        for action in actions {
+            if let AppAction::SessionAuthenticationInvalidated { soft_logout } = action {
+                locks.push(soft_logout);
+            }
+        }
+    }
+    locks
+}
+
+#[tokio::test]
+async fn sync_credential_rejection_locks_current_session_with_soft_logout_preserved() {
+    for soft_logout in [true, false] {
+        let (handle, mut action_rx, session) = promoted_actor_with_session().await;
+        assert!(
+            handle
+                .send(AccountMessage::SyncCredentialsRejected {
+                    session: Arc::downgrade(&session),
+                    soft_logout,
+                })
+                .await
+        );
+        assert_eq!(
+            drain_authentication_locks(&handle, &mut action_rx).await,
+            vec![soft_logout]
+        );
+        let has_session = inspect_session_runtime(&handle).await.0;
+        assert!(!has_session, "the locked client is released, not cleared");
+        shutdown_and_ack(&handle).await;
+    }
+}
+
+#[tokio::test]
+async fn sync_credential_rejection_and_sdk_invalidation_lock_once_in_either_order() {
+    for sync_first in [true, false] {
+        let (handle, mut action_rx, session) = promoted_actor_with_session().await;
+        let sync_report = AccountMessage::SyncCredentialsRejected {
+            session: Arc::downgrade(&session),
+            soft_logout: false,
+        };
+        let sdk_report = AccountMessage::SessionInvalidated {
+            reason: SessionInvalidationReason::UnknownToken { soft_logout: false },
+        };
+        let (first, second) = if sync_first {
+            (sync_report, sdk_report)
+        } else {
+            (sdk_report, sync_report)
+        };
+        assert!(handle.send(first).await);
+        assert!(handle.send(second).await);
+        assert_eq!(
+            drain_authentication_locks(&handle, &mut action_rx).await,
+            vec![false],
+            "exactly one lock (sync_first={sync_first})"
+        );
+        shutdown_and_ack(&handle).await;
+    }
+}
+
+#[tokio::test]
+async fn stale_sync_credential_rejection_cannot_lock_another_session() {
+    let (handle, mut action_rx, current) = promoted_actor_with_session().await;
+    // A report from a sync actor built for a different (replaced, or another
+    // account's) session: same type, different identity.
+    let other = Arc::new(koushi_sdk::MatrixClientSession::from_client_for_testing(
+        current.client(),
+        current.info.clone(),
+    ));
+    assert!(
+        handle
+            .send(AccountMessage::SyncCredentialsRejected {
+                session: Arc::downgrade(&other),
+                soft_logout: false,
+            })
+            .await
+    );
+    // A report whose session is already gone.
+    let gone = Arc::downgrade(&Arc::new(
+        koushi_sdk::MatrixClientSession::from_client_for_testing(
+            current.client(),
+            current.info.clone(),
+        ),
+    ));
+    assert!(
+        handle
+            .send(AccountMessage::SyncCredentialsRejected {
+                session: gone,
+                soft_logout: true,
+            })
+            .await
+    );
+    assert!(drain_authentication_locks(&handle, &mut action_rx).await.is_empty());
+    let runtime = inspect_session_runtime(&handle).await;
+    assert!(runtime.0 && runtime.1, "the current session stays ready");
+    drop(other);
+    shutdown_and_ack(&handle).await;
+}
+
 #[tokio::test]
 async fn unknown_token_before_session_promotion_is_inert_and_not_diagnosed() {
     let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;

@@ -36,6 +36,9 @@ enum SyncFault {
     /// mode). The SDK's `/versions` reachability check then succeeds and
     /// switches the fault to `Unauthorized`, so the resumed sync gets 401.
     OfflineThenUnauthorized,
+    /// Drop sliding-sync connections until the SDK's `/versions` check, then
+    /// heal (ordinary offline recovery).
+    OfflineThenHeal,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -163,6 +166,10 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
             if state.sync_fault == SyncFault::OfflineThenUnauthorized {
                 state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
                 condvar.notify_all();
+            } else if state.sync_fault == SyncFault::OfflineThenHeal {
+                state.sync_fault = SyncFault::None;
+                state.epoch += 1;
+                condvar.notify_all();
             }
         }
         respond(
@@ -223,7 +230,7 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
                 return;
             }
             match state.sync_fault {
-                SyncFault::OfflineThenUnauthorized => return,
+                SyncFault::OfflineThenUnauthorized | SyncFault::OfflineThenHeal => return,
                 SyncFault::Unauthorized { soft_logout } => {
                     state.unauthorized_sync_responses += 1;
                     drop(state);
@@ -286,6 +293,7 @@ struct Harness {
     events: broadcast::Receiver<CoreEvent>,
     account_rx: mpsc::Receiver<crate::account::AccountMessage>,
     session: Arc<MatrixClientSession>,
+    owner: SyncDiagnosticsOwner,
 }
 
 async fn harness() -> Harness {
@@ -349,6 +357,8 @@ async fn harness() -> Harness {
         }
     });
     executor::spawn(async move { while timeline_rx.recv().await.is_some() {} });
+    let diagnostics = SlidingSyncDiagnostics::default();
+    let owner = diagnostics.owner();
     let handle = SyncActor::spawn(
         session.clone(),
         action_tx,
@@ -357,7 +367,7 @@ async fn harness() -> Harness {
         timeline_tx,
         Arc::new(AtomicU64::new(0)),
         koushi_sdk::new_encryption_sync_permit_owner(),
-        SlidingSyncDiagnostics::default(),
+        diagnostics,
         None,
         Some(account_tx),
     );
@@ -368,6 +378,7 @@ async fn harness() -> Harness {
         events,
         account_rx,
         session,
+        owner,
     }
 }
 
@@ -457,11 +468,55 @@ impl Harness {
         }
     }
 
+    /// Whether a `SyncEvent::Failed` was broadcast to Core clients.
+    fn failed_event_emitted(&mut self) -> bool {
+        let mut failed = false;
+        while let Ok(event) = self.events.try_recv() {
+            failed |= matches!(event, CoreEvent::Sync(SyncEvent::Failed));
+        }
+        failed
+    }
+
     fn no_account_message(&mut self) {
         assert!(
             self.account_rx.try_recv().is_err(),
             "no credential rejection may be reported"
         );
+    }
+
+    /// This actor's `error_recovery` records, as `(class, probe, decision)`.
+    fn recovery_records(
+        &self,
+        since: koushi_diagnostics::test_support::DetailCursor,
+    ) -> Vec<(String, String, String)> {
+        let field = |record: &koushi_diagnostics::DiagnosticRecord, key: &str| {
+            record
+                .event
+                .fields
+                .iter()
+                .find(|field| field.key == key)
+                .and_then(|field| match &field.value {
+                    koushi_diagnostics::DiagnosticValue::Token(value) => Some(value.to_string()),
+                    koushi_diagnostics::DiagnosticValue::Count(value) => Some(value.to_string()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        koushi_diagnostics::test_support::detail_records_since(since)
+            .iter()
+            .filter(|record| {
+                record.event.source == "core.sync"
+                    && record.event.stage == "error_recovery"
+                    && field(record, "sync_owner") == self.owner.get().to_string()
+            })
+            .map(|record| {
+                (
+                    field(record, "error_class"),
+                    field(record, "session_probe"),
+                    field(record, "decision"),
+                )
+            })
+            .collect()
     }
 
     async fn shutdown(mut self) {
@@ -499,6 +554,7 @@ async fn running_then_unknown_token_with_rejected_session_surfaces_auth_failure(
     // No restart loop on rejected credentials: the actor never re-enters the
     // SDK sync after the rejection was confirmed.
     assert!(!harness.credentials_rejected().await);
+    assert!(harness.failed_event_emitted(), "Core clients see the failure");
     let rejected_requests = harness.fixture.read(|state| state.unauthorized_sync_responses);
     assert_eq!(harness.fixture.read(|state| state.whoami_calls), 1);
     harness.shutdown().await;
@@ -555,4 +611,287 @@ async fn unknown_token_with_confirmed_session_restarts_and_recovers() {
     assert_eq!(harness.fixture.read(|state| state.whoami_calls), 1);
     harness.no_account_message();
     harness.shutdown().await;
+}
+
+/// Retry exhaustion: the session keeps probing usable while sync keeps being
+/// rejected. The actor makes a bounded number of restarts, one at a time, then
+/// fails with a restartable status. It never locks the session for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_rejection_with_usable_probe_exhausts_bounded_restarts() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let mut harness = harness().await;
+    harness.start_running().await;
+    let since = koushi_diagnostics::test_support::detail_cursor();
+
+    harness.fixture.update(|state| {
+        state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
+        state.whoami = WhoamiFault::Ok;
+    });
+    let seen = harness
+        .wait_status("retry exhaustion", |status| {
+            matches!(status, SyncLifecycleStatus::Failed { reason } if reason == "sync_failed_http")
+        })
+        .await;
+    assert!(
+        seen.iter()
+            .all(|status| !matches!(status, SyncLifecycleStatus::Running)),
+        "no false Running while every restart is rejected: {seen:?}"
+    );
+    assert_eq!(
+        harness.fixture.read(|state| state.whoami_calls),
+        error_recovery::MAX_ERROR_RECOVERY_ATTEMPTS,
+        "one probe per restart, none after exhaustion"
+    );
+    let decisions: Vec<_> = harness
+        .recovery_records(since)
+        .into_iter()
+        .map(|(_, _, decision)| decision)
+        .collect();
+    let mut expected = vec!["restart".to_owned(); error_recovery::MAX_ERROR_RECOVERY_ATTEMPTS as usize];
+    expected.push("fail".to_owned());
+    assert_eq!(decisions, expected);
+    harness.no_account_message();
+    harness.shutdown().await;
+}
+
+/// Cancellation: an explicit stop while the session probe is in flight ends
+/// the run as Stopped, makes no restart and reports nothing to the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_during_session_probe_cancels_recovery() {
+    let mut harness = harness().await;
+    harness.start_running().await;
+
+    harness.fixture.update(|state| {
+        state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
+        state.whoami = WhoamiFault::Hold;
+    });
+    harness
+        .wait_status("probe in flight", |status| {
+            matches!(status, SyncLifecycleStatus::Reconnecting { .. })
+        })
+        .await;
+    harness
+        .command(SyncCommand::Stop {
+            request_id: request_id(2),
+        })
+        .await;
+    harness
+        .wait_status("stopped during probe", |status| {
+            matches!(status, SyncLifecycleStatus::Stopped)
+        })
+        .await;
+    let rejected = harness.fixture.read(|state| state.unauthorized_sync_responses);
+    // Releasing the held probe after the stop must not revive the run.
+    harness.fixture.update(|state| state.whoami = WhoamiFault::Ok);
+    harness.shutdown().await;
+    assert!(rejected <= 2, "no restart after the stop");
+}
+
+/// Soft logout reported by the independent probe is preserved into the lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn soft_logout_probe_rejection_is_preserved() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let mut harness = harness().await;
+    harness.start_running().await;
+    let since = koushi_diagnostics::test_support::detail_cursor();
+
+    harness.fixture.update(|state| {
+        state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
+        state.whoami = WhoamiFault::Unauthorized { soft_logout: true };
+    });
+    harness
+        .wait_status("soft logout", is_auth_failure)
+        .await;
+    assert!(harness.credentials_rejected().await, "soft_logout preserved");
+    assert_eq!(
+        harness.recovery_records(since),
+        vec![(
+            "credentials_rejected".to_owned(),
+            "rejected_soft_logout".to_owned(),
+            "lock_session".to_owned()
+        )]
+    );
+    harness.shutdown().await;
+}
+
+/// Ordinary offline recovery stays under SDK supervision: no probe, no
+/// restart from Koushi, and Running returns through fresh evidence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_offline_recovery_stays_under_sdk_supervision() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let mut harness = harness().await;
+    harness.start_running().await;
+    let since = koushi_diagnostics::test_support::detail_cursor();
+
+    harness
+        .fixture
+        .update(|state| state.sync_fault = SyncFault::OfflineThenHeal);
+    let seen = harness
+        .wait_status("offline recovery", |status| {
+            matches!(status, SyncLifecycleStatus::Running)
+        })
+        .await;
+    assert!(
+        seen.iter().any(|status| matches!(
+            status,
+            SyncLifecycleStatus::Reconnecting { reason } if reason == "network_offline"
+        )),
+        "offline projects Reconnecting: {seen:?}"
+    );
+    assert_eq!(harness.fixture.read(|state| state.whoami_calls), 0);
+    assert!(harness.recovery_records(since).is_empty());
+    harness.no_account_message();
+    harness.shutdown().await;
+}
+
+mod decision {
+    use super::super::error_recovery::*;
+    use crate::{
+        SlidingSyncFailureDiagnostic, SlidingSyncFailureKind, SlidingSyncFailureRetryability,
+        SlidingSyncFailureStage, SlidingSyncHttpErrorSource, SlidingSyncHttpStatus,
+        SlidingSyncMatrixErrorKind,
+    };
+    use koushi_protocol::failure::SyncFailureKind;
+
+    fn diagnostic(
+        kind: SlidingSyncFailureKind,
+        status: SlidingSyncHttpStatus,
+        matrix: SlidingSyncMatrixErrorKind,
+    ) -> SlidingSyncFailureDiagnostic {
+        SlidingSyncFailureDiagnostic {
+            kind,
+            http_status: status,
+            matrix_error_kind: matrix,
+            http_error_source: SlidingSyncHttpErrorSource::ServerResponse,
+            retryability: SlidingSyncFailureRetryability::Permanent,
+            ..SlidingSyncFailureDiagnostic::default()
+        }
+    }
+
+    #[test]
+    fn classification_is_typed() {
+        let unknown_token = diagnostic(
+            SlidingSyncFailureKind::Auth,
+            SlidingSyncHttpStatus::Unauthorized,
+            SlidingSyncMatrixErrorKind::UnknownToken,
+        );
+        assert_eq!(
+            classify_sync_error(&unknown_token, true),
+            SyncErrorClass::CredentialsRejected { soft_logout: true }
+        );
+        let forbidden = diagnostic(
+            SlidingSyncFailureKind::Auth,
+            SlidingSyncHttpStatus::Forbidden,
+            SlidingSyncMatrixErrorKind::Forbidden,
+        );
+        assert!(matches!(
+            classify_sync_error(&forbidden, false),
+            SyncErrorClass::Permanent(_)
+        ));
+        let refresh = SlidingSyncFailureDiagnostic {
+            http_error_source: SlidingSyncHttpErrorSource::TokenRefresh,
+            kind: SlidingSyncFailureKind::Http,
+            ..SlidingSyncFailureDiagnostic::default()
+        };
+        assert_eq!(classify_sync_error(&refresh, false), SyncErrorClass::RefreshFailed);
+        let supervisor = SlidingSyncFailureDiagnostic {
+            kind: SlidingSyncFailureKind::Internal,
+            stage: SlidingSyncFailureStage::Supervisor,
+            ..SlidingSyncFailureDiagnostic::default()
+        };
+        assert_eq!(classify_sync_error(&supervisor, false), SyncErrorClass::Recoverable);
+        let store = SlidingSyncFailureDiagnostic {
+            kind: SlidingSyncFailureKind::Store,
+            ..SlidingSyncFailureDiagnostic::default()
+        };
+        assert_eq!(
+            classify_sync_error(&store, false),
+            SyncErrorClass::Permanent(SyncFailureKind::Store)
+        );
+    }
+
+    #[test]
+    fn permanent_errors_fail_without_a_probe() {
+        assert_eq!(
+            decide_error_recovery(SyncErrorClass::Permanent(SyncFailureKind::Store), None, 0),
+            RecoveryDecision::Fail(SyncFailureKind::Store)
+        );
+    }
+
+    #[test]
+    fn restart_requires_a_usable_probe() {
+        for class in [
+            SyncErrorClass::CredentialsRejected { soft_logout: false },
+            SyncErrorClass::RefreshFailed,
+            SyncErrorClass::Recoverable,
+        ] {
+            assert_eq!(decide_error_recovery(class, None, 0), RecoveryDecision::Probe);
+            assert_eq!(
+                decide_error_recovery(class, Some(SessionProbe::Unavailable), 0),
+                RecoveryDecision::Fail(SyncFailureKind::Http)
+            );
+            assert_eq!(
+                decide_error_recovery(class, Some(SessionProbe::Usable), 0),
+                RecoveryDecision::Restart {
+                    attempt: 1,
+                    backoff: error_recovery_backoff(1)
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn rejection_locks_and_preserves_soft_logout_from_either_signal() {
+        let rejected = Some(SessionProbe::Rejected { soft_logout: false });
+        assert_eq!(
+            decide_error_recovery(SyncErrorClass::RefreshFailed, rejected, 0),
+            RecoveryDecision::LockSession { soft_logout: false }
+        );
+        assert_eq!(
+            decide_error_recovery(
+                SyncErrorClass::CredentialsRejected { soft_logout: true },
+                rejected,
+                0
+            ),
+            RecoveryDecision::LockSession { soft_logout: true }
+        );
+        assert_eq!(
+            decide_error_recovery(
+                SyncErrorClass::Recoverable,
+                Some(SessionProbe::Rejected { soft_logout: true }),
+                0
+            ),
+            RecoveryDecision::LockSession { soft_logout: true }
+        );
+    }
+
+    #[test]
+    fn restarts_are_bounded_and_backoff_is_capped() {
+        let class = SyncErrorClass::CredentialsRejected { soft_logout: false };
+        assert_eq!(
+            decide_error_recovery(class, None, MAX_ERROR_RECOVERY_ATTEMPTS),
+            RecoveryDecision::Fail(SyncFailureKind::Http),
+            "exhaustion fails before probing again and never locks"
+        );
+        let mut previous = std::time::Duration::ZERO;
+        for attempt in 1..=64 {
+            let backoff = error_recovery_backoff(attempt);
+            assert!(backoff >= previous);
+            assert!(backoff <= std::time::Duration::from_secs(8));
+            previous = backoff;
+        }
+    }
+
+    #[test]
+    fn probe_classification_is_typed() {
+        let ok: Result<(), matrix_sdk::HttpError> = Ok(());
+        assert_eq!(classify_session_probe(&ok), SessionProbe::Usable);
+        let missing_refresh: Result<(), matrix_sdk::HttpError> = Err(
+            matrix_sdk::HttpError::RefreshToken(matrix_sdk::RefreshTokenError::RefreshTokenRequired),
+        );
+        assert_eq!(
+            classify_session_probe(&missing_refresh),
+            SessionProbe::Rejected { soft_logout: false }
+        );
+    }
 }

@@ -445,6 +445,11 @@ pub(crate) enum AccountMessage {
         session: std::sync::Arc<MatrixClientSession>,
         acknowledged: oneshot::Sender<()>,
     },
+    /// #2569: the current session, so a test can name it in a fenced report.
+    #[cfg(test)]
+    CurrentSessionForTesting {
+        response: oneshot::Sender<Option<std::sync::Arc<MatrixClientSession>>>,
+    },
     /// Clear `self.session` without aborting background tasks so tests can
     /// exercise defensive missing-session drain paths.
     #[cfg(test)]
@@ -2596,6 +2601,10 @@ impl AccountActor {
                 } => {
                     self.session = Some(session);
                     let _ = acknowledged.send(());
+                }
+                #[cfg(test)]
+                AccountMessage::CurrentSessionForTesting { response } => {
+                    let _ = response.send(self.session.clone());
                 }
                 #[cfg(test)]
                 AccountMessage::ClearSessionForTesting { acknowledged } => {
