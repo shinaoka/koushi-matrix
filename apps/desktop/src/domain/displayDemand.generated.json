@@ -1,4 +1,8 @@
 {
+  "bounds": {
+    "timeline_demand_set_entries_max": 256,
+    "timeline_demand_view_expiry_ms": 60000
+  },
   "closeDisplayView": {
     "view": "5"
   },

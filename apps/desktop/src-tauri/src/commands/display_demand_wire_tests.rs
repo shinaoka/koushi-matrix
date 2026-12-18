@@ -119,6 +119,15 @@ fn contract() -> serde_json::Value {
         "handleUnavailable": value(serde_json::to_value(OpenMediaHandleOutcome::Unavailable {
             validity: DisplaySourceValidity::Redacted,
         })),
+        // The Core bounds the renderer mirrors: the view client derives its
+        // renewal interval from the expiry (owner decision 1).
+        "bounds": serde_json::json!({
+            "timeline_demand_view_expiry_ms": u64::try_from(
+                koushi_core::display_demand::TIMELINE_DEMAND_VIEW_EXPIRY.as_millis()
+            ).expect("expiry fits in u64"),
+            "timeline_demand_set_entries_max":
+                koushi_core::display_demand::TIMELINE_DEMAND_SET_ENTRIES_MAX,
+        }),
         "purposes": value(serde_json::to_value(purposes)),
         "errors": value(serde_json::to_value(errors)),
         "validities": value(serde_json::to_value(validities)),

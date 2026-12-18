@@ -311,6 +311,48 @@ mod tests {
         assert!(places.try_admit_ledger(0, DISPLAY_TASKS_UNSETTLED_MAX - 1));
     }
 
+    #[test]
+    fn carried_tasks_count_against_the_unsettled_cap_until_they_settle() {
+        let places = Arc::new(DisplayTaskPlaces::default());
+        places.publish_ledger(2, 3);
+        // A session ends with three unsettled ledger tasks.
+        places.carry_ledger_tasks(3);
+        assert_eq!(places.totals(), (0, 3));
+        places.publish_ledger(0, DISPLAY_TASKS_UNSETTLED_MAX - 4);
+        let place = places.try_acquire().expect("one unsettled place is free");
+        assert!(places.try_acquire().is_none());
+        drop(place);
+        let mut watched = places.watch_external();
+        watched.borrow_and_update();
+        places.settle_carried();
+        assert!(watched.has_changed().expect("sender lives"));
+        assert_eq!(places.totals(), (0, DISPLAY_TASKS_UNSETTLED_MAX - 2));
+        places.settle_carried();
+        places.settle_carried();
+        places.settle_carried();
+        assert_eq!(places.totals(), (0, DISPLAY_TASKS_UNSETTLED_MAX - 4));
+    }
+
+    #[test]
+    fn an_accounts_counter_is_dropped_when_nothing_references_it() {
+        let account = "@places-drop:example.invalid";
+        let places = DisplayTaskPlaces::for_account(account);
+        assert!(Arc::ptr_eq(
+            &places,
+            &DisplayTaskPlaces::for_account(account)
+        ));
+        let place = places.try_acquire().expect("free");
+        drop(places);
+        // A running external task keeps the counter.
+        assert!(DisplayTaskPlaces::account_registered(account));
+        assert_eq!(DisplayTaskPlaces::for_account(account).external_tasks(), 1);
+        drop(place);
+        assert!(!DisplayTaskPlaces::account_registered(account));
+        // A later login gets a fresh counter.
+        assert_eq!(DisplayTaskPlaces::for_account(account).external_tasks(), 0);
+        assert!(!DisplayTaskPlaces::account_registered(account));
+    }
+
     #[tokio::test]
     async fn a_waiting_external_task_starts_when_the_ledger_publishes_a_drop() {
         let places = Arc::new(DisplayTaskPlaces::default());

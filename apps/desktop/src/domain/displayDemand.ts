@@ -121,5 +121,9 @@ export interface DisplayDemandPort {
 export const TIMELINE_DEMAND_SET_ENTRIES_MAX = 256;
 /** Mirrors `TIMELINE_DEMAND_VIEW_EXPIRY` (60 s) in `koushi-core/src/display_demand.rs`. */
 export const TIMELINE_DEMAND_VIEW_EXPIRY_MS = 60_000;
-/** The renderer renews a view that has not replaced for this long (owner decision 1). */
-export const TIMELINE_DEMAND_RENEW_AFTER_MS = 20_000;
+/**
+ * The renderer renews a view that has not replaced for this long (owner
+ * decision 1): a third of the expiry, so two renewals may be lost before
+ * Core expires the view.
+ */
+export const TIMELINE_DEMAND_RENEW_AFTER_MS = TIMELINE_DEMAND_VIEW_EXPIRY_MS / 3;

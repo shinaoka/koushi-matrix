@@ -16,6 +16,11 @@ import type {
   ReplaceDisplayDemand,
   SlotKey
 } from "./displayDemand";
+import {
+  TIMELINE_DEMAND_RENEW_AFTER_MS,
+  TIMELINE_DEMAND_SET_ENTRIES_MAX,
+  TIMELINE_DEMAND_VIEW_EXPIRY_MS
+} from "./displayDemand";
 
 /**
  * #2545 stage 4: `displayDemand.generated.json` is written from the Rust
@@ -136,5 +141,14 @@ describe("display demand wire contract", () => {
     expect(golden.purposes).toEqual(purposes);
     expect(golden.errors).toEqual(errors);
     expect(golden.validities).toEqual(validities);
+  });
+
+  test("the mirrored bounds match Core and the renewal fits inside the expiry", () => {
+    expect(golden.bounds).toEqual({
+      timeline_demand_set_entries_max: TIMELINE_DEMAND_SET_ENTRIES_MAX,
+      timeline_demand_view_expiry_ms: TIMELINE_DEMAND_VIEW_EXPIRY_MS
+    });
+    expect(TIMELINE_DEMAND_RENEW_AFTER_MS).toBe(TIMELINE_DEMAND_VIEW_EXPIRY_MS / 3);
+    expect(TIMELINE_DEMAND_RENEW_AFTER_MS).toBeLessThan(TIMELINE_DEMAND_VIEW_EXPIRY_MS);
   });
 });

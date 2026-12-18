@@ -714,7 +714,296 @@ fn a_session_end_returns_the_ledgers_places_to_the_counter() {
     assert!(places.try_acquire().is_none());
     drop(commands);
     let _ = harness.core.session_ended();
-    // The ended ledger's job no longer holds a place.
+    // The ended ledger's job was cancelled: it holds no active place any more
+    // (it stays counted as retiring until it reports).
     assert!(places.try_acquire().is_some());
     drop(held);
+}
+
+// ----- audit regressions (PR #2563) ---------------------------------------
+
+fn quote_release_key<'a>(
+    commands: &'a [QuoteExecutorCommand],
+    quoted: &str,
+) -> Option<&'a TimelineKey> {
+    commands.iter().find_map(|command| match command {
+        QuoteExecutorCommand::Release {
+            key,
+            quoted_event_id,
+        } if quoted_event_id == quoted => Some(key),
+        _ => None,
+    })
+}
+
+/// Blocking 2: a rejected replace (stale or conflicting revision, stale
+/// generation) never extends the view past the expiry after the last accepted
+/// replace.
+#[test]
+fn a_rejected_replace_does_not_renew_the_view() {
+    let mut harness = Harness::new();
+    let view = harness.open(1, T0);
+    let (ack, _) = harness.replace(view, 2, Vec::new(), T0);
+    ack.expect("accepted");
+    let late = TIMELINE_DEMAND_VIEW_EXPIRY - Duration::from_secs(1);
+    let (stale, _) = harness.replace(view, 1, Vec::new(), late);
+    assert_eq!(stale.err(), Some(wire::DemandError::StaleRevision));
+    let (conflicting, _) = harness.replace(view, 2, vec![quote_entry("$reply1", 1, "$img")], late);
+    assert_eq!(
+        conflicting.err(),
+        Some(wire::DemandError::ConflictingRevision)
+    );
+    let (stale_generation, _) = harness.core.replace(
+        wire::ReplaceDisplayDemand {
+            view,
+            actor_generation: 1,
+            timeline_generation: 9,
+            revision: 3,
+            entries: Vec::new(),
+        },
+        late,
+    );
+    assert_eq!(
+        stale_generation.err(),
+        Some(wire::DemandError::StaleGeneration)
+    );
+    assert_eq!(
+        harness.core.next_expiry(),
+        Some(TIMELINE_DEMAND_VIEW_EXPIRY)
+    );
+    harness.core.expire(TIMELINE_DEMAND_VIEW_EXPIRY);
+    assert_eq!(
+        harness.core.renew(view, TIMELINE_DEMAND_VIEW_EXPIRY),
+        Err(wire::DemandError::ViewRetired)
+    );
+}
+
+/// An identical replay of the accepted revision is accepted, so it renews.
+#[test]
+fn an_identical_replay_renews_the_view() {
+    let mut harness = Harness::new();
+    let view = harness.open(1, T0);
+    let (ack, _) = harness.replace(view, 2, Vec::new(), T0);
+    ack.expect("accepted");
+    let half = TIMELINE_DEMAND_VIEW_EXPIRY / 2;
+    let (replay, _) = harness.replace(view, 2, Vec::new(), half);
+    assert!(replay.expect("replayed").replayed);
+    harness.core.expire(TIMELINE_DEMAND_VIEW_EXPIRY);
+    assert_eq!(
+        harness.core.renew(view, TIMELINE_DEMAND_VIEW_EXPIRY),
+        Ok(())
+    );
+}
+
+/// Non-blocking 4: a rejected replace leaves the timeline that executes a
+/// quote's work unchanged.
+#[test]
+fn a_rejected_replace_leaves_the_quote_origin() {
+    let mut harness = Harness::new();
+    let other = key("!other:example.invalid");
+    harness
+        .core
+        .observe_event(&initial(&other, 1, projection()));
+    let first = harness.open(1, T0);
+    let (_, commands) = harness.replace(first, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    let ticket = take_ticket(commands);
+    let second = harness
+        .core
+        .open_view(
+            wire::OpenDisplayView {
+                connection: harness.connection,
+                pane: wire::DisplayPaneId(2),
+                timeline: other.clone(),
+                actor_generation: 1,
+                timeline_generation: 1,
+            },
+            T0,
+        )
+        .expect("second view opens");
+    let (ack, _) = harness.replace(second, 5, Vec::new(), T0);
+    ack.expect("accepted");
+    // A stale replace of the other timeline names the same quote: rejected.
+    let (stale, _) = harness.replace(second, 4, vec![quote_entry("$reply1", 1, "$img")], T0);
+    assert_eq!(stale.err(), Some(wire::DemandError::StaleRevision));
+    drop(ticket);
+    harness.settle_reports();
+    let (_, commands) = harness.core.close(first);
+    assert_eq!(quote_release_key(&commands, "$img"), Some(&harness.key));
+}
+
+/// Non-blocking 5: a view opens only under the generations of the projection
+/// Core published.
+#[test]
+fn a_view_open_under_stale_generations_is_rejected() {
+    let mut harness = Harness::new();
+    let open = |actor_generation, timeline_generation| wire::OpenDisplayView {
+        connection: harness.connection,
+        pane: wire::DisplayPaneId(1),
+        timeline: harness.key.clone(),
+        actor_generation,
+        timeline_generation,
+    };
+    let stale_timeline = open(1, 0);
+    let stale_actor = open(0, 1);
+    let current = open(1, 1);
+    assert_eq!(
+        harness.core.open_view(stale_timeline, T0).err(),
+        Some(wire::DemandError::StaleGeneration)
+    );
+    assert_eq!(
+        harness.core.open_view(stale_actor, T0).err(),
+        Some(wire::DemandError::StaleGeneration)
+    );
+    harness.core.open_view(current, T0).expect("current opens");
+}
+
+/// Blocking 3: the ended session's still-running task keeps its unsettled
+/// place in the account's counter until it reports, so a re-login of the same
+/// account cannot fill the caps on top of it; its late report never settles
+/// the next session's job with the same ID.
+#[test]
+fn a_session_end_carries_running_tasks_until_they_report() {
+    use crate::display_demand::DISPLAY_TASKS_UNSETTLED_MAX;
+    use crate::display_task_places::DisplayTaskPlaces;
+    use std::sync::Arc;
+
+    let mut harness = Harness::new();
+    let places = Arc::new(DisplayTaskPlaces::default());
+    let _ = harness.core.bind_task_places(Some(Arc::clone(&places)));
+    let view = harness.open(1, T0);
+    let (_, commands) = harness.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    let old_ticket = take_ticket(commands);
+    harness.core.publish_task_counts();
+    assert_eq!(places.totals(), (1, 1));
+
+    // Logout, then a login of the same account binds the same counter.
+    let _ = harness.core.session_ended();
+    let _ = harness.core.bind_task_places(Some(Arc::clone(&places)));
+    harness.core.publish_task_counts();
+    assert_eq!(places.totals(), (0, 1), "the old task is still unsettled");
+
+    // The new session starts the same quote: a new job, with the same ledger
+    // job ID as the old one.
+    let view = harness.open(1, T0);
+    let (_, commands) = harness.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    let new_ticket = take_ticket(commands);
+    assert_eq!(new_ticket.job(), old_ticket.job());
+    harness.core.publish_task_counts();
+    assert_eq!(places.totals(), (1, 2));
+
+    // External tasks fill the rest of the caps; the total never passes them.
+    let mut external = Vec::new();
+    while let Some(place) = places.try_acquire() {
+        external.push(place);
+    }
+    let (active, unsettled) = places.totals();
+    assert!(active <= crate::display_demand::DISPLAY_TASKS_ACTIVE_MAX);
+    assert!(unsettled <= DISPLAY_TASKS_UNSETTLED_MAX);
+    drop(external);
+
+    // The old task reports: only its carried place goes; the new job runs on.
+    drop(old_ticket);
+    harness.settle_reports();
+    harness.core.publish_task_counts();
+    assert_eq!(places.totals(), (1, 1));
+    assert_eq!(harness.core.ledger().counts().active_tasks, 1);
+
+    new_ticket.complete(TaskOutcome::Published {
+        bytes: 1024,
+        digest: 7,
+    });
+    harness.settle_reports();
+    harness.core.publish_task_counts();
+    assert_eq!(places.totals(), (0, 0));
+}
+
+/// The ended session's unsettled tasks hold the unsettled cap of the next
+/// session of the same account.
+#[test]
+fn carried_tasks_hold_the_unsettled_cap_across_a_relogin() {
+    use crate::display_demand::DISPLAY_TASKS_UNSETTLED_MAX;
+    use crate::display_task_places::DisplayTaskPlaces;
+    use std::sync::Arc;
+
+    let mut harness = Harness::new();
+    let places = Arc::new(DisplayTaskPlaces::default());
+    let _ = harness.core.bind_task_places(Some(Arc::clone(&places)));
+    let view = harness.open(1, T0);
+    let (_, commands) = harness.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    let ticket = take_ticket(commands);
+    let _ = harness.core.session_ended();
+    let _ = harness.core.bind_task_places(Some(Arc::clone(&places)));
+    // Every other unsettled place is taken by retiring tasks of the new
+    // ledger: nothing more starts while the carried task is unsettled.
+    places.publish_ledger(0, DISPLAY_TASKS_UNSETTLED_MAX - 1);
+    assert!(places.try_acquire().is_none());
+    assert!(!places.try_admit_ledger(0, DISPLAY_TASKS_UNSETTLED_MAX - 1));
+    drop(ticket);
+    harness.settle_reports();
+    assert!(places.try_admit_ledger(0, DISPLAY_TASKS_UNSETTLED_MAX - 1));
+}
+
+// ----- the service task ---------------------------------------------------
+
+#[derive(Clone)]
+struct DiscardPort;
+
+impl super::DisplayExecutorPort for DiscardPort {
+    async fn dispatch(&self, commands: Vec<QuoteExecutorCommand>) {
+        drop(commands);
+    }
+}
+
+/// Blocking 1: service activity that never touches a view (here a close of an
+/// unknown view every few seconds) does not postpone its expiry.
+#[tokio::test(start_paused = true)]
+async fn unrelated_service_activity_never_postpones_view_expiry() {
+    use koushi_protocol::event::CoreEvent;
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+
+    let (events_tx, events_rx) = tokio::sync::broadcast::channel(16);
+    let (_snapshots_tx, snapshots_rx) = tokio::sync::watch::channel(VersionedAppStateSnapshot {
+        generation: 1,
+        state: Default::default(),
+    });
+    let (handle, task) = super::spawn_display_demand_service(events_rx, snapshots_rx, DiscardPort);
+    let key = key("!room:example.invalid");
+    events_tx
+        .send(CoreEvent::Timeline(initial(&key, 1, projection())))
+        .expect("the service listens");
+    let connection = handle
+        .begin_renderer_connection()
+        .await
+        .expect("service runs");
+    let view = handle
+        .open_view(wire::OpenDisplayView {
+            connection,
+            pane: wire::DisplayPaneId(1),
+            timeline: key.clone(),
+            actor_generation: 1,
+            timeline_generation: 1,
+        })
+        .await
+        .expect("service runs")
+        .expect("view opens");
+    let step = Duration::from_secs(3);
+    let mut elapsed = Duration::ZERO;
+    while elapsed < TIMELINE_DEMAND_VIEW_EXPIRY + step {
+        tokio::time::sleep(step).await;
+        elapsed += step;
+        let closed = handle
+            .close_view(wire::CloseDisplayView {
+                view: wire::DisplayViewId(u64::from(u32::MAX)),
+            })
+            .await
+            .expect("service runs");
+        assert!(!closed);
+    }
+    assert_eq!(
+        handle
+            .renew_view(wire::RenewDisplayView { view })
+            .await
+            .expect("service runs"),
+        Err(wire::DemandError::ViewRetired)
+    );
+    task.abort();
 }
