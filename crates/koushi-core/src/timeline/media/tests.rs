@@ -1141,7 +1141,11 @@ fn a_release_with_a_waiting_ticket_and_an_interim_registration_drops_a_late_comp
     // The batch that evicts the last quoting row runs while the worker still
     // waits: the sweep keeps the quote for the running job.
     let jobs = std::collections::HashMap::from([("$img".to_owned(), ())]);
-    assert!(marks.sweep_kept_for_interim(&[], &interim, &jobs).is_empty());
+    assert!(
+        marks
+            .sweep_kept_for_interim(&[], &interim, &jobs)
+            .is_empty()
+    );
     // The late completion finds nothing that needs the quote: dropped.
     assert!(marks.take_completion_to_drop("$img", &[], &interim));
     assert_eq!(marks.len(), 0);

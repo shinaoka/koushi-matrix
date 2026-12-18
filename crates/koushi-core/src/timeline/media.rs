@@ -110,6 +110,33 @@ impl MediaCachePins {
     pub(super) fn is_holding(&self, event_id: &str) -> bool {
         self.by_event.contains_key(event_id)
     }
+
+    /// The paths held for `event_id` (test probe).
+    #[cfg(test)]
+    pub(super) fn held_paths(&self, event_id: &str) -> Vec<PathBuf> {
+        self.by_event.get(event_id).map_or_else(Vec::new, |pins| {
+            pins.iter().map(|pin| pin.path().to_path_buf()).collect()
+        })
+    }
+}
+
+/// The actor's reply-quote bookkeeping for one quoted event (test probe).
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct ReplyQuoteProbe {
+    /// The identity of the quote's current worker.
+    pub(super) task: Option<u64>,
+    /// Display demand tickets waiting for that worker.
+    pub(super) waiting_tickets: usize,
+    pub(super) interim_registered: bool,
+    pub(super) kept_for_interim: bool,
+    pub(super) released_while_running: bool,
+    /// Managed cache paths the actor pins for the quote.
+    pub(super) pinned_paths: Vec<PathBuf>,
+    /// A resident row quotes the event.
+    pub(super) quoted_by_resident_row: bool,
+    /// The quote's current private source.
+    pub(super) source: Option<PrivateMediaEntry>,
 }
 
 /// The events the resident rows quote, by either the reply relation or the
@@ -1211,6 +1238,31 @@ impl TimelineActor {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn reply_quote_probe(&self, quoted_event_id: &str) -> ReplyQuoteProbe {
+        ReplyQuoteProbe {
+            task: self
+                .reply_quote_thumbnail_tasks
+                .get(quoted_event_id)
+                .map(|(task, _)| *task),
+            waiting_tickets: self
+                .reply_quote_display_jobs
+                .get(quoted_event_id)
+                .map_or(0, Vec::len),
+            interim_registered: self.reply_quote_interim_consumers.contains(quoted_event_id),
+            kept_for_interim: self
+                .reply_quote_release_marks
+                .is_kept_for_interim(quoted_event_id),
+            released_while_running: self
+                .reply_quote_release_marks
+                .is_released_while_running(quoted_event_id),
+            pinned_paths: self.reply_quote_media_pins.held_paths(quoted_event_id),
+            quoted_by_resident_row: quoted_event_ids(&self.navigation_items)
+                .contains(quoted_event_id),
+            source: self.reply_quote_media_source(quoted_event_id),
+        }
+    }
+
     /// #2545 stage 5: after a committed batch, clear the quotes kept through a
     /// ledger release for an interim consumer that nothing needs any more.
     /// Their pins already followed the rows (`retain_quoted_by`); this drops
@@ -1890,5 +1942,7 @@ fn classify_media_download_error(error: &matrix_sdk::Error) -> TimelineFailureKi
     TimelineFailureKind::Sdk
 }
 
+#[cfg(test)]
+mod release_actor_tests;
 #[cfg(test)]
 mod tests;

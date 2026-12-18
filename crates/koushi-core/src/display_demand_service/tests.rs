@@ -1350,52 +1350,48 @@ fn scroll_through_and_return(rows: usize) -> WalkObservation {
     let mut seen_rows = vec![false; rows];
     let mut peak_cache_entries = 0;
     let mut peak_cache_bytes = 0;
-    let mut checkpoint = |core: &DisplayDemandCore,
-                          start: usize,
-                          sent: &[wire::DemandEntry],
-                          started: &[String]| {
-        let context = format!("rows={rows} start={start}");
-        // Grant identity: exactly the window's rows, each with the attachment
-        // of the set just sent, in entry order.
-        let expected: Vec<(SlotKey, AttachmentId)> = sent
-            .iter()
-            .map(|entry| {
-                (
-                    SlotKey::new(entry.slot.row.clone(), entry.slot.slot.clone()),
-                    AttachmentId(entry.attachment.0),
-                )
-            })
-            .collect();
-        assert_eq!(core.ledger().granted(ledger_view), expected, "{context}");
-        // Every started download is a quote of the window.
-        for quoted in started {
+    let mut checkpoint =
+        |core: &DisplayDemandCore, start: usize, sent: &[wire::DemandEntry], started: &[String]| {
+            let context = format!("rows={rows} start={start}");
+            // Grant identity: exactly the window's rows, each with the attachment
+            // of the set just sent, in entry order.
+            let expected: Vec<(SlotKey, AttachmentId)> = sent
+                .iter()
+                .map(|entry| {
+                    (
+                        SlotKey::new(entry.slot.row.clone(), entry.slot.slot.clone()),
+                        AttachmentId(entry.attachment.0),
+                    )
+                })
+                .collect();
+            assert_eq!(core.ledger().granted(ledger_view), expected, "{context}");
+            // Every started download is a quote of the window.
+            for quoted in started {
+                assert!(
+                    sent.iter().any(|entry| &entry.source_event_id == quoted),
+                    "{context}: {quoted} started outside the window"
+                );
+            }
+            seen_rows[start..start + WALK_WINDOW].fill(true);
+            let counts = core.ledger().counts();
+            assert_eq!(counts.live_grants, WALK_WINDOW, "{context}");
+            assert_eq!(counts.works, WALK_WINDOW, "{context}");
+            assert_eq!(counts.ready_works, WALK_WINDOW, "{context}");
+            assert_eq!(counts.active_tasks + counts.retiring_tasks, 0, "{context}");
+            assert_eq!(counts.deferred_works, 0, "{context}");
+            // The explicit caps hold during the walk, not only after it.
+            let cache_bytes = core.ledger().cache_bytes();
             assert!(
-                sent.iter().any(|entry| &entry.source_event_id == quoted),
-                "{context}: {quoted} started outside the window"
+                counts.cache_entries <= CACHE_ENTRIES_CAP,
+                "{context}: {counts:?}"
             );
-        }
-        for index in start..start + WALK_WINDOW {
-            seen_rows[index] = true;
-        }
-        let counts = core.ledger().counts();
-        assert_eq!(counts.live_grants, WALK_WINDOW, "{context}");
-        assert_eq!(counts.works, WALK_WINDOW, "{context}");
-        assert_eq!(counts.ready_works, WALK_WINDOW, "{context}");
-        assert_eq!(counts.active_tasks + counts.retiring_tasks, 0, "{context}");
-        assert_eq!(counts.deferred_works, 0, "{context}");
-        // The explicit caps hold during the walk, not only after it.
-        let cache_bytes = core.ledger().cache_bytes();
-        assert!(
-            counts.cache_entries <= CACHE_ENTRIES_CAP,
-            "{context}: {counts:?}"
-        );
-        assert!(cache_bytes <= CACHE_BYTES_CAP, "{context}: {cache_bytes}");
-        assert_eq!(counts.retired_cache_entries, 0, "{context}");
-        assert_eq!(counts.pinned_bytes, CACHE_BYTES_CAP, "{context}");
-        assert!(counts.pinned_bytes <= DISPLAY_PINNED_BYTES_MAX);
-        peak_cache_entries = peak_cache_entries.max(counts.cache_entries);
-        peak_cache_bytes = peak_cache_bytes.max(cache_bytes);
-    };
+            assert!(cache_bytes <= CACHE_BYTES_CAP, "{context}: {cache_bytes}");
+            assert_eq!(counts.retired_cache_entries, 0, "{context}");
+            assert_eq!(counts.pinned_bytes, CACHE_BYTES_CAP, "{context}");
+            assert!(counts.pinned_bytes <= DISPLAY_PINNED_BYTES_MAX);
+            peak_cache_entries = peak_cache_entries.max(counts.cache_entries);
+            peak_cache_bytes = peak_cache_bytes.max(cache_bytes);
+        };
     for start in walk_starts(rows) {
         let entries = window_entries(start, WALK_WINDOW, &mut attachment);
         let (ack, commands) = replace(&mut core, entries.clone());

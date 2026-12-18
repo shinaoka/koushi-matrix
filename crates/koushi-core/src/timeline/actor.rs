@@ -496,6 +496,12 @@ pub(super) enum TimelineActorMessage {
         )>,
         acknowledged: oneshot::Sender<()>,
     },
+    /// #2545 stage 5: read the reply-quote bookkeeping of one quoted event.
+    #[cfg(test)]
+    TestReplyQuoteProbe {
+        quoted_event_id: String,
+        response: oneshot::Sender<super::media::ReplyQuoteProbe>,
+    },
     #[cfg(test)]
     Barrier(oneshot::Sender<()>),
 }
@@ -3816,6 +3822,13 @@ impl TimelineActor {
             TimelineActorMessage::TestObserveDecryptRetryNetworkFinished { tx, acknowledged } => {
                 self.test_decrypt_retry_network_finished_tx = Some(tx);
                 let _ = acknowledged.send(());
+            }
+            #[cfg(test)]
+            TimelineActorMessage::TestReplyQuoteProbe {
+                quoted_event_id,
+                response,
+            } => {
+                let _ = response.send(self.reply_quote_probe(&quoted_event_id));
             }
             #[cfg(test)]
             TimelineActorMessage::Barrier(response) => {

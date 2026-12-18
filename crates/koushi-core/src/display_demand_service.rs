@@ -379,6 +379,17 @@ pub(crate) struct JobReport {
     outcome: TaskOutcome,
 }
 
+#[cfg(test)]
+impl JobReport {
+    pub(crate) fn job(&self) -> JobId {
+        self.job
+    }
+
+    pub(crate) fn outcome(&self) -> &TaskOutcome {
+        &self.outcome
+    }
+}
+
 /// Reports a display task's settlement back to the service. A task's report
 /// is sent at most once; a ticket dropped unreported reports `Cancelled`, so
 /// an actor that goes away never leaves a task counted as unsettled.
@@ -555,6 +566,28 @@ impl DisplayDemandCore {
                 counts.active_tasks + counts.retiring_tasks,
             );
         }
+    }
+
+    /// The mirrored projection of `timeline` (test probe): its actor and
+    /// timeline generations, and the quote source revision of `row`.
+    #[cfg(test)]
+    pub(crate) fn mirror_quote(
+        &self,
+        timeline: &TimelineKey,
+        row: &str,
+    ) -> Option<(u64, u64, Option<u64>)> {
+        let mirror = self.mirror.timeline(timeline)?;
+        let revision = mirror
+            .rows
+            .iter()
+            .find(|candidate| candidate.row == row)
+            .and_then(|found| found.quote.as_ref())
+            .map(|quote| quote.revision);
+        Some((
+            mirror.actor_generation,
+            mirror.timeline_generation,
+            revision,
+        ))
     }
 
     #[cfg(test)]

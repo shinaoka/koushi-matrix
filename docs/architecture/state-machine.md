@@ -3835,7 +3835,10 @@ the quote re-requests a cleared one). A release that finds a ticket of a
 retiring job still waiting (one the ledger could not cancel) is recorded, and
 that worker's completion settles its tickets as cancelled and publishes and
 pins nothing, so the completion fence does not depend on cancellability
-(stage 5). Until they migrate in stage 5, the
+(stage 5). When such a release also finds an interim registration, it consumes
+the registration and keeps the quote for that consumer; the worker's
+completion then publishes only if a resident row still quotes the event or the
+consumer requested it again, and is otherwise dropped like the first case. Until they migrate in stage 5, the
 avatar bridge (which carries the row receipt-avatar stack) and link-preview
 images count only in the account's shared display task counter
 (`display_task_places.rs`): each fetch waits for a place under the combined
