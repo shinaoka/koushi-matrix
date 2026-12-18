@@ -463,6 +463,14 @@ impl CoreCommandHandle {
         self.native_artifacts.take_rejection(request_id, kind)
     }
 
+    /// Gives up on this request's native artifact after a submit whose outcome
+    /// is unknown (it timed out): releases the registration, deleting a staging
+    /// file the adapter wrote itself, and clears any rejection record so a late
+    /// rejection by Core leaves nothing behind (#1879).
+    pub fn abandon_native_artifact(&self, request_id: RequestId, kind: NativeArtifactKind) {
+        self.native_artifacts.abandon(request_id, kind);
+    }
+
     pub fn begin_composer_draft_renderer_generation(
         &self,
     ) -> Result<ComposerRendererGeneration, ComposerDraftLeaseFailure> {

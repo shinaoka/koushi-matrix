@@ -73,6 +73,16 @@ pub trait NativeArtifactPort: Send + Sync {
     fn take_rejection(&self, _request_id: RequestId, _kind: NativeArtifactKind) -> bool {
         false
     }
+
+    /// The submitter gives up on this artifact without learning Core's answer
+    /// (its submit timed out). Releases the registration — deleting a
+    /// self-deleting staging file — and clears any rejection record, so a
+    /// rejection Core reaches afterwards finds nothing to record and no entry
+    /// waits in the registry until the account runtime ends (#1879).
+    fn abandon(&self, request_id: RequestId, kind: NativeArtifactKind) {
+        self.unregister(request_id, kind);
+        let _ = self.take_rejection(request_id, kind);
+    }
 }
 
 #[derive(Default)]
@@ -345,6 +355,74 @@ mod tests {
         );
         assert!(registry.is_empty());
         assert!(!registry.take_rejection(id, NativeArtifactKind::RoomKeyImportSource));
+    }
+
+    /// #1879: when the adapter's submit times out, Core may still reject the
+    /// command afterwards. Abandoning the artifact on timeout deletes the
+    /// staging file now and leaves no rejection record behind, neither from the
+    /// abandon itself nor from Core's late rejection.
+    #[test]
+    fn an_abandoned_staging_artifact_is_deleted_and_leaves_no_rejection_record() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let staging = directory.path().join("staged-keys.json");
+        std::fs::write(&staging, b"{\"version\":1,\"keys\":[]}").expect("staging file");
+        let registry = NativeArtifactRegistry::new();
+        let id = request(1);
+        let kind = NativeArtifactKind::MigratedRoomKeysStaging;
+        registry.register(id, kind, staging.clone()).unwrap();
+
+        registry.abandon(id, kind);
+
+        assert!(
+            !staging.exists(),
+            "an abandoned staging file must be deleted"
+        );
+        assert!(registry.is_empty());
+        assert!(registry.rejected.lock().unwrap().is_empty());
+
+        // Core's rejection arriving after the timeout finds nothing to release.
+        registry.unregister(id, kind);
+        assert!(registry.rejected.lock().unwrap().is_empty());
+        assert!(!registry.take_rejection(id, kind));
+        // A handler that reaches the command after the timeout cannot take it.
+        assert_eq!(registry.take(id, kind), Err(NativeArtifactError::Missing));
+    }
+
+    /// Abandoning after the handler already took the artifact changes nothing:
+    /// the handler owns the file from then on.
+    #[test]
+    fn abandoning_a_taken_artifact_is_a_no_op() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let staging = directory.path().join("staged-keys.json");
+        std::fs::write(&staging, b"synthetic").expect("staging file");
+        let registry = NativeArtifactRegistry::new();
+        let id = request(1);
+        let kind = NativeArtifactKind::MigratedRoomKeysStaging;
+        registry.register(id, kind, staging.clone()).unwrap();
+        assert_eq!(registry.take(id, kind).unwrap(), staging);
+
+        registry.abandon(id, kind);
+
+        assert!(staging.exists(), "the handler owns a taken file");
+        assert!(registry.rejected.lock().unwrap().is_empty());
+    }
+
+    /// A user-picked path is released but never deleted by an abandon.
+    #[test]
+    fn abandoning_a_user_picked_path_never_deletes_it() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let picked = directory.path().join("user-export.txt");
+        std::fs::write(&picked, b"user file").expect("picked file");
+        let registry = NativeArtifactRegistry::new();
+        let id = request(1);
+        let kind = NativeArtifactKind::RoomKeyImportSource;
+        registry.register(id, kind, picked.clone()).unwrap();
+
+        registry.abandon(id, kind);
+
+        assert!(picked.exists());
+        assert!(registry.is_empty());
+        assert!(registry.rejected.lock().unwrap().is_empty());
     }
 
     #[test]
