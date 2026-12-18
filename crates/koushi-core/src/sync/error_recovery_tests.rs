@@ -284,6 +284,7 @@ struct Harness {
     handle: Option<SyncActorHandle>,
     actions: mpsc::Receiver<Vec<AppAction>>,
     events: broadcast::Receiver<CoreEvent>,
+    account_rx: mpsc::Receiver<crate::account::AccountMessage>,
     session: Arc<MatrixClientSession>,
 }
 
@@ -324,6 +325,7 @@ async fn harness() -> Harness {
     let (event_tx, events) = broadcast::channel(256);
     let (room_tx, mut room_rx) = mpsc::channel::<RoomMessage>(64);
     let (timeline_tx, mut timeline_rx) = mpsc::channel(64);
+    let (account_tx, account_rx) = mpsc::channel(8);
     executor::spawn(async move {
         while let Some(message) = room_rx.recv().await {
             match message {
@@ -357,12 +359,14 @@ async fn harness() -> Harness {
         koushi_sdk::new_encryption_sync_permit_owner(),
         SlidingSyncDiagnostics::default(),
         None,
+        Some(account_tx),
     );
     Harness {
         fixture,
         handle: Some(handle),
         actions,
         events,
+        account_rx,
         session,
     }
 }
@@ -432,6 +436,34 @@ impl Harness {
         .await;
     }
 
+    /// The rejection handed to the account lock flow, fenced to this session.
+    async fn credentials_rejected(&mut self) -> bool {
+        let message = executor::timeout(STATUS_DEADLINE, self.account_rx.recv())
+            .await
+            .expect("credential rejection reported before deadline")
+            .expect("account channel open");
+        match message {
+            crate::account::AccountMessage::SyncCredentialsRejected {
+                session,
+                soft_logout,
+            } => {
+                assert!(
+                    std::sync::Weak::ptr_eq(&session, &Arc::downgrade(&self.session)),
+                    "the report names the session this actor was built for"
+                );
+                soft_logout
+            }
+            _ => panic!("unexpected account message"),
+        }
+    }
+
+    fn no_account_message(&mut self) {
+        assert!(
+            self.account_rx.try_recv().is_err(),
+            "no credential rejection may be reported"
+        );
+    }
+
     async fn shutdown(mut self) {
         if let Some(handle) = self.handle.take() {
             assert!(handle.shutdown().await, "sync actor shut down in time");
@@ -466,7 +498,9 @@ async fn running_then_unknown_token_with_rejected_session_surfaces_auth_failure(
     );
     // No restart loop on rejected credentials: the actor never re-enters the
     // SDK sync after the rejection was confirmed.
+    assert!(!harness.credentials_rejected().await);
     let rejected_requests = harness.fixture.read(|state| state.unauthorized_sync_responses);
+    assert_eq!(harness.fixture.read(|state| state.whoami_calls), 1);
     harness.shutdown().await;
     assert!(rejected_requests <= 2, "one rejected request per connection");
 }
@@ -491,6 +525,7 @@ async fn offline_then_unknown_token_is_not_swallowed() {
             .any(|status| matches!(status, SyncLifecycleStatus::Reconnecting { .. })),
         "offline mode projects Reconnecting first: {seen:?}"
     );
+    assert!(!harness.credentials_rejected().await);
     harness.shutdown().await;
 }
 
@@ -518,5 +553,6 @@ async fn unknown_token_with_confirmed_session_restarts_and_recovers() {
         })
         .await;
     assert_eq!(harness.fixture.read(|state| state.whoami_calls), 1);
+    harness.no_account_message();
     harness.shutdown().await;
 }

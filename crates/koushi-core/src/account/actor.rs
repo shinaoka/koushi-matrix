@@ -896,6 +896,16 @@ pub(crate) enum AccountMessage {
     SessionInvalidated {
         reason: SessionInvalidationReason,
     },
+    /// #2569: the sync actor built for `session` confirmed that the server
+    /// rejects its credentials (the sync connection and an independent probe
+    /// both failed authentication). Fenced by session identity: it is dropped
+    /// unless `session` is still the current one, so a late report cannot
+    /// lock a replacement session or another account, and it deduplicates
+    /// against `SessionInvalidated` in either order.
+    SyncCredentialsRejected {
+        session: std::sync::Weak<MatrixClientSession>,
+        soft_logout: bool,
+    },
     /// The SDK rotated the session's access and refresh tokens. MAS issues
     /// single-use refresh tokens, so the stored copy is invalid from this
     /// moment on and must be replaced.
@@ -3672,6 +3682,12 @@ impl AccountActor {
                 }
                 AccountMessage::SessionInvalidated { reason } => {
                     Box::pin(self.handle_session_invalidated(reason)).await;
+                }
+                AccountMessage::SyncCredentialsRejected {
+                    session,
+                    soft_logout,
+                } => {
+                    Box::pin(self.handle_sync_credentials_rejected(session, soft_logout)).await;
                 }
                 AccountMessage::SessionTokensRefreshed => {
                     Box::pin(self.handle_session_tokens_refreshed()).await;

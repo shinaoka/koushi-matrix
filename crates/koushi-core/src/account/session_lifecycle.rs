@@ -244,6 +244,14 @@ fn session_info_from_key_id(key_id: &SessionKeyId) -> SessionInfo {
     }
 }
 
+/// Session-identity fence for a sync-reported rejection (#2569).
+pub(super) fn sync_rejection_is_current(
+    current: Option<&Arc<MatrixClientSession>>,
+    reported: &std::sync::Weak<MatrixClientSession>,
+) -> bool {
+    current.is_some_and(|current| std::sync::Weak::ptr_eq(&Arc::downgrade(current), reported))
+}
+
 async fn run_session_change_observation(
     mut changes: tokio::sync::broadcast::Receiver<matrix_sdk::SessionChange>,
     tx: mpsc::Sender<AccountMessage>,
@@ -577,6 +585,30 @@ impl AccountActor {
         self.session_key_id = None;
         self.locked_session_record = locked_record;
         self.record_lifecycle_probe("locked_client_released");
+    }
+
+    /// #2569: a sync-confirmed credential rejection enters the same lock flow
+    /// as the SDK's own `SessionChange::UnknownToken`. Only the exact current
+    /// session is locked; anything else is a stale or duplicate report.
+    pub(super) async fn handle_sync_credentials_rejected(
+        &mut self,
+        session: std::sync::Weak<MatrixClientSession>,
+        soft_logout: bool,
+    ) {
+        if !sync_rejection_is_current(self.session.as_ref(), &session) {
+            trace_restore!(
+                "sync_credentials_rejected",
+                [
+                    DiagnosticField::boolean("soft_logout", soft_logout),
+                    DiagnosticField::token("action", "drop_stale"),
+                ],
+                "soft_logout={} action=drop_stale",
+                bool_trace_label(soft_logout)
+            );
+            return;
+        }
+        self.handle_session_invalidated(SessionInvalidationReason::UnknownToken { soft_logout })
+            .await;
     }
 
     pub(super) async fn handle_discover_login(
