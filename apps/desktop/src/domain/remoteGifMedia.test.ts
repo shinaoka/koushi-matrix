@@ -17,10 +17,10 @@ describe("remote GIF media request (#2572)", () => {
     expect(requestedUrls.size).toBe(0);
   });
 
-  test("does not forward a non-loopback http URL", async () => {
+  test("forwards non-loopback http so Core remains the rejection authority", async () => {
     const { dispatch, run } = forward("http://example.com/x.gif");
     await run;
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith("http://example.com/x.gif");
   });
 
   test("forwards https URLs so Core remains the host allowlist authority", async () => {

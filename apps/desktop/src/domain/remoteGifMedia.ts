@@ -1,10 +1,9 @@
 import type { CommandReceipt, GifRemoteMediaState } from "./types";
 
-// Cheap renderer guard only: the provider host allowlist and final URL
-// validation stay authoritative in Core (`is_allowed_giphy_media_url`).
-// Production Giphy media is https-only; plain http is forwarded only for
-// loopback origins because that is the shape of Core's compile-time test/QA
-// loopback override. Non-http(s) schemes are never media URLs.
+// Provider-independent renderer guard only. Core owns the GIF provider host
+// allowlist and the compile-time test/QA loopback override
+// (`is_allowed_giphy_media_url`); the renderer just avoids dispatching
+// non-http(s) schemes such as data:, file:, or javascript:.
 export function isForwardableRemoteGifMediaUrl(rawUrl: string): boolean {
   let parsed: URL;
   try {
@@ -12,21 +11,7 @@ export function isForwardableRemoteGifMediaUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
-  if (parsed.protocol === "https:") {
-    return true;
-  }
-  if (parsed.protocol !== "http:") {
-    return false;
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (host === "localhost") {
-    return true;
-  }
-  const unbracketed = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-  if (unbracketed === "::1") {
-    return true;
-  }
-  return /^127(?:\.\d{1,3}){3}$/.test(unbracketed);
+  return parsed.protocol === "http:" || parsed.protocol === "https:";
 }
 
 export interface RequestRemoteGifMediaOptions {
