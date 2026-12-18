@@ -1785,7 +1785,7 @@ pub(super) fn find_timeline_item_with_body(
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(super) struct SendFlowOutcome {
-    pub(super) sdk_transaction_id: String,
+    pub(super) sdk_transaction_id: Option<String>,
     send_transaction_id: String,
     pub(super) event_id: String,
 }
@@ -1805,6 +1805,12 @@ struct SendFlowWaiter {
     expected_body: String,
     sdk_transaction_id: Option<String>,
     local_echo_send_state: Option<TimelineSendState>,
+    /// Event ids of Sent rows with the expected body observed on the timeline.
+    /// When the manager's pending projection refresh is deferred past the
+    /// terminal, Core publishes the fallback row directly under the terminal
+    /// event id instead of a Transaction id (`apply_terminal` in
+    /// `outbound_send.rs`).
+    sent_event_ids: BTreeSet<String>,
     send_transaction_id: Option<String>,
     event_id: Option<String>,
 }
@@ -1823,6 +1829,7 @@ impl SendFlowWaiter {
             expected_body: expected_body.into(),
             sdk_transaction_id: None,
             local_echo_send_state: None,
+            sent_event_ids: BTreeSet::new(),
             send_transaction_id: None,
             event_id: None,
         }
@@ -1892,6 +1899,11 @@ impl SendFlowWaiter {
             {
                 if let Some(state) = item.send_state.as_ref() {
                     self.local_echo_send_state = Some(state.clone());
+                    if matches!(state, TimelineSendState::Sent)
+                        && let koushi_protocol::event::TimelineItemId::Event { event_id } = &item.id
+                    {
+                        self.sent_event_ids.insert(event_id.clone());
+                    }
                 }
                 if let koushi_protocol::event::TimelineItemId::Transaction { transaction_id } =
                     &item.id
@@ -1905,20 +1917,27 @@ impl SendFlowWaiter {
         }
     }
 
+    fn sent_event_row_matches_completion(&self) -> bool {
+        self.event_id
+            .as_ref()
+            .is_some_and(|event_id| self.sent_event_ids.contains(event_id))
+    }
+
     fn is_complete(&self) -> bool {
-        self.sdk_transaction_id.is_some()
-            && self.send_transaction_id.is_some()
+        self.send_transaction_id.is_some()
             && self.event_id.is_some()
+            && (self.sdk_transaction_id.is_some() || self.sent_event_row_matches_completion())
     }
 
     fn status_summary(&self) -> String {
         format!(
-            "local_echo={} local_echo_send_state={} send_completed={} event_id={}",
+            "local_echo={} local_echo_send_state={} sent_event_row={} send_completed={} event_id={}",
             self.sdk_transaction_id.is_some(),
             self.local_echo_send_state
                 .as_ref()
                 .map(timeline_send_state_label)
                 .unwrap_or("missing"),
+            self.sent_event_row_matches_completion(),
             self.send_transaction_id.is_some(),
             self.event_id.is_some()
         )
@@ -1926,9 +1945,7 @@ impl SendFlowWaiter {
 
     fn finish(self) -> Result<SendFlowOutcome, String> {
         Ok(SendFlowOutcome {
-            sdk_transaction_id: self
-                .sdk_transaction_id
-                .ok_or_else(|| "send flow: missing local echo".to_owned())?,
+            sdk_transaction_id: self.sdk_transaction_id,
             send_transaction_id: self
                 .send_transaction_id
                 .ok_or_else(|| "send flow: missing SendCompleted".to_owned())?,
@@ -1953,8 +1970,9 @@ fn timeline_send_state_label(state: &TimelineSendState) -> &'static str {
     }
 }
 
-/// Wait for both the local echo diff and `TimelineEvent::SendCompleted`
-/// for a single send sequence, accepting either order.
+/// Wait for the local echo row or a matching completed Sent event row and
+/// `TimelineEvent::SendCompleted` for a single send sequence, accepting either
+/// order.
 pub(super) async fn wait_for_send_flow_completion(
     conn: &mut CoreConnection,
     request_id: koushi_protocol::ids::RequestId,
