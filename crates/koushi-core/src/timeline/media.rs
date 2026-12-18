@@ -405,6 +405,20 @@ fn reply_quote_thumbnail_fetch_is_pending(
     tasks.contains_key(quoted_event_id)
 }
 
+/// #2545 stage 4: whether a reply-quote worker's completion is current: the
+/// map still holds the worker `task` for the quote. A worker removed by a
+/// `Cancel`, `Release` or invalidation (or replaced by a later one) while its
+/// completion was queued is stale.
+fn reply_quote_thumbnail_completion_is_current(
+    tasks: &HashMap<String, (u64, executor::JoinHandle<()>)>,
+    quoted_event_id: &str,
+    task: u64,
+) -> bool {
+    tasks
+        .get(quoted_event_id)
+        .is_some_and(|(current, _)| *current == task)
+}
+
 /// Resolve a quoted original's private source: resident rows use
 /// `media_sources`, an off-window original uses the hydration ledger.
 pub(super) fn reply_quote_media_source(
@@ -1060,11 +1074,11 @@ impl TimelineActor {
         // already cleared the quote's state and settled its tickets, and a
         // later worker of the same quote (with its own tickets) may be
         // running. It neither publishes, holds a pin nor settles a ticket.
-        if self
-            .reply_quote_thumbnail_tasks
-            .get(&quoted_event_id)
-            .is_none_or(|(current, _)| *current != task)
-        {
+        if !reply_quote_thumbnail_completion_is_current(
+            &self.reply_quote_thumbnail_tasks,
+            &quoted_event_id,
+            task,
+        ) {
             return;
         }
         self.reply_quote_thumbnail_tasks.remove(&quoted_event_id);

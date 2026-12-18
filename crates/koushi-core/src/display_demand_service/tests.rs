@@ -1007,3 +1007,143 @@ async fn unrelated_service_activity_never_postpones_view_expiry() {
     );
     task.abort();
 }
+
+// ----- audit regressions, pass 3 (PR #2563) -------------------------------
+
+fn release_keys<'a>(commands: &'a [QuoteExecutorCommand], quoted: &str) -> Vec<&'a TimelineKey> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            QuoteExecutorCommand::Release {
+                key,
+                quoted_event_id,
+            } if quoted_event_id == quoted => Some(key),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Blocking 1: a later view of another timeline demanding the same quote
+/// does not take the release away from the actor that runs the download and
+/// will hold the quote's pin.
+#[test]
+fn a_quote_release_reaches_the_actor_that_ran_its_download() {
+    let mut harness = Harness::new();
+    let other = key("!other:example.invalid");
+    harness
+        .core
+        .observe_event(&initial(&other, 1, projection()));
+    let first = harness.open(1, T0);
+    let (_, commands) = harness.replace(first, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    let start_key = commands
+        .iter()
+        .find_map(|command| match command {
+            QuoteExecutorCommand::Start { key, .. } => Some(key.clone()),
+            _ => None,
+        })
+        .expect("a quote task started");
+    assert_eq!(start_key, harness.key);
+    let ticket = take_ticket(commands);
+    let second = harness
+        .core
+        .open_view(
+            wire::OpenDisplayView {
+                connection: harness.connection,
+                pane: wire::DisplayPaneId(2),
+                timeline: other.clone(),
+                actor_generation: 1,
+                timeline_generation: 1,
+            },
+            T0,
+        )
+        .expect("second view opens");
+    let (ack, commands) = harness.replace(second, 1, vec![quote_entry("$reply1", 2, "$img")], T0);
+    ack.expect("accepted");
+    assert!(
+        starts(&commands).is_empty(),
+        "the running download is shared"
+    );
+    ticket.complete(TaskOutcome::Published {
+        bytes: 1024,
+        digest: 7,
+    });
+    harness.settle_reports();
+    let (_, mut commands) = harness.core.close(first);
+    let (_, more) = harness.core.close(second);
+    commands.extend(more);
+    let keys = release_keys(&commands, "$img");
+    assert!(
+        keys.contains(&&harness.key),
+        "the downloading actor's pin is released: {keys:?}"
+    );
+    assert!(harness.core.quote_actors.is_empty());
+    assert!(harness.core.quote_origin.is_empty());
+}
+
+/// Blocking 2: a failure reported after the quote was released (its job
+/// retired) is not remembered: the next demand downloads again.
+#[test]
+fn a_late_failure_after_release_does_not_block_the_next_demand() {
+    let mut harness = Harness::new();
+    let view = harness.open(1, T0);
+    let (_, commands) = harness.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    let ticket = take_ticket(commands);
+    let (_, commands) = harness.replace(view, 2, Vec::new(), T0);
+    assert_eq!(released(&commands), vec!["$img"]);
+    ticket.complete(TaskOutcome::Failed);
+    harness.settle_reports();
+    assert!(harness.core.failed_quotes.is_empty());
+    let (_, commands) = harness.replace(view, 3, vec![quote_entry("$reply1", 3, "$img")], T0);
+    assert_eq!(starts(&commands), vec!["$img"]);
+}
+
+/// Blocking 2: a publication reported after the quote was released is not
+/// remembered: the next demand starts the actor's download (which answers
+/// from its cached file) instead of settling ready without any actor told.
+#[test]
+fn a_late_publication_after_release_does_not_invent_a_ready_answer() {
+    let mut harness = Harness::new();
+    let view = harness.open(1, T0);
+    let (_, commands) = harness.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    let ticket = take_ticket(commands);
+    let (_, commands) = harness.replace(view, 2, Vec::new(), T0);
+    assert_eq!(released(&commands), vec!["$img"]);
+    ticket.complete(TaskOutcome::Published {
+        bytes: 1024,
+        digest: 7,
+    });
+    harness.settle_reports();
+    assert!(harness.core.published_quotes.is_empty());
+    let (_, commands) = harness.replace(view, 3, vec![quote_entry("$reply1", 3, "$img")], T0);
+    assert_eq!(starts(&commands), vec!["$img"]);
+}
+
+/// Non-blocking 4: a refused entry and a duplicate slot hold no grant, so
+/// they name no quote origin (nothing would ever release it).
+#[test]
+fn refused_and_duplicate_quote_entries_record_no_origin() {
+    use crate::display_demand::SourceVersion;
+
+    let mut harness = Harness::new();
+    let view = harness.open(1, T0);
+    let (ack, _) = harness.replace(
+        view,
+        1,
+        vec![
+            quote_entry("$reply1", 1, "$img"),
+            // The same slot again, quoting another source: a duplicate.
+            quote_entry("$reply1", 2, "$far"),
+            // A row outside the projection: refused.
+            quote_entry("$ghost", 3, "$ghost-img"),
+        ],
+        T0,
+    );
+    assert_eq!(ack.expect("accepted").refused.len(), 2);
+    let origins: Vec<&str> = harness
+        .core
+        .quote_origin
+        .keys()
+        .map(|source: &SourceVersion| source.event_id.as_str())
+        .collect();
+    assert_eq!(origins, vec!["$img"]);
+}
