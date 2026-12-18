@@ -1147,3 +1147,212 @@ fn refused_and_duplicate_quote_entries_record_no_origin() {
         .collect();
     assert_eq!(origins, vec!["$img"]);
 }
+
+// ----- #2545 stage 5: ownership and bounds --------------------------------
+
+/// The timeline actor's release fence relies on this order: a retiring job's
+/// `Cancel` precedes its quote's `Release`, and a later start follows it. A
+/// ticket still waiting at `Release` therefore belongs to a retiring job that
+/// could not be cancelled, never to a later start.
+#[test]
+fn a_retiring_jobs_cancel_precedes_its_quote_release() {
+    let mut harness = Harness::new();
+    let view = harness.open(1, T0);
+    let (_, commands) = harness.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    let ticket = take_ticket(commands);
+    let job = ticket.job();
+    let (_, commands) = harness.replace(view, 2, Vec::new(), T0);
+    let release = commands
+        .iter()
+        .position(|command| matches!(command, QuoteExecutorCommand::Release { .. }))
+        .expect("the quote is released");
+    let cancel = commands
+        .iter()
+        .position(|command| {
+            matches!(command, QuoteExecutorCommand::Cancel { job: cancelled, .. } if *cancelled == job)
+        })
+        .expect("the retiring job is cancelled");
+    assert!(cancel < release, "{commands:?}");
+    // A start of the same quote after the release is a later command.
+    let (_, commands) = harness.replace(view, 3, vec![quote_entry("$reply1", 3, "$img")], T0);
+    assert_eq!(starts(&commands), vec!["$img"]);
+    assert!(released(&commands).is_empty());
+    drop(ticket);
+}
+
+/// Gap 2 of the stage-4 audit: the fence does not depend on cancellability.
+/// A job that cannot be cancelled gets no `Cancel`; the quote is still
+/// released, the job retires holding its place until it settles, and its
+/// late publication restores nothing.
+#[test]
+fn a_job_that_cannot_be_cancelled_retires_without_a_cancel_and_its_output_is_dropped() {
+    let mut harness = Harness::new();
+    let view = harness.open(1, T0);
+    let (_, commands) = harness.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    let ticket = take_ticket(commands);
+    harness
+        .core
+        .ledger_mut()
+        .set_job_cancellable(ticket.job(), false);
+    let (_, commands) = harness.replace(view, 2, Vec::new(), T0);
+    assert_eq!(released(&commands), vec!["$img"]);
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, QuoteExecutorCommand::Cancel { .. })),
+        "{commands:?}"
+    );
+    let counts = harness.core.ledger().counts();
+    assert_eq!((counts.live_grants, counts.retiring_tasks), (0, 1));
+    ticket.complete(TaskOutcome::Published {
+        bytes: 1024,
+        digest: 7,
+    });
+    assert!(harness.settle_reports().is_empty());
+    let counts = harness.core.ledger().counts();
+    assert_eq!(counts.retiring_tasks, 0);
+    assert_eq!(counts.active_tasks, 0);
+    assert_eq!(counts.ready_works, 0);
+    assert_eq!(counts.works, 0);
+}
+
+fn distinct_quote_projection(rows: usize) -> Vec<TimelineItem> {
+    (0..rows)
+        .map(|index| {
+            let quoted = format!("$img{index}");
+            item(&format!("$reply{index}"), Some((quoted.as_str(), REV)))
+        })
+        .collect()
+}
+
+fn window_entries(start: usize, len: usize, attachment: &mut u64) -> Vec<wire::DemandEntry> {
+    (start..start + len)
+        .map(|index| {
+            *attachment += 1;
+            quote_entry(
+                &format!("$reply{index}"),
+                *attachment,
+                &format!("$img{index}"),
+            )
+        })
+        .collect()
+}
+
+/// Scroll a fixed-height viewport through `rows` distinct quoting rows, one
+/// window at a time, settling each window's downloads, then return to the
+/// first window. Returns the counts at the returned checkpoint.
+fn scroll_through_and_return(rows: usize) -> crate::display_demand::DemandCounts {
+    const WINDOW: usize = 12;
+    let (tx, mut reports) = mpsc::unbounded_channel();
+    let mut core = DisplayDemandCore::new(tx);
+    let key = key("!room:example.invalid");
+    assert!(
+        core.observe_event(&initial(&key, 1, distinct_quote_projection(rows)))
+            .is_empty()
+    );
+    let (connection, _) = core.begin_connection();
+    let view = core
+        .open_view(
+            wire::OpenDisplayView {
+                connection,
+                pane: wire::DisplayPaneId(1),
+                timeline: key.clone(),
+                actor_generation: 1,
+                timeline_generation: 1,
+            },
+            T0,
+        )
+        .expect("view opens");
+    let mut revision = 0;
+    let mut attachment = 0;
+    let mut replace = |core: &mut DisplayDemandCore, entries| {
+        revision += 1;
+        core.replace(
+            wire::ReplaceDisplayDemand {
+                view,
+                actor_generation: 1,
+                timeline_generation: 1,
+                revision,
+                entries,
+            },
+            T0,
+        )
+    };
+    let mut start = 0;
+    let mut peak_grants = 0;
+    while start + WINDOW <= rows {
+        let (ack, mut commands) =
+            replace(&mut core, window_entries(start, WINDOW, &mut attachment));
+        ack.expect("the window's set is accepted");
+        // The actor settles each started download; their reports may start
+        // deferred work, which settles too.
+        loop {
+            let mut progressed = false;
+            for command in std::mem::take(&mut commands) {
+                if let QuoteExecutorCommand::Start { ticket, .. } = command {
+                    ticket.complete(TaskOutcome::Published {
+                        bytes: 16 * 1024,
+                        digest: 1,
+                    });
+                    progressed = true;
+                }
+            }
+            while let Ok(report) = reports.try_recv() {
+                commands.extend(core.task_reported(report));
+            }
+            if !progressed && commands.is_empty() {
+                break;
+            }
+        }
+        let counts = core.ledger().counts();
+        // At every settled checkpoint live demand is exactly the visible set.
+        assert_eq!(counts.live_grants, WINDOW, "rows={rows} start={start}");
+        assert_eq!(counts.active_tasks + counts.retiring_tasks, 0);
+        peak_grants = peak_grants.max(counts.live_grants);
+        start += WINDOW;
+    }
+    let (ack, commands) = replace(&mut core, window_entries(0, WINDOW, &mut attachment));
+    ack.expect("the return set is accepted");
+    for command in commands {
+        if let QuoteExecutorCommand::Start { ticket, .. } = command {
+            ticket.complete(TaskOutcome::Published {
+                bytes: 16 * 1024,
+                digest: 1,
+            });
+        }
+    }
+    while let Ok(report) = reports.try_recv() {
+        core.task_reported(report);
+    }
+    assert_eq!(peak_grants, WINDOW);
+    core.ledger().counts()
+}
+
+/// "Prove bounds": after scrolling through 100, 1,000 and 10,000 distinct
+/// rows at fixed geometry and returning to the same viewport, live grants,
+/// works, tasks and pinned bytes match the current consumers, and the ledger's
+/// cache does not grow with the history scrolled through.
+#[test]
+fn scrolling_through_history_and_returning_leaves_only_current_consumers() {
+    let small = scroll_through_and_return(100);
+    let medium = scroll_through_and_return(1_000);
+    let large = scroll_through_and_return(10_000);
+    for counts in [&small, &medium, &large] {
+        assert_eq!(counts.views, 1);
+        assert_eq!(counts.live_grants, 12);
+        assert_eq!(counts.works, 12);
+        assert_eq!(counts.interim_consumers, 0);
+        assert_eq!(counts.deferred_works, 0);
+        assert_eq!(counts.active_tasks, 0);
+        assert_eq!(counts.retiring_tasks, 0);
+        assert!(counts.ready_works <= 12);
+        assert!(counts.pinned_bytes <= 12 * 16 * 1024, "{counts:?}");
+        assert!(counts.retired_cache_entries == 0, "{counts:?}");
+    }
+    // The cache is bounded by its own budget, not by the rows scrolled past.
+    assert_eq!(
+        medium.cache_entries, large.cache_entries,
+        "{medium:?} {large:?}"
+    );
+    assert!(small.cache_entries <= medium.cache_entries);
+}

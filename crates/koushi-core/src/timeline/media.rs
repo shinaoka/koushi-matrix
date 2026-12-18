@@ -500,11 +500,11 @@ impl ReplyQuoteReleaseMarks {
     /// needed: no resident row quotes them, no interim consumer registered
     /// again and no display job waits. They are unmarked and returned for
     /// the caller to clear.
-    pub(super) fn sweep_kept_for_interim(
+    pub(super) fn sweep_kept_for_interim<V>(
         &mut self,
         resident_items: &[TimelineItem],
         interim_consumers: &HashSet<String>,
-        display_jobs: &HashMap<String, Vec<crate::display_demand_service::DisplayJobTicket>>,
+        display_jobs: &HashMap<String, V>,
     ) -> Vec<String> {
         if self.kept_for_interim.is_empty() {
             return Vec::new();
@@ -1110,11 +1110,13 @@ impl TimelineActor {
             QuoteExecutorCommand::Release {
                 quoted_event_id, ..
             } => {
-                // The ledger emits a quote's `Release` before the `Cancel` of
-                // its retiring job, so a waiting ticket belongs to that job.
-                // The release is recorded and ends at the worker's
-                // completion or at the `Cancel` that removes it, whether or
-                // not the job is cancellable (#2545 stage 5).
+                // The ledger sends a retiring job's `Cancel` before its
+                // quote's `Release`, and a later `Start` after it, so a
+                // ticket still waiting here belongs to a retiring job that
+                // was not cancelled (it could not be, or its cancel is still
+                // queued). The release is recorded and ends at that worker's
+                // completion or at the `Cancel` that removes it, so the fence
+                // does not depend on cancellability (#2545 stage 5).
                 //
                 // A consumer outside the ledger (the composer's staged quote,
                 // the thread panel) keeps the state it requested through this

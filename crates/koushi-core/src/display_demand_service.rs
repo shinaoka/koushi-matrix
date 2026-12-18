@@ -558,6 +558,11 @@ impl DisplayDemandCore {
     }
 
     #[cfg(test)]
+    pub(crate) fn ledger_mut(&mut self) -> &mut DisplayDemandLedger {
+        &mut self.ledger
+    }
+
+    #[cfg(test)]
     pub(crate) fn ledger(&self) -> &DisplayDemandLedger {
         &self.ledger
     }
