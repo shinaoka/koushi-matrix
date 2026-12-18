@@ -2187,3 +2187,6 @@ mod observer_tests;
 
 #[cfg(test)]
 mod ignored_user_list_tests;
+
+#[cfg(test)]
+mod error_recovery_tests;
