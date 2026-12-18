@@ -1014,16 +1014,22 @@ fn a_new_demand_after_the_release_keeps_the_running_workers_output() {
     interim.insert("$img".to_owned());
     marks.on_demand("$img");
     assert!(!marks.take_released_completion("$img"));
-    // An interim consumer already waiting for the worker: the release keeps
-    // the output for it, as before.
+    // An interim consumer already waiting for the worker: the release
+    // consumes its registration and keeps the output only while a resident
+    // row still quotes the event.
     assert_eq!(
         marks.on_release("$img", true, &mut interim),
         ReplyQuoteReleaseAction::AwaitWorker
     );
-    assert!(interim.contains("$img"));
+    assert!(interim.is_empty(), "the registration is consumed");
+    assert!(marks.is_kept_for_interim("$img"));
     assert!(!marks.take_released_completion("$img"));
+    let resident = vec![quoting_row("$reply", "$img")];
+    assert!(!marks.take_completion_to_drop("$img", &resident, &interim));
+    assert!(marks.is_kept_for_interim("$img"), "swept with its rows");
+    marks.sweep_kept_for_interim::<()>(&[], &interim, &Default::default());
+    assert_eq!(marks.len(), 0);
     // An invalidation forgets the mark with the worker it aborted.
-    interim.clear();
     marks.on_release("$img", true, &mut interim);
     marks.forget("$img");
     assert!(!marks.take_released_completion("$img"));
@@ -1114,4 +1120,30 @@ fn release_marks_do_not_grow_with_quote_churn() {
     marks.sweep_kept_for_interim(&[], &interim, &no_jobs);
     assert_eq!(marks.len(), 0);
     assert!(interim.is_empty());
+}
+
+/// Audit item 1 (stage 5): a release that finds both a waiting ticket of a
+/// retiring job and an interim registration records the quote as kept for
+/// the consumer and consumes the registration. Once the last quoting row has
+/// left, the late completion is dropped and leaves no mark behind.
+#[test]
+fn a_release_with_a_waiting_ticket_and_an_interim_registration_drops_a_late_completion() {
+    use super::{ReplyQuoteReleaseAction, ReplyQuoteReleaseMarks};
+    let mut marks = ReplyQuoteReleaseMarks::default();
+    let mut interim = std::collections::HashSet::from(["$img".to_owned()]);
+    assert_eq!(
+        marks.on_release("$img", true, &mut interim),
+        ReplyQuoteReleaseAction::AwaitWorker
+    );
+    assert!(interim.is_empty(), "the registration is consumed");
+    assert!(marks.is_kept_for_interim("$img"));
+    assert!(!marks.is_released_while_running("$img"));
+    // The batch that evicts the last quoting row runs while the worker still
+    // waits: the sweep keeps the quote for the running job.
+    let jobs = std::collections::HashMap::from([("$img".to_owned(), ())]);
+    assert!(marks.sweep_kept_for_interim(&[], &interim, &jobs).is_empty());
+    // The late completion finds nothing that needs the quote: dropped.
+    assert!(marks.take_completion_to_drop("$img", &[], &interim));
+    assert_eq!(marks.len(), 0);
+    assert!(!marks.take_completion_to_drop("$img", &[], &interim));
 }

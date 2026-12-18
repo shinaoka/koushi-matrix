@@ -460,9 +460,16 @@ impl ReplyQuoteReleaseMarks {
         interim_consumers: &mut HashSet<String>,
     ) -> ReplyQuoteReleaseAction {
         if jobs_waiting {
-            // An interim consumer still waits for the same worker: its
-            // completion publishes for it, exactly as before.
-            if !interim_consumers.contains(quoted_event_id) {
+            // An interim consumer that waits for the same worker has its
+            // registration consumed here, as on the path without a worker,
+            // and the quote is kept for it: the worker's completion publishes
+            // only while a resident row still quotes the event or the
+            // consumer registered again (`take_completion_to_drop`), and the
+            // post-batch sweep sees the kept quote. Without an interim
+            // consumer the worker's output is dropped.
+            if interim_consumers.remove(quoted_event_id) {
+                self.kept_for_interim.insert(quoted_event_id.to_owned());
+            } else {
                 self.released_while_running
                     .insert(quoted_event_id.to_owned());
             }
@@ -494,6 +501,45 @@ impl ReplyQuoteReleaseMarks {
     /// released while it ran, so its output must not be published.
     pub(super) fn take_released_completion(&mut self, quoted_event_id: &str) -> bool {
         self.released_while_running.remove(quoted_event_id)
+    }
+
+    /// A current worker of the quote completed: `true` when its output must
+    /// be dropped, because the ledger released the quote while it ran and
+    /// either no interim consumer was registered, or the one that was had its
+    /// registration consumed and nothing needs the quote any more (no
+    /// resident row quotes it and the consumer did not register again). A
+    /// dropped completion unmarks the quote.
+    pub(super) fn take_completion_to_drop(
+        &mut self,
+        quoted_event_id: &str,
+        resident_items: &[TimelineItem],
+        interim_consumers: &HashSet<String>,
+    ) -> bool {
+        if self.released_while_running.remove(quoted_event_id) {
+            return true;
+        }
+        if !self.kept_for_interim.contains(quoted_event_id) {
+            return false;
+        }
+        let needed = quoted_event_ids(resident_items).contains(quoted_event_id)
+            || interim_consumers.contains(quoted_event_id);
+        if !needed {
+            self.kept_for_interim.remove(quoted_event_id);
+        }
+        !needed
+    }
+
+    /// The quote is kept through a release for a consumed interim
+    /// registration (test probe).
+    #[cfg(test)]
+    pub(super) fn is_kept_for_interim(&self, quoted_event_id: &str) -> bool {
+        self.kept_for_interim.contains(quoted_event_id)
+    }
+
+    /// The quote's running worker's output is to be dropped (test probe).
+    #[cfg(test)]
+    pub(super) fn is_released_while_running(&self, quoted_event_id: &str) -> bool {
+        self.released_while_running.contains(quoted_event_id)
     }
 
     /// The quotes kept for a consumed interim registration that are no longer
@@ -1233,13 +1279,16 @@ impl TimelineActor {
         }
         self.reply_quote_thumbnail_tasks.remove(&quoted_event_id);
         // The ledger released the quote while this worker ran and no `Cancel`
-        // removed it (a job that could not be cancelled, or a lost cancel):
-        // its output is dropped, the tickets of the retiring jobs settle and
+        // removed it (a job that could not be cancelled, or a lost cancel),
+        // and nothing else needs it now (an interim consumer's registration
+        // was consumed by that release and its last quoting row left): its
+        // output is dropped, the tickets of the retiring jobs settle and
         // nothing is published or pinned (#2545 stage 5).
-        if self
-            .reply_quote_release_marks
-            .take_released_completion(&quoted_event_id)
-        {
+        if self.reply_quote_release_marks.take_completion_to_drop(
+            &quoted_event_id,
+            &self.navigation_items,
+            &self.reply_quote_interim_consumers,
+        ) {
             self.settle_reply_quote_display_jobs(
                 &quoted_event_id,
                 crate::display_demand::TaskOutcome::Cancelled,
