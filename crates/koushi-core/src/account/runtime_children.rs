@@ -484,6 +484,7 @@ impl AccountActor {
             self.encryption_sync_permit.clone(),
             self.sliding_sync_diagnostics.clone(),
             mention_intake,
+            Some(self.self_tx.clone()),
         );
         self.sync_actor = Some(handle);
         trace_restore_simple("spawn_sync_actor", "done");

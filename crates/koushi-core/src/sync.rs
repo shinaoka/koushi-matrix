@@ -171,6 +171,12 @@ enum SyncTaskOutcome {
         kind: SyncFailureKind,
         ever_connected: bool,
     },
+    /// #2569: the server rejected this session's credentials and an
+    /// independent probe confirmed it. The run ends as an auth failure and the
+    /// account actor's lock flow decides what happens to the session.
+    CredentialsRejected {
+        soft_logout: bool,
+    },
     Panicked,
 }
 
@@ -358,6 +364,9 @@ pub struct SyncActor {
     control_rx: mpsc::Receiver<SyncActorControl>,
     room_tx: mpsc::Sender<RoomMessage>,
     timeline_tx: mpsc::Sender<crate::timeline::TimelineMessage>,
+    /// #2569: where a confirmed credential rejection is handed for the
+    /// existing lock/reauthentication flow. `None` only in isolated tests.
+    account_tx: Option<mpsc::Sender<crate::account::AccountMessage>>,
     lifecycle: SyncLifecycle,
     sync_generation: Arc<AtomicU64>,
     encryption_sync_permit: koushi_sdk::EncryptionSyncPermitOwner,
@@ -388,6 +397,7 @@ impl SyncActor {
         encryption_sync_permit: koushi_sdk::EncryptionSyncPermitOwner,
         diagnostics: SlidingSyncDiagnostics,
         mention_intake: Option<crate::mention_feed::MentionIntake>,
+        account_tx: Option<mpsc::Sender<crate::account::AccountMessage>>,
     ) -> SyncActorHandle {
         let (tx, command_rx) = mpsc::channel(16);
         let (control_tx, control_rx) = mpsc::channel(4);
@@ -400,6 +410,7 @@ impl SyncActor {
             control_rx,
             room_tx,
             timeline_tx,
+            account_tx,
             lifecycle: SyncLifecycle::Stopped,
             sync_generation,
             encryption_sync_permit,
@@ -531,8 +542,47 @@ impl SyncActor {
                 );
                 self.fail(kind).await;
             }
+            SyncTaskOutcome::CredentialsRejected { soft_logout } => {
+                trace_sync!(
+                    self.diagnostics.owner(),
+                    "task_ended",
+                    [
+                        DiagnosticField::token("outcome", "credentials_rejected"),
+                        DiagnosticField::boolean("soft_logout", soft_logout),
+                        DiagnosticField::count("backend_generation", run_generation),
+                    ],
+                    "outcome=credentials_rejected soft_logout={} backend_generation={}",
+                    soft_logout,
+                    run_generation
+                );
+                self.fail(SyncFailureKind::Auth).await;
+                self.report_credentials_rejected(soft_logout);
+            }
             SyncTaskOutcome::Panicked => self.fail(SyncFailureKind::Internal).await,
         }
+    }
+
+    /// Hand a confirmed rejection to the account actor. The message names the
+    /// exact session this actor was built for, so it cannot lock a replacement
+    /// session or another account; the account actor drops it when that
+    /// session is no longer current, which also deduplicates it against the
+    /// SDK's own `SessionChange::UnknownToken` in either order.
+    ///
+    /// The send is detached: the account actor may be the one waiting for
+    /// this actor to stop, and a full mailbox must not hold that stop.
+    fn report_credentials_rejected(&self, soft_logout: bool) {
+        let Some(account_tx) = self.account_tx.clone() else {
+            return;
+        };
+        let session = Arc::downgrade(&self.session);
+        executor::spawn(async move {
+            let _ = account_tx
+                .send(crate::account::AccountMessage::SyncCredentialsRejected {
+                    session,
+                    soft_logout,
+                })
+                .await;
+        });
     }
 
     async fn fail(&mut self, kind: SyncFailureKind) {
@@ -1366,6 +1416,86 @@ fn first_response_diagnostic_event(
         .field(DiagnosticField::count("generation", run_generation))
 }
 
+mod error_recovery;
+use error_recovery::{
+    RecoveryDecision, SessionProbe, classify_session_probe, classify_sync_error,
+    decide_error_recovery,
+};
+
+/// #2569: bound on the independent session probe. A probe that does not answer
+/// proves nothing, so it counts as `Unavailable`.
+const SESSION_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Whether the sync error carries a soft-logout rejection.
+fn sync_service_error_soft_logout(error: &matrix_sdk_ui::sync_service::Error) -> bool {
+    use matrix_sdk::ruma::api::error::ErrorKind;
+    use matrix_sdk_ui::{encryption_sync_service, room_list_service, sync_service};
+
+    let (sync_service::Error::RoomList(room_list_service::Error::SlidingSync(error))
+    | sync_service::Error::EncryptionSync(encryption_sync_service::Error::SlidingSync(error))) =
+        error
+    else {
+        return false;
+    };
+    matches!(
+        error.client_api_error_kind(),
+        Some(ErrorKind::UnknownToken(data)) if data.soft_logout
+    )
+}
+
+/// Probe the session with an authenticated request outside both sync
+/// connections. Cancelled by the observer's stop signal.
+async fn probe_session(
+    session: &MatrixClientSession,
+    observer_stop: &SyncObserverStop,
+) -> Option<SessionProbe> {
+    if observer_stop.is_requested() {
+        return None;
+    }
+    let client = session.client();
+    tokio::select! {
+        biased;
+        _ = observer_stop.notify.notified() => None,
+        result = executor::timeout(SESSION_PROBE_TIMEOUT, client.whoami()) => {
+            if observer_stop.is_requested() {
+                return None;
+            }
+            Some(match result {
+                Ok(result) => classify_session_probe(&result),
+                Err(_) => SessionProbe::Unavailable,
+            })
+        }
+    }
+}
+
+fn record_error_recovery(
+    owner: SyncDiagnosticsOwner,
+    run_generation: u64,
+    class: error_recovery::SyncErrorClass,
+    probe: Option<SessionProbe>,
+    decision: RecoveryDecision,
+    attempts_used: u32,
+) {
+    let probe = probe.map_or("none", SessionProbe::token);
+    trace_sync!(
+        owner,
+        "error_recovery",
+        [
+            DiagnosticField::count("backend_generation", run_generation),
+            DiagnosticField::token("error_class", class.token()),
+            DiagnosticField::token("session_probe", probe),
+            DiagnosticField::token("decision", decision.token()),
+            DiagnosticField::count("attempts_used", u64::from(attempts_used)),
+        ],
+        "backend_generation={} error_class={} session_probe={} decision={} attempts_used={}",
+        run_generation,
+        class.token(),
+        probe,
+        decision.token(),
+        attempts_used
+    );
+}
+
 mod observer;
 use observer::retire_room_recovery;
 use observer::{
@@ -1413,6 +1543,9 @@ async fn observe_sync_service(
     let mut last_encryption_started_generation = 0;
     let mut last_encryption_response_generation = 0;
     let mut pending_reconciliation: Option<PendingRoomReconciliation> = None;
+    // #2569: supervised restarts after a terminal SDK `Error` since this run
+    // last proved recovery.
+    let mut error_recovery_attempts: u32 = 0;
 
     // #1737: bind the TimelineManager before the room observer (the existing
     // order), then start both immediately instead of waiting for the first
@@ -1523,7 +1656,13 @@ async fn observe_sync_service(
                 // retried on the next committed response instead of being lost.
                 let owner = diagnostics.owner();
                 let sequence = committed.sequence();
-                if !running_projected {
+                // #2569: once a loss (terminal Error or Terminated) installed
+                // a replacement proof, `Running` comes only from proof
+                // completion (`Recovered`), never from this path: a loss
+                // before the first committed response leaves
+                // `running_projected` false, and a fresh room-list response
+                // alone does not prove the replacement encryption connection.
+                if !running_projected && replacement_recovery.is_none() {
                     record_handoff_step(owner, run_generation, "handoff", "entered", sequence);
                     let _ = event_tx.send(CoreEvent::Sync(SyncEvent::Running));
                     let projected = send_sync_status(
@@ -1653,8 +1792,15 @@ async fn observe_sync_service(
                             replacement_elapsed,
                         );
                     }
+                    // #2569: `reconnecting` means `Reconnecting` was
+                    // projected for a loss (Offline, Error, Terminated), which
+                    // replaced any `Running` from the first committed
+                    // response. Proof completion must restore it even when
+                    // the loss came before the first room-list handoff.
+                    let running_lost = reconnecting;
                     reconnecting = false;
                     replacement_recovery = None;
+                    error_recovery_attempts = 0;
                     let owner = diagnostics.owner();
                     record_handoff_step(
                         owner,
@@ -1663,7 +1809,10 @@ async fn observe_sync_service(
                         "entered",
                         requested_sequence,
                     );
-                    if connected {
+                    if connected || running_lost {
+                        connected = true;
+                        // `Recovered` projects `Running` in the actor.
+                        running_projected = true;
                         let _ = control_tx
                             .send(SyncActorControl::Recovered { run_generation })
                             .await;
@@ -1676,8 +1825,9 @@ async fn observe_sync_service(
                         );
                     } else {
                         // #1634: `Running` was projected by this run's first
-                        // committed response, so the room-list handoff only
-                        // records that the run is now room-list connected.
+                        // committed response and no loss replaced it since, so
+                        // the room-list handoff only records that the run is
+                        // now room-list connected.
                         connected = true;
                         record_handoff_step(
                             owner,
@@ -1754,8 +1904,11 @@ async fn observe_sync_service(
                         );
                     }
                     if replacement_ready {
+                        // #2569: see the room-list handoff above.
+                        let running_lost = reconnecting;
                         reconnecting = false;
                         replacement_recovery = None;
+                        error_recovery_attempts = 0;
                         koushi_sdk::record_encryption_sync_lifecycle(
                             koushi_sdk::EncryptionSyncLifecycleOwner::Steady,
                             snapshot,
@@ -1770,7 +1923,10 @@ async fn observe_sync_service(
                             "entered",
                             last_committed_sequence,
                         );
-                        if connected {
+                        if connected || running_lost {
+                            connected = true;
+                            // `Recovered` projects `Running` in the actor.
+                            running_projected = true;
                             let _ = control_tx
                                 .send(SyncActorControl::Recovered { run_generation })
                                 .await;
@@ -1839,15 +1995,85 @@ async fn observe_sync_service(
                             })
                             .await;
                     }
-                    matrix_sdk_ui::sync_service::State::Error(error) if !reconnecting => {
-                        diagnostics.failed(classify_sync_service_error(&error));
-                        reconnecting = true;
-                        let _ = control_tx
-                            .send(SyncActorControl::Reconnecting {
-                                run_generation,
-                                reason: "network_error",
-                            })
-                            .await;
+                    // #2569: the SDK publishes `Error` after stopping both
+                    // workers and never retries on its own, so it is handled
+                    // even while an offline-mode reconnect is in progress.
+                    matrix_sdk_ui::sync_service::State::Error(error) => {
+                        pending_reconciliation = None;
+                        if observer_stop.is_requested() {
+                            return SyncTaskOutcome::Stopped;
+                        }
+                        let diagnostic = classify_sync_service_error(&error);
+                        diagnostics.failed(diagnostic);
+                        let class = classify_sync_error(
+                            &diagnostic,
+                            sync_service_error_soft_logout(&error),
+                        );
+                        let mut probe = None;
+                        let mut decision =
+                            decide_error_recovery(class, probe, error_recovery_attempts);
+                        if decision == RecoveryDecision::Probe {
+                            // Reconnecting means an active recovery attempt:
+                            // the probe is the first step of one.
+                            if !reconnecting {
+                                reconnecting = true;
+                                let _ = control_tx
+                                    .send(SyncActorControl::Reconnecting {
+                                        run_generation,
+                                        reason: "network_error",
+                                    })
+                                    .await;
+                            }
+                            probe = probe_session(&session, &observer_stop).await;
+                            if probe.is_none() {
+                                return SyncTaskOutcome::Stopped;
+                            }
+                            decision = decide_error_recovery(class, probe, error_recovery_attempts);
+                        }
+                        record_error_recovery(
+                            diagnostics.owner(),
+                            run_generation,
+                            class,
+                            probe,
+                            decision,
+                            error_recovery_attempts,
+                        );
+                        match decision {
+                            RecoveryDecision::Restart { attempt, backoff } => {
+                                // `reconnecting` was set before the probe.
+                                error_recovery_attempts = attempt;
+                                // Retire the dead workers' evidence: recovery
+                                // needs a fresh room-list response and a new
+                                // encryption generation that received one.
+                                let lost = *encryption_readiness.borrow();
+                                let room_response_baseline = last_committed_sequence
+                                    .max(committed_all_rooms_response.get().sequence());
+                                replacement_recovery = Some(ReplacementRecoveryProof::new(
+                                    lost.generation,
+                                    room_response_baseline,
+                                ));
+                                if !replacement_restart_backoff(&observer_stop, backoff).await {
+                                    return SyncTaskOutcome::Stopped;
+                                }
+                                sync_service.start().await;
+                            }
+                            RecoveryDecision::LockSession { soft_logout } => {
+                                return SyncTaskOutcome::CredentialsRejected { soft_logout };
+                            }
+                            RecoveryDecision::Fail(kind) => {
+                                return SyncTaskOutcome::Failed {
+                                    kind,
+                                    ever_connected: connected,
+                                };
+                            }
+                            RecoveryDecision::Probe => {
+                                return internal_observer_failure_at(
+                                    diagnostics.owner(),
+                                    "error_recovery_unresolved",
+                                    connected,
+                                );
+                            }
+                        }
                     }
                     matrix_sdk_ui::sync_service::State::Terminated => {
                         pending_reconciliation = None;
@@ -2187,3 +2413,6 @@ mod observer_tests;
 
 #[cfg(test)]
 mod ignored_user_list_tests;
+
+#[cfg(test)]
+mod error_recovery_tests;

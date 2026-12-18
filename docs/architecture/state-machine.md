@@ -842,6 +842,43 @@ replacement generation, or actor cancellation clears any partial proof pair.
 Explicit stop reaches `Stopped` and never auto-restarts. Stale generation
 success/failure/drop observations are inert.
 
+SDK offline mode (`Offline`) stays under SDK supervision: the observer projects
+`Reconnecting` and returns to `Running` from fresh committed evidence; Koushi
+neither probes nor restarts. A terminal SDK `Error` (#2569) is different: the
+SDK has stopped both workers and will not retry. It is handled in every
+lifecycle, including during an offline-mode reconnect, and its outcome is decided
+from typed classification only:
+
+- Store, protocol, `M_FORBIDDEN`/403 and other non-repairable errors project
+  `Failed` immediately (restartable for non-auth reasons; no auto-restart).
+- Otherwise the observer projects `Reconnecting` (an active recovery attempt)
+  and probes the current session once with an authenticated request outside
+  both sync connections. Only a usable probe allows a restart: one at a time,
+  after bounded exponential backoff, at most three between two proven recoveries.
+  The restart uses the same proof pair as owner loss: a room-list response beyond
+  the latest pre-loss commit and `Received` for a newer encryption generation.
+- A probe the server rejects ends the run as `Failed(sync_failed_auth)` and hands
+  the exact session (`Weak` identity) to the account actor, which runs the
+  existing lock/reauthentication flow with the soft-logout flag from either the
+  sync error or the probe. The report is inert if that session is no longer
+  current, so it cannot lock a replacement session or another account and is
+  deduplicated against the SDK's `SessionChange::UnknownToken` in either order.
+  Rejected credentials are never retried and local data is never cleared here.
+- An unanswered probe or exhausted restarts end the run as restartable
+  `Failed(sync_failed_http)`; neither locks the session.
+- Explicit stop cancels the probe and the backoff; a late probe answer is inert.
+- Completing the proof pair after any loss that projected `Reconnecting`
+  (`Offline`, `Error`, `Terminated`) restores `Running`, even when the loss came
+  before the run's first room-list reconciliation was acknowledged: the
+  first-response `Running` it replaced is not evidence of recovery.
+- While a replacement proof is installed (after `Error` or `Terminated`),
+  `Running` comes only from completing that proof pair. The first committed
+  response of the restarted service does not project `Running` on its own, even
+  when the loss came before the run's first committed response.
+
+Each decision records one private-safe `core.sync error_recovery` record with
+the sync owner, backend generation, error class, probe outcome and decision.
+
 Room-list reconciliation can remain pending across slow local projection after
 offline/sleep recovery. Its ten-second threshold emits a delay diagnostic once;
 it does not move sync to `Failed` or discard the outstanding acknowledgement.
