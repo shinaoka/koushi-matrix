@@ -396,6 +396,8 @@ pub(super) enum TimelineActorMessage {
     ReplyQuoteThumbnailFinished {
         request_id: RequestId,
         quoted_event_id: String,
+        /// The worker's identity in `reply_quote_thumbnail_tasks`.
+        task: u64,
         source: PrivateMediaEntry,
         outcome: MediaDownloadOutcome,
     },
@@ -1063,9 +1065,14 @@ pub(super) struct TimelineActor {
     pub(super) media_downloads_in_progress: HashSet<String>,
     /// In-flight media download workers keyed by event id; aborted on actor drop.
     pub(super) media_download_tasks: HashMap<String, executor::JoinHandle<()>>,
-    /// In-flight reply-quote thumbnail workers, keyed by quoted event; the
-    /// map is also the coalescing gate and is aborted on actor drop.
-    pub(super) reply_quote_thumbnail_tasks: HashMap<String, executor::JoinHandle<()>>,
+    /// In-flight reply-quote thumbnail workers, keyed by quoted event, with
+    /// the identity each worker's completion carries; the map is also the
+    /// coalescing gate and is aborted on actor drop.
+    pub(super) reply_quote_thumbnail_tasks: HashMap<String, (u64, executor::JoinHandle<()>)>,
+    /// The identity of the next reply-quote thumbnail worker. A completion
+    /// whose identity no longer names the map's worker (it was cancelled,
+    /// released or replaced while its message was queued) is stale.
+    pub(super) next_reply_quote_thumbnail_task: u64,
     /// #2545 stage 4: display demand jobs waiting for a quote download, by
     /// quoted event. Each ticket reports its job's settlement exactly once;
     /// a ticket dropped with the actor reports it cancelled.
@@ -1293,7 +1300,7 @@ impl TimelineActor {
         tasks.extend(
             self.reply_quote_thumbnail_tasks
                 .drain()
-                .map(|(_, task)| task),
+                .map(|(_, (_, task))| task),
         );
         tasks.extend(
             std::mem::take(&mut self.decrypt_retry_network_tasks)
@@ -2634,6 +2641,7 @@ impl TimelineActor {
             media_downloads_in_progress: HashSet::new(),
             media_download_tasks: HashMap::new(),
             reply_quote_thumbnail_tasks: HashMap::new(),
+            next_reply_quote_thumbnail_task: 0,
             reply_quote_display_jobs: HashMap::new(),
             reply_quote_interim_consumers: HashSet::new(),
             media_cache_pins: Default::default(),
@@ -3607,12 +3615,14 @@ impl TimelineActor {
             TimelineActorMessage::ReplyQuoteThumbnailFinished {
                 request_id,
                 quoted_event_id,
+                task,
                 source,
                 outcome,
             } => {
                 Box::pin(self.handle_reply_quote_thumbnail_finished(
                     request_id,
                     quoted_event_id,
+                    task,
                     source,
                     outcome,
                 ))

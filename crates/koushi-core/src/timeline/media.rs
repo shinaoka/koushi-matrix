@@ -399,7 +399,7 @@ fn io_error_kind_token(kind: std::io::ErrorKind) -> &'static str {
 }
 
 fn reply_quote_thumbnail_fetch_is_pending(
-    tasks: &HashMap<String, executor::JoinHandle<()>>,
+    tasks: &HashMap<String, (u64, executor::JoinHandle<()>)>,
     quoted_event_id: &str,
 ) -> bool {
     tasks.contains_key(quoted_event_id)
@@ -867,6 +867,8 @@ impl TimelineActor {
         let actor_tx = self.msg_tx.clone();
         let quoted_event_id_for_task = quoted_event_id.clone();
         let source = entry.clone();
+        let task_id = self.next_reply_quote_thumbnail_task;
+        self.next_reply_quote_thumbnail_task += 1;
         let task = executor::spawn(async move {
             let outcome = Self::download_media_for(
                 session,
@@ -882,13 +884,14 @@ impl TimelineActor {
                 .send(TimelineActorMessage::ReplyQuoteThumbnailFinished {
                     request_id,
                     quoted_event_id: quoted_event_id_for_task,
+                    task: task_id,
                     source,
                     outcome,
                 })
                 .await;
         });
         self.reply_quote_thumbnail_tasks
-            .insert(quoted_event_id, task);
+            .insert(quoted_event_id, (task_id, task));
     }
 
     /// #2545 stage 4: report every display demand job waiting for this
@@ -955,7 +958,8 @@ impl TimelineActor {
                     self.reply_quote_display_jobs.remove(&quoted_event_id);
                 }
                 if !others_wait
-                    && let Some(task) = self.reply_quote_thumbnail_tasks.remove(&quoted_event_id)
+                    && let Some((_, task)) =
+                        self.reply_quote_thumbnail_tasks.remove(&quoted_event_id)
                 {
                     task.abort();
                     self.emit_reply_quote_thumbnail_cleared(&quoted_event_id)
@@ -972,16 +976,22 @@ impl TimelineActor {
             QuoteExecutorCommand::Release {
                 quoted_event_id, ..
             } => {
-                // A consumer outside the ledger (the composer's staged quote)
-                // keeps the state it requested, exactly as before.
-                if self
-                    .reply_quote_interim_consumers
-                    .contains(&quoted_event_id)
-                    || self.reply_quote_display_jobs.contains_key(&quoted_event_id)
-                {
+                // A ticket of a later start still waits: the quote is
+                // demanded again.
+                if self.reply_quote_display_jobs.contains_key(&quoted_event_id) {
                     return;
                 }
-                if let Some(task) = self.reply_quote_thumbnail_tasks.remove(&quoted_event_id) {
+                // A consumer outside the ledger (the composer's staged quote,
+                // the thread panel) keeps the state it requested through this
+                // release, exactly as before. Its request is consumed here:
+                // the next release clears the state, and a consumer still
+                // showing the quote then requests it again (the renderer
+                // re-requests a cleared quote), so the set never holds an
+                // event forever.
+                if self.reply_quote_interim_consumers.remove(&quoted_event_id) {
+                    return;
+                }
+                if let Some((_, task)) = self.reply_quote_thumbnail_tasks.remove(&quoted_event_id) {
                     task.abort();
                 }
                 self.reply_quote_media_pins.release_event(&quoted_event_id);
@@ -994,7 +1004,10 @@ impl TimelineActor {
     /// #1769: an edit that replaces the quoted media must not leave an old
     /// cached file or published thumbnail answering the new source.
     pub(super) async fn invalidate_reply_quote_thumbnail(&mut self, quoted_event_id: &str) {
-        if let Some(task) = self.reply_quote_thumbnail_tasks.remove(quoted_event_id) {
+        // The cleared state makes an interim consumer request the new source
+        // again, which registers it again.
+        self.reply_quote_interim_consumers.remove(quoted_event_id);
+        if let Some((_, task)) = self.reply_quote_thumbnail_tasks.remove(quoted_event_id) {
             task.abort();
         }
         self.settle_reply_quote_display_jobs(
@@ -1038,9 +1051,22 @@ impl TimelineActor {
         &mut self,
         request_id: RequestId,
         quoted_event_id: String,
+        task: u64,
         source: PrivateMediaEntry,
         outcome: MediaDownloadOutcome,
     ) {
+        // A completion queued before a `Cancel`, `Release` or invalidation
+        // removed (and aborted) its worker is stale: the one that removed it
+        // already cleared the quote's state and settled its tickets, and a
+        // later worker of the same quote (with its own tickets) may be
+        // running. It neither publishes, holds a pin nor settles a ticket.
+        if self
+            .reply_quote_thumbnail_tasks
+            .get(&quoted_event_id)
+            .is_none_or(|(current, _)| *current != task)
+        {
+            return;
+        }
         self.reply_quote_thumbnail_tasks.remove(&quoted_event_id);
         let still_current = self
             .reply_quote_media_source(&quoted_event_id)

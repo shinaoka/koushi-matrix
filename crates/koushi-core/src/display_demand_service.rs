@@ -470,9 +470,14 @@ pub(crate) struct DisplayDemandCore {
     next_connection: u64,
     current_connection: Option<ConnectionId>,
     view_timelines: BTreeMap<ViewId, TimelineKey>,
-    /// The timeline whose actor executes a quote's work: the latest view
-    /// that demanded it.
+    /// The timeline whose actor executes a quote's next start or
+    /// republish: the latest view whose accepted set granted the quote.
     quote_origin: BTreeMap<SourceVersion, TimelineKey>,
+    /// Every timeline whose actor was sent a quote's start or republish in
+    /// this interval of demand: each may hold the quote's state and file pin,
+    /// so the quote's release goes to all of them, whichever view demanded
+    /// it last.
+    quote_actors: BTreeMap<SourceVersion, Vec<TimelineKey>>,
     /// Running quote jobs and the quoted source they fetch.
     jobs: BTreeMap<JobId, (TimelineKey, SourceVersion)>,
     /// Quote sources whose download failed in this session: the actor's
@@ -504,6 +509,7 @@ impl DisplayDemandCore {
             current_connection: None,
             view_timelines: BTreeMap::new(),
             quote_origin: BTreeMap::new(),
+            quote_actors: BTreeMap::new(),
             jobs: BTreeMap::new(),
             failed_quotes: BTreeSet::new(),
             published_quotes: BTreeMap::new(),
@@ -654,11 +660,20 @@ impl DisplayDemandCore {
             Ok(view) => view,
             Err(error) => return (Err(error), Vec::new()),
         };
-        let quoted: Vec<SourceVersion> = request
+        // The first entry of each slot (a later one is a refused duplicate)
+        // that quotes a source.
+        let mut seen_slots = BTreeSet::new();
+        let quoted: Vec<(SlotKey, SourceVersion)> = request
             .entries
             .iter()
+            .filter(|entry| seen_slots.insert((entry.slot.row.clone(), entry.slot.slot.clone())))
             .filter(|entry| entry.purpose == wire::DisplayPurpose::QuoteThumbnail)
-            .map(|entry| SourceVersion::new(entry.source_event_id.clone(), entry.source_revision))
+            .map(|entry| {
+                (
+                    SlotKey::new(entry.slot.row.clone(), entry.slot.slot.clone()),
+                    SourceVersion::new(entry.source_event_id.clone(), entry.source_revision),
+                )
+            })
             .collect();
         let entries = request.entries.into_iter().map(ledger_entry).collect();
         let result = self.ledger.replace_demand(
@@ -670,14 +685,24 @@ impl DisplayDemandCore {
             &self.mirror,
             now,
         );
-        // Only an accepted set names the timeline whose actor runs a quote's
-        // work; a rejected one leaves every quote's origin as it was. The
-        // set's starts are executed below (in `drain`), after this update.
+        // Only a granted entry of an accepted set names the timeline whose
+        // actor runs a quote's work; a rejected set, a refused entry and a
+        // duplicate slot leave every quote's origin as it was (and add none,
+        // since nothing would release it). The set's starts are executed
+        // below (in `drain`), after this update.
         if result.is_ok()
-            && let Some(timeline) = self.view_timelines.get(&view)
+            && let Some(timeline) = self.view_timelines.get(&view).cloned()
         {
-            for source in quoted {
-                self.quote_origin.insert(source, timeline.clone());
+            let granted: BTreeSet<SlotKey> = self
+                .ledger
+                .granted(view)
+                .into_iter()
+                .map(|(slot, _)| slot)
+                .collect();
+            for (slot, source) in quoted {
+                if granted.contains(&slot) {
+                    self.quote_origin.insert(source, timeline.clone());
+                }
             }
         }
         let result = result
@@ -808,7 +833,14 @@ impl DisplayDemandCore {
     /// pass (Media source rule 4).
     fn task_settled(&mut self, job: JobId, outcome: TaskOutcome) -> Vec<QuoteExecutorCommand> {
         let published = matches!(outcome, TaskOutcome::Published { .. });
-        if let Some((_, source)) = self.jobs.remove(&job) {
+        let source = self.jobs.remove(&job).map(|(_, source)| source);
+        // A late report (its job retired, its quote released) is dropped by
+        // the ledger, and its outcome is not remembered either: a later
+        // demand is a new interval that fetches again. The ledger only queues
+        // effects here, so a fallback start it queues (executed in `drain`
+        // below) already sees the recorded outcome.
+        let live = self.ledger.complete_task(job, outcome.clone());
+        if live && let Some(source) = source {
             match &outcome {
                 TaskOutcome::Failed => {
                     self.failed_quotes.insert(source);
@@ -819,7 +851,6 @@ impl DisplayDemandCore {
                 TaskOutcome::Cancelled => {}
             }
         }
-        self.ledger.complete_task(job, outcome);
         if published {
             self.ledger.evict_unpinned();
         }
@@ -878,6 +909,14 @@ impl DisplayDemandCore {
         }
     }
 
+    /// Remember that `key`'s actor was sent `source`'s quote work.
+    fn engage_quote_actor(&mut self, source: &SourceVersion, key: &TimelineKey) {
+        let actors = self.quote_actors.entry(source.clone()).or_default();
+        if !actors.contains(key) {
+            actors.push(key.clone());
+        }
+    }
+
     fn execute(&mut self, effect: DemandEffect, commands: &mut Vec<QuoteExecutorCommand>) {
         match effect {
             DemandEffect::StartTask { job, work } => {
@@ -896,6 +935,7 @@ impl DisplayDemandCore {
                 }
                 match origin {
                     Some(key) if !self.failed_quotes.contains(&work.source) => {
+                        self.engage_quote_actor(&work.source, &key);
                         self.jobs.insert(job, (key.clone(), work.source.clone()));
                         commands.push(QuoteExecutorCommand::Start {
                             key,
@@ -926,6 +966,7 @@ impl DisplayDemandCore {
                 from_cache: true,
             } if work.rendition.is_quote() => {
                 if let Some(key) = self.quote_origin.get(&work.source).cloned() {
+                    self.engage_quote_actor(&work.source, &key);
                     commands.push(QuoteExecutorCommand::Republish {
                         key,
                         quoted_event_id: work.source.event_id,
@@ -936,10 +977,18 @@ impl DisplayDemandCore {
                 // A later demand is a new interval and may try again.
                 self.failed_quotes.remove(&source);
                 self.published_quotes.remove(&source);
-                if let Some(key) = self.quote_origin.remove(&source) {
+                // Every actor that was sent the quote's work may hold its
+                // state and pin, not only the latest origin.
+                let mut actors = self.quote_actors.remove(&source).unwrap_or_default();
+                if let Some(key) = self.quote_origin.remove(&source)
+                    && !actors.contains(&key)
+                {
+                    actors.push(key);
+                }
+                for key in actors {
                     commands.push(QuoteExecutorCommand::Release {
                         key,
-                        quoted_event_id: source.event_id,
+                        quoted_event_id: source.event_id.clone(),
                     });
                 }
             }

@@ -375,7 +375,7 @@ async fn one_reply_quote_thumbnail_fetch_is_shared_by_every_reply_to_the_picture
     ));
     // The first reply starts the fetch; the second reply to the same picture
     // sees the worker in the task map and coalesces into it.
-    tasks.insert(picture.to_owned(), super::executor::spawn(async {}));
+    tasks.insert(picture.to_owned(), (0, super::executor::spawn(async {})));
     assert!(super::reply_quote_thumbnail_fetch_is_pending(
         &tasks, picture
     ));
