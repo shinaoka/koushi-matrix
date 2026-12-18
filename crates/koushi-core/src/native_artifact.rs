@@ -73,6 +73,16 @@ pub trait NativeArtifactPort: Send + Sync {
     fn take_rejection(&self, _request_id: RequestId, _kind: NativeArtifactKind) -> bool {
         false
     }
+
+    /// The submitter gives up on this artifact without learning Core's answer
+    /// (its submit timed out). Releases the registration — deleting a
+    /// self-deleting staging file — and clears any rejection record, so a
+    /// rejection Core reaches afterwards finds nothing to record and no entry
+    /// waits in the registry until the account runtime ends (#1879).
+    fn abandon(&self, request_id: RequestId, kind: NativeArtifactKind) {
+        self.unregister(request_id, kind);
+        let _ = self.take_rejection(request_id, kind);
+    }
 }
 
 #[derive(Default)]
@@ -101,12 +111,17 @@ impl NativeArtifactPort for RejectingNativeArtifactPort {
 
 /// Narrow injectable registry used by the native adapter and Core test hooks.
 /// Paths are only retained until the exact request/kind is consumed or removed.
+#[derive(Default)]
 pub struct NativeArtifactRegistry {
-    entries: Mutex<HashMap<(RequestId, NativeArtifactKind), PathBuf>>,
-    /// Request/kind pairs whose staging file a rejection deleted. Kept apart
-    /// from `entries` (never locked together) so a reader cannot observe a
-    /// half-handled rejection.
-    rejected: Mutex<HashSet<(RequestId, NativeArtifactKind)>>,
+    state: Mutex<RegistryState>,
+}
+
+#[derive(Default)]
+struct RegistryState {
+    entries: HashMap<(RequestId, NativeArtifactKind), PathBuf>,
+    // Rejected staging artifacts. Shares the entries lock so abandon cannot
+    // miss a rejection that is in the middle of being recorded.
+    rejected: HashSet<(RequestId, NativeArtifactKind)>,
 }
 
 impl fmt::Debug for NativeArtifactRegistry {
@@ -116,21 +131,12 @@ impl fmt::Debug for NativeArtifactRegistry {
             .field(
                 "registered_count",
                 &self
-                    .entries
+                    .state
                     .lock()
-                    .map(|entries| entries.len())
+                    .map(|state| state.entries.len())
                     .unwrap_or(0),
             )
             .finish()
-    }
-}
-
-impl Default for NativeArtifactRegistry {
-    fn default() -> Self {
-        Self {
-            entries: Mutex::new(HashMap::new()),
-            rejected: Mutex::new(HashSet::new()),
-        }
     }
 }
 
@@ -140,10 +146,33 @@ impl NativeArtifactRegistry {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries
+        self.state
             .lock()
             .expect("native artifact registry lock")
+            .entries
             .is_empty()
+    }
+
+    fn unregister_with_cleanup(
+        &self,
+        request_id: RequestId,
+        kind: NativeArtifactKind,
+        cleanup: impl FnOnce(PathBuf),
+    ) {
+        let path = {
+            let mut state = self.state.lock().expect("native artifact registry lock");
+            let key = (request_id, kind);
+            let path = state.entries.remove(&key);
+            if path.is_some() && kind.deletes_itself_when_rejected() {
+                state.rejected.insert(key);
+                path
+            } else {
+                None
+            }
+        };
+        if let Some(path) = path {
+            cleanup(path);
+        }
     }
 }
 
@@ -153,11 +182,11 @@ impl Drop for NativeArtifactRegistry {
     /// staged plaintext keys would wait for the startup / hourly sweep. Delete
     /// every remaining self-deleting artifact; user-picked paths are left alone.
     fn drop(&mut self) {
-        let entries = match self.entries.get_mut() {
-            Ok(entries) => entries,
+        let state = match self.state.get_mut() {
+            Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
         };
-        for ((_, kind), path) in entries.drain() {
+        for ((_, kind), path) in state.entries.drain() {
             if kind.deletes_itself_when_rejected() {
                 let _ = std::fs::remove_file(path);
             }
@@ -172,8 +201,8 @@ impl NativeArtifactPort for NativeArtifactRegistry {
         kind: NativeArtifactKind,
         path: PathBuf,
     ) -> Result<(), NativeArtifactError> {
-        let mut entries = self.entries.lock().expect("native artifact registry lock");
-        match entries.entry((request_id, kind)) {
+        let mut state = self.state.lock().expect("native artifact registry lock");
+        match state.entries.entry((request_id, kind)) {
             Entry::Vacant(entry) => {
                 entry.insert(path);
                 Ok(())
@@ -187,40 +216,40 @@ impl NativeArtifactPort for NativeArtifactRegistry {
         request_id: RequestId,
         kind: NativeArtifactKind,
     ) -> Result<PathBuf, NativeArtifactError> {
-        self.entries
+        self.state
             .lock()
             .expect("native artifact registry lock")
+            .entries
             .remove(&(request_id, kind))
             .ok_or(NativeArtifactError::Missing)
     }
 
     fn unregister(&self, request_id: RequestId, kind: NativeArtifactKind) {
-        let released = self
-            .entries
-            .lock()
-            .expect("native artifact registry lock")
-            .remove(&(request_id, kind));
-        let Some(path) = released else {
-            return;
-        };
-        if !kind.deletes_itself_when_rejected() {
-            return;
-        }
-        // #1879: the command will never consume this staging file, and it is the
-        // only plaintext copy of those room keys. Deleting it here is what makes
-        // a rejected import safe; the age-based sweep stays as a crash backstop.
-        let _ = std::fs::remove_file(path);
-        self.rejected
-            .lock()
-            .expect("native artifact registry lock")
-            .insert((request_id, kind));
+        // #1879: delete rejected plaintext staging; the age-based sweep is a
+        // crash backstop. Filesystem cleanup does not hold the registry lock.
+        self.unregister_with_cleanup(request_id, kind, |path| {
+            let _ = std::fs::remove_file(path);
+        });
     }
 
     fn take_rejection(&self, request_id: RequestId, kind: NativeArtifactKind) -> bool {
-        self.rejected
+        self.state
             .lock()
             .expect("native artifact registry lock")
+            .rejected
             .remove(&(request_id, kind))
+    }
+
+    fn abandon(&self, request_id: RequestId, kind: NativeArtifactKind) {
+        let path = {
+            let mut state = self.state.lock().expect("native artifact registry lock");
+            let key = (request_id, kind);
+            state.rejected.remove(&key);
+            state.entries.remove(&key)
+        };
+        if let Some(path) = path.filter(|_| kind.deletes_itself_when_rejected()) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -257,164 +286,5 @@ impl Drop for QueuedNativeArtifactGuard {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn request(sequence: u64) -> RequestId {
-        RequestId {
-            connection_id: koushi_protocol::ids::RuntimeConnectionId(1),
-            sequence,
-        }
-    }
-
-    #[test]
-    fn registry_consumes_only_exact_request_and_kind() {
-        let registry = NativeArtifactRegistry::new();
-        let id = request(1);
-        registry
-            .register(
-                id,
-                NativeArtifactKind::RoomKeyExportDestination,
-                PathBuf::from("synthetic"),
-            )
-            .unwrap();
-        assert_eq!(
-            registry.take(id, NativeArtifactKind::RoomKeyImportSource),
-            Err(NativeArtifactError::Missing)
-        );
-        assert_eq!(
-            registry.take(request(2), NativeArtifactKind::RoomKeyExportDestination),
-            Err(NativeArtifactError::Missing)
-        );
-        assert_eq!(
-            registry
-                .take(id, NativeArtifactKind::RoomKeyExportDestination)
-                .unwrap(),
-            PathBuf::from("synthetic")
-        );
-        assert_eq!(
-            registry.take(id, NativeArtifactKind::RoomKeyExportDestination),
-            Err(NativeArtifactError::Missing)
-        );
-    }
-
-    /// A staging file the adapter wrote itself is plaintext key material nobody
-    /// will consume after a rejection, so the rejection deletes it (#1879).
-    #[test]
-    fn a_rejected_staging_artifact_is_deleted_and_recorded() {
-        let directory = tempfile::tempdir().expect("tempdir");
-        let staging = directory.path().join("staged-keys.json");
-        std::fs::write(&staging, b"{\"version\":1,\"keys\":[]}").expect("staging file");
-        let registry = NativeArtifactRegistry::new();
-        let id = request(1);
-        registry
-            .register(
-                id,
-                NativeArtifactKind::MigratedRoomKeysStaging,
-                staging.clone(),
-            )
-            .unwrap();
-
-        registry.unregister(id, NativeArtifactKind::MigratedRoomKeysStaging);
-
-        assert!(!staging.exists(), "a rejected staging file must be deleted");
-        assert!(registry.is_empty());
-        assert!(registry.take_rejection(id, NativeArtifactKind::MigratedRoomKeysStaging));
-        // Taking it reports the rejection once.
-        assert!(!registry.take_rejection(id, NativeArtifactKind::MigratedRoomKeysStaging));
-    }
-
-    /// A path the user picked for a manual import belongs to the user: a
-    /// rejection releases the registration and must not delete the file.
-    #[test]
-    fn a_rejected_user_picked_path_is_never_deleted() {
-        let directory = tempfile::tempdir().expect("tempdir");
-        let picked = directory.path().join("user-export.txt");
-        std::fs::write(&picked, b"user file").expect("picked file");
-        let registry = NativeArtifactRegistry::new();
-        let id = request(1);
-        registry
-            .register(id, NativeArtifactKind::RoomKeyImportSource, picked.clone())
-            .unwrap();
-
-        registry.unregister(id, NativeArtifactKind::RoomKeyImportSource);
-
-        assert!(
-            picked.exists(),
-            "a user-picked file must survive a rejection"
-        );
-        assert!(registry.is_empty());
-        assert!(!registry.take_rejection(id, NativeArtifactKind::RoomKeyImportSource));
-    }
-
-    #[test]
-    fn duplicate_registration_preserves_the_original_path() {
-        let registry = NativeArtifactRegistry::new();
-        let id = request(1);
-        registry
-            .register(
-                id,
-                NativeArtifactKind::RoomKeyExportDestination,
-                PathBuf::from("first"),
-            )
-            .unwrap();
-        assert_eq!(
-            registry.register(
-                id,
-                NativeArtifactKind::RoomKeyExportDestination,
-                PathBuf::from("second"),
-            ),
-            Err(NativeArtifactError::AlreadyRegistered)
-        );
-        assert_eq!(
-            registry
-                .take(id, NativeArtifactKind::RoomKeyExportDestination)
-                .unwrap(),
-            PathBuf::from("first")
-        );
-    }
-
-    #[test]
-    fn unregister_and_drop_clear_paths_without_printing_them() {
-        let registry = NativeArtifactRegistry::new();
-        let id = request(1);
-        registry
-            .register(
-                id,
-                NativeArtifactKind::RecoveryKeyDestination,
-                PathBuf::from("private-synthetic-path"),
-            )
-            .unwrap();
-        registry.unregister(id, NativeArtifactKind::RecoveryKeyDestination);
-        assert!(registry.is_empty());
-        let debug = format!("{registry:?}");
-        assert!(!debug.contains("private-synthetic-path"));
-    }
-
-    #[test]
-    fn dropping_the_registry_deletes_unconsumed_staging_files_only() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let staging = dir.path().join("koushi-migrated-keys-left-over.json");
-        let picked = dir.path().join("user-picked-keys.json");
-        std::fs::write(&staging, b"synthetic").expect("staging file");
-        std::fs::write(&picked, b"synthetic").expect("picked file");
-        let registry = NativeArtifactRegistry::new();
-        registry
-            .register(
-                request(1),
-                NativeArtifactKind::MigratedRoomKeysStaging,
-                staging.clone(),
-            )
-            .unwrap();
-        registry
-            .register(
-                request(2),
-                NativeArtifactKind::RoomKeyImportSource,
-                picked.clone(),
-            )
-            .unwrap();
-        drop(registry);
-        assert!(!staging.exists(), "leftover staging file must be deleted");
-        assert!(picked.exists(), "a user-picked file is never deleted");
-    }
-}
+#[path = "native_artifact/tests.rs"]
+mod tests;

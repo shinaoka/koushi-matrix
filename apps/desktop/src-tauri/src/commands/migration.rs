@@ -131,6 +131,12 @@ pub(super) async fn import_staged_keys(
             return Err(format!("command submit failed: {error}"));
         }
         Err(_) => {
+            // #1879: Core may still reject the command after this timeout; its
+            // rejection record would then wait until the account runtime ends.
+            // Abandoning releases the registration (deleting the staging file)
+            // and clears the record, so a late rejection finds nothing.
+            command_handle
+                .abandon_native_artifact(request_id, NativeArtifactKind::MigratedRoomKeysStaging);
             discard_staging(staged);
             return Err("command submit timed out".to_owned());
         }
