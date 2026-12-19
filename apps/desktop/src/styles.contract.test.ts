@@ -1125,12 +1125,13 @@ describe("styles.css token system", () => {
     );
   });
 
-  test("activity row time is a fixed flush-right non-wrapping column", () => {
+  test("activity row time is a fixed flush-right non-wrapping column (#2582)", () => {
     expect(selectorBlock(".activity-row-body")).toContain("flex: 1 1 auto;");
     const timeBlock = selectorBlock(".activity-row-time");
     expect(timeBlock).toContain("flex: 0 0 auto;");
+    expect(timeBlock).toContain("margin-inline-start: auto;");
+    expect(timeBlock).toContain("font-variant-numeric: tabular-nums;");
     expect(timeBlock).toContain("white-space: nowrap;");
-    expect(selectorBlock(".activity-row-open")).toContain("gap:");
   });
 
   test("avatar and receipt fixed geometry use named tokens", () => {

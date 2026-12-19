@@ -2863,9 +2863,11 @@ button:disabled {
 
 .activity-row-time {
   flex: 0 0 auto;
-  align-self: flex-start;
+  /* #2582: last flex child of the row, so every row shares one right edge. */
+  margin-inline-start: auto;
   color: var(--text-faint);
   font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
