@@ -1041,9 +1041,7 @@ function renderSpoiler(
       aria-label={t("timeline.revealSpoiler")}
       onClick={(event) => {
         if (!isRevealed) {
-          // Issue #2589: a hidden spoiler nested inside an <a> is a reveal
-          // control, not a link activation. Once revealed, the click reaches
-          // the surrounding link as before.
+          // #2589: hidden reveals only; once revealed, an enclosing link activates.
           event.preventDefault();
           event.stopPropagation();
         }
