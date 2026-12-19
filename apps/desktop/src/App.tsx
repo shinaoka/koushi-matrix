@@ -9346,7 +9346,7 @@ function AccountContent({
           <LeaveSpaceDialog
             key={pendingSpaceLeave.spaceId}
             spaceName={railItem.display_name}
-            candidates={railItem.leave_candidates}
+            candidates={railItem.leave_candidates ?? []}
             isBusy={spaceLeaveInFlight}
             onCancel={() => setPendingSpaceLeave(null)}
             onConfirm={(childRoomIds) => {
