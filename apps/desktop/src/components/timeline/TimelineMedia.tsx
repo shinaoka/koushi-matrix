@@ -44,7 +44,7 @@ import {
   useMarkdownDocumentOpener
 } from "./MarkdownDocumentContext";
 import { parseMarkdownDocument, renderMarkdownDocument } from "./TimelineMessageBody";
-import { MediaPdfViewerDialog } from "./MediaPdfViewerDialog";
+import { usePdfViewerOpener } from "./PdfViewerContext";
 import { runPdfThumbnailJob } from "./pdfThumbnailQueue";
 import { ImageAttachmentPlaceholder, formatMediaBytes } from "./ImageAttachmentPlaceholder";
 import { InlineMediaPlayer } from "./InlineMediaPlayer";
@@ -215,6 +215,7 @@ export function TimelineMediaAttachment({
   const playsInline =
     (previewKind === "audio" || previewKind === "video") &&
     mediaDownloadMimeToken(inlineMediaMimeType) !== null;
+  const openPdfViewer = usePdfViewerOpener();
   const [previewText, setPreviewText] = useState<
     { kind: "loading" } | { kind: "ready"; text: string } | { kind: "failed" } | null
   >(null);
@@ -230,7 +231,6 @@ export function TimelineMediaAttachment({
     | { kind: "failed" }
     | null
   >(null);
-  const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
   // #2317: once a launched card is settled or closed it must not act again: no
   // late save dialog, no PDF/text dialog on a card the reader already left, and
   // no preview read still running for it. `launchClosedRef` answers inside
@@ -455,7 +455,11 @@ export function TimelineMediaAttachment({
         pdfPreview?.kind === "overBudget"
       ) {
         done();
-        setPdfDialogOpen(true);
+        openPdfViewer?.({
+          filename: media.filename,
+          readPdf: readPdfBytes,
+          onClose: settleLaunch
+        });
       } else if (pdfPreview?.kind === "failed" || pdfPreview?.kind === "tooManyPages") {
         saveNow();
       }
@@ -490,17 +494,21 @@ export function TimelineMediaAttachment({
     onDownload,
     onSaveMediaFile,
     openMarkdownDocument,
+    openPdfViewer,
     pdfPreview,
     pdfPreviewAllowed,
     previewDocument,
     previewText,
+    readPdfBytes,
     readyDownload,
     saveName,
     settleLaunch
   ]);
-  const closePdfDialog = () => {
-    setPdfDialogOpen(false);
-    settleLaunch();
+  const openPdfDialog = () => {
+    openPdfViewer?.({
+      filename: media.filename,
+      readPdf: readPdfBytes
+    });
   };
   const closeTextDialog = () => {
     setTextDialogOpen(false);
@@ -870,13 +878,13 @@ export function TimelineMediaAttachment({
     ? null
     : pdfViewerOnly
       ? readyDownload !== null
-        ? () => setPdfDialogOpen(true)
+        ? openPdfDialog
         : downloadState?.kind === "pending" || !canDownload
           ? null
           : onDownload
     : pdfPreviewAllowed
       ? pdfReady || pdfOverBudget
-        ? () => setPdfDialogOpen(true)
+        ? openPdfDialog
         : pdfLoading
           ? null
           : cardAction
@@ -1060,7 +1068,7 @@ export function TimelineMediaAttachment({
             className="message-media-pdf-preview-button"
             type="button"
             aria-label={t("timeline.mediaPdfPreviewOpen", { filename: media.filename })}
-            onClick={() => setPdfDialogOpen(true)}
+            onClick={openPdfDialog}
           >
             <img
               className="message-media-pdf-thumbnail"
@@ -1133,14 +1141,6 @@ export function TimelineMediaAttachment({
         >
           <span style={{ width: `${uploadProgressPercentValue}%` }} />
         </div>
-      ) : null}
-      {pdfDialogOpen &&
-      (pdfReady || pdfOverBudget || (pdfViewerOnly && readyDownload !== null)) ? (
-        <MediaPdfViewerDialog
-          filename={media.filename}
-          readPdf={readPdfBytes}
-          onClose={closePdfDialog}
-        />
       ) : null}
       {textDialogOpen && previewText?.kind === "ready" ? (
         <MediaTextPreviewDialog

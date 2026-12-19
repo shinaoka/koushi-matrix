@@ -7,6 +7,7 @@ import type { TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
 import { t } from "../../i18n/messages";
 import { TimelineMediaAttachment } from "./TimelineMedia";
+import { PdfViewerHost } from "./PdfViewerContext";
 import {
   MarkdownDocumentOpenerContext,
   type MarkdownDocumentSource
@@ -92,6 +93,7 @@ function launchCard(
     state: TimelineMediaDownloadState | undefined,
     source: MarkdownDocumentSource | undefined = documentSource
   ) => (
+    <PdfViewerHost>
     <MarkdownDocumentOpenerContext.Provider value={openMarkdown as never}>
     <TimelineMediaAttachment
       media={item}
@@ -107,6 +109,7 @@ function launchCard(
       launch={{ onSettled }}
     />
     </MarkdownDocumentOpenerContext.Provider>
+    </PdfViewerHost>
   );
   const view = render(element(downloadState, documentSource));
   return {

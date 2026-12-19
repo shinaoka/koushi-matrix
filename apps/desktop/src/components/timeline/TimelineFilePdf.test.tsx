@@ -7,6 +7,7 @@ import type { TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
 import { t } from "../../i18n/messages";
 import { TimelineMediaAttachment } from "./TimelineMedia";
+import { PdfViewerHost } from "./PdfViewerContext";
 import {
   PDF_AUTO_THUMBNAIL_MAX_BYTES,
   PDF_PREVIEW_MAX_BYTES,
@@ -95,30 +96,32 @@ const READY: Extract<TimelineMediaDownloadState, { kind: "ready" }> = {
 function renderCard(size: number, downloadState?: TimelineMediaDownloadState) {
   const onSaveMediaFile = vi.fn(async () => undefined);
   const onDownload = vi.fn();
-  render(
-    <TimelineMediaAttachment
-      media={pdfMedia(size)}
-      progress={null}
-      downloadState={downloadState}
-      canDownload
-      onDownload={onDownload}
-      onOpenMediaViewer={vi.fn()}
-      onSaveMediaFile={onSaveMediaFile}
-      saveName={null}
-      viewerEntry={{
-        eventId: "$pdf:example.invalid",
-        filename: "report.pdf",
-        kind: "File" as never,
-        size,
-        width: null,
-        height: null,
-        mimetype: "application/pdf",
-        encrypted: false,
-        saveName: null
-      } as never}
-    />
+  const view = render(
+    <PdfViewerHost>
+      <TimelineMediaAttachment
+        media={pdfMedia(size)}
+        progress={null}
+        downloadState={downloadState}
+        canDownload
+        onDownload={onDownload}
+        onOpenMediaViewer={vi.fn()}
+        onSaveMediaFile={onSaveMediaFile}
+        saveName={null}
+        viewerEntry={{
+          eventId: "$pdf:example.invalid",
+          filename: "report.pdf",
+          kind: "File" as never,
+          size,
+          width: null,
+          height: null,
+          mimetype: "application/pdf",
+          encrypted: false,
+          saveName: null
+        } as never}
+      />
+    </PdfViewerHost>
   );
-  return { onSaveMediaFile, onDownload };
+  return { onSaveMediaFile, onDownload, view };
 }
 
 describe("PDF attachment card (#2096)", () => {
@@ -168,6 +171,31 @@ describe("PDF attachment card (#2096)", () => {
     // No save/download call from the card, the thumbnail or the viewer.
     expect(onSaveMediaFile).not.toHaveBeenCalled();
     expect(onDownload).not.toHaveBeenCalled();
+  });
+
+  it("keeps the viewer open on the same page, zoom and scroll position when its row unmounts (#2587)", async () => {
+    const card = renderCard(2048, READY);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: t("timeline.mediaPdfPreviewOpen", { filename: "report.pdf" })
+      })
+    );
+    await screen.findByText(t("timeline.pdfViewerPage", { page: 1, count: 3 }));
+    fireEvent.click(screen.getByRole("button", { name: t("timeline.pdfViewerNext") }));
+    await screen.findByText(t("timeline.pdfViewerPage", { page: 2, count: 3 }));
+    fireEvent.click(screen.getByRole("button", { name: t("timeline.pdfViewerZoomIn") }));
+    const body = document.querySelector(".media-pdf-viewer-body") as HTMLElement;
+    body.scrollTop = 120;
+
+    // The timeline's virtual window drops the message row. The host keeps the
+    // open dialog and its own state alive outside the row.
+    card.view.rerender(<PdfViewerHost>{null}</PdfViewerHost>);
+
+    const dialog = await screen.findByRole("dialog", { name: "report.pdf" });
+    expect(screen.getByText(t("timeline.pdfViewerPage", { page: 2, count: 3 }))).toBeTruthy();
+    expect(dialog.textContent).toContain("125%");
+    expect((document.querySelector(".media-pdf-viewer-body") as HTMLElement).scrollTop).toBe(120);
+    expect(document.querySelector(".timeline-view .media-pdf-viewer-dialog")).toBeNull();
   });
 
   it("opens a page wider than the dialog fitted to its width, not at 1:1", async () => {
