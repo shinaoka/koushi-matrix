@@ -879,9 +879,6 @@ export function composerRefusalNoticeId(payload: CoreEventPayload): MessageId | 
   if (isSecureBackupSendRefusal(payload)) {
     return "composer.sendRefusedSecureBackup";
   }
-  if (isInvalidSendStateRefusal(payload)) {
-    return "composer.sendRefusedInvalidSendState";
-  }
   return null;
 }
 
@@ -3176,6 +3173,18 @@ function AccountContent({
             // controls it refuses are hidden, but a menu opened just before the
             // lock still holds a live item, so name the reason rather than
             // letting the press look broken.
+            // #2541: the scheduled-send fences answer with keyless
+            // InvalidSendState; route it to the scheduled list only when that
+            // surface is showing, since other commands share the same kind.
+            const scheduledUi = snapshotRef.current?.state.ui;
+            if (
+              isInvalidSendStateRefusal(payload) &&
+              (scheduledUi?.scheduled_sends_list.kind === "open" ||
+                (scheduledUi?.timeline.scheduled_sends.length ?? 0) > 0)
+            ) {
+              showScheduledSendNotice(t("composer.sendRefusedInvalidSendState"));
+              continue;
+            }
             const refusalNotice = composerRefusalNoticeId(payload);
             if (refusalNotice) {
               // The keyless OperationFailed surface is the legacy send path;
@@ -3188,8 +3197,6 @@ function AccountContent({
                   roomTimelineKey(account.userId, activeRoomId),
                   t(refusalNotice)
                 );
-              } else if (isInvalidSendStateRefusal(payload)) {
-                showScheduledSendNotice(t(refusalNotice));
               }
             }
             continue;

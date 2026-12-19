@@ -231,15 +231,6 @@ function ScheduledMessagesList({
     if (!canEdit) setEditingId(null);
   }, [canEdit]);
 
-  // #2541: a dispatch can start while the editor is already open; the core
-  // refuses the reschedule in flight, so close the editor instead of offering
-  // a save that cannot apply.
-  useEffect(() => {
-    if (!editingId) return;
-    if (items.some((item) => item.scheduled_id === editingId && isLocalDispatching(item))) {
-      setEditingId(null);
-    }
-  }, [editingId, items]);
 
   if (items.length === 0) {
     return null;
@@ -300,7 +291,7 @@ function ScheduledMessagesList({
         <p className="scheduled-messages-note">{t("scheduled.localFallbackNotice")}</p>
       ) : null}
       {notice ? (
-        <p className="scheduled-messages-notice" role="status">
+        <p className="scheduled-messages-note" role="status">
           {notice}
         </p>
       ) : null}

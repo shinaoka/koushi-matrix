@@ -52,22 +52,12 @@ impl StoreActor {
     }
 }
 
-/// #2541: `is_dispatching` is transient runtime state; a persisted `true`
-/// would leave a restarted item marked in flight and never dispatched again.
-fn without_in_flight_flags(scheduled_sends: &ScheduledSendStore) -> ScheduledSendStore {
-    let mut stored = scheduled_sends.clone();
-    for item in stored.items.values_mut() {
-        item.is_dispatching = false;
-    }
-    stored
-}
-
 fn encrypt_scheduled_sends_payload(
     secret: &LocalUnlockSecret,
     scheduled_sends: &ScheduledSendStore,
 ) -> Result<Vec<u8>, CoreFailure> {
-    let stored = without_in_flight_flags(scheduled_sends);
-    let plaintext = serde_json::to_vec(&stored).map_err(|_| CoreFailure::StoreUnavailable)?;
+    let plaintext =
+        serde_json::to_vec(scheduled_sends).map_err(|_| CoreFailure::StoreUnavailable)?;
     let key = secret.derive_scheduled_sends_key();
     koushi_store::encrypt_envelope(
         SCHEDULED_SENDS_FILE_MAGIC,
@@ -92,6 +82,8 @@ fn decrypt_scheduled_sends_payload(
     .map_err(|_| CoreFailure::StoreUnavailable)?;
     let mut scheduled_sends: ScheduledSendStore =
         serde_json::from_slice(&plaintext).map_err(|_| CoreFailure::StoreUnavailable)?;
+    // #2541: `is_dispatching` is transient runtime state; a persisted `true`
+    // would leave a restarted item marked in flight and never dispatched again.
     for item in scheduled_sends.items.values_mut() {
         item.is_dispatching = false;
     }

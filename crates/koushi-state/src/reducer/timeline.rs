@@ -402,16 +402,18 @@ pub(crate) fn handle_scheduled_send_dispatch_failed(
     scheduled_id: String,
     retry_at_ms: u64,
 ) -> Vec<AppEffect> {
-    if !is_session_ready(state) {
-        return Vec::new();
-    }
-
+    // #2541 review: release the in-flight mark even when the session is no
+    // longer Ready, or the item stays marked dispatching forever and the
+    // desktop list keeps Edit/Cancel disabled.
     let Some(item) = state
         .scheduled_sends
         .retry_local_dispatch(&scheduled_id, retry_at_ms)
     else {
         return Vec::new();
     };
+    if !is_session_ready(state) {
+        return Vec::new();
+    }
     let room_id = item.room_id;
     if state.timeline.room_id.as_deref() == Some(room_id.as_str()) {
         refresh_timeline_scheduled_sends(state);
