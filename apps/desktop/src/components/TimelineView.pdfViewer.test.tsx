@@ -74,7 +74,7 @@ it("renders the PDF viewer outside the timeline scroller and keeps it open when 
   fireEvent.click(open);
   const dialog = await screen.findByRole("dialog", { name: "notes.pdf" });
   await screen.findByText(t("timeline.pdfViewerPage", { page: 1, count: 3 }));
-  // The scroller cannot see wheel events from the top-layer dialog or its backdrop.
+  // The dialog is outside the timeline scroller, so wheel input cannot bubble into it.
   expect(timeline.contains(dialog)).toBe(false);
 
   fireEvent.click(screen.getByRole("button", { name: t("timeline.pdfViewerNext") }));
@@ -103,4 +103,110 @@ it("renders the PDF viewer outside the timeline scroller and keeps it open when 
   expect(screen.getByText(t("timeline.pdfViewerPage", { page: 2, count: 3 }))).toBeTruthy();
   expect(after.textContent).toContain("125%");
   expect((document.querySelector(".media-pdf-viewer-body") as HTMLElement).scrollTop).toBe(120);
+});
+
+it("keeps touchpad wheel input over the page and backdrop out of the timeline (#2586)", async () => {
+  let emit: (payload: CoreEventPayload) => void = () => undefined;
+  const transport = baseTransport({
+    listenCoreEvents(listener) {
+      emit = listener;
+      return () => undefined;
+    },
+    readMediaPdf: async () => new TextEncoder().encode("%PDF-1.4\n")
+  });
+  render(
+    <TimelineView
+      timelineKey={KEY}
+      roomId="!room:example.invalid"
+      transport={transport}
+      touchpadScrollResampling
+      mediaDownloads={{
+        "$pdf:example.invalid": {
+          kind: "ready",
+          source_ref: "download/1111111111111111/2222222222222222",
+          width: null,
+          height: null,
+          mime_type: "application/pdf"
+        }
+      }}
+      onReply={vi.fn()}
+    />
+  );
+  const timeline = await screen.findByTestId("timeline-view");
+  let timelineScrollTop = 0;
+  Object.defineProperty(timeline, "scrollHeight", { value: 40_000, configurable: true });
+  Object.defineProperty(timeline, "clientHeight", { value: 600, configurable: true });
+  Object.defineProperty(timeline, "scrollTop", {
+    configurable: true,
+    get: () => timelineScrollTop,
+    set: (value: number) => {
+      timelineScrollTop = value;
+    }
+  });
+  act(() => {
+    emit({
+      kind: "Timeline",
+      event: {
+        InitialItems: {
+          request_id: null,
+          key: KEY,
+          generation: 1,
+          items: [fileMessage("$pdf:example.invalid")]
+        }
+      }
+    });
+  });
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: t("timeline.mediaPdfPreviewOpen", { filename: "notes.pdf" })
+    })
+  );
+  const dialog = await screen.findByRole("dialog", { name: "notes.pdf" });
+  await screen.findByText(t("timeline.pdfViewerPage", { page: 1, count: 3 }));
+
+  // Model the page body at its last line, where a nested-scroller check would
+  // hand the wheel to the timeline if the dialog lived inside it.
+  const body = document.querySelector(".media-pdf-viewer-body") as HTMLElement;
+  body.style.overflowY = "auto";
+  Object.defineProperty(body, "scrollHeight", { value: 1000, configurable: true });
+  Object.defineProperty(body, "clientHeight", { value: 400, configurable: true });
+  Object.defineProperty(body, "scrollTop", { value: 600, writable: true, configurable: true });
+  // Away from the live edge, where a timeline step is free to move it.
+  timelineScrollTop = 0;
+
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+      "performance",
+      "Date"
+    ]
+  });
+  try {
+    const wheel = (target: EventTarget): boolean => {
+      const event = new WheelEvent("wheel", { deltaY: 5.3, deltaMode: 0, bubbles: true, cancelable: true });
+      Object.defineProperty(event, "wheelDeltaY", { value: -15 });
+      act(() => {
+        target.dispatchEvent(event);
+      });
+      return event.defaultPrevented;
+    };
+    // Precise touchpad deltas over the page at its end, then over the backdrop.
+    for (let index = 0; index < 12; index += 1) {
+      expect(wheel(body)).toBe(false);
+      act(() => vi.advanceTimersByTime(4));
+    }
+    for (let index = 0; index < 12; index += 1) {
+      expect(wheel(dialog)).toBe(false);
+      act(() => vi.advanceTimersByTime(4));
+    }
+    act(() => vi.advanceTimersByTime(300));
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(timelineScrollTop).toBe(0);
 });
