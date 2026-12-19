@@ -15,6 +15,21 @@ const formatted = (html: string): TimelineFormattedBody => ({
   code_blocks: []
 });
 
+function row(item: ReturnType<typeof message>) {
+  return (
+    <TimelineItemRow
+      item={item}
+      roomId="!room:example.invalid"
+      onReply={vi.fn()}
+      onOpenThread={vi.fn()}
+      onSendReaction={vi.fn()}
+      onRedactReaction={vi.fn()}
+      onEdit={vi.fn()}
+      onRedact={vi.fn()}
+    />
+  );
+}
+
 function renderRowWithQuoteSpoiler() {
   const item = {
     ...message("$reply:example.invalid", "B-piece0 B-piece1 B-piece2"),
@@ -33,18 +48,7 @@ function renderRowWithQuoteSpoiler() {
       state: "ready" as const
     }
   };
-  const view = render(
-    <TimelineItemRow
-      item={item}
-      roomId="!room:example.invalid"
-      onReply={vi.fn()}
-      onOpenThread={vi.fn()}
-      onSendReaction={vi.fn()}
-      onRedactReaction={vi.fn()}
-      onEdit={vi.fn()}
-      onRedact={vi.fn()}
-    />
-  );
+  const view = render(row(item));
   const bodySpoiler = view.container.querySelector<HTMLButtonElement>(
     ".message-body .message-spoiler"
   )!;
@@ -53,6 +57,40 @@ function renderRowWithQuoteSpoiler() {
   )!;
   return { bodySpoiler, quoteSpoiler };
 }
+
+describe("edited message spoiler reveals (#2577)", () => {
+  it.each([true, false])("hides the replacement spoiler (previously revealed: %s)", (revealed) => {
+    const item = {
+      ...message("$edited:example.invalid", "G-piece0 G-piece1"),
+      is_edited: true,
+      formatted: formatted('G-piece0 <span data-mx-spoiler>G-piece1</span>')
+    };
+    const view = render(row(item));
+    const spoiler = () => view.container.querySelector<HTMLButtonElement>(
+      ".message-body .message-spoiler"
+    )!;
+    expect(spoiler().dataset.revealed).toBe("false");
+    if (revealed) fireEvent.click(spoiler());
+    expect(spoiler().dataset.revealed).toBe(String(revealed));
+
+    view.rerender(row({ ...item, formatted: { ...item.formatted } }));
+    expect(spoiler().dataset.revealed).toBe(String(revealed));
+
+    view.rerender(row({
+      ...item,
+      body: "H-piece0 H-piece1",
+      formatted: formatted('H-piece0 <span data-mx-spoiler>H-piece1</span>')
+    }));
+
+    expect(view.container.querySelector(".message-body")?.textContent).toContain("H-piece0");
+    expect(spoiler().dataset.revealed).toBe("false");
+    fireEvent.click(spoiler());
+    expect(spoiler().textContent).toBe("H-piece1");
+
+    view.rerender(row(item));
+    expect(spoiler().dataset.revealed).toBe("false");
+  });
+});
 
 describe("reply quote spoiler reveals (#2574)", () => {
   it("keeps the quote's spoiler hidden when the body's spoiler at the same node position is revealed", () => {

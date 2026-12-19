@@ -890,8 +890,14 @@ export type SpoilerRevealState = {
 };
 
 /** Which spoilers of one rendered body the reader has revealed. */
-export function useSpoilerReveal(): SpoilerRevealState {
+export function useSpoilerReveal(scope?: string): SpoilerRevealState {
+  const [previousScope, setPreviousScope] = useState(scope);
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
+  // Reset before committing a render with replacement content.
+  if (previousScope !== scope) {
+    setPreviousScope(scope);
+    setRevealed(new Set());
+  }
   const reveal = useCallback((spoilerKey: string) => {
     setRevealed((current) => {
       if (current.has(spoilerKey)) return current;
