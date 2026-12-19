@@ -295,7 +295,7 @@ describe("scheduled message editing", () => {
   it("disables Edit and Cancel while a local scheduled send is dispatching", () => {
     const onCancel = vi.fn();
     const onReschedule = vi.fn();
-    render(
+    const list = (isDispatching: boolean) => (
       <ScheduledMessagesList
         items={[
           {
@@ -304,7 +304,7 @@ describe("scheduled message editing", () => {
             body: "Being sent now",
             send_at_ms: Date.UTC(2030, 0, 1, 12, 0),
             handle: { kind: "local" },
-            is_dispatching: true
+            is_dispatching: isDispatching
           }
         ]}
         onCancel={onCancel}
@@ -314,6 +314,7 @@ describe("scheduled message editing", () => {
         onMathModeChange={() => undefined}
       />
     );
+    const { rerender } = render(list(true));
 
     expect(screen.getByText("Sending")).toBeTruthy();
     const edit = screen.getByRole("button", { name: "Edit scheduled send" });
@@ -325,6 +326,15 @@ describe("scheduled message editing", () => {
     expect(onCancel).not.toHaveBeenCalled();
     expect(onReschedule).not.toHaveBeenCalled();
     expect(screen.queryByRole("textbox", { name: "Scheduled message" })).toBeNull();
+
+    rerender(list(false));
+    expect(screen.queryByText("Sending")).toBeNull();
+    expect((edit as HTMLButtonElement).disabled).toBe(false);
+    expect((cancel as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(cancel);
+    expect(onCancel).toHaveBeenCalledWith("scheduled-local");
+    fireEvent.click(edit);
+    expect(screen.getByRole("textbox", { name: "Scheduled message" })).toBeTruthy();
   });
 
   it("keeps a server-handle item available while its delivery check is in flight", () => {
