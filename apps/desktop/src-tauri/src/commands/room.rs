@@ -405,15 +405,20 @@ pub async fn leave_space(
     child_room_ids: Vec<String>,
     app: AppHandle,
     state: State<'_, CoreRuntimeState>,
-) -> Result<FrontendCommandAdmission, String> {
+) -> Result<FrontendCommandSettlement, String> {
     let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
-    let admission = submit_core_command_with_admission(
+    let settlement = submit_room_operation(
         state.inner(),
-        build_leave_space_command(request_id, space_id, child_room_ids),
+        account_tab_id.as_deref(),
+        request_id,
+        build_leave_space_command(request_id, space_id.clone(), child_room_ids),
+        space_id,
+        RoomOperationKind::RoomLeft,
+        "Space leave",
     )
     .await?;
     update_qa_window_title_from_state(&app, state.inner()).await;
-    Ok(admission)
+    Ok(settlement)
 }
 
 #[tauri::command]

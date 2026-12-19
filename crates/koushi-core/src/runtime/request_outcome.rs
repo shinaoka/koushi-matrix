@@ -2359,6 +2359,7 @@ fn room_operation_snapshot_matches(
     match operation {
         RoomOperationKind::RoomLeft | RoomOperationKind::RoomForgotten => {
             !state.rooms.iter().any(|room| room.room_id == room_id)
+                && !state.spaces.iter().any(|space| space.space_id == room_id)
         }
         RoomOperationKind::InviteBatch { user_ids, scope } => {
             invite_batch_snapshot_matches(state, request_sequence, room_id, user_ids, scope)
@@ -2694,6 +2695,39 @@ fn search_state_matches(
 mod tests {
     use super::*;
     use koushi_protocol::ids::RuntimeConnectionId;
+
+    #[test]
+    fn leaving_a_space_waits_until_the_space_leaves_the_snapshot() {
+        let mut state = AppState::default();
+        state.spaces.push(koushi_state::SpaceSummary {
+            space_id: "!space:example.invalid".to_owned(),
+            raw_name: None,
+            display_name: "Space".to_owned(),
+            avatar: None,
+            join_rule: None,
+            topic: None,
+            child_room_ids: Vec::new(),
+            parent_side_child_room_ids: Vec::new(),
+            order: None,
+        });
+
+        assert!(!room_operation_snapshot_matches(
+            &state,
+            1,
+            "!space:example.invalid",
+            &None,
+            &RoomOperationKind::RoomLeft,
+        ));
+
+        state.spaces.clear();
+        assert!(room_operation_snapshot_matches(
+            &state,
+            1,
+            "!space:example.invalid",
+            &None,
+            &RoomOperationKind::RoomLeft,
+        ));
+    }
 
     #[test]
     fn a_superseded_search_request_settles_instead_of_waiting_for_a_matching_snapshot() {

@@ -1439,6 +1439,15 @@ function AccountContent({
   // rooms are `SpaceRailItem.leave_candidates` and Rust re-admits the choice.
   const [pendingSpaceLeave, setPendingSpaceLeave] = useState<{ spaceId: string } | null>(null);
   const [spaceLeaveInFlight, setSpaceLeaveInFlight] = useState(false);
+  useEffect(() => {
+    if (
+      pendingSpaceLeave &&
+      snapshot &&
+      !snapshot.sidebar.space_rail.some((space) => space.space_id === pendingSpaceLeave.spaceId)
+    ) {
+      setPendingSpaceLeave(null);
+    }
+  }, [pendingSpaceLeave, snapshot]);
   const mainComposerOverlayRef = useRef<ComposerDraftOverlay | null>(null);
   const threadComposerOverlayRef = useRef<ComposerDraftOverlay | null>(null);
   const windowResizeDragCleanupRef = useRef<(() => void) | null>(null);
@@ -9329,11 +9338,14 @@ function AccountContent({
         const railItem = snapshot.sidebar.space_rail.find(
           (space) => space.space_id === pendingSpaceLeave.spaceId
         );
+        if (!railItem) {
+          return null;
+        }
         return (
           <LeaveSpaceDialog
             key={pendingSpaceLeave.spaceId}
-            spaceName={railItem?.display_name ?? pendingSpaceLeave.spaceId}
-            candidates={railItem?.leave_candidates ?? []}
+            spaceName={railItem.display_name}
+            candidates={railItem.leave_candidates ?? []}
             isBusy={spaceLeaveInFlight}
             onCancel={() => setPendingSpaceLeave(null)}
             onConfirm={(childRoomIds) => {
