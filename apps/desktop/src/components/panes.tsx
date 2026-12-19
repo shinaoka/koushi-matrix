@@ -287,9 +287,6 @@ export function ActivityPane({
                           <strong dir="auto">
                             {row.sender_label ?? t("timeline.replyQuoteUnknownSender")}
                           </strong>
-                          <time dateTime={new Date(row.timestamp_ms).toISOString()}>
-                            {activityTimestamp(row.timestamp_ms)}
-                          </time>
                         </span>
                         <span className="activity-row-context" dir="auto">
                           {row.context_label || row.room_label}
@@ -302,6 +299,12 @@ export function ActivityPane({
                         {row.unread ? <span>{t("activity.unreadBadge")}</span> : null}
                         {row.highlight ? <span>{t("activity.highlightBadge")}</span> : null}
                       </span>
+                      <time
+                        className="activity-row-time"
+                        dateTime={new Date(row.timestamp_ms).toISOString()}
+                      >
+                        {activityTimestamp(row.timestamp_ms)}
+                      </time>
                     </button>
                   )}
                 </li>

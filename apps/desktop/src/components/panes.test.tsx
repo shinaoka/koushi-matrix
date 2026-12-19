@@ -119,6 +119,52 @@ describe("ActivityPane", () => {
     expect(screen.getByRole("status").textContent).toContain("Loading recent history");
   });
 
+  it("renders each event row timestamp as the last row-open child (#2582)", () => {
+    const rows: ActivityRow[] = [
+      {
+        ...eventRow,
+        event_id: "$short-preview:example.invalid",
+        preview: "Short preview",
+        unread: false,
+        highlight: false
+      },
+      {
+        ...eventRow,
+        event_id: "$long-preview:example.invalid",
+        preview: "A very long preview that keeps going across the row ".repeat(4),
+        unread: true,
+        highlight: true
+      }
+    ];
+    const state = activityState([]);
+    if (state.kind === "open") {
+      state.active_tab = "recent";
+      state.recent.rows = rows;
+    }
+    render(
+      <ActivityPane
+        activity={state}
+        onClose={vi.fn()}
+        onLoadMore={vi.fn()}
+        onMarkRead={vi.fn()}
+        onOpenRow={vi.fn()}
+        onRetryResolution={vi.fn()}
+        onSetTab={vi.fn()}
+      />
+    );
+
+    const items = screen.getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    for (const item of items) {
+      const rowOpen = item.querySelector(".activity-row-open");
+      expect(rowOpen).not.toBeNull();
+      const time = rowOpen?.querySelector(".activity-row-time");
+      expect(time?.tagName).toBe("TIME");
+      expect(rowOpen?.querySelector(".activity-row-body .activity-row-time")).toBeNull();
+      expect(rowOpen?.lastElementChild).toBe(time);
+    }
+  });
+
   it("does not present an event as unread without event-specific proof", () => {
     const onOpenRow = vi.fn();
     const onMarkRead = vi.fn();
