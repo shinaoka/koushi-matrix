@@ -571,7 +571,9 @@ function TimelineItemRowView({
   const [isForwardMenuOpen, setForwardMenuOpen] = useState(false);
   const forwardMenuItemRef = useRef<HTMLDivElement>(null);
   const forwardMenuListRef = useRef<HTMLDivElement>(null);
-  const spoilerState = useSpoilerReveal();
+  const spoilerState = useSpoilerReveal(item.is_edited
+    ? JSON.stringify([item.body, item.formatted?.html, item.spoiler_spans])
+    : undefined);
   const reactionTriggerRef = useRef<HTMLButtonElement>(null);
   // #2111: the fixed list of everyone who reacted with one key. A tooltip
   // vanishes as soon as the pointer moves, so a chip opens this one instead.
