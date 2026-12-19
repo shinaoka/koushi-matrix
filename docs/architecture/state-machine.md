@@ -5413,10 +5413,13 @@ replaced actor reconciles the coordinator-owned projection when it next
 processes a refresh or starts from the coordinator snapshot (#1064). A slow
 actor handler therefore delays only the pending row, never SDK enqueue. SDK
 enqueue then binds the SDK transaction ID and
-`SendHandle`; terminal success binds the event ID. The actor combines these
-pending projections with canonical SDK slots without changing canonical SDK
-indexes. A session-scoped `TimelineManager` also owns supervised
-text/reply/media enqueue workers, the sole client-global terminal observer, and
+`SendHandle`; terminal success binds the event ID. If the pending projection
+refresh is deferred past that terminal, Core can publish the retained fallback
+row directly under the terminal event ID (`apply_terminal` in `outbound_send.rs`)
+instead of a Transaction ID. The actor combines these pending projections with
+canonical SDK slots without changing canonical SDK indexes. A session-scoped `TimelineManager`
+also owns supervised text/reply/media enqueue workers, the sole client-global
+terminal observer, and
 the composite `(room_id, sdk_transaction_id)` correlation back to the original
 `TimelineKey`, `RequestId`, and `SubmissionId`. React may render
 `TimelineItem.send_state` and dispatch typed commands, but it must not derive
