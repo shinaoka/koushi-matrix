@@ -2927,6 +2927,8 @@ export interface ScheduledSendItem {
   document?: ComposerDocument | null;
   send_at_ms: number;
   handle: ScheduledSendHandle;
+  /** #2541: a Local item whose dispatch is in flight; never persisted. */
+  is_dispatching?: boolean;
 }
 
 export type ScheduledSendHandle =

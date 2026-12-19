@@ -391,8 +391,10 @@ pub(crate) fn handle_scheduled_send_dispatch_started(
         return Vec::new();
     }
 
-    state.scheduled_sends.start_local_dispatch(&scheduled_id);
-    Vec::new()
+    let Some(item) = state.scheduled_sends.start_local_dispatch(&scheduled_id) else {
+        return Vec::new();
+    };
+    scheduled_send_room_changed(state, item.room_id)
 }
 
 pub(crate) fn handle_scheduled_send_dispatch_failed(

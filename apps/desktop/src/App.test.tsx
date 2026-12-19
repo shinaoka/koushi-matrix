@@ -112,6 +112,12 @@ describe("ContextualRightPanel", () => {
     expect(composerRefusalNoticeId(refusal("UnsupportedSlashCommand"))).toBe(
       "composer.slashCommandUnavailable"
     );
+    // #2541: an in-flight Local dispatch or stale server handle refuses the
+    // scheduled-send mutation with a keyless InvalidSendState; show it instead
+    // of leaving the click inert.
+    expect(composerRefusalNoticeId(refusal("InvalidSendState"))).toBe(
+      "composer.sendRefusedInvalidSendState"
+    );
     // Anything else is either handled by its own keyed event or stays silent.
     expect(composerRefusalNoticeId(refusal("Forbidden"))).toBeNull();
     expect(

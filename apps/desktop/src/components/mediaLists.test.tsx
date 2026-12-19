@@ -290,6 +290,99 @@ describe("scheduled message editing", () => {
     );
   });
 
+  // #2541: while a Local item is dispatching, Core refuses cancel/reschedule
+  // with InvalidSendState, so the list disables both controls and says why.
+  it("disables Edit and Cancel while a local scheduled send is dispatching", () => {
+    const onCancel = vi.fn();
+    const onReschedule = vi.fn();
+    render(
+      <ScheduledMessagesList
+        items={[
+          {
+            scheduled_id: "scheduled-local",
+            room_id: "!room:example.invalid",
+            body: "Being sent now",
+            send_at_ms: Date.UTC(2030, 0, 1, 12, 0),
+            handle: { kind: "local" },
+            is_dispatching: true
+          }
+        ]}
+        onCancel={onCancel}
+        onReschedule={onReschedule}
+        canEdit
+        mathModeEnabled={false}
+        onMathModeChange={() => undefined}
+      />
+    );
+
+    expect(screen.getByText("Sending")).toBeTruthy();
+    const edit = screen.getByRole("button", { name: "Edit scheduled send" });
+    const cancel = screen.getByRole("button", { name: "Cancel scheduled send" });
+    expect((edit as HTMLButtonElement).disabled).toBe(true);
+    expect((cancel as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(edit);
+    fireEvent.click(cancel);
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(onReschedule).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox", { name: "Scheduled message" })).toBeNull();
+  });
+
+  it("keeps a server-handle item available while its delivery check is in flight", () => {
+    render(
+      <ScheduledMessagesList
+        items={[
+          {
+            scheduled_id: "scheduled-server",
+            room_id: "!room:example.invalid",
+            body: "Server delayed",
+            send_at_ms: Date.UTC(2030, 0, 1, 12, 0),
+            handle: { kind: "server", delay_id: "delay-1" },
+            is_dispatching: true
+          }
+        ]}
+        onCancel={() => undefined}
+        onReschedule={() => undefined}
+        canEdit
+        mathModeEnabled={false}
+        onMathModeChange={() => undefined}
+      />
+    );
+
+    expect(
+      (screen.getByRole("button", { name: "Edit scheduled send" }) as HTMLButtonElement).disabled
+    ).toBe(false);
+    expect(
+      (screen.getByRole("button", { name: "Cancel scheduled send" }) as HTMLButtonElement).disabled
+    ).toBe(false);
+  });
+
+  it("shows the localized failure for a refused scheduled-send request", () => {
+    render(
+      <ScheduledMessagesList
+        items={[
+          {
+            scheduled_id: "scheduled-local",
+            room_id: "!room:example.invalid",
+            body: "Being sent now",
+            send_at_ms: Date.UTC(2030, 0, 1, 12, 0),
+            handle: { kind: "local" },
+            is_dispatching: true
+          }
+        ]}
+        onCancel={() => undefined}
+        onReschedule={() => undefined}
+        canEdit
+        mathModeEnabled={false}
+        onMathModeChange={() => undefined}
+        notice="That message is already being sent or has changed, so it cannot be changed right now."
+      />
+    );
+
+    expect(
+      screen.getByRole("status").textContent
+    ).toBe("That message is already being sent or has changed, so it cannot be changed right now.");
+  });
+
   // #1983: the same list renders inside the selected-room pane, so the lock has
   // to hold at the component itself, not only through the right panel's wiring.
   it("refuses to open the editor while sending is locked", () => {

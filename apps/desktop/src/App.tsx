@@ -113,6 +113,7 @@ import {
   type CoreEventPayload,
   type TimelineKey,
   focusedTimelineKey,
+  isInvalidSendStateRefusal,
   isSecureBackupSendRefusal,
   isUnsupportedSlashCommandRejection,
   noticeMatchesMainComposer,
@@ -877,6 +878,9 @@ export function composerRefusalNoticeId(payload: CoreEventPayload): MessageId | 
   }
   if (isSecureBackupSendRefusal(payload)) {
     return "composer.sendRefusedSecureBackup";
+  }
+  if (isInvalidSendStateRefusal(payload)) {
+    return "composer.sendRefusedInvalidSendState";
   }
   return null;
 }
@@ -1716,10 +1720,29 @@ function AccountContent({
     }, 4000);
   }, []);
 
+  // #2541: the scheduled-sends panel can be open without an active room (Home
+  // or Space scope), where the composer notice has nowhere to render. This
+  // transient notice rides the scheduled list itself instead.
+  const [scheduledSendNotice, setScheduledSendNotice] = useState<string | null>(null);
+  const scheduledSendNoticeTimerRef = useRef<number | null>(null);
+  const showScheduledSendNotice = useCallback((message: string) => {
+    setScheduledSendNotice(message);
+    if (scheduledSendNoticeTimerRef.current !== null) {
+      window.clearTimeout(scheduledSendNoticeTimerRef.current);
+    }
+    scheduledSendNoticeTimerRef.current = window.setTimeout(() => {
+      setScheduledSendNotice(null);
+      scheduledSendNoticeTimerRef.current = null;
+    }, 6000);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (composerNoticeTimerRef.current !== null) {
         window.clearTimeout(composerNoticeTimerRef.current);
+      }
+      if (scheduledSendNoticeTimerRef.current !== null) {
+        window.clearTimeout(scheduledSendNoticeTimerRef.current);
       }
     };
   }, []);
@@ -3165,6 +3188,8 @@ function AccountContent({
                   roomTimelineKey(account.userId, activeRoomId),
                   t(refusalNotice)
                 );
+              } else if (isInvalidSendStateRefusal(payload)) {
+                showScheduledSendNotice(t(refusalNotice));
               }
             }
             continue;
@@ -8505,6 +8530,7 @@ function AccountContent({
             onCancelScheduledSend={(scheduledId) => {
               runInBackground(cancelScheduledSend(scheduledId));
             }}
+            scheduledSendNotice={scheduledSendNotice}
             onAttachFiles={stageUploadFiles}
             onClearUploadStaging={() => {
               runInBackground(clearUploadStaging());
@@ -8776,6 +8802,7 @@ function AccountContent({
           onRescheduleScheduledSend={(scheduledId, document, sendAtMs) => {
             runInBackground(rescheduleScheduledSend(scheduledId, document, sendAtMs));
           }}
+          scheduledSendNotice={scheduledSendNotice}
           onOpenRecovery={() => {
             runInBackground(setRightPanelModeClosingFocusedContext("recovery"));
           }}
