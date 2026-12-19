@@ -1626,6 +1626,7 @@ async fn committed_room_cleanup_bypasses_a_saturated_account_mailbox() {
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
         gif_picker_tasks: Vec::new(),
+        gif_picker_key_epoch: 0,
         gif_picker_outcome_tx,
         gif_picker_outcome_rx,
     };
@@ -2069,6 +2070,7 @@ async fn same_batch_select_room_settles_only_final_selection() {
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
         gif_picker_tasks: Vec::new(),
+        gif_picker_key_epoch: 0,
         gif_picker_outcome_tx,
         gif_picker_outcome_rx,
     };
@@ -3954,6 +3956,7 @@ fn app_actor_fixture_with_work(
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
         gif_picker_tasks: Vec::new(),
+        gif_picker_key_epoch: 0,
         gif_picker_outcome_tx,
         gif_picker_outcome_rx,
     };

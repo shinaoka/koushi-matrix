@@ -9328,13 +9328,19 @@ stateDiagram-v2
     Idle --> Clearing: GifPickerApiKeyMutationRequested(Clear)
     Failed --> Saving: GifPickerApiKeyMutationRequested(Save)
     Failed --> Clearing: GifPickerApiKeyMutationRequested(Clear)
-    Saving --> Idle: GifPickerApiKeyStatusUpdated(matching request_id, configured=true)
-    Clearing --> Idle: GifPickerApiKeyStatusUpdated(matching request_id, configured=false)
+    Saving --> Idle: GifPickerApiKeyMutationSucceeded(matching request_id, configured=true)
+    Clearing --> Idle: GifPickerApiKeyMutationSucceeded(matching request_id, configured=false)
     Saving --> Failed: GifPickerApiKeyMutationFailed(matching request_id, kind)
     Clearing --> Failed: GifPickerApiKeyMutationFailed(matching request_id, kind)
     Saving --> Saving: stale request_id ignored
     Clearing --> Clearing: stale request_id ignored
+    Failed --> Idle: GifPickerApiKeyHydrated(current epoch)
 ```
+
+Hydration outcomes carry the runtime's key epoch; a successful save/clear bumps
+the epoch, so any hydration spawned before that write settled is ignored instead
+of overwriting newer key presence. A failed mutation does not bump the epoch, so
+pending hydration can still report an existing key and clear `Failed`.
 
 ```mermaid
 stateDiagram-v2
