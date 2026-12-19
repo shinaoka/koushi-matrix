@@ -2357,10 +2357,11 @@ fn room_operation_snapshot_matches(
     operation: &RoomOperationKind,
 ) -> bool {
     match operation {
-        RoomOperationKind::RoomLeft | RoomOperationKind::RoomForgotten => {
+        RoomOperationKind::RoomLeft => {
             !state.rooms.iter().any(|room| room.room_id == room_id)
                 && !state.spaces.iter().any(|space| space.space_id == room_id)
         }
+        RoomOperationKind::RoomForgotten => !state.rooms.iter().any(|room| room.room_id == room_id),
         RoomOperationKind::InviteBatch { user_ids, scope } => {
             invite_batch_snapshot_matches(state, request_sequence, room_id, user_ids, scope)
         }
@@ -2726,6 +2727,113 @@ mod tests {
             "!space:example.invalid",
             &None,
             &RoomOperationKind::RoomLeft,
+        ));
+    }
+
+    fn test_room(room_id: &str) -> koushi_state::RoomSummary {
+        koushi_state::RoomSummary {
+            room_id: room_id.to_owned(),
+            display_name: "Room".to_owned(),
+            display_name_placeholder: None,
+            display_label: "Room".to_owned(),
+            original_display_label: "Room".to_owned(),
+            display_label_placeholder: None,
+            avatar: None,
+            is_dm: false,
+            dm_user_ids: Vec::new(),
+            tags: koushi_state::RoomTags::default(),
+            unread_count: 0,
+            notification_count: 0,
+            highlight_count: 0,
+            thread_unread_count: 0,
+            thread_highlight_count: 0,
+            marked_unread: false,
+            recency_stamp: None,
+            conversation_activity: None,
+            latest_event: None,
+            parent_space_ids: Vec::new(),
+            dm_space_ids: Vec::new(),
+            is_encrypted: false,
+            joined_members: 1,
+        }
+    }
+
+    fn test_space(space_id: &str) -> koushi_state::SpaceSummary {
+        koushi_state::SpaceSummary {
+            space_id: space_id.to_owned(),
+            raw_name: None,
+            display_name: "Space".to_owned(),
+            avatar: None,
+            join_rule: None,
+            topic: None,
+            child_room_ids: Vec::new(),
+            parent_side_child_room_ids: Vec::new(),
+            order: None,
+        }
+    }
+
+    #[test]
+    fn room_left_checks_spaces_while_room_forgotten_checks_only_rooms() {
+        let target_id = "!target:example.invalid";
+        let other_room_id = "!other-room:example.invalid";
+        let other_space_id = "!other-space:example.invalid";
+
+        // Target present only in `state.spaces`: RoomLeft waits, RoomForgotten settles.
+        let mut space_only = AppState::default();
+        space_only.rooms.push(test_room(other_room_id));
+        space_only.spaces.push(test_space(target_id));
+        assert!(!room_operation_snapshot_matches(
+            &space_only,
+            1,
+            target_id,
+            &None,
+            &RoomOperationKind::RoomLeft,
+        ));
+        assert!(room_operation_snapshot_matches(
+            &space_only,
+            1,
+            target_id,
+            &None,
+            &RoomOperationKind::RoomForgotten,
+        ));
+
+        // Target present in `state.rooms`: both RoomLeft and RoomForgotten wait.
+        let mut room_only = AppState::default();
+        room_only.rooms.push(test_room(target_id));
+        room_only.spaces.push(test_space(other_space_id));
+        assert!(!room_operation_snapshot_matches(
+            &room_only,
+            1,
+            target_id,
+            &None,
+            &RoomOperationKind::RoomLeft,
+        ));
+        assert!(!room_operation_snapshot_matches(
+            &room_only,
+            1,
+            target_id,
+            &None,
+            &RoomOperationKind::RoomForgotten,
+        ));
+
+        // Target absent from both `state.rooms` and `state.spaces` (unrelated entries remain):
+        // both RoomLeft (space-less) and RoomForgotten settle.
+        let mut absent = AppState::default();
+        absent.rooms.push(test_room(other_room_id));
+        absent.spaces.push(test_space(other_space_id));
+        assert!(room_operation_snapshot_matches(
+            &absent,
+            1,
+            target_id,
+            &None,
+            &RoomOperationKind::RoomLeft,
+        ));
+        assert!(room_operation_snapshot_matches(
+            &absent,
+            1,
+            target_id,
+            &None,
+            &RoomOperationKind::RoomForgotten,
         ));
     }
 
