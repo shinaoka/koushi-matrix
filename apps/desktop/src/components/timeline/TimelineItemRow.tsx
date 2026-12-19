@@ -1196,7 +1196,10 @@ function TimelineItemRowView({
                     // A formatted body pills only `matrix.to` anchors, so a quote
                     // has no room-mention form to mark.
                     room: false
-                  }
+                  },
+                  // #2574: keep the quote's spoiler keys apart from the row body's
+                  // even when both spoilers sit at the same node position.
+                  "quote"
                 )
               : replyQuoteText}
           </div>

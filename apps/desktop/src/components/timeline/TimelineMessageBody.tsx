@@ -483,6 +483,7 @@ export function renderFormattedBody(
   spoilerState: SpoilerRevealState,
   onOpenMatrixTarget: OpenMatrixTargetHandler | undefined,
   mentions: TimelineMentionFacts = NO_MENTIONS,
+  keyPrefix = "",
   trimLeadingWhitespace = false
 ): ReactNode {
   const parsed = parseFormattedHtml(formatted.html);
@@ -509,7 +510,8 @@ export function renderFormattedBody(
     projectedHighlightRanges,
     textOffsetRef,
     spoilerState,
-    onOpenMatrixTarget
+    onOpenMatrixTarget,
+    keyPrefix
   );
 }
 
@@ -997,6 +999,7 @@ export function renderMessageBody(
       options.spoilerState,
       options.onOpenMatrixTarget,
       mentions,
+      "",
       isEmote
     );
   }
