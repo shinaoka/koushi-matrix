@@ -113,6 +113,7 @@ import {
   type CoreEventPayload,
   type TimelineKey,
   focusedTimelineKey,
+  isInvalidSendStateRefusal,
   isSecureBackupSendRefusal,
   isUnsupportedSlashCommandRejection,
   noticeMatchesMainComposer,
@@ -879,6 +880,33 @@ export function composerRefusalNoticeId(payload: CoreEventPayload): MessageId | 
     return "composer.sendRefusedSecureBackup";
   }
   return null;
+}
+
+export function scheduledSendRequestIdKey(requestId: {
+  connection_id: number;
+  sequence: number;
+}): string {
+  return `${requestId.connection_id}:${requestId.sequence}`;
+}
+
+/**
+ * #2541: route an `InvalidSendState` refusal to the scheduled-send notice only
+ * when it belongs to a scheduled-send cancel/reschedule request this renderer
+ * issued. Other commands (cancel a pending timeline send, retry, ...) share
+ * the same failure kind and must not be mislabeled.
+ */
+export function scheduledSendRefusalNoticeId(
+  payload: CoreEventPayload,
+  scheduledRequestIds: ReadonlySet<string>
+): MessageId | null {
+  if (!isInvalidSendStateRefusal(payload) || payload.kind !== "OperationFailed") {
+    return null;
+  }
+  const requestId = payload.request_id;
+  if (requestId === null || !scheduledRequestIds.has(scheduledSendRequestIdKey(requestId))) {
+    return null;
+  }
+  return "composer.sendRefusedInvalidSendState";
 }
 
 export function App() {
@@ -1725,11 +1753,59 @@ function AccountContent({
     }, 4000);
   }, []);
 
+  // #2541: the scheduled-sends panel can be open without an active room (Home
+  // or Space scope), where the composer notice has nowhere to render. This
+  // transient notice rides the scheduled list itself instead.
+  const [scheduledSendNotice, setScheduledSendNotice] = useState<string | null>(null);
+  const scheduledSendNoticeTimerRef = useRef<number | null>(null);
+  const scheduledSendRequestIdsRef = useRef<Set<string>>(new Set());
+  const scheduledSendRequestCleanupRef = useRef<Map<string, number>>(new Map());
+  const scheduledSendCommandsInFlightRef = useRef(0);
+  const bufferedInvalidSendStateIdsRef = useRef<Set<string>>(new Set());
+  const showScheduledSendNotice = useCallback((message: string) => {
+    setScheduledSendNotice(message);
+    if (scheduledSendNoticeTimerRef.current !== null) {
+      window.clearTimeout(scheduledSendNoticeTimerRef.current);
+    }
+    scheduledSendNoticeTimerRef.current = window.setTimeout(() => {
+      setScheduledSendNotice(null);
+      scheduledSendNoticeTimerRef.current = null;
+    }, 6000);
+  }, []);
+  const rememberScheduledSendRequest = useCallback(
+    (requestId: { connection_id: number; sequence: number } | undefined) => {
+      if (!requestId) return;
+      const key = scheduledSendRequestIdKey(requestId);
+      if (bufferedInvalidSendStateIdsRef.current.delete(key)) {
+        showScheduledSendNotice(t("composer.sendRefusedInvalidSendState"));
+        return;
+      }
+      scheduledSendRequestIdsRef.current.add(key);
+      const existing = scheduledSendRequestCleanupRef.current.get(key);
+      if (existing !== undefined) window.clearTimeout(existing);
+      const timer = window.setTimeout(() => {
+        scheduledSendRequestIdsRef.current.delete(key);
+        scheduledSendRequestCleanupRef.current.delete(key);
+      }, 10000);
+      scheduledSendRequestCleanupRef.current.set(key, timer);
+    },
+    [showScheduledSendNotice]
+  );
+
   useEffect(() => {
     return () => {
       if (composerNoticeTimerRef.current !== null) {
         window.clearTimeout(composerNoticeTimerRef.current);
       }
+      if (scheduledSendNoticeTimerRef.current !== null) {
+        window.clearTimeout(scheduledSendNoticeTimerRef.current);
+      }
+      for (const timer of scheduledSendRequestCleanupRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      scheduledSendRequestCleanupRef.current.clear();
+      scheduledSendRequestIdsRef.current.clear();
+      bufferedInvalidSendStateIdsRef.current.clear();
     };
   }, []);
   const [timelineDiagnostics, setTimelineDiagnostics] =
@@ -3162,6 +3238,39 @@ function AccountContent({
             // controls it refuses are hidden, but a menu opened just before the
             // lock still holds a live item, so name the reason rather than
             // letting the press look broken.
+            // #2541: the scheduled-send fences report InvalidSendState for the
+            // cancel/reschedule request they refused. Route it to the
+            // scheduled list only when that request id is ours, since other
+            // commands share the same failure kind.
+            const scheduledNotice = scheduledSendRefusalNoticeId(
+              payload,
+              scheduledSendRequestIdsRef.current
+            );
+            if (scheduledNotice) {
+              if (payload.kind === "OperationFailed" && payload.request_id !== null) {
+                const key = scheduledSendRequestIdKey(payload.request_id);
+                scheduledSendRequestIdsRef.current.delete(key);
+                const timer = scheduledSendRequestCleanupRef.current.get(key);
+                if (timer !== undefined) {
+                  window.clearTimeout(timer);
+                  scheduledSendRequestCleanupRef.current.delete(key);
+                }
+              }
+              showScheduledSendNotice(t(scheduledNotice));
+              continue;
+            }
+            if (
+              isInvalidSendStateRefusal(payload) &&
+              scheduledSendCommandsInFlightRef.current > 0 &&
+              payload.kind === "OperationFailed" &&
+              payload.request_id !== null
+            ) {
+              // The refusal event can beat the command's admission response;
+              // remember it until the admission tells us its request id.
+              bufferedInvalidSendStateIdsRef.current.add(
+                scheduledSendRequestIdKey(payload.request_id)
+              );
+            }
             const refusalNotice = composerRefusalNoticeId(payload);
             if (refusalNotice) {
               // The keyless OperationFailed surface is the legacy send path;
@@ -5904,10 +6013,18 @@ function AccountContent({
   }
 
   async function cancelScheduledSend(scheduledId: string) {
+    scheduledSendCommandsInFlightRef.current += 1;
     try {
-      await settleCommand(api.cancelScheduledSend(scheduledId));
+      const admission = await api.cancelScheduledSend(scheduledId);
+      rememberScheduledSendRequest(admission.requestId);
+      await applyCommandReceipt(admission);
     } catch {
       // Command failures are surfaced through the Rust-owned error/event path.
+    } finally {
+      scheduledSendCommandsInFlightRef.current -= 1;
+      if (scheduledSendCommandsInFlightRef.current === 0) {
+        bufferedInvalidSendStateIdsRef.current.clear();
+      }
     }
   }
 
@@ -5916,10 +6033,18 @@ function AccountContent({
     document: ComposerDocument,
     sendAtMs: number
   ) {
+    scheduledSendCommandsInFlightRef.current += 1;
     try {
-      await settleCommand(api.rescheduleScheduledSend(scheduledId, document, sendAtMs));
+      const admission = await api.rescheduleScheduledSend(scheduledId, document, sendAtMs);
+      rememberScheduledSendRequest(admission.requestId);
+      await applyCommandReceipt(admission);
     } catch {
       // Command failures are surfaced through the Rust-owned error/event path.
+    } finally {
+      scheduledSendCommandsInFlightRef.current -= 1;
+      if (scheduledSendCommandsInFlightRef.current === 0) {
+        bufferedInvalidSendStateIdsRef.current.clear();
+      }
     }
   }
 
@@ -8514,6 +8639,7 @@ function AccountContent({
             onCancelScheduledSend={(scheduledId) => {
               runInBackground(cancelScheduledSend(scheduledId));
             }}
+            scheduledSendNotice={scheduledSendNotice}
             onAttachFiles={stageUploadFiles}
             onClearUploadStaging={() => {
               runInBackground(clearUploadStaging());
@@ -8785,6 +8911,7 @@ function AccountContent({
           onRescheduleScheduledSend={(scheduledId, document, sendAtMs) => {
             runInBackground(rescheduleScheduledSend(scheduledId, document, sendAtMs));
           }}
+          scheduledSendNotice={scheduledSendNotice}
           onOpenRecovery={() => {
             runInBackground(setRightPanelModeClosingFocusedContext("recovery"));
           }}

@@ -112,6 +112,43 @@ describe("ContextualRightPanel", () => {
     expect(composerRefusalNoticeId(refusal("UnsupportedSlashCommand"))).toBe(
       "composer.slashCommandUnavailable"
     );
+    // #2541 routes InvalidSendState only to the scheduled-send list, since
+    // unrelated commands share the same keyless failure kind.
+    expect(composerRefusalNoticeId(refusal("InvalidSendState"))).toBeNull();
+
+    const { scheduledSendRefusalNoticeId, scheduledSendRequestIdKey } = await import("./App");
+    const scheduledRequestId = { connection_id: 7, sequence: 11 };
+    const scheduledRequestIds = new Set([scheduledSendRequestIdKey(scheduledRequestId)]);
+    expect(
+      scheduledSendRefusalNoticeId(
+        {
+          kind: "OperationFailed",
+          request_id: scheduledRequestId,
+          failure: { TimelineOperationFailed: { kind: "InvalidSendState" } }
+        },
+        scheduledRequestIds
+      )
+    ).toBe("composer.sendRefusedInvalidSendState");
+    expect(
+      scheduledSendRefusalNoticeId(
+        {
+          kind: "OperationFailed",
+          request_id: null,
+          failure: { TimelineOperationFailed: { kind: "InvalidSendState" } }
+        },
+        scheduledRequestIds
+      )
+    ).toBeNull();
+    expect(
+      scheduledSendRefusalNoticeId(
+        {
+          kind: "OperationFailed",
+          request_id: { connection_id: 7, sequence: 12 },
+          failure: { TimelineOperationFailed: { kind: "InvalidSendState" } }
+        },
+        scheduledRequestIds
+      )
+    ).toBeNull();
     // Anything else is either handled by its own keyed event or stays silent.
     expect(composerRefusalNoticeId(refusal("Forbidden"))).toBeNull();
     expect(

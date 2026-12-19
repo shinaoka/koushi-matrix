@@ -2994,6 +2994,7 @@ fn command_admission_serializes_as_v1_camel_case_dto() {
     let value = serde_json::to_value(FrontendCommandAdmission {
         protocol_version: 1,
         admitted_generation: 42,
+        request_id: None,
     })
     .expect("command admission should serialize");
 
@@ -3002,6 +3003,29 @@ fn command_admission_serializes_as_v1_camel_case_dto() {
         json!({
             "protocolVersion": 1,
             "admittedGeneration": 42,
+        })
+    );
+}
+
+#[test]
+fn scheduled_send_admission_carries_its_request_id() {
+    let request_id = koushi_protocol::RequestId {
+        connection_id: koushi_protocol::RuntimeConnectionId(7),
+        sequence: 11,
+    };
+    let admission = FrontendCommandAdmission {
+        protocol_version: 1,
+        admitted_generation: 42,
+        request_id: None,
+    }
+    .with_request_id(request_id);
+    let value = serde_json::to_value(admission).expect("admission should serialize");
+    assert_eq!(
+        value,
+        json!({
+            "protocolVersion": 1,
+            "admittedGeneration": 42,
+            "requestId": {"connection_id": 7, "sequence": 11},
         })
     );
 }

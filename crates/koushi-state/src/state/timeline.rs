@@ -845,7 +845,11 @@ pub struct ScheduledSendItem {
     pub document: Option<crate::ComposerDocument>,
     pub send_at_ms: u64,
     pub handle: ScheduledSendHandle,
-    #[serde(skip)]
+    /// #2541: projected to the desktop so the scheduled-send list can disable
+    /// Edit/Cancel while a Local dispatch is in flight. Transient: the
+    /// scheduled-send store clears it on load, so it is never restored across
+    /// restarts.
+    #[serde(default)]
     pub is_dispatching: bool,
 }
 

@@ -119,6 +119,43 @@ fn empty_scheduled_sends_remove_persisted_file() {
 }
 
 #[test]
+fn dispatch_in_flight_flag_is_transient_and_never_restored() {
+    let data_dir = tempdir().expect("tempdir");
+    let cred_dir = tempdir().expect("tempdir");
+    let key_id = make_key_id();
+    let actor = file_store_actor(&data_dir, &cred_dir);
+    let mut scheduled_sends = ScheduledSendStore {
+        capability: koushi_state::ScheduledSendCapability::LocalFallback,
+        ..ScheduledSendStore::default()
+    };
+    scheduled_sends.insert(koushi_state::ScheduledSendItem {
+        scheduled_id: "sched-dispatching".to_owned(),
+        room_id: "!room:test.example.com".to_owned(),
+        thread_root_event_id: None,
+        body: "in flight".to_owned(),
+        document: None,
+        send_at_ms: 1_900_000_000_000,
+        handle: koushi_state::ScheduledSendHandle::Local,
+        is_dispatching: true,
+    });
+
+    actor
+        .save_scheduled_sends(&key_id, &scheduled_sends)
+        .expect("save dispatching scheduled send");
+    let loaded = actor
+        .load_scheduled_sends(&key_id)
+        .expect("load dispatching scheduled send");
+    let item = loaded
+        .items
+        .get("sched-dispatching")
+        .expect("dispatching item must load");
+    assert!(
+        !item.is_dispatching,
+        "a restart must not restore a transient in-flight flag"
+    );
+}
+
+#[test]
 fn scheduled_sends_round_trip_mention_document_and_legacy_items_without_document() {
     let data_dir = tempdir().expect("tempdir");
     let cred_dir = tempdir().expect("tempdir");

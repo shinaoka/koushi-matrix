@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isInvalidSendStateRefusal,
   isSecureBackupSendRefusal,
   isUnsupportedSlashCommandRejection,
   noticeMatchesMainComposer,
@@ -157,5 +158,26 @@ describe("isSecureBackupSendRefusal (#2066)", () => {
       isSecureBackupSendRefusal({ kind: "OperationFailed", request_id: null, failure: "SessionRequired" })
     ).toBe(false);
     expect(isSecureBackupSendRefusal({ kind: "ResyncMarker" })).toBe(false);
+  });
+});
+
+describe("isInvalidSendStateRefusal (#2541)", () => {
+  const failed = (kind: string): CoreEventPayload => ({
+    kind: "OperationFailed",
+    request_id: null,
+    failure: { TimelineOperationFailed: { kind } as never }
+  });
+
+  it("recognizes the keyless scheduled-send refusal and ignores other failures", () => {
+    expect(isInvalidSendStateRefusal(failed("InvalidSendState"))).toBe(true);
+    expect(isInvalidSendStateRefusal(failed("SecureBackupRequired"))).toBe(false);
+    expect(
+      isInvalidSendStateRefusal({
+        kind: "OperationFailed",
+        request_id: null,
+        failure: "SessionRequired"
+      })
+    ).toBe(false);
+    expect(isInvalidSendStateRefusal({ kind: "ResyncMarker" })).toBe(false);
   });
 });

@@ -188,6 +188,10 @@ function RoomMediaGallery({
   );
 }
 
+function isLocalDispatching(item: ScheduledSendItem): boolean {
+  return item.handle.kind === "local" && item.is_dispatching === true;
+}
+
 function ScheduledMessagesList({
   items,
   onCancel,
@@ -195,7 +199,8 @@ function ScheduledMessagesList({
   canEdit,
   mathModeEnabled,
   onMathModeChange,
-  renderItemMeta
+  renderItemMeta,
+  notice = null
 }: {
   items: ScheduledSendItem[];
   onCancel: (scheduledId: string) => void;
@@ -213,6 +218,8 @@ function ScheduledMessagesList({
   /** Required: an omitted setting renders as "on" with no-op handler (#1903). */
   mathModeEnabled: boolean;
   onMathModeChange: (enabled: boolean) => void | Promise<void>;
+  /** #2541: localized failure reported for a refused scheduled-send request. */
+  notice?: string | null;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDocument, setEditDocument] = useState<ComposerDocument>(() => documentFromText(""));
@@ -223,6 +230,7 @@ function ScheduledMessagesList({
   useEffect(() => {
     if (!canEdit) setEditingId(null);
   }, [canEdit]);
+
 
   if (items.length === 0) {
     return null;
@@ -252,6 +260,10 @@ function ScheduledMessagesList({
       setEditingId(null);
       return;
     }
+    if (isLocalDispatching(item)) {
+      setEditingId(null);
+      return;
+    }
     const sendAtMs = scheduledSendTimestampFromInput(editValue);
     if (sendAtMs === null) {
       return;
@@ -278,9 +290,15 @@ function ScheduledMessagesList({
       {hasLocalDelivery ? (
         <p className="scheduled-messages-note">{t("scheduled.localFallbackNotice")}</p>
       ) : null}
+      {notice ? (
+        <p className="scheduled-messages-note" role="status">
+          {notice}
+        </p>
+      ) : null}
       <ul className="scheduled-message-list">
         {items.map((item) => {
           const isEditing = editingId === item.scheduled_id;
+          const dispatching = isLocalDispatching(item);
           return (
             <li className="scheduled-message-item" key={item.scheduled_id}>
               <div className="scheduled-message-main">
@@ -289,6 +307,9 @@ function ScheduledMessagesList({
                   <span className="scheduled-message-delivery">
                     {scheduledSendDeliveryLabel(item.handle)}
                   </span>
+                  {dispatching ? (
+                    <span className="scheduled-message-delivery">{t("action.sending")}</span>
+                  ) : null}
                 </span>
                 <span className="scheduled-message-body" dir="auto">
                   {item.body}
@@ -338,6 +359,7 @@ function ScheduledMessagesList({
                       type="submit"
                       aria-label={t("scheduled.save")}
                       disabled={
+                        dispatching ||
                         scheduledSendTimestampFromInput(editValue) === null ||
                         !plainBodyFromDocument(editDocument).trim()
                       }
@@ -352,7 +374,7 @@ function ScheduledMessagesList({
                     className="timeline-send-bar-action"
                     type="button"
                     aria-label={t("scheduled.edit")}
-                    disabled={!canEdit}
+                    disabled={!canEdit || dispatching}
                     onClick={() => openEdit(item)}
                   >
                     <Edit3 size={ICON_SIZE.micro} aria-hidden="true" />
@@ -362,6 +384,7 @@ function ScheduledMessagesList({
                     className="timeline-send-bar-action danger"
                     type="button"
                     aria-label={t("scheduled.cancel")}
+                    disabled={dispatching}
                     onClick={() => onCancel(item.scheduled_id)}
                   >
                     <X size={ICON_SIZE.micro} aria-hidden="true" />
