@@ -1282,8 +1282,8 @@ export class TauriDesktopApi implements DesktopApi {
     return this.invokeCommand<CommandAdmission>("leave_room", { roomId });
   }
 
-  async leaveSpace(spaceId: string, childRoomIds: string[]): Promise<CommandAdmission> {
-    return this.invokeCommand<CommandAdmission>("leave_space", { spaceId, childRoomIds });
+  async leaveSpace(spaceId: string, childRoomIds: string[]): Promise<CommandSettlement> {
+    return this.invokeCommand<CommandSettlement>("leave_space", { spaceId, childRoomIds });
   }
 
   async forgetRoom(roomId: string): Promise<CommandAdmission> {

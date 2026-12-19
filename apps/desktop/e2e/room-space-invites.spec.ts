@@ -330,6 +330,94 @@ test("space rail separates system buttons, reorders Spaces, and leaves a Space h
   ).toHaveCount(0);
 });
 
+test("leave Space dialog closes when the Space leaves the snapshot and never shows its raw room ID", async ({
+  page
+}) => {
+  await gotoReadyShell(page);
+  await page.evaluate(() => {
+    const snapshot = window.__harness.currentSnapshot();
+    const spaceId = "!delayed-space:example.invalid";
+    const space = {
+      space_id: spaceId,
+      display_name: "Delayed Space",
+      avatar: null,
+      child_room_ids: []
+    };
+    const railItem = {
+      space_id: spaceId,
+      display_name: space.display_name,
+      avatar: null,
+      unread_count: 0,
+      highlight_count: 0,
+      is_active: false,
+      leave_candidates: []
+    };
+    window.__harness.setSnapshot({
+      ...snapshot,
+      state: {
+        ...snapshot.state,
+        domain: {
+          ...snapshot.state.domain,
+          spaces: [...snapshot.state.domain.spaces, space]
+        }
+      },
+      sidebar: {
+        ...snapshot.sidebar,
+        space_rail: [...snapshot.sidebar.space_rail, railItem]
+      }
+    });
+    window.__harness.pushStateUpdate();
+    window.__harness.clearInvocations();
+    // A real admission returns before the leave settles; the Space disappears
+    // from a later snapshot.
+    window.__harness.setCommandResponse("leave_space", () => {
+      const current = window.__harness.currentSnapshot();
+      return {
+        protocolVersion: 1,
+        admittedGeneration: current.state_generation ?? 0
+      };
+    });
+  });
+
+  const rail = page.getByRole("navigation", { name: "Workspaces" });
+  await rail.getByRole("button", { name: "Delayed Space", exact: true }).click({
+    button: "right"
+  });
+  await page.getByRole("menuitem", { name: "Leave Space…", exact: true }).click();
+  const leaveDialog = page.getByRole("dialog", { name: "Leave Delayed Space?" });
+  await expect(leaveDialog).toBeVisible();
+  await leaveDialog.getByRole("button", { name: "Leave Space", exact: true }).click();
+  await expect
+    .poll(() => invocationCount(page, "leave_space"))
+    .toBeGreaterThanOrEqual(1);
+  // Still joined according to the current snapshot, so the dialog stays open
+  // with the Space's name.
+  await expect(leaveDialog).toBeVisible();
+
+  await page.evaluate(() => {
+    const snapshot = window.__harness.currentSnapshot();
+    const spaceId = "!delayed-space:example.invalid";
+    window.__harness.setSnapshot({
+      ...snapshot,
+      state: {
+        ...snapshot.state,
+        domain: {
+          ...snapshot.state.domain,
+          spaces: snapshot.state.domain.spaces.filter((space) => space.space_id !== spaceId)
+        }
+      },
+      sidebar: {
+        ...snapshot.sidebar,
+        space_rail: snapshot.sidebar.space_rail.filter((space) => space.space_id !== spaceId)
+      }
+    });
+    window.__harness.pushStateUpdate();
+  });
+
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("!delayed-space:example.invalid")).toHaveCount(0);
+});
+
 test("Space member roles use authoritative success, failure retry, confirmation, and child-sync barriers", async ({
   page
 }) => {

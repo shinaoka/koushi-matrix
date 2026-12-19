@@ -547,7 +547,7 @@ export interface DesktopApi {
   loadLinkPreviews(roomId: string, eventId: string): Promise<CommandAdmission>;
   hideLinkPreview(roomId: string, eventId: string): Promise<CommandAdmission>;
   leaveRoom(roomId: string): Promise<CommandAdmission>;
-  leaveSpace(spaceId: string, childRoomIds: string[]): Promise<CommandAdmission>;
+  leaveSpace(spaceId: string, childRoomIds: string[]): Promise<CommandSettlement>;
   forgetRoom(roomId: string): Promise<CommandAdmission>;
   setRoomTag(roomId: string, tag: RoomTagKind, order?: number | null): Promise<CommandSettlement>;
   removeRoomTag(roomId: string, tag: RoomTagKind): Promise<CommandSettlement>;
