@@ -482,7 +482,8 @@ export function renderFormattedBody(
   highlightRanges: TextRange[],
   spoilerState: SpoilerRevealState,
   onOpenMatrixTarget: OpenMatrixTargetHandler | undefined,
-  mentions: TimelineMentionFacts = NO_MENTIONS
+  mentions: TimelineMentionFacts = NO_MENTIONS,
+  keyPrefix = ""
 ): ReactNode {
   const parsed =
     linkRanges.length > 0
@@ -503,7 +504,8 @@ export function renderFormattedBody(
     projectedHighlightRanges,
     textOffsetRef,
     spoilerState,
-    onOpenMatrixTarget
+    onOpenMatrixTarget,
+    keyPrefix
   );
 }
 
