@@ -854,6 +854,8 @@ export interface DelegatedAuthLinks {
 export interface CommandAdmission {
   protocolVersion: 1;
   admittedGeneration: number;
+  /** #2541: set by scheduled-send commands so the renderer can correlate refusals. */
+  requestId?: { connection_id: number; sequence: number };
 }
 
 /** #1871: detected local sources. Counts and stable codes only. */

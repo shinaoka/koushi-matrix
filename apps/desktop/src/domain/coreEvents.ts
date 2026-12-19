@@ -1672,7 +1672,7 @@ export function isSecureBackupSendRefusal(payload: CoreEventPayload): boolean {
 /**
  * #2541: whether a CoreEvent is Rust refusing a scheduled-send cancel or
  * reschedule because the item is dispatching (Local) or its server handle is
- * stale (the #2534 fence). Both commands answer with this keyless refusal.
+ * stale (the #2534 fence). Both answer with InvalidSendState for the request.
  */
 export function isInvalidSendStateRefusal(payload: CoreEventPayload): boolean {
   if (payload.kind !== "OperationFailed") {

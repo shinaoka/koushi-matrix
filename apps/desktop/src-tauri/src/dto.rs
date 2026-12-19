@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use koushi_protocol::{
-    CoreCommandAdmission, RoomLiveSignalMetadata, ScopedReceiptSummaryChanges, StateDelta,
-    VersionedAppStateSnapshot,
+    CoreCommandAdmission, RequestId, RoomLiveSignalMetadata, ScopedReceiptSummaryChanges,
+    StateDelta, VersionedAppStateSnapshot,
 };
 use koushi_state::{
     AccountManagementCapabilities, AccountManagementState, AccountManagementUrl, ActivityState,
@@ -100,6 +100,10 @@ pub const STATE_UPDATE_PROTOCOL_VERSION: u8 = 1;
 pub struct FrontendCommandAdmission {
     protocol_version: u8,
     admitted_generation: u64,
+    /// #2541: command request id for the renderer to correlate its own
+    /// `OperationFailed` event (only set by commands whose refusal needs it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<RequestId>,
 }
 
 impl FrontendCommandAdmission {
@@ -107,7 +111,13 @@ impl FrontendCommandAdmission {
         Self {
             protocol_version: STATE_UPDATE_PROTOCOL_VERSION,
             admitted_generation: admission.admitted_generation,
+            request_id: None,
         }
+    }
+
+    pub(crate) fn with_request_id(mut self, request_id: RequestId) -> Self {
+        self.request_id = Some(request_id);
+        self
     }
 }
 

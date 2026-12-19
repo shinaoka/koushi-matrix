@@ -847,8 +847,8 @@ pub struct ScheduledSendItem {
     pub handle: ScheduledSendHandle,
     /// #2541: projected to the desktop so the scheduled-send list can disable
     /// Edit/Cancel while a Local dispatch is in flight. Transient: the
-    /// scheduled-send store clears it on save and load, so it is never
-    /// restored across restarts.
+    /// scheduled-send store clears it on load, so it is never restored across
+    /// restarts.
     #[serde(default)]
     pub is_dispatching: bool,
 }
