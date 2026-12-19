@@ -483,13 +483,19 @@ export function renderFormattedBody(
   spoilerState: SpoilerRevealState,
   onOpenMatrixTarget: OpenMatrixTargetHandler | undefined,
   mentions: TimelineMentionFacts = NO_MENTIONS,
-  keyPrefix = ""
+  keyPrefix = "",
+  trimLeadingWhitespace = false
 ): ReactNode {
-  const parsed =
+  const parsed = parseFormattedHtml(formatted.html);
+  if (trimLeadingWhitespace) {
+    trimLeadingFormattedWhitespace(parsed);
+  }
+  const nodes = markMentionAnchors(
     linkRanges.length > 0
-      ? linkifyFormattedNodes(parseFormattedHtml(formatted.html), linkRanges, formatted.plain_text)
-      : parseFormattedHtml(formatted.html);
-  const nodes = markMentionAnchors(parsed, mentions);
+      ? linkifyFormattedNodes(parsed, linkRanges, formatted.plain_text)
+      : parsed,
+    mentions
+  );
   const codeBlockIndexRef = { current: 0 };
   const textOffsetRef = { current: 0 };
   const projectedHighlightRanges = formattedTextOffsetsProject(nodes, formatted.plain_text)
@@ -507,6 +513,29 @@ export function renderFormattedBody(
     onOpenMatrixTarget,
     keyPrefix
   );
+}
+
+/** Drop leading whitespace before the first visible content of an emote body. */
+function trimLeadingFormattedWhitespace(nodes: FormattedNode[]): boolean {
+  for (const node of nodes) {
+    if (node.kind === "text") {
+      node.value = node.value.replace(/^\s+/, "");
+      if (node.value.length > 0) {
+        return true;
+      }
+      continue;
+    }
+    if (node.children.length === 0) {
+      if (VOID_FORMATTED_TAGS.has(node.tagName)) {
+        return true;
+      }
+      continue;
+    }
+    if (trimLeadingFormattedWhitespace(node.children)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function formattedTextOffsetsProject(nodes: FormattedNode[], plainText: string): boolean {
@@ -905,14 +934,36 @@ export function messageBodyAttributes(facts: MessageBodyFacts, codeBlockWrap: bo
   };
 }
 
-/** The `* sender` lead of an emote; without a known sender, the bare marker. */
+/** The `* sender ` lead of an emote; without a known sender, the bare marker. */
 export function renderEmotePrefix(senderLabel: string | null): ReactNode {
   return (
     <span className="message-emote-prefix" dir="auto">
       {"* "}
-      {senderLabel !== null ? <span className="message-emote-sender">{senderLabel}</span> : null}
+      {senderLabel !== null ? (
+        <>
+          <span className="message-emote-sender">{senderLabel}</span>{" "}
+        </>
+      ) : null}
     </span>
   );
+}
+
+function trimLeadingEmotePlainBody<T extends { start_utf16: number; end_utf16: number }>(
+  ranges: T[] | undefined,
+  removed: number
+): T[] | undefined {
+  return ranges?.flatMap((range) => {
+    if (range.end_utf16 <= removed) {
+      return [];
+    }
+    return [
+      {
+        ...range,
+        start_utf16: Math.max(0, range.start_utf16 - removed),
+        end_utf16: range.end_utf16 - removed
+      } as T
+    ];
+  });
 }
 
 /**
@@ -937,27 +988,33 @@ export function renderMessageBody(
     room: facts.mentions_room === true
   };
   const highlightRanges = options.highlightRanges ?? [];
-  return facts.formatted
-    ? renderFormattedBody(
-        facts.formatted,
-        facts.link_ranges ?? [],
-        options.codeBlockWrap,
-        options.onCopyText,
-        highlightRanges,
-        options.spoilerState,
-        options.onOpenMatrixTarget,
-        mentions
-      )
-    : renderPlainTextBody(
-        plainText,
-        facts.link_ranges ?? [],
-        facts.spoiler_spans,
-        highlightRanges,
-        options.profileUsers ?? {},
-        options.spoilerState,
-        options.onOpenMatrixTarget,
-        mentions
-      );
+  const isEmote = (facts.message_kind ?? "text") === "emote";
+  if (facts.formatted) {
+    return renderFormattedBody(
+      facts.formatted,
+      facts.link_ranges ?? [],
+      options.codeBlockWrap,
+      options.onCopyText,
+      highlightRanges,
+      options.spoilerState,
+      options.onOpenMatrixTarget,
+      mentions,
+      "",
+      isEmote
+    );
+  }
+  const body = isEmote ? plainText.replace(/^\s+/, "") : plainText;
+  const removed = plainText.length - body.length;
+  return renderPlainTextBody(
+    body,
+    removed > 0 ? (trimLeadingEmotePlainBody(facts.link_ranges, removed) ?? []) : (facts.link_ranges ?? []),
+    removed > 0 ? trimLeadingEmotePlainBody(facts.spoiler_spans, removed) : facts.spoiler_spans,
+    removed > 0 ? (trimLeadingEmotePlainBody(highlightRanges, removed) ?? []) : highlightRanges,
+    options.profileUsers ?? {},
+    options.spoilerState,
+    options.onOpenMatrixTarget,
+    mentions
+  );
 }
 
 function renderSpoiler(

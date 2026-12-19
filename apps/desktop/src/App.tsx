@@ -64,6 +64,7 @@ import {
 } from "./domain/assistantDraftAdoption";
 import type { MatrixPermalinkTarget } from "./domain/matrixPermalink";
 import { resolveDirectorySubmission } from "./domain/directorySubmission";
+import { requestRemoteGifMedia } from "./domain/remoteGifMedia";
 import { serverNameFromMatrixId } from "./domain/matrixPermalink";
 import { ActiveLocaleContext, activeLocaleKey } from "./i18n/activeLocaleContext";
 import { setActiveLocaleProfile, t, type MessageId } from "./i18n/messages";
@@ -947,30 +948,13 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
         }
       },
       async fetchRemoteGifMedia(url) {
-        if (!url.startsWith("https://") || requestedRemoteGifUrlsRef.current.has(url)) {
-          return;
-        }
-        const existing =
-          useAppStore.getState().snapshot?.state.domain.gif_picker?.media_cache?.[url];
-        if (
-          existing &&
-          (existing.kind === "ready" || existing.kind === "pending" || existing.kind === "failed")
-        ) {
-          return;
-        }
-        const op = desktopApi.fetchRemoteGifMedia(url);
-        const request = (
-          gifPickerCommandRunnerRef.current ? gifPickerCommandRunnerRef.current(op) : op
-        )
-          .then(() => undefined)
-          .catch(() => undefined);
-        requestedRemoteGifUrlsRef.current.set(url, request);
-        void request.finally(() => {
-          if (requestedRemoteGifUrlsRef.current.get(url) === request) {
-            requestedRemoteGifUrlsRef.current.delete(url);
-          }
+        await requestRemoteGifMedia(url, {
+          requestedUrls: requestedRemoteGifUrlsRef.current,
+          existingMedia:
+            useAppStore.getState().snapshot?.state.domain.gif_picker?.media_cache?.[url],
+          dispatch: (target) => desktopApi.fetchRemoteGifMedia(target),
+          runCommand: gifPickerCommandRunnerRef.current ?? undefined
         });
-        await request;
       },
       async resetGifPickerSearch() {
         const op = desktopApi.resetGifPickerSearch();
