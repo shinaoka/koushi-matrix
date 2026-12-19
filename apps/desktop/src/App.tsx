@@ -4098,10 +4098,9 @@ function AccountContent({
           await setRightPanelModeClosingFocusedContext("closed");
         }
       }
-    } catch {
+    } finally {
       // A child or the Space itself failed to leave: the Space stays joined and
       // the dialog stays open with the remaining candidates, so retry is safe.
-    } finally {
       setSpaceLeaveInFlight(false);
     }
   }

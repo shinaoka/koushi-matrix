@@ -368,13 +368,12 @@ test("leave Space dialog closes when the Space leaves the snapshot and never sho
     });
     window.__harness.pushStateUpdate();
     window.__harness.clearInvocations();
-    // A real admission returns before the leave settles; the Space disappears
-    // from a later snapshot.
+    // The settlement is followed by a snapshot that removes the Space.
     window.__harness.setCommandResponse("leave_space", () => {
       const current = window.__harness.currentSnapshot();
       return {
         protocolVersion: 1,
-        admittedGeneration: current.state_generation ?? 0
+        publishedGeneration: current.state_generation ?? 0
       };
     });
   });

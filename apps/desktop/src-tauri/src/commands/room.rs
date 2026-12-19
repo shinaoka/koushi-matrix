@@ -406,31 +406,19 @@ pub async fn leave_space(
     app: AppHandle,
     state: State<'_, CoreRuntimeState>,
 ) -> Result<FrontendCommandSettlement, String> {
-    let mut event_conn = account_connection(state.inner(), account_tab_id.as_deref()).await?;
-    let baseline = event_conn.versioned_snapshot();
-    let account_key = account_key_from_app_state(&baseline.state);
-    let request_id = event_conn.next_request_id();
-    event_conn
-        .command(build_leave_space_command(
-            request_id,
-            space_id.clone(),
-            child_room_ids,
-        ))
-        .await
-        .map_err(|error| format!("command submit failed: {error}"))?;
-    let generation = wait_for_room_operation(
-        &mut event_conn,
+    let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
+    let settlement = submit_room_operation(
+        state.inner(),
+        account_tab_id.as_deref(),
         request_id,
-        baseline.generation,
-        account_key,
+        build_leave_space_command(request_id, space_id.clone(), child_room_ids),
         space_id,
         RoomOperationKind::RoomLeft,
-        ROOM_OPERATION_EVENT_TIMEOUT,
         "Space leave",
     )
     .await?;
     update_qa_window_title_from_state(&app, state.inner()).await;
-    Ok(command_settlement(generation))
+    Ok(settlement)
 }
 
 #[tauri::command]

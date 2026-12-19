@@ -1640,10 +1640,11 @@ describe("LeaveSpaceDialog", () => {
     expect(onConfirm).toHaveBeenCalledWith([]);
   });
 
-  it("disables every control while the leave is in flight", () => {
+  it("disables the leave controls while keeping Cancel available in flight", () => {
     renderDialog(vi.fn(), candidates, true);
     expect(screen.getByRole("button", { name: t("space.leaveConfirmAction") })).toHaveProperty("disabled", true);
     expect(screen.getByRole("radio", { name: t("space.leaveSpaceOnly") })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: t("action.cancel") })).toHaveProperty("disabled", false);
   });
 });
 
