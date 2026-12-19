@@ -230,6 +230,48 @@ fn each_reservation_is_listed_once_for_a_duplicate_child_path() {
 }
 
 #[test]
+fn dispatch_started_and_retry_carry_the_in_flight_flag_to_both_projections() {
+    let mut state = ready_state(Vec::new(), vec![room("!room-a:example.invalid")]);
+    state.timeline.room_id = Some("!room-a:example.invalid".to_owned());
+    state.scheduled_sends = ScheduledSendStore {
+        capability: ScheduledSendCapability::LocalFallback,
+        items: [(
+            "dispatching".to_owned(),
+            item("dispatching", "!room-a:example.invalid", 100),
+        )]
+        .into_iter()
+        .collect(),
+    };
+    open(&mut state, ScheduledSendsScope::Home);
+
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendDispatchStarted {
+            scheduled_id: "dispatching".to_owned(),
+        },
+    );
+    let ScheduledSendsListState::Open { items, .. } = open_list(&state) else {
+        panic!("panel list stays open");
+    };
+    assert!(items[0].is_dispatching);
+    assert!(state.timeline.scheduled_sends[0].is_dispatching);
+
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendDispatchFailed {
+            scheduled_id: "dispatching".to_owned(),
+            retry_at_ms: 200,
+        },
+    );
+    let ScheduledSendsListState::Open { items, .. } = open_list(&state) else {
+        panic!("panel list stays open");
+    };
+    assert!(!items[0].is_dispatching);
+    assert!(!state.timeline.scheduled_sends[0].is_dispatching);
+    assert_eq!(state.timeline.scheduled_sends[0].send_at_ms, 200);
+}
+
+#[test]
 fn open_list_reflects_create_reschedule_cancel_and_dispatch_without_reopen() {
     let rooms = vec![room("!room-a:example.invalid")];
     let mut state = ready_state(Vec::new(), rooms);

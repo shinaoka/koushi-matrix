@@ -2559,6 +2559,14 @@ tokens, paths, or raw errors.
   only `ScheduledSendHandle::Local` items through the account actor with the
   captured room/thread target and deterministic transaction id. Server
   `ScheduledSendHandle::Server` items are never fired by the local timer.
+- #2541: the projection carries `ScheduledSendItem.is_dispatching` so the
+  desktop scheduled-send list can disable Edit/Cancel while a `Local` dispatch
+  is in flight and say it is sending. The flag is transient: the scheduled-send
+  store strips it on save and load, so a restart never restores an item as
+  permanently in flight. A refused cancel or reschedule (this fence or the
+  server-handle fence in #2534) arrives as keyless
+  `TimelineOperationFailed { InvalidSendState }`; the desktop surfaces it as a
+  localized notice instead of leaving the click inert.
 - #2535: `ScheduledSendDispatchStarted` marks the local item dispatching before
   the captured document leaves `AppActor`, and only that dispatch's own settle
   action clears the flag. While it is set, `AppCommand::CancelScheduledSend` and
