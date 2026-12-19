@@ -255,7 +255,6 @@ export function LeaveSpaceDialog({
       title={t("space.leaveConfirmTitle", { name: spaceName })}
       className="confirmation-modal"
       showCloseButton={false}
-      dismissible={!isBusy}
       onClose={onCancel}
     >
       <div className="confirmation-content leave-space-content">
@@ -322,7 +321,7 @@ export function LeaveSpaceDialog({
           </ul>
         ) : null}
         <div className="dialog-actions">
-          <button type="button" className="dialog-button" disabled={isBusy} onClick={onCancel}>
+          <button type="button" className="dialog-button" onClick={onCancel}>
             {t("action.cancel")}
           </button>
           <button

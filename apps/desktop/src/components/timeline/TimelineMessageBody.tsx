@@ -1039,7 +1039,14 @@ function renderSpoiler(
       data-revealed={isRevealed ? "true" : "false"}
       data-spoiler-reason={normalizedReason ?? undefined}
       aria-label={t("timeline.revealSpoiler")}
-      onClick={() => spoilerState.reveal(key)}
+      onClick={(event) => {
+        if (!isRevealed) {
+          // #2589: hidden reveals only; once revealed, an enclosing link activates.
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        spoilerState.reveal(key);
+      }}
     >
       {isRevealed ? children : <span aria-hidden="true">{t("timeline.spoiler")}</span>}
     </button>

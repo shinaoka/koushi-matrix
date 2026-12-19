@@ -751,6 +751,7 @@ export function TimelinePane({
   readOnlyNotice = null,
   composerDocument,
   composerNotice = null,
+  scheduledSendNotice = null,
   composerDraftKey,
   onDismissComposerAssistantDraft,
   composerMode,
@@ -864,6 +865,8 @@ export function TimelinePane({
   onSendText: (document: ComposerDocument) => void;
   /** Localized transient notice rendered above the main composer (#450). */
   composerNotice?: string | null;
+  /** #2541: localized failure reported for a refused scheduled-send request. */
+  scheduledSendNotice?: string | null;
   onSetLocalUserAlias: (userId: string, alias: string | null) => void;
   /** Core-owned visible avatar demand callback shared with sidebar/member surfaces. */
   onRequestAvatarThumbnail?: (mxcUri: string) => void | Promise<void | (() => void)>;
@@ -1460,6 +1463,7 @@ export function TimelinePane({
         canEdit={canEdit}
         mathModeEnabled={snapshot.state.domain.settings.values.composer.math_mode}
         onMathModeChange={onComposerMathModeChangeStable}
+        notice={scheduledSendNotice}
       />
       {stagedUploads.length > 0 ? (
         <UploadStagingDialog

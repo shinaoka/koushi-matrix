@@ -854,6 +854,8 @@ export interface DelegatedAuthLinks {
 export interface CommandAdmission {
   protocolVersion: 1;
   admittedGeneration: number;
+  /** #2541: set by scheduled-send commands so the renderer can correlate refusals. */
+  requestId?: { connection_id: number; sequence: number };
 }
 
 /** #1871: detected local sources. Counts and stable codes only. */
@@ -2927,6 +2929,8 @@ export interface ScheduledSendItem {
   document?: ComposerDocument | null;
   send_at_ms: number;
   handle: ScheduledSendHandle;
+  /** #2541: a Local item whose dispatch is in flight; never persisted. */
+  is_dispatching?: boolean;
 }
 
 export type ScheduledSendHandle =

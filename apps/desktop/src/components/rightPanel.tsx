@@ -179,6 +179,7 @@ export function ContextualRightPanel({
   onPaginateThreadsList,
   onCancelScheduledSend = () => undefined,
   onRescheduleScheduledSend = () => undefined,
+  scheduledSendNotice = null,
   onOpenRecovery,
   onManageAccount = () => undefined,
   onRefreshCurrentSessionStatus = () => undefined,
@@ -369,6 +370,8 @@ export function ContextualRightPanel({
     document: ComposerDocument,
     sendAtMs: number
   ) => void;
+  /** #2541: localized failure reported for a refused scheduled-send request. */
+  scheduledSendNotice?: string | null;
   onOpenRecovery: () => void;
   onManageAccount?: () => void;
   onRefreshCurrentSessionStatus?: (trigger: SessionStatusRefreshCommandTrigger) => void;
@@ -1227,6 +1230,7 @@ export function ContextualRightPanel({
             // mount without it falls back to "on" with a no-op handler.
             mathModeEnabled={composerSettings.math_mode}
             onMathModeChange={composerMathModeChangeStable}
+            notice={scheduledSendNotice}
             renderItemMeta={(item) => {
               const destination = snapshot.state.domain.rooms.find(
                 (room) => room.room_id === item.room_id

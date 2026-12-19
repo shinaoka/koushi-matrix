@@ -1670,6 +1670,24 @@ export function isSecureBackupSendRefusal(payload: CoreEventPayload): boolean {
 }
 
 /**
+ * #2541: whether a CoreEvent is Rust refusing a scheduled-send cancel or
+ * reschedule because the item is dispatching (Local) or its server handle is
+ * stale (the #2534 fence). Both answer with InvalidSendState for the request.
+ */
+export function isInvalidSendStateRefusal(payload: CoreEventPayload): boolean {
+  if (payload.kind !== "OperationFailed") {
+    return false;
+  }
+  const failure = payload.failure;
+  return (
+    !!failure &&
+    typeof failure === "object" &&
+    "TimelineOperationFailed" in failure &&
+    failure.TimelineOperationFailed.kind === "InvalidSendState"
+  );
+}
+
+/**
  * Issue #450: whether a keyed slash-command rejection notice belongs to the
  * main composer of `activeRoomId` under the active account (canonical Matrix
  * user id). The account is part of the TimelineKey, so a stale cross-account

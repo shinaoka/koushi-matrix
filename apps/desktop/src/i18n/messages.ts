@@ -221,6 +221,7 @@ export type MessageId =
   | "composer.sendingAs"
   | "composer.slashCommandUnavailable"
   | "composer.sendRefusedSecureBackup"
+  | "composer.sendRefusedInvalidSendState"
   | "composer.removeAttachment"
   | "composer.cancelReply"
   | "upload.captionForFile"
@@ -2846,6 +2847,8 @@ const en: Catalog = {
   "composer.slashCommandUnavailable": "This command is not available in this composer.",
   "composer.sendRefusedSecureBackup":
     "Secure Backup is not ready yet, so nothing was sent.",
+  "composer.sendRefusedInvalidSendState":
+    "That message is already being sent or has changed, so it cannot be changed right now.",
   "composer.removeAttachment": "Remove attachment",
   "composer.cancelReply": "Cancel reply",
   "upload.captionForFile": "Caption for {filename}",
@@ -5523,6 +5526,8 @@ const ja: Catalog = {
   "composer.slashCommandUnavailable": "このコマンドはこの入力欄では実行できません。",
   "composer.sendRefusedSecureBackup":
     "Secure Backup の準備ができていないため、送信していません。",
+  "composer.sendRefusedInvalidSendState":
+    "そのメッセージは送信中か、すでに変更されているため、今は変更できません。",
   "composer.removeAttachment": "添付を削除",
   "composer.cancelReply": "返信をキャンセル",
   "composer.imageCompressionCompressed": "圧縮済み",

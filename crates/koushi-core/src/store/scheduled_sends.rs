@@ -80,7 +80,14 @@ fn decrypt_scheduled_sends_payload(
         usize::MAX,
     )
     .map_err(|_| CoreFailure::StoreUnavailable)?;
-    serde_json::from_slice(&plaintext).map_err(|_| CoreFailure::StoreUnavailable)
+    let mut scheduled_sends: ScheduledSendStore =
+        serde_json::from_slice(&plaintext).map_err(|_| CoreFailure::StoreUnavailable)?;
+    // #2541: `is_dispatching` is transient runtime state; a persisted `true`
+    // would leave a restarted item marked in flight and never dispatched again.
+    for item in scheduled_sends.items.values_mut() {
+        item.is_dispatching = false;
+    }
+    Ok(scheduled_sends)
 }
 
 #[cfg(test)]

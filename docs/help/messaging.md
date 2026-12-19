@@ -118,8 +118,10 @@ when you opened it. Each entry shows its time, message text, destination room,
 its own delivery label, and a **Thread reply** marker when it sends into a
 thread. **Edit** changes the time or text; **Cancel scheduled send** removes the
 reservation. While a reservation delivered by this app is already being sent,
-both are refused and the entry stays as it is; if that send fails, the entry is
-queued for a retry and can be edited or cancelled again.
+**Edit** and **Cancel scheduled send** are disabled and the entry is marked
+**Sending**; a refused change shows a notice and leaves the entry as it is. If
+that send fails, the entry is queued for a retry and can be edited or cancelled
+again.
 
 Scheduled messages keep the draft's formatting and mentions; **Preview** before
 **Schedule send** shows the same body that delivery will produce.

@@ -1485,7 +1485,7 @@ pub async fn cancel_scheduled_send(
     };
     let admission = submit_core_command_with_admission(state.inner(), command).await?;
     update_qa_window_title_from_state(&app, state.inner()).await;
-    Ok(admission)
+    Ok(admission.with_request_id(request_id))
 }
 
 #[tauri::command]
@@ -1505,7 +1505,7 @@ pub async fn reschedule_scheduled_send(
     };
     let admission = submit_core_command_with_admission(state.inner(), command).await?;
     update_qa_window_title_from_state(&app, state.inner()).await;
-    Ok(admission)
+    Ok(admission.with_request_id(request_id))
 }
 
 #[tauri::command]
