@@ -1125,6 +1125,14 @@ describe("styles.css token system", () => {
     );
   });
 
+  test("activity row time is a fixed flush-right non-wrapping column", () => {
+    expect(selectorBlock(".activity-row-body")).toContain("flex: 1 1 auto;");
+    const timeBlock = selectorBlock(".activity-row-time");
+    expect(timeBlock).toContain("flex: 0 0 auto;");
+    expect(timeBlock).toContain("white-space: nowrap;");
+    expect(selectorBlock(".activity-row-open")).toContain("gap:");
+  });
+
   test("avatar and receipt fixed geometry use named tokens", () => {
     expectBlockUses(selectorBlock(".room-avatar"), ["--room-avatar-size", "--room-avatar-font-size"]);
     const activityAvatarImageBlock = selectorBlock(".activity-row-avatar img");
