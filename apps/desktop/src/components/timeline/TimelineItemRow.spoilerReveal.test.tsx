@@ -3,11 +3,20 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { openExternalHttpUrl } from "../../backend/linkMediaRuntime";
 import type { TimelineFormattedBody } from "../../domain/coreEvents";
+
+vi.mock("../../backend/linkMediaRuntime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../backend/linkMediaRuntime")>()),
+  openExternalHttpUrl: vi.fn(async () => undefined)
+}));
 import { message } from "../timelineViewTestSupport";
 import { TimelineItemRow } from "./TimelineItemRow";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.mocked(openExternalHttpUrl).mockClear();
+});
 
 const formatted = (html: string): TimelineFormattedBody => ({
   html,
@@ -57,6 +66,52 @@ function renderRowWithQuoteSpoiler() {
   )!;
   return { bodySpoiler, quoteSpoiler };
 }
+
+describe("spoiler and link nesting (#2589)", () => {
+  it("reveals a hidden spoiler inside a link without following the link", () => {
+    const item = {
+      ...message("$linked-spoiler:example.invalid", "L-piece0 L-piece1 L-piece2"),
+      formatted: formatted(
+        'L-piece0 <a href="https://example.org/L"><span data-mx-spoiler>L-piece1</span></a> L-piece2'
+      )
+    };
+    const view = render(row(item));
+    const spoiler = view.container.querySelector<HTMLButtonElement>(
+      ".message-body .message-spoiler"
+    )!;
+
+    fireEvent.click(spoiler);
+
+    expect(spoiler.dataset.revealed).toBe("true");
+    expect(spoiler.textContent).toBe("L-piece1");
+    expect(openExternalHttpUrl).not.toHaveBeenCalled();
+
+    fireEvent.click(spoiler);
+    expect(openExternalHttpUrl).toHaveBeenCalledWith("https://example.org/L");
+  });
+
+  it("reveals a hidden spoiler wrapping a link, then lets the link open", () => {
+    const item = {
+      ...message("$spoiler-link:example.invalid", "K-piece0 K-piece1"),
+      formatted: formatted(
+        'K-piece0 <span data-mx-spoiler><a href="https://example.org/K">K-piece1</a></span>'
+      )
+    };
+    const view = render(row(item));
+    const spoiler = view.container.querySelector<HTMLButtonElement>(
+      ".message-body .message-spoiler"
+    )!;
+
+    fireEvent.click(spoiler);
+
+    expect(spoiler.dataset.revealed).toBe("true");
+    expect(openExternalHttpUrl).not.toHaveBeenCalled();
+
+    const link = spoiler.querySelector("a")!;
+    fireEvent.click(link);
+    expect(openExternalHttpUrl).toHaveBeenCalledWith("https://example.org/K");
+  });
+});
 
 describe("edited message spoiler reveals (#2577)", () => {
   it.each([true, false])("hides the replacement spoiler (previously revealed: %s)", (revealed) => {

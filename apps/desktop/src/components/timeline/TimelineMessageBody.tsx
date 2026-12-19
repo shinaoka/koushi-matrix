@@ -1039,7 +1039,16 @@ function renderSpoiler(
       data-revealed={isRevealed ? "true" : "false"}
       data-spoiler-reason={normalizedReason ?? undefined}
       aria-label={t("timeline.revealSpoiler")}
-      onClick={() => spoilerState.reveal(key)}
+      onClick={(event) => {
+        if (!isRevealed) {
+          // Issue #2589: a hidden spoiler nested inside an <a> is a reveal
+          // control, not a link activation. Once revealed, the click reaches
+          // the surrounding link as before.
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        spoilerState.reveal(key);
+      }}
     >
       {isRevealed ? children : <span aria-hidden="true">{t("timeline.spoiler")}</span>}
     </button>
