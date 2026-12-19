@@ -13,8 +13,9 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 const script = resolve(dirname(fileURLToPath(import.meta.url)), "desktop-release-draft.mjs");
+const assets = ["release-assets/a.dmg", "release-assets/latest.json"];
 
-function runWithFakeGh(releases) {
+function runWithFakeGh(apiOutput) {
   const root = mkdtempSync(join(tmpdir(), "koushi-release-draft-"));
   const log = join(root, "gh.log");
   const gh = join(root, "gh");
@@ -23,7 +24,7 @@ function runWithFakeGh(releases) {
     `#!/bin/sh
 printf '%s\\n' "$*" >> "${log}"
 if [ "$1" = "api" ]; then
-  printf '%s' '${JSON.stringify([releases])}'
+  printf '%s' '${apiOutput}'
   exit 0
 fi
 exit 0
@@ -45,10 +46,7 @@ exit 0
       "--notes-file",
       "release-notes.md",
       "--prerelease",
-      "--asset",
-      "release-assets/a.dmg",
-      "--asset",
-      "release-assets/latest.json"
+      ...assets.flatMap((asset) => ["--asset", asset])
     ],
     { encoding: "utf8", env: { ...process.env, PATH: `${root}:${process.env.PATH}` } }
   );
@@ -58,25 +56,28 @@ exit 0
 }
 
 test("rerunning with an existing draft uploads assets only instead of creating", () => {
-  const { result, calls } = runWithFakeGh([
-    { tag_name: "v1.2.3", draft: true },
-    { tag_name: "v1.0.0", draft: false }
-  ]);
+  const { result, calls } = runWithFakeGh("true\tabc123\n");
   assert.equal(result.status, 0, result.stderr);
-  const releaseCalls = calls.filter((call) => call.startsWith("release "));
-  assert.equal(releaseCalls.length, 1);
-  assert.match(releaseCalls[0], /^release upload v1\.2\.3 /);
-  assert.match(releaseCalls[0], /--clobber/);
-  assert.ok(!releaseCalls.some((call) => call.startsWith("release create")));
+  assert.equal(calls.length, 2);
+  assert.match(calls[0], /^api --paginate repos\/shinaoka\/koushi-matrix\/releases --jq /);
+  assert.equal(
+    calls[1],
+    `release upload v1.2.3 --repo shinaoka/koushi-matrix --clobber ${assets.join(" ")}`
+  );
 });
 
 test("with no existing release it creates a hidden draft with the stable assets", () => {
-  const { result, calls } = runWithFakeGh([]);
+  const { result, calls } = runWithFakeGh("");
   assert.equal(result.status, 0, result.stderr);
-  const releaseCalls = calls.filter((call) => call.startsWith("release "));
-  assert.equal(releaseCalls.length, 1);
-  assert.match(releaseCalls[0], /^release create v1\.2\.3 /);
-  assert.match(releaseCalls[0], /--draft/);
-  assert.match(releaseCalls[0], /--prerelease/);
-  assert.match(releaseCalls[0], /release-assets\/a\.dmg/);
+  assert.equal(calls.length, 2);
+  assert.equal(
+    calls[1],
+    `release create v1.2.3 --repo shinaoka/koushi-matrix --target abc123 --title Koushi 1.2.3 --draft --generate-notes --notes-file release-notes.md --prerelease ${assets.join(" ")}`
+  );
+});
+
+test("an existing draft built from another commit is refused", () => {
+  const { result, calls } = runWithFakeGh("true\tother-sha\n");
+  assert.notEqual(result.status, 0);
+  assert.equal(calls.length, 1);
 });

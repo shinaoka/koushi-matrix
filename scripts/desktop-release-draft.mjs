@@ -9,6 +9,7 @@
 //   no release for tag      -> gh release create --draft ... <assets>
 //   existing draft release  -> gh release upload --clobber <assets>
 //   existing published      -> fail (a published release is never rewritten)
+//   existing draft other SHA -> fail (never publish a draft built from another commit)
 
 import { spawnSync } from "node:child_process";
 
@@ -46,22 +47,21 @@ function parseArgs(argv) {
 }
 
 function gh(args) {
-  const result = spawnSync("gh", args, { encoding: "utf8" });
+  const result = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   if (result.error) fail(`failed to run gh: ${result.error.message}`);
   return result;
 }
 
 function findRelease(repo, tag) {
-  const result = gh(["api", "--paginate", "--slurp", `repos/${repo}/releases`]);
+  // Filter server-side with --jq so a long release history never has to fit
+  // the child process stdout buffer.
+  const filter = `.[] | select(.tag_name == ${JSON.stringify(tag)}) | [.draft, .target_commitish] | @tsv`;
+  const result = gh(["api", "--paginate", `repos/${repo}/releases`, "--jq", filter]);
   if (result.status !== 0) fail(result.stderr || `gh api failed for ${repo}/releases`);
-  let pages;
-  try {
-    pages = JSON.parse(result.stdout);
-  } catch (error) {
-    fail(`could not parse releases JSON: ${error.message}`);
-  }
-  const releases = pages.flat();
-  return releases.find((release) => release.tag_name === tag);
+  const line = result.stdout.split("\n").find((entry) => entry.length > 0);
+  if (!line) return undefined;
+  const [draft, targetCommitish] = line.split("\t");
+  return { draft: draft === "true", targetCommitish };
 }
 
 const options = parseArgs(process.argv.slice(2));
@@ -69,6 +69,11 @@ const existing = findRelease(options.repo, options.tag);
 
 if (existing && !existing.draft) {
   fail(`release ${options.tag} is already published; refusing to rewrite it`);
+}
+if (existing && existing.targetCommitish !== options.target) {
+  fail(
+    `draft release ${options.tag} targets ${existing.targetCommitish}, not ${options.target}; refusing to mix assets from another commit`
+  );
 }
 
 let result;
