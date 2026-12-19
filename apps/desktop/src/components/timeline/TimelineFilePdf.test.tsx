@@ -98,6 +98,7 @@ function renderCard(size: number, downloadState?: TimelineMediaDownloadState) {
   const onDownload = vi.fn();
   const view = render(
     <PdfViewerHost>
+      <div data-testid="pdf-row">
       <TimelineMediaAttachment
         media={pdfMedia(size)}
         progress={null}
@@ -119,6 +120,7 @@ function renderCard(size: number, downloadState?: TimelineMediaDownloadState) {
           saveName: null
         } as never}
       />
+      </div>
     </PdfViewerHost>
   );
   return { onSaveMediaFile, onDownload, view };
@@ -186,6 +188,9 @@ describe("PDF attachment card (#2096)", () => {
     fireEvent.click(screen.getByRole("button", { name: t("timeline.pdfViewerZoomIn") }));
     const body = document.querySelector(".media-pdf-viewer-body") as HTMLElement;
     body.scrollTop = 120;
+    const row = screen.getByTestId("pdf-row");
+    const dialogBefore = screen.getByRole("dialog", { name: "report.pdf" });
+    expect(row.contains(dialogBefore)).toBe(false);
 
     // The timeline's virtual window drops the message row. The host keeps the
     // open dialog and its own state alive outside the row.
@@ -195,7 +200,7 @@ describe("PDF attachment card (#2096)", () => {
     expect(screen.getByText(t("timeline.pdfViewerPage", { page: 2, count: 3 }))).toBeTruthy();
     expect(dialog.textContent).toContain("125%");
     expect((document.querySelector(".media-pdf-viewer-body") as HTMLElement).scrollTop).toBe(120);
-    expect(document.querySelector(".timeline-view .media-pdf-viewer-dialog")).toBeNull();
+    expect(dialog).toBe(dialogBefore);
   });
 
   it("opens a page wider than the dialog fitted to its width, not at 1:1", async () => {
