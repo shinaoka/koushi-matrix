@@ -482,7 +482,7 @@ fn send_flow_waiter_accepts_send_completed_before_local_echo() {
         .unwrap();
 
     let result = waiter.finish().unwrap();
-    assert_eq!(result.sdk_transaction_id, "sdk-txn-1");
+    assert_eq!(result.sdk_transaction_id.as_deref(), Some("sdk-txn-1"));
     assert_eq!(result.send_transaction_id, "qa-phase5-txn-1");
     assert_eq!(result.event_id, "$event:test");
 }

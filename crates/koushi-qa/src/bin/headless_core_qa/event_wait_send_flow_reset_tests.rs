@@ -74,7 +74,10 @@ fn reset_local_echo_then_remote_set_proves_the_same_send() {
         .unwrap();
     waiter.observe(completion(1)).unwrap();
     assert!(waiter.is_complete());
-    assert_eq!(waiter.finish().unwrap().sdk_transaction_id, "sdk-txn");
+    assert_eq!(
+        waiter.finish().unwrap().sdk_transaction_id.as_deref(),
+        Some("sdk-txn")
+    );
 }
 
 #[test]
@@ -95,12 +98,54 @@ fn initial_local_echo_requires_matching_key_and_completion_request() {
 }
 
 #[test]
-fn a_remote_only_sent_snapshot_is_not_local_echo_evidence() {
+fn a_remote_only_sent_snapshot_is_not_local_echo_but_completes_on_matching_event() {
     let mut waiter = waiter();
     waiter.observe(initial(key(), false)).unwrap();
+    assert!(!waiter.is_complete());
+    waiter.observe(completion(1)).unwrap();
+    assert!(waiter.is_complete());
+    assert!(waiter.status_summary().contains("local_echo=false"));
+    let outcome = waiter.finish().unwrap();
+    assert_eq!(outcome.sdk_transaction_id, None);
+    assert_eq!(outcome.event_id, "$sent:example.invalid");
+}
+
+#[test]
+fn deferred_pending_projection_converging_to_event_row_completes_send_flow() {
+    let mut waiter = waiter();
+    waiter.observe(completion(1)).unwrap();
+    waiter
+        .observe(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: key(),
+            generation: TimelineGeneration(1),
+            batch_id: TimelineBatchId(1),
+            diffs: vec![TimelineDiff::PushBack { item: item(false) }],
+        }))
+        .unwrap();
+    assert!(waiter.is_complete());
+    let outcome = waiter.finish().unwrap();
+    assert_eq!(outcome.event_id, "$sent:example.invalid");
+    assert_eq!(outcome.sdk_transaction_id, None);
+}
+
+#[test]
+fn a_sent_event_row_for_another_event_does_not_complete_the_send_flow() {
+    let mut waiter = waiter();
+    let mut other_event = item(false);
+    other_event.id = TimelineItemId::Event {
+        event_id: "$other:example.invalid".into(),
+    };
+    waiter
+        .observe(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: key(),
+            generation: TimelineGeneration(1),
+            batch_id: TimelineBatchId(1),
+            diffs: vec![TimelineDiff::PushBack { item: other_event }],
+        }))
+        .unwrap();
     waiter.observe(completion(1)).unwrap();
     assert!(!waiter.is_complete());
-    assert!(waiter.status_summary().contains("local_echo=false"));
+    assert!(waiter.status_summary().contains("sent_event_row=false"));
 }
 
 #[test]
