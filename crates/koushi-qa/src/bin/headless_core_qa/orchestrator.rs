@@ -872,9 +872,13 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             "send flow msg1",
         )
         .await?;
-        let _echo1_sdk_txn = send1_outcome.sdk_transaction_id;
+        let path1 = if send1_outcome.sdk_transaction_id.is_some() {
+            "local_echo"
+        } else {
+            "sent_event_row"
+        };
         let event1_id = send1_outcome.event_id;
-        println!("local_echo_msg1=ok");
+        println!("local_echo_msg1={path1}");
         println!("send_completed_msg1=ok");
 
         // A sends message 2.
@@ -901,9 +905,13 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             "send flow msg2",
         )
         .await?;
-        let _echo2_sdk_txn = send2_outcome.sdk_transaction_id;
+        let path2 = if send2_outcome.sdk_transaction_id.is_some() {
+            "local_echo"
+        } else {
+            "sent_event_row"
+        };
         let event2_id = send2_outcome.event_id;
-        println!("local_echo_msg2=ok");
+        println!("local_echo_msg2={path2}");
         println!("send_completed_msg2=ok");
 
         // B subscribes and receives both messages (event-driven wait on diffs).

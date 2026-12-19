@@ -1,5 +1,6 @@
 //! Fast production-runtime SendQueue feedback integration lane.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::{
@@ -757,7 +758,7 @@ fn timeline_item_transaction_id(item: &TimelineItem) -> Option<&str> {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct SendFlowOutcome {
-    sdk_transaction_id: String,
+    sdk_transaction_id: Option<String>,
     send_transaction_id: String,
     event_id: String,
 }
@@ -769,7 +770,7 @@ struct SendQueueLocalEcho {
     sdk_transaction_id: String,
 }
 
-#[derive(Debug)]
+// No Debug: expected message text and transaction identities are private.
 struct SendFlowWaiter {
     request_id: RequestId,
     key: TimelineKey,
@@ -777,6 +778,12 @@ struct SendFlowWaiter {
     expected_body: String,
     sdk_transaction_id: Option<String>,
     local_echo_send_state: Option<TimelineSendState>,
+    /// Event ids of Sent rows with the expected body observed on the timeline.
+    /// When the manager's pending projection refresh is deferred past the
+    /// terminal, Core publishes the fallback row directly under the terminal
+    /// event id instead of a Transaction id (`apply_terminal` in
+    /// `outbound_send.rs`).
+    sent_event_ids: BTreeSet<String>,
     send_transaction_id: Option<String>,
     event_id: Option<String>,
 }
@@ -795,6 +802,7 @@ impl SendFlowWaiter {
             expected_body: expected_body.into(),
             sdk_transaction_id: None,
             local_echo_send_state: None,
+            sent_event_ids: BTreeSet::new(),
             send_transaction_id: None,
             event_id: None,
         }
@@ -803,29 +811,43 @@ impl SendFlowWaiter {
     fn observe(&mut self, event: CoreEvent) -> Result<(), String> {
         match event {
             CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
-                key: event_key,
+                key: ref ev_key,
                 diffs,
                 ..
-            }) if event_key == self.key => self.observe_local_echo(&diffs),
+            }) if ev_key == &self.key => {
+                for diff in &diffs {
+                    let items = match diff {
+                        TimelineDiff::PushBack { item }
+                        | TimelineDiff::PushFront { item }
+                        | TimelineDiff::Insert { item, .. }
+                        | TimelineDiff::Set { item, .. } => std::slice::from_ref(item),
+                        TimelineDiff::Reset { items } => items.as_slice(),
+                        _ => continue,
+                    };
+                    self.observe_local_echo(items);
+                }
+            }
+            CoreEvent::Timeline(TimelineEvent::InitialItems {
+                key: ref ev_key,
+                items,
+                ..
+            }) if ev_key == &self.key => self.observe_local_echo(&items),
             CoreEvent::Timeline(TimelineEvent::SendCompleted {
-                request_id: event_request_id,
-                key: event_key,
+                request_id: ev_id,
+                key: ref ev_key,
                 transaction_id,
                 event_id,
-            }) if event_request_id == self.request_id && event_key == self.key => {
+            }) if ev_id == self.request_id && ev_key == &self.key => {
                 if transaction_id != self.expected_client_txn_id {
-                    return Err(format!(
-                        "send completed transaction mismatch: expected {}, got {transaction_id}",
-                        self.expected_client_txn_id
-                    ));
+                    return Err("send completed transaction mismatch".to_owned());
                 }
                 self.send_transaction_id = Some(transaction_id);
                 self.event_id = Some(event_id);
             }
             CoreEvent::OperationFailed {
-                request_id: event_request_id,
+                request_id: ev_id,
                 failure,
-            } if event_request_id == self.request_id => {
+            } if ev_id == self.request_id => {
                 return Err(format!("send flow failed: {failure:?}"));
             }
             _ => {}
@@ -835,54 +857,94 @@ impl SendFlowWaiter {
             Some(TimelineSendState::NotSent { .. })
         ) && self.send_transaction_id.is_none()
         {
-            return Err("send flow entered NotSent before completion".to_owned());
+            return Err(format!("send flow failed: {}", self.status_summary()));
         }
         Ok(())
     }
 
-    fn observe_local_echo(&mut self, diffs: &[TimelineDiff]) {
-        for item in diffs.iter().filter_map(|diff| match diff {
-            TimelineDiff::PushBack { item }
-            | TimelineDiff::PushFront { item }
-            | TimelineDiff::Insert { item, .. }
-            | TimelineDiff::Set { item, .. } => Some(item),
-            TimelineDiff::Remove { .. }
-            | TimelineDiff::Truncate { .. }
-            | TimelineDiff::Clear
-            | TimelineDiff::Reset { .. } => None,
-        }) {
-            if !timeline_item_body_matches(item, &self.expected_body) {
-                continue;
-            }
-            if let Some(send_state) = &item.send_state {
-                self.local_echo_send_state = Some(send_state.clone());
-            }
-            if let Some(transaction_id) = timeline_item_transaction_id(item)
-                && self.sdk_transaction_id.is_none()
-            {
-                self.sdk_transaction_id = Some(transaction_id.to_owned());
+    fn observe_local_echo(&mut self, items: &[TimelineItem]) {
+        for item in items {
+            if timeline_item_body_matches(item, &self.expected_body) {
+                if let Some(state) = item.send_state.as_ref() {
+                    self.local_echo_send_state = Some(state.clone());
+                    if matches!(state, TimelineSendState::Sent)
+                        && item.body.as_deref() == Some(self.expected_body.as_str())
+                        && let TimelineItemId::Event { event_id } = &item.id
+                    {
+                        self.sent_event_ids.insert(event_id.clone());
+                    }
+                }
+                if let TimelineItemId::Transaction { transaction_id } = &item.id {
+                    if self.sdk_transaction_id.is_none() {
+                        self.sdk_transaction_id = Some(transaction_id.clone());
+                    }
+                    break;
+                }
             }
         }
     }
 
+    fn sent_event_row_matches_completion(&self) -> bool {
+        self.event_id
+            .as_ref()
+            .is_some_and(|event_id| self.sent_event_ids.contains(event_id))
+    }
+
+    fn completion_path_label(&self) -> &'static str {
+        if self.sdk_transaction_id.is_some() {
+            "local_echo"
+        } else if self.sent_event_row_matches_completion() {
+            "sent_event_row"
+        } else {
+            "none"
+        }
+    }
+
     fn is_complete(&self) -> bool {
-        self.sdk_transaction_id.is_some()
-            && self.send_transaction_id.is_some()
+        self.send_transaction_id.is_some()
             && self.event_id.is_some()
+            && (self.sdk_transaction_id.is_some() || self.sent_event_row_matches_completion())
+    }
+
+    fn status_summary(&self) -> String {
+        format!(
+            "local_echo={} local_echo_send_state={} sent_event_row={} path={} send_completed={} event_id={}",
+            self.sdk_transaction_id.is_some(),
+            self.local_echo_send_state
+                .as_ref()
+                .map(timeline_send_state_label)
+                .unwrap_or("missing"),
+            self.sent_event_row_matches_completion(),
+            self.completion_path_label(),
+            self.send_transaction_id.is_some(),
+            self.event_id.is_some()
+        )
     }
 
     fn finish(self) -> Result<SendFlowOutcome, String> {
         Ok(SendFlowOutcome {
-            sdk_transaction_id: self
-                .sdk_transaction_id
-                .ok_or_else(|| "send flow: missing local echo".to_owned())?,
+            sdk_transaction_id: self.sdk_transaction_id,
             send_transaction_id: self
                 .send_transaction_id
                 .ok_or_else(|| "send flow: missing SendCompleted".to_owned())?,
             event_id: self
                 .event_id
-                .ok_or_else(|| "send flow: missing event id".to_owned())?,
+                .ok_or_else(|| "send flow: missing SendCompleted event id".to_owned())?,
         })
+    }
+}
+
+fn timeline_send_state_label(state: &TimelineSendState) -> &'static str {
+    match state {
+        TimelineSendState::Sending => "Sending",
+        TimelineSendState::NotSent {
+            reason: koushi_protocol::event::TimelineSendFailureReason::Recoverable,
+        } => "NotSent(recoverable)",
+        TimelineSendState::NotSent {
+            reason: koushi_protocol::event::TimelineSendFailureReason::Unrecoverable,
+        } => "NotSent(unrecoverable)",
+        TimelineSendState::Cancelled => "Cancelled",
+        TimelineSendState::Sent => "Sent",
     }
 }
 
@@ -1228,7 +1290,9 @@ async fn wait_for_fast_send_queue_flow_completion(
     );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let event = recv_fast_send_queue_event(conn, deadline, label).await?;
+        let event = recv_fast_send_queue_event(conn, deadline, label)
+            .await
+            .map_err(|error| format!("{error} ({})", waiter.status_summary()))?;
         apply_fast_send_queue_event(projection, key, &event, label)?;
         waiter.observe(event)?;
         if waiter.is_complete() {
@@ -1679,6 +1743,107 @@ fn fast_send_queue_authoritative_projection_requires_one_exact_event_and_no_tran
         .is_err(),
         "duplicate Event rows must be rejected"
     );
+}
+
+fn send_flow_waiter_test_key() -> TimelineKey {
+    TimelineKey::room(AccountKey("fixture".into()), "!room:example.invalid")
+}
+
+fn send_flow_waiter_test_request() -> RequestId {
+    RequestId {
+        connection_id: koushi_protocol::ids::RuntimeConnectionId(1),
+        sequence: 1,
+    }
+}
+
+fn send_flow_waiter_test_item(
+    event_id: &str,
+    body: &str,
+    send_state: TimelineSendState,
+) -> TimelineItem {
+    let mut item = projection_timeline_item(event_id, false);
+    item.body = Some(body.to_owned());
+    item.send_state = Some(send_state);
+    item
+}
+
+#[test]
+fn send_flow_waiter_accepts_pending_settled_sent_event_row_without_local_echo() {
+    let key = send_flow_waiter_test_key();
+    let request_id = send_flow_waiter_test_request();
+    let mut waiter = SendFlowWaiter::new(request_id, key.clone(), "client-txn", "Synthetic send");
+    let mut pending = send_flow_waiter_test_item(
+        "$sent:example.invalid",
+        "Synthetic send",
+        TimelineSendState::Sending,
+    );
+    waiter
+        .observe(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: key.clone(),
+            generation: koushi_protocol::ids::TimelineGeneration(1),
+            batch_id: koushi_protocol::ids::TimelineBatchId(1),
+            diffs: vec![TimelineDiff::PushBack {
+                item: pending.clone(),
+            }],
+        }))
+        .unwrap();
+    assert!(!waiter.is_complete());
+    pending.send_state = Some(TimelineSendState::Sent);
+    waiter
+        .observe(CoreEvent::Timeline(TimelineEvent::SendCompleted {
+            request_id,
+            key: key.clone(),
+            transaction_id: "client-txn".into(),
+            event_id: "$sent:example.invalid".into(),
+        }))
+        .unwrap();
+    assert!(!waiter.is_complete());
+    waiter
+        .observe(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key,
+            generation: koushi_protocol::ids::TimelineGeneration(1),
+            batch_id: koushi_protocol::ids::TimelineBatchId(2),
+            diffs: vec![TimelineDiff::Set {
+                index: 0,
+                item: pending,
+            }],
+        }))
+        .unwrap();
+    assert!(waiter.is_complete());
+    assert!(waiter.status_summary().contains("path=sent_event_row"));
+    let outcome = waiter.finish().unwrap();
+    assert_eq!(outcome.sdk_transaction_id, None);
+    assert_eq!(outcome.event_id, "$sent:example.invalid");
+}
+
+#[test]
+fn send_flow_waiter_rejects_same_event_id_with_a_different_body() {
+    let key = send_flow_waiter_test_key();
+    let request_id = send_flow_waiter_test_request();
+    let mut waiter = SendFlowWaiter::new(request_id, key.clone(), "client-txn", "Synthetic send");
+    let other = send_flow_waiter_test_item(
+        "$sent:example.invalid",
+        "Synthetic send plus extra text",
+        TimelineSendState::Sent,
+    );
+    waiter
+        .observe(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: key.clone(),
+            generation: koushi_protocol::ids::TimelineGeneration(1),
+            batch_id: koushi_protocol::ids::TimelineBatchId(1),
+            diffs: vec![TimelineDiff::PushBack { item: other }],
+        }))
+        .unwrap();
+    waiter
+        .observe(CoreEvent::Timeline(TimelineEvent::SendCompleted {
+            request_id,
+            key,
+            transaction_id: "client-txn".into(),
+            event_id: "$sent:example.invalid".into(),
+        }))
+        .unwrap();
+    assert!(!waiter.is_complete());
+    assert!(waiter.status_summary().contains("sent_event_row=false"));
 }
 
 async fn run_fast_send_queue_feedback() {

@@ -257,9 +257,11 @@ carry tokens and counts only. The full prohibited list is in
   current `TimelineActor` combines that projection with canonical SDK slots.
   Admission does not wait for the actor's publication acknowledgement (#1064):
   a busy or replaced actor reconciles from the coordinator when it catches up,
-  so actor latency cannot reject or delay SDK enqueue. Actor replacement
-  receives the same bounded snapshot; React only applies the resulting
-  ordinary Rust-authored timeline diffs.
+  so actor latency cannot reject or delay SDK enqueue. When that refresh is
+  deferred past the send terminal, Core can publish the retained fallback row
+  directly under the terminal event ID (`apply_terminal` in `outbound_send.rs`),
+  not a Transaction ID. Actor replacement receives the same bounded snapshot;
+  React only applies the resulting ordinary Rust-authored timeline diffs.
 - Retry/cancel is driven by SDK `SendHandle`, not by a direct
   `RoomSendQueue::retry(transaction_id)` API. `TimelineActor` keeps its
   transaction-id keyed handle registry from `RoomSendQueue::subscribe()` local

@@ -1900,6 +1900,7 @@ impl SendFlowWaiter {
                 if let Some(state) = item.send_state.as_ref() {
                     self.local_echo_send_state = Some(state.clone());
                     if matches!(state, TimelineSendState::Sent)
+                        && item.body.as_deref() == Some(self.expected_body.as_str())
                         && let koushi_protocol::event::TimelineItemId::Event { event_id } = &item.id
                     {
                         self.sent_event_ids.insert(event_id.clone());
@@ -1923,6 +1924,16 @@ impl SendFlowWaiter {
             .is_some_and(|event_id| self.sent_event_ids.contains(event_id))
     }
 
+    fn completion_path_label(&self) -> &'static str {
+        if self.sdk_transaction_id.is_some() {
+            "local_echo"
+        } else if self.sent_event_row_matches_completion() {
+            "sent_event_row"
+        } else {
+            "none"
+        }
+    }
+
     fn is_complete(&self) -> bool {
         self.send_transaction_id.is_some()
             && self.event_id.is_some()
@@ -1931,13 +1942,14 @@ impl SendFlowWaiter {
 
     fn status_summary(&self) -> String {
         format!(
-            "local_echo={} local_echo_send_state={} sent_event_row={} send_completed={} event_id={}",
+            "local_echo={} local_echo_send_state={} sent_event_row={} path={} send_completed={} event_id={}",
             self.sdk_transaction_id.is_some(),
             self.local_echo_send_state
                 .as_ref()
                 .map(timeline_send_state_label)
                 .unwrap_or("missing"),
             self.sent_event_row_matches_completion(),
+            self.completion_path_label(),
             self.send_transaction_id.is_some(),
             self.event_id.is_some()
         )

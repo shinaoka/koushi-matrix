@@ -129,6 +129,64 @@ fn deferred_pending_projection_converging_to_event_row_completes_send_flow() {
 }
 
 #[test]
+fn a_pending_event_row_settles_to_sent_event_row_without_local_echo() {
+    let mut waiter = waiter();
+    let mut pending = item(false);
+    pending.send_state = Some(TimelineSendState::Sending);
+    waiter
+        .observe(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: key(),
+            generation: TimelineGeneration(1),
+            batch_id: TimelineBatchId(1),
+            diffs: vec![TimelineDiff::PushBack { item: pending }],
+        }))
+        .unwrap();
+    assert!(!waiter.is_complete());
+    assert!(waiter.status_summary().contains("local_echo=false"));
+    assert!(waiter.status_summary().contains("path=none"));
+
+    waiter.observe(completion(1)).unwrap();
+    assert!(!waiter.is_complete());
+
+    waiter
+        .observe(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: key(),
+            generation: TimelineGeneration(1),
+            batch_id: TimelineBatchId(2),
+            diffs: vec![TimelineDiff::Set {
+                index: 0,
+                item: item(false),
+            }],
+        }))
+        .unwrap();
+    assert!(waiter.is_complete());
+    assert!(waiter.status_summary().contains("sent_event_row=true"));
+    assert!(waiter.status_summary().contains("path=sent_event_row"));
+    let outcome = waiter.finish().unwrap();
+    assert_eq!(outcome.sdk_transaction_id, None);
+    assert_eq!(outcome.event_id, "$sent:example.invalid");
+}
+
+#[test]
+fn a_sent_event_row_for_same_event_with_different_body_does_not_complete_send_flow() {
+    let mut waiter = waiter();
+    let mut other_body = item(false);
+    other_body.body = Some("Synthetic send plus extra text".into());
+    waiter
+        .observe(CoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+            key: key(),
+            generation: TimelineGeneration(1),
+            batch_id: TimelineBatchId(1),
+            diffs: vec![TimelineDiff::PushBack { item: other_body }],
+        }))
+        .unwrap();
+    waiter.observe(completion(1)).unwrap();
+    assert!(!waiter.is_complete());
+    assert!(waiter.status_summary().contains("sent_event_row=false"));
+    assert!(waiter.status_summary().contains("path=none"));
+}
+
+#[test]
 fn a_sent_event_row_for_another_event_does_not_complete_the_send_flow() {
     let mut waiter = waiter();
     let mut other_event = item(false);
