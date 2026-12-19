@@ -1626,6 +1626,7 @@ async fn committed_room_cleanup_bypasses_a_saturated_account_mailbox() {
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
         gif_picker_tasks: Vec::new(),
+        gif_picker_key_epoch: 0,
         gif_picker_outcome_tx,
         gif_picker_outcome_rx,
     };
@@ -2069,6 +2070,7 @@ async fn same_batch_select_room_settles_only_final_selection() {
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
         gif_picker_tasks: Vec::new(),
+        gif_picker_key_epoch: 0,
         gif_picker_outcome_tx,
         gif_picker_outcome_rx,
     };
@@ -3954,6 +3956,7 @@ fn app_actor_fixture_with_work(
         notification_delivery_outcome_tx,
         notification_delivery_outcome_rx,
         gif_picker_tasks: Vec::new(),
+        gif_picker_key_epoch: 0,
         gif_picker_outcome_tx,
         gif_picker_outcome_rx,
     };
@@ -6318,3 +6321,51 @@ mod mcp_thread_reply_reveal;
 
 #[path = "tests/secure_backup_gate_fixture.rs"]
 mod secure_backup_gate_fixture;
+
+#[tokio::test]
+async fn stale_gif_key_hydration_cannot_overwrite_newer_key_state() {
+    let data_dir = tempfile::tempdir().expect("runtime data directory");
+    let mut state = ready_session_with_gate(true);
+    state.gif_picker.api_key_configured = true;
+    state.gif_picker.key_mutation = koushi_state::GifPickerKeyMutation::Idle;
+    let (
+        mut actor,
+        _command_tx,
+        _action_tx,
+        _account_rx,
+        _event_rx,
+        _snapshot_rx,
+        _navigation_projection_rx,
+        _event_navigation_prepared_tx,
+        _focused_projection_tx,
+    ) = app_actor_event_navigation_fixture(data_dir.path(), state);
+    actor.gif_picker_key_epoch = 2;
+
+    // An outcome from an older hydration read must be dropped.
+    let stale_changed = actor
+        .handle_gif_picker_async_outcome(
+            crate::runtime::gif_picker::GifPickerAsyncOutcome::ApiKeyHydrated {
+                configured: false,
+                epoch: 1,
+            },
+        )
+        .await;
+    assert!(!stale_changed);
+    assert!(actor.state.gif_picker.api_key_configured);
+    assert_eq!(
+        actor.state.gif_picker.key_mutation,
+        koushi_state::GifPickerKeyMutation::Idle
+    );
+
+    // The current hydration still applies.
+    let fresh_changed = actor
+        .handle_gif_picker_async_outcome(
+            crate::runtime::gif_picker::GifPickerAsyncOutcome::ApiKeyHydrated {
+                configured: false,
+                epoch: 2,
+            },
+        )
+        .await;
+    assert!(fresh_changed);
+    assert!(!actor.state.gif_picker.api_key_configured);
+}

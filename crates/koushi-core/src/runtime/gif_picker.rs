@@ -28,6 +28,7 @@ const MAX_INFLIGHT_GIF_PICKER_TASKS: usize = 32;
 pub(super) enum GifPickerAsyncOutcome {
     ApiKeyHydrated {
         configured: bool,
+        epoch: u64,
     },
     ApiKeySaved {
         request_id: RequestId,
@@ -63,6 +64,8 @@ impl AppActor {
         let provider = self.state.settings.values.gif_picker.provider;
         let store = self.composer_draft_store_actor.clone();
         let tx = self.gif_picker_outcome_tx.clone();
+        self.gif_picker_key_epoch = self.gif_picker_key_epoch.wrapping_add(1);
+        let epoch = self.gif_picker_key_epoch;
         let handle = executor::spawn(async move {
             let configured = executor::spawn_blocking(move || {
                 store
@@ -71,7 +74,7 @@ impl AppActor {
             })
             .await
             .unwrap_or(false);
-            let _ = tx.send(GifPickerAsyncOutcome::ApiKeyHydrated { configured });
+            let _ = tx.send(GifPickerAsyncOutcome::ApiKeyHydrated { configured, epoch });
         });
         self.retain_gif_picker_task(AbortOnDrop::new(handle));
     }
@@ -82,6 +85,7 @@ impl AppActor {
         provider: GifProviderKind,
         api_key: AuthSecret,
     ) -> bool {
+        self.gif_picker_key_epoch = self.gif_picker_key_epoch.wrapping_add(1);
         let effects = self
             .reduce_app_action(AppAction::GifPickerApiKeyMutationRequested {
                 request_id: request_id.sequence,
@@ -111,6 +115,7 @@ impl AppActor {
         request_id: RequestId,
         provider: GifProviderKind,
     ) -> bool {
+        self.gif_picker_key_epoch = self.gif_picker_key_epoch.wrapping_add(1);
         let effects = self
             .reduce_app_action(AppAction::GifPickerApiKeyMutationRequested {
                 request_id: request_id.sequence,
@@ -304,29 +309,41 @@ impl AppActor {
         outcome: GifPickerAsyncOutcome,
     ) -> bool {
         let action = match outcome {
-            GifPickerAsyncOutcome::ApiKeyHydrated { configured } => {
+            // A hydration that started before a later mutation or hydration
+            // request may have read the credential store before the write, so
+            // its result is stale and must not overwrite the newer state.
+            GifPickerAsyncOutcome::ApiKeyHydrated { configured, epoch } => {
+                if epoch != self.gif_picker_key_epoch {
+                    return false;
+                }
                 AppAction::GifPickerApiKeyHydrated { configured }
             }
-            GifPickerAsyncOutcome::ApiKeySaved { request_id, result } => match result {
-                Ok(()) => AppAction::GifPickerApiKeyMutationSucceeded {
-                    request_id: request_id.sequence,
-                    configured: true,
-                },
-                Err(failure_kind) => AppAction::GifPickerApiKeyMutationFailed {
-                    request_id: request_id.sequence,
-                    failure_kind,
-                },
-            },
-            GifPickerAsyncOutcome::ApiKeyCleared { request_id, result } => match result {
-                Ok(()) => AppAction::GifPickerApiKeyMutationSucceeded {
-                    request_id: request_id.sequence,
-                    configured: false,
-                },
-                Err(failure_kind) => AppAction::GifPickerApiKeyMutationFailed {
-                    request_id: request_id.sequence,
-                    failure_kind,
-                },
-            },
+            GifPickerAsyncOutcome::ApiKeySaved { request_id, result } => {
+                self.gif_picker_key_epoch = self.gif_picker_key_epoch.wrapping_add(1);
+                match result {
+                    Ok(()) => AppAction::GifPickerApiKeyMutationSucceeded {
+                        request_id: request_id.sequence,
+                        configured: true,
+                    },
+                    Err(failure_kind) => AppAction::GifPickerApiKeyMutationFailed {
+                        request_id: request_id.sequence,
+                        failure_kind,
+                    },
+                }
+            }
+            GifPickerAsyncOutcome::ApiKeyCleared { request_id, result } => {
+                self.gif_picker_key_epoch = self.gif_picker_key_epoch.wrapping_add(1);
+                match result {
+                    Ok(()) => AppAction::GifPickerApiKeyMutationSucceeded {
+                        request_id: request_id.sequence,
+                        configured: false,
+                    },
+                    Err(failure_kind) => AppAction::GifPickerApiKeyMutationFailed {
+                        request_id: request_id.sequence,
+                        failure_kind,
+                    },
+                }
+            }
             GifPickerAsyncOutcome::QueryCompleted {
                 request_id,
                 query_kind,
