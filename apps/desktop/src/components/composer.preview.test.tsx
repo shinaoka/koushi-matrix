@@ -424,7 +424,8 @@ describe("Composer preview (#2341)", () => {
     await waitFor(() =>
       expect(region.querySelector(".message-emote-sender")?.textContent).toBe("Member 1")
     );
-    expect(region.querySelector(".message-emote-prefix")?.textContent).toBe("* Member 1");
+    expect(region.querySelector(".message-emote-prefix")?.textContent).toBe("* Member 1 ");
+    expect(region.querySelector(".message-body")?.textContent).toBe("* Member 1 waves slowly");
     expect(renderPreview).toHaveBeenCalledWith(expect.anything(), "!room:example.invalid");
   });
 
