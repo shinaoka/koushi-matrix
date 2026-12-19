@@ -1030,6 +1030,7 @@ impl CoreRuntime {
             notification_delivery_outcome_tx,
             notification_delivery_outcome_rx,
             gif_picker_tasks: Vec::new(),
+            gif_picker_key_epoch: 0,
             gif_picker_outcome_tx,
             gif_picker_outcome_rx,
         };
@@ -1624,6 +1625,9 @@ struct AppActor {
         mpsc::Receiver<notification_delivery::NotificationDeliverySendResult>,
     /// #2202: retained async tasks for GIF provider queries and remote GIF fetches.
     gif_picker_tasks: Vec<AbortOnDrop<()>>,
+    /// Invalidates stale GIF API key hydrations after a newer hydration or key
+    /// mutation is requested or settles.
+    gif_picker_key_epoch: u64,
     gif_picker_outcome_tx: mpsc::UnboundedSender<gif_picker::GifPickerAsyncOutcome>,
     gif_picker_outcome_rx: mpsc::UnboundedReceiver<gif_picker::GifPickerAsyncOutcome>,
 }
