@@ -225,14 +225,16 @@ The workflow:
    pacman archive ships with the `PKGBUILD` and `.SRCINFO` generated for it,
    which download the archive from the release tag and pin its sha512;
 8. creates SHA-256 files for every installer and updater archive;
-9. creates `latest.json` from the verified archive signature;
-10. creates `latest-beta.json` and updates the moving `latest-beta` Release
-    used by clients that include pre-release versions; stable releases keep
-    that channel usable until the first pre-release is published;
-11. waits for all platform jobs, verifies the downloaded checksums, creates a
-    hidden draft Release with the platform installers and `latest.json`
+9. creates `latest.json` and `latest-beta.json` from the verified archive
+   signatures;
+10. waits for all platform jobs, verifies the downloaded checksums, creates (or
+    resumes an existing draft for the same commit and re-uploads its assets)
+    a hidden draft Release with the platform installers and `latest.json`
     (`latest-beta.json` stays on the `latest-beta` channel Release only), and
-    finally publishes it.
+    finally publishes it;
+11. updates the moving `latest-beta` Release used by clients that include
+    pre-release versions; stable releases keep that channel usable until the
+    first pre-release is published.
 
 No public partial release is created when a platform build or verification gate
 fails.

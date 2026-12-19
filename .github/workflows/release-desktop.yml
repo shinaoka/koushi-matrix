@@ -626,25 +626,25 @@ jobs:
             --signature-file release-assets/Koushi-windows-x64-unsigned.exe.sig \
             --output release-assets/latest-beta.json
 
-      - name: Create hidden draft with the stable assets
+      - name: Create or resume hidden draft with the stable assets
         run: |
           node scripts/user-help.mjs --release-notes "$GITHUB_REPOSITORY" "$RELEASE_TAG" > release-notes.md
           stable_list=$(node scripts/desktop-release-assets.mjs \
             --directory release-assets --list stable) || exit 1
-          mapfile -t stable_assets <<< "$stable_list"
-          prerelease_args=()
+          args=(
+            --repo "$GITHUB_REPOSITORY"
+            --tag "$RELEASE_TAG"
+            --target "$RELEASE_TARGET"
+            --version "$RELEASE_VERSION"
+            --notes-file release-notes.md
+          )
           if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
-            prerelease_args+=(--prerelease)
+            args+=(--prerelease)
           fi
-          gh release create "$RELEASE_TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$RELEASE_TARGET" \
-            --title "Koushi $RELEASE_VERSION" \
-            --draft \
-            --generate-notes \
-            --notes-file release-notes.md \
-            "${prerelease_args[@]}" \
-            "${stable_assets[@]}"
+          while IFS= read -r asset; do
+            args+=(--asset "$asset")
+          done <<< "$stable_list"
+          node scripts/desktop-release-draft.mjs "${args[@]}"
 
       - name: Publish completed release
         run: >-
