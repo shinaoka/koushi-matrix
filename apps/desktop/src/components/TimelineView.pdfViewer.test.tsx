@@ -79,8 +79,11 @@ it("renders the PDF viewer outside the timeline scroller and keeps it open when 
 
   fireEvent.click(screen.getByRole("button", { name: t("timeline.pdfViewerNext") }));
   await screen.findByText(t("timeline.pdfViewerPage", { page: 2, count: 3 }));
+  fireEvent.click(screen.getByRole("button", { name: t("timeline.pdfViewerZoomIn") }));
+  const body = document.querySelector(".media-pdf-viewer-body") as HTMLElement;
+  body.scrollTop = 120;
 
-  // The row leaves the mounted items; the viewer and its page stay.
+  // The row leaves the mounted items; the viewer keeps its page, zoom and scroll.
   act(() => {
     emit({
       kind: "Timeline",
@@ -95,6 +98,9 @@ it("renders the PDF viewer outside the timeline scroller and keeps it open when 
     });
   });
   await waitFor(() => expect(screen.queryByText("File body")).toBeNull());
-  expect(screen.getByRole("dialog", { name: "notes.pdf" })).toBeTruthy();
+  const after = screen.getByRole("dialog", { name: "notes.pdf" });
+  expect(after).toBe(dialog);
   expect(screen.getByText(t("timeline.pdfViewerPage", { page: 2, count: 3 }))).toBeTruthy();
+  expect(after.textContent).toContain("125%");
+  expect((document.querySelector(".media-pdf-viewer-body") as HTMLElement).scrollTop).toBe(120);
 });

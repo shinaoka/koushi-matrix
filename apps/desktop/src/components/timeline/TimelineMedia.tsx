@@ -454,8 +454,11 @@ export function TimelineMediaAttachment({
         pdfPreview?.kind === "ready" ||
         pdfPreview?.kind === "overBudget"
       ) {
+        if (!openPdfViewer) {
+          return;
+        }
         done();
-        openPdfViewer?.({
+        openPdfViewer({
           filename: media.filename,
           readPdf: readPdfBytes,
           onClose: settleLaunch

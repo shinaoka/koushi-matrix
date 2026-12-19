@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 
 import { MediaPdfViewerDialog } from "./MediaPdfViewerDialog";
 
@@ -25,20 +25,16 @@ export function usePdfViewerOpener(): OpenPdfViewer | null {
 /** Keeps the open viewer mounted outside the timeline's scroll container. */
 export function PdfViewerHost({ children }: { children: ReactNode }) {
   const [request, setRequest] = useState<PdfViewerRequest | null>(null);
-  const requestRef = useRef<PdfViewerRequest | null>(null);
   const open = useCallback((next: PdfViewerRequest) => {
-    requestRef.current = next;
     setRequest(next);
   }, []);
   const close = useCallback(() => {
-    const current = requestRef.current;
-    if (!current) {
+    if (!request) {
       return;
     }
-    requestRef.current = null;
     setRequest(null);
-    current.onClose?.();
-  }, []);
+    request.onClose?.();
+  }, [request]);
 
   return (
     <PdfViewerOpenerContext.Provider value={open}>
