@@ -13012,6 +13012,7 @@ button.channel-access-pill:focus-visible {
 
 .media-pdf-viewer-dialog {
   inline-size: min(900px, calc(100vw - 32px));
+  overflow: hidden;
 }
 
 /* Toolbar and page body share one key handler, so the wrapper carries the
@@ -13050,6 +13051,9 @@ button.channel-access-pill:focus-visible {
   min-block-size: 0;
   padding: 16px;
   overflow: auto;
+  /* #2586: touchpad scroll chaining past the page edge must not reach the
+     timeline behind the dialog. */
+  overscroll-behavior: contain;
   /* A fitted page is measured against this width; a scrollbar appearing must
      not shrink it and refit the page in a loop. */
   scrollbar-gutter: stable;

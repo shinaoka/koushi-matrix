@@ -261,6 +261,7 @@ import {
   type MediaViewerEntry
 } from "./mediaViewer";
 import { TimelineMediaAttachment } from "./timeline/TimelineMedia";
+import { PdfViewerHost } from "./timeline/PdfViewerContext";
 import { useTimelineStoreContext } from "./timelineStoreContext";
 import {
   replyQuoteHasThumbnail,
@@ -4930,6 +4931,7 @@ export const TimelineView = memo(function TimelineView({
   );
 
   return (
+    <PdfViewerHost>
     <ProjectionSnapshotBoundary
       snapshot={projectionSnapshot}
       onBeforeProjectionChange={captureProjectionLayoutTransaction}
@@ -5354,6 +5356,7 @@ export const TimelineView = memo(function TimelineView({
         </div>
       ) : null}
     </ProjectionSnapshotBoundary>
+    </PdfViewerHost>
   );
 });
 

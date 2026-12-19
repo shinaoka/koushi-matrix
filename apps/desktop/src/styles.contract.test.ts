@@ -127,6 +127,13 @@ describe("styles.css token system", () => {
     }
   });
 
+  test("the PDF viewer does not chain touchpad scroll to the timeline behind it (#2586)", () => {
+    const dialog = selectorBlock(".media-pdf-viewer-dialog");
+    expect(dialog).toMatch(/overflow:\s*hidden/);
+    const body = selectorBlock(".media-pdf-viewer-body");
+    expect(body).toMatch(/overscroll-behavior:\s*contain/);
+  });
+
   test("the pinned list scrolls inside a clipped panel like Threads and Files (#2207)", () => {
     // Same pattern as .threads-list-panel / .threads-list: a clipped, bounded
     // panel and an overflow-y: auto list. The clip also keeps focus from

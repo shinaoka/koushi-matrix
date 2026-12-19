@@ -7,6 +7,7 @@ import type { TimelineItem } from "../../domain/coreEvents";
 import type { TimelineMediaDownloadState } from "../../domain/types";
 import { t } from "../../i18n/messages";
 import { TimelineMediaAttachment } from "./TimelineMedia";
+import { PdfViewerHost } from "./PdfViewerContext";
 import {
   PDF_AUTO_THUMBNAIL_MAX_BYTES,
   PDF_PREVIEW_MAX_BYTES,
@@ -96,27 +97,29 @@ function renderCard(size: number, downloadState?: TimelineMediaDownloadState) {
   const onSaveMediaFile = vi.fn(async () => undefined);
   const onDownload = vi.fn();
   render(
-    <TimelineMediaAttachment
-      media={pdfMedia(size)}
-      progress={null}
-      downloadState={downloadState}
-      canDownload
-      onDownload={onDownload}
-      onOpenMediaViewer={vi.fn()}
-      onSaveMediaFile={onSaveMediaFile}
-      saveName={null}
-      viewerEntry={{
-        eventId: "$pdf:example.invalid",
-        filename: "report.pdf",
-        kind: "File" as never,
-        size,
-        width: null,
-        height: null,
-        mimetype: "application/pdf",
-        encrypted: false,
-        saveName: null
-      } as never}
-    />
+    <PdfViewerHost>
+      <TimelineMediaAttachment
+        media={pdfMedia(size)}
+        progress={null}
+        downloadState={downloadState}
+        canDownload
+        onDownload={onDownload}
+        onOpenMediaViewer={vi.fn()}
+        onSaveMediaFile={onSaveMediaFile}
+        saveName={null}
+        viewerEntry={{
+          eventId: "$pdf:example.invalid",
+          filename: "report.pdf",
+          kind: "File" as never,
+          size,
+          width: null,
+          height: null,
+          mimetype: "application/pdf",
+          encrypted: false,
+          saveName: null
+        } as never}
+      />
+    </PdfViewerHost>
   );
   return { onSaveMediaFile, onDownload };
 }
