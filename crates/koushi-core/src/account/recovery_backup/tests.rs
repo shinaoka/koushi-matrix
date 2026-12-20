@@ -1434,7 +1434,20 @@ async fn a_retryable_blocking_failure_retries_with_backoff_and_clears_the_lock_w
     })
     .await
     .expect("the blocking retry re-inspects the endpoint by itself");
-    let owners = inspect_secure_backup_owners(&handle).await;
+    // The probe count rises when the retry's request reaches the endpoint,
+    // before its result is applied. Wait for that result: applied after the
+    // ready inspection below, it would close sending again.
+    let owners = executor::timeout(Duration::from_secs(5), async {
+        loop {
+            let owners = inspect_secure_backup_owners(&handle).await;
+            if !owners.has_inspection_task {
+                return owners;
+            }
+            executor::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the blocking retry's inspection settles");
     assert!(
         !owners.send_admitted,
         "a retry that does not confirm a ready backup must not open sending"
