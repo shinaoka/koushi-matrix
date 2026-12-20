@@ -177,7 +177,8 @@ pub enum DisplayPurpose {
     ProviderGif,
     /// A custom emoji occurrence in a formatted body, formatted quote or
     /// reaction. Source identity is `emoji:<mxc>` at revision 0; the slot is
-    /// `body:<n>` or `quote:<n>` in occurrence order, or `reaction:<key>`.
+    /// `body:<n>` or `quote:emoji:<n>` in occurrence order, or
+    /// `reaction:<key>`.
     ImagePackEmoji,
     /// A preview tile of the room media gallery. Source identity is the
     /// gallery item's event id and the digest of its projected media source;

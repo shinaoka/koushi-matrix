@@ -149,7 +149,7 @@ impl DisplaySourceMirror {
                 };
                 let exact_occurrence = if let Some(index) = indexed("body:") {
                     row.body_emojis.get(index).is_some_and(|found| found == mxc)
-                } else if let Some(index) = indexed("quote:") {
+                } else if let Some(index) = indexed("quote:emoji:") {
                     row.quote_emojis
                         .get(index)
                         .is_some_and(|found| found == mxc)

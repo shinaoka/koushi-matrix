@@ -489,7 +489,7 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
     // Custom emoji: exact occurrence in body, formatted quote and reaction.
     let emoji = format!("emoji:{EMOJI}");
     let reaction_slot = format!("reaction:{EMOJI}");
-    for slot in ["body:0", "body:1", "quote:0", &reaction_slot] {
+    for slot in ["body:0", "body:1", "quote:emoji:0", &reaction_slot] {
         assert_eq!(
             validity(&h, &entry(slot, &emoji, 0, DisplayPurpose::ImagePackEmoji)),
             SourceValidity::Valid,
@@ -498,6 +498,7 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
     }
     for (slot, event) in [
         ("body:2", emoji.clone()),
+        ("quote:0", emoji.clone()),
         ("body:0", format!("emoji:{OTHER}")),
         ("reaction:1", emoji.clone()),
         (&format!("reaction:{OTHER}"), emoji.clone()),
