@@ -2472,6 +2472,15 @@ returning to the same viewport, live resources depend only on current consumers
 and bounded caches; no room change, WebView reset, garbage collection or purge
 is required.
 
+The ownership rule is unconditional (#2605 stage 0): every attached media
+source, pending request, publication and pin must be attributable to a current
+explicit consumer; a retained DTO, cached metadata record or resident quoting
+row is not one. The release edge for a display slot is the first committed
+exit from the visible set, and the last consumer release is the single cleanup
+path; late completions for retired work are discarded. The entry-point contract
+table, acceptance map and policy decisions are frozen in the
+[#2605 media ownership contract](../design/2605-media-ownership-contract.md).
+
 Terminology. All three sets come from the same committed height-model revision
 and the visible range of `timelineVisibleItemRange`:
 

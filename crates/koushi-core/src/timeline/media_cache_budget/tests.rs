@@ -1016,3 +1016,27 @@ fn cancellation_at_publication_still_runs_the_budget_pass() {
         total_bytes(&root)
     );
 }
+
+/// Investigation row "Actual reader ownership" (#2605): current main ages
+/// every live platform lease at 30 minutes from acquisition. There is no
+/// renewal/heartbeat API, so a still-live external reader loses protection at
+/// the age cap even while it is actively reading. (The capacity/65th-lease
+/// eviction is reproduced in `tests/core/media_ownership_2605.rs`, in its own
+/// process so it cannot evict another test's process-global lease.)
+#[test]
+fn repro_2605_live_lease_expires_at_the_age_cap_without_renewal() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let saved = root.join("room-a").join("live-reader.bin");
+    sparse_file(&saved, MIB, aged(600));
+    let start = std::time::Instant::now();
+
+    let lease = super::acquire_media_cache_lease_for_path(&saved, start).expect("lease an entry");
+    super::expire_lease_at(lease, start + super::MEDIA_CACHE_LEASE_MAX_AGE / 2);
+    assert!(super::lease_is_held(lease), "still held at 15 min");
+    super::expire_lease_at(lease, start + super::MEDIA_CACHE_LEASE_MAX_AGE);
+    assert!(
+        !super::lease_is_held(lease),
+        "current behavior: the live reader's lease is dropped at 30 min"
+    );
+}

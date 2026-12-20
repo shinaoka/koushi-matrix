@@ -1166,3 +1166,31 @@ fn a_release_with_a_waiting_ticket_and_an_interim_registration_drops_a_late_comp
     assert_eq!(marks.len(), 0);
     assert!(!marks.take_completion_to_drop("$img", &[], &interim));
 }
+
+/// Investigation row "Compatibility" (#2605): interim quote marks are kept
+/// until an explicit post-diff sweep runs (`sweep_kept_for_interim`), and
+/// only normal relay diff batches currently call that sweep; projection
+/// recovery sweeps are #2567 territory and stay untouched by stage 0.
+#[test]
+fn repro_2605_interim_quote_mark_persists_until_an_explicit_sweep() {
+    use super::{ReplyQuoteReleaseAction, ReplyQuoteReleaseMarks};
+    let mut marks = ReplyQuoteReleaseMarks::default();
+    let mut interim = std::collections::HashSet::from(["$img".to_owned()]);
+    let resident = vec![quoting_row("$reply", "$img")];
+    assert_eq!(
+        marks.on_release("$img", false, &resident, &mut interim),
+        ReplyQuoteReleaseAction::KeepForInterim
+    );
+    assert!(
+        marks.is_kept_for_interim("$img"),
+        "current behavior: the mark remains after Release"
+    );
+    let no_jobs: std::collections::HashMap<String, ()> = Default::default();
+    // A recovery projection that replaces `navigation_items` without calling
+    // this sweep leaves the mark; only the explicit sweep clears it.
+    assert_eq!(
+        marks.sweep_kept_for_interim(&[], &interim, &no_jobs),
+        vec!["$img".to_owned()]
+    );
+    assert_eq!(marks.len(), 0);
+}

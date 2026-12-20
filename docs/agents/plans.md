@@ -19,6 +19,11 @@ feasibility gate. Historical plans below are not the new implementation brief.
 
 ## Runtime and roadmap
 
+[#2605 stage-0 media ownership contract](../design/2605-media-ownership-contract.md)
+frozen entry-point table, acceptance-to-check map and reproduction list for
+the timeline/gallery/reader media ownership stages (A1–A3, B), linked from
+[Timeline Resource Lifetime](../architecture/overview.md#timeline-resource-lifetime-2545).
+
 [#2124 agents on their own Matrix accounts (illustrated overview)](../plans/2026-11-26-issue2124-agent-accounts-overview.md)
 shows, with diagrams and typical situations, how agents on their own accounts
 are woken through harness plugins over a local IPC: hosts, wake rules,

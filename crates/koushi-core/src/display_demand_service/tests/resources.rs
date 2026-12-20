@@ -230,3 +230,52 @@ fn media_receipts_and_links_are_owned_by_the_view_and_expire_together() {
     assert_eq!(h.core.ledger().counts().live_grants, 0);
     assert_eq!(h.core.ledger().counts().retiring_tasks, 0);
 }
+
+/// Investigation row "Actual reader ownership" (#2605): an explicit open in
+/// the service settles its `StartOriginal` authorization immediately. The
+/// ledger never waits for a pending acquisition here; the desktop viewer/save
+/// path separately issues the download command and takes its own file hold.
+#[test]
+fn repro_2605_start_original_settles_authorization_immediately() {
+    let mut h = Harness::new();
+    let (outcome, commands) = h.core.open_handle(wire::OpenMediaHandle {
+        origin: wire::MediaHandleOrigin::Explicit,
+        source_event_id: "$img".into(),
+        source_revision: REV,
+    });
+    assert!(matches!(
+        outcome,
+        wire::OpenMediaHandleOutcome::Handle { .. }
+    ));
+    assert!(
+        commands.is_empty(),
+        "current behavior: no pending original work is dispatched"
+    );
+    assert_eq!(h.core.ledger().counts().handles, 1);
+    assert_eq!(
+        h.core.ledger().counts().active_tasks,
+        0,
+        "authorization was settled at once, not held pending"
+    );
+}
+
+/// Investigation row "Compatibility" (#2605): `revalidate_display` excludes
+/// quote-rendition grants (`grant.work.rendition.is_quote()`) so a lagged or
+/// degraded mirror leaves quote grants installed; quote revalidation is left
+/// to the #2567 quote recovery/revalidation boundary.
+#[test]
+fn repro_2605_quote_grant_skips_generic_display_revalidation() {
+    let mut h = Harness::new();
+    let view = h.open(1, T0);
+    let (ack, commands) = h.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    assert!(ack.unwrap().refused.is_empty());
+    assert_eq!(h.core.ledger().counts().live_grants, 1);
+    drop(commands);
+
+    h.core.event_stream_lagged();
+    assert_eq!(
+        h.core.ledger().counts().live_grants,
+        1,
+        "current behavior: the quote grant is not revoked by generic revalidation"
+    );
+}

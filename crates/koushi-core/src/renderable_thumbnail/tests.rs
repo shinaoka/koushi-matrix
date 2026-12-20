@@ -967,3 +967,60 @@ fn display_pins_keep_the_uri_resolvable_only_until_the_last_release() {
     assert!(cache.get(key).is_none());
     assert_eq!(*cache.lease_bytes.lock().unwrap(), 0);
 }
+
+/// Investigation row "Shared caches" (#2605): GIF metadata (`Ready` in
+/// `AppState`) is separate from the bounded byte cache. A `Ready` record can
+/// outlive its evicted bytes: the byte cache drops the oldest GIF after its
+/// 128-entry cap while the reducer keeps the `Ready` record.
+#[test]
+fn repro_2605_ready_gif_metadata_outlives_its_evicted_bytes() {
+    let _guard = cache_test_lock();
+    clear_renderable_thumbnail_cache();
+
+    let url = "https://provider.example.invalid/repro-2605.gif";
+    let ready = store_renderable_thumbnail(
+        RenderableThumbnailKind::GifRemote,
+        url,
+        b"gif-bytes".to_vec(),
+    )
+    .expect("gif bytes fit the 8 MiB entry cap");
+    let AvatarThumbnailState::Ready { source_ref, .. } = ready.clone() else {
+        panic!("expected a ready thumbnail");
+    };
+
+    let mut state = koushi_state::AppState::default();
+    state.settings.values.gif_picker.enabled = true;
+    koushi_state::reduce(
+        &mut state,
+        koushi_state::AppAction::GifRemoteMediaUpdated {
+            url: url.to_owned(),
+            media_state: koushi_state::GifRemoteMediaState::Ready {
+                source_ref: source_ref.clone(),
+                width: Some(1),
+                height: Some(1),
+                byte_count: 9,
+            },
+        },
+    );
+    for index in 0..=128 {
+        store_renderable_thumbnail(
+            RenderableThumbnailKind::GifRemote,
+            &format!("https://provider.example.invalid/churn-{index}.gif"),
+            vec![1; 8],
+        )
+        .expect("churn entry fits");
+    }
+
+    assert!(
+        lookup_renderable_thumbnail(&source_ref).is_none(),
+        "current behavior: byte cache eviction removed the original GIF bytes"
+    );
+    assert!(
+        matches!(
+            state.gif_picker.media_cache.get(url),
+            Some(koushi_state::GifRemoteMediaState::Ready { .. })
+        ),
+        "current behavior: the reducer's Ready record survived the byte eviction"
+    );
+    clear_renderable_thumbnail_cache();
+}

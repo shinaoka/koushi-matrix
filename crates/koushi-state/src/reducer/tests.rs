@@ -2139,3 +2139,60 @@ fn subspaces_on_the_flat_rail_sort_by_their_own_order() {
 
 #[path = "tests/room_mark_all_as_read.rs"]
 mod room_mark_all_as_read;
+
+/// Investigation row "Shared caches" (#2605): image-pack thumbnail metadata
+/// is inserted by MXC with no matching eviction bound here.
+#[test]
+fn repro_2605_image_pack_thumbnail_metadata_has_no_matching_eviction() {
+    let mut state = ready_state();
+    for index in 0..300u64 {
+        reduce(
+            &mut state,
+            AppAction::ImagePackThumbnailUpdated {
+                mxc_uri: format!("mxc://example.invalid/pack-{index}"),
+                thumbnail: AvatarThumbnailState::Ready {
+                    source_ref: format!("image-pack/{index:016x}"),
+                    width: None,
+                    height: None,
+                    mime_type: None,
+                },
+            },
+        );
+    }
+    assert_eq!(
+        state.image_packs.thumbnails.len(),
+        300,
+        "current behavior: metadata grows without a 256-entry matching eviction"
+    );
+}
+
+/// Investigation row "Shared caches" (#2605): the GIF metadata cap (128) is
+/// enforced only in the reducer, separately from the renderable-thumbnail
+/// byte cache; evicting metadata does not touch bytes and evicting bytes does
+/// not clear this `Ready` record.
+#[test]
+fn repro_2605_gif_metadata_cap_is_separate_from_the_byte_cache() {
+    let mut state = ready_state();
+    state.settings.values.gif_picker.enabled = true;
+    for index in 0..=crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES {
+        reduce(
+            &mut state,
+            AppAction::GifRemoteMediaUpdated {
+                url: format!("https://provider.example.invalid/gif-{index}.gif"),
+                media_state: crate::GifRemoteMediaState::Pending,
+            },
+        );
+    }
+    assert_eq!(
+        state.gif_picker.media_cache.len(),
+        crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES,
+        "the reducer caps metadata at 128 entries on its own"
+    );
+    assert!(
+        !state
+            .gif_picker
+            .media_cache
+            .contains_key("https://provider.example.invalid/gif-0.gif"),
+        "the oldest metadata entry was evicted by insertion order"
+    );
+}
