@@ -99,18 +99,12 @@ impl MediaCachePins {
         interim_consumers: &HashSet<String>,
         display_jobs: &HashMap<String, V>,
     ) {
-        let mut quoted = quoted_event_ids(resident_items);
-        // A composer quotes the target directly, without a reply row.
-        // Release from the ledger still clears the pin immediately.
-        quoted.extend(resident_items.iter().filter_map(|item| match &item.id {
-            TimelineItemId::Event { event_id } if item.media.is_some() => Some(event_id.as_str()),
-            _ => None,
-        }));
-        self.by_event.retain(|event_id, _| {
-            quoted.contains(event_id.as_str())
-                || interim_consumers.contains(event_id)
-                || display_jobs.contains_key(event_id)
-        });
+        if self.by_event.is_empty() {
+            return;
+        }
+        let consumers = ReplyQuoteConsumers::new(resident_items, interim_consumers, display_jobs);
+        self.by_event
+            .retain(|event_id, _| consumers.has_consumer(event_id));
     }
 
     #[cfg(test)]
@@ -157,23 +151,71 @@ pub(super) struct ReplyQuoteProbe {
     pub(super) source: Option<PrivateMediaEntry>,
 }
 
-/// The events the resident rows quote, by either the reply relation or the
-/// projected quote.
-fn quoted_event_ids(resident_items: &[TimelineItem]) -> HashSet<&str> {
+/// Every quoted event id consumed by a single resident row: the event it
+/// quotes (by reply relation or projected quote), plus the event itself when
+/// the row carries media (a composer can quote the target directly without a
+/// reply row).
+fn resident_row_quote_consumers(item: &TimelineItem) -> impl Iterator<Item = &str> {
+    let original_media = match &item.id {
+        TimelineItemId::Event { event_id } if item.media.is_some() => Some(event_id.as_str()),
+        _ => None,
+    };
+    item.in_reply_to_event_id
+        .as_deref()
+        .into_iter()
+        .chain(
+            item.reply_quote
+                .as_ref()
+                .map(|quote| quote.event_id.as_str()),
+        )
+        .chain(original_media)
+}
+
+/// Snapshot of live reply-quote consumers shared by kept-quote cleanup and pin
+/// retention (#2567): resident quoting rows, resident original media rows,
+/// interim registrations, and waiting display demand jobs.
+struct ReplyQuoteConsumers<'a, V> {
+    resident: HashSet<&'a str>,
+    interim_consumers: &'a HashSet<String>,
+    display_jobs: &'a HashMap<String, V>,
+}
+
+impl<'a, V> ReplyQuoteConsumers<'a, V> {
+    fn new(
+        resident_items: &'a [TimelineItem],
+        interim_consumers: &'a HashSet<String>,
+        display_jobs: &'a HashMap<String, V>,
+    ) -> Self {
+        let resident = resident_items
+            .iter()
+            .flat_map(resident_row_quote_consumers)
+            .collect();
+        Self {
+            resident,
+            interim_consumers,
+            display_jobs,
+        }
+    }
+
+    fn has_consumer(&self, quoted_event_id: &str) -> bool {
+        self.resident.contains(quoted_event_id)
+            || self.interim_consumers.contains(quoted_event_id)
+            || self.display_jobs.contains_key(quoted_event_id)
+    }
+}
+
+/// Whether `quoted_event_id` has a resident row consumer (a resident row
+/// quoting it, or its own resident original media row).
+fn has_resident_quote_consumer(resident_items: &[TimelineItem], quoted_event_id: &str) -> bool {
     resident_items
         .iter()
-        .flat_map(|item| {
-            item.in_reply_to_event_id.as_deref().into_iter().chain(
-                item.reply_quote
-                    .as_ref()
-                    .map(|quote| quote.event_id.as_str()),
-            )
-        })
-        .collect()
+        .flat_map(resident_row_quote_consumers)
+        .any(|event_id| event_id == quoted_event_id)
 }
 
 /// Whether any resident row quotes `quoted_event_id`, by either the reply
-/// relation or the projected quote.
+/// relation or the projected quote (test probe).
+#[cfg(test)]
 fn is_quoted_by_resident_row(resident_items: &[TimelineItem], quoted_event_id: &str) -> bool {
     resident_items.iter().any(|item| {
         item.in_reply_to_event_id.as_deref() == Some(quoted_event_id)
@@ -521,14 +563,15 @@ impl ReplyQuoteReleaseMarks {
         if jobs_waiting {
             // An interim consumer that waits for the same worker has its
             // registration consumed here, as on the path without a worker.
-            // While a resident row still quotes the event, the quote is kept
-            // for it: the worker's completion publishes only while a resident
-            // row still quotes the event or the consumer registered again
-            // (`take_completion_to_drop`), and the post-batch sweep sees the
-            // kept quote. Without an interim consumer — or once no resident
-            // row quotes the event — the worker's output is dropped.
+            // While a resident consumer row (a quoting row or the original
+            // media row) still lives, the quote is kept for it: the worker's
+            // completion publishes only while a resident consumer row remains
+            // or the consumer registered again (`take_completion_to_drop`),
+            // and the post-batch sweep sees the kept quote. Without an interim
+            // consumer — or once no resident consumer row remains — the
+            // worker's output is dropped.
             if interim_consumers.remove(quoted_event_id)
-                && is_quoted_by_resident_row(resident_items, quoted_event_id)
+                && has_resident_quote_consumer(resident_items, quoted_event_id)
             {
                 self.kept_for_interim.insert(quoted_event_id.to_owned());
             } else {
@@ -538,7 +581,7 @@ impl ReplyQuoteReleaseMarks {
             return ReplyQuoteReleaseAction::AwaitWorker;
         }
         if interim_consumers.remove(quoted_event_id)
-            && is_quoted_by_resident_row(resident_items, quoted_event_id)
+            && has_resident_quote_consumer(resident_items, quoted_event_id)
         {
             self.kept_for_interim.insert(quoted_event_id.to_owned());
             return ReplyQuoteReleaseAction::KeepForInterim;
@@ -574,8 +617,8 @@ impl ReplyQuoteReleaseMarks {
     /// be dropped, because the ledger released the quote while it ran and
     /// either no interim consumer was registered, or the one that was had its
     /// registration consumed and nothing needs the quote any more (no
-    /// resident row quotes it and the consumer did not register again). A
-    /// dropped completion unmarks the quote.
+    /// resident consumer row remains and the consumer did not register again).
+    /// A dropped completion unmarks the quote.
     pub(super) fn take_completion_to_drop(
         &mut self,
         quoted_event_id: &str,
@@ -588,7 +631,7 @@ impl ReplyQuoteReleaseMarks {
         if !self.kept_for_interim.contains(quoted_event_id) {
             return false;
         }
-        let needed = is_quoted_by_resident_row(resident_items, quoted_event_id)
+        let needed = has_resident_quote_consumer(resident_items, quoted_event_id)
             || interim_consumers.contains(quoted_event_id);
         if !needed {
             self.kept_for_interim.remove(quoted_event_id);
@@ -610,9 +653,9 @@ impl ReplyQuoteReleaseMarks {
     }
 
     /// The quotes kept for a consumed interim registration that are no longer
-    /// needed: no resident row quotes them, no interim consumer registered
-    /// again and no display job waits. They are unmarked and returned for
-    /// the caller to clear.
+    /// needed: no resident consumer row (quoting row or original media row),
+    /// no renewed interim registration, and no waiting display job. They are
+    /// unmarked and returned for the caller to clear.
     pub(super) fn sweep_kept_for_interim<V>(
         &mut self,
         resident_items: &[TimelineItem],
@@ -622,12 +665,10 @@ impl ReplyQuoteReleaseMarks {
         if self.kept_for_interim.is_empty() {
             return Vec::new();
         }
-        let quoted = quoted_event_ids(resident_items);
+        let consumers = ReplyQuoteConsumers::new(resident_items, interim_consumers, display_jobs);
         let mut released = Vec::new();
         self.kept_for_interim.retain(|event_id| {
-            let needed = quoted.contains(event_id.as_str())
-                || interim_consumers.contains(event_id)
-                || display_jobs.contains_key(event_id);
+            let needed = consumers.has_consumer(event_id);
             if !needed {
                 released.push(event_id.clone());
             }
@@ -1313,8 +1354,10 @@ impl TimelineActor {
                 .reply_quote_release_marks
                 .is_released_while_running(quoted_event_id),
             pinned_paths: self.reply_quote_media_pins.held_paths(quoted_event_id),
-            quoted_by_resident_row: quoted_event_ids(&self.navigation_items)
-                .contains(quoted_event_id),
+            quoted_by_resident_row: is_quoted_by_resident_row(
+                &self.navigation_items,
+                quoted_event_id,
+            ),
             resident_media_row: self.navigation_items.iter().any(|item| {
                 matches!(
                     &item.id,

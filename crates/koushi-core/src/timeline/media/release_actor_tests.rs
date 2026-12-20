@@ -6,7 +6,7 @@
 //! `TestReplyQuoteProbe`, the publications through its action and event
 //! streams, and the pins through the process-wide pin registry.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use koushi_protocol::display_demand as wire;
@@ -55,17 +55,20 @@ fn mxc(version: &str) -> OwnedMxcUri {
 }
 
 /// A media response held until released (a paused disk writer: the worker
-/// waits in its download, before it writes anything).
+/// waits in its download, before it writes anything). Served over a dedicated
+/// async TCP listener via a 307 redirect so the mock homeserver stays free for
+/// concurrent sync requests while the download is paused.
 struct HeldMedia {
     entered: Option<oneshot::Receiver<()>>,
-    gate: Arc<(Mutex<bool>, Condvar)>,
+    release: Mutex<Option<oneshot::Sender<()>>>,
+    server: crate::executor::JoinHandle<()>,
 }
 
 impl HeldMedia {
     fn release(&self) {
-        let (lock, wake) = &*self.gate;
-        *lock.lock().unwrap() = true;
-        wake.notify_all();
+        if let Some(sender) = self.release.lock().unwrap().take() {
+            let _ = sender.send(());
+        }
     }
 
     async fn entered(&mut self) {
@@ -79,6 +82,7 @@ impl HeldMedia {
 impl Drop for HeldMedia {
     fn drop(&mut self) {
         self.release();
+        self.server.abort();
     }
 }
 
@@ -93,31 +97,45 @@ async fn serve_media(server: &MatrixMockServer, version: &str) {
 }
 
 async fn hold_media(server: &MatrixMockServer, version: &str) -> HeldMedia {
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let waiting = Arc::clone(&gate);
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind held media listener");
+    let addr = listener.local_addr().expect("held media listener address");
     let (entered_tx, entered) = oneshot::channel();
-    let entered_tx = Mutex::new(Some(entered_tx));
+    let (release_tx, release_rx) = oneshot::channel();
     let body = bytes_of(version);
+    let server_task = crate::executor::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let mut request = [0_u8; 1024];
+        let _ = stream.read(&mut request).await;
+        let _ = entered_tx.send(());
+        let _ = release_rx.await;
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(header.as_bytes()).await;
+        let _ = stream.write_all(&body).await;
+        let _ = stream.shutdown().await;
+    });
     Mock::given(method("GET"))
         .and(path_regex(format!(
             r"/(thumbnail|download)/example\.invalid/{version}media"
         )))
-        .respond_with(move |_: &wiremock::Request| {
-            if let Some(sender) = entered_tx.lock().unwrap().take() {
-                let _ = sender.send(());
-            }
-            let (lock, wake) = &*waiting;
-            let mut released = lock.lock().unwrap();
-            while !*released {
-                released = wake.wait(released).unwrap();
-            }
-            ResponseTemplate::new(200).set_body_raw(body.clone(), "image/png")
-        })
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("http://{addr}/{version}media")),
+        )
         .mount(server.server())
         .await;
     HeldMedia {
         entered: Some(entered),
-        gate,
+        release: Mutex::new(Some(release_tx)),
+        server: server_task,
     }
 }
 
@@ -489,6 +507,30 @@ impl QuoteFixture {
         .await;
         // One barrier after the batch commits ensures the post-batch sweep in
         // `relay.rs` has finished and any emitted actions are pumped.
+        self.barrier().await;
+        self.pump().await;
+    }
+
+    /// Redact the quoting reply row through the mock homeserver so the last
+    /// quoting row leaves the committed projection while the original media
+    /// row stays resident, driving `relay.rs`'s real post-batch sweep.
+    async fn redact_reply(&mut self) {
+        let room_id = room_id!("!quote-ownership:example.invalid");
+        let batches_before = self.batches_committed;
+        self.server
+            .sync_room(
+                &self.client,
+                JoinedRoomBuilder::new(room_id).add_timeline_event(
+                    self.factory
+                        .redaction(event_id!("$quoting-reply:example.invalid"))
+                        .event_id(event_id!("$redact-quoting-reply:example.invalid")),
+                ),
+            )
+            .await;
+        self.until("the reply redaction commits through relay.rs", |fixture| {
+            fixture.batches_committed > batches_before && fixture.quote_revision().is_none()
+        })
+        .await;
         self.barrier().await;
         self.pump().await;
     }
@@ -950,6 +992,149 @@ async fn initial_items_replay_preserves_pin_for_off_window_quote_with_renewed_in
         fixture.published.last(),
         Some(TimelineMediaDownloadState::Ready { .. })
     ));
+}
+
+/// Regression (#2567): if `Release` consumes an interim registration while the
+/// quoting row is resident, and the last quoting row then leaves while the
+/// original media row stays resident (with no renewed interim registration and
+/// no waiting display job), the kept-quote sweep must preserve the pin and
+/// published `Ready` state instead of clearing them before pin retention runs.
+/// Once the original media row also leaves, the sweep clears both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_reply_quote_survives_when_only_original_media_row_remains() {
+    let (mut fixture, path_on_disk) = setup_kept_reply_quote().await;
+    let before = fixture.published.len();
+    assert!(matches!(
+        fixture.published.last(),
+        Some(TimelineMediaDownloadState::Ready { .. })
+    ));
+
+    // Remove the quoting reply while keeping the original media row resident.
+    fixture.redact_reply().await;
+    let original_only = fixture.probe().await;
+    assert!(!original_only.quoted_by_resident_row);
+    assert!(original_only.resident_media_row);
+    assert!(!original_only.interim_registered);
+    assert_eq!(original_only.waiting_tickets, 0);
+    assert!(original_only.kept_for_interim);
+    assert_eq!(original_only.pinned_paths, vec![path_on_disk.clone()]);
+    assert!(media_cache_budget::is_pinned(&path_on_disk));
+    assert_eq!(
+        fixture.published.len(),
+        before,
+        "no NotRequested must be emitted while the original media row remains: {:?}",
+        &fixture.published[before..]
+    );
+
+    // Once the original media row also leaves, the sweep clears state and pin.
+    let published_before_eviction = fixture.published.len();
+    fixture.evict_all_rows().await;
+    let evicted = fixture.probe().await;
+    assert!(!evicted.quoted_by_resident_row);
+    assert!(!evicted.resident_media_row);
+    assert_cleared(&evicted, "after original media row also leaves");
+    assert!(!media_cache_budget::is_pinned(&path_on_disk));
+    assert_eq!(
+        &fixture.published[published_before_eviction..],
+        &[TimelineMediaDownloadState::NotRequested]
+    );
+}
+
+/// Regression (#2567): when a kept-for-interim worker completes after the last
+/// quoting row has left while the original media row is still resident (no
+/// renewed interim registration), completion must publish `Ready` and keep the
+/// pin instead of dropping the output as unneeded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_worker_completion_publishes_when_only_original_media_row_remains() {
+    let mut fixture = QuoteFixture::new().await;
+    let mut held = hold_media(&fixture.server, "v1").await;
+    let (_, path_on_disk) = fixture.preview_entry();
+
+    // Start a non-cancellable display job and pause the worker in HTTP.
+    let commands = fixture.show_quote(true).await;
+    let job = QuoteFixture::take_ticket(&commands).expect("the quote starts");
+    fixture.core.ledger_mut().set_job_cancellable(job, false);
+    fixture.deliver(commands).await;
+    held.entered().await;
+
+    // An interim consumer registers while the worker runs.
+    fixture
+        .tx()
+        .send(TimelineActorMessage::RequestReplyQuoteThumbnail {
+            request_id: fake_rid(13),
+            quoted_event_id: IMG.to_owned(),
+        })
+        .await
+        .expect("actor mailbox");
+    assert!(fixture.probe().await.interim_registered);
+
+    // Release consumes the interim registration and marks the quote kept.
+    let commands = fixture.show_quote(false).await;
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, DisplayExecutorCommand::Release { .. })),
+        "{commands:?}"
+    );
+    fixture.deliver(commands).await;
+    let released = fixture.probe().await;
+    assert!(!released.interim_registered);
+    assert!(released.kept_for_interim);
+    assert_eq!(released.waiting_tickets, 1);
+
+    // The quoting reply leaves while the original media row stays resident.
+    fixture.redact_reply().await;
+    let original_only = fixture.probe().await;
+    assert!(!original_only.quoted_by_resident_row);
+    assert!(original_only.resident_media_row);
+    assert!(!original_only.interim_registered);
+    assert!(original_only.kept_for_interim);
+
+    // Worker completes: the resident original media row is still a consumer, so
+    // the preview publishes Ready and keeps its pin.
+    let published_before = fixture.published.len();
+    held.release();
+    fixture
+        .until("the kept worker settles its ticket", |fixture| {
+            !fixture.outcome_of(job).is_empty()
+        })
+        .await;
+    let settled = fixture.probe().await;
+    assert!(matches!(
+        fixture.outcome_of(job).as_slice(),
+        [TaskOutcome::Published { .. }]
+    ));
+    assert!(!settled.quoted_by_resident_row);
+    assert!(settled.resident_media_row);
+    assert!(settled.kept_for_interim);
+    assert_eq!(settled.waiting_tickets, 0);
+    assert_eq!(settled.pinned_paths, vec![path_on_disk.clone()]);
+    assert!(media_cache_budget::is_pinned(&path_on_disk));
+    assert!(
+        fixture.published[published_before..]
+            .iter()
+            .any(|state| matches!(state, TimelineMediaDownloadState::Ready { .. })),
+        "expected Ready publication: {:?}",
+        &fixture.published[published_before..]
+    );
+    assert!(
+        !fixture.published[published_before..]
+            .iter()
+            .any(|state| matches!(state, TimelineMediaDownloadState::NotRequested)),
+        "unexpected NotRequested: {:?}",
+        &fixture.published[published_before..]
+    );
+
+    // Once the original media row leaves too, the sweep clears state and pin.
+    let published_before_eviction = fixture.published.len();
+    fixture.evict_all_rows().await;
+    let evicted = fixture.probe().await;
+    assert_cleared(&evicted, "after original media row leaves");
+    assert!(!media_cache_budget::is_pinned(&path_on_disk));
+    assert_eq!(
+        &fixture.published[published_before_eviction..],
+        &[TimelineMediaDownloadState::NotRequested]
+    );
 }
 
 /// Blocking stage-5 audit fix: when the projection batch evicts the last
