@@ -60,6 +60,20 @@ pub enum DisplayPurpose {
     LinkPreview,
     ReceiptImage,
     FilePreview,
+    ProviderGif,
+    ImagePackEmoji,
+    GalleryPreview,
+}
+
+/// Which UI surface owns a display view on a pane and `TimelineKey`.
+/// Gallery and timeline views coexist on the same pane and room without
+/// weakening the one-view-per-surface rule or bypassing the 8-view cap (#2605).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DisplaySurface {
+    #[default]
+    Timeline,
+    Gallery,
 }
 
 /// Stable identity of one display slot: the row identity plus a slot name
@@ -83,12 +97,14 @@ pub struct DemandEntry {
     pub purpose: DisplayPurpose,
 }
 
-/// Open a view for one pane and exact timeline, under the actor and timeline
-/// generations of the projection the renderer holds.
+/// Open a view for one pane, surface and exact timeline, under the actor and
+/// timeline generations of the projection the renderer holds.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OpenDisplayView {
     pub connection: DisplayRendererConnectionId,
     pub pane: DisplayPaneId,
+    #[serde(default)]
+    pub surface: DisplaySurface,
     pub timeline: TimelineKey,
     #[serde(with = "crate::u64_decimal_string")]
     pub actor_generation: u64,

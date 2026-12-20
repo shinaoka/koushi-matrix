@@ -431,6 +431,7 @@ impl QuoteFixture {
                         wire::OpenDisplayView {
                             connection: self.connection,
                             pane: wire::DisplayPaneId(1),
+                            surface: wire::DisplaySurface::Timeline,
                             timeline: self.key.clone(),
                             actor_generation,
                             timeline_generation,

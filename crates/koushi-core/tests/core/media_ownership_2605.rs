@@ -47,6 +47,7 @@ fn scope(connection: u64, pane: u64) -> ViewScope {
     ViewScope {
         connection: ConnectionId(connection),
         pane: PaneId(pane),
+        surface: koushi_core::display_demand::DisplaySurface::Timeline,
         timeline: timeline(),
         actor_generation: 1,
         timeline_generation: 1,

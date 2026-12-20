@@ -30,9 +30,9 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::display_demand::{
     AttachmentId, ConnectionId, DemandEffect, DemandEntry, DemandError, DemandSourceValidator,
-    DisplayDemandLedger, DisplayPurpose, EntryRefusal, HandleId, HandleKind, JobId, MediaFacts,
-    MediaShape, OpenOutcome, PaneId, SlotKey, SourceValidity, SourceVersion, TaskOutcome, ViewId,
-    ViewScope, display_source_revision,
+    DisplayDemandLedger, DisplayPurpose, DisplaySurface, EntryRefusal, HandleId, HandleKind, JobId,
+    MediaFacts, MediaShape, OpenOutcome, PaneId, SlotKey, SourceValidity, SourceVersion,
+    TaskOutcome, ViewId, ViewScope, display_source_revision,
 };
 use crate::executor;
 
@@ -889,22 +889,30 @@ impl DisplayDemandCore {
         if self.current_connection != Some(ConnectionId(request.connection.0)) {
             return Err(wire::DemandError::ViewRetired);
         }
-        // A view opens under the generations of the projection Core
-        // published last; the renderer's projection of any other one is
-        // stale (its rows and sources no longer match the mirror).
-        if let Some(mirror) = self.mirror.timeline(&request.timeline)
+        // A timeline view opens under the generations of the projection Core
+        // published last; the renderer's projection of any other one is stale
+        // (its rows and sources no longer match the mirror). Gallery views
+        // read from the room gallery projection independently of timeline
+        // window generations (#2605).
+        if request.surface == wire::DisplaySurface::Timeline
+            && let Some(mirror) = self.mirror.timeline(&request.timeline)
             && (mirror.actor_generation, mirror.timeline_generation)
                 != (request.actor_generation, request.timeline_generation)
         {
             return Err(wire::DemandError::StaleGeneration);
         }
         let timeline = request.timeline.clone();
+        let surface = match request.surface {
+            wire::DisplaySurface::Timeline => DisplaySurface::Timeline,
+            wire::DisplaySurface::Gallery => DisplaySurface::Gallery,
+        };
         let view = self
             .ledger
             .open_view(
                 ViewScope {
                     connection: ConnectionId(request.connection.0),
                     pane: PaneId(request.pane.0),
+                    surface,
                     timeline: request.timeline,
                     actor_generation: request.actor_generation,
                     timeline_generation: request.timeline_generation,
@@ -1297,6 +1305,9 @@ fn ledger_entry(entry: wire::DemandEntry) -> DemandEntry {
             wire::DisplayPurpose::LinkPreview => DisplayPurpose::LinkPreview,
             wire::DisplayPurpose::ReceiptImage => DisplayPurpose::ReceiptImage,
             wire::DisplayPurpose::FilePreview => DisplayPurpose::FilePreview,
+            wire::DisplayPurpose::ProviderGif => DisplayPurpose::ProviderGif,
+            wire::DisplayPurpose::ImagePackEmoji => DisplayPurpose::ImagePackEmoji,
+            wire::DisplayPurpose::GalleryPreview => DisplayPurpose::GalleryPreview,
         },
     }
 }

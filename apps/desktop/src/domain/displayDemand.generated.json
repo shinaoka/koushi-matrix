@@ -33,6 +33,7 @@
     "actor_generation": "3",
     "connection": "1",
     "pane": "2",
+    "surface": "timeline",
     "timeline": {
       "account_key": "@member1:example.invalid",
       "kind": {
@@ -77,7 +78,10 @@
     "avatar",
     "linkPreview",
     "receiptImage",
-    "filePreview"
+    "filePreview",
+    "providerGif",
+    "imagePackEmoji",
+    "galleryPreview"
   ],
   "rendererConnection": "18446744073709551615",
   "renewAccepted": {
@@ -134,6 +138,10 @@
     "timeline_generation": "4",
     "view": "5"
   },
+  "surfaces": [
+    "timeline",
+    "gallery"
+  ],
   "validities": [
     "valid",
     "redacted",

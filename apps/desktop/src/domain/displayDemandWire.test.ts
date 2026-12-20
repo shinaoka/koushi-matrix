@@ -8,6 +8,7 @@ import type {
   DisplayDemandReply,
   DisplayPurpose,
   DisplaySourceValidity,
+  DisplaySurface,
   OpenDisplayView,
   OpenMediaHandle,
   OpenMediaHandleOutcome,
@@ -41,6 +42,7 @@ describe("display demand wire contract", () => {
     const open: OpenDisplayView = {
       connection: "1",
       pane: "2",
+      surface: "timeline",
       timeline: {
         account_key: "@member1:example.invalid",
         kind: { Room: { room_id: "!room:example.invalid" } }
@@ -118,8 +120,12 @@ describe("display demand wire contract", () => {
       "avatar",
       "linkPreview",
       "receiptImage",
-      "filePreview"
+      "filePreview",
+      "providerGif",
+      "imagePackEmoji",
+      "galleryPreview"
     ];
+    const surfaces: DisplaySurface[] = ["timeline", "gallery"];
     const errors: DemandError[] = [
       "viewCapacity",
       "paneViewExists",
@@ -139,6 +145,7 @@ describe("display demand wire contract", () => {
       "unknown"
     ];
     expect(golden.purposes).toEqual(purposes);
+    expect(golden.surfaces).toEqual(surfaces);
     expect(golden.errors).toEqual(errors);
     expect(golden.validities).toEqual(validities);
   });

@@ -150,6 +150,7 @@ impl Harness {
                 wire::OpenDisplayView {
                     connection: self.connection,
                     pane: wire::DisplayPaneId(pane),
+                    surface: wire::DisplaySurface::Timeline,
                     timeline: self.key.clone(),
                     actor_generation: 1,
                     timeline_generation: 1,
@@ -542,6 +543,7 @@ fn a_new_renderer_connection_retires_the_previous_connections_views() {
                 wire::OpenDisplayView {
                     connection: harness.connection,
                     pane: wire::DisplayPaneId(1),
+                    surface: wire::DisplaySurface::Timeline,
                     timeline: harness.key.clone(),
                     actor_generation: 1,
                     timeline_generation: 1,
@@ -812,6 +814,7 @@ fn a_rejected_replace_leaves_the_quote_origin() {
             wire::OpenDisplayView {
                 connection: harness.connection,
                 pane: wire::DisplayPaneId(2),
+                surface: wire::DisplaySurface::Timeline,
                 timeline: other.clone(),
                 actor_generation: 1,
                 timeline_generation: 1,
@@ -838,6 +841,7 @@ fn a_view_open_under_stale_generations_is_rejected() {
     let open = |actor_generation, timeline_generation| wire::OpenDisplayView {
         connection: harness.connection,
         pane: wire::DisplayPaneId(1),
+        surface: wire::DisplaySurface::Timeline,
         timeline: harness.key.clone(),
         actor_generation,
         timeline_generation,
@@ -978,6 +982,7 @@ async fn unrelated_service_activity_never_postpones_view_expiry() {
         .open_view(wire::OpenDisplayView {
             connection,
             pane: wire::DisplayPaneId(1),
+            surface: wire::DisplaySurface::Timeline,
             timeline: key.clone(),
             actor_generation: 1,
             timeline_generation: 1,
@@ -1050,6 +1055,7 @@ fn a_quote_release_reaches_the_actor_that_ran_its_download() {
             wire::OpenDisplayView {
                 connection: harness.connection,
                 pane: wire::DisplayPaneId(2),
+                surface: wire::DisplaySurface::Timeline,
                 timeline: other.clone(),
                 actor_generation: 1,
                 timeline_generation: 1,
@@ -1294,6 +1300,7 @@ fn scroll_through_and_return(rows: usize) -> WalkObservation {
             wire::OpenDisplayView {
                 connection,
                 pane: wire::DisplayPaneId(1),
+                surface: wire::DisplaySurface::Timeline,
                 timeline: key.clone(),
                 actor_generation: 1,
                 timeline_generation: 1,

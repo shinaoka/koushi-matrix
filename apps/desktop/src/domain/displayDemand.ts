@@ -16,7 +16,12 @@ export type DisplayPurpose =
   | "avatar"
   | "linkPreview"
   | "receiptImage"
-  | "filePreview";
+  | "filePreview"
+  | "providerGif"
+  | "imagePackEmoji"
+  | "galleryPreview";
+
+export type DisplaySurface = "timeline" | "gallery";
 
 export interface SlotKey {
   row: string;
@@ -34,6 +39,7 @@ export interface DemandEntry {
 export interface OpenDisplayView {
   connection: DecimalId;
   pane: DecimalId;
+  surface: DisplaySurface;
   timeline: TimelineKey;
   actor_generation: DecimalId;
   timeline_generation: DecimalId;

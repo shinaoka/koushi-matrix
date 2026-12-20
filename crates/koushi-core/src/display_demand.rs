@@ -379,12 +379,21 @@ impl DemandEntry {
     }
 }
 
-/// Scope of a view: renderer connection, pane, exact timeline and the actor
-/// and timeline generations it was opened under.
+/// Surface of a display view on one pane and timeline (#2605).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DisplaySurface {
+    #[default]
+    Timeline,
+    Gallery,
+}
+
+/// Scope of a view: renderer connection, pane, surface, exact timeline and the
+/// actor and timeline generations it was opened under.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewScope {
     pub connection: ConnectionId,
     pub pane: PaneId,
+    pub surface: DisplaySurface,
     pub timeline: TimelineKey,
     pub actor_generation: u64,
     pub timeline_generation: u64,
@@ -819,7 +828,10 @@ impl DisplayDemandLedger {
             .filter(|view| view.scope.connection == scope.connection);
         let mut live = 0;
         for view in on_connection {
-            if view.scope.pane == scope.pane && view.scope.timeline == scope.timeline {
+            if view.scope.pane == scope.pane
+                && view.scope.surface == scope.surface
+                && view.scope.timeline == scope.timeline
+            {
                 return Err(DemandError::PaneViewExists);
             }
             live += 1;
