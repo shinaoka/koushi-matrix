@@ -149,10 +149,11 @@ export interface LinkMediaPort {
    */
   readDownloadedMediaBytes(sourceRef: string, accountTabId?: string): Promise<Uint8Array>;
   /**
-   * #2509: keep a downloaded file in Core's byte-budgeted cache while a
+   * #2509/#2605: keep a downloaded file in Core's byte-budgeted cache while a
    * consumer that outlives its timeline row reads it (the media viewer's
    * player issues range requests for as long as it is open). Resolves to a
-   * lease id, `null` for a cache miss, or `undefined` if the cache cannot be queried.
+   * lease id, `null` for a cache miss or refused/failed hold (`lease_capacity`
+   * or IPC error), or `undefined` only when the runtime has no managed cache.
    */
   holdDownloadedMedia(sourceRef: string, accountTabId?: string): Promise<number | null | undefined>;
   /**

@@ -4,7 +4,10 @@ import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setRendererSelectedAccountTabId } from "../backend/client";
-import { MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS } from "../backend/linkMediaPort";
+import {
+  MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS,
+  MEDIA_LEASE_CAPACITY_ERROR
+} from "../backend/linkMediaPort";
 import {
   holdDownloadedMedia,
   releaseDownloadedMedia,
@@ -144,6 +147,58 @@ describe("useDownloadedMediaHold (#2509)", () => {
     await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
     expect(renewDownloadedMediaLease).toHaveBeenCalledTimes(1);
     unmount();
+    expect(releaseDownloadedMedia).not.toHaveBeenCalled();
+  });
+
+  it("reports the file missing when re-hold is refused with lease_capacity (#2605 F2)", async () => {
+    vi.useFakeTimers();
+    const missing = vi.fn();
+    vi.mocked(holdDownloadedMedia)
+      .mockResolvedValueOnce(11)
+      .mockRejectedValueOnce(MEDIA_LEASE_CAPACITY_ERROR);
+    vi.mocked(renewDownloadedMediaLease).mockResolvedValueOnce(false);
+    const { unmount } = renderHook(() => useDownloadedMediaHold(REF, missing));
+    await settle();
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(missing).toHaveBeenCalledTimes(1);
+    expect(missing).toHaveBeenCalledWith(REF);
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(renewDownloadedMediaLease).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(releaseDownloadedMedia).not.toHaveBeenCalled();
+  });
+
+  it("reports the file missing when re-hold rejects with an IPC error or resolves undefined (#2605 F2)", async () => {
+    vi.useFakeTimers();
+    const missingOnIpcError = vi.fn();
+    vi.mocked(holdDownloadedMedia)
+      .mockResolvedValueOnce(11)
+      .mockRejectedValueOnce(new Error("ipc channel closed"));
+    vi.mocked(renewDownloadedMediaLease).mockResolvedValueOnce(false);
+    const first = renderHook(() => useDownloadedMediaHold(REF, missingOnIpcError));
+    await settle();
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(missingOnIpcError).toHaveBeenCalledTimes(1);
+    expect(missingOnIpcError).toHaveBeenCalledWith(REF);
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(renewDownloadedMediaLease).toHaveBeenCalledTimes(1);
+    first.unmount();
+    expect(releaseDownloadedMedia).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    const missingOnUndefined = vi.fn();
+    vi.mocked(holdDownloadedMedia)
+      .mockResolvedValueOnce(21)
+      .mockResolvedValueOnce(undefined);
+    vi.mocked(renewDownloadedMediaLease).mockResolvedValueOnce(false);
+    const second = renderHook(() => useDownloadedMediaHold(REF, missingOnUndefined));
+    await settle();
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(missingOnUndefined).toHaveBeenCalledTimes(1);
+    expect(missingOnUndefined).toHaveBeenCalledWith(REF);
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(renewDownloadedMediaLease).toHaveBeenCalledTimes(1);
+    second.unmount();
     expect(releaseDownloadedMedia).not.toHaveBeenCalled();
   });
 });

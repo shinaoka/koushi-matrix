@@ -43,13 +43,14 @@ export function useDownloadedMediaHold(
       }
     }
 
-    function adopt(id: number | null | undefined): void {
-      if (id === undefined) {
-        // The cache cannot be queried: nothing is protected, nothing to renew.
+    function adopt(id: number | null | undefined, reholding: boolean): void {
+      if (id === undefined && !reholding) {
+        // The browser QA shell has no managed cache: nothing is protected,
+        // nothing to renew.
         stopRenewal();
         return;
       }
-      if (id === null) {
+      if (id === null || id === undefined) {
         stopRenewal();
         if (!released) missing.current?.(ref);
         return;
@@ -71,11 +72,15 @@ export function useDownloadedMediaHold(
         if (renewed || released || leaseId !== current) return;
         // Lost renewal: the old lease no longer protects the file.
         leaseId = null;
-        void holdDownloadedMedia(ref, accountTabId).then(adopt);
+        void holdDownloadedMedia(ref, accountTabId)
+          .catch(() => null)
+          .then((id) => adopt(id, true));
       });
     }
 
-    void holdDownloadedMedia(ref, accountTabId).then(adopt);
+    void holdDownloadedMedia(ref, accountTabId)
+      .catch(() => null)
+      .then((id) => adopt(id, false));
     return () => {
       released = true;
       stopRenewal();

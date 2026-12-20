@@ -9,7 +9,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setRendererSelectedAccountTabId } from "../client";
-import { mediaDownloadMimeToken } from "../linkMediaPort";
+import { MEDIA_LEASE_CAPACITY_ERROR, mediaDownloadMimeToken } from "../linkMediaPort";
 import { tauriLinkMediaPort } from "./linkMediaPort";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -349,5 +349,17 @@ describe("Tauri link/media port", () => {
     ).rejects.toThrow("cannot save a preview as the original media file");
     expect(invoke).not.toHaveBeenCalled();
     expect(saveDialog).not.toHaveBeenCalled();
+  });
+
+  it("reports null instead of undefined when holdDownloadedMedia rejects with lease_capacity or an IPC error (#2605 F2)", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(MEDIA_LEASE_CAPACITY_ERROR);
+    await expect(
+      tauriLinkMediaPort.holdDownloadedMedia(DOWNLOAD_REF, "account:alice")
+    ).resolves.toBeNull();
+
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("ipc channel closed"));
+    await expect(
+      tauriLinkMediaPort.holdDownloadedMedia(DOWNLOAD_REF, "account:alice")
+    ).resolves.toBeNull();
   });
 });

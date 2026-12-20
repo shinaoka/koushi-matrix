@@ -112,12 +112,20 @@ export async function readDownloadedMediaBytes(
   return activePort().readDownloadedMediaBytes(sourceRef, accountTabId);
 }
 
-/** #2509: hold a downloaded file in Core's cache; see `LinkMediaPort`. */
+/**
+ * #2509/#2605: hold a downloaded file in Core's cache; see `LinkMediaPort`.
+ * Fails closed: a port rejection (`lease_capacity` or IPC error) is `null`,
+ * never `undefined`, so readers do not treat an unheld file as protected.
+ */
 export async function holdDownloadedMedia(
   sourceRef: string,
   accountTabId?: string
 ): Promise<number | null | undefined> {
-  return activePort().holdDownloadedMedia(sourceRef, accountTabId);
+  try {
+    return await activePort().holdDownloadedMedia(sourceRef, accountTabId);
+  } catch {
+    return null;
+  }
 }
 
 /**

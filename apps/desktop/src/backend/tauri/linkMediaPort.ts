@@ -217,10 +217,14 @@ export const tauriLinkMediaPort: LinkMediaPort = {
     }
   },
   async holdDownloadedMedia(sourceRef, accountTabId) {
+    // #2605 F2: a refused hold (`lease_capacity`) or IPC failure cannot prove
+    // the file is protected. Report it as unavailable (`null`), never as "no
+    // managed cache" (`undefined`), so readers fail closed instead of keeping
+    // an unheld file open.
     return invoke<number | null>("hold_downloaded_media", {
       sourceRef,
       ...(accountTabId === undefined ? {} : { accountTabId })
-    }).catch(() => undefined);
+    }).catch(() => null);
   },
   async renewDownloadedMediaLease(leaseId, accountTabId) {
     // An IPC failure cannot prove the lease is still held: report it lost so
