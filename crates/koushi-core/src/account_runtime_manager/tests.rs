@@ -1035,3 +1035,132 @@ async fn ac8_leases_follow_the_account_session_through_the_manager_path() {
     manager.shutdown_all().await;
     assert_eq!(live_lease_count(), 0, "shutdown released the last lease");
 }
+
+/// #2605 F1: if logout (epoch flip), renderer lease release, or tab removal
+/// lands between reading the tab's lease scope and acquiring the lease, the
+/// post-acquire recheck under the manager lock releases the stale lease
+/// immediately and returns `Ok(None)` so it cannot survive until expiry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f1_hold_releases_lease_immediately_when_scope_flips_before_acquire() {
+    use crate::timeline::live_lease_count;
+    let _lease_guard = crate::timeline::lease_registry_test_guard_async().await;
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let store = StoreActor::with_backend(
+        CredentialStoreBackend::FileDir(FileCredentialStore::new(credentials.path())),
+        data.path().to_path_buf(),
+    );
+    let manager = AccountRuntimeManager::new(
+        store,
+        SettingsStore::new(data.path()),
+        Arc::new(|| Arc::new(crate::native_artifact::NativeArtifactRegistry::new())),
+    );
+    let alice = manager.selected_tab_id();
+    manager
+        .bind_authenticated_session(&alice, &session("@race-alice:example.invalid"))
+        .await
+        .unwrap();
+    let bob = manager.add_account_tab().await.unwrap();
+    manager
+        .bind_authenticated_session(&bob, &session("@race-bob:example.invalid"))
+        .await
+        .unwrap();
+    let alice_root = manager
+        .media_cache_dir_for_tab(&alice)
+        .expect("alice cache");
+    let bob_root = manager.media_cache_dir_for_tab(&bob).expect("bob cache");
+    let alice_ref = seed_cache_entry(&alice_root, 0);
+    let bob_ref = seed_cache_entry(&bob_root, 0);
+    assert_eq!(live_lease_count(), 0);
+
+    let t0 = std::time::Instant::now();
+
+    // 1. Session epoch flips (logout) between the scope read and the acquire.
+    let epoch_before = session_epoch(&manager, &alice);
+    let raced_logout =
+        manager.hold_downloaded_media_with_race_point(&alice, &alice_ref, t0, || {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    let injector = {
+                        let state = manager.state.lock().unwrap();
+                        state
+                            .tabs
+                            .iter()
+                            .find(|tab| tab.descriptor.id == alice)
+                            .unwrap()
+                            .runtime
+                            .action_injector()
+                    };
+                    injector
+                        .send(vec![
+                            koushi_state::AppAction::LogoutRequested,
+                            koushi_state::AppAction::LogoutFinished,
+                        ])
+                        .await
+                        .unwrap();
+                    let mut connection = manager.tab_connection(&alice).unwrap();
+                    wait_for(&mut connection, |state| {
+                        state.session_disclosure_epoch != epoch_before
+                            && state.session == SessionState::SignedOut
+                    })
+                    .await;
+                });
+            });
+        });
+    assert_eq!(
+        raced_logout,
+        Ok(None),
+        "an epoch flip between scope read and acquire must be refused"
+    );
+    assert_eq!(
+        live_lease_count(),
+        0,
+        "the stale lease must be released immediately, not left until expiry"
+    );
+
+    // 2. Renderer release lands between the scope read and the acquire.
+    let raced_renderer = manager.hold_downloaded_media_with_race_point(&bob, &bob_ref, t0, || {
+        assert_eq!(manager.release_renderer_media_leases(), 0);
+    });
+    assert_eq!(
+        raced_renderer,
+        Ok(None),
+        "a renderer release between scope read and acquire must be refused"
+    );
+    assert_eq!(
+        live_lease_count(),
+        0,
+        "a lease acquired across renderer release must not survive"
+    );
+
+    // 3. Tab removal lands between the scope read and the acquire.
+    let raced_removal = manager.hold_downloaded_media_with_race_point(&bob, &bob_ref, t0, || {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                assert!(manager.remove_signed_out_tab(&bob).await.unwrap());
+            });
+        });
+    });
+    assert_eq!(
+        raced_removal,
+        Ok(None),
+        "tab removal between scope read and acquire must be refused"
+    );
+    assert_eq!(
+        live_lease_count(),
+        0,
+        "a lease acquired for a removed tab must be released immediately"
+    );
+
+    // Control: with no concurrent change, the remaining live tab acquires and
+    // releases cleanly.
+    let held = manager
+        .hold_downloaded_media_at(&alice, &alice_ref, t0)
+        .expect("within capacity")
+        .expect("cached entry");
+    assert_eq!(live_lease_count(), 1);
+    assert!(manager.release_downloaded_media(&alice, held));
+    assert_eq!(live_lease_count(), 0);
+
+    manager.shutdown_all().await;
+}
