@@ -113,6 +113,14 @@ export async function readDownloadedMediaBytes(
 }
 
 /**
+ * #2605 review B4: whether this shell protects managed files with Core leases.
+ * The browser QA shell has no managed cache, so its sources need no hold.
+ */
+export function managesMediaLeases(): boolean {
+  return isTauriRuntime();
+}
+
+/**
  * #2509/#2605: hold a downloaded file in Core's cache; see `LinkMediaPort`.
  * Fails closed: a port rejection (`lease_capacity` or IPC error) is `null`,
  * never `undefined`, so readers do not treat an unheld file as protected.

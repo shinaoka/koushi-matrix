@@ -1,12 +1,28 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { rendererSelectedAccountTabId } from "../backend/client";
 import { MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS } from "../backend/linkMediaPort";
 import {
   holdDownloadedMedia,
+  managesMediaLeases,
   releaseDownloadedMedia,
   renewDownloadedMediaLease
 } from "../backend/linkMediaRuntime";
+
+/**
+ * #2605 review B4: whether a managed source may be mounted.
+ * - `unmanaged`: no managed cache file (no ref, not a `download/` ref, or the
+ *   browser QA shell, which has no lease port); nothing to protect.
+ * - `pending`: the first hold or a re-hold after a lost renewal is in flight.
+ * - `held`: Core confirmed a lease that protects the file.
+ * - `lost`: the hold was refused or failed; the file is not protected.
+ */
+export type DownloadedMediaHoldStatus = "unmanaged" | "pending" | "held" | "lost";
+
+/** A managed source may be mounted only on a confirmed hold. */
+export function isDownloadedMediaHoldUsable(status: DownloadedMediaHoldStatus): boolean {
+  return status === "unmanaged" || status === "held";
+}
 
 /**
  * #2509/#2605: keep `sourceRef` in Core's byte-budgeted media cache for as long
@@ -19,13 +35,21 @@ import {
  * renewal (expired, another session's, or Core unreachable) fails closed: the
  * reader holds the file again, and a file that is gone is reported through
  * `onMissing` exactly like a first-hold miss.
+ *
+ * Returns the hold status for `sourceRef`; callers gate the managed source on
+ * [`isDownloadedMediaHoldUsable`] so a refused or lost hold leaves no managed
+ * URL mounted (#2605 review B4).
  */
 export function useDownloadedMediaHold(
   sourceRef: string | null,
   onMissing?: (sourceRef: string) => void
-): void {
+): DownloadedMediaHoldStatus {
   const missing = useRef(onMissing);
   missing.current = onMissing;
+  const [hold, setHold] = useState<{ ref: string; status: DownloadedMediaHoldStatus } | null>(
+    null
+  );
+  const managed = sourceRef !== null && sourceRef.startsWith("download/");
   useEffect(() => {
     if (!sourceRef || !sourceRef.startsWith("download/")) {
       return;
@@ -33,6 +57,10 @@ export function useDownloadedMediaHold(
     const ref = sourceRef;
     const accountTabId = rendererSelectedAccountTabId() ?? undefined;
     let released = false;
+    function report(status: DownloadedMediaHoldStatus): void {
+      if (!released) setHold({ ref, status });
+    }
+    report("pending");
     let leaseId: number | null = null;
     let renewTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -48,10 +76,12 @@ export function useDownloadedMediaHold(
         // The browser QA shell has no managed cache: nothing is protected,
         // nothing to renew.
         stopRenewal();
+        report("unmanaged");
         return;
       }
       if (id === null || id === undefined) {
         stopRenewal();
+        report("lost");
         if (!released) missing.current?.(ref);
         return;
       }
@@ -60,6 +90,7 @@ export function useDownloadedMediaHold(
         return;
       }
       leaseId = id;
+      report("held");
       if (renewTimer === null) {
         renewTimer = globalThis.setInterval(renew, MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
       }
@@ -70,8 +101,10 @@ export function useDownloadedMediaHold(
       if (released || current === null) return;
       void renewDownloadedMediaLease(current, accountTabId).then(async (renewed) => {
         if (renewed || released || leaseId !== current) return;
-        // Lost renewal: the old lease no longer protects the file.
+        // Lost renewal: the old lease no longer protects the file, so the
+        // managed source is unmounted until a replacement is confirmed.
         leaseId = null;
+        report("pending");
         // #2605 review B3: an IPC error does not prove Core dropped the old
         // lease. Release it first (an expired id is a no-op) so it cannot pin
         // one of the 64 lease slots until expiry after the reader closes.
@@ -95,4 +128,8 @@ export function useDownloadedMediaHold(
       }
     };
   }, [sourceRef]);
+  // The browser shell has no lease port: its sources mount as before.
+  if (!managed || !managesMediaLeases()) return "unmanaged";
+  // Until this ref's own hold reports, nothing is confirmed for it.
+  return hold?.ref === sourceRef ? hold.status : "pending";
 }

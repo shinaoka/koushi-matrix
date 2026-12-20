@@ -50,7 +50,7 @@ import { ImageAttachmentPlaceholder, formatMediaBytes } from "./ImageAttachmentP
 import { InlineMediaPlayer } from "./InlineMediaPlayer";
 import { MediaTextPreviewDialog } from "./MediaTextPreviewDialog";
 import { formatDimensions } from "../../app/uiShared";
-import { useDownloadedMediaHold } from "../useDownloadedMediaHold";
+import { isDownloadedMediaHoldUsable, useDownloadedMediaHold } from "../useDownloadedMediaHold";
 import { saveMediaSource, type MediaViewerEntry } from "../mediaViewer";
 import { AnimatedGifImage, isGifMimeType } from "../AnimatedGifImage";
 
@@ -126,8 +126,30 @@ export function TimelineMediaAttachment({
     ? downloadState : previewState ?? downloadState;
   const imageStatus = downloadState?.kind === "pending" || downloadState?.kind === "failed"
     ? downloadState.kind : displayDownload?.kind;
+  // Display publications own a pin already. Players and manually opened
+  // files hold the original only while they can read from it.
+  const heldDownloadRef =
+    displayActive &&
+    displayDownload?.kind === "ready" &&
+    displayDownload === downloadState &&
+    (!isImageLike || previewFailed)
+      ? displayDownload.source_ref
+      : null;
+  const retriedRef = useRef<string | null>(null);
+  const holdStatus = useDownloadedMediaHold(heldDownloadRef, (missing) => {
+    if (retriedRef.current === missing || !canDownload) return;
+    retriedRef.current = missing;
+    onDownload();
+  });
+  // #2605 review B4: a held original is usable only on a confirmed hold; a
+  // refused or lost hold leaves no managed source mounted. Pinned display
+  // publications (`heldDownloadRef === null`) are unaffected.
+  const managedSourceUsable = heldDownloadRef === null || isDownloadedMediaHoldUsable(holdStatus);
+  const awaitingHold = heldDownloadRef !== null && holdStatus === "pending";
   const readyImageDownload =
-    displayDownload?.kind === "ready" && isImageLike && displayActive ? displayDownload : null;
+    displayDownload?.kind === "ready" && isImageLike && displayActive && managedSourceUsable
+      ? displayDownload
+      : null;
   const readyImageMimeType = readyImageDownload?.mime_type ?? media.mimetype;
   const metadata = [
     isImageLike ? readyImageMimeType : media.mimetype,
@@ -224,19 +246,11 @@ export function TimelineMediaAttachment({
     media.size <= PDF_PREVIEW_MAX_BYTES;
   const pdfOverSize =
     previewKind === "pdf" && media.size !== null && media.size > PDF_PREVIEW_MAX_BYTES;
-  const readyDownload = displayActive && displayDownload?.kind === "ready" ? displayDownload : null;
+  const readyDownload =
+    displayActive && displayDownload?.kind === "ready" && managedSourceUsable
+      ? displayDownload
+      : null;
   const readyDownloadRef = readyDownload?.source_ref ?? null;
-  // Display publications own a pin already. Players and manually opened
-  // files hold the original only while they can read from it.
-  const retriedRef = useRef<string | null>(null);
-  useDownloadedMediaHold(
-    displayDownload === downloadState && (!isImageLike || previewFailed) ? readyDownloadRef : null,
-    (missing) => {
-      if (retriedRef.current === missing || !canDownload) return;
-      retriedRef.current = missing;
-      onDownload();
-    }
-  );
   const inlineMediaMimeType = readyDownload?.mime_type ?? media.mimetype;
   const playsInline =
     (previewKind === "audio" || previewKind === "video") &&
@@ -450,6 +464,11 @@ export function TimelineMediaAttachment({
       return;
     }
     if (readyDownload === null) {
+      // A ready original whose hold is still being confirmed is not a reason
+      // to request another download.
+      if (awaitingHold) {
+        return;
+      }
       if (
         downloadState?.kind !== "pending" &&
         downloadState?.kind !== "failed" &&
@@ -514,6 +533,7 @@ export function TimelineMediaAttachment({
       saveNow();
     }
   }, [
+    awaitingHold,
     canDownload,
     documentSource,
     downloadState?.kind,

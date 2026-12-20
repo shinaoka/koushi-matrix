@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setRendererSelectedAccountTabId } from "../backend/client";
@@ -10,6 +10,7 @@ import {
 } from "../backend/linkMediaPort";
 import {
   holdDownloadedMedia,
+  managesMediaLeases,
   releaseDownloadedMedia,
   renewDownloadedMediaLease
 } from "../backend/linkMediaRuntime";
@@ -17,6 +18,7 @@ import { useDownloadedMediaHold } from "./useDownloadedMediaHold";
 
 vi.mock("../backend/linkMediaRuntime", () => ({
   holdDownloadedMedia: vi.fn(async () => 11),
+  managesMediaLeases: vi.fn(() => true),
   releaseDownloadedMedia: vi.fn(async () => undefined),
   renewDownloadedMediaLease: vi.fn(async () => true)
 }));
@@ -225,5 +227,39 @@ describe("useDownloadedMediaHold (#2509)", () => {
     expect(holdDownloadedMedia).toHaveBeenCalledTimes(2);
     unmount();
     expect(releaseDownloadedMedia).toHaveBeenLastCalledWith(12, undefined);
+  });
+
+  it("reports pending until Core confirms, held on a lease, and lost on refusal (#2605 review B4)", async () => {
+    vi.useFakeTimers();
+    vi.mocked(holdDownloadedMedia).mockResolvedValueOnce(11).mockResolvedValueOnce(null);
+    vi.mocked(renewDownloadedMediaLease).mockResolvedValueOnce(false);
+    const { result, unmount } = renderHook(() => useDownloadedMediaHold(REF));
+    expect(result.current).toBe("pending");
+    await act(settle);
+    expect(result.current).toBe("held");
+    await act(() => vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS));
+    expect(result.current).toBe("lost");
+    unmount();
+  });
+
+  it("reports a refused first hold as lost and a non-managed ref as unmanaged (#2605 review B4)", async () => {
+    vi.mocked(holdDownloadedMedia).mockRejectedValueOnce(MEDIA_LEASE_CAPACITY_ERROR);
+    const refused = renderHook(() => useDownloadedMediaHold(REF));
+    await act(settle);
+    expect(refused.result.current).toBe("lost");
+    refused.unmount();
+    expect(renderHook(() => useDownloadedMediaHold(null)).result.current).toBe("unmanaged");
+    expect(renderHook(() => useDownloadedMediaHold("blob:abc")).result.current).toBe("unmanaged");
+  });
+
+  it("reports unmanaged in the browser shell, which has no lease port (#2605 review B4)", async () => {
+    vi.mocked(managesMediaLeases).mockReturnValue(false);
+    vi.mocked(holdDownloadedMedia).mockResolvedValueOnce(undefined);
+    const { result, unmount } = renderHook(() => useDownloadedMediaHold(REF));
+    expect(result.current).toBe("unmanaged");
+    await act(settle);
+    expect(result.current).toBe("unmanaged");
+    unmount();
+    vi.mocked(managesMediaLeases).mockReturnValue(true);
   });
 });

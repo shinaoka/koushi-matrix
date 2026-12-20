@@ -49,7 +49,7 @@ import type {
   TimelineMediaKind
 } from "../domain/types";
 import type { TimelineTransport } from "./timeline/TimelineTransport";
-import { useDownloadedMediaHold } from "./useDownloadedMediaHold";
+import { isDownloadedMediaHoldUsable, useDownloadedMediaHold } from "./useDownloadedMediaHold";
 import {
   ICON_SIZE,
   formatDimensions,
@@ -355,25 +355,32 @@ export function MediaViewer({
     download?.kind === "ready"
       ? (download.mime_type ?? item?.mimetype ?? null)
       : (item?.mimetype ?? null);
-  // The protocol mints one URL per ready download, whatever the kind.
-  const readyUrl =
-    download?.kind === "ready"
-      // media-boundary: explicit viewer source for the selected, held download only.
-      ? mediaSourceUrl(download.source_ref, readyMimeType)
-      : null;
   // #2509/#2605: the viewer can outlive the row that pinned this file, and its
   // player reads it in ranges for as long as it is open; hold it until then.
   // Retry at most once per selection interval when missing.
-  useDownloadedMediaHold(download?.kind === "ready" ? download.source_ref : null, () => {
-    if (!item) return;
-    if (retriedSelectionRef.current?.eventId !== item.eventId) {
-      retriedSelectionRef.current = { eventId: item.eventId, retried: true };
-      onRequestDownload?.(item.eventId);
-    } else if (!retriedSelectionRef.current.retried) {
-      retriedSelectionRef.current.retried = true;
-      onRequestDownload?.(item.eventId);
+  const holdStatus = useDownloadedMediaHold(
+    download?.kind === "ready" ? download.source_ref : null,
+    () => {
+      if (!item) return;
+      if (retriedSelectionRef.current?.eventId !== item.eventId) {
+        retriedSelectionRef.current = { eventId: item.eventId, retried: true };
+        onRequestDownload?.(item.eventId);
+      } else if (!retriedSelectionRef.current.retried) {
+        retriedSelectionRef.current.retried = true;
+        onRequestDownload?.(item.eventId);
+      }
     }
-  });
+  );
+  // #2605 review B4: the image and the range-reading player mount a managed
+  // file only on a confirmed hold; a refused or lost hold unmounts them (the
+  // browser shell, which has no lease port, reports `unmanaged`).
+  const holdUsable = isDownloadedMediaHoldUsable(holdStatus);
+  // The protocol mints one URL per ready download, whatever the kind.
+  const readyUrl =
+    download?.kind === "ready" && holdUsable
+      // media-boundary: explicit viewer source for the selected, held download only.
+      ? mediaSourceUrl(download.source_ref, readyMimeType)
+      : null;
   const sourceUrl = itemIsImageLike ? readyUrl : null;
   const imageAttemptKey =
     item && sourceUrl ? `${item.eventId}\0${sourceUrl}` : null;
@@ -385,7 +392,9 @@ export function MediaViewer({
   }, [imageAttemptKey]);
   const canShowImage = Boolean(sourceUrl) && !imageDecodeFailed;
   const showImageFallback =
-    itemIsImageLike && download?.kind === "ready" && !canShowImage;
+    itemIsImageLike &&
+    download?.kind === "ready" &&
+    (holdStatus === "lost" || (holdUsable && !canShowImage));
   const actions = item ? (actionsFor?.(item.eventId) ?? null) : null;
   const timelineFooter = actionsFor !== undefined;
   const canForward = Boolean(actions?.canForward && actions.forwardDestinations.length > 0);
