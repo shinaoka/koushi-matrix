@@ -2948,4 +2948,6 @@ mod composer_wire_tests;
 #[cfg(test)]
 mod issue551_moved_tests;
 #[cfg(test)]
+mod media_lease_wire_tests;
+#[cfg(test)]
 mod outcome_delegation_tests;
