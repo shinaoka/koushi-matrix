@@ -1,7 +1,11 @@
 # #2605 Stage 0 — Media ownership contract
 
 Status: stage-0 contract freeze for shinaoka/koushi-matrix#2605, investigated on
-main at `31420555fb3f` and reproduced headlessly in the tests named below.
+main at `31420555fb3f`. The issue's primary reproduction (one mounted overscan
+row, cold and warm, acknowledgement held, scrolled out and back in) is in
+[Primary reproduction](#primary-reproduction); the per-row investigation tests
+below isolate one mechanism each and are read together with it, not instead of
+it.
 This PR changes no production behavior. Stages A1–A3 and B implement the target
 column; the reproduction tests characterize current behavior and are flipped or
 retired when their stage lands.
@@ -51,11 +55,33 @@ per account, 256 MiB display pinned bytes/disk reservation, 512 MiB unpinned
 disk target with 300 s minimum residency, and the per-kind renderable-thumbnail
 caps avatar 256 entries / 8 MiB / 256 KiB each, link preview 256 / 32 MiB /
 32 MiB each, image pack 256 / 16 MiB / 2 MiB each, GIF 128 / 24 MiB / 8 MiB each,
-with 96 MiB independent lease charges.
+with 96 MiB independent lease charges. These values are pinned by constant
+assertions: `display_demand_service/tests/resources.rs` —
+`repro_2605_display_demand_caps_are_the_frozen_values` (8 / 256 / 6 / 16 /
+256 MiB / 4 MiB), `timeline/media_cache_budget/tests.rs` —
+`repro_2605_disk_target_residency_and_lease_caps_are_the_frozen_values`
+(512 MiB / 300 s / 64 leases / 30 min) and `renderable_thumbnail/tests.rs` —
+`repro_2605_per_kind_thumbnail_caps_are_the_frozen_values` (per-kind caps and
+96 MiB lease charge). Changing a value fails one of them.
+
+**The 4 MiB rule and provider GIFs.** `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`
+(`crates/koushi-core/src/display_demand.rs:39`, 4 MiB) bounds one automatic
+preview rendition (disk entry or in-memory read) for the existing display
+purposes. A provider-GIF display purpose must not inherit it: provider GIFs
+keep their own cache class (`renderable_thumbnail` `GifRemote`, 128 entries /
+24 MiB / 8 MiB per entry, `MAX_GIF_REMOTE_ENTRY_BYTES`). A1 therefore adds the
+provider-GIF purpose with a per-purpose entry limit taken from that cache class
+(8 MiB), not from `DISPLAY_PREVIEW_ENTRY_MAX_BYTES`; its bytes stay in the
+`gif-remote` thumbnail cache (charged to the 96 MiB lease budget while pinned)
+and are counted once against the account's 256 MiB display pin budget. A GIF
+between 4 MiB and 8 MiB is valid and must render; one over 8 MiB is refused
+with a typed result, never silently dropped. The constant test asserts the
+8 MiB class exceeds the 4 MiB rule, so the two cannot be conflated silently.
+A1 must not start until its brief names this per-purpose limit.
 
 | Entry point | Lifecycle | Existing owner | Target owner | Release edge | Cap | Automated check (file + name) |
 | --- | --- | --- | --- | --- | --- | --- |
-| Provider GIF card | Card reads picker map and fetches on mount → app-scope Pending/Ready shortcut + worker cache write → publish `GifRemoteMediaState::Ready` + gif-remote bytes → `<img>` even when paused/offscreen (still source retained) → only picker/reducer eviction, no visible-slot release → worker completion writes Ready without a current row consumer | `TimelineRemoteGifCard`, app-scope `runtime/gif_picker.rs`, `gif_picker.media_cache`, `renderable_thumbnail` gif-remote cache | Account display ledger provider-GIF slot for rows; explicit picker/composer/settings/preview owners with independent consumer tokens (A1/A2) | First committed visible exit detaches/aborts; last consumer drops job/publication/pin; picker close/replacement releases its own token; late completion discarded unless current owner validates | Display caps + GIF cache 128 entries / 24 MiB / 8 MiB entry | `apps/desktop/src/components/mediaOwnershipReproduction2605.test.tsx` — “Provider GIFs: the card requests the shared picker cache on mount without a display grant and keeps a still source while paused”; planned `display_demand_service` A2 join/release test |
+| Provider GIF card | Card reads picker map and fetches on mount → app-scope Pending/Ready shortcut + worker cache write → publish `GifRemoteMediaState::Ready` + gif-remote bytes → `<img>` even when paused/offscreen (still source retained) → only picker/reducer eviction, no visible-slot release → worker completion writes Ready without a current row consumer | `TimelineRemoteGifCard`, app-scope `runtime/gif_picker.rs`, `gif_picker.media_cache`, `renderable_thumbnail` gif-remote cache | Account display ledger provider-GIF slot for rows; explicit picker/composer/settings/preview owners with independent consumer tokens (A1/A2) | First committed visible exit detaches/aborts; last consumer drops job/publication/pin; picker close/replacement releases its own token; late completion discarded unless current owner validates | Display caps + GIF cache 128 entries / 24 MiB / 8 MiB entry | `apps/desktop/src/components/mediaOwnershipReproduction2605.test.tsx` — “Provider GIFs: the card requests the shared picker cache on mount without a display grant” and “Provider GIFs: a Ready card reported offscreen by its IntersectionObserver keeps a still source attached while paused” (the `paused` branch through the card, byte size below the inline cap, not the `oversize` branch); primary reproduction (cold/warm); planned `display_demand_service` A2 join/release test |
 | Custom emoji in body | Mounted `CustomEmojiImage` without ready override asks `requestThumbnail` → service requests image-pack thumbnail via reducer `ImagePackThumbnailRequested` (single-flight/queue) → worker stores bytes + `ImagePackThumbnailUpdated` Ready → `<img loading="lazy" src>` assigned when Ready → row mount/unmount or cache eviction, not visible exit; duplicate inline occurrences request once via store map | Per-instance `CustomEmojiImage` effect; account image-pack fetcher; `image_packs.thumbnails` map | Display ledger image-pack emoji occurrence slot (body path + occurrence); shared job per eligible rendition; ready publication bound to current attachment (A1/A2) | Visible exit/replacement removes grant; last row consumer drops job/publication; renderer never reads store directly; late completion dropped on stale publication | Display caps + pack cache 256 / 16 MiB / 2 MiB entry | `apps/desktop/src/components/mediaOwnershipReproduction2605.test.tsx` — “Custom emoji: a mounted instance without a ready override requests a thumbnail on mount; ready rendering still assigns a lazy source”; planned AC3 sharing test |
 | Custom emoji in formatted quote | Same `CustomEmojiImage` reached through `renderFormattedBody` for `reply_quote.formatted`; quote row can remain resident while out of viewport → same mount/request/store/attach path → releases only when row unmounts/evicts | Quoting row `TimelineItemRow` + `TimelineMessageBody` + `CustomEmojiImage` | Quote occurrence slot in the same display ledger with quote row identity; quote revalidation stays with #2567 boundary | First visible exit of quoting row; replacement/edit/redaction; last consumer release | Same as body emoji + view/entry/task caps | `apps/desktop/src/components/mediaOwnershipReproduction2605.test.tsx` — “Custom emoji…”; planned AC1/AC5 quote-emoji test |
 | Custom emoji in reaction | `TimelineItemRow` maps reactions directly to `CustomEmojiImage` with `dataCustomEmojiMxc`; request on mount independent of row visibility/grant → same store/cache path | Reaction chip `TimelineItemRow` + `CustomEmojiImage` | Reaction occurrence slot `reaction:<index/key>`; shares job with eligible inline/quote rendition | Visible exit/reaction removal/redaction; last consumer release | Same as body emoji + view/entry/task caps | `apps/desktop/src/components/mediaOwnershipReproduction2605.test.tsx` — “Custom emoji…”; planned AC3 reaction removal test |
@@ -64,10 +90,53 @@ with 96 MiB independent lease charges.
 | Viewer adjacent prefetch | `MediaViewer` effect requests selected image, then both adjacent images once selection Ready; keeps `retriedDownloadsRef` session set; original requests are event-keyed in `media_downloads` | `MediaViewer` effect + `TimelineView` legacy `transport.downloadMedia` command + Rust reducer `media_downloads` | Explicit viewer handle per selection/operation (A3); prefetch = 0 adjacent original downloads; selection-triggered fetch only; no historical retry set; state derived from current explicit operations (Lead) | Selection change/close releases outgoing handle; late acquisition after close released immediately; failed selection retried once per selection interval at most | Explicit-reader separation; no speculative prefetch queue; file holds = 64 platform leases | `apps/desktop/src/components/mediaOwnershipReproduction2605.test.tsx` — “Gallery and originals: the viewer requests both adjacent originals once the selection is ready and keeps a session retry set” and “…failed neighbour is retried once in the same viewer session”; planned AC7 |
 | Explicit reader + download hold | `StartOriginal` settles authorization immediately in service; desktop viewer issues download command and `useDownloadedMediaHold` takes separate lease on configured `sourceRef`; reducer inserts event-keyed `media_downloads` | `display_demand_service.rs` `StartOriginal`, `useDownloadedMediaHold`, `linkMediaPort` download commands, `media_downloads` reducer | One Rust owner operation record per explicit viewer/player/document open with pending/owned/versioned bytes and RAII hold; completed read releases file after independent reader owns result (A3/Lead) | Viewer/player close or selection change; failed/cancelled request; logout/authorization loss/redaction override reuse; late arrival after close released; row exit never clears active reader | Explicit-reader path separate from display; 64 platform leases; account task caps count shared display work once | `crates/koushi-core/tests/core/media_ownership_2605.rs` — `repro_2605_reader_lease_capacity_evicts_the_oldest_live_lease`; `display_demand_service` `repro_2605_start_original_settles_authorization_immediately`; planned AC7/AC8 |
 | Save-as | Desktop `saveMediaFile` awaits `hold_downloaded_media` before dialog, copies, then `release_downloaded_media` in `finally`; lease is process-wide aged at 30 min from acquisition, capacity evicts oldest live lease; a pending handle cannot currently authorize saving an original it has not acquired | `tauri/linkMediaPort.ts` `saveMediaFile` + `media_cache_budget` lease registry | Accepted save owns its exact original through copy/cancel/failure; native copy progress holds own operation guard until completion; hold lease is session-bound with monotonic renewal and stop at local release (A3) | Save completion/cancellation/failure releases its guard; viewer close does not release accepted save; expiry is backstop; account tab check preserved | 64 platform leases per process; capacity rejects 65th live with typed result preserving first 64; 30 min inactivity expiry, 10 min heartbeat before expiry | `crates/koushi-core/src/timeline/media_cache_budget/tests.rs` — `repro_2605_live_lease_expires_at_the_age_cap_without_renewal`; `apps/desktop/src/backend/tauri/linkMediaPort.test.ts` existing hold-before-dialog test; planned AC7/AC8 |
-| Pack metadata + byte cache | Image-pack metadata `ImagePackThumbnailUpdated` inserts by MXC with no eviction bound; GIF metadata reducer cap 128 is separate from byte cache; renderable-thumbnail cache evicts per kind (pack 256/16 MiB/2 MiB; GIF 128/24 MiB/8 MiB) and `Ready` metadata can outlive evicted bytes | `koushi-state` reducer `image_packs.thumbnails` / `gif_picker.media_cache`; core `renderable_thumbnail` process cache | Matching metadata eviction bounded by cache entry cap separately from live requests; adapter workers return candidate, current owner validates/commits bytes/publication/pin; display and cache eviction share revalidated Ready (A1/A2) | Eviction/invalidation removes stale Ready so new valid demand refills; last display/consumer release drops pin; late worker cannot write stale bytes | Pack metadata/cache 256 entries / 16 MiB / 2 MiB entry; GIF metadata/cache 128 / 24 MiB / 8 MiB entry; per-kind byte caps + 96 MiB lease charges; 4 MiB generated-preview rule must not disable valid GIFs | `crates/koushi-state/src/reducer/tests.rs` — `repro_2605_image_pack_thumbnail_metadata_has_no_matching_eviction` and `repro_2605_gif_metadata_cap_is_separate_from_the_byte_cache`; `renderable_thumbnail/tests.rs` — `repro_2605_ready_gif_metadata_outlives_its_evicted_bytes`; planned AC6 |
+| Pack metadata + byte cache | Image-pack metadata `ImagePackThumbnailUpdated` inserts by MXC with no eviction bound; GIF metadata reducer cap 128 is separate from byte cache; renderable-thumbnail cache evicts per kind (pack 256/16 MiB/2 MiB; GIF 128/24 MiB/8 MiB) and `Ready` metadata can outlive evicted bytes | `koushi-state` reducer `image_packs.thumbnails` / `gif_picker.media_cache`; core `renderable_thumbnail` process cache | Matching metadata eviction bounded by cache entry cap separately from live requests; adapter workers return candidate, current owner validates/commits bytes/publication/pin; display and cache eviction share revalidated Ready (A1/A2) | Eviction/invalidation removes stale Ready so new valid demand refills; last display/consumer release drops pin; late worker cannot write stale bytes | Pack metadata/cache 256 entries / 16 MiB / 2 MiB entry; GIF metadata/cache 128 / 24 MiB / 8 MiB entry; per-kind byte caps + 96 MiB lease charges; 4 MiB generated-preview rule must not disable valid GIFs | `crates/koushi-state/src/reducer/tests.rs` — `repro_2605_image_pack_thumbnail_metadata_has_no_matching_eviction` and `repro_2605_gif_metadata_reducer_caps_itself_at_128_entries` (reducer side only); `renderable_thumbnail/tests.rs` — `repro_2605_ready_gif_metadata_outlives_its_evicted_bytes`; planned AC6 |
 | No-port fallback | `TimelineView` checks `transport.displayDemand`; without port, effects call legacy `downloadMedia` for inline/file and `requestReplyQuoteThumbnail` for quotes from same display slots; no port means no grant/attachment fence and no typed release | `TimelineView` no-port compatibility effects + legacy transport commands + reducer `media_downloads` | A supported compatibility adapter obeys the same replace/release/current-consumer contract; missing port never triggers unowned automatic requests; explicit composer targets preserved outside viewport (Lead/A2) | Port loss/reconnect/startup closes the adapter path through the same release path; retained legacy paths prove equivalent cleanup | Same display caps where adapter participates; legacy path remains bounded by reducer/cache limits | `apps/desktop/src/components/TimelineView.media.test.tsx` — “no-port transport still issues legacy automatic requests for inline media and quotes”; planned AC5 port-loss/no-port equivalence test |
 | Interim quote marks | `ReplyQuoteReleaseMarks::on_release` records `kept_for_interim` when an interim registration is consumed while a resident row still quotes; sweep runs only from normal relay diff batch, so projection-replacement recovery paths can retain mark/pin until a later sweep | `timeline/media.rs` release marks + relay post-diff sweep + actor quote task map/pin | Retire interim bookkeeping after all transports migrate; recovery/revalidation sweeps coordinated with #2567; one shared release path for replace/reset/close/expiry/disconnect/logout (Lead) | Resident quoting row leaves or explicit sweep; close/expiry/disconnect/logout; late worker completion dropped when no live consumer | Mark count bounded by live quote consumers; no history-sized mark map (`release_marks_do_not_grow_with_quote_churn`) | `crates/koushi-core/src/timeline/media/tests.rs` — `repro_2605_interim_quote_mark_persists_until_an_explicit_sweep`; #2567 owns recovery-sweep coverage |
 | Quote revalidation | `DisplayDemandLedger::revalidate_display` skips grants whose `work.rendition.is_quote()`; generic profile/redaction/lag revalidation therefore does not revoke a quote grant; quote recovery/old-writer semantics stay in #2567 boundary | `display_demand.rs::revalidate_display` + #2567 reply-quote recovery paths | Keep quote revalidation independently verifiable with #2567; new purpose work must validate exact projected formatted/reaction/quote node before I/O and revalidate on edits/redaction/policy/generation (A1) | Quote slot replacement/close/expiry/revalidation through its own owner path; #2567 sweep clears kept marks/pins; late old-writer result discarded | Same view/entry/task caps | `crates/koushi-core/src/display_demand_service/tests/resources.rs` — `repro_2605_quote_grant_skips_generic_display_revalidation`; planned AC5 edit/redaction/quote revalidation test |
+
+### Entry-point rows
+
+Every remaining entry point gets one row. "Check" names the existing test that
+covers the current behavior, if any, and the planned A/B test (AC numbers from
+the list below); "none yet" means stage 0 adds no reproduction for it and the
+planned test is its first automated check.
+
+| Entry point | Existing owner | Target owner | Release edge | Cap | Check (current; planned) |
+| --- | --- | --- | --- | --- | --- |
+| **Display slots** | | | | | |
+| Inline image media | `collectDisplaySlots` `inline`/`inlineMedia` → display ledger grant | Same ledger slot (unchanged) | First committed visible exit (replace without the slot); last consumer drops work/pin | Display caps; 4 MiB preview entry | `TimelineView.media.test.tsx` “routes automatic previews through the pane demand set”; `tests/core/media_ownership_2605.rs`; AC1/AC2 |
+| Matrix GIFs and stickers (`m.image` GIF, `m.sticker`) | `inline`/`inlineMedia` slot (Image and Sticker kinds), rendered by `TimelineMedia` / `AnimatedGifImage` | Same slot; animated playback only while the slot is granted and visible | First committed visible exit detaches animated and still source | Display caps; 4 MiB preview entry | `collectDisplaySlots` case (Existing ownership); AC1/AC2 |
+| File previews (text/PDF thumbnail) | `file`/`filePreview` slot; PDF thumbnail queue `pdfThumbnailQueue.ts` | Same slot; PDF render job owned by the slot's attachment | Visible exit aborts the queued render and revokes its object URL once | Display caps; 16 MiB PDF job reservation; 8 MiB auto-thumbnail source | `TimelineView.media.test.tsx` “routes automatic previews…”; AC2/AC6 |
+| Row quote thumbnail | `quote`/`quoteThumbnail` slot; quote rendition excluded from generic revalidation | Same slot; revalidation coordinated with #2567 | Quoting row's first visible exit | Display caps | `resources.rs` `repro_2605_quote_grant_skips_generic_display_revalidation`; `TimelineView.quoteDemand2545.test.tsx`; AC1/AC5 |
+| Composer quote thumbnail | `composer`/`quoteThumbnail` slot, demanded independent of viewport | Composer-lifetime consumer of the same work | Composer dismissal / reply cancel | Display caps | Existing ownership case; AC3/AC5 |
+| Avatars (row senders) | `avatar` slot when avatar downloads enabled | Same slot | Row visible exit | Display caps; avatar cache 256 / 8 MiB / 256 KiB | `resources.rs` `two_panes_share_one_avatar_until_the_last_consumer_leaves`; AC1/AC3 |
+| Read-receipt avatars | `receipt:<n>`/`receiptImage` slot | Same slot | Row visible exit or receipt list change | Display caps; avatar cache | `resources.rs` `media_receipts_and_links_are_owned_by_the_view_and_expire_together`; AC1 |
+| Link-preview images | `link:<n>`/`linkPreview` slot (state ready) | Same slot | Row visible exit or preview hidden | Display caps; link-preview cache 256 / 32 MiB / 32 MiB | Same `resources.rs` test; AC1 |
+| **Non-row GIF/emoji users** | | | | | |
+| GIF picker grid (`GifPicker`) | Picker requests via `fetchRemoteGifMedia` into app-scope `gif_picker.media_cache` | Picker consumer token per visible tile on the account ledger | Picker close or tile scrolled out; last consumer drops pin | GIF cache 128 / 24 MiB / 8 MiB | `GifPicker.test.tsx` (behavior only); AC3 |
+| Emoji/sticker picker (`EmojiPicker`, `StickerPicker`) | `CustomEmojiImage` per tile → `requestThumbnail` | Picker consumer token per visible tile | Picker close / tile exit | Pack cache 256 / 16 MiB / 2 MiB | `StickerPicker.test.tsx` (behavior only); AC3 |
+| Composer (custom emoji chips, GIF/upload preview) | `composer.tsx` `CustomEmojiImage` and `AnimatedGifImage` | Composer-lifetime consumer token | Draft clear/send/dismiss | Pack or GIF cache | `composer.gifUpload.test.tsx` (behavior only); AC5 |
+| Settings (`ImagePacksSection`) | `CustomEmojiImage` per pack image | Settings-lifetime consumer token | Settings panel close | Pack cache | none yet; AC3 |
+| Upload staging preview dialog (`dialogs.tsx`) | `AnimatedGifImage` / `<img>` on a local `previewUrl` (renderer-owned) | Dialog-lifetime owner of its object URL | Dialog close revokes the URL once | Local blob only (no cache) | none yet; AC2 |
+| **Explicit readers** (each its own handle and lease; a row exit never releases them) | | | | | |
+| Inline players (`InlineMediaPlayer`, audio/video in `TimelineMedia`) | `TimelineMedia` `useDownloadedMediaHold` + download command on play | Explicit player operation (A3) | Player stop/close; row exit does not end an accepted play | 64 platform leases | `InlineMediaPlayer.test.tsx` (behavior only); AC7/AC8 |
+| Direct open (`MediaViewer` from a row) | `MediaViewer` effect + `media_downloads` + `useDownloadedMediaHold` | Explicit viewer handle per selection (A3) | Selection change / close | 64 leases; no prefetch | Viewer cases in `mediaOwnershipReproduction2605.test.tsx`; AC7 |
+| Quoted open (open from a reply quote) | `TimelineView` `openQuotedMedia`: opens the viewer if Ready, else legacy `downloadMedia` for the quoted event (pending quoted viewer) | Separate explicit handle; does not inherit the quote slot's grant | Viewer close | 64 leases | none yet; AC7 |
+| Gallery launch (`RoomMediaGallery` → viewer/reader) | `onRegisterOpenGalleryItem` → `TimelineView` reader routing | Explicit handle per launch | Reader close | 64 leases | `TimelineView.media.test.tsx` “routes a gallery-launched audio attachment…”; AC7 |
+| PDF reader (`MediaPdfViewerDialog`) | Download command + hold; renderer-side PDF document | Explicit reader operation | Dialog close releases hold and destroys the document | 64 leases | `TimelineView.pdfViewer.test.tsx` (behavior only); AC7/AC8 |
+| Text reader (`MediaTextPreviewDialog`) | `readMediaBytes` on a ready `source_ref` | Explicit reader operation | Dialog close | 64 leases | none yet; AC7 |
+| Markdown reader (`MarkdownDocumentPanel`) | `readMediaBytes` on a ready `source_ref` | Explicit reader operation | Panel close | 64 leases | `MarkdownDocumentPanel.test.tsx` (behavior only); AC7 |
+| `MarkdownDocumentDiffPanel` — previous side | `previousDownload.source_ref` read by `readMediaMarkdownDiff` | Own explicit handle for the previous revision | Panel close / revision change; independent of the current side | 64 leases (one each side) | `MarkdownDocumentDiffPanel.test.tsx` (behavior only); AC7 |
+| `MarkdownDocumentDiffPanel` — current side | `currentDownload.source_ref` read by the same call | Own explicit handle for the current revision | Same, independently | 64 leases | Same; AC7 |
+| Save-as | See frozen table row | — | — | — | See frozen table |
+| Copy (`onCopyText` from message bodies, code blocks and the Markdown reader) | `navigator.clipboard.writeText` of text already read by its reader; no byte hold of its own | Explicit copy operation that reads through the owning reader's handle and holds nothing after the write settles | Write completion/failure; never extends the reader's handle | 64 leases (shared with its reader) | none yet; AC7 |
+| **Surfaces and transports** | | | | | |
+| Thread view (`TimelineView` thread key) | Own display view per pane + thread timeline key | Same ledger, own view scope | View close/expiry | 8 views / connection | `TimelineView.threads.test.tsx` (behavior only); AC1 |
+| Focused (permalink) view | Own display view per focused key | Same ledger, own view scope | View close/expiry | 8 views | `TimelineView.quoteDemand2545.test.tsx` “a distant pinned target…”; AC1 |
+| Nested renderers (quotes inside formatted bodies, quoted formatted emoji) | `renderFormattedBody` → `CustomEmojiImage` outside any slot | Occurrence slots under the row (`quote:emoji:<n>`) | Row visible exit | Row's entry share of 256 / view | Primary reproduction (quoted emoji); AC5 |
+| Gallery and timeline coexisting | Gallery tiles outside the ledger; timeline view on the ledger | Gallery-owned view + timeline view sharing work | Each view's own exit; last consumer releases | 8 views; shared work counted once | Gallery case; AC1/AC9 |
+| No-port / legacy transport | See frozen table row | — | — | — | See frozen table |
 
 ### #2567 boundary
 
@@ -77,6 +146,16 @@ touch those files, does not change `display_demand.rs` production code, and
 does not merge quote revalidation into the generic display revalidation path.
 The quote-mark and quote-revalidation reproductions above stay independent of
 the #2567 sweep so both issues remain separately verifiable.
+
+`crates/koushi-core/src/timeline/media/release_actor_tests.rs` is shared with
+open PR #2606 (`fix/2567-reply-quote-recovery`), which edits it together with
+`relay.rs`, `outbound_send.rs`, `navigation.rs`, `actor.rs` and `media.rs`.
+Stage 0 does not touch it. #2606 lands first; A3 then adds the planned AC7 test
+(`ac7_thousand_selection_walk_retains_only_current_reader_and_active_save`) as a
+new test function appended after #2606's tests, reusing its harness without
+editing #2606's functions. If A3 must start before #2606 merges, the AC7 test
+goes into a sibling module (`timeline/media/reader_walk_tests.rs`) instead, and
+is moved after #2606 lands, so neither PR edits the other's hunks.
 
 ## Acceptance criteria → one planned automated check each
 
@@ -116,21 +195,64 @@ the lead asks the owner before implementation):
 - File holds: proposal → review: none — keep typed capacity rejection at 65th plus 10-minute heartbeat / 30-minute inactivity renewal. The reproduction confirms current main has no renewal API and evicts the oldest live lease; review should confirm the renewal/token surface before A3.
 - Budgets: proposal → review: none — keep all stated values. The reproduction confirms current main has an unbounded image-pack metadata map and separate 128-entry GIF metadata/byte caches; review should confirm matching metadata eviction is added without changing the stated numeric caps or the 4 MiB GIF rule.
 
+## Primary reproduction
+
+`apps/desktop/src/components/mediaOwnershipReproduction2605.test.tsx` —
+“#2605 stage-0 primary reproduction: a mounted overscan row” has two cases,
+**cold caches** and **warm caches**. One `TimelineView` (20 rows, 60 px each,
+300 px viewport) opens at its live edge with the target row on screen. The row
+holds a provider GIF card, two identical inline custom emoji in its formatted
+body, a quoted custom emoji (`reply_quote.formatted`) and a custom-emoji
+reaction, all the same MXC. The display-demand port is the headless fake Core
+with every `replace` acknowledgement held. The row is then scrolled one
+screen down (out of the measured viewport, still mounted in the overscan) and
+back. The cold case also publishes Ready into both caches while the row is
+offscreen. Each phase records three ledgers separately:
+
+| Ledger | Cold (current main) | Warm (current main) |
+| --- | --- | --- |
+| Network/cache requests (`requestThumbnail`, `fetchRemoteGifMedia`) | 5 on mount: 4 emoji requests for one rendition (one per instance) + 1 GIF; none withdrawn on exit, none added on re-entry | 0 |
+| DOM `src` assignments on the row's `<img>` | None until Ready; the offscreen completion assigns all 5 (4 emoji + GIF still) to the offscreen row; re-entry switches only the GIF to animated | 5 on mount (GIF still, then animated once observed); exit switches only the GIF to still; the 4 emoji sources stay attached offscreen |
+| Display-demand grant/lease calls | 1 replace in flight, 0 entries for the row's five media, 0 media handles, 0 legacy downloads | Same |
+
+What the headless run cannot reproduce, and why:
+
+- **Actual network and Rust worker I/O.** jsdom has no `koushi-thumbnail://`
+  protocol and no Rust worker; the test records the requests that reach the
+  transport/runtime boundary and simulates completion by publishing Ready into
+  the store. The worker-side single-flight (does the reducer collapse the four
+  emoji requests into one fetch?) is covered on the Rust side by the shared
+  caches rows, not by this test.
+- **Real layout and IntersectionObserver.** Geometry is mocked
+  (`mockTimelineRects`) and the observer is driven by the test to mirror it;
+  the GIF's 120 px `rootMargin` is not exercised.
+- **Image decode and WebKit surface retention.** A DOM `src` assignment is
+  observed, not the browser's fetch/decode or retained surface (#2531).
+- **The real Rust ledger's view of these media.** The fake Core receives no
+  entry for them because no display purpose exists for provider GIFs or
+  custom emoji; the absence is the finding. Ledger behavior for existing
+  purposes is in the Rust rows below.
+- **Release of a held acknowledgement on scroll.** With the acknowledgement
+  held the view issues no further replace, so this test cannot show what a
+  committed exit would send; AC2 (`timeline-resource-lifetime.spec.ts`)
+  covers it in a browser.
+
 ## Reproduction list (current main at 31420555f)
 
-All reproductions below are characterizing and currently **pass**; commands
+These isolate one mechanism each and support the primary reproduction above;
+they are not a substitute for it. All are characterizing and currently **pass**; commands
 were run from the repository root unless noted. `CARGO_BUILD_JOBS=8
 RUST_TEST_THREADS=4` and `KACHE_EXPLAIN_MISS=1` were used for Cargo.
 
 | Investigation row | Command | Result | What it shows |
 | --- | --- | --- | --- |
-| Existing ownership | `cargo test -p koushi-core --test core media_ownership_2605` and `cd apps/desktop && ./node_modules/.bin/vitest run src/components/mediaOwnershipReproduction2605.test.tsx` | PASS (2 core tests; 6 UI tests) | Two pane views share one ledger work; last consumer close releases grants. `collectDisplaySlots` covers composer/row quotes, inline media, avatar, receipt and link preview, but has no provider-GIF slot. |
-| Provider GIFs | `cd apps/desktop && ./node_modules/.bin/vitest run src/components/mediaOwnershipReproduction2605.test.tsx` (Provider GIFs case) | PASS | Card fetches picker cache on mount with no display grant/attachment; paused/oversize `AnimatedGifImage` keeps a still `src` attached. |
+| Existing ownership | `cargo test -p koushi-core --test core media_ownership_2605` and `cd apps/desktop && ./node_modules/.bin/vitest run src/components/mediaOwnershipReproduction2605.test.tsx` | PASS (2 core tests; 9 UI tests incl. the 2 primary cases) | Two pane views share one ledger work; last consumer close releases grants. `collectDisplaySlots` covers composer/row quotes, inline media, avatar, receipt and link preview, but has no provider-GIF slot. |
+| Provider GIFs | `cd apps/desktop && ./node_modules/.bin/vitest run src/components/mediaOwnershipReproduction2605.test.tsx` (Provider GIFs cases) | PASS | Card fetches picker cache on mount with no display grant/attachment (exact call list); a Ready card whose IntersectionObserver reports it offscreen is `paused` (not `oversize`) and keeps its still `src` attached. |
 | Custom emoji | Same vitest file (Custom emoji case) | PASS | Mounted `CustomEmojiImage` without ready override calls `requestThumbnail` on mount; ready render assigns lazy `src`. |
-| Shared caches | `cargo test -p koushi-state --lib repro_2605` and `cargo test -p koushi-core --lib repro_2605` | PASS (2 state tests; 5 core lib tests) | Image-pack metadata grows to 300 entries with no matching eviction; GIF metadata cap 128 is reducer-local; a Ready GIF record survives eviction of its bytes from the 128-entry byte cache. |
-| Gallery and originals | Same vitest file (Gallery and originals cases) | PASS | Gallery assigns lazy `src` to all three Ready list items without viewport scoping; viewer requests both adjacent originals once selection Ready and retries failed neighbours once per session. |
+| Shared caches | `cargo test -p koushi-state --lib repro_2605` and `cargo test -p koushi-core --lib repro_2605` | PASS (2 state tests; 8 core lib tests incl. 3 cap-constant tests) | Image-pack metadata grows to 300 entries with no matching eviction; the reducer caps GIF metadata at 128 on its own; a Ready GIF record survives eviction of its bytes from the 128-entry byte cache. |
+| Gallery and originals | Same vitest file (Gallery and originals cases) | PASS | Gallery assigns lazy `src` to all three Ready list items without viewport scoping; viewer requests exactly the two adjacent originals (not the Ready selection) once selection Ready, and retries each failed neighbour exactly once across repeated state updates. |
 | Actual reader ownership | `cargo test -p koushi-core --test core media_ownership_2605`, `cargo test -p koushi-core --lib repro_2605` | PASS | 65th live lease evicts lease 0 (no capacity result); live lease expires at the 30-minute age cap with no renewal; service settles explicit `StartOriginal` authorization immediately without dispatching pending work. |
-| Compatibility | `cd apps/desktop && ./node_modules/.bin/vitest run src/components/TimelineView.media.test.tsx -t "stage-0 compatibility"` and `cargo test -p koushi-core --lib repro_2605` | PASS | No-port transport still issues legacy `downloadMedia` and `requestReplyQuoteThumbnail` automatic requests; interim quote mark persists until explicit sweep; quote grant is skipped by generic lagged revalidation. |
+| Compatibility | `cd apps/desktop && ./node_modules/.bin/vitest run src/components/TimelineView.media.test.tsx -t "stage-0 compatibility"` and `cargo test -p koushi-core --lib repro_2605` | PASS | No-port transport still issues legacy `downloadMedia` and `requestReplyQuoteThumbnail` automatic requests; interim quote mark persists until explicit sweep; a quote grant whose source is Replaced survives revalidation while an avatar grant revoked in the same pass shows the pass ran. |
 
 ## Files untouched for #2567 independence
 
