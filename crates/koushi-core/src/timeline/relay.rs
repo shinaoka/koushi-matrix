@@ -804,10 +804,6 @@ impl TimelineActor {
                         &self.media_downloads_in_progress,
                     );
                 }
-                // A quote preview's pin follows the rows that quote it.
-                self.reply_quote_media_pins
-                    .retain_quoted_by(navigation_items);
-
                 let emitted_batch_id = self.next_batch_id;
                 record_thread_projection(
                     &self.key,
@@ -853,7 +849,7 @@ impl TimelineActor {
         drop(thread_summary_commit_lease);
         // #2545 stage 5: a quote kept for a consumed interim registration
         // leaves with the last resident row quoting it.
-        self.clear_reply_quotes_kept_past_their_consumers().await;
+        self.sweep_reply_quotes_after_projection().await;
         // #1259: the batch committed; if a root's room-side summary changed, read the
         // SDK thread cache for it and repaint the chip dot. Bounded to changed roots.
         self.refresh_thread_unread_counts(false).await;
@@ -1421,6 +1417,7 @@ impl TimelineActor {
             ]);
         }
         drop(activity_commit_lease);
+        self.sweep_reply_quotes_after_projection().await;
         self.publish_sender_device_window();
         if let Some(receipt_observation) = receipt_observation
             && !emit_receipt_observation_actions(

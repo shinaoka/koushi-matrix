@@ -498,6 +498,14 @@ pub(super) enum TimelineActorMessage {
     },
     /// #2545 stage 5: read the reply-quote bookkeeping of one quoted event.
     #[cfg(test)]
+    TestRecoverReplyQuote {
+        path: super::media::TestQuoteRecovery,
+        remove_row: bool,
+        renew_interim: bool,
+        quoted_event_id: String,
+        response: oneshot::Sender<super::media::ReplyQuoteProbe>,
+    },
+    #[cfg(test)]
     TestReplyQuoteProbe {
         quoted_event_id: String,
         response: oneshot::Sender<super::media::ReplyQuoteProbe>,
@@ -3769,7 +3777,7 @@ impl TimelineActor {
                 self.repaint_thread_root_reactions();
             }
             TimelineActorMessage::ReplayInitialItems { cause_request_id } => {
-                self.handle_replay_initial_items(cause_request_id);
+                self.handle_replay_initial_items(cause_request_id).await;
                 Box::pin(self.publish_current_canonical_activity()).await;
             }
             #[cfg(test)]
@@ -3817,6 +3825,39 @@ impl TimelineActor {
             TimelineActorMessage::TestObserveDecryptRetryNetworkFinished { tx, acknowledged } => {
                 self.test_decrypt_retry_network_finished_tx = Some(tx);
                 let _ = acknowledged.send(());
+            }
+            #[cfg(test)]
+            TimelineActorMessage::TestRecoverReplyQuote {
+                path,
+                remove_row,
+                renew_interim,
+                quoted_event_id,
+                response,
+            } => {
+                use super::media::TestQuoteRecovery;
+                if remove_row {
+                    // Model a window change not yet observed by the regular relay.
+                    match path {
+                        TestQuoteRecovery::Replay => self.navigation_items.clear(),
+                        _ => self.timeline.clear().await,
+                    }
+                }
+                if renew_interim {
+                    self.reply_quote_interim_consumers
+                        .insert(quoted_event_id.clone());
+                }
+                match path {
+                    TestQuoteRecovery::Replay => self.handle_replay_initial_items(None).await,
+                    TestQuoteRecovery::Overflow => {
+                        Box::pin(self.handle_relay_overflow(
+                            self.generation,
+                            TimelineResyncReason::QueueOverflow,
+                        ))
+                        .await;
+                    }
+                    TestQuoteRecovery::SendQueue => self.handle_send_queue_lagged().await,
+                }
+                let _ = response.send(self.reply_quote_probe(&quoted_event_id));
             }
             #[cfg(test)]
             TimelineActorMessage::TestReplyQuoteProbe {

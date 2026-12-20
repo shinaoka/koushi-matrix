@@ -53,7 +53,7 @@ pub(crate) fn build_room_message_content_from_composer_document_with_options(
     )
 }
 
-pub(super) fn build_room_message_content_from_composer_document_with_packs(
+pub(crate) fn build_room_message_content_from_composer_document_with_packs(
     document: ComposerDocument,
     formatting_options: ComposerFormattingOptions,
     image_packs: Option<&ImagePacksState>,
