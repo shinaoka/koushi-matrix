@@ -307,7 +307,9 @@ impl DisplayDemandCore {
                     failure_kind: OperationFailureKind::Sdk,
                 }
             };
-            let id = if work.rendition == Rendition::Thumbnail {
+            let id = if matches!(work.rendition, Rendition::Thumbnail | Rendition::GifRemote)
+                && work.source.revision == 0
+            {
                 work.source.event_id.clone()
             } else {
                 format!("{}:{}", work.source.event_id, work.source.revision)

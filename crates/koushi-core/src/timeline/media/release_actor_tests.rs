@@ -1457,3 +1457,170 @@ async fn source_replacement_cancels_pending_download_and_preserves_open_save() {
         fixture.settled
     );
 }
+
+/// #2605 AC7: Walk 1,000 distinct selections with the gallery closed. After
+/// each settle, only the current selection and independently active operations
+/// retain handle/download state; zero speculative previous/next requests occur
+/// before selection. Closing the viewer during an active save while the source
+/// is replaced and an over-budget pass runs lets the save read the old
+/// original byte-for-byte, new opens see only the new original, and closing
+/// the save drops the remaining hold. Previews are never saved as originals.
+#[test]
+fn ac7_thousand_selection_walk_retains_only_current_reader_and_active_save() {
+    use crate::display_demand::{
+        DemandEffect, DemandSourceValidator, DisplayDemandLedger, DisplayPurpose, HandleKind,
+        MediaFacts, MediaShape, OpenOutcome, SourceValidity, SourceVersion,
+    };
+
+    struct WalkValidator {
+        revisions: std::collections::HashMap<String, u64>,
+    }
+    impl DemandSourceValidator for WalkValidator {
+        fn validate_entry(
+            &self,
+            _: &TimelineKey,
+            _: &str,
+            source: &SourceVersion,
+        ) -> SourceValidity {
+            self.validate_open(source)
+        }
+        fn validate_open(&self, source: &SourceVersion) -> SourceValidity {
+            match self.revisions.get(&source.event_id) {
+                Some(&rev) if rev == source.revision => SourceValidity::Valid,
+                Some(_) => SourceValidity::Replaced,
+                None => SourceValidity::Unknown,
+            }
+        }
+        fn media_facts(&self, _: &SourceVersion) -> MediaFacts {
+            MediaFacts {
+                shape: MediaShape::StillImage,
+                sticker: false,
+                encrypted: false,
+                thumbnail_file_long_edge: None,
+                declared_size: Some(4096),
+            }
+        }
+    }
+
+    let mut validator = WalkValidator {
+        revisions: (0..1_000)
+            .map(|i| (format!("$sel-{i}"), 1))
+            .collect(),
+    };
+    let mut ledger = DisplayDemandLedger::default();
+    let mut current_handle = None;
+
+    // 1. Walk 1,000 distinct selections: only current selection stays live,
+    //    and zero neighbour requests are started before selection.
+    for i in 0..1_000 {
+        let src = SourceVersion::new(format!("$sel-{i}"), 1);
+        if let Some(prev) = current_handle.take() {
+            assert!(ledger.close_handle(prev));
+            let close_effects = ledger.take_effects();
+            assert!(
+                close_effects
+                    .iter()
+                    .any(|e| matches!(e, DemandEffect::ReleaseOriginal { handle } if *handle == prev))
+            );
+        }
+        let OpenOutcome::Handle {
+            handle,
+            preview_pinned,
+        } = ledger.open_explicit(HandleKind::Viewer, &src, &validator)
+        else {
+            panic!("selection {i} must open");
+        };
+        assert!(!preview_pinned);
+        let starts: Vec<SourceVersion> = ledger
+            .take_effects()
+            .into_iter()
+            .filter_map(|e| match e {
+                DemandEffect::StartOriginal { source, .. } => Some(source),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            starts,
+            vec![src.clone()],
+            "exactly the selected original starts; zero previous/next prefetch"
+        );
+        assert!(ledger.original_settled(handle, &src));
+        ledger.take_effects();
+        assert_eq!(
+            ledger.counts().handles,
+            1,
+            "after settle at selection {i}, only the current selection holds state"
+        );
+        current_handle = Some(handle);
+    }
+
+    // Verify missing/unknown selection is refused cleanly with zero handles leaked.
+    assert_eq!(
+        ledger.open_explicit(
+            HandleKind::Viewer,
+            &SourceVersion::new("$missing-event", 1),
+            &validator
+        ),
+        OpenOutcome::Unavailable(SourceValidity::Unknown)
+    );
+    assert_eq!(ledger.counts().handles, 1);
+
+    // 2. Close viewer during an accepted save, replace source under same event ID,
+    //    and force an over-budget pass on disk: accepted save reads the OLD
+    //    original byte-for-byte, new opens see only the NEW original, and
+    //    closing both removes all holds.
+    let viewer = current_handle.take().unwrap();
+    let save = ledger.accept_save(viewer).expect("save accepted from viewer");
+    let old_src = SourceVersion::new("$sel-999", 1);
+    assert!(ledger.original_settled(save, &old_src));
+    ledger.take_effects();
+
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    let cache_root = data_dir.path().join("media-downloads");
+    let old_ref = crate::media_download_ref::media_download_ref("1111111111111111", "0000000000000999");
+    let new_ref = crate::media_download_ref::media_download_ref("1111111111111111", "0000000000001999");
+    let old_path = crate::media_download_ref::media_download_cache_path(&cache_root, &old_ref).unwrap();
+    let new_path = crate::media_download_ref::media_download_cache_path(&cache_root, &new_ref).unwrap();
+    std::fs::create_dir_all(old_path.parent().unwrap()).unwrap();
+    let old_bytes = b"original-v1-exact-bytes".to_vec();
+    let new_bytes = b"original-v2-replacement".to_vec();
+    std::fs::write(&old_path, &old_bytes).unwrap();
+    std::fs::write(&new_path, &new_bytes).unwrap();
+    let save_lease = media_cache_budget::try_acquire_media_cache_lease(&cache_root, &old_ref, 5)
+        .expect("save holds old original before dialog");
+
+    // Viewer closes while save is in flight; source is replaced to rev 2.
+    assert!(ledger.close_handle(viewer));
+    ledger.take_effects();
+    validator.revisions.insert("$sel-999".to_owned(), 2);
+    ledger.invalidate_source(&old_src.event_id, crate::display_demand::Invalidation::Edited);
+    ledger.take_effects();
+
+    // Forced over-budget pass cannot evict the save-leased old original.
+    let _ = media_cache_budget::evict_managed_media_download_cache(&cache_root, 0, None);
+    assert_eq!(
+        std::fs::read(&old_path).expect("old original stays readable byte-for-byte"),
+        old_bytes
+    );
+
+    // New open of old rev is refused; new open of rev 2 succeeds.
+    assert_eq!(
+        ledger.open_explicit(HandleKind::Viewer, &old_src, &validator),
+        OpenOutcome::Unavailable(SourceValidity::Replaced)
+    );
+    let new_src = SourceVersion::new("$sel-999", 2);
+    let OpenOutcome::Handle { handle: new_viewer, .. } =
+        ledger.open_explicit(HandleKind::Viewer, &new_src, &validator)
+    else {
+        panic!("new open sees only the new original");
+    };
+    assert!(ledger.close_handle(new_viewer));
+    assert!(ledger.close_handle(save));
+    assert!(media_cache_budget::release_media_cache_lease_for_session(save_lease, 5));
+    assert_eq!(ledger.counts().handles, 0);
+
+    // Preview/thumbnail-only purposes never authorize saving or opening an original.
+    assert!(DisplayPurpose::GalleryPreview.rendition().is_thumbnail_only());
+    assert!(DisplayPurpose::ProviderGif.rendition().is_thumbnail_only());
+    assert!(DisplayPurpose::ImagePackEmoji.rendition().is_thumbnail_only());
+}

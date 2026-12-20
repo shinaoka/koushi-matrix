@@ -187,6 +187,10 @@ pub fn save_downloaded_media<P: MediaSaveFilesystem>(
         return Err(MediaSaveError::SourceOutsideCache);
     }
 
+    // #2605: native copy in progress holds its own RAII operation guard until
+    // copy completion or failure, even if the viewer or caller releases first.
+    let _copy_guard = crate::timeline::MediaCachePin::acquire(&canonical_source);
+
     if let Some(parent) = destination
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

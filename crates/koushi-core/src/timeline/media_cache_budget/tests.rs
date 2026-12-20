@@ -1017,12 +1017,9 @@ fn cancellation_at_publication_still_runs_the_budget_pass() {
     );
 }
 
-/// Investigation row "Actual reader ownership" (#2605): current main ages
-/// every live platform lease at 30 minutes from acquisition. There is no
-/// renewal/heartbeat API, so a still-live external reader loses protection at
-/// the age cap even while it is actively reading. (The capacity/65th-lease
-/// eviction is reproduced in `tests/core/media_ownership_2605.rs`, in its own
-/// process so it cannot evict another test's process-global lease.)
+/// Stage B (#2605): a live external reader that renews on the 10-minute
+/// heartbeat survives past its original 30-minute deadline; stopping renewal
+/// expires it 30 minutes after the last accepted renewal.
 #[test]
 fn repro_2605_live_lease_expires_at_the_age_cap_without_renewal() {
     let data_dir = tempfile::tempdir().expect("data dir");
@@ -1031,14 +1028,234 @@ fn repro_2605_live_lease_expires_at_the_age_cap_without_renewal() {
     sparse_file(&saved, MIB, aged(600));
     let start = std::time::Instant::now();
 
-    let lease = super::acquire_media_cache_lease_for_path(&saved, start).expect("lease an entry");
-    super::expire_lease_at(lease, start + super::MEDIA_CACHE_LEASE_MAX_AGE / 2);
-    assert!(super::lease_is_held(lease), "still held at 15 min");
-    super::expire_lease_at(lease, start + super::MEDIA_CACHE_LEASE_MAX_AGE);
+    let lease = super::try_acquire_media_cache_lease_for_path(&saved, 42, start)
+        .expect("lease an entry");
+    // Renew at 10 min and 20 min heartbeats; at 35 min it is still alive.
+    super::renew_media_cache_lease_at(lease, 42, start + super::MEDIA_CACHE_LEASE_RENEW_INTERVAL)
+        .expect("10 min renewal");
+    super::renew_media_cache_lease_at(
+        lease,
+        42,
+        start + super::MEDIA_CACHE_LEASE_RENEW_INTERVAL * 2,
+    )
+    .expect("20 min renewal");
+    super::expire_lease_at(lease, start + Duration::from_secs(35 * 60));
+    assert!(
+        super::lease_is_held(lease),
+        "renewed live reader survives past original 30-minute deadline"
+    );
+    // 30 minutes after the 20-minute renewal (= 50 min), inactivity expires it.
+    super::expire_lease_at(
+        lease,
+        start + super::MEDIA_CACHE_LEASE_RENEW_INTERVAL * 2 + super::MEDIA_CACHE_LEASE_MAX_AGE,
+    );
     assert!(
         !super::lease_is_held(lease),
-        "current behavior: the live reader's lease is dropped at 30 min"
+        "inactivity expires the lease 30 minutes after the last accepted renewal"
     );
+}
+
+/// #2605 AC8: 64 live holds reject the 65th without evicting any; release one
+/// and retry succeeds; one tick before expiry vs exact expiry; renewed reader
+/// survives past original deadline; lost renewal expires; duplicate & foreign
+/// releases; late acquisition after close; dialog cancel, copy failure,
+/// disconnect, logout and shutdown; managed file readability during forced
+/// budget pass and eviction eligibility after final release + residency window.
+#[test]
+fn ac8_lease_capacity_renewal_expiry_foreign_release_and_managed_file_readability() {
+    use super::{
+        LeaseRegistry, MEDIA_CACHE_LEASE_MAX_AGE, MEDIA_CACHE_LEASE_MAX_COUNT,
+        MEDIA_CACHE_LEASE_RENEW_INTERVAL, MediaCacheLeaseError,
+    };
+
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let policy = small_policy(2 * MIB, Duration::from_secs(300));
+    let t0 = std::time::Instant::now();
+
+    let mut registry = LeaseRegistry::default();
+    let mut paths = Vec::new();
+    let mut leases = Vec::new();
+
+    // 1. Acquire 64 live leases (session 10).
+    for index in 0..MEDIA_CACHE_LEASE_MAX_COUNT {
+        let p = root.join("room-a").join(format!("held-{index}.bin"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, format!("payload-{index}")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(aged(600 + index as u64))
+            .unwrap();
+        let (res, expired) = registry.acquire_for_path(&p, 10, t0);
+        assert!(expired.is_empty());
+        let id = res.expect("first 64 live holds succeed");
+        paths.push(p);
+        leases.push(id);
+    }
+    assert_eq!(registry.len(), 64);
+
+    // 2. 65th live acquisition fails with Capacity without evicting any of the 64.
+    let extra = root.join("room-a").join("extra-65.bin");
+    std::fs::write(&extra, b"extra-payload").unwrap();
+    let (res65, _) = registry.acquire_for_path(&extra, 10, t0);
+    assert_eq!(res65, Err(MediaCacheLeaseError::Capacity));
+    for &id in &leases {
+        assert!(registry.is_held(id), "all 64 existing leases preserved");
+    }
+
+    // 3. Foreign session release is rejected and preserves the lease; duplicate
+    //    release of the owning session returns None on the second call.
+    assert!(
+        registry.release_for_session(leases[0], Some(999)).is_none(),
+        "foreign session cannot release another session's lease"
+    );
+    assert!(registry.is_held(leases[0]));
+    assert!(registry.release_for_session(leases[0], Some(10)).is_some());
+    assert!(
+        registry.release_for_session(leases[0], Some(10)).is_none(),
+        "duplicate release is a no-op"
+    );
+
+    // 4. Retry 65th acquisition after releasing one succeeds.
+    let (res_retry, _) = registry.acquire_for_path(&extra, 10, t0);
+    let lease65 = res_retry.expect("retry succeeds once a slot freed");
+
+    // 5. Managed file readability during a forced over-budget pass: lease[1]
+    //    is oversized (> 2 MiB) and aged beyond residency, yet stays readable
+    //    while leased, and becomes evictable after final release.
+    let protected = root.join("room-a").join("readable-under-budget.bin");
+    let content = vec![0x5Au8; 3 * MIB as usize];
+    std::fs::write(&protected, &content).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&protected)
+        .unwrap()
+        .set_modified(aged(900))
+        .unwrap();
+    assert!(registry.release_for_session(lease65, Some(10)).is_some());
+    let (res_prot, _) = registry.acquire_for_path(&protected, 10, t0);
+    let lease_prot = res_prot.expect("lease protected file");
+    enforce_budget(&root, None, policy).expect("forced over-budget pass");
+    assert_eq!(
+        std::fs::read(&protected).expect("managed file remains readable under forced budget pass"),
+        content
+    );
+
+    // 6. Expiry boundaries: one tick before expiry stays held; renewal on
+    //    10-min heartbeat survives past original 30-min deadline; lost renewal
+    //    expires exactly at 30 min since last accepted renewal.
+    let one_tick_before = t0 + MEDIA_CACHE_LEASE_MAX_AGE - Duration::from_nanos(1);
+    assert!(registry.sweep_expired(one_tick_before).is_empty());
+    assert!(registry.is_held(lease_prot));
+
+    let renew_at = t0 + MEDIA_CACHE_LEASE_RENEW_INTERVAL;
+    let (renew_res, _) = registry.renew(lease_prot, 10, renew_at);
+    assert!(renew_res.is_ok());
+    // Foreign session renewal is refused.
+    let (foreign_renew, _) = registry.renew(lease_prot, 999, renew_at);
+    assert_eq!(foreign_renew, Err(MediaCacheLeaseError::InvalidOrExpired));
+
+    // At original 30-min deadline, unrenewed leases expire, renewed lease survives!
+    let expired_at_30m = registry.sweep_expired(t0 + MEDIA_CACHE_LEASE_MAX_AGE);
+    assert_eq!(expired_at_30m.len(), 63, "63 unrenewed leases expired at 30 min");
+    drop(expired_at_30m);
+    assert!(
+        registry.is_held(lease_prot),
+        "renewed reader survives past original 30-min deadline"
+    );
+
+    // Lost renewal: one tick before 30m after renew_at still held; exact 30m expires.
+    let new_deadline = renew_at + MEDIA_CACHE_LEASE_MAX_AGE;
+    assert!(
+        registry
+            .sweep_expired(new_deadline - Duration::from_nanos(1))
+            .is_empty()
+    );
+    assert!(registry.is_held(lease_prot));
+    let expired_renewed = registry.sweep_expired(new_deadline);
+    assert_eq!(expired_renewed.len(), 1);
+    drop(expired_renewed);
+    assert!(!registry.is_held(lease_prot));
+
+    // After final release (and aged beyond residency window), forced budget
+    // pass evicts the file.
+    enforce_budget(&root, None, policy).expect("eviction after release");
+    assert!(
+        !protected.exists(),
+        "entry becomes eligible for eviction after final release and residency window"
+    );
+
+    // 7. Late acquisition after eviction/close fails with Missing.
+    let (late_res, _) = registry.acquire_for_path(&protected, 10, new_deadline);
+    assert_eq!(late_res, Err(MediaCacheLeaseError::Missing));
+
+    // 8. Dialog cancel / copy failure (native save copy guard drops cleanly on
+    //    copy failure so the entry is not leaked), plus disconnect / logout /
+    //    shutdown releasing all leases of that session.
+    let save_src = root.join("room-a").join("save-fail.bin");
+    std::fs::write(&save_src, vec![0x33u8; 3 * MIB as usize]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&save_src)
+        .unwrap()
+        .set_modified(aged(900))
+        .unwrap();
+    let (s1, _) = registry.acquire_for_path(&save_src, 20, new_deadline);
+    let lease_dialog = s1.expect("dialog hold");
+    // Dialog cancel releases hold.
+    assert!(registry.release_for_session(lease_dialog, Some(20)).is_some());
+    // Copy failure through save_downloaded_media (destination parent is a file).
+    let bad_dest_parent = data_dir.path().join("not-a-dir");
+    std::fs::write(&bad_dest_parent, b"blocker").unwrap();
+    struct StdFs;
+    impl crate::media_save::MediaSaveFilesystem for StdFs {
+        fn canonicalize(&self, p: &Path) -> Result<PathBuf, crate::media_save::MediaSaveIoError> {
+            std::fs::canonicalize(p).map_err(|_| crate::media_save::MediaSaveIoError::Other)
+        }
+        fn create_dir_all(&self, p: &Path) -> Result<(), crate::media_save::MediaSaveIoError> {
+            std::fs::create_dir_all(p).map_err(|_| crate::media_save::MediaSaveIoError::Other)
+        }
+        fn copy(
+            &self,
+            src: &Path,
+            dst: &Path,
+        ) -> Result<(), crate::media_save::MediaSaveIoError> {
+            std::fs::copy(src, dst)
+                .map(|_| ())
+                .map_err(|_| crate::media_save::MediaSaveIoError::Other)
+        }
+    }
+    assert!(
+        crate::save_downloaded_media(
+            &StdFs,
+            &root,
+            &save_src,
+            &bad_dest_parent.join("child.bin"),
+        )
+        .is_err()
+    );
+    // Neither copy failure nor dialog cancel leaked a pin: budget pass evicts.
+    enforce_budget(&root, None, policy).expect("evict after copy failure");
+    assert!(!save_src.exists());
+
+    // Disconnect / logout / shutdown releases every session lease cleanly.
+    let session_file = root.join("room-a").join("session-held.bin");
+    std::fs::write(&session_file, b"session").unwrap();
+    let (a, _) = registry.acquire_for_path(&session_file, 30, new_deadline);
+    let (b, _) = registry.acquire_for_path(&session_file, 30, new_deadline);
+    let (other_sess, _) = registry.acquire_for_path(&session_file, 31, new_deadline);
+    let _ = (a.unwrap(), b.unwrap());
+    let other_id = other_sess.unwrap();
+    let dropped_30 = registry.release_session(30);
+    assert_eq!(dropped_30.len(), 2, "disconnect/logout drops session 30 leases");
+    drop(dropped_30);
+    assert!(registry.is_held(other_id), "other session preserved");
+    let dropped_31 = registry.release_session(31);
+    assert_eq!(dropped_31.len(), 1, "shutdown drops remaining session");
+    drop(dropped_31);
+    assert_eq!(registry.len(), 0);
 }
 
 /// #2605 stage-0 contract: the unpinned disk target, the minimum residency
@@ -1054,5 +1271,9 @@ fn repro_2605_disk_target_residency_and_lease_caps_are_the_frozen_values() {
     assert_eq!(
         super::MEDIA_CACHE_LEASE_MAX_AGE,
         Duration::from_secs(30 * 60)
+    );
+    assert_eq!(
+        super::MEDIA_CACHE_LEASE_RENEW_INTERVAL,
+        Duration::from_secs(10 * 60)
     );
 }

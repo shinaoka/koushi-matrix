@@ -16,9 +16,87 @@ import { openExternalHttpUrl } from "../../backend/linkMediaRuntime";
 import { toExternalHttpUrl } from "../../domain/externalLinks";
 import { parseMatrixPermalink, type MatrixPermalinkTarget } from "../../domain/matrixPermalink";
 import type { TimelineItem, TimelineLinkRange } from "../../domain/coreEvents";
-import type { TextRange, UserProfile } from "../../domain/types";
+import type { TextRange, TimelineMediaDownloadState, UserProfile } from "../../domain/types";
 import type { TimelineRowActionHandlers } from "./TimelineItemRow";
-import { CustomEmojiImage } from "../CustomEmojiImage";
+import { CustomEmojiImage, displayMediaToEmojiThumbnail } from "../CustomEmojiImage";
+
+/**
+ * #2605: Display-demand ownership context for custom emoji rendered inside a
+ * formatted body or formatted quote. When provided, every `<img data-mx-emoticon>`
+ * renders in passive mode from its exact occurrence slot (`body:<n>` or
+ * `quote:emoji:<n>`).
+ */
+export interface FormattedEmojiDisplayOptions {
+  prefix: "body:" | "quote:emoji:";
+  granted: Record<string, TimelineMediaDownloadState> | undefined;
+  active: boolean;
+}
+
+interface InternalEmojiDisplayContext extends FormattedEmojiDisplayOptions {
+  occurrenceIndex: { current: number };
+}
+
+export interface FormattedCustomEmojiOccurrence {
+  index: number;
+  mxcUri: string;
+  visible: boolean;
+}
+
+/**
+ * Extract `<img data-mx-emoticon src="mxc://...">` occurrences in document
+ * pre-order matching Rust's `custom_emoji_sources`. Occurrences inside an
+ * unrevealed `<span data-mx-spoiler>` still advance `index` so later visible
+ * emoji keep canonical Rust indices, while `visible` is `false` so zero demand
+ * is emitted until the spoiler is revealed (#2605 AC5).
+ */
+export function extractFormattedCustomEmojiOccurrences(
+  html: string,
+  revealedSpoilers?: ReadonlySet<string>,
+  keyPrefix = ""
+): FormattedCustomEmojiOccurrence[] {
+  if (!html || !/data-mx-emoticon/i.test(html)) {
+    return [];
+  }
+  const nodes = parseFormattedHtml(html);
+  const out: FormattedCustomEmojiOccurrence[] = [];
+  let occurrence = 0;
+
+  function walk(
+    list: FormattedNode[],
+    prefix: string,
+    parentTagName: string | null,
+    hiddenBySpoiler: boolean
+  ): void {
+    const rendered =
+      parentTagName === "ul" || parentTagName === "ol"
+        ? list.filter((node) => node.kind !== "text" || node.value.trim().length > 0)
+        : list;
+    rendered.forEach((node, index) => {
+      if (node.kind === "text") return;
+      const key = prefix ? `${prefix}.${index}` : `${index}`;
+      if (node.tagName === "img") {
+        const src = node.attrs.src?.trim() ?? "";
+        if (node.attrs["data-mx-emoticon"] !== undefined && src.startsWith("mxc://")) {
+          out.push({
+            index: occurrence,
+            mxcUri: src,
+            visible: !hiddenBySpoiler
+          });
+          occurrence += 1;
+        }
+        return;
+      }
+      const isHiddenSpoiler =
+        node.tagName === "span" &&
+        node.attrs["data-mx-spoiler"] !== undefined &&
+        !revealedSpoilers?.has(`formatted:${key}`);
+      walk(node.children, key, node.tagName, hiddenBySpoiler || isHiddenSpoiler);
+    });
+  }
+
+  walk(nodes, keyPrefix, null, false);
+  return out;
+}
 
 type TimelineMentionToken =
   | { token: string; userId: string }
@@ -484,7 +562,8 @@ export function renderFormattedBody(
   onOpenMatrixTarget: OpenMatrixTargetHandler | undefined,
   mentions: TimelineMentionFacts = NO_MENTIONS,
   keyPrefix = "",
-  trimLeadingWhitespace = false
+  trimLeadingWhitespace = false,
+  emojiDisplay?: FormattedEmojiDisplayOptions
 ): ReactNode {
   const parsed = parseFormattedHtml(formatted.html);
   if (trimLeadingWhitespace) {
@@ -501,6 +580,9 @@ export function renderFormattedBody(
   const projectedHighlightRanges = formattedTextOffsetsProject(nodes, formatted.plain_text)
     ? highlightRanges
     : [];
+  const emojiContext: InternalEmojiDisplayContext | undefined = emojiDisplay
+    ? { ...emojiDisplay, occurrenceIndex: { current: 0 } }
+    : undefined;
   return renderFormattedNodes(
     nodes,
     formatted,
@@ -511,7 +593,10 @@ export function renderFormattedBody(
     textOffsetRef,
     spoilerState,
     onOpenMatrixTarget,
-    keyPrefix
+    keyPrefix,
+    null,
+    MESSAGE_DIALECT,
+    emojiContext
   );
 }
 
@@ -809,7 +894,8 @@ function renderFormattedNodes(
   onOpenMatrixTarget: OpenMatrixTargetHandler | undefined,
   keyPrefix = "",
   parentTagName: string | null = null,
-  dialect: FormattedDialect = MESSAGE_DIALECT
+  dialect: FormattedDialect = MESSAGE_DIALECT,
+  emojiContext?: InternalEmojiDisplayContext
 ): ReactNode {
   const renderedNodes =
     parentTagName === "ul" || parentTagName === "ol"
@@ -827,7 +913,8 @@ function renderFormattedNodes(
       textOffsetRef,
       spoilerState,
       onOpenMatrixTarget,
-      dialect
+      dialect,
+      emojiContext
     )
   );
 }
@@ -843,7 +930,8 @@ function renderFormattedNode(
   textOffsetRef: { current: number },
   spoilerState: SpoilerRevealState,
   onOpenMatrixTarget: OpenMatrixTargetHandler | undefined,
-  dialect: FormattedDialect
+  dialect: FormattedDialect,
+  emojiContext?: InternalEmojiDisplayContext
 ): ReactNode {
   if (node.kind === "text") {
     const projectedOffset = formatted.plain_text.indexOf(node.value, textOffsetRef.current);
@@ -865,7 +953,8 @@ function renderFormattedNode(
     onOpenMatrixTarget,
     key,
     node.tagName,
-    dialect
+    dialect,
+    emojiContext
   );
   const renderer = dialect.renderers[node.tagName];
   if (!renderer) {
@@ -880,7 +969,8 @@ function renderFormattedNode(
     codeBlockIndexRef,
     onCopyText,
     spoilerState,
-    onOpenMatrixTarget
+    onOpenMatrixTarget,
+    emojiContext
   );
 }
 
@@ -988,6 +1078,7 @@ export function renderMessageBody(
     highlightRanges?: TextRange[];
     profileUsers?: Record<string, UserProfile>;
     onOpenMatrixTarget?: OpenMatrixTargetHandler;
+    emojiDisplay?: FormattedEmojiDisplayOptions;
   }
 ): ReactNode {
   const mentions = {
@@ -1007,7 +1098,8 @@ export function renderMessageBody(
       options.onOpenMatrixTarget,
       mentions,
       "",
-      isEmote
+      isEmote,
+      options.emojiDisplay
     );
   }
   const body = isEmote ? plainText.replace(/^\s+/, "") : plainText;
@@ -1209,7 +1301,8 @@ type FormattedTagRenderer = (
   codeBlockIndexRef: { current: number },
   onCopyText: TimelineRowActionHandlers["onCopyText"],
   spoilerState: SpoilerRevealState,
-  onOpenMatrixTarget?: OpenMatrixTargetHandler
+  onOpenMatrixTarget?: OpenMatrixTargetHandler,
+  emojiContext?: InternalEmojiDisplayContext
 ) => ReactNode;
 
 const formattedTagRenderers: Record<string, FormattedTagRenderer> = {
@@ -1344,7 +1437,15 @@ const formattedTagRenderers: Record<string, FormattedTagRenderer> = {
   },
   img(
     node: Extract<FormattedNode, { kind: "element" }>,
-    key: string
+    key: string,
+    _children: ReactNode,
+    _formatted: NonNullable<TimelineItem["formatted"]>,
+    _codeBlockWrap: boolean,
+    _codeBlockIndexRef: { current: number },
+    _onCopyText: TimelineRowActionHandlers["onCopyText"],
+    _spoilerState: SpoilerRevealState,
+    _onOpenMatrixTarget?: OpenMatrixTargetHandler,
+    emojiContext?: InternalEmojiDisplayContext
   ) {
     // MSC2545 (#52): only Matrix custom emoji `<img data-mx-emoticon src="mxc://...">`
     // is rendered inline; arbitrary <img> tags stay omitted.
@@ -1354,6 +1455,25 @@ const formattedTagRenderers: Record<string, FormattedTagRenderer> = {
     }
     const alt = node.attrs.alt?.trim() || node.attrs.title?.trim() || ":emoji:";
     const title = node.attrs.title?.trim() || alt;
+    if (emojiContext) {
+      const idx = emojiContext.occurrenceIndex.current;
+      emojiContext.occurrenceIndex.current += 1;
+      const slotState = emojiContext.active
+        ? emojiContext.granted?.[`${emojiContext.prefix}${idx}`]
+        : undefined;
+      return (
+        <CustomEmojiImage
+          key={key}
+          mxcUri={src}
+          alt={alt}
+          title={title}
+          className="custom-emoji-inline"
+          passive
+          thumbnailOverride={displayMediaToEmojiThumbnail(slotState)}
+          dataMxEmoticon
+        />
+      );
+    }
     return (
       <CustomEmojiImage
         key={key}

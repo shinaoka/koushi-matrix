@@ -328,8 +328,11 @@ export function MediaViewer({
   const wheelTravelRef = useRef(0);
   const wheelLastAtRef = useRef(0);
   const wheelBurstNavigatedRef = useRef(false);
-  /** A `failed` download is retried once per viewer session, not on every render. */
-  const retriedDownloadsRef = useRef(new Set<string>());
+  /**
+   * #2605: bound automatic retry to at most one retry per failed selection
+   * interval (no session-lifetime historical event-ID retry set).
+   */
+  const retriedSelectionRef = useRef<{ eventId: string; retried: boolean } | null>(null);
   // #163: a viewer opened for one image hides prev/next.
   const showNavigation = items.length > 1;
   const safeIndex = Math.min(Math.max(index, 0), Math.max(items.length - 1, 0));
@@ -356,11 +359,16 @@ export function MediaViewer({
     download?.kind === "ready"
       ? mediaSourceUrl(download.source_ref, readyMimeType)
       : null;
-  // #2509: the viewer can outlive the row that pinned this file, and its player
-  // reads it in ranges for as long as it is open; hold it until then.
+  // #2509/#2605: the viewer can outlive the row that pinned this file, and its
+  // player reads it in ranges for as long as it is open; hold it until then.
+  // Retry at most once per selection interval when missing.
   useDownloadedMediaHold(download?.kind === "ready" ? download.source_ref : null, () => {
-    if (item && !retriedDownloadsRef.current.has(item.eventId)) {
-      retriedDownloadsRef.current.add(item.eventId);
+    if (!item) return;
+    if (retriedSelectionRef.current?.eventId !== item.eventId) {
+      retriedSelectionRef.current = { eventId: item.eventId, retried: true };
+      onRequestDownload?.(item.eventId);
+    } else if (!retriedSelectionRef.current.retried) {
+      retriedSelectionRef.current.retried = true;
       onRequestDownload?.(item.eventId);
     }
   });
@@ -486,39 +494,33 @@ export function MediaViewer({
     }
   }, [items.length, onNearOldest, safeIndex]);
 
-  // The viewer asks for whatever it shows and prefetches the immediate
-  // neighbours, so a swipe does not land on a placeholder (#1810).
+  // #2605 frozen policy (stage 0): zero speculative original downloads for
+  // unselected neighbours (adjacent-image prefetch = 0). Request ONLY the
+  // currently selected image when not ready, retrying a failed selection at
+  // most once within that selection interval.
   useEffect(() => {
-    if (!onRequestDownload || !item) {
+    if (!item) {
+      retriedSelectionRef.current = null;
       return;
     }
-    const request = (eventId: string) => {
-      const state = mediaDownloads[eventId];
-      if (!state || state.kind === "notRequested") {
-        onRequestDownload(eventId);
-        return;
-      }
-      if (state.kind === "failed" && !retriedDownloadsRef.current.has(eventId)) {
-        // #1810: a neighbour that failed is retried once per viewer session, so
-        // a permanently failing download cannot flap on every state update.
-        retriedDownloadsRef.current.add(eventId);
-        onRequestDownload(eventId);
-      }
-    };
-    if (download?.kind !== "ready") {
-      // #1810: the viewer fetches the image it shows; files and videos keep the
-      // gallery's placeholder instead of starting a download.
-      if (isImageLikeMediaKind(item.kind)) {
-        request(item.eventId);
-      }
+    if (retriedSelectionRef.current?.eventId !== item.eventId) {
+      retriedSelectionRef.current = { eventId: item.eventId, retried: false };
+    }
+    if (!onRequestDownload || !isImageLikeMediaKind(item.kind)) {
       return;
     }
-    for (const neighbour of [items[safeIndex - 1], items[safeIndex + 1]]) {
-      if (neighbour && isImageLikeMediaKind(neighbour.kind)) {
-        request(neighbour.eventId);
-      }
+    if (download?.kind === "ready" || download?.kind === "pending") {
+      return;
     }
-  }, [download?.kind, item, items, mediaDownloads, onRequestDownload, safeIndex]);
+    if (!download || download.kind === "notRequested") {
+      onRequestDownload(item.eventId);
+      return;
+    }
+    if (download.kind === "failed" && !retriedSelectionRef.current.retried) {
+      retriedSelectionRef.current.retried = true;
+      onRequestDownload(item.eventId);
+    }
+  }, [download, item, onRequestDownload]);
 
   // React registers wheel listeners as passive, so the pan and the swipe-away
   // navigation own their own non-passive one; scrolling stays the dialog's

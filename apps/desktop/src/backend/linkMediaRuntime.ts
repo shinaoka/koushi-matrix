@@ -120,6 +120,13 @@ export async function holdDownloadedMedia(
   return activePort().holdDownloadedMedia(sourceRef, accountTabId);
 }
 
+/** #2605: renew a live lease on the 10-minute heartbeat. */
+export async function renewDownloadedMediaLease(leaseId: number): Promise<boolean> {
+  const port = activePort();
+  if (!port.renewDownloadedMediaLease) return true;
+  return port.renewDownloadedMediaLease(leaseId);
+}
+
 /** #2509: release a hold from `holdDownloadedMedia`. */
 export async function releaseDownloadedMedia(leaseId: number): Promise<void> {
   await activePort().releaseDownloadedMedia(leaseId);

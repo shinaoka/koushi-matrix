@@ -2042,6 +2042,7 @@ pub fn run() {
             commands::timeline::default_media_save_path,
             commands::timeline::save_downloaded_media,
             commands::timeline::hold_downloaded_media,
+            commands::timeline::renew_downloaded_media_lease,
             commands::timeline::release_downloaded_media,
             commands::timeline::read_downloaded_media_text,
             commands::timeline::read_downloaded_media_markdown,

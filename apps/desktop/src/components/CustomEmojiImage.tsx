@@ -11,7 +11,8 @@ import type {
   ImagePacksState,
   ImagePackUsage,
   ResolvedCustomEmoji,
-  ResolvedRoomImagePacks
+  ResolvedRoomImagePacks,
+  TimelineMediaDownloadState
 } from "../domain/types";
 import { t } from "../i18n/messages";
 
@@ -195,9 +196,38 @@ export function resolveReactionKeyForSend(
   return rawKey;
 }
 
+/** Convert a granted display-demand publication into an `AvatarThumbnailState`. */
+export function displayMediaToEmojiThumbnail(
+  state: TimelineMediaDownloadState | undefined
+): AvatarThumbnailState | undefined {
+  if (!state) return undefined;
+  if (state.kind === "ready") {
+    return {
+      kind: "ready",
+      source_ref: state.source_ref,
+      width: state.width,
+      height: state.height,
+      mime_type: state.mime_type
+    };
+  }
+  if (state.kind === "pending") {
+    return { kind: "loading", request_id: 0 };
+  }
+  if (state.kind === "failed") {
+    return { kind: "failed", request_id: 0, kind_detail: "network" } as unknown as AvatarThumbnailState;
+  }
+  return { kind: "notRequested" };
+}
+
 /**
- * Renders a Rust-cached image-pack thumbnail for an `mxc://` URI, requesting it
- * on demand through `ImagePacksRuntimeContext` when not yet cached.
+ * Renders a Rust-cached image-pack thumbnail for an `mxc://` URI.
+ *
+ * When `passive` is true (timeline rows under display-demand ownership, #2605),
+ * the component is purely presentational: it never reads the global picker
+ * thumbnail store and never issues automatic `requestThumbnail` calls; it
+ * attaches an `<img>` only when `thumbnailOverride` carries an accepted Ready
+ * publication. Non-row consumers (pickers, composer, settings) pass
+ * `passive={false}` (default) with their own explicit lifetime.
  */
 export function CustomEmojiImage({
   mxcUri,
@@ -205,6 +235,7 @@ export function CustomEmojiImage({
   title,
   className,
   thumbnailOverride,
+  passive = false,
   dataMxEmoticon,
   dataCustomEmojiMxc
 }: {
@@ -213,17 +244,21 @@ export function CustomEmojiImage({
   title?: string;
   className?: string;
   thumbnailOverride?: AvatarThumbnailState;
+  passive?: boolean;
   dataMxEmoticon?: boolean;
   dataCustomEmojiMxc?: boolean;
 }) {
   const { requestThumbnail } = useImagePacksRuntime();
-  const storeThumb = useAppStore(
-    (state) => state.snapshot?.state.domain.image_packs?.thumbnails?.[mxcUri]
+  const storeThumb = useAppStore((state) =>
+    passive ? undefined : state.snapshot?.state.domain.image_packs?.thumbnails?.[mxcUri]
   );
-  const thumbnail = thumbnailOverride ?? storeThumb;
+  const thumbnail = passive ? thumbnailOverride : (thumbnailOverride ?? storeThumb);
   const requestedRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (passive) {
+      return;
+    }
     if (!mxcUri.startsWith("mxc://")) {
       return;
     }
@@ -238,7 +273,7 @@ export function CustomEmojiImage({
     }
     requestedRef.current = mxcUri;
     requestThumbnail(mxcUri);
-  }, [mxcUri, requestThumbnail, thumbnail]);
+  }, [mxcUri, passive, requestThumbnail, thumbnail]);
 
   const sourceUrl =
     thumbnail?.kind === "ready"

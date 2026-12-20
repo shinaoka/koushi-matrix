@@ -1666,10 +1666,24 @@ pub async fn hold_downloaded_media(
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        koushi_core::timeline::acquire_media_cache_lease(&cache_root, &source_ref)
+        match koushi_core::timeline::try_acquire_media_cache_lease(&cache_root, &source_ref, 0) {
+            Ok(id) => Ok(Some(id)),
+            Err(koushi_core::timeline::MediaCacheLeaseError::Missing) => Ok(None),
+            Err(koushi_core::timeline::MediaCacheLeaseError::Capacity) => {
+                Err("lease_capacity".to_owned())
+            }
+            Err(koushi_core::timeline::MediaCacheLeaseError::InvalidOrExpired) => Ok(None),
+        }
     })
     .await
-    .map_err(|error| format!("media hold failed: {error}"))
+    .map_err(|error| format!("media hold failed: {error}"))?
+}
+
+/// #2605: renew a live external reader's lease before its 30-minute inactivity
+/// expiry (10-minute heartbeat).
+#[tauri::command]
+pub async fn renew_downloaded_media_lease(lease_id: u64) -> Result<bool, String> {
+    Ok(koushi_core::timeline::renew_media_cache_lease(lease_id, 0).is_ok())
 }
 
 /// #2509: release a lease from `hold_downloaded_media`. An unknown or already

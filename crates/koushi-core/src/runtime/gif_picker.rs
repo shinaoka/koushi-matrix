@@ -223,11 +223,15 @@ impl AppActor {
             self.handle_ui_event_effects(&effects).await;
             return !effects.is_empty();
         }
-        if matches!(
-            self.state.gif_picker.media_cache.get(&url),
-            Some(GifRemoteMediaState::Pending | GifRemoteMediaState::Ready { .. })
-        ) {
-            return false;
+        match self.state.gif_picker.media_cache.get(&url) {
+            Some(GifRemoteMediaState::Pending) => return false,
+            Some(GifRemoteMediaState::Ready { source_ref, .. })
+                if lookup_renderable_thumbnail(source_ref).is_some() =>
+            {
+                return false;
+            }
+            // Stale Ready whose backing bytes were evicted: fall through and refill (#2605).
+            _ => {}
         }
 
         // Instant hit if already present in Rust's bounded thumbnail cache.

@@ -2140,11 +2140,22 @@ fn subspaces_on_the_flat_rail_sort_by_their_own_order() {
 #[path = "tests/room_mark_all_as_read.rs"]
 mod room_mark_all_as_read;
 
-/// Investigation row "Shared caches" (#2605): image-pack thumbnail metadata
-/// is inserted by MXC with no matching eviction bound here.
+/// Stage B (#2605): idle image-pack thumbnail metadata (`Ready`/`Failed`) is
+/// bounded at 256 entries matching the byte cache cap, separately from live
+/// `Loading` requests.
 #[test]
 fn repro_2605_image_pack_thumbnail_metadata_has_no_matching_eviction() {
     let mut state = ready_state();
+    // Seed 3 live Loading entries; they must not be evicted by idle metadata pressure.
+    for index in 0..3u64 {
+        reduce(
+            &mut state,
+            AppAction::ImagePackThumbnailRequested {
+                request_id: index + 1,
+                mxc_uri: format!("mxc://example.invalid/live-{index}"),
+            },
+        );
+    }
     for index in 0..300u64 {
         reduce(
             &mut state,
@@ -2159,42 +2170,73 @@ fn repro_2605_image_pack_thumbnail_metadata_has_no_matching_eviction() {
             },
         );
     }
-    assert_eq!(
-        state.image_packs.thumbnails.len(),
-        300,
-        "current behavior: metadata grows without a 256-entry matching eviction"
-    );
+    let idle = state
+        .image_packs
+        .thumbnails
+        .values()
+        .filter(|entry| !matches!(entry, AvatarThumbnailState::Loading { .. }))
+        .count();
+    let live = state
+        .image_packs
+        .thumbnails
+        .values()
+        .filter(|entry| matches!(entry, AvatarThumbnailState::Loading { .. }))
+        .count();
+    assert_eq!(idle, 256, "idle image-pack metadata is capped at 256");
+    assert_eq!(live, 3, "live Loading requests stay separate from idle cap");
 }
 
-/// Investigation row "Shared caches" (#2605): the reducer bounds GIF metadata
-/// by its own 128-entry cap, evicting by insertion order. This test covers only
-/// the reducer side; that the byte cache evicts independently and a `Ready`
-/// record outlives its bytes is `renderable_thumbnail/tests.rs`
-/// `repro_2605_ready_gif_metadata_outlives_its_evicted_bytes` in koushi-core.
+/// Stage B (#2605): idle GIF metadata (`Ready`/`Failed`) is bounded at 128
+/// entries separately from live `Pending` requests.
 #[test]
 fn repro_2605_gif_metadata_reducer_caps_itself_at_128_entries() {
     assert_eq!(crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES, 128);
     let mut state = ready_state();
     state.settings.values.gif_picker.enabled = true;
+    // Live Pending requests stay outside the idle metadata bound.
+    reduce(
+        &mut state,
+        AppAction::GifRemoteMediaRequested {
+            url: "https://provider.example.invalid/pending-live.gif".to_owned(),
+        },
+    );
     for index in 0..=crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES {
         reduce(
             &mut state,
             AppAction::GifRemoteMediaUpdated {
                 url: format!("https://provider.example.invalid/gif-{index}.gif"),
-                media_state: crate::GifRemoteMediaState::Pending,
+                media_state: crate::GifRemoteMediaState::Ready {
+                    source_ref: format!("gif-remote/{index:016x}"),
+                    width: Some(64),
+                    height: Some(64),
+                    byte_count: 1024,
+                },
             },
         );
     }
+    let idle = state
+        .gif_picker
+        .media_cache
+        .values()
+        .filter(|entry| !matches!(entry, crate::GifRemoteMediaState::Pending))
+        .count();
     assert_eq!(
-        state.gif_picker.media_cache.len(),
+        idle,
         crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES,
-        "the reducer caps metadata at 128 entries on its own"
+        "idle GIF metadata caps at 128 entries"
+    );
+    assert!(
+        state
+            .gif_picker
+            .media_cache
+            .contains_key("https://provider.example.invalid/pending-live.gif"),
+        "live Pending request is preserved separately from idle cap"
     );
     assert!(
         !state
             .gif_picker
             .media_cache
             .contains_key("https://provider.example.invalid/gif-0.gif"),
-        "the oldest metadata entry was evicted by insertion order"
+        "oldest idle metadata entry was evicted"
     );
 }

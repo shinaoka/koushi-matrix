@@ -264,6 +264,38 @@ pub(crate) fn handle_mutation_failed(
     changed()
 }
 
+/// Maximum idle (`Ready` / `Failed` / `NotRequested`) image-pack thumbnail
+/// metadata records retained in `AppState`, matching the 256-entry byte cache
+/// cap (#2605). Active `Loading` requests are tracked separately so in-flight
+/// work is never evicted by idle metadata pressure.
+pub const MAX_IMAGE_PACK_THUMBNAIL_METADATA_ENTRIES: usize = 256;
+
+fn is_live_thumbnail_request(state: &AvatarThumbnailState) -> bool {
+    matches!(state, AvatarThumbnailState::Loading { .. })
+}
+
+fn enforce_thumbnail_metadata_bound(state: &mut AppState) {
+    let mut idle_count = state
+        .image_packs
+        .thumbnails
+        .values()
+        .filter(|entry| !is_live_thumbnail_request(entry))
+        .count();
+    while idle_count > MAX_IMAGE_PACK_THUMBNAIL_METADATA_ENTRIES {
+        let Some(victim) = state
+            .image_packs
+            .thumbnails
+            .iter()
+            .find(|(_, entry)| !is_live_thumbnail_request(entry))
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        state.image_packs.thumbnails.remove(&victim);
+        idle_count -= 1;
+    }
+}
+
 pub(crate) fn handle_thumbnail_requested(
     state: &mut AppState,
     request_id: u64,
@@ -274,7 +306,7 @@ pub(crate) fn handle_thumbnail_requested(
     }
     if matches!(
         state.image_packs.thumbnails.get(&mxc_uri),
-        Some(AvatarThumbnailState::Ready { .. } | AvatarThumbnailState::Loading { .. })
+        Some(AvatarThumbnailState::Loading { .. })
     ) {
         return Vec::new();
     }
@@ -297,5 +329,6 @@ pub(crate) fn handle_thumbnail_updated(
         return Vec::new();
     }
     state.image_packs.thumbnails.insert(mxc_uri, thumbnail);
+    enforce_thumbnail_metadata_bound(state);
     changed()
 }

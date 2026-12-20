@@ -1157,6 +1157,7 @@ fn repro_2605_valid_provider_gif_over_4_mib_is_admitted_and_refused_above_8_mib(
             ViewScope {
                 connection: ConnectionId(1),
                 pane: PaneId(1),
+                surface: crate::display_demand::DisplaySurface::Timeline,
                 timeline: TimelineKey::room(
                     AccountKey("@alice:example.invalid".to_owned()),
                     "!room:example.invalid",

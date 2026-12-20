@@ -1,4 +1,5 @@
 import { observeSettledReplyEnds } from "./timeline/settledReplyVisibility";
+import { useAppStore } from "../domain/appStore";
 import { canRetrySend, isUnsentForDisplay } from "./timeline/sendStateNeeds";
 import { NativeModal } from "./ModalDialog";
 import {
@@ -2849,10 +2850,44 @@ export const TimelineView = memo(function TimelineView({
         : roomSignals.receipts_by_event
     : null;
   const displayDemandPort = transport.displayDemand;
+  const gifPickerEnabled = useAppStore(
+    (s) => s.snapshot?.state.domain.settings?.values.gif_picker?.enabled ?? true
+  );
+  const [revealedSpoilersByRow, setRevealedSpoilersByRow] = useState<
+    ReadonlyMap<string, ReadonlySet<string>>
+  >(() => new Map());
+  const onRowSpoilerRevealed = useCallback((rowIdentity: string, spoilerKey: string) => {
+    setRevealedSpoilersByRow((prev) => {
+      const existing = prev.get(rowIdentity);
+      if (existing?.has(spoilerKey)) return prev;
+      const next = new Map(prev);
+      const nextSet = new Set(existing);
+      nextSet.add(spoilerKey);
+      next.set(rowIdentity, nextSet);
+      return next;
+    });
+  }, []);
   // Every automatic resource of a measured row leaves with that row.
-  const displaySlots = useMemo(() => collectDisplaySlots(
-    displayRows, composerQuote, enableAvatarThumbnailDownloads, profileUsers, scopedReceiptsByEvent
-  ), [composerQuote, displayRows, enableAvatarThumbnailDownloads, profileUsers, scopedReceiptsByEvent]);
+  const displaySlots = useMemo(
+    () =>
+      collectDisplaySlots(
+        displayRows,
+        composerQuote,
+        enableAvatarThumbnailDownloads,
+        profileUsers,
+        scopedReceiptsByEvent,
+        { gifPickerEnabled, revealedSpoilersByRow }
+      ),
+    [
+      composerQuote,
+      displayRows,
+      enableAvatarThumbnailDownloads,
+      gifPickerEnabled,
+      profileUsers,
+      revealedSpoilersByRow,
+      scopedReceiptsByEvent
+    ]
+  );
   useEffect(() => {
     const active = displayDemandPort ? [] : displaySlots
       .filter(({ purpose }) => purpose === "inlineMedia" || purpose === "filePreview")
@@ -2926,6 +2961,55 @@ export const TimelineView = memo(function TimelineView({
     onComposerGrant?.(grantedComposerId);
     return () => onComposerGrant?.(null);
   }, [grantedComposerId, onComposerGrant]);
+
+  // #2605: Bind the active MediaViewer selection to an explicit MediaHandle in
+  // Core's display-demand ledger. Row exit never releases the handle; selection
+  // change or viewer close releases it, and a late acquisition after close is
+  // released immediately.
+  const activeViewerEventId = mediaViewer?.eventId ?? null;
+  useEffect(() => {
+    if (!displayDemandPort || !activeViewerEventId) {
+      return;
+    }
+    let closed = false;
+    let openedHandle: string | null = null;
+    const view = displayDemandClient?.currentView() ?? null;
+    const rowAttachment = view
+      ? displayDemandClient?.attachmentOf(activeViewerEventId, "inline") ?? null
+      : null;
+    const matchingRow = visibleRowsById.get(activeViewerEventId)?.item;
+    const sourceRevision = matchingRow?.media?.source_revision ?? 0;
+    const origin =
+      view && rowAttachment
+        ? ({
+            kind: "row",
+            view,
+            slot: { row: activeViewerEventId, slot: "inline" },
+            attachment: rowAttachment
+          } as const)
+        : ({ kind: "explicit" } as const);
+    void displayDemandPort
+      .openMediaHandle({
+        origin,
+        source_event_id: activeViewerEventId,
+        source_revision: String(sourceRevision)
+      })
+      .then((outcome) => {
+        if (outcome.kind !== "handle") return;
+        if (closed) {
+          void displayDemandPort.closeMediaHandle({ handle: outcome.handle }).catch(() => undefined);
+          return;
+        }
+        openedHandle = outcome.handle;
+      })
+      .catch(() => undefined);
+    return () => {
+      closed = true;
+      if (openedHandle !== null) {
+        void displayDemandPort.closeMediaHandle({ handle: openedHandle }).catch(() => undefined);
+      }
+    };
+  }, [activeViewerEventId, displayDemandClient, displayDemandPort]);
   const latestReadableEventId = latestEventBackedItemId(items);
   const latestViewportEventId = visibleRows.at(-1)?.activity_event_id ?? null;
   useEffect(() => {
@@ -5057,6 +5141,7 @@ export const TimelineView = memo(function TimelineView({
                 historyKeyRecovery={historyKeyRecovery}
                 displayActive={measuredVisibleIds.has(row.row_id)}
                 displayMedia={granted}
+                onSpoilerRevealed={onRowSpoilerRevealed}
                 onOpenAliasDialog={onSetLocalUserAlias ? openAliasDialog : undefined}
                 onOpenMediaViewer={openMediaViewer}
                 onSaveMediaFile={transport.saveMediaFile}

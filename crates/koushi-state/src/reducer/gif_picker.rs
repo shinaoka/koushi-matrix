@@ -252,15 +252,15 @@ pub(crate) fn handle_remote_media_requested(state: &mut AppState, url: String) -
     }
     if matches!(
         state.gif_picker.media_cache.get(&url),
-        Some(GifRemoteMediaState::Pending | GifRemoteMediaState::Ready { .. })
+        Some(GifRemoteMediaState::Pending)
     ) {
         return Vec::new();
     }
-    enforce_media_cache_bound(state);
     state
         .gif_picker
         .media_cache
         .insert(url, GifRemoteMediaState::Pending);
+    enforce_media_cache_bound(state);
     vec![AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)]
 }
 
@@ -275,18 +275,31 @@ pub(crate) fn handle_remote_media_updated(
     if state.gif_picker.media_cache.get(&url) == Some(&media_state) {
         return Vec::new();
     }
-    if !state.gif_picker.media_cache.contains_key(&url) {
-        enforce_media_cache_bound(state);
-    }
     state.gif_picker.media_cache.insert(url, media_state);
+    enforce_media_cache_bound(state);
     vec![AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)]
 }
 
 fn enforce_media_cache_bound(state: &mut AppState) {
-    while state.gif_picker.media_cache.len() >= MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES {
-        let Some(first_key) = state.gif_picker.media_cache.keys().next().cloned() else {
+    // Bound idle (`Ready` / `Failed`) metadata separately from live `Pending`
+    // requests so in-flight work is never evicted by idle metadata pressure (#2605).
+    let mut idle_count = state
+        .gif_picker
+        .media_cache
+        .values()
+        .filter(|entry| !matches!(entry, GifRemoteMediaState::Pending))
+        .count();
+    while idle_count > MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES {
+        let Some(first_key) = state
+            .gif_picker
+            .media_cache
+            .iter()
+            .find(|(_, entry)| !matches!(entry, GifRemoteMediaState::Pending))
+            .map(|(key, _)| key.clone())
+        else {
             break;
         };
         state.gif_picker.media_cache.remove(&first_key);
+        idle_count -= 1;
     }
 }

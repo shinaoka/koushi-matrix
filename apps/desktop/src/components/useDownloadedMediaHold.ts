@@ -1,14 +1,17 @@
 import { useEffect, useRef } from "react";
 
-import { holdDownloadedMedia, releaseDownloadedMedia } from "../backend/linkMediaRuntime";
+import { MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS } from "../backend/linkMediaPort";
+import {
+  holdDownloadedMedia,
+  releaseDownloadedMedia,
+  renewDownloadedMediaLease
+} from "../backend/linkMediaRuntime";
 
 /**
- * #2509: keep `sourceRef` in Core's byte-budgeted media cache for as long as
- * the calling component shows it. Core releases the handoff pin after
- * publication. A consumer such as the media
- * viewer player that issues range requests holds its own lease,
- * released when the source changes or the component unmounts. A hold that
- * resolves after the release point is released immediately.
+ * #2509/#2605: keep `sourceRef` in Core's byte-budgeted media cache for as long
+ * as the calling external reader shows it. Renews on the frozen 10-minute
+ * heartbeat before the 30-minute inactivity expiry, stops renewal immediately
+ * on local release, and releases late acquisitions immediately.
  */
 export function useDownloadedMediaHold(
   sourceRef: string | null,
@@ -22,6 +25,8 @@ export function useDownloadedMediaHold(
     }
     let released = false;
     let leaseId: number | null = null;
+    let renewTimer: ReturnType<typeof setInterval> | null = null;
+
     void holdDownloadedMedia(sourceRef).then((id) => {
       if (id === undefined) return;
       if (id === null) {
@@ -32,10 +37,18 @@ export function useDownloadedMediaHold(
         void releaseDownloadedMedia(id);
       } else {
         leaseId = id;
+        renewTimer = globalThis.setInterval(() => {
+          if (released || leaseId === null) return;
+          void renewDownloadedMediaLease(leaseId);
+        }, MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
       }
     });
     return () => {
       released = true;
+      if (renewTimer !== null) {
+        globalThis.clearInterval(renewTimer);
+        renewTimer = null;
+      }
       if (leaseId !== null) {
         void releaseDownloadedMedia(leaseId);
       }

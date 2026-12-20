@@ -155,8 +155,28 @@ export interface LinkMediaPort {
    * lease id, `null` for a cache miss, or `undefined` if the cache cannot be queried.
    */
   holdDownloadedMedia(sourceRef: string, accountTabId?: string): Promise<number | null | undefined>;
+  /**
+   * #2605: renew a live external reader's lease on the 10-minute heartbeat
+   * before its 30-minute inactivity expiry.
+   */
+  renewDownloadedMediaLease?(leaseId: number): Promise<boolean>;
   /** #2509: release a lease from `holdDownloadedMedia`. */
   releaseDownloadedMedia(leaseId: number): Promise<void>;
+}
+
+/** #2605: heartbeat interval matching `MEDIA_CACHE_LEASE_RENEW_INTERVAL` (10 min). */
+export const MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS = 10 * 60 * 1000;
+
+/** #2605: typed refusal when all 64 platform leases are live. */
+export const MEDIA_LEASE_CAPACITY_ERROR = "lease_capacity";
+
+/** True when `sourceRef` names a thumbnail/preview rather than an original download (#2605). */
+export function isPreviewMediaSourceRef(sourceRef: string): boolean {
+  if (/^(?:avatar|link-preview|image-pack|gif-remote)\//.test(sourceRef)) {
+    return true;
+  }
+  const match = DOWNLOAD_SOURCE_REF.exec(sourceRef);
+  return Boolean(match && match[3]);
 }
 
 /** One quotable rendered block extracted by Core from a Markdown document (#2097). */

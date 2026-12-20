@@ -9,6 +9,8 @@ import type {
   TimelineFormattedBodyDto
 } from "../linkMediaPort";
 import {
+  isPreviewMediaSourceRef,
+  MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS,
   MEDIA_PLAYER_TOO_LARGE_ERROR,
   MediaPlayerTooLargeError,
   renderableMediaDownloadSourceUrl,
@@ -108,14 +110,38 @@ export const tauriLinkMediaPort: LinkMediaPort = {
     if (accountTabId !== undefined && !isRendererSelectedAccountTabId(accountTabId)) {
       throw new Error("account tab is no longer selected");
     }
+    // #2605 AC7: never save a thumbnail/preview ref as the original.
+    if (isPreviewMediaSourceRef(sourceRef)) {
+      throw new Error("cannot save a preview as the original media file");
+    }
     const accountArgs = accountTabId === undefined ? {} : { accountTabId };
-    // #2509: hold the cached file before the dialog opens and until the copy
-    // is done. The row may leave the timeline window (dropping Core's own pin)
-    // while the dialog is open; the lease keeps the budget from evicting it.
-    const leaseId = await invoke<number | null>("hold_downloaded_media", {
-      sourceRef,
-      ...accountArgs
-    }).catch(() => null);
+    // #2509/#2605: hold the cached file BEFORE opening the save dialog and
+    // renew on the 10-minute heartbeat until the copy settles. Never proceed
+    // with an unprotected managed file.
+    const isManagedDownload = sourceRef.startsWith("download/");
+    let leaseId: number | null = null;
+    try {
+      leaseId = await invoke<number | null>("hold_downloaded_media", {
+        sourceRef,
+        ...accountArgs
+      });
+    } catch (error) {
+      if (isManagedDownload) {
+        throw error instanceof Error ? error : new Error(String(error));
+      }
+      leaseId = null;
+    }
+    if (isManagedDownload && typeof leaseId !== "number") {
+      throw new Error("managed media hold could not be acquired");
+    }
+    const renewTimer =
+      typeof leaseId === "number"
+        ? globalThis.setInterval(() => {
+            void invoke<boolean>("renew_downloaded_media_lease", { leaseId }).catch(
+              () => false
+            );
+          }, MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS)
+        : null;
     try {
       const safeFilename = safeDownloadFilename(filename);
       // #1135: Core owns the naming policy, including the generic-upload allowlist,
@@ -146,6 +172,9 @@ export const tauriLinkMediaPort: LinkMediaPort = {
         ...accountArgs
       });
     } finally {
+      if (renewTimer !== null) {
+        globalThis.clearInterval(renewTimer);
+      }
       if (typeof leaseId === "number") {
         await invoke("release_downloaded_media", { leaseId }).catch(() => undefined);
       }
@@ -156,6 +185,9 @@ export const tauriLinkMediaPort: LinkMediaPort = {
       sourceRef,
       ...(accountTabId === undefined ? {} : { accountTabId })
     }).catch(() => undefined);
+  },
+  async renewDownloadedMediaLease(leaseId) {
+    return invoke<boolean>("renew_downloaded_media_lease", { leaseId }).catch(() => false);
   },
   async releaseDownloadedMedia(leaseId) {
     await invoke("release_downloaded_media", { leaseId }).catch(() => undefined);

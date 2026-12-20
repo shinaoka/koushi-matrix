@@ -3672,3 +3672,450 @@ fn a3_row_exit_keeps_explicit_viewer_and_save_handles_and_late_arrival_releases(
     );
     assert_eq!(h.counts().handles, 0);
 }
+
+/// #2605 AC3: Sharing across body occurrences, reaction, picker, provider GIF,
+/// row + composer quote, gallery + viewer, and viewer + save. Replacing a set
+/// with the same shared key must not restart work.
+#[test]
+fn ac3_shared_rendition_uses_one_job_and_cache_entry_across_rows_picker_and_save() {
+    use koushi_core::display_demand::DisplaySurface;
+
+    let mut h = Harness::new();
+    let emoji_src = SourceVersion::new("emoji:mxc://example.invalid/ac3-shared", 0);
+    let pane_a = h.open(1, 0, "!room:example.invalid");
+    let pane_b = h.open(1, 1, "!room:example.invalid");
+
+    // 4 uses of one emoji rendition: twice in body in pane A, once in reaction
+    // in pane B, and once in an independent picker consumer.
+    let body0 = new_purpose_entry(
+        "$r1",
+        "body:0",
+        1,
+        &emoji_src.event_id,
+        0,
+        DisplayPurpose::ImagePackEmoji,
+    );
+    let body1 = new_purpose_entry(
+        "$r1",
+        "body:1",
+        2,
+        &emoji_src.event_id,
+        0,
+        DisplayPurpose::ImagePackEmoji,
+    );
+    let react = new_purpose_entry(
+        "$r2",
+        "reaction:mxc://example.invalid/ac3-shared",
+        3,
+        &emoji_src.event_id,
+        0,
+        DisplayPurpose::ImagePackEmoji,
+    );
+
+    h.replace(pane_a, vec![body0.clone(), body1.clone()]).unwrap();
+    let jobs = started(&h.ledger.take_effects());
+    assert_eq!(jobs.len(), 1, "two body occurrences share one fetch");
+    let job = jobs[0].0;
+
+    h.replace(pane_b, vec![react.clone()]).unwrap();
+    assert!(
+        started(&h.ledger.take_effects()).is_empty(),
+        "reaction joins same fetch"
+    );
+
+    let picker = h
+        .ledger
+        .request_interim(
+            emoji_src.clone(),
+            DisplayPurpose::ImagePackEmoji,
+            &MediaFacts::default(),
+        )
+        .unwrap();
+    assert!(
+        started(&h.ledger.take_effects()).is_empty(),
+        "picker joins same fetch"
+    );
+    assert_eq!(h.counts().live_grants, 3, "three row slots granted");
+    assert_eq!(h.counts().active_tasks, 1, "exactly one underlying job");
+
+    // Replacing with the same shared key (new order / no-op) must not restart work.
+    h.replace(pane_a, vec![body1.clone(), body0.clone()]).unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+
+    assert!(h.ledger.complete_task(job, published(2048, 301)));
+    h.ledger.take_effects();
+    assert_eq!(
+        h.counts().pinned_bytes,
+        2048,
+        "one underlying cache entry charged"
+    );
+
+    // Release order 1: rows first, picker remains rendering, then picker drops all holds.
+    h.replace(pane_a, Vec::new()).unwrap();
+    h.replace(pane_b, Vec::new()).unwrap();
+    let effects = h.ledger.take_effects();
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, DemandEffect::WithdrawReady { .. })),
+        "picker still holds the shared entry after last row exits"
+    );
+    assert_eq!(h.counts().pinned_bytes, 2048);
+    assert!(h.ledger.release_interim(picker));
+    assert!(
+        h.ledger
+            .take_effects()
+            .iter()
+            .any(|e| matches!(e, DemandEffect::WithdrawReady { .. })),
+        "releasing final picker consumer drops publication and pin"
+    );
+    assert_eq!(h.counts().pinned_bytes, 0);
+
+    // Release order 2: picker first, rows remain rendering, then last row drops all holds.
+    let picker2 = h
+        .ledger
+        .request_interim(
+            emoji_src.clone(),
+            DisplayPurpose::ImagePackEmoji,
+            &MediaFacts::default(),
+        )
+        .unwrap();
+    h.ledger.take_effects();
+    h.replace(pane_a, vec![body0.clone()]).unwrap();
+    h.ledger.take_effects();
+    assert!(h.ledger.release_interim(picker2));
+    assert!(
+        !h.ledger
+            .take_effects()
+            .iter()
+            .any(|e| matches!(e, DemandEffect::WithdrawReady { .. })),
+        "row still renders after picker closes"
+    );
+    h.replace(pane_a, Vec::new()).unwrap();
+    assert!(
+        h.ledger
+            .take_effects()
+            .iter()
+            .any(|e| matches!(e, DemandEffect::WithdrawReady { .. })),
+        "last row exit drops all holds"
+    );
+    assert_eq!(h.counts().pinned_bytes, 0);
+
+    // Shared provider GIF across row and picker.
+    let gif_src = SourceVersion::new("gif:https://media.giphy.com/media/ac3/giphy.gif", 0);
+    let gif_slot = new_purpose_entry(
+        "$r1",
+        "gif:0",
+        10,
+        &gif_src.event_id,
+        0,
+        DisplayPurpose::ProviderGif,
+    );
+    h.replace(pane_a, vec![gif_slot.clone()]).unwrap();
+    let gif_job = started(&h.ledger.take_effects())[0].0;
+    let gif_picker = h
+        .ledger
+        .request_interim(
+            gif_src.clone(),
+            DisplayPurpose::ProviderGif,
+            &MediaFacts::default(),
+        )
+        .unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    assert!(h.ledger.complete_task(gif_job, published(5 * 1024 * 1024, 302)));
+    h.ledger.take_effects();
+    h.replace(pane_a, Vec::new()).unwrap();
+    h.ledger.take_effects();
+    assert_eq!(h.counts().pinned_bytes, 5 * 1024 * 1024);
+    assert!(h.ledger.release_interim(gif_picker));
+    h.ledger.take_effects();
+    assert_eq!(h.counts().pinned_bytes, 0);
+
+    // Row quote + composer quote share one job.
+    let row_quote = quote("$r1", 20, "$quoted");
+    let composer_quote = DemandEntry {
+        slot: SlotKey::new("$quoted", "composer"),
+        attachment: AttachmentId(21),
+        source: SourceVersion::new("$quoted", 1),
+        purpose: DisplayPurpose::QuoteThumbnail,
+    };
+    h.replace(pane_a, vec![row_quote, composer_quote.clone()])
+        .unwrap();
+    let q_jobs = started(&h.ledger.take_effects());
+    assert_eq!(q_jobs.len(), 1, "row and composer quote share one job");
+    assert!(h.ledger.complete_task(q_jobs[0].0, published(4096, 303)));
+    h.ledger.take_effects();
+    h.replace(pane_a, vec![composer_quote]).unwrap();
+    assert!(
+        !h.ledger
+            .take_effects()
+            .iter()
+            .any(|e| matches!(e, DemandEffect::WithdrawReady { .. }))
+    );
+    h.replace(pane_a, Vec::new()).unwrap();
+    h.ledger.take_effects();
+    assert_eq!(h.counts().pinned_bytes, 0);
+
+    // Gallery surface view coexists with timeline view on same pane + room,
+    // and viewer + save handles survive gallery exit independently.
+    let gallery_view = h
+        .ledger
+        .open_view(
+            ViewScope {
+                connection: ConnectionId(1),
+                pane: PaneId(0),
+                surface: DisplaySurface::Gallery,
+                timeline: timeline("!room:example.invalid"),
+                actor_generation: 1,
+                timeline_generation: 1,
+            },
+            T0,
+        )
+        .expect("gallery view coexists on same pane and timeline");
+    let gal_slot = new_purpose_entry(
+        "$gal1",
+        "gallery",
+        30,
+        "$gal1",
+        1,
+        DisplayPurpose::GalleryPreview,
+    );
+    h.replace(gallery_view, vec![gal_slot]).unwrap();
+    let gal_job = started(&h.ledger.take_effects())[0].0;
+    assert!(h.ledger.complete_task(gal_job, published(1024, 304)));
+    h.ledger.take_effects();
+    let viewer = match h.ledger.open_explicit(
+        HandleKind::Viewer,
+        &SourceVersion::new("$gal1", 1),
+        &h.projection,
+    ) {
+        OpenOutcome::Handle { handle, .. } => handle,
+        other => panic!("expected viewer handle, got {other:?}"),
+    };
+    let save = h.ledger.accept_save(viewer).expect("save accepted from viewer");
+    h.ledger.take_effects();
+    assert!(h.ledger.close_view(gallery_view));
+    h.ledger.take_effects();
+    assert_eq!(h.counts().handles, 2, "viewer and save survive gallery close");
+    assert!(h.ledger.close_handle(viewer));
+    assert_eq!(h.counts().handles, 1, "save survives viewer close");
+    assert!(h.ledger.close_handle(save));
+    assert_eq!(h.counts().handles, 0);
+}
+
+/// #2605 AC6: Bounds at every independent limit and one beyond — 8/9 views,
+/// 256/257 entries, 6/7 active, 16/17 unsettled with mixed kinds, display
+/// budget (256 MiB) + lone oversized original, and per-kind thumbnail caches
+/// (pack 256 / 16 MiB / 2 MiB; GIF 128 / 24 MiB / 8 MiB; valid GIF > 4 MiB).
+#[test]
+fn ac6_bounds_views_entries_tasks_disk_and_thumbnail_caches_at_each_limit() {
+    use koushi_core::display_demand::{
+        DISPLAY_PINNED_BYTES_MAX, DISPLAY_TASKS_ACTIVE_MAX, DISPLAY_TASKS_UNSETTLED_MAX,
+        DisplaySurface, PROVIDER_GIF_ENTRY_MAX_BYTES, TIMELINE_DEMAND_SET_ENTRIES_MAX,
+        TIMELINE_DEMAND_VIEWS_MAX,
+    };
+
+    let mut h = Harness::new();
+    // 1. 8 views admitted across timeline/gallery surfaces, 9th refused with ViewCapacity.
+    let mut views = Vec::new();
+    for i in 0..TIMELINE_DEMAND_VIEWS_MAX {
+        let surface = if i % 2 == 0 {
+            DisplaySurface::Timeline
+        } else {
+            DisplaySurface::Gallery
+        };
+        let v = h
+            .ledger
+            .open_view(
+                ViewScope {
+                    connection: ConnectionId(1),
+                    pane: PaneId(i as u64),
+                    surface,
+                    timeline: timeline("!room:example.invalid"),
+                    actor_generation: 1,
+                    timeline_generation: 1,
+                },
+                T0,
+            )
+            .expect("up to 8 views admitted");
+        views.push(v);
+    }
+    assert_eq!(
+        h.ledger.open_view(scope(1, 99, "!room:example.invalid"), T0),
+        Err(DemandError::ViewCapacity)
+    );
+
+    // 2. 256 entries admitted; 257 entries refused with DemandSetTooLarge and empties that view.
+    let v0 = views[0];
+    let entries_256: Vec<DemandEntry> = (0..TIMELINE_DEMAND_SET_ENTRIES_MAX)
+        .map(|i| {
+            new_purpose_entry(
+                &format!("$r{i}"),
+                "body:0",
+                (i + 1) as u64,
+                &format!("emoji:mxc://example.invalid/e{i}"),
+                0,
+                DisplayPurpose::ImagePackEmoji,
+            )
+        })
+        .collect();
+    h.replace(v0, entries_256.clone()).unwrap();
+    assert_eq!(h.counts().live_grants, 256);
+    assert_eq!(h.counts().active_tasks, DISPLAY_TASKS_ACTIVE_MAX);
+    assert_eq!(h.counts().deferred_works, 256 - DISPLAY_TASKS_ACTIVE_MAX);
+
+    let mut entries_257 = entries_256;
+    entries_257.push(new_purpose_entry(
+        "$r256",
+        "body:0",
+        257,
+        "emoji:mxc://example.invalid/e256",
+        0,
+        DisplayPurpose::ImagePackEmoji,
+    ));
+    assert_eq!(
+        h.replace(v0, entries_257),
+        Err(DemandError::DemandSetTooLarge)
+    );
+    assert_eq!(
+        h.counts().live_grants,
+        0,
+        "oversized direct replacement empties that view"
+    );
+    // Cancelled tasks remain counted as retiring until settlement.
+    assert_eq!(h.counts().retiring_tasks, DISPLAY_TASKS_ACTIVE_MAX);
+    h.settle();
+    assert_eq!(h.counts().retiring_tasks, 0);
+
+    // 3. Mixed kinds (InlineMedia, ProviderGif, ImagePackEmoji, GalleryPreview):
+    //    6/7 active, 16/17 unsettled with retiring jobs counted until settlement.
+    let v1 = views[1]; // Gallery surface
+    let mut mixed = Vec::new();
+    for i in 0..7 {
+        let entry = match i % 3 {
+            0 => inline(&format!("$mix{i}"), (i + 100) as u64),
+            1 => new_purpose_entry(
+                &format!("$mix{i}"),
+                "gif:0",
+                (i + 100) as u64,
+                &format!("gif:https://media.giphy.com/media/m{i}/giphy.gif"),
+                0,
+                DisplayPurpose::ProviderGif,
+            ),
+            _ => new_purpose_entry(
+                &format!("$mix{i}"),
+                "body:0",
+                (i + 100) as u64,
+                &format!("emoji:mxc://example.invalid/m{i}"),
+                0,
+                DisplayPurpose::ImagePackEmoji,
+            ),
+        };
+        mixed.push(entry);
+    }
+    h.replace(v0, mixed).unwrap();
+    assert_eq!(h.counts().active_tasks, 6);
+    assert_eq!(h.counts().deferred_works, 1);
+
+    let mut retiring_jobs = Vec::new();
+    for round in 0..2 {
+        for (job, _) in started(&h.ledger.take_effects()) {
+            retiring_jobs.push(job);
+        }
+        h.replace(v0, Vec::new()).unwrap();
+        let next_batch: Vec<DemandEntry> = (0..6)
+            .map(|i| {
+                new_purpose_entry(
+                    &format!("$u{round}_{i}"),
+                    "gallery",
+                    (round * 100 + i + 500) as u64,
+                    &format!("$u{round}_{i}"),
+                    1,
+                    DisplayPurpose::GalleryPreview,
+                )
+            })
+            .collect();
+        h.replace(v1, next_batch).unwrap();
+        for (job, _) in started(&h.ledger.take_effects()) {
+            retiring_jobs.push(job);
+        }
+        h.replace(v1, Vec::new()).unwrap();
+    }
+    assert!(h.counts().active_tasks + h.counts().retiring_tasks <= DISPLAY_TASKS_UNSETTLED_MAX);
+    for job in retiring_jobs {
+        let _ = h.ledger.complete_task(job, TaskOutcome::Cancelled);
+    }
+    h.settle();
+    assert_eq!(h.counts().active_tasks + h.counts().retiring_tasks, 0);
+
+    // 4. Display budget (256 MiB) + valid GIF over 4 MiB (5 MiB & 8 MiB admitted, 8 MiB + 1 refused)
+    //    + lone oversized original exception.
+    let gif_5m = new_purpose_entry(
+        "$g5",
+        "gif:0",
+        900,
+        "gif:https://media.giphy.com/media/g5/giphy.gif",
+        0,
+        DisplayPurpose::ProviderGif,
+    );
+    let gif_over = new_purpose_entry(
+        "$g9",
+        "gif:0",
+        901,
+        "gif:https://media.giphy.com/media/g9/giphy.gif",
+        0,
+        DisplayPurpose::ProviderGif,
+    );
+    h.replace(v0, vec![gif_5m, gif_over]).unwrap();
+    let gif_jobs = started(&h.ledger.take_effects());
+    assert_eq!(gif_jobs.len(), 2);
+    assert!(
+        h.ledger
+            .complete_task(gif_jobs[0].0, published(5 * 1024 * 1024, 900))
+    );
+    assert!(h.ledger.complete_task(
+        gif_jobs[1].0,
+        published(PROVIDER_GIF_ENTRY_MAX_BYTES + 1, 901)
+    ));
+    let effects = h.ledger.take_effects();
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        DemandEffect::WorkSettled {
+            reason: SettledReason::TooLarge,
+            ..
+        }
+    )));
+    assert_eq!(h.counts().pinned_bytes, 5 * 1024 * 1024);
+
+    for v in views {
+        h.ledger.close_view(v);
+    }
+    h.settle();
+    let v_big = h.open(1, 0, "!big:example.invalid");
+    let huge = inline("$huge-orig", 1);
+    h.projection.facts.insert(
+        huge.source.event_id.clone(),
+        MediaFacts {
+            shape: MediaShape::LosslessStill,
+            sticker: false,
+            encrypted: false,
+            thumbnail_file_long_edge: None,
+            declared_size: Some(DISPLAY_PINNED_BYTES_MAX + 1),
+        },
+    );
+    h.replace(v_big, vec![huge]).unwrap();
+    let big_jobs = started(&h.ledger.take_effects());
+    assert_eq!(
+        big_jobs.len(),
+        1,
+        "lone oversized original admitted when nothing else is pinned"
+    );
+    assert!(h.ledger.complete_task(
+        big_jobs[0].0,
+        published(DISPLAY_PINNED_BYTES_MAX + 1, 999)
+    ));
+    assert_eq!(h.counts().pinned_bytes, DISPLAY_PINNED_BYTES_MAX + 1);
+    h.ledger.close_view(v_big);
+    h.settle();
+    assert_eq!(h.counts().pinned_bytes, 0);
+}

@@ -577,6 +577,7 @@ export function TimelineMediaAttachment({
               width={readyImagePreview.width ?? media.width ?? undefined}
               height={readyImagePreview.height ?? media.height ?? undefined}
               byteSize={media.size}
+              detached={!displayActive}
               onError={() => {
                 if (imageAttemptKey !== null) {
                   setFailedImageAttemptKey(imageAttemptKey);
@@ -675,6 +676,7 @@ export function TimelineMediaAttachment({
                       width={readyImagePreview.width ?? media.width ?? undefined}
                       height={readyImagePreview.height ?? media.height ?? undefined}
                       byteSize={media.size}
+                      detached={!displayActive}
                       onError={() => {
                         if (imageAttemptKey !== null) {
                           setFailedImageAttemptKey(imageAttemptKey);
