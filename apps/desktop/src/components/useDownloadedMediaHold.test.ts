@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setRendererSelectedAccountTabId } from "../backend/client";
@@ -14,7 +15,7 @@ import {
   releaseDownloadedMedia,
   renewDownloadedMediaLease
 } from "../backend/linkMediaRuntime";
-import { useDownloadedMediaHold } from "./useDownloadedMediaHold";
+import { isDownloadedMediaHoldUsable, useDownloadedMediaHold } from "./useDownloadedMediaHold";
 
 vi.mock("../backend/linkMediaRuntime", () => ({
   holdDownloadedMedia: vi.fn(async () => 11),
@@ -261,5 +262,59 @@ describe("useDownloadedMediaHold (#2509)", () => {
     expect(result.current).toBe("unmanaged");
     unmount();
     vi.mocked(managesMediaLeases).mockReturnValue(true);
+  });
+
+  it("does not confirm a returning ref with the released lease's status (#2605 review)", async () => {
+    let resolveSecond: (id: number | null) => void = () => undefined;
+    vi.mocked(holdDownloadedMedia)
+      .mockResolvedValueOnce(11)
+      .mockReturnValueOnce(
+        new Promise((done) => {
+          resolveSecond = done;
+        })
+      );
+    // A consumer like the timeline/viewer: mounts the managed URL and starts a
+    // read only on a usable status.
+    const mounted: (string | null)[] = [];
+    const read = vi.fn();
+    const { result, rerender, unmount } = renderHook(
+      ({ sourceRef }: { sourceRef: string | null }) => {
+        const status = useDownloadedMediaHold(sourceRef);
+        const usable = sourceRef !== null && isDownloadedMediaHoldUsable(status);
+        mounted.push(usable ? sourceRef : null);
+        useEffect(() => {
+          if (usable) read(sourceRef);
+        }, [usable, sourceRef]);
+        return status;
+      },
+      { initialProps: { sourceRef: REF as string | null } }
+    );
+    await act(settle);
+    expect(result.current).toBe("held");
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // The attachment leaves the active range: its lease is released.
+    rerender({ sourceRef: null });
+    expect(releaseDownloadedMedia).toHaveBeenCalledWith(11, undefined);
+
+    // It returns while the second hold is deferred.
+    mounted.length = 0;
+    read.mockClear();
+    rerender({ sourceRef: REF });
+    await act(settle);
+    expect(holdDownloadedMedia).toHaveBeenCalledTimes(2);
+    expect(result.current).toBe("pending");
+    expect(mounted.every((src) => src === null)).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveSecond(12);
+      await settle();
+    });
+    expect(result.current).toBe("held");
+    expect(mounted.at(-1)).toBe(REF);
+    expect(read).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(releaseDownloadedMedia).toHaveBeenLastCalledWith(12, undefined);
   });
 });

@@ -216,6 +216,12 @@ export const tauriLinkMediaPort: LinkMediaPort = {
       if (holdLost || (isManagedDownload && typeof leaseId !== "number")) {
         throw new Error("managed media hold was lost before the copy");
       }
+      // #2605 review: the native copy resolves the explicitly supplied tab and
+      // does not repeat the selection check, so a tab switch while recovery
+      // was awaited must stop the copy here, immediately before dispatch.
+      if (accountTabId !== undefined && !isRendererSelectedAccountTabId(accountTabId)) {
+        throw new Error("account tab is no longer selected");
+      }
       await invoke("save_downloaded_media", {
         sourceRef,
         destinationPath: selected,

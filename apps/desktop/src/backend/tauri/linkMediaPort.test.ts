@@ -672,4 +672,51 @@ describe("Tauri link/media port", () => {
       });
     }
   });
+
+  it("rechecks the selected tab after deferred recovery, immediately before the copy (#2605 review)", async () => {
+    vi.useFakeTimers();
+    const accountTabId = "account:alice";
+    setRendererSelectedAccountTabId(accountTabId);
+    let resolveDialog: (path: string | null) => void = () => undefined;
+    vi.mocked(saveDialog).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDialog = resolve;
+        })
+    );
+    let resolveRehold: (lease: number | null) => void = () => undefined;
+    let holdAttempt = 0;
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "hold_downloaded_media") {
+        holdAttempt += 1;
+        if (holdAttempt === 1) return 42;
+        return new Promise<number | null>((resolve) => {
+          resolveRehold = resolve;
+        });
+      }
+      if (command === "default_media_save_path") return "/downloads/default.png";
+      if (command === "renew_downloaded_media_lease") throw new Error("ipc timeout");
+      return undefined;
+    });
+
+    const settled = expect(
+      tauriLinkMediaPort.saveMediaFile(DOWNLOAD_REF, "media.png", null, accountTabId)
+    ).rejects.toThrow("account tab is no longer selected");
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(holdAttempt).toBe(2);
+
+    // Accept Save while recovery is pending, then switch tabs before it settles.
+    resolveDialog("/downloads/chosen.png");
+    await vi.advanceTimersByTimeAsync(0);
+    setRendererSelectedAccountTabId("account:bob");
+    resolveRehold(77);
+    await settled;
+
+    expect(invoke).not.toHaveBeenCalledWith("save_downloaded_media", expect.anything());
+    // The replacement lease is still released for the original tab.
+    expect(invoke).toHaveBeenLastCalledWith("release_downloaded_media", {
+      leaseId: 77,
+      accountTabId
+    });
+  });
 });

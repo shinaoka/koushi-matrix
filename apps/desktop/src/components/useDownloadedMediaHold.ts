@@ -46,9 +46,15 @@ export function useDownloadedMediaHold(
 ): DownloadedMediaHoldStatus {
   const missing = useRef(onMissing);
   missing.current = onMissing;
-  const [hold, setHold] = useState<{ ref: string; status: DownloadedMediaHoldStatus } | null>(
-    null
-  );
+  // #2605 review: a reported status belongs to one acquisition, not just to
+  // a ref string. Each effect run takes a fresh token and its cleanup retires
+  // it, so a status reported for a released acquisition (A -> null -> A
+  // without unmounting) never confirms the next acquisition of the same ref.
+  const activeAcquisition = useRef<{ ref: string } | null>(null);
+  const [hold, setHold] = useState<{
+    acquisition: { ref: string };
+    status: DownloadedMediaHoldStatus;
+  } | null>(null);
   const managed = sourceRef !== null && sourceRef.startsWith("download/");
   useEffect(() => {
     if (!sourceRef || !sourceRef.startsWith("download/")) {
@@ -56,9 +62,11 @@ export function useDownloadedMediaHold(
     }
     const ref = sourceRef;
     const accountTabId = rendererSelectedAccountTabId() ?? undefined;
+    const acquisition = { ref };
+    activeAcquisition.current = acquisition;
     let released = false;
     function report(status: DownloadedMediaHoldStatus): void {
-      if (!released) setHold({ ref, status });
+      if (!released) setHold({ acquisition, status });
     }
     report("pending");
     let leaseId: number | null = null;
@@ -121,6 +129,7 @@ export function useDownloadedMediaHold(
       .then((id) => adopt(id, false));
     return () => {
       released = true;
+      if (activeAcquisition.current === acquisition) activeAcquisition.current = null;
       stopRenewal();
       if (leaseId !== null) {
         void releaseDownloadedMedia(leaseId, accountTabId);
@@ -130,6 +139,14 @@ export function useDownloadedMediaHold(
   }, [sourceRef]);
   // The browser shell has no lease port: its sources mount as before.
   if (!managed || !managesMediaLeases()) return "unmanaged";
-  // Until this ref's own hold reports, nothing is confirmed for it.
-  return hold?.ref === sourceRef ? hold.status : "pending";
+  // Until the current acquisition's own hold reports, nothing is confirmed:
+  // a render before its effect ran (a new or returning ref) sees no active
+  // acquisition, or a stale one, and stays pending.
+  // A render for a new ref before the old cleanup ran still sees the old
+  // acquisition active, so the ref is checked as well.
+  return hold !== null &&
+    hold.acquisition === activeAcquisition.current &&
+    hold.acquisition.ref === sourceRef
+    ? hold.status
+    : "pending";
 }
