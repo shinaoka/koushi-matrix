@@ -361,9 +361,7 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
         AttachmentId, DemandEntry, DemandSourceValidator, DisplayPurpose, SlotKey, SourceValidity,
         SourceVersion, display_source_revision,
     };
-    use koushi_protocol::event::{
-        ReactionGroup, TimelineFormattedBody, TimelineRemoteGif,
-    };
+    use koushi_protocol::event::{ReactionGroup, TimelineFormattedBody, TimelineRemoteGif};
     use koushi_protocol::state_update::VersionedAppStateSnapshot;
     use koushi_state::{
         AppState, GifProviderKind, ReplyQuoteFormattedBody, TimelineMediaGalleryItem,
@@ -403,8 +401,10 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
             },
         }],
     );
-    let (snapshots_tx, snapshots_rx) =
-        tokio::sync::watch::channel(VersionedAppStateSnapshot { generation: 1, state });
+    let (snapshots_tx, snapshots_rx) = tokio::sync::watch::channel(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
     h.core.mirror.snapshots = Some(snapshots_rx);
 
     let emoji_html = format!(
@@ -418,12 +418,11 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
         plain_text: ":a: :a:".to_owned(),
         code_blocks: Vec::new(),
     });
-    row.reply_quote.as_mut().expect("quote fixture").formatted =
-        Some(ReplyQuoteFormattedBody {
-            html: format!("<img data-mx-emoticon src=\"{EMOJI}\" alt=\":a:\">"),
-            plain_text: ":a:".to_owned(),
-            code_blocks: Vec::new(),
-        });
+    row.reply_quote.as_mut().expect("quote fixture").formatted = Some(ReplyQuoteFormattedBody {
+        html: format!("<img data-mx-emoticon src=\"{EMOJI}\" alt=\":a:\">"),
+        plain_text: ":a:".to_owned(),
+        code_blocks: Vec::new(),
+    });
     row.remote_gifs = vec![TimelineRemoteGif {
         url: GIF_URL.to_owned(),
         provider: GifProviderKind::Giphy,
@@ -637,11 +636,13 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
 fn a3_explicit_handles_are_independent_consumers_and_view_exit_does_not_release_them() {
     let mut h = Harness::new();
     let view = h.open(1, T0);
-    let mut open = || h.core.open_handle(wire::OpenMediaHandle {
-        origin: wire::MediaHandleOrigin::Explicit,
-        source_event_id: "$img".into(),
-        source_revision: REV,
-    });
+    let mut open = || {
+        h.core.open_handle(wire::OpenMediaHandle {
+            origin: wire::MediaHandleOrigin::Explicit,
+            source_event_id: "$img".into(),
+            source_revision: REV,
+        })
+    };
     let (first, _) = open();
     let (second, _) = open();
     let wire::OpenMediaHandleOutcome::Handle { handle: first, .. } = first else {
@@ -652,9 +653,8 @@ fn a3_explicit_handles_are_independent_consumers_and_view_exit_does_not_release_
     };
     assert_ne!(first, second);
     assert_eq!(h.core.ledger().counts().handles, 2);
-    let first_ledger = crate::display_demand::HandleId(
-        h.core.ledger_id(first.0).expect("handle of this session"),
-    );
+    let first_ledger =
+        crate::display_demand::HandleId(h.core.ledger_id(first.0).expect("handle of this session"));
     let second_ledger = crate::display_demand::HandleId(
         h.core.ledger_id(second.0).expect("handle of this session"),
     );
@@ -679,15 +679,17 @@ fn a3_explicit_handles_are_independent_consumers_and_view_exit_does_not_release_
     // A late acquisition for the closed handle is released on arrival and
     // never marks it acquired again.
     let source = crate::display_demand::SourceVersion::new("$img", REV);
+    assert!(!h.core.ledger_mut().original_settled(first_ledger, &source));
     assert!(
-        !h.core
+        h.core
             .ledger_mut()
-            .original_settled(first_ledger, &source)
+            .take_effects()
+            .iter()
+            .any(|effect| matches!(
+                effect,
+                crate::display_demand::DemandEffect::ReleaseLateAcquisition { .. }
+            ))
     );
-    assert!(h.core.ledger_mut().take_effects().iter().any(|effect| matches!(
-        effect,
-        crate::display_demand::DemandEffect::ReleaseLateAcquisition { .. }
-    )));
 
     let (closed, _) = h.core.close_handle(second);
     assert!(closed);

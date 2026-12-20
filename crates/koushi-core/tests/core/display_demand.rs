@@ -3229,10 +3229,14 @@ fn a1_provider_gif_admits_five_and_eight_mib_and_refuses_over_eight_mib() {
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].1.rendition, Rendition::GifRemote);
     assert!(h.ledger.complete_task(starts[0].0, published(5 * MIB, 1)));
-    assert!(h.ledger.take_effects().contains(&DemandEffect::ReadyPublished {
-        work: work(&five),
-        from_cache: false,
-    }));
+    assert!(
+        h.ledger
+            .take_effects()
+            .contains(&DemandEffect::ReadyPublished {
+                work: work(&five),
+                from_cache: false,
+            })
+    );
     assert!(h.ledger.is_ready(&work(&five)));
     assert_eq!(h.counts().pinned_bytes, 5 * MIB);
 
@@ -3283,9 +3287,14 @@ fn a2_one_emoji_rendition_shares_one_job_across_body_reaction_and_picker() {
     let body1 = entry("$row", "body:1", 2);
     let reaction = entry("$row-b", "reaction:0", 3);
 
-    h.replace(pane_a, vec![body0.clone(), body1.clone()]).unwrap();
+    h.replace(pane_a, vec![body0.clone(), body1.clone()])
+        .unwrap();
     let starts = started(&h.ledger.take_effects());
-    assert_eq!(starts.len(), 1, "two identical body occurrences share one job");
+    assert_eq!(
+        starts.len(),
+        1,
+        "two identical body occurrences share one job"
+    );
     h.replace(pane_b, vec![reaction.clone()]).unwrap();
     assert!(started(&h.ledger.take_effects()).is_empty());
     let picker = h

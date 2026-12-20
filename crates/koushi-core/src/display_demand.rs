@@ -171,12 +171,17 @@ pub enum DisplayPurpose {
     LinkPreview,
     ReceiptImage,
     FilePreview,
-    /// An allowlisted provider GIF projected onto a row.
+    /// An allowlisted provider GIF projected onto a row. Source identity is
+    /// `gif:<url>` at revision 0; the slot is `gif:<occurrence>` within the
+    /// row's projected `remote_gifs`.
     ProviderGif,
     /// A custom emoji occurrence in a formatted body, formatted quote or
-    /// reaction.
+    /// reaction. Source identity is `emoji:<mxc>` at revision 0; the slot is
+    /// `body:<n>`, `quote:<n>` or `reaction:<n>` in occurrence order.
     ImagePackEmoji,
-    /// A preview tile of the room media gallery.
+    /// A preview tile of the room media gallery. Source identity is the
+    /// gallery item's event id and the digest of its projected media source;
+    /// the slot is `gallery`.
     GalleryPreview,
 }
 
