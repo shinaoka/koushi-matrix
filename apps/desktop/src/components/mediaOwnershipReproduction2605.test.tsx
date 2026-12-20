@@ -458,3 +458,363 @@ describe("#2605 stage-0 investigation reproductions", () => {
   });
 
 });
+
+// ---------------------------------------------------------------------------
+// Primary stage-0 reproduction (#2605): one mounted overscan row holding a
+// provider GIF, two identical inline custom emoji, a quoted custom emoji and a
+// custom-emoji reaction, seeded cold and warm as two cases. The display-demand
+// replace acknowledgement is held throughout. The row is scrolled out of the
+// measured viewport without unmounting (it stays in the overscan) and back in.
+// Three ledgers are recorded separately: network/cache requests (the
+// transport/runtime calls that reach Rust), DOM `src` assignments, and the
+// display-demand grant/lease calls (replace entries, media handles).
+// ---------------------------------------------------------------------------
+
+const ROOM = "!room:example.invalid";
+const TARGET = "$primary-target:example.invalid";
+const PRIMARY_ROW_HEIGHT = 60;
+const PRIMARY_ROWS = 20;
+const TARGET_INDEX = 17;
+const VIEWPORT_HEIGHT = 300;
+/**
+ * The live edge, where the room opens: content y [900, 1200), so the target
+ * row (y 1020-1080) is on screen.
+ */
+const SCROLL_IN = PRIMARY_ROWS * PRIMARY_ROW_HEIGHT - VIEWPORT_HEIGHT;
+/**
+ * Content y [600, 900): the target row is below the viewport but inside the
+ * one screen of overscan, so it stays mounted.
+ */
+const SCROLL_OUT = SCROLL_IN - VIEWPORT_HEIGHT;
+const EMOJI_ALT = ":repro:";
+const EMOJI_HTML = `<img data-mx-emoticon src="${EMOJI_MXC}" alt="${EMOJI_ALT}">`;
+
+function primaryRow(): TimelineItem {
+  return {
+    ...message(TARGET, `${EMOJI_ALT} ${EMOJI_ALT} ${PROVIDER_GIF.url}`),
+    formatted: {
+      html: `${EMOJI_HTML} ${EMOJI_HTML}`,
+      plain_text: `${EMOJI_ALT} ${EMOJI_ALT}`,
+      code_blocks: []
+    },
+    in_reply_to_event_id: "$primary-quoted:example.invalid",
+    reply_quote: {
+      event_id: "$primary-quoted:example.invalid",
+      sender: "@bob:example.invalid",
+      sender_label: "Bob",
+      body_preview: EMOJI_ALT,
+      formatted: { html: EMOJI_HTML, plain_text: EMOJI_ALT, code_blocks: [] },
+      media: null,
+      permalink: null,
+      can_open: true,
+      state: "ready"
+    },
+    remote_gifs: [PROVIDER_GIF],
+    reactions: [
+      {
+        key: EMOJI_MXC,
+        count: 1,
+        reacted_by_me: false,
+        my_reaction_event_id: null,
+        sender_preview: []
+      }
+    ]
+  };
+}
+
+async function settlePrimary(): Promise<void> {
+  for (let pass = 0; pass < 4; pass += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  }
+}
+
+async function runPrimaryReproduction(warm: boolean) {
+  const observers = installIntersectionObserver();
+  useAppStore.setState({
+    snapshot: (warm ? warmSnapshot({ gif: true, emoji: true }) : null) as never,
+    stateGeneration: warm ? 1 : 0
+  });
+  const items = Array.from({ length: PRIMARY_ROWS }, (_, index) =>
+    index === TARGET_INDEX
+      ? primaryRow()
+      : message(`$primary-filler-${index}:example.invalid`, `filler ${index}`)
+  );
+  const rects: Record<string, { top: number; height: number }> = {};
+  items.forEach((item, index) => {
+    const id = (item.id as { Event: { event_id: string } }).Event.event_id;
+    rects[id] = { top: index * PRIMARY_ROW_HEIGHT, height: PRIMARY_ROW_HEIGHT };
+  });
+  const containerRef: { current: HTMLElement | null } = { current: null };
+  mockTimelineRects(rects, { top: 0, height: VIEWPORT_HEIGHT }, containerRef);
+  const scrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = () => undefined;
+
+  // Network/cache requests: every call that asks Rust to fetch bytes.
+  const network: string[] = [];
+  const fetchRemoteGifMedia = vi.fn(async (url: string) => {
+    network.push(`gif:${url}`);
+  });
+  const requestThumbnail = vi.fn((mxc: string) => {
+    network.push(`emoji:${mxc}`);
+  });
+  // DOM `src` assignments on <img> elements, in order.
+  const srcAssignments: string[] = [];
+  const setAttribute = Element.prototype.setAttribute;
+  vi.spyOn(Element.prototype, "setAttribute").mockImplementation(function (
+    this: Element,
+    name: string,
+    value: string
+  ) {
+    if (this.tagName === "IMG" && name === "src") {
+      srcAssignments.push(value);
+    }
+    return setAttribute.call(this, name, value);
+  });
+  // Display-demand grant/lease calls, with the replace acknowledgement held.
+  const { port, calls } = fakePort();
+  const heldAcks: Array<() => void> = [];
+  const replaceRequests: ReplaceDisplayDemand[] = [];
+  const replace = port.replace;
+  const handleCalls: string[] = [];
+  const heldPort = {
+    ...port,
+    replace: (request: ReplaceDisplayDemand) =>
+      new Promise<Awaited<ReturnType<typeof replace>>>((resolve, reject) => {
+        replaceRequests.push(request);
+        heldAcks.push(() => void replace(request).then(resolve, reject));
+      }),
+    openMediaHandle: async (...args: Parameters<typeof port.openMediaHandle>) => {
+      handleCalls.push("open");
+      return port.openMediaHandle(...args);
+    },
+    closeMediaHandle: async (...args: Parameters<typeof port.closeMediaHandle>) => {
+      handleCalls.push("close");
+      return port.closeMediaHandle(...args);
+    }
+  };
+  let emit: (payload: CoreEventPayload) => void = () => undefined;
+  const downloadMedia = vi.fn(async () => undefined);
+  const transport = baseTransport({
+    displayDemand: heldPort,
+    downloadMedia,
+    listenCoreEvents(listener) {
+      emit = listener;
+      return () => undefined;
+    }
+  });
+
+  render(
+    <GifPickerRuntimeContext.Provider value={gifRuntime(fetchRemoteGifMedia)}>
+      <ImagePacksRuntimeContext.Provider value={{ requestThumbnail }}>
+        <TimelineView timelineKey={KEY} roomId={ROOM} transport={transport} onReply={vi.fn()} />
+      </ImagePacksRuntimeContext.Provider>
+    </GifPickerRuntimeContext.Provider>
+  );
+  const timeline = await screen.findByTestId("timeline-view");
+  containerRef.current = timeline;
+  Object.defineProperties(timeline, {
+    clientHeight: { value: VIEWPORT_HEIGHT, configurable: true },
+    scrollHeight: { value: PRIMARY_ROWS * PRIMARY_ROW_HEIGHT, configurable: true },
+    scrollTop: { value: SCROLL_IN, writable: true, configurable: true }
+  });
+  act(() =>
+    emit({
+      kind: "Timeline",
+      event: {
+        InitialItems: { request_id: null, key: KEY, generation: 1, items }
+      }
+    })
+  );
+  await settlePrimary();
+  act(() => observers.report(true));
+  await settlePrimary();
+
+  const targetRow = () =>
+    Array.from(document.querySelectorAll("[data-item-id]")).find(
+      (row) => row.getAttribute("data-item-id") === TARGET
+    ) ?? null;
+  const targetSlots = () =>
+    replaceRequests.map((request) =>
+      request.entries
+        .filter((entry) => entry.slot.row === TARGET)
+        .map((entry) => `${entry.purpose}:${entry.slot.slot}`)
+    );
+  const targetImgSources = () =>
+    Array.from(targetRow()?.querySelectorAll("img") ?? []).map((img) => img.getAttribute("src"));
+  const snapshotPhase = () => ({
+    mounted: targetRow() !== null,
+    network: [...network],
+    srcAssignments: [...srcAssignments],
+    attachedSources: targetImgSources(),
+    replaceRequests: replaceRequests.length,
+    acknowledgedReplaces: calls.replaces.length,
+    opens: calls.open,
+    closes: calls.close,
+    scrollTop: containerRef.current?.scrollTop,
+    targetSlots: targetSlots(),
+    handles: [...handleCalls],
+    legacyDownloads: downloadMedia.mock.calls.length
+  });
+  const onScreen = snapshotPhase();
+
+  timeline.scrollTop = SCROLL_OUT;
+  timeline.dispatchEvent(new Event("scroll"));
+  await settlePrimary();
+  act(() => observers.report(false, (target) => targetRow()?.contains(target) ?? false));
+  await settlePrimary();
+  const offScreen = snapshotPhase();
+
+  // Cold case only: Rust completes the requests while the row is outside the
+  // measured viewport (the reducer publishes Ready into both caches).
+  let completedOffScreen: ReturnType<typeof snapshotPhase> | null = null;
+  if (!warm) {
+    act(() => {
+      useAppStore.setState({
+        snapshot: warmSnapshot({ gif: true, emoji: true }) as never,
+        stateGeneration: 1
+      });
+    });
+    await settlePrimary();
+    completedOffScreen = snapshotPhase();
+  }
+
+  timeline.scrollTop = SCROLL_IN;
+  timeline.dispatchEvent(new Event("scroll"));
+  await settlePrimary();
+  act(() => observers.report(true, (target) => targetRow()?.contains(target) ?? false));
+  await settlePrimary();
+  const reEntered = snapshotPhase();
+
+  Element.prototype.scrollIntoView = scrollIntoView;
+  return { onScreen, offScreen, completedOffScreen, reEntered };
+}
+
+const EMOJI_REQUEST = `emoji:${EMOJI_MXC}`;
+const GIF_REQUEST = `gif:${PROVIDER_GIF.url}`;
+/**
+ * Mount order of the row's media requests: the quoted emoji, the two inline
+ * emoji, the provider GIF card, then the reaction chip. Four emoji requests
+ * for one rendition: every `CustomEmojiImage` instance requests on its own.
+ */
+const COLD_MOUNT_REQUESTS = [
+  EMOJI_REQUEST,
+  EMOJI_REQUEST,
+  EMOJI_REQUEST,
+  GIF_REQUEST,
+  EMOJI_REQUEST
+];
+/** Attached `src` of the row's images in DOM order (quote, 2 inline, GIF, reaction). */
+const attached = (gif: string | null) => [
+  EMOJI_SOURCE_REF,
+  EMOJI_SOURCE_REF,
+  EMOJI_SOURCE_REF,
+  gif,
+  EMOJI_SOURCE_REF
+];
+
+describe("#2605 stage-0 primary reproduction: a mounted overscan row", () => {
+  it("cold caches: requests on mount, no withdrawal on exit, and a completion attaches to the offscreen row", async () => {
+    const { onScreen, offScreen, completedOffScreen, reEntered } =
+      await runPrimaryReproduction(false);
+
+    expect(onScreen.mounted && onScreen.scrollTop === SCROLL_IN).toBe(true);
+    // Network/cache requests: one per mounted instance, none through a grant.
+    expect(onScreen.network).toEqual(COLD_MOUNT_REQUESTS);
+    // DOM: nothing is Ready yet, so no source is assigned.
+    expect(onScreen.srcAssignments).toEqual([]);
+    // Grant/lease calls: one replace is in flight (its acknowledgement held)
+    // and it carries no entry for any of the row's five media; no handle.
+    expect(onScreen.replaceRequests).toBe(1);
+    expect(onScreen.acknowledgedReplaces).toBe(0);
+    expect(onScreen.targetSlots).toEqual([[]]);
+    expect(onScreen.handles).toEqual([]);
+    expect(onScreen.legacyDownloads).toBe(0);
+
+    // Scrolled out, still mounted in the overscan.
+    expect(offScreen.mounted && offScreen.scrollTop === SCROLL_OUT).toBe(true);
+    expect(
+      offScreen.network,
+      "current behavior: the exit neither withdraws nor re-issues any request"
+    ).toEqual(COLD_MOUNT_REQUESTS);
+    expect(offScreen.replaceRequests).toBe(1);
+    expect(offScreen.targetSlots).toEqual([[]]);
+    expect(offScreen.handles).toEqual([]);
+
+    // Rust completes while the row is offscreen.
+    expect(completedOffScreen?.mounted).toBe(true);
+    expect(completedOffScreen?.network).toEqual(COLD_MOUNT_REQUESTS);
+    expect(
+      completedOffScreen?.srcAssignments,
+      "current behavior: the completion attaches five sources to a row outside the viewport"
+    ).toEqual(attached(GIF_STILL_URL));
+    expect(completedOffScreen?.attachedSources).toEqual(attached(GIF_STILL_URL));
+    expect(completedOffScreen?.replaceRequests).toBe(1);
+    expect(completedOffScreen?.handles).toEqual([]);
+
+    // Re-entry: no new request; only the GIF switches from still to animated.
+    expect(reEntered.mounted && reEntered.scrollTop === SCROLL_IN).toBe(true);
+    expect(reEntered.network).toEqual(COLD_MOUNT_REQUESTS);
+    expect(reEntered.srcAssignments).toEqual([
+      ...attached(GIF_STILL_URL),
+      GIF_ANIMATED_URL
+    ]);
+    expect(reEntered.attachedSources).toEqual(attached(GIF_ANIMATED_URL));
+    expect(reEntered.replaceRequests).toBe(1);
+    expect(reEntered.acknowledgedReplaces).toBe(0);
+    expect(reEntered.targetSlots).toEqual([[]]);
+    expect(reEntered.handles).toEqual([]);
+    expect(reEntered.legacyDownloads).toBe(0);
+  });
+
+  it("warm caches: no request, sources attached on mount, and the emoji stay attached outside the viewport", async () => {
+    const { onScreen, offScreen, completedOffScreen, reEntered } =
+      await runPrimaryReproduction(true);
+    expect(completedOffScreen).toBeNull();
+
+    expect(onScreen.mounted && onScreen.scrollTop === SCROLL_IN).toBe(true);
+    expect(onScreen.network).toEqual([]);
+    // The GIF mounts paused (its observer has not reported yet) and switches
+    // to the animated source once it reports intersecting.
+    expect(onScreen.srcAssignments).toEqual([
+      ...attached(GIF_STILL_URL),
+      GIF_ANIMATED_URL
+    ]);
+    expect(onScreen.attachedSources).toEqual(attached(GIF_ANIMATED_URL));
+    expect(onScreen.replaceRequests).toBe(1);
+    expect(onScreen.acknowledgedReplaces).toBe(0);
+    expect(onScreen.targetSlots).toEqual([[]]);
+    expect(onScreen.handles).toEqual([]);
+
+    expect(offScreen.mounted && offScreen.scrollTop === SCROLL_OUT).toBe(true);
+    expect(offScreen.network).toEqual([]);
+    // Only the GIF reacts to the exit (animated -> still); no source is
+    // detached and the four emoji keep theirs.
+    expect(offScreen.srcAssignments).toEqual([
+      ...attached(GIF_STILL_URL),
+      GIF_ANIMATED_URL,
+      GIF_STILL_URL
+    ]);
+    expect(
+      offScreen.attachedSources,
+      "current behavior: five sources stay attached to a row outside the viewport"
+    ).toEqual(attached(GIF_STILL_URL));
+    expect(offScreen.replaceRequests).toBe(1);
+    expect(offScreen.handles).toEqual([]);
+
+    expect(reEntered.mounted && reEntered.scrollTop === SCROLL_IN).toBe(true);
+    expect(reEntered.network).toEqual([]);
+    expect(reEntered.srcAssignments).toEqual([
+      ...attached(GIF_STILL_URL),
+      GIF_ANIMATED_URL,
+      GIF_STILL_URL,
+      GIF_ANIMATED_URL
+    ]);
+    expect(reEntered.attachedSources).toEqual(attached(GIF_ANIMATED_URL));
+    expect(reEntered.replaceRequests).toBe(1);
+    expect(reEntered.targetSlots).toEqual([[]]);
+    expect(reEntered.handles).toEqual([]);
+    expect(reEntered.legacyDownloads).toBe(0);
+  });
+});
