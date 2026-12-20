@@ -377,6 +377,8 @@ fn scheduled_thread_message_content_preserves_the_thread_relation() {
         "scheduled thread body".into(),
         Some("$thread-root:example.invalid"),
         koushi_state::ComposerFormattingOptions::default(),
+        &koushi_state::ImagePacksState::default(),
+        "!scheduled:example.invalid",
     )
     .expect("thread content should build");
     let value = serde_json::to_value(content).expect("content should serialize");
@@ -398,6 +400,8 @@ fn scheduled_message_content_follows_the_composer_math_mode() {
         "Energy $E=mc^2$".into(),
         None,
         koushi_state::ComposerFormattingOptions { math_mode: true },
+        &koushi_state::ImagePacksState::default(),
+        "!scheduled:example.invalid",
     )
     .expect("math-enabled content should build");
     let MessageType::Text(text) = &math_on.msgtype else {
@@ -415,6 +419,8 @@ fn scheduled_message_content_follows_the_composer_math_mode() {
         "Energy $E=mc^2$".into(),
         None,
         koushi_state::ComposerFormattingOptions { math_mode: false },
+        &koushi_state::ImagePacksState::default(),
+        "!scheduled:example.invalid",
     )
     .expect("math-disabled content should build");
     let MessageType::Text(text) = &math_off.msgtype else {
@@ -453,8 +459,14 @@ fn scheduled_message_content_matches_immediate_send_for_mention_document() {
         document.clone(),
     )
     .expect("immediate content should build");
-    let scheduled = build_scheduled_message_content(document, None, formatting_options)
-        .expect("scheduled content should build");
+    let scheduled = build_scheduled_message_content(
+        document,
+        None,
+        formatting_options,
+        &koushi_state::ImagePacksState::default(),
+        "!scheduled:example.invalid",
+    )
+    .expect("scheduled content should build");
 
     let immediate_json = serde_json::to_value(immediate).expect("immediate content JSON");
     let scheduled_json = serde_json::to_value(scheduled).expect("scheduled content JSON");
@@ -2997,6 +3009,468 @@ fn scheduled_dispatch_targets_its_origin_session() {
         &origin
     ));
     assert!(!scheduled_dispatch_targets_active_session(None, &origin));
+}
+
+fn image_packs_with_party(usage: koushi_state::ImagePackUsage) -> koushi_state::ImagePacksState {
+    use koushi_state::{ImagePack, ImagePackImage, ImagePackInfo, ImagePackScope, ImagePacksState};
+    use std::collections::BTreeMap;
+
+    let mut images = BTreeMap::new();
+    images.insert(
+        "party".to_owned(),
+        ImagePackImage {
+            url: "mxc://example.invalid/party".to_owned(),
+            body: Some("Party".to_owned()),
+            info: None,
+            usage: vec![usage],
+        },
+    );
+    ImagePacksState {
+        account_pack: Some(ImagePack {
+            scope: ImagePackScope::Account,
+            pack: ImagePackInfo {
+                display_name: Some("User Emotes".to_owned()),
+                avatar_url: None,
+                attribution: None,
+                usage: vec![usage],
+            },
+            images,
+        }),
+        ..ImagePacksState::default()
+    }
+}
+
+/// #2560: scheduled content resolves custom emoji shortcodes with matching
+/// `emoticon` pack images, and leaves them literal without a pack or outside
+/// `emoticon` usage.
+#[test]
+fn scheduled_content_resolves_custom_emoji_only_with_emoticon_pack_image() {
+    use matrix_sdk::ruma::events::room::message::MessageType;
+
+    let formatting = koushi_state::ComposerFormattingOptions::default();
+    let document = koushi_state::ComposerDocument::from_plain_text("Hello :party:");
+
+    let resolved = build_scheduled_message_content(
+        document.clone(),
+        None,
+        formatting,
+        &image_packs_with_party(koushi_state::ImagePackUsage::Emoticon),
+        "!scheduled:example.invalid",
+    )
+    .expect("scheduled content with emoticon pack should build");
+    let MessageType::Text(text) = &resolved.msgtype else {
+        panic!("expected text content");
+    };
+    let formatted = text
+        .formatted
+        .as_ref()
+        .expect("resolved emoji must have formatted html");
+    assert!(
+        formatted.body.contains("data-mx-emoticon"),
+        "formatted={}",
+        formatted.body
+    );
+    assert!(
+        formatted
+            .body
+            .contains("src=\"mxc://example.invalid/party\""),
+        "formatted={}",
+        formatted.body
+    );
+    assert!(
+        formatted.body.contains("alt=\":party:\""),
+        "formatted={}",
+        formatted.body
+    );
+
+    let without_pack = build_scheduled_message_content(
+        document.clone(),
+        None,
+        formatting,
+        &koushi_state::ImagePacksState::default(),
+        "!scheduled:example.invalid",
+    )
+    .expect("scheduled content without packs should build");
+    let MessageType::Text(text) = &without_pack.msgtype else {
+        panic!("expected text content");
+    };
+    assert!(
+        text.formatted
+            .as_ref()
+            .is_none_or(|formatted| !formatted.body.contains("data-mx-emoticon")),
+        "no pack must not resolve the shortcode: {:?}",
+        text.formatted
+    );
+
+    let sticker_only = build_scheduled_message_content(
+        document,
+        None,
+        formatting,
+        &image_packs_with_party(koushi_state::ImagePackUsage::Sticker),
+        "!scheduled:example.invalid",
+    )
+    .expect("scheduled content with sticker-only pack should build");
+    let MessageType::Text(text) = &sticker_only.msgtype else {
+        panic!("expected text content");
+    };
+    assert!(
+        text.formatted
+            .as_ref()
+            .is_none_or(|formatted| !formatted.body.contains("data-mx-emoticon")),
+        "sticker-only usage must not resolve the shortcode: {:?}",
+        text.formatted
+    );
+}
+
+/// #2560: Composer Preview and scheduled content carry the same body and
+/// formatted html for a custom-emoji draft (`docs/help/messaging.md:124-125`).
+#[test]
+fn scheduled_content_matches_composer_preview_with_custom_emoji() {
+    use koushi_protocol::event::ComposerPreview;
+    use matrix_sdk::ruma::events::room::message::MessageType;
+
+    let formatting = koushi_state::ComposerFormattingOptions::default();
+    let document = koushi_state::ComposerDocument::from_plain_text("Hello :party:");
+    let packs = image_packs_with_party(koushi_state::ImagePackUsage::Emoticon);
+    let room_id = "!scheduled:example.invalid";
+
+    let preview = crate::timeline::render_composer_preview_with_packs(
+        document.clone(),
+        formatting,
+        Some(&packs),
+        Some(room_id),
+    );
+    let ComposerPreview::Message {
+        body: preview_body,
+        formatted: preview_formatted,
+        ..
+    } = preview
+    else {
+        panic!("expected a message preview");
+    };
+    let scheduled = build_scheduled_message_content(document, None, formatting, &packs, room_id)
+        .expect("scheduled content should build");
+    let MessageType::Text(text) = &scheduled.msgtype else {
+        panic!("expected text content");
+    };
+    assert_eq!(preview_body.as_deref(), Some(text.body.as_str()));
+    // Preview renders the delivered formatted_body through the timeline's
+    // sanitizer (which normalizes attribute order); compare against that
+    // rendering of the scheduled content.
+    let scheduled_rendered_html = text.formatted.as_ref().map(|formatted| {
+        crate::timeline::html_sanitize::sanitize_matrix_html(&formatted.body, &[])
+    });
+    assert_eq!(
+        preview_formatted.map(|formatted| formatted.html),
+        scheduled_rendered_html
+    );
+    assert!(
+        scheduled_rendered_html
+            .as_deref()
+            .is_some_and(|html| html.contains("data-mx-emoticon")),
+        "the scheduled custom emoji must reach the preview as an emoticon image"
+    );
+}
+
+/// #2560: the server-delayed path resolves custom emoji shortcodes using the
+/// image packs synced to the account actor.
+#[tokio::test]
+async fn server_delayed_schedule_resolves_custom_emoji_shortcodes() {
+    use matrix_sdk::ruma::room_id;
+
+    let server = MatrixMockServer::new().await;
+    server
+        .mock_versions()
+        .with_feature(crate::scheduled_send::MSC4140_FEATURE, true)
+        .with_feature("org.matrix.simplified_msc3575", true)
+        .ok()
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "delay_id": "synthetic-emoji-delay" })),
+        )
+        .mount()
+        .await;
+
+    let account = SessionKeyId {
+        homeserver: server.uri(),
+        user_id: "@schedule-emoji:localhost".to_owned(),
+        device_id: "SCHEDULE-EMOJI".to_owned(),
+    };
+    let client = server.client_builder().build().await;
+    let room = room_id!("!scheduled-emoji:localhost");
+    server.mock_room_state_encryption().plain().mount().await;
+    server.sync_joined_room(&client, room).await;
+    client
+        .reset_supported_versions()
+        .await
+        .expect("reset versions cache");
+    let session = MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: account.homeserver.clone(),
+            user_id: account.user_id.clone(),
+            device_id: account.device_id.clone(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    let credential_dir = tempdir().expect("credential tempdir");
+    let data_dir = tempdir().expect("data tempdir");
+    let registry = Arc::new(ComposerDraftLeaseRegistry::new());
+    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
+        credential_dir.path(),
+        data_dir.path(),
+        registry.clone(),
+    );
+
+    configure_synthetic_oidc_session(
+        &handle,
+        session,
+        RequestId {
+            connection_id: RuntimeConnectionId(65),
+            sequence: 1,
+        },
+    )
+    .await;
+    loop {
+        let actions = recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx).await;
+        if matches!(
+            actions.as_slice(),
+            [AppAction::LoginSucceeded { info, .. }]
+                if info.user_id == account.user_id && info.device_id == account.device_id
+        ) {
+            break;
+        }
+    }
+    assert!(
+        handle
+            .send(AccountMessage::SyncImagePacks(Arc::new(
+                image_packs_with_party(koushi_state::ImagePackUsage::Emoticon),
+            )))
+            .await
+    );
+
+    let request_id = RequestId {
+        connection_id: RuntimeConnectionId(65),
+        sequence: 2,
+    };
+    let scope = crate::composer_draft_lifecycle::ComposerDraftScope {
+        account: account.clone(),
+        target: koushi_state::ComposerTarget::Main {
+            room_id: room.to_string(),
+        },
+    };
+    let renderer_generation = registry
+        .begin_renderer_generation()
+        .expect("begin renderer generation");
+    let lease_id = registry
+        .acquire(renderer_generation, scope.clone())
+        .expect("acquire schedule lease");
+    let command_permit = registry
+        .try_command_permit(renderer_generation, lease_id, &scope)
+        .expect("admit schedule command");
+    registry
+        .release(renderer_generation, lease_id)
+        .expect("release activation after schedule admission");
+    let (rejected_tx, _rejected_rx) = mpsc::unbounded_channel();
+    let forwarded_permit =
+        ForwardedComposerDraftPermit::new(request_id, command_permit, rejected_tx);
+    assert!(
+        handle
+            .send(AccountMessage::ScheduleServerDelayedSend {
+                request_id,
+                expected_account: account.clone(),
+                scheduled_id: "scheduled-server-emoji".to_owned(),
+                room_id: room.to_string(),
+                thread_root_event_id: None,
+                document: "Hello :party:".into(),
+                send_at_ms: crate::time::current_epoch_ms().saturating_add(60_000),
+                draft_revision: 1.into(),
+                composer_permit: forwarded_permit,
+                formatting_options: koushi_state::ComposerFormattingOptions::default(),
+            })
+            .await
+    );
+
+    let created = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let Some(actions) = action_rx.recv().await else {
+                panic!("account actor stopped before answering the schedule command");
+            };
+            for action in &actions {
+                if let AppAction::ScheduledSendCreatedAtRevision { item, .. } = action {
+                    return item.clone();
+                }
+            }
+        }
+    })
+    .await
+    .expect("the schedule command must be answered");
+    assert!(
+        matches!(created.handle, ScheduledSendHandle::Server { .. }),
+        "the delayed path must accept the schedule: {:?}",
+        created.handle
+    );
+
+    let requests = server
+        .server()
+        .received_requests()
+        .await
+        .unwrap_or_default();
+    let delayed = requests
+        .iter()
+        .find(|request| request.url.path().contains("/send/m.room.message/"))
+        .expect("the delayed message request must reach the homeserver");
+    let wire_json: serde_json::Value =
+        serde_json::from_slice(&delayed.body).expect("delayed request body is JSON");
+    assert_eq!(wire_json["body"], "Hello :party:");
+    let formatted = wire_json["formatted_body"]
+        .as_str()
+        .expect("custom emoji must produce formatted_body");
+    assert!(formatted.contains("data-mx-emoticon"), "{formatted}");
+    assert!(
+        formatted.contains("mxc://example.invalid/party"),
+        "{formatted}"
+    );
+
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+/// #2560: the local fallback dispatch path resolves custom emoji shortcodes
+/// using the image packs synced to the account actor.
+#[tokio::test]
+async fn local_fallback_dispatch_resolves_custom_emoji_shortcodes() {
+    use matrix_sdk::ruma::room_id;
+
+    let server = MatrixMockServer::new().await;
+    server
+        .mock_versions()
+        .with_feature("org.matrix.simplified_msc3575", true)
+        .ok()
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "event_id": "$sent-emoji:localhost" })),
+        )
+        .mount()
+        .await;
+
+    let account = SessionKeyId {
+        homeserver: server.uri(),
+        user_id: "@schedule-local-emoji:localhost".to_owned(),
+        device_id: "SCHEDULE-LOCAL-EMOJI".to_owned(),
+    };
+    let client = server.client_builder().build().await;
+    let room = room_id!("!scheduled-local-emoji:localhost");
+    server.mock_room_state_encryption().plain().mount().await;
+    server.sync_joined_room(&client, room).await;
+    let session = MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: account.homeserver.clone(),
+            user_id: account.user_id.clone(),
+            device_id: account.device_id.clone(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    let credential_dir = tempdir().expect("credential tempdir");
+    let data_dir = tempdir().expect("data tempdir");
+    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
+        credential_dir.path(),
+        data_dir.path(),
+        Arc::new(ComposerDraftLeaseRegistry::new()),
+    );
+
+    configure_synthetic_oidc_session(
+        &handle,
+        session,
+        RequestId {
+            connection_id: RuntimeConnectionId(66),
+            sequence: 1,
+        },
+    )
+    .await;
+    loop {
+        let actions = recv_account_action_with_sliding_sync_effects(&handle, &mut action_rx).await;
+        if matches!(
+            actions.as_slice(),
+            [AppAction::LoginSucceeded { info, .. }]
+                if info.user_id == account.user_id && info.device_id == account.device_id
+        ) {
+            break;
+        }
+    }
+    assert!(
+        handle
+            .send(AccountMessage::SyncImagePacks(Arc::new(
+                image_packs_with_party(koushi_state::ImagePackUsage::Emoticon),
+            )))
+            .await
+    );
+
+    assert!(
+        handle
+            .send(AccountMessage::DispatchLocalScheduledSend {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(66),
+                    sequence: 2,
+                },
+                origin_session_key: account.clone(),
+                scheduled_id: "scheduled-local-emoji".to_owned(),
+                room_id: room.to_string(),
+                thread_root_event_id: None,
+                document: "Hello :party:".into(),
+                formatting_options: koushi_state::ComposerFormattingOptions::default(),
+            })
+            .await
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let Some(actions) = action_rx.recv().await else {
+                panic!("account actor stopped before dispatching local emoji");
+            };
+            if actions.iter().any(|action| {
+                matches!(
+                    action,
+                    AppAction::ScheduledSendDispatched { scheduled_id }
+                        if scheduled_id == "scheduled-local-emoji"
+                )
+            }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("local emoji dispatch must complete");
+
+    let requests = server
+        .server()
+        .received_requests()
+        .await
+        .unwrap_or_default();
+    let sent = requests
+        .iter()
+        .find(|request| request.url.path().contains("/send/m.room.message/"))
+        .expect("the local send must reach the mock");
+    let sent_json: serde_json::Value =
+        serde_json::from_slice(&sent.body).expect("send request body is JSON");
+    assert_eq!(sent_json["body"], "Hello :party:");
+    let formatted = sent_json["formatted_body"]
+        .as_str()
+        .expect("custom emoji must produce formatted_body");
+    assert!(formatted.contains("data-mx-emoticon"), "{formatted}");
+    assert!(
+        formatted.contains("mxc://example.invalid/party"),
+        "{formatted}"
+    );
+
+    let _ = handle.send(AccountMessage::Shutdown).await;
 }
 
 async fn configure_synthetic_oidc_session(

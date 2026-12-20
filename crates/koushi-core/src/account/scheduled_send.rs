@@ -13,7 +13,7 @@ use koushi_state::{
 use tokio::sync::mpsc;
 
 use crate::composer_draft_lifecycle::ForwardedComposerDraftPermit;
-use crate::timeline::composer::build_room_message_content_from_composer_document_with_options;
+use crate::timeline::composer::build_room_message_content_from_composer_document_with_packs;
 use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
 use koushi_protocol::ids::RequestId;
 
@@ -69,15 +69,19 @@ fn build_scheduled_message_content(
     document: koushi_state::ComposerDocument,
     thread_root_event_id: Option<&str>,
     formatting_options: koushi_state::ComposerFormattingOptions,
+    image_packs: &koushi_state::ImagePacksState,
+    room_id: &str,
 ) -> Result<matrix_sdk::ruma::events::room::message::RoomMessageEventContent, TimelineFailureKind> {
     use matrix_sdk::ruma::events::{relation::Thread, room::message::Relation};
 
-    // #1348 / #2473: scheduled content is admitted from the composer's own
-    // document and formatting options (math mode, formatted_body, m.mentions),
-    // identically to an immediate send.
-    let mut content = build_room_message_content_from_composer_document_with_options(
+    // #1348 / #2473 / #2560: scheduled content is admitted from the composer's
+    // own document and formatting options (math mode, formatted_body,
+    // m.mentions, custom emoji shortcodes), identically to an immediate send.
+    let mut content = build_room_message_content_from_composer_document_with_packs(
         document,
         formatting_options,
+        Some(image_packs),
+        Some(room_id),
     )?;
     if let Some(root_event_id) = thread_root_event_id {
         let root_event_id = matrix_sdk::ruma::EventId::parse(root_event_id)
@@ -612,6 +616,8 @@ impl AccountActor {
             document,
             thread_root_event_id.as_deref(),
             formatting_options,
+            &self.image_packs,
+            &room_id,
         ) {
             Ok(content) => content,
             Err(kind) => {
@@ -1077,9 +1083,14 @@ impl AccountActor {
         };
 
         let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| ())?;
-        let content =
-            build_scheduled_message_content(document, thread_root_event_id, formatting_options)
-                .map_err(|_| ())?;
+        let content = build_scheduled_message_content(
+            document,
+            thread_root_event_id,
+            formatting_options,
+            &self.image_packs,
+            room_id.as_str(),
+        )
+        .map_err(|_| ())?;
         let request = delayed_message_event::msc4140::Request::new(
             room_id,
             TransactionId::new(),
