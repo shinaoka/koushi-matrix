@@ -32,10 +32,7 @@ use super::super::item_projection::sanitize_matrix_id_for_path;
 use super::super::media_cache_budget;
 use super::super::relay::koushi_timeline_builder;
 use super::super::test_support::{fake_rid, live_tail_test_manager};
-use super::{
-    MediaDownloadOutcome, MediaDownloadReady, REPLY_QUOTE_PREVIEW_SELECTION, ReplyQuoteProbe,
-    managed_media_download_entry,
-};
+use super::{REPLY_QUOTE_PREVIEW_SELECTION, ReplyQuoteProbe, managed_media_download_entry};
 use crate::display_demand::{JobId, TaskOutcome};
 use crate::display_demand_service::{DisplayDemandCore, DisplayExecutorCommand, JobReport};
 use crate::link_preview::LinkPreviewContext;
@@ -591,43 +588,6 @@ impl QuoteFixture {
     }
 }
 
-/// The message a worker sends when its download ends: the late completion of
-/// a worker that already passed its last await (`task`), carrying `bytes`
-/// staged at the quote's managed entry and the pin its consumer would hold.
-async fn worker_completion(
-    fixture: &QuoteFixture,
-    task: u64,
-    source: super::PrivateMediaEntry,
-) -> (TimelineActorMessage, std::path::PathBuf) {
-    let (source_ref, path) = fixture.preview_entry();
-    let pin = media_cache_budget::MediaCachePin::acquire(&path);
-    let ready = MediaDownloadReady {
-        download_state: TimelineMediaDownloadState::Ready {
-            source_ref: source_ref.clone(),
-            width: None,
-            height: None,
-            mime_type: Some("image/png".to_owned()),
-        },
-        source_ref,
-        path: path.clone(),
-        pin,
-        byte_count: 256,
-        mimetype: Some("image/png".to_owned()),
-        width: None,
-        height: None,
-    };
-    (
-        TimelineActorMessage::ReplyQuoteThumbnailFinished {
-            request_id: fake_rid(77),
-            quoted_event_id: IMG.to_owned(),
-            task,
-            source,
-            outcome: MediaDownloadOutcome::Ready(Box::new(ready)),
-        },
-        path,
-    )
-}
-
 fn assert_cleared(probe: &ReplyQuoteProbe, context: &str) {
     assert_eq!(probe.task, None, "{context}: no worker");
     assert_eq!(probe.waiting_tickets, 0, "{context}: no ticket waits");
@@ -1133,7 +1093,17 @@ async fn source_replacement_cancels_pending_download_and_preserves_open_save() {
 
     let mut fixture = QuoteFixture::new().await;
     serve_media(&fixture.server, "v1").await;
-    let mut held_v2 = hold_media(&fixture.server, "v2").await;
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"/(thumbnail|download)/example\.invalid/v2media",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(bytes_of("v2"), "image/png")
+                .set_delay(WAIT),
+        )
+        .mount(fixture.server.server())
+        .await;
     serve_media(&fixture.server, "v3").await;
     let (source_ref, path) = fixture.preview_entry();
     let cache_root = fixture.data_dir.path().join("media-downloads");
@@ -1166,7 +1136,21 @@ async fn source_replacement_cancels_pending_download_and_preserves_open_save() {
     let commands = fixture.show_quote(true).await;
     let job_v2 = QuoteFixture::take_ticket(&commands).expect("v2 starts");
     fixture.deliver(commands).await;
-    held_v2.entered().await;
+    tokio::time::timeout(WAIT, async {
+        while !fixture
+            .server
+            .server()
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|request| request.url.path().contains("v2media"))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("v2 reached HTTP");
     assert!(fixture.probe().await.task.is_some());
     assert!(
         fixture.ready_refs().len() == 1,
@@ -1176,7 +1160,6 @@ async fn source_replacement_cancels_pending_download_and_preserves_open_save() {
 
     // Replace the source while v2 is waiting on HTTP.
     fixture.edit_image("v3").await;
-    held_v2.release();
     let ready_before_v3 = fixture.ready_refs().len();
     let commands = fixture.show_quote(true).await;
     fixture.deliver(commands).await;
