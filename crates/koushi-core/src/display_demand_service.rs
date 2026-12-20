@@ -69,6 +69,12 @@ struct MirrorSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct MirrorGif {
+    url: String,
+    provider: koushi_state::GifProviderKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct MirrorRow {
     row: String,
     redacted: bool,
@@ -78,6 +84,51 @@ struct MirrorRow {
     is_file: bool,
     own: Option<MirrorSource>,
     quote: Option<MirrorSource>,
+    gifs: Vec<MirrorGif>,
+    /// Custom-emoji MXC URIs of the sanitized formatted body in occurrence
+    /// order. Repeated uses stay repeated: each occurrence has its own slot.
+    body_emojis: Vec<String>,
+    /// Custom-emoji MXC URIs of the sanitized formatted quote in occurrence
+    /// order.
+    quote_emojis: Vec<String>,
+    /// Reaction keys in projected order; only `mxc://` keys are custom emoji.
+    reaction_keys: Vec<String>,
+}
+
+/// Custom emoji nodes of a sanitized formatted body, in document order.
+fn custom_emoji_sources(html: &str) -> Vec<String> {
+    use matrix_sdk::ruma::html::NodeRef;
+
+    fn collect(nodes: impl Iterator<Item = NodeRef>, out: &mut Vec<String>) {
+        for node in nodes {
+            if let Some(element) = node.as_element() {
+                if element.name.local.as_ref() == "img" {
+                    let attrs = element.attrs.borrow();
+                    let emoticon = attrs
+                        .iter()
+                        .any(|attr| attr.name.local.as_ref() == "data-mx-emoticon");
+                    let src = attrs
+                        .iter()
+                        .find(|attr| attr.name.local.as_ref() == "src")
+                        .map(|attr| attr.value.to_string());
+                    if emoticon
+                        && let Some(src) = src
+                        && let Ok(src) = koushi_state::validate_mxc_uri(&src)
+                    {
+                        out.push(src);
+                    }
+                    continue;
+                }
+                collect(node.children(), out);
+            }
+        }
+    }
+
+    let sanitized = crate::timeline::html_sanitize::sanitize_matrix_html(html, &[]);
+    let parsed = matrix_sdk::ruma::html::Html::parse(&sanitized);
+    let mut out = Vec::new();
+    collect(parsed.children(), &mut out);
+    out
 }
 
 impl MirrorRow {
@@ -131,6 +182,30 @@ impl MirrorRow {
                 },
             })
         });
+        let gifs = item
+            .remote_gifs
+            .iter()
+            .map(|gif| MirrorGif {
+                url: gif.url.clone(),
+                provider: gif.provider,
+            })
+            .collect();
+        let body_emojis = item
+            .formatted
+            .as_ref()
+            .map(|formatted| custom_emoji_sources(&formatted.html))
+            .unwrap_or_default();
+        let quote_emojis = item
+            .reply_quote
+            .as_ref()
+            .and_then(|quote| quote.formatted.as_ref())
+            .map(|formatted| custom_emoji_sources(&formatted.html))
+            .unwrap_or_default();
+        let reaction_keys = item
+            .reactions
+            .iter()
+            .map(|reaction| reaction.key.clone())
+            .collect();
         Self {
             row: display_row_identity(&item.id),
             redacted: item.is_redacted,
@@ -156,6 +231,10 @@ impl MirrorRow {
 
             own,
             quote,
+            gifs,
+            body_emojis,
+            quote_emojis,
+            reaction_keys,
         }
     }
 }

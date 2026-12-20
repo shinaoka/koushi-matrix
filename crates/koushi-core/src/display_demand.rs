@@ -37,6 +37,11 @@ pub const DISPLAY_TASKS_ACTIVE_MAX: usize = 6;
 pub const DISPLAY_TASKS_UNSETTLED_MAX: usize = 16;
 /// One automatic preview rendition (disk entry, or in-memory read of it).
 pub const DISPLAY_PREVIEW_ENTRY_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// One provider-GIF rendition. Provider GIFs keep their own `GifRemote` cache
+/// class (128 entries / 24 MiB / 8 MiB per entry); they do not inherit the
+/// 4 MiB automatic-preview rule (#2605 stage 0).
+pub const PROVIDER_GIF_ENTRY_MAX_BYTES: u64 =
+    crate::renderable_thumbnail::MAX_GIF_REMOTE_ENTRY_BYTES as u64;
 /// Disk bytes per account pinned by live display grants and by reservations of
 /// active tasks.
 pub const DISPLAY_PINNED_BYTES_MAX: u64 = 256 * 1024 * 1024;
@@ -166,6 +171,13 @@ pub enum DisplayPurpose {
     LinkPreview,
     ReceiptImage,
     FilePreview,
+    /// An allowlisted provider GIF projected onto a row.
+    ProviderGif,
+    /// A custom emoji occurrence in a formatted body, formatted quote or
+    /// reaction.
+    ImagePackEmoji,
+    /// A preview tile of the room media gallery.
+    GalleryPreview,
 }
 
 /// An automatic display rendition, chosen by Core ([`select_rendition`]).
@@ -195,6 +207,8 @@ pub enum Rendition {
     InlineOriginal,
     /// The original used as the quote rendition.
     QuoteOriginal,
+    /// A provider GIF in its own `GifRemote` cache class.
+    GifRemote,
 }
 
 impl Rendition {
@@ -215,6 +229,11 @@ impl Rendition {
 
     pub fn is_quote(self) -> bool {
         matches!(self, Self::QuoteThumbnail | Self::QuoteOriginal)
+    }
+
+    /// A thumbnail-only rendition: it never authorizes an original open.
+    pub fn is_thumbnail_only(self) -> bool {
+        matches!(self, Self::Thumbnail | Self::GifRemote)
     }
 }
 
@@ -315,10 +334,15 @@ impl DisplayPurpose {
     /// (a lossy plaintext still image). Core picks with [`select_rendition`].
     pub fn rendition(self) -> Rendition {
         match self {
-            Self::Avatar | Self::LinkPreview | Self::ReceiptImage => Rendition::Thumbnail,
+            Self::Avatar
+            | Self::LinkPreview
+            | Self::ReceiptImage
+            | Self::ImagePackEmoji
+            | Self::GalleryPreview => Rendition::Thumbnail,
             Self::QuoteThumbnail => Rendition::QuoteThumbnail,
             Self::InlineMedia => Rendition::InlineThumbnail,
             Self::FilePreview => Rendition::BoundedPreview,
+            Self::ProviderGif => Rendition::GifRemote,
         }
     }
 }
@@ -640,7 +664,9 @@ impl From<&MediaFacts> for WorkFacts {
 /// original-derived rendition its declared `info.size`
 /// (`ORIGINAL_UNKNOWN_SIZE_RESERVED_BYTES` when unknown).
 fn task_reservation(rendition: Rendition, declared_size: Option<u64>) -> u64 {
-    if rendition == Rendition::BoundedPreview {
+    if rendition == Rendition::GifRemote {
+        PROVIDER_GIF_ENTRY_MAX_BYTES
+    } else if rendition == Rendition::BoundedPreview {
         // A bounded PDF source may be larger than its generated preview.
         declared_size.unwrap_or_default().clamp(
             DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
@@ -1705,7 +1731,7 @@ impl DisplayDemandLedger {
             .map(|grant| grant.work.clone());
         if live_work
             .as_ref()
-            .is_some_and(|work| work.rendition == Rendition::Thumbnail)
+            .is_some_and(|work| work.rendition.is_thumbnail_only())
         {
             return OpenOutcome::Unavailable(SourceValidity::Unauthorized);
         }
