@@ -3862,6 +3862,42 @@ The renderer's view client
 renews after 20 s without an accepted replace and silently reopens an expired,
 retired or unknown view.
 
+Surfaces and purposes (#2605 stage B). A view is scoped by renderer
+connection, pane, surface and exact timeline: `ViewScope.surface` is a
+`DisplaySurface` (`Timeline`, the default, or `Gallery`), carried on the wire
+as `OpenDisplayView.surface` (`"timeline"` / `"gallery"`, defaulting to
+`timeline` when absent). `open_view` rejects a second live view with the same
+pane, surface and timeline (`PaneViewExists`); the room media gallery opens
+its own `Gallery` view beside the pane's `Timeline` view, and both count
+against `TIMELINE_DEMAND_VIEWS_MAX`. A `Timeline` view opens only under the
+actor and timeline generations Core published last (`StaleGeneration`
+otherwise); a `Gallery` view reads the room gallery projection, not the
+timeline window, so `open_display_view` skips that generation check for it
+and `generation_changed` retires only the timeline's `Timeline` views. A
+gallery entry is still validated one by one against the gallery projection
+(event and source digest) before any I/O, so a window generation change
+neither retires the gallery view nor churns its grants.
+
+Three purposes extend the demand set, each with revision-0 or digest-pinned
+source identities that Core validates before I/O:
+
+- `ProviderGif`: an allowlisted provider GIF projected on a row
+  (`gif:<url>` at revision 0, slot `gif:<occurrence>` in the row's
+  `remote_gifs`). Valid only while `gif_picker.enabled` is on, the row's
+  provider is the enabled one and its media allowlist admits the URL. Core
+  renders it as `Rendition::GifRemote`: the bytes live in the bounded
+  `GifRemote` cache class (128 entries / 24 MiB / 8 MiB per entry, its own
+  class, not the 4 MiB generated-preview rule), shared with the picker under
+  one app-wide scope because provider GIFs are public provider content keyed
+  by URL; the worker resolves the provider from the media URL's allowlist.
+- `ImagePackEmoji`: one custom emoji occurrence (`emoji:<mxc>` at revision
+  0, slot `body:<n>`, `quote:emoji:<n>` or `reaction:<key>`) that must match
+  the row's projected occurrence; rendered as a thumbnail.
+- `GalleryPreview`: one room media gallery tile (the gallery item's event id
+  and the digest of its projected media source, slot `gallery`), rendered as
+  a bounded thumbnail under its own gallery cache identity; it never
+  authorizes, overwrites or substitutes for an original.
+
 All mounted timeline display resources use replace demand. The source of an
 inline image or file is the event and its Core-projected source revision.
 The #2605 stage-0 entry-point contract (existing/target owner, release edge,
@@ -4257,6 +4293,29 @@ Media source and cache invalidation:
    accumulate over history. File holds
    protect disk access only; neither measures JS or graphics memory. Pinned
    display bytes have their own cap in Bounds.
+5. Platform media-cache leases (#2509, #2605) protect a managed download
+   for an external reader the timeline cannot see (the `Save` dialog, the
+   viewer/player hold). `hold_downloaded_media` acquires one under the
+   account tab's current session epoch (the runtime's
+   `session_disclosure_epoch`), `renew_downloaded_media_lease` renews it and
+   `release_downloaded_media` releases it; both name the account tab, and a
+   lease of another tab or of an earlier session of the same tab can be
+   neither renewed nor released. At most `MEDIA_CACHE_LEASE_MAX_COUNT` (64)
+   live leases exist per process: expired leases are reclaimed first, and
+   the 65th live acquisition is refused with the typed `lease_capacity`
+   error without evicting any of the 64. A live reader renews on the
+   `MEDIA_CACHE_LEASE_RENEW_INTERVAL` (10 min) heartbeat; a lease expires
+   `MEDIA_CACHE_LEASE_MAX_AGE` (30 min) after its acquisition or last
+   accepted renewal, on monotonic time, even without further writes. A
+   refused renewal fails closed in the renderer: the reader holds the file
+   again, and a file that is gone is reported missing. The session epoch
+   changes on logout, disconnect, an account switch or a lock, and the
+   runtime then releases every lease of the previous epoch at once; removing
+   an account tab, replacing tabs on restore, shutdown and a WebView
+   (re)load (a lost renderer) release them too, so expiry is only the
+   backstop. A native copy in progress holds its own pin on the managed
+   cache path (and its canonical path when it differs) until the copy
+   settles.
 
 Bounds:
 
@@ -4275,7 +4334,7 @@ Bounds:
 
    | Constant | Initial value | Scope | Admission at saturation |
    | --- | --- | --- | --- |
-   | `TIMELINE_DEMAND_VIEWS_MAX` | 8 | Live views per renderer connection (and at most one per pane `TimelineKey`) | The next open is rejected with a typed capacity error; Core never retires a live view to make room (renderer rule 7). |
+   | `TIMELINE_DEMAND_VIEWS_MAX` | 8 | Live views per renderer connection (and at most one per pane, `DisplaySurface` and `TimelineKey`: a pane's timeline view and gallery view on the same room are two views and both count) | The next open is rejected with a typed capacity error; Core never retires a live view to make room (renderer rule 7). |
    | `TIMELINE_DEMAND_SET_ENTRIES_MAX` | 256 | Entries per replacement set; one in flight and one pending per view | The renderer caps its demanded set; a larger set is rejected and the view's accepted set becomes empty (Core demand rule 3). A newer set overwrites the pending one. |
    | `DISPLAY_TASKS_ACTIVE_MAX` | 6 | Running display tasks per account (not cancelled, not settled) | No new task starts; its demand stays deferred. |
    | `DISPLAY_TASKS_UNSETTLED_MAX` | 16 | Started and not yet settled display tasks per account, active and retiring together; this is the retiring cap | No new task starts; its demand stays deferred. Cancellation never waits. |
@@ -9182,6 +9241,17 @@ stateDiagram-v2
   `clear_session_views` reset `AppState.image_packs` to
   `ImagePacksState::default()` and emit `UiEvent::ImagePacksChanged` if
   non-default.
+- **Thumbnail metadata (#2605):** `ImagePackThumbnailRequested` is ignored
+  only while the same MXC is `Loading`; a `Ready` or `Failed` entry no longer
+  blocks a new request, so a `Ready` record whose bytes were evicted
+  recovers. Idle metadata (`Ready` / `Failed` / `NotRequested`) is bounded at
+  `MAX_IMAGE_PACK_THUMBNAIL_METADATA_ENTRIES` (256, matching the image-pack
+  byte cache entry cap) and live `Loading` requests separately by the same
+  cap; each class evicts its least recently requested or updated entry first
+  (`ImagePacksState.thumbnail_recency`, bookkeeping that is never serialized
+  and never part of state equality), so a just-`Ready` visible thumbnail is
+  never the victim. A displayed emoji whose entry was evicted requests it
+  again once.
 - **Validation & canonicalization:** Shortcodes are normalized by trimming and
   stripping one optional leading/trailing `:` and must match `1..=64` ASCII
   `[A-Za-z0-9_+-]` characters. Image URLs must be valid `mxc://server/media_id`
@@ -9364,6 +9434,14 @@ stateDiagram-v2
   `GifPickerFailureKind::Disabled` without network activity,
   `TimelineItem.remote_gifs` is always empty, and disabling `gif_picker.enabled`
   resets `search` to `Idle` and clears `media_cache`.
+- **Remote media metadata (#2605):** `GifRemoteMediaRequested` is ignored
+  only while the URL is `Pending`; a `Ready` or `Failed` entry no longer
+  blocks a new request (a stale `Ready` whose bytes were evicted refills).
+  Idle `Ready` / `Failed` metadata is bounded at
+  `MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES` (128) and live `Pending` requests
+  separately by the same cap; each class evicts its least recently requested
+  or updated URL first (`GifPickerState.media_cache_recency`, never
+  serialized and never part of state equality).
 - **Provider trait & secret boundary:** `GifProvider` abstracts search,
   trending, `rating` filtering (`g`, `pg`, `pg-13`, `r`), and media domain
   allowlisting so a second provider can be added without changing React UI.
