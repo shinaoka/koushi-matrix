@@ -516,6 +516,19 @@ impl DemandSourceValidator for DisplaySourceMirror {
             }
             seen = true;
         }
+        if seen {
+            SourceValidity::Replaced
+        } else {
+            SourceValidity::Unknown
+        }
+    }
+
+    fn validate_explicit_open(&self, source: &SourceVersion) -> SourceValidity {
+        let row_validity = self.validate_open(source);
+        if row_validity == SourceValidity::Valid {
+            return SourceValidity::Valid;
+        }
+        let mut seen = row_validity == SourceValidity::Replaced;
         if let Some(snapshots) = &self.snapshots {
             let snapshot = snapshots.borrow();
             for items in snapshot.state.media_gallery.rooms.values() {
@@ -1020,6 +1033,9 @@ impl DisplayDemandCore {
     ) -> (wire::OpenMediaHandleOutcome, Vec<DisplayExecutorCommand>) {
         let source = SourceVersion::new(request.source_event_id, request.source_revision);
         let outcome = match request.origin {
+            wire::MediaHandleOrigin::Row { slot, .. } if slot.slot == "gallery" => {
+                OpenOutcome::Unavailable(SourceValidity::Unauthorized)
+            }
             wire::MediaHandleOrigin::Row {
                 view,
                 slot,
@@ -1033,10 +1049,9 @@ impl DisplayDemandCore {
                     &self.mirror,
                 ),
                 // The view's session ended: exit has won, so the open is
-                // validated independently.
-                Err(_) => self
-                    .ledger
-                    .open_explicit(HandleKind::Viewer, &source, &self.mirror),
+                // validated against row sources only (never gallery-only
+                // projection entries).
+                Err(_) => self.ledger.open_from_retired_row(&source, &self.mirror),
             },
             wire::MediaHandleOrigin::Explicit => {
                 self.ledger

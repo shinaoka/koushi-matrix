@@ -3321,14 +3321,18 @@ fn a2_one_emoji_rendition_shares_one_job_across_body_reaction_and_picker() {
     assert!(h.ledger.is_ready(&shared));
     assert_eq!(h.counts().pinned_bytes, 4096);
 
-    // Release in both orders: any remaining consumer keeps the publication.
+    // Order 1 (picker-first): releasing the picker and some row uses keeps the
+    // publication live until the final row grant leaves.
+    assert!(h.ledger.release_interim(picker));
+    assert!(h.ledger.take_effects().is_empty());
+    assert!(h.ledger.is_ready(&shared));
+    assert_eq!(h.ledger.consumers_of(&shared), 3);
     h.replace(pane_a, vec![body1.clone()]).unwrap();
     assert!(h.ledger.take_effects().is_empty());
     assert!(h.ledger.is_ready(&shared));
-    assert!(h.ledger.release_interim(picker));
-    assert!(h.ledger.take_effects().is_empty());
     assert_eq!(h.ledger.consumers_of(&shared), 2);
     assert!(h.ledger.close_view(pane_b));
+    assert!(h.ledger.take_effects().is_empty());
     assert!(h.ledger.is_ready(&shared));
     assert_eq!(h.ledger.consumers_of(&shared), 1);
     h.replace(pane_a, Vec::new()).unwrap();
@@ -3337,8 +3341,58 @@ fn a2_one_emoji_rendition_shares_one_job_across_body_reaction_and_picker() {
         work: shared.clone()
     }));
     assert_eq!(h.counts().live_grants, 0);
+    assert_eq!(h.counts().interim_consumers, 0);
     assert_eq!(h.counts().works, 0);
     assert_eq!(h.counts().pinned_bytes, 0);
+
+    // Order 2 (rows/views-first, picker last): releasing every row use keeps
+    // the publication live while the picker holds its consumer token; dropping
+    // the picker last withdraws it cleanly.
+    let mut h2 = Harness::new();
+    let pane_a2 = h2.open(1, 0, "!a:example.invalid");
+    let pane_b2 = h2.open(1, 1, "!a:example.invalid");
+    h2.replace(pane_a2, vec![body0.clone(), body1.clone()])
+        .unwrap();
+    let starts2 = started(&h2.ledger.take_effects());
+    assert_eq!(starts2.len(), 1);
+    assert_eq!(starts2[0].1, shared);
+    h2.replace(pane_b2, vec![reaction.clone()]).unwrap();
+    assert!(started(&h2.ledger.take_effects()).is_empty());
+    let picker2 = h2
+        .ledger
+        .request_interim(
+            source.clone(),
+            DisplayPurpose::ImagePackEmoji,
+            &MediaFacts::default(),
+        )
+        .unwrap();
+    assert!(started(&h2.ledger.take_effects()).is_empty());
+    assert_eq!(h2.ledger.consumers_of(&shared), 4);
+    assert!(h2.ledger.complete_task(starts2[0].0, published(4096, 8)));
+    h2.ledger.take_effects();
+    assert!(h2.ledger.is_ready(&shared));
+    assert_eq!(h2.counts().pinned_bytes, 4096);
+
+    h2.replace(pane_a2, Vec::new()).unwrap();
+    assert!(h2.ledger.take_effects().is_empty());
+    assert!(h2.ledger.is_ready(&shared));
+    assert_eq!(h2.ledger.consumers_of(&shared), 2);
+    assert!(h2.ledger.close_view(pane_b2));
+    assert!(h2.ledger.take_effects().is_empty());
+    assert!(h2.ledger.is_ready(&shared));
+    assert_eq!(h2.counts().live_grants, 0);
+    assert_eq!(h2.ledger.consumers_of(&shared), 1);
+    assert_eq!(h2.counts().pinned_bytes, 4096);
+
+    assert!(h2.ledger.release_interim(picker2));
+    let effects2 = h2.ledger.take_effects();
+    assert!(effects2.contains(&DemandEffect::WithdrawReady {
+        work: shared.clone()
+    }));
+    assert_eq!(h2.counts().live_grants, 0);
+    assert_eq!(h2.counts().interim_consumers, 0);
+    assert_eq!(h2.counts().works, 0);
+    assert_eq!(h2.counts().pinned_bytes, 0);
 }
 
 #[test]
@@ -3517,21 +3571,25 @@ fn a1_new_thumbnail_only_purposes_never_authorize_an_original_open() {
     h.replace(view, entries.clone()).unwrap();
     h.ledger.take_effects();
     for entry in &entries {
-        assert!(
-            matches!(
-                h.ledger.open_from_row(
-                    view,
-                    &entry.slot,
-                    entry.attachment,
-                    &entry.source,
-                    &h.projection,
+        for attachment in [entry.attachment, AttachmentId(entry.attachment.0 + 100)] {
+            assert!(
+                matches!(
+                    h.ledger.open_from_row(
+                        view,
+                        &entry.slot,
+                        attachment,
+                        &entry.source,
+                        &h.projection,
+                    ),
+                    OpenOutcome::Unavailable(SourceValidity::Unauthorized)
                 ),
-                OpenOutcome::Unavailable(SourceValidity::Unauthorized)
-            ),
-            "{:?} is thumbnail-only",
-            entry.purpose
-        );
+                "{:?} is thumbnail-only (attachment {:?})",
+                entry.purpose,
+                attachment
+            );
+        }
     }
+    assert!(h.ledger.take_effects().is_empty());
     assert_eq!(h.counts().handles, 0);
 }
 

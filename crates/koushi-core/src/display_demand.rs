@@ -416,9 +416,15 @@ pub trait DemandSourceValidator {
     fn validate_slot(&self, timeline: &TimelineKey, entry: &DemandEntry) -> SourceValidity {
         self.validate_entry(timeline, &entry.slot.row, &entry.source)
     }
-    /// Validate an independent original acquisition (Core demand rule 2, the
-    /// exit-wins order).
+    /// Validate an independent original acquisition from a row-origin open
+    /// (Core demand rule 2, the exit-wins order). Does not authorize sources
+    /// that exist only on non-row surfaces such as the room media gallery.
     fn validate_open(&self, source: &SourceVersion) -> SourceValidity;
+    /// Validate an explicit original acquisition (gallery launch, composer
+    /// quote, or explicit viewer/save handle). Defaults to [`Self::validate_open`].
+    fn validate_explicit_open(&self, source: &SourceVersion) -> SourceValidity {
+        self.validate_open(source)
+    }
     /// The media facts rendition selection needs ([`select_rendition`]).
     fn media_facts(&self, source: &SourceVersion) -> MediaFacts;
 }
@@ -1729,18 +1735,13 @@ impl DisplayDemandLedger {
         if self.retired {
             return OpenOutcome::Unavailable(SourceValidity::Unauthorized);
         }
-        let live_work = self
-            .views
-            .get(&view)
-            .and_then(|view| view.grants.get(slot))
-            .filter(|grant| grant.attachment == attachment && grant.work.source == *source)
-            .map(|grant| grant.work.clone());
-        if live_work
-            .as_ref()
-            .is_some_and(|work| work.rendition.is_thumbnail_only())
-        {
+        let slot_grant = self.views.get(&view).and_then(|view| view.grants.get(slot));
+        if slot_grant.is_some_and(|grant| grant.work.rendition.is_thumbnail_only()) {
             return OpenOutcome::Unavailable(SourceValidity::Unauthorized);
         }
+        let live_work = slot_grant
+            .filter(|grant| grant.attachment == attachment && grant.work.source == *source)
+            .map(|grant| grant.work.clone());
         let live_grant = live_work.is_some();
         let preview = live_work.filter(|work| {
             self.works
@@ -1754,7 +1755,7 @@ impl DisplayDemandLedger {
         // validated, and is refused even when the projection still lags.
         // Holders that opened before the invalidation keep reading; a new
         // acquisition of the old version never starts.
-        if let Some(refused) = self.refuse_invalidated_open(source, validator) {
+        if let Some(refused) = self.refuse_invalidated_open(source, validator, false) {
             return refused;
         }
         if !live_grant {
@@ -1770,6 +1771,31 @@ impl DisplayDemandLedger {
         }
     }
 
+    /// A row-origin open whose view belongs to an ended session: exit has won,
+    /// so it validates against the row projection (`validate_open`) without
+    /// inheriting explicit-only surfaces such as the media gallery.
+    pub fn open_from_retired_row(
+        &mut self,
+        source: &SourceVersion,
+        validator: &dyn DemandSourceValidator,
+    ) -> OpenOutcome {
+        if self.retired {
+            return OpenOutcome::Unavailable(SourceValidity::Unauthorized);
+        }
+        if let Some(refused) = self.refuse_invalidated_open(source, validator, false) {
+            return refused;
+        }
+        let validity = validator.validate_open(source);
+        if validity != SourceValidity::Valid {
+            return OpenOutcome::Unavailable(validity);
+        }
+        let handle = self.new_handle(HandleKind::Viewer, source.clone(), None);
+        OpenOutcome::Handle {
+            handle,
+            preview_pinned: false,
+        }
+    }
+
     /// An explicit open that is not from a row (gallery, composer quote).
     pub fn open_explicit(
         &mut self,
@@ -1782,10 +1808,10 @@ impl DisplayDemandLedger {
         }
         // Same fence as the row path: a stale projection that still calls an
         // invalidated version `Valid` never starts a new acquisition of it.
-        if let Some(refused) = self.refuse_invalidated_open(source, validator) {
+        if let Some(refused) = self.refuse_invalidated_open(source, validator, true) {
             return refused;
         }
-        let validity = validator.validate_open(source);
+        let validity = validator.validate_explicit_open(source);
         if validity != SourceValidity::Valid {
             return OpenOutcome::Unavailable(validity);
         }
@@ -1806,11 +1832,17 @@ impl DisplayDemandLedger {
         &self,
         source: &SourceVersion,
         validator: &dyn DemandSourceValidator,
+        explicit: bool,
     ) -> Option<OpenOutcome> {
         if !self.invalidated.contains(source) {
             return None;
         }
-        let validity = match validator.validate_open(source) {
+        let current = if explicit {
+            validator.validate_explicit_open(source)
+        } else {
+            validator.validate_open(source)
+        };
+        let validity = match current {
             SourceValidity::Valid => SourceValidity::Replaced,
             other => other,
         };

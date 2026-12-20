@@ -373,6 +373,7 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
     const EMOJI_QUOTE_FIRST: &str = "mxc://example.invalid/quote-first";
     const EMOJI_QUOTE_SECOND: &str = "mxc://example.invalid/quote-second";
     const EMOJI_REACTION: &str = "mxc://example.invalid/emoji-reaction";
+    const EMOJI_REACTION_REMOVED: &str = "mxc://example.invalid/emoji-reaction-removed";
     const MALFORMED_MXC: &str = "mxc://invalid";
     const OTHER: &str = "mxc://example.invalid/other";
     const GIF_URL: &str = "https://media.giphy.com/media/repro/giphy.gif";
@@ -413,8 +414,8 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
     h.core.mirror.snapshots = Some(snapshots_rx);
 
     let emoji_html = format!(
-        "<img data-mx-emoticon src=\"{EMOJI_FIRST}\" alt=\":first:\"> \
-         <span><img data-mx-emoticon src=\"{EMOJI_SECOND}\" alt=\":second:\"></span> \
+        "<p><span><img data-mx-emoticon src=\"{EMOJI_FIRST}\" alt=\":first:\"></span></p> \
+         <blockquote><img data-mx-emoticon src=\"{EMOJI_SECOND}\" alt=\":second:\"></blockquote> \
          <img data-mx-emoticon src=\"{MALFORMED_MXC}\" alt=\":bad:\"> \
          <img src=\"{OTHER}\" alt=\"not an emoticon\">"
     );
@@ -441,6 +442,13 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
     row.reactions = vec![
         ReactionGroup {
             key: "👍".to_owned(),
+            count: 1,
+            reacted_by_me: false,
+            my_reaction_event_id: None,
+            sender_preview: Vec::new(),
+        },
+        ReactionGroup {
+            key: EMOJI_REACTION_REMOVED.to_owned(),
             count: 1,
             reacted_by_me: false,
             my_reaction_event_id: None,
@@ -511,6 +519,8 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
     let quote_second = format!("emoji:{EMOJI_QUOTE_SECOND}");
     let reaction_emoji = format!("emoji:{EMOJI_REACTION}");
     let reaction_slot = format!("reaction:{EMOJI_REACTION}");
+    let removed_reaction_emoji = format!("emoji:{EMOJI_REACTION_REMOVED}");
+    let removed_reaction_slot = format!("reaction:{EMOJI_REACTION_REMOVED}");
     let malformed_emoji = format!("emoji:{MALFORMED_MXC}");
     let malformed_reaction_slot = format!("reaction:{MALFORMED_MXC}");
     for (slot, event) in [
@@ -519,6 +529,10 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
         ("quote:emoji:0", quote_first.as_str()),
         ("quote:emoji:1", quote_second.as_str()),
         (reaction_slot.as_str(), reaction_emoji.as_str()),
+        (
+            removed_reaction_slot.as_str(),
+            removed_reaction_emoji.as_str(),
+        ),
     ] {
         assert_eq!(
             validity(&h, &entry(slot, event, 0, DisplayPurpose::ImagePackEmoji)),
@@ -579,6 +593,19 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
             )
         ),
         SourceValidity::Valid
+    );
+    assert_eq!(
+        validity(
+            &h,
+            &entry(
+                &removed_reaction_slot,
+                &removed_reaction_emoji,
+                0,
+                DisplayPurpose::ImagePackEmoji
+            )
+        ),
+        SourceValidity::Unauthorized,
+        "removed reaction key must be gone from the mirror"
     );
 
     // Gallery preview: membership from the gallery projection, including an
@@ -1191,4 +1218,264 @@ fn b2_custom_emoji_extractor_bounds_occurrence_count_text_length_and_dom_width()
     deep_html.push_str(&"</div>".repeat(CUSTOM_EMOJI_DEPTH_MAX + 20));
     assert!(deep_html.len() <= CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES);
     assert!(custom_emoji_sources(&deep_html).is_empty());
+}
+
+#[test]
+fn b3_gallery_original_open_requires_explicit_path_and_rejects_stale_row_attachments() {
+    use crate::display_demand::{
+        AttachmentId, DemandEffect, DemandEntry, DisplayPurpose, HandleKind, OpenOutcome, SlotKey,
+        SourceValidity, SourceVersion, display_source_revision,
+    };
+    use koushi_protocol::event::{TimelineMedia, TimelineMediaKind, TimelineMediaSource};
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{
+        AppState, TimelineMediaGalleryItem, TimelineMediaGalleryMedia, TimelineMediaGallerySource,
+        TimelineMediaKind as StateMediaKind,
+    };
+
+    const GALLERY_ONLY_EVENT: &str = "$gallery-only";
+    const GALLERY_ONLY_MXC: &str = "mxc://example.invalid/gallery-only";
+    const BOTH_EVENT: &str = "$gallery-and-timeline";
+    const BOTH_MXC: &str = "mxc://example.invalid/gallery-and-timeline";
+
+    let gallery_only_rev = display_source_revision(GALLERY_ONLY_MXC);
+    let both_rev = display_source_revision(BOTH_MXC);
+
+    let gallery_item = |event_id: &str, mxc: &str, room_id: &str| TimelineMediaGalleryItem {
+        event_id: event_id.to_owned(),
+        room_id: room_id.to_owned(),
+        sender: Some("@alice:example.invalid".to_owned()),
+        sender_label: None,
+        timestamp_ms: 1,
+        media: TimelineMediaGalleryMedia {
+            kind: StateMediaKind::Image,
+            filename: "photo.png".to_owned(),
+            source: TimelineMediaGallerySource {
+                mxc_uri: mxc.to_owned(),
+                encrypted: false,
+                encryption_version: None,
+            },
+            mimetype: Some("image/png".to_owned()),
+            size: Some(64),
+            width: Some(1),
+            height: Some(1),
+            thumbnail: None,
+        },
+    };
+
+    let mut h = Harness::new();
+    let room_id = h.key.room_id().to_owned();
+    let mut state = AppState::default();
+    state.media_gallery.rooms.insert(
+        room_id.clone(),
+        vec![
+            gallery_item(GALLERY_ONLY_EVENT, GALLERY_ONLY_MXC, &room_id),
+            gallery_item(BOTH_EVENT, BOTH_MXC, &room_id),
+        ],
+    );
+    let (_tx, rx) = tokio::sync::watch::channel(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+    h.core.mirror.snapshots = Some(rx);
+
+    let mut both_row = item(BOTH_EVENT, None);
+    both_row.media = Some(TimelineMedia {
+        kind: TimelineMediaKind::Image,
+        source_revision: both_rev,
+        filename: "photo.png".into(),
+        source: TimelineMediaSource {
+            mxc_uri: BOTH_MXC.into(),
+            encrypted: false,
+            encryption_version: None,
+        },
+        mimetype: Some("image/png".into()),
+        size: Some(64),
+        width: Some(1),
+        height: Some(1),
+        thumbnail: None,
+        document_version: None,
+    });
+    assert!(
+        h.core
+            .observe_event(&initial(&h.key, 1, vec![both_row]))
+            .is_empty()
+    );
+
+    let view = h.open(1, T0);
+    let ledger_view = h.core.ledger_view(view).expect("open view");
+    let gallery_only_slot = SlotKey::new(GALLERY_ONLY_EVENT, "gallery");
+    let both_gallery_slot = SlotKey::new(BOTH_EVENT, "gallery");
+    let gallery_only_source = SourceVersion::new(GALLERY_ONLY_EVENT, gallery_only_rev);
+    let both_source = SourceVersion::new(BOTH_EVENT, both_rev);
+
+    let entries = vec![
+        DemandEntry {
+            slot: gallery_only_slot.clone(),
+            attachment: AttachmentId(1),
+            source: gallery_only_source.clone(),
+            purpose: DisplayPurpose::GalleryPreview,
+        },
+        DemandEntry {
+            slot: both_gallery_slot.clone(),
+            attachment: AttachmentId(2),
+            source: both_source.clone(),
+            purpose: DisplayPurpose::GalleryPreview,
+        },
+    ];
+    {
+        let (ledger, mirror) = (&mut h.core.ledger, &h.core.mirror);
+        let ack = ledger
+            .replace_demand(ledger_view, 1, 1, 1, entries, mirror, T0)
+            .expect("gallery grants admitted");
+        assert!(ack.refused.is_empty());
+        ledger.take_effects();
+
+        // 1. Live gallery slot with exact attachment: rejected as Unauthorized.
+        assert_eq!(
+            ledger.open_from_row(
+                ledger_view,
+                &gallery_only_slot,
+                AttachmentId(1),
+                &gallery_only_source,
+                mirror,
+            ),
+            OpenOutcome::Unavailable(SourceValidity::Unauthorized)
+        );
+        // 2. Live gallery slot with STALE attachment: must NOT fall through to
+        //    validate_open and start an original acquisition, whether the
+        //    event is off-window or also present in the timeline mirror.
+        assert_eq!(
+            ledger.open_from_row(
+                ledger_view,
+                &gallery_only_slot,
+                AttachmentId(999),
+                &gallery_only_source,
+                mirror,
+            ),
+            OpenOutcome::Unavailable(SourceValidity::Unauthorized)
+        );
+        assert_eq!(
+            ledger.open_from_row(
+                ledger_view,
+                &both_gallery_slot,
+                AttachmentId(999),
+                &both_source,
+                mirror,
+            ),
+            OpenOutcome::Unavailable(SourceValidity::Unauthorized)
+        );
+        assert!(ledger.take_effects().is_empty());
+        assert_eq!(ledger.counts().handles, 0);
+    }
+
+    // 3. Through DisplayDemandCore::open_handle with MediaHandleOrigin::Row
+    //    and a stale attachment on the gallery slot: rejected.
+    let (row_open, _) = h.core.open_handle(wire::OpenMediaHandle {
+        origin: wire::MediaHandleOrigin::Row {
+            view,
+            slot: wire::SlotKey {
+                row: GALLERY_ONLY_EVENT.into(),
+                slot: "gallery".into(),
+            },
+            attachment: wire::DisplayAttachmentId(999),
+        },
+        source_event_id: GALLERY_ONLY_EVENT.into(),
+        source_revision: gallery_only_rev,
+    });
+    assert_eq!(
+        row_open,
+        wire::OpenMediaHandleOutcome::Unavailable {
+            validity: wire::DisplaySourceValidity::Unauthorized,
+        }
+    );
+    assert_eq!(h.core.ledger().counts().handles, 0);
+
+    // 4. After the gallery slot exits (no live grant), row-origin open still
+    //    cannot use the gallery projection to authorize an original.
+    {
+        let (ledger, mirror) = (&mut h.core.ledger, &h.core.mirror);
+        ledger
+            .replace_demand(ledger_view, 1, 1, 2, Vec::new(), mirror, T0)
+            .expect("gallery grants cleared");
+        ledger.take_effects();
+
+        assert_eq!(
+            ledger.open_from_row(
+                ledger_view,
+                &gallery_only_slot,
+                AttachmentId(999),
+                &gallery_only_source,
+                mirror,
+            ),
+            OpenOutcome::Unavailable(SourceValidity::Unknown)
+        );
+        assert!(ledger.take_effects().is_empty());
+        assert_eq!(ledger.counts().handles, 0);
+    }
+
+    // A row-origin open claiming a non-gallery slot or a retired session view
+    // still cannot authorize a gallery-only event.
+    let (retired_row_open, _) = h.core.open_handle(wire::OpenMediaHandle {
+        origin: wire::MediaHandleOrigin::Row {
+            view: wire::DisplayViewId(u64::MAX),
+            slot: wire::SlotKey {
+                row: GALLERY_ONLY_EVENT.into(),
+                slot: "inline".into(),
+            },
+            attachment: wire::DisplayAttachmentId(999),
+        },
+        source_event_id: GALLERY_ONLY_EVENT.into(),
+        source_revision: gallery_only_rev,
+    });
+    assert_eq!(
+        retired_row_open,
+        wire::OpenMediaHandleOutcome::Unavailable {
+            validity: wire::DisplaySourceValidity::Unknown,
+        }
+    );
+    assert_eq!(h.core.ledger().counts().handles, 0);
+
+    // 5. Explicit open on the SAME real mirror DOES authorize the off-window
+    //    gallery original and starts original acquisition.
+    {
+        let (ledger, mirror) = (&mut h.core.ledger, &h.core.mirror);
+        let outcome = ledger.open_explicit(HandleKind::Viewer, &gallery_only_source, mirror);
+        let OpenOutcome::Handle {
+            handle,
+            preview_pinned,
+        } = outcome
+        else {
+            panic!("explicit gallery open must succeed, got {outcome:?}");
+        };
+        assert!(!preview_pinned);
+        assert_eq!(
+            ledger.take_effects(),
+            vec![DemandEffect::StartOriginal {
+                handle,
+                source: gallery_only_source.clone(),
+            }]
+        );
+        assert!(ledger.close_handle(handle));
+        ledger.take_effects();
+        assert_eq!(ledger.counts().handles, 0);
+    }
+
+    let (explicit_open, _) = h.core.open_handle(wire::OpenMediaHandle {
+        origin: wire::MediaHandleOrigin::Explicit,
+        source_event_id: GALLERY_ONLY_EVENT.into(),
+        source_revision: gallery_only_rev,
+    });
+    let wire::OpenMediaHandleOutcome::Handle {
+        handle,
+        preview_pinned,
+    } = explicit_open
+    else {
+        panic!("explicit wire open for gallery item must succeed, got {explicit_open:?}");
+    };
+    assert!(!preview_pinned);
+    assert_eq!(h.core.ledger().counts().handles, 1);
+    let (closed, _) = h.core.close_handle(handle);
+    assert!(closed);
+    assert_eq!(h.core.ledger().counts().handles, 0);
 }
