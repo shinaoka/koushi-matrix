@@ -241,6 +241,9 @@ async function pushGallerySnapshot(
               ...snapshot.state.ui.timeline,
               media_gallery: mediaGallery,
               media_gallery_pagination: nextPagination,
+              display_media: Object.fromEntries(
+                Object.entries(mediaDownloads).map(([id, state]) => [`${id}:0`, state])
+              ),
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
               media_downloads: mediaDownloads as any
             }

@@ -84,3 +84,14 @@ forged purpose, per-slot refusal, thumbnail lookup and reader teardown.
   Existing controls, limits and user steps are unchanged.
 - The compatibility path is still available to transports lacking display
   demand. macOS WebKit surface memory remains a separate measurement under #2531.
+
+## PR verification
+
+Re-ran the 156 Core tests after the PDF adjustment and passed all 69 display
+ledger integration tests. CI identified a missing serialization expectation,
+fixture initialization lint and a browser host without cache lookup being
+treated as a cache miss. The corrected projection test, state test and 64
+focused file and lease tests passed. Updated browser fixtures to supply
+separate display and original states. The tests inspect replacement entries
+directly and bring a row on screen before clicking its image. The attachment
+and avatar run passed 38 checks and the viewer navigation run passed seven.

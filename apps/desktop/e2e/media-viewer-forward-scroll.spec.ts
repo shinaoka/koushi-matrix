@@ -93,6 +93,15 @@ test("the viewer's Forward list scrolls by itself and the viewer stays put", asy
             ...(snap.state as any).ui,
             timeline: {
               ...(snap.state as any).ui.timeline,
+              display_media: {
+                [`${eventId}:0`]: {
+                  kind: "ready",
+                  source_ref: url,
+                  width: 800,
+                  height: 600,
+                  mime_type: "image/jpeg"
+                }
+              },
               media_downloads: {
                 ...(snap.state as any).ui.timeline.media_downloads,
                 [eventId as string]: {

@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { t } from "../src/i18n/messages";
 import { roomTimelineKey, threadTimelineKey } from "../src/domain/coreEvents";
+import { currentDisplayEntries } from "./support/displayDemand";
 import { dragResizer } from "./support/panelGeometry";
 
 const HARNESS_ACCOUNT_KEY = "@harness-user:example.invalid";
@@ -92,6 +93,13 @@ async function openThreadPane(page: import("@playwright/test").Page): Promise<vo
   await expect(page.getByText(t("panel.thread"), { exact: true })).toBeVisible();
 }
 
+async function expectFileDemand(page: Page, eventId: string) {
+  await expect.poll(async () => (await currentDisplayEntries(page))
+    .filter((entry) => entry.purpose === "filePreview" && entry.source_event_id === eventId)
+  ).toHaveLength(1);
+  expect(await page.evaluate(() => window.__harness.invocationsOf("download_media").length)).toBe(0);
+}
+
 async function pushMediaDownloadState(
   page: import("@playwright/test").Page,
   eventId: string,
@@ -108,6 +116,11 @@ async function pushMediaDownloadState(
             ...(snap.state as any).ui,
             timeline: {
               ...(snap.state as any).ui.timeline,
+              // Seed both the revision-zero row preview and the independent viewer original.
+              display_media: {
+                ...(snap.state as any).ui.timeline.display_media,
+                [`${evId}:0`]: state
+              },
               media_downloads: {
                 ...(snap.state as any).ui.timeline.media_downloads,
                 [evId]: state
@@ -943,9 +956,7 @@ test("a small text attachment previews its first lines without writing to Downlo
   const mediaCard = article.locator(".message-media");
 
   // The card fetches a small text file itself: no click, and no save dialog.
-  await expect
-    .poll(() => page.evaluate(() => window.__harness.invocationsOf("download_media").length))
-    .toBe(1);
+  await expectFileDemand(page, eventId);
   await expect(mediaCard.locator(".message-media-text-preview")).toHaveCount(0);
 
   await pushMediaDownloadState(page, eventId, readyPreviewState("text/plain"));
@@ -1044,9 +1055,7 @@ test("a downloaded PDF shows page 1, opens in the viewer and pages without savin
   ]);
   const mediaCard = page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
 
-  await expect
-    .poll(() => page.evaluate(() => window.__harness.invocationsOf("download_media").length))
-    .toBe(1);
+  await expectFileDemand(page, eventId);
   await pushMediaDownloadState(page, eventId, readyPreviewState("application/pdf"));
 
   // The thumbnail is page 1 drawn by the bundled pdf.js worker (no network).
@@ -1136,9 +1145,7 @@ test("a PDF with a font that cannot be loaded says some content could not be dis
     })
   ]);
   const mediaCard = page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
-  await expect
-    .poll(() => page.evaluate(() => window.__harness.invocationsOf("download_media").length))
-    .toBe(1);
+  await expectFileDemand(page, eventId);
   await pushMediaDownloadState(page, eventId, readyPreviewState("application/pdf"));
   await expect(mediaCard.locator(".message-media-pdf-thumbnail")).toBeVisible();
   await expect(mediaCard.getByText(t("timeline.pdfContentPartial"))).toBeVisible();
@@ -1322,9 +1329,7 @@ async function openMarkdownCard(
     window.__harness.setCommandResponse("read_downloaded_media_markdown", response);
   }, dto);
   await seedTimelineItems(page, [makeAttachmentItem(eventId, attachment)]);
-  await expect
-    .poll(() => page.evaluate(() => window.__harness.invocationsOf("download_media").length))
-    .toBe(1);
+  await expectFileDemand(page, eventId);
   await pushMediaDownloadState(page, eventId, readyPreviewState(attachment.mimetype ?? "text/markdown"));
   return page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
 }
@@ -1473,9 +1478,7 @@ test("a .txt attachment keeps the plain-text preview (#2097)", async ({ page }) 
   await seedTimelineItems(page, [
     makeAttachmentItem(eventId, { filename: "notes.txt", mimetype: "text/plain", size: 64 })
   ]);
-  await expect
-    .poll(() => page.evaluate(() => window.__harness.invocationsOf("download_media").length))
-    .toBe(1);
+  await expectFileDemand(page, eventId);
   await pushMediaDownloadState(page, eventId, readyPreviewState("text/plain"));
   const card = page.locator(`[data-event-id="${eventId}"]`).locator(".message-media");
   await expect(card.locator(".message-media-text-preview")).toContainText("# not a heading");

@@ -778,6 +778,7 @@ fn timeline_item_serializes_media_metadata_without_encryption_secrets() {
         value["media"],
         json!({
                 "kind": "Image",
+                "source_revision": 0,
                 "filename": "synthetic-image.png",
                 "source": {
                     "mxc_uri": "mxc://example.invalid/media",
