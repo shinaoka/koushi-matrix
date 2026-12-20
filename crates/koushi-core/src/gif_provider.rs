@@ -546,8 +546,6 @@ fn parse_dimension(raw: Option<&str>) -> Option<u32> {
     raw?.trim().parse::<u32>().ok().filter(|value| *value > 0)
 }
 
-/// Process-wide cache of the default provider instance (avoids rebuilding TLS
-/// pools on every timeline projection).
 /// Cache scope of remote provider GIF bytes. Provider GIFs are public HTTPS
 /// content keyed by their canonical URL, not account media, so the picker and
 /// timeline display share one bounded `GifRemote` cache class across accounts
@@ -574,6 +572,8 @@ pub(crate) fn gif_provider_for_media_url(url: &str) -> Option<Arc<dyn GifProvide
         .find(|provider| provider.is_allowed_media_url(url))
 }
 
+/// Process-wide cache of the default provider instance (avoids rebuilding TLS
+/// pools on every timeline projection).
 pub fn shared_gif_provider(kind: GifProviderKind) -> Arc<dyn GifProvider> {
     #[cfg(any(debug_assertions, test, feature = "test-hooks"))]
     if active_loopback_override_url().is_some() {
