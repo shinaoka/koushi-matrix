@@ -327,17 +327,27 @@ describe("Tauri link/media port", () => {
     expect(invoke).toHaveBeenCalledWith("release_downloaded_media", { leaseId: 7 });
   });
 
-  it("still saves when no hold could be taken (#2509)", async () => {
+  it("refuses to save a managed download without an active hold (#2605)", async () => {
     vi.mocked(invoke).mockImplementation(async (command: string) =>
       command === "hold_downloaded_media" ? null : undefined
     );
 
-    await tauriLinkMediaPort.saveMediaFile(DOWNLOAD_REF, "media.png", null);
-
-    expect(invoke).toHaveBeenCalledWith("save_downloaded_media", {
-      sourceRef: DOWNLOAD_REF,
-      destinationPath: "/downloads/chosen.png"
-    });
+    await expect(
+      tauriLinkMediaPort.saveMediaFile(DOWNLOAD_REF, "media.png", null)
+    ).rejects.toThrow("managed media hold could not be acquired");
+    expect(saveDialog).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("save_downloaded_media", expect.anything());
     expect(invoke).not.toHaveBeenCalledWith("release_downloaded_media", expect.anything());
+  });
+
+  it("rejects saving a thumbnail or preview ref as the original (#2605 AC7)", async () => {
+    await expect(
+      tauriLinkMediaPort.saveMediaFile(`${DOWNLOAD_REF}/480x360`, "media.png", null)
+    ).rejects.toThrow("cannot save a preview as the original media file");
+    await expect(
+      tauriLinkMediaPort.saveMediaFile("gif-remote/0123456789abcdef", "anim.gif", null)
+    ).rejects.toThrow("cannot save a preview as the original media file");
+    expect(invoke).not.toHaveBeenCalled();
+    expect(saveDialog).not.toHaveBeenCalled();
   });
 });

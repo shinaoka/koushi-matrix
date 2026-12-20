@@ -638,6 +638,19 @@ describe("room media gallery sticker tiles (#2482)", () => {
   }
 
   it("shows a ready sticker preview and opens the entry", () => {
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(() => ({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        bottom: 200,
+        right: 200,
+        width: 200,
+        height: 200,
+        toJSON: () => ({})
+      }));
     const onOpenItem = vi.fn();
     render(
       <RoomMediaGallery
@@ -660,6 +673,7 @@ describe("room media gallery sticker tiles (#2482)", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Open party.png" }));
     expect(onOpenItem).toHaveBeenCalledWith(0);
+    rectSpy.mockRestore();
   });
 
   it("uses the image placeholder for a sticker without a ready preview", () => {
