@@ -85,6 +85,7 @@ node scripts/desktop-macos-webkit-graphics.mjs --check-tools --json
 # Run controlled macOS WKWebView comparison (raw captures kept outside repo)
 node scripts/desktop-macos-webkit-graphics.mjs \
   --compare \
+  --cycles=3 \
   --idle-seconds=10,60 \
   --width=1280 \
   --height=820 \
@@ -101,6 +102,27 @@ node scripts/desktop-macos-webkit-graphics.mjs \
   --interval-seconds=10 \
   --out-json=/tmp/koushi-wk-live-app.json
 ```
+
+### Repeated width/room cycles and frame pacing (`--cycles`, Refs #2531)
+
+`--compare` repeats the width-change and room-change steps `N` times
+(`--cycles=N` or `--cycles N`). `N` defaults to `3`; values below `3` are
+rejected as an argument error. Each cycle emits two checkpoints
+(`cycle_<k>_width`, `cycle_<k>_room`) recording:
+
+| Column | Source |
+| --- | --- |
+| IOSurface resident bytes | `iosurface.bytes` (deduplicated active + reusable) |
+| IOSurface reusable bytes | `iosurface.reusable_purgeable_bytes` |
+| WebContent graphics bytes | `memory.graphics_charge_bytes` |
+| Frame pacing | `frame_pacing` aggregate from the macOS `CADisplayLink` sampler (`p50` / `p95` / `max` ms, long-frame count) |
+
+The generated Markdown report includes the run conditions (`N`, width sequence
+per cycle, room sequence per cycle, commit) and a cycle-by-cycle table suitable
+for `docs/qa/`. When frame pacing or OS counters are unavailable (for example on
+Linux/CI synthetic runs), the value is rendered as `unavailable` instead of
+failing. No measured cycle results are committed yet; the #2531 measurement is
+run by the owner on macOS.
 
 ## Controlled Comparison Results (macOS 26.7.2, Apple M5 Max, 2x Retina)
 

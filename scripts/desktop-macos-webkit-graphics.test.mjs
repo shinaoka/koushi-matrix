@@ -14,15 +14,18 @@ import {
   formatAttributionMarkdown,
   parseCaLayerTree,
   parseFootprintGraphicsBreakdown,
+  parseFramePacing,
   parsePsWithStartTime,
   parseScrollingTree,
   parseVmmapGraphicsSummary,
   parseVmmapLaunchTime,
   segmentSamplesByProcessIdentity,
   summarizeCompositingReasons,
+  summarizeCycles,
   validateAttributionReport,
   validateAttributionSample
 } from "./lib/macos-webkit-graphics.mjs";
+import { parseCliArgs } from "./desktop-macos-webkit-graphics.mjs";
 import { MIB, assertPrivateDataFree } from "./lib/macos-memory-parser.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -336,7 +339,8 @@ test("required sample fields contract: fails closed if any required attribution 
     ["compositing_reasons", "by_reason"],
     ["retention_breakdown", "active_layers_bytes"],
     ["retention_breakdown", "reusable_buffers_bytes"],
-    ["retention_breakdown", "unexplained_retention_bytes"]
+    ["retention_breakdown", "unexplained_retention_bytes"],
+    ["frame_pacing", "status"]
   ];
 
   for (const [section, key] of requiredPaths) {
@@ -349,7 +353,7 @@ test("required sample fields contract: fails closed if any required attribution 
     );
   }
 
-  for (const topKey of ["process_identity", "memory", "iosurface", "layers", "compositing_reasons", "retention_breakdown"]) {
+  for (const topKey of ["process_identity", "memory", "iosurface", "layers", "compositing_reasons", "retention_breakdown", "frame_pacing"]) {
     const mutated = structuredClone(sample);
     delete mutated[topKey];
     assert.throws(
@@ -623,3 +627,154 @@ test("vmmap-only fallback reports purgeable/volatile graphics bytes without fabr
   assert.equal(fallbackSample.memory.purgeable_bytes, 16 * MIB);
 });
 
+
+test("--cycles defaults to 3, accepts N >= 3 in both forms, and rejects N < 3", () => {
+  assert.equal(parseCliArgs([]).cycles, 3);
+  assert.equal(parseCliArgs(["--cycles=5"]).cycles, 5);
+  assert.equal(parseCliArgs(["--cycles", "4"]).cycles, 4);
+  assert.throws(() => parseCliArgs(["--cycles=2"]), />= 3/);
+  assert.throws(() => parseCliArgs(["--cycles", "0"]), />= 3/);
+  assert.throws(() => parseCliArgs(["--cycles=abc"]), /integer/);
+});
+
+test("frame pacing parser aggregates synthetic intervals and reports unavailable without input", () => {
+  const available = parseFramePacing(
+    JSON.stringify({
+      status: "available",
+      source: "cadisplaylink",
+      duration_ms: 82,
+      frame_count: 5,
+      intervals_ms: [16, 16, 17, 33]
+    })
+  );
+  assert.equal(available.status, "available");
+  assert.equal(available.source, "cadisplaylink");
+  assert.equal(available.interval_count, 4);
+  assert.equal(available.frame_count, 5);
+  assert.equal(available.mean_ms, 20.5);
+  assert.equal(available.p50_ms, 16.5);
+  assert.equal(available.max_ms, 33);
+  assert.equal(available.long_frame_count, 1);
+  assert.equal(available.long_frame_threshold_ms, 24.75);
+  assert.equal(available.estimated_fps, 48.78);
+
+  for (const missing of [null, undefined, "", "not-json", { status: "unavailable" }, { status: "available", intervals_ms: [] }]) {
+    const u = parseFramePacing(missing);
+    assert.equal(u.status, "unavailable");
+    assert.equal(u.p50_ms, null);
+    assert.equal(u.long_frame_count, null);
+  }
+});
+
+test("N-cycle aggregation and Markdown table render synthetic cycle samples deterministically", () => {
+  const framePacing = (intervals) =>
+    parseFramePacing({
+      status: "available",
+      source: "cadisplaylink",
+      intervals_ms: intervals
+    });
+  const timelineSamples = [
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "before",
+      elapsedS: 0,
+      sharedDirtyBytes: 16 * MIB,
+      sharedReclaimableBytes: 8 * MIB
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_1_width",
+      elapsedS: 10,
+      sharedDirtyBytes: 20 * MIB,
+      sharedReclaimableBytes: 10 * MIB,
+      patch: { frame_pacing: framePacing([16, 17, 18, 32]) }
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_1_room",
+      elapsedS: 12,
+      sharedDirtyBytes: 24 * MIB,
+      sharedReclaimableBytes: 12 * MIB
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_2_width",
+      elapsedS: 20,
+      sharedDirtyBytes: 28 * MIB,
+      sharedReclaimableBytes: 14 * MIB,
+      patch: { frame_pacing: framePacing([16, 16, 16, 16]) }
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_2_room",
+      elapsedS: 22,
+      sharedDirtyBytes: 30 * MIB,
+      sharedReclaimableBytes: 16 * MIB
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_3_width",
+      elapsedS: 30,
+      sharedDirtyBytes: 32 * MIB,
+      sharedReclaimableBytes: 18 * MIB,
+      patch: { frame_pacing: framePacing([16, 48, 16, 16]) }
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_3_room",
+      elapsedS: 32,
+      sharedDirtyBytes: 34 * MIB,
+      sharedReclaimableBytes: 20 * MIB
+    })
+  ];
+
+  const cycles = summarizeCycles(timelineSamples);
+  assert.equal(cycles.cycle_count, 3);
+  assert.equal(cycles.steps.length, 6);
+  assert.deepEqual(
+    cycles.steps.map((r) => `${r.cycle}:${r.step}`),
+    ["1:width", "1:room", "2:width", "2:room", "3:width", "3:room"]
+  );
+  assert.equal(cycles.steps[0].iosurface_resident_bytes, 30 * MIB);
+  assert.equal(cycles.steps[0].iosurface_reusable_bytes, 10 * MIB);
+  assert.equal(cycles.steps[0].webcontent_graphics_bytes, 20 * MIB);
+  assert.equal(cycles.steps[0].frame_pacing.status, "available");
+  assert.equal(cycles.steps[0].frame_pacing.long_frame_count, 1);
+  assert.equal(cycles.steps[1].frame_pacing.status, "unavailable");
+  assert.equal(cycles.steps[5].iosurface_resident_bytes, 54 * MIB);
+  assert.equal(cycles.steps[5].iosurface_reusable_bytes, 20 * MIB);
+  assert.equal(cycles.steps[5].webcontent_graphics_bytes, 34 * MIB);
+
+  const report = analyzeComparisonReport({
+    metadata: {
+      fixture: "synthetic-3000-row-timeline",
+      server: "local-http-disposable",
+      window_size: "1280x820",
+      display_scale: 2,
+      git_sha: "abc1234",
+      cycles: 3,
+      width_sequence: [1440, 960, 1120, 1280],
+      room_sequence: ["Room A", "Room B", "Room A"]
+    },
+    staticControlSamples: [
+      makeCompleteSample({ scenario: "static_control", elapsedS: 0, checkpoint: "before" })
+    ],
+    timelineSamples
+  });
+  assert.equal(report.cycles.cycle_count, 3);
+  assert.doesNotThrow(() => validateAttributionReport(report));
+
+  const md = formatAttributionMarkdown(report);
+  assert.doesNotThrow(() => assertPrivateDataFree(md));
+  assert.match(md, /\*\*Cycles \(N\):\*\* 3/);
+  assert.match(md, /Width sequence per cycle:\*\* `1440 -> 960 -> 1120 -> 1280`/);
+  assert.match(md, /Room sequence per cycle:\*\* `Room A -> Room B -> Room A`/);
+  assert.match(md, /Revision:\*\* `abc1234`/);
+  assert.match(
+    md,
+    /\| Cycle \| Step \| IOSurface resident \| IOSurface reusable \| WebContent graphics \| Frame pacing/
+  );
+  assert.match(md, /\| 1 \| `width` \| 30\.0 MiB \| 10\.0 MiB \| 20\.0 MiB \| .*long 1\) \|/);
+  assert.match(md, /\| 1 \| `room` \| 36\.0 MiB \| 12\.0 MiB \| 24\.0 MiB \| unavailable \|/);
+  assert.match(md, /\| 3 \| `room` \| 54\.0 MiB \| 20\.0 MiB \| 34\.0 MiB \| unavailable \|/);
+});

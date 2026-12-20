@@ -40,6 +40,7 @@ import {
   formatAttributionMarkdown,
   parseCaLayerTree,
   parseFootprintGraphicsBreakdown,
+  parseFramePacing,
   parsePsWithStartTime,
   parseScrollingTree,
   parseVmmapGraphicsSummary,
@@ -75,6 +76,7 @@ export function parseCliArgs(argv) {
     scrollCycles: 6,
     roomSwitchCycles: 6,
     widthResizeCycles: 4,
+    cycles: 3,
     scratchDir: null,
     outJson: null,
     outMd: null,
@@ -158,6 +160,9 @@ export function parseCliArgs(argv) {
       case "--width-resize-cycles":
         opts.widthResizeCycles = parsePositiveInt(val(), "--width-resize-cycles");
         break;
+      case "--cycles":
+        opts.cycles = parseCycleCount(val());
+        break;
       case "--scratch-dir":
         opts.scratchDir = val();
         break;
@@ -180,6 +185,13 @@ export function parseCliArgs(argv) {
 function parsePositiveInt(raw, flag) {
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0) throw new Error(`${flag} must be a positive integer`);
+  return n;
+}
+
+function parseCycleCount(raw) {
+  const n = Number(raw);
+  if (!Number.isInteger(n)) throw new Error("--cycles must be an integer");
+  if (n < 3) throw new Error("--cycles must be >= 3");
   return n;
 }
 
@@ -288,6 +300,7 @@ Options:
   --idle-seconds=<csv>           Idle settle offsets in seconds for --compare (default: 10,60)
   --width=<px> --height=<px>     Fixed logical window dimensions (default: 1280x820)
   --row-count=<N>                Timeline row count for --compare (default: 3000)
+  --cycles=<N>                   Repeated width+room cycles for --compare (default: 3, minimum 3)
   --scratch-dir=<dir>            Directory for temporary raw captures (outside repo)
   --out-json=<path>              Write private-data-free aggregate JSON report
   --out-md=<path>                Write generated Markdown report
@@ -588,7 +601,8 @@ function parseRunnerCheckpoints(outDir, staticBaselineGraphicsBytes = 0) {
       vmmapSummary: vmSummary,
       layers,
       compositingReasons: reasons,
-      staticBaselineGraphicsBytes
+      staticBaselineGraphicsBytes,
+      framePacing: parseFramePacing(raw.frame_pacing_json ?? raw.frame_pacing ?? null)
     });
     validateAttributionSample(sample);
     samples.push(sample);
@@ -623,7 +637,9 @@ async function runControlledComparison(opts) {
 
   const idleArg = opts.idleSeconds.join(",");
   const maxIdle = opts.idleSeconds.length > 0 ? opts.idleSeconds[opts.idleSeconds.length - 1] : 0;
-  const runTimeoutMs = (maxIdle + 180) * 1000;
+  const runTimeoutMs = (maxIdle + 180 + opts.cycles * 10) * 1000;
+  const widthSequence = [1440, 960, 1120, opts.width];
+  const roomSequence = ["Room A", "Room B", "Room A"];
 
   // (a) Static control page
   const staticSrv = await startStaticControlServer();
@@ -665,6 +681,7 @@ async function runControlledComparison(opts) {
         `--scroll-cycles=${opts.scrollCycles}`,
         `--room-switch-cycles=${opts.roomSwitchCycles}`,
         `--width-resize-cycles=${opts.widthResizeCycles}`,
+        `--cycles=${opts.cycles}`,
         `--idle-seconds=${idleArg}`,
         `--out-dir=${timelineOutDir}`
       ],
@@ -691,7 +708,10 @@ async function runControlledComparison(opts) {
       fixture: `synthetic-${opts.rowCount}-row-timeline`,
       server: "local-http-disposable",
       window_size: `${opts.width}x${opts.height}`,
-      display_scale: displayScale
+      display_scale: displayScale,
+      cycles: opts.cycles,
+      width_sequence: widthSequence,
+      room_sequence: roomSequence
     },
     staticControlSamples: staticSamples,
     timelineSamples

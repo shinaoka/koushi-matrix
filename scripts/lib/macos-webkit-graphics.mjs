@@ -32,7 +32,8 @@ export const REQUIRED_WEBKIT_GRAPHICS_SAMPLE_FIELDS = Object.freeze([
   "iosurface",
   "layers",
   "compositing_reasons",
-  "retention_breakdown"
+  "retention_breakdown",
+  "frame_pacing"
 ]);
 
 export const CLOSED_COMPOSITING_REASON_KEYS = Object.freeze([
@@ -95,6 +96,119 @@ function finiteOrNull(value) {
 
 function isNonNegativeNumber(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function round2(value) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.round(value * 100) / 100
+    : null;
+}
+
+function percentile(sorted, p) {
+  if (!Array.isArray(sorted) || sorted.length === 0) return null;
+  if (sorted.length === 1) return sorted[0];
+  const idx = (sorted.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+function unavailableFramePacing(source = "none") {
+  return {
+    status: "unavailable",
+    source,
+    frame_count: null,
+    interval_count: null,
+    duration_ms: null,
+    mean_ms: null,
+    p50_ms: null,
+    p95_ms: null,
+    p99_ms: null,
+    max_ms: null,
+    long_frame_count: null,
+    long_frame_threshold_ms: null,
+    estimated_fps: null
+  };
+}
+
+/**
+ * Parse raw frame pacing intervals (from the macOS CADisplayLink sampler or a
+ * synthetic fixture) into aggregate-only metrics. Never throws; absent or
+ * malformed input yields status "unavailable" (the Linux/CI default).
+ */
+export function parseFramePacing(input) {
+  let raw = input;
+  if (typeof raw === "string") {
+    if (!raw.trim()) return unavailableFramePacing("none");
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return unavailableFramePacing("invalid");
+    }
+  }
+  if (!raw || typeof raw !== "object") return unavailableFramePacing("none");
+  const source =
+    typeof raw.source === "string" && raw.source.trim() ? raw.source.trim() : "unknown";
+  if (raw.status !== "available") return unavailableFramePacing(source);
+
+  const rawIntervals = Array.isArray(raw.intervals_ms) ? raw.intervals_ms : null;
+  if (!rawIntervals) {
+    if (finiteOrNull(raw.p50_ms) !== null && finiteOrNull(raw.max_ms) !== null) {
+      return {
+        status: "available",
+        source,
+        frame_count: finiteOrNull(raw.frame_count),
+        interval_count: finiteOrNull(raw.interval_count),
+        duration_ms: finiteOrNull(raw.duration_ms),
+        mean_ms: finiteOrNull(raw.mean_ms),
+        p50_ms: finiteOrNull(raw.p50_ms),
+        p95_ms: finiteOrNull(raw.p95_ms),
+        p99_ms: finiteOrNull(raw.p99_ms),
+        max_ms: finiteOrNull(raw.max_ms),
+        long_frame_count: finiteOrNull(raw.long_frame_count),
+        long_frame_threshold_ms: finiteOrNull(raw.long_frame_threshold_ms),
+        estimated_fps: finiteOrNull(raw.estimated_fps)
+      };
+    }
+    return unavailableFramePacing(source);
+  }
+
+  const intervals = rawIntervals.filter(
+    (v) => typeof v === "number" && Number.isFinite(v) && v >= 0
+  );
+  if (intervals.length === 0) return unavailableFramePacing(source);
+
+  const sorted = [...intervals].sort((a, b) => a - b);
+  const sum = intervals.reduce((acc, v) => acc + v, 0);
+  const mean = sum / intervals.length;
+  const p50 = percentile(sorted, 0.5);
+  const p95 = percentile(sorted, 0.95);
+  const p99 = percentile(sorted, 0.99);
+  const max = sorted[sorted.length - 1];
+  const threshold = p50 > 0 ? p50 * 1.5 : null;
+  const longCount =
+    threshold === null ? 0 : intervals.filter((v) => v > threshold).length;
+  const durationMs = finiteOrNull(raw.duration_ms) ?? sum;
+  const frameCount = Number.isInteger(raw.frame_count)
+    ? raw.frame_count
+    : intervals.length + 1;
+
+  return {
+    status: "available",
+    source,
+    frame_count: frameCount,
+    interval_count: intervals.length,
+    duration_ms: round2(durationMs),
+    mean_ms: round2(mean),
+    p50_ms: round2(p50),
+    p95_ms: round2(p95),
+    p99_ms: round2(p99),
+    max_ms: round2(max),
+    long_frame_count: longCount,
+    long_frame_threshold_ms: threshold === null ? null : round2(threshold),
+    estimated_fps: mean > 0 ? round2(1000 / mean) : null
+  };
 }
 
 function isGraphicsCategoryName(name) {
@@ -1002,7 +1116,8 @@ export function buildAttributionSample({
   vmmapSummary = null,
   layers = null,
   compositingReasons = null,
-  staticBaselineGraphicsBytes = 0
+  staticBaselineGraphicsBytes = 0,
+  framePacing = null
 } = {}) {
   const pid = Number.isInteger(processIdentity?.pid) && processIdentity.pid > 0 ? processIdentity.pid : null;
   const startTime =
@@ -1131,7 +1246,8 @@ export function buildAttributionSample({
     iosurface,
     layers: normalizedLayers,
     compositing_reasons: normalizedReasons,
-    retention_breakdown: retentionBreakdown
+    retention_breakdown: retentionBreakdown,
+    frame_pacing: parseFramePacing(framePacing)
   };
 }
 
@@ -1281,6 +1397,14 @@ export function validateAttributionSample(sample) {
       "active_layers_bytes",
       "reusable_buffers_bytes",
       "unexplained_retention_bytes"
+    ],
+    frame_pacing: [
+      "status",
+      "source",
+      "p50_ms",
+      "p95_ms",
+      "max_ms",
+      "long_frame_count"
     ]
   };
 
@@ -1441,6 +1565,48 @@ function summarizeScenario(samples = []) {
 }
 
 /**
+ * Aggregate per-cycle repeated width/room change checkpoints
+ * (`cycle_<N>_width`, `cycle_<N>_room`) into stable rows for Markdown tables.
+ * Unavailable measurements stay null (rendered as "unavailable").
+ */
+export function summarizeCycles(samples = []) {
+  const rows = [];
+  for (const sample of samples) {
+    const match = /^cycle_(\d+)_(width|room)$/.exec(String(sample?.checkpoint ?? ""));
+    if (!match) continue;
+    const iosurfaceAvailable = sample?.iosurface?.status === "available";
+    rows.push({
+      cycle: Number(match[1]),
+      step: match[2],
+      checkpoint: sample.checkpoint,
+      iosurface_resident_bytes: iosurfaceAvailable
+        ? finiteOrNull(sample.iosurface.bytes)
+        : null,
+      iosurface_reusable_bytes: iosurfaceAvailable
+        ? finiteOrNull(sample.iosurface.reusable_purgeable_bytes)
+        : null,
+      webcontent_graphics_bytes: finiteOrNull(sample?.memory?.graphics_charge_bytes),
+      frame_pacing: parseFramePacing(sample?.frame_pacing),
+      process_identity: sample?.process_identity?.identity_key ?? null
+    });
+  }
+  rows.sort((a, b) => {
+    if (a.cycle !== b.cycle) return a.cycle - b.cycle;
+    if (a.step === b.step) return 0;
+    return a.step === "width" ? -1 : 1;
+  });
+  const cycleNumbers = [...new Set(rows.map((r) => r.cycle))].sort((a, b) => a - b);
+  return {
+    cycle_count: cycleNumbers.length,
+    steps: rows,
+    cycles: cycleNumbers.map((cycle) => ({
+      cycle,
+      steps: rows.filter((r) => r.cycle === cycle)
+    }))
+  };
+}
+
+/**
  * Analyze a controlled comparison between (a) static control page and
  * (b) virtualized 3,000-row timeline (scroll, room change, width change,
  * leave room, idle).
@@ -1501,11 +1667,19 @@ export function analyzeComparisonReport({
       fixture: metadata.fixture ?? "synthetic-3000-row-timeline",
       server: metadata.server ?? "local-http-disposable",
       window_size: metadata.window_size ?? "1280x820",
-      display_scale: metadata.display_scale ?? 2
+      display_scale: metadata.display_scale ?? 2,
+      cycles: metadata.cycles ?? null,
+      width_sequence: Array.isArray(metadata.width_sequence)
+        ? metadata.width_sequence
+        : null,
+      room_sequence: Array.isArray(metadata.room_sequence)
+        ? metadata.room_sequence
+        : null
     },
     static_control: staticControl,
     timeline,
     ...(liveApp ? { live_app: liveApp } : {}),
+    cycles: summarizeCycles(timelineSamples),
     surviving_surfaces_after_leave_room: survivingComparison,
     limits_of_attribution: LIMITS_OF_ATTRIBUTION
   };
@@ -1597,6 +1771,9 @@ export function formatAttributionMarkdown(report) {
     `- **Fixture / server:** \`${meta.fixture ?? "unknown"}\` / \`${meta.server ?? "unknown"}\``,
     `- **Window size / display scale:** \`${meta.window_size ?? "unknown"}\` / \`${meta.display_scale ?? "unavailable"}x\``,
     `- **WebContent process replacements:** static_control=${report.static_control?.process_replacements?.length ?? 0}, timeline=${report.timeline?.process_replacements?.length ?? 0}`,
+    `- **Cycles (N):** ${meta.cycles ?? "unavailable"}`,
+    `- **Width sequence per cycle:** ${Array.isArray(meta.width_sequence) ? `\`${meta.width_sequence.join(" -> ")}\`` : "unavailable"}`,
+    `- **Room sequence per cycle:** ${Array.isArray(meta.room_sequence) ? `\`${meta.room_sequence.join(" -> ")}\`` : "unavailable"}`,
     ""
   ];
 
@@ -1628,6 +1805,29 @@ export function formatAttributionMarkdown(report) {
   }
   if (report.live_app?.samples?.length) {
     renderTable("Live koushi-desktop App Verification", report.live_app.samples);
+  }
+
+  const cycleRows = report.cycles?.steps ?? [];
+  if (cycleRows.length > 0) {
+    lines.push(
+      `## Repeated Width/Room Change Cycles (N = ${report.cycles.cycle_count})`,
+      ""
+    );
+    lines.push(
+      "| Cycle | Step | IOSurface resident | IOSurface reusable | WebContent graphics | Frame pacing (p50 / p95 / max, long frames) |"
+    );
+    lines.push("| ---: | --- | ---: | ---: | ---: | --- |");
+    for (const row of cycleRows) {
+      const fp = row.frame_pacing;
+      const pacing =
+        fp?.status === "available"
+          ? `${formatNum(fp.p50_ms, " ms")} / ${formatNum(fp.p95_ms, " ms")} / ${formatNum(fp.max_ms, " ms")} (long ${formatNum(fp.long_frame_count)})`
+          : "unavailable";
+      lines.push(
+        `| ${row.cycle} | \`${row.step}\` | ${formatBytesMiB(row.iosurface_resident_bytes)} | ${formatBytesMiB(row.iosurface_reusable_bytes)} | ${formatBytesMiB(row.webcontent_graphics_bytes)} | ${pacing} |`
+      );
+    }
+    lines.push("");
   }
 
   const surv = report.surviving_surfaces_after_leave_room;
