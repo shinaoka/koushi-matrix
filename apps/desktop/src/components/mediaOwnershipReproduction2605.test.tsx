@@ -16,7 +16,10 @@ import type {
   TimelineItem,
   TimelineRemoteGif
 } from "../domain/coreEvents";
-import type { ReplaceDisplayDemand } from "../domain/displayDemand";
+import {
+  displaySourceRevision,
+  type ReplaceDisplayDemand
+} from "../domain/displayDemand";
 import type {
   TimelineMediaDownloadState,
   TimelineMediaGalleryItem
@@ -846,5 +849,84 @@ describe("#2605 stage-B primary verification: a mounted overscan row", () => {
     expect(reEntered.replaceRequests).toBe(1);
     expect(reEntered.handles).toEqual([]);
     expect(reEntered.legacyDownloads).toBe(0);
+  });
+
+  it("editing a row omits provider GIF, body emoji, and custom-emoji reaction slots", () => {
+    const row = primaryRow();
+    const normalSlots = collectDisplaySlots([{ item: row }], null, false, {}, null, {
+      gifPickerEnabled: true
+    });
+    expect(normalSlots.map((slot) => slot.slot)).toEqual([
+      "gif:0",
+      "body:0",
+      "body:1",
+      "quote:emoji:0",
+      `reaction:${EMOJI_MXC}`
+    ]);
+
+    const editingSlots = collectDisplaySlots([{ item: row }], null, false, {}, null, {
+      gifPickerEnabled: true,
+      editingRowIds: new Set([TARGET])
+    });
+    expect(editingSlots.map((slot) => slot.slot)).toEqual(["quote:emoji:0"]);
+  });
+
+  it("opening an off-window gallery item in MediaViewer opens an explicit handle with its gallery source revision", async () => {
+    const offWindowItem = galleryItem("$off-window-gal:example.invalid", 42);
+    const expectedRevision = String(
+      displaySourceRevision(offWindowItem.media.source.mxc_uri)
+    );
+    const { port } = fakePort();
+    const openSpy = vi.fn(async () => ({
+      kind: "handle" as const,
+      handle: "77",
+      preview_pinned: false
+    }));
+    const closeSpy = vi.fn(async () => true);
+    let openGalleryItem: ((item: TimelineMediaGalleryItem) => void) | null = null;
+    const transport = baseTransport({
+      displayDemand: {
+        ...port,
+        openMediaHandle: openSpy,
+        closeMediaHandle: closeSpy
+      }
+    });
+
+    const { unmount } = render(
+      <TimelineView
+        roomId={ROOM}
+        timelineKey={KEY}
+        onReply={vi.fn()}
+        mediaDownloads={{}}
+        mediaGallery={[offWindowItem]}
+        onRegisterOpenGalleryItem={(handler) => {
+          openGalleryItem = handler;
+        }}
+        transport={transport}
+      />
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(openGalleryItem).not.toBeNull();
+
+    await act(async () => {
+      openGalleryItem!(offWindowItem);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(openSpy).toHaveBeenCalledWith({
+      origin: { kind: "explicit" },
+      source_event_id: "$off-window-gal:example.invalid",
+      source_revision: expectedRevision
+    });
+
+    unmount();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(closeSpy).toHaveBeenCalledWith({ handle: "77" });
   });
 });

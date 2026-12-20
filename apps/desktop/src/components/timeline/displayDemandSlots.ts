@@ -110,7 +110,7 @@ export function collectDisplaySlots(
         }
       }
     }
-    if (item.reactions?.length) {
+    if (!isEditing && item.reactions?.length) {
       for (const reaction of item.reactions) {
         if (reaction.key.startsWith("mxc://")) {
           add(`reaction:${reaction.key}`, "imagePackEmoji", `emoji:${reaction.key}`);

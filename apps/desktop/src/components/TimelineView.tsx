@@ -69,6 +69,7 @@ import {
   timelineRowsArePurePrepend
 } from "./timeline/TimelineEventProjection";
 export { timelineRowsArePurePrependForTests } from "./timeline/TimelineEventProjection";
+import { displaySourceRevision } from "../domain/displayDemand";
 import {
   allocateDisplayDemandPane,
   DisplayDemandViewClient
@@ -894,9 +895,17 @@ export const TimelineView = memo(function TimelineView({
   /** #1001: the event whose open inline edit form is kept in view, until the
    * reader scrolls or the form closes. */
   const editRevealRef = useRef<string | null>(null);
+  const [editingRowIds, setEditingRowIds] = useState<ReadonlySet<string>>(() => new Set());
   const onEditFormOpenChange = useCallback((eventId: string, open: boolean) => {
     if (open) editRevealRef.current = eventId;
     else if (editRevealRef.current === eventId) editRevealRef.current = null;
+    setEditingRowIds((prev) => {
+      if (open ? prev.has(eventId) : !prev.has(eventId)) return prev;
+      const next = new Set(prev);
+      if (open) next.add(eventId);
+      else next.delete(eventId);
+      return next;
+    });
   }, []);
 
   const lastPersistedViewportAnchorSignatureRef = useRef<string | null>(null);
@@ -2876,11 +2885,12 @@ export const TimelineView = memo(function TimelineView({
         enableAvatarThumbnailDownloads,
         profileUsers,
         scopedReceiptsByEvent,
-        { gifPickerEnabled, revealedSpoilersByRow }
+        { gifPickerEnabled, revealedSpoilersByRow, editingRowIds }
       ),
     [
       composerQuote,
       displayRows,
+      editingRowIds,
       enableAvatarThumbnailDownloads,
       gifPickerEnabled,
       profileUsers,
@@ -2977,8 +2987,16 @@ export const TimelineView = memo(function TimelineView({
     const rowAttachment = view
       ? displayDemandClient?.attachmentOf(activeViewerEventId, "inline") ?? null
       : null;
-    const matchingRow = visibleRowsById.get(activeViewerEventId)?.item;
-    const sourceRevision = matchingRow?.media?.source_revision ?? 0;
+    const matchingRow =
+      visibleRowsById.get(activeViewerEventId)?.item ??
+      items.find(
+        (candidate) =>
+          "Event" in candidate.id && candidate.id.Event.event_id === activeViewerEventId
+      );
+    const matchingGallery = mediaGallery.find((entry) => entry.event_id === activeViewerEventId);
+    const sourceRevision =
+      matchingRow?.media?.source_revision ??
+      (matchingGallery ? displaySourceRevision(matchingGallery.media.source.mxc_uri) : 0);
     const origin =
       view && rowAttachment
         ? ({
