@@ -14,7 +14,9 @@ use koushi_state::{
 };
 
 use crate::executor::{self, AbortOnDrop};
-use crate::gif_provider::{GifQueryRequest, GifQueryResponse, shared_gif_provider};
+use crate::gif_provider::{
+    GIF_REMOTE_CACHE_SCOPE, GifQueryRequest, GifQueryResponse, shared_gif_provider,
+};
 use crate::renderable_thumbnail::{
     RenderableThumbnailContent, RenderableThumbnailKind, lookup_renderable_thumbnail,
     renderable_thumbnail_cache_key, store_renderable_thumbnail_variant_for_account,
@@ -22,7 +24,6 @@ use crate::renderable_thumbnail::{
 
 use super::AppActor;
 
-const GIF_REMOTE_CACHE_SCOPE: &str = "app";
 const MAX_INFLIGHT_GIF_PICKER_TASKS: usize = 32;
 
 pub(super) enum GifPickerAsyncOutcome {

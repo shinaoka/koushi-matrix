@@ -548,6 +548,32 @@ fn parse_dimension(raw: Option<&str>) -> Option<u32> {
 
 /// Process-wide cache of the default provider instance (avoids rebuilding TLS
 /// pools on every timeline projection).
+/// Cache scope of remote provider GIF bytes. Provider GIFs are public HTTPS
+/// content keyed by their canonical URL, not account media, so the picker and
+/// timeline display share one bounded `GifRemote` cache class across accounts
+/// (#2605); the class keeps its own 128-entry / 24 MiB / 8 MiB bounds.
+pub(crate) const GIF_REMOTE_CACHE_SCOPE: &str = "app";
+
+/// Every provider kind, so a lookup by media URL needs no hard-coded
+/// provider. The exhaustive match fails to compile when a kind is added
+/// without being listed here.
+const ALL_GIF_PROVIDER_KINDS: [GifProviderKind; 1] = [GifProviderKind::Giphy];
+
+const fn _all_gif_provider_kinds_listed(kind: GifProviderKind) {
+    match kind {
+        GifProviderKind::Giphy => {}
+    }
+}
+
+/// The provider whose media-domain allowlist admits `url` (#2605). Display
+/// demand has already checked that the row's provider is the enabled one.
+pub(crate) fn gif_provider_for_media_url(url: &str) -> Option<Arc<dyn GifProvider>> {
+    ALL_GIF_PROVIDER_KINDS
+        .into_iter()
+        .map(shared_gif_provider)
+        .find(|provider| provider.is_allowed_media_url(url))
+}
+
 pub fn shared_gif_provider(kind: GifProviderKind) -> Arc<dyn GifProvider> {
     #[cfg(any(debug_assertions, test, feature = "test-hooks"))]
     if active_loopback_override_url().is_some() {

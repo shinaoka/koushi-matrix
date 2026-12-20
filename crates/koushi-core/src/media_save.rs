@@ -189,7 +189,13 @@ pub fn save_downloaded_media<P: MediaSaveFilesystem>(
 
     // #2605: native copy in progress holds its own RAII operation guard until
     // copy completion or failure, even if the viewer or caller releases first.
-    let _copy_guard = crate::timeline::MediaCachePin::acquire(&canonical_source);
+    // The budget pass and platform leases name entries by the managed cache
+    // path as resolved under the account's cache root, not by its canonical
+    // form (a symlinked data directory differs), so the guard pins that path;
+    // the canonical path is pinned too when it differs.
+    let _copy_guard = crate::timeline::MediaCachePin::acquire(source);
+    let _canonical_copy_guard = (canonical_source.as_path() != source)
+        .then(|| crate::timeline::MediaCachePin::acquire(&canonical_source));
 
     if let Some(parent) = destination
         .parent()
@@ -223,4 +229,67 @@ fn validate_destination(destination: &Path) -> Result<(), MediaSaveError> {
         return Err(MediaSaveError::DestinationRelative);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod copy_guard_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{MediaSaveFilesystem, MediaSaveIoError, save_downloaded_media};
+
+    /// A data directory reached through a symlink: canonical paths live
+    /// under another root than the managed cache path the budget pass sees.
+    struct SymlinkedDataDir {
+        link: PathBuf,
+        target: PathBuf,
+        pinned_during_copy: std::sync::Mutex<Option<(bool, bool)>>,
+    }
+
+    impl MediaSaveFilesystem for SymlinkedDataDir {
+        fn canonicalize(&self, path: &Path) -> Result<PathBuf, MediaSaveIoError> {
+            Ok(match path.strip_prefix(&self.link) {
+                Ok(rest) => self.target.join(rest),
+                Err(_) => path.to_path_buf(),
+            })
+        }
+        fn create_dir_all(&self, _path: &Path) -> Result<(), MediaSaveIoError> {
+            Ok(())
+        }
+        fn copy(&self, canonical: &Path, _destination: &Path) -> Result<(), MediaSaveIoError> {
+            let managed = self.link.join(
+                canonical
+                    .strip_prefix(&self.target)
+                    .map_err(|_| MediaSaveIoError::Other)?,
+            );
+            *self.pinned_during_copy.lock().unwrap() = Some((
+                crate::timeline::is_pinned(&managed),
+                crate::timeline::is_pinned(canonical),
+            ));
+            Ok(())
+        }
+    }
+
+    /// #2605 review: the copy guard pins the managed cache path the budget
+    /// pass and leases use, not only its canonical form.
+    #[test]
+    fn the_copy_guard_pins_the_managed_cache_path_behind_a_symlinked_data_dir() {
+        let link = PathBuf::from("/data-link/media-downloads");
+        let port = SymlinkedDataDir {
+            link: link.clone(),
+            target: PathBuf::from("/real-data/media-downloads"),
+            pinned_during_copy: std::sync::Mutex::new(None),
+        };
+        let source = link.join("room-a").join("copy-guard-2605.bin");
+        save_downloaded_media(&port, &link, &source, Path::new("/tmp/out/saved.bin"))
+            .expect("save succeeds");
+        assert_eq!(
+            *port.pinned_during_copy.lock().unwrap(),
+            Some((true, true)),
+            "both the managed and the canonical path are pinned during the copy"
+        );
+        assert!(
+            !crate::timeline::is_pinned(&source),
+            "released after the copy"
+        );
+    }
 }

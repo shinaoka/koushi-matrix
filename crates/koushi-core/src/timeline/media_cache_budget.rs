@@ -149,7 +149,7 @@ fn cache_root_of_entry(entry: &Path) -> Option<&Path> {
 
 /// Whether any consumer pins `path` (test probe).
 #[cfg(test)]
-pub(super) fn is_pinned(path: &Path) -> bool {
+pub(crate) fn is_pinned(path: &Path) -> bool {
     pinned_entries()
         .as_ref()
         .is_some_and(|map| map.contains_key(path))

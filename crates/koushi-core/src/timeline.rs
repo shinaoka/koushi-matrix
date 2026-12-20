@@ -89,7 +89,7 @@ pub(crate) use direct_room_messages::read_room_messages;
 pub(crate) use media_cache_budget::MediaCachePin;
 #[cfg(test)]
 pub(crate) use media_cache_budget::{
-    TEST_LEASE_EPOCH, lease_registry_test_guard, lease_registry_test_guard_async, live_lease_count,
+    is_pinned, lease_registry_test_guard, lease_registry_test_guard_async, live_lease_count,
 };
 pub(crate) use media_cache_budget::{renew_media_cache_lease_at, try_acquire_media_cache_lease_at};
 mod navigation;

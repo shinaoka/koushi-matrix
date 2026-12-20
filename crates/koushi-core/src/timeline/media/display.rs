@@ -75,13 +75,12 @@ async fn display_gallery_preview(
 
 async fn display_provider_gif(id: &str) -> Option<(DisplayPublication, u64, u64)> {
     let url = id.strip_prefix("gif:")?;
-    let provider = crate::gif_provider::shared_gif_provider(koushi_state::GifProviderKind::Giphy);
-    if !provider.is_allowed_media_url(url) {
-        return None;
-    }
+    // The provider whose allowlist admits the URL; admission already matched
+    // it against the row's provider and the enabled setting.
+    let provider = crate::gif_provider::gif_provider_for_media_url(url)?;
     let cache_key = crate::renderable_thumbnail::renderable_thumbnail_cache_key(
         crate::renderable_thumbnail::RenderableThumbnailKind::GifRemote,
-        "app",
+        crate::gif_provider::GIF_REMOTE_CACHE_SCOPE,
         url,
     );
     let (source_ref, width, height) = if let Some(existing) =
@@ -101,7 +100,7 @@ async fn display_provider_gif(id: &str) -> Option<(DisplayPublication, u64, u64)
         let AvatarThumbnailState::Ready { source_ref, .. } =
             crate::renderable_thumbnail::store_renderable_thumbnail_variant_for_account(
                 crate::renderable_thumbnail::RenderableThumbnailKind::GifRemote,
-                "app",
+                crate::gif_provider::GIF_REMOTE_CACHE_SCOPE,
                 url,
                 "gif-remote",
                 content,
