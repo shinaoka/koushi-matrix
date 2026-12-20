@@ -53,7 +53,7 @@ async fn sync_rooms(
                 for n in first..first + count {
                     joined = joined.add_timeline_event(
                         f.text_msg(format!("synthetic body {n}"))
-                            .event_id(&event(index, n)),
+                            .event_id(event(index, n)),
                     );
                 }
                 builder.add_joined_room(joined);
@@ -136,11 +136,11 @@ async fn never_opened_rooms_retain_no_history_payload_after_sync_settles() {
     assert_eq!(after_traffic.events, 0, "{after_traffic:?}");
     assert_eq!(after_traffic.unloaded_rooms, ROOMS as u64);
     assert!(after_traffic.history_rehydrations >= ROOMS as u64);
-    for index in 0..ROOMS {
+    for (index, before) in unread_before.iter().enumerate() {
         let room = client.get_room(&room(index)).unwrap();
         assert_eq!(
             room.num_unread_messages(),
-            unread_before[index] + 2,
+            before + 2,
             "unread counts keep following background traffic"
         );
     }
@@ -175,7 +175,7 @@ async fn never_opened_rooms_retain_no_history_payload_after_sync_settles() {
                     .room(&crawled)
                     .sender(user_id!("@peer:example.invalid"))
                     .text_msg("crawled history")
-                    .event_id(&event(2, 100)),
+                    .event_id(event(2, 100)),
             ])
             .end_token("crawl-start"))
         .mock_once()

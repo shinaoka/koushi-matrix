@@ -97,11 +97,18 @@ What these numbers show and do not show:
 
 ## Headless Core lane
 
-The existing `scroll_back_cached_history` scenario (restart on the same
-encrypted stores, then walk back through cached history) was run against a
-disposable local Tuwunel with this change, as the cached-history regression
-check. Result: _see below_.
+Existing registered scenarios were run against a disposable local Tuwunel
+(`tuwunel 2.0.0`, `--server=tuwunel --core`, `dev` profile) with the policy
+wired in. They exercise the real Core runtime (`RoomCommand::SelectRoom`,
+cold-room retirement, restart on the same encrypted stores) end to end; they
+do **not** assert the new residency counters.
 
-No new registered headless scenario asserts the payload counters against a
-real homeserver yet; the room-count proof above uses the SDK's real stores
-with a mock homeserver.
+| Scenario | Workload | Result |
+| --- | --- | --- |
+| `scroll_back_cached_history` | 300 encrypted messages, restart on the same stores, walk back to the start one renderer page at a time | `scroll_back_seeded`, `scroll_back_restored`, `scroll_back_reached_start`, `scroll_back_store_served`, `scroll_back_no_runaway`, `scroll_back_cached_history` all `ok` |
+| `timeline_stress` | `KOUSHI_QA_STRESS_SPACES=10`, `ROOMS_PER_SPACE=10`, `MESSAGES_PER_ROOM=5` (100 rooms), plus the scenario's edit/redaction/second-account checks | `timeline_stress`, `stress_no_blank`, `stress_space_scope`, `restore_cleanup` and every sub-token `ok`; stage total 330 s |
+
+Missing samples, stated explicitly: no registered scenario samples the
+retention counters, queue depth or heap at checkpoints against a real
+homeserver, and the `--server=synapse` lane was not run. The room-count proof
+above uses the SDK's real encrypted stores with a mock homeserver.

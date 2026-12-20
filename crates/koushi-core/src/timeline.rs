@@ -159,6 +159,7 @@ pub(crate) use residency::{
     TimelineSubscriptionResidencyHandle, TimelineSubscriptionResidencyPermit,
     VisibleRoomObservation,
 };
+#[cfg(test)]
 pub(crate) use room_history_budget::AccountRoomHistory;
 pub use room_history_budget::{RoomHistoryBudget, RoomHistoryBudgetDiagnostics};
 
