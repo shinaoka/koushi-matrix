@@ -225,6 +225,24 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
         } else {
             "room-list"
         };
+        // The `pos` this request resumes from. Only a request that already
+        // holds the current epoch's position long-polls; any other request is
+        // answered, like a real server. Serving one response per epoch
+        // instead let a request from the connection being replaced (sent
+        // before the heal, read after it) take the only response, leaving the
+        // replacement connection's fresh request waiting forever.
+        let pos = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|target| target.split_once('?'))
+            .and_then(|(_, query)| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("pos="))
+                    .map(str::to_owned)
+            });
+        let prefix = if conn == "encryption" { "e" } else { "r" };
         let txn_id = text
             .split_once("\r\n\r\n")
             .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(body).ok())
@@ -251,14 +269,14 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
                 }
                 SyncFault::None => {
                     let epoch = state.epoch;
-                    if state.served.get(conn).copied().unwrap_or(0) < epoch {
+                    if pos.as_deref() != Some(format!("{prefix}{epoch}").as_str()) {
                         state.served.insert(conn, epoch);
                         drop(state);
                         let mut body = if conn == "encryption" {
-                            serde_json::json!({"pos": format!("e{epoch}"), "extensions": {}})
+                            serde_json::json!({"pos": format!("{prefix}{epoch}"), "extensions": {}})
                         } else {
                             serde_json::json!({
-                                "pos": format!("r{epoch}"),
+                                "pos": format!("{prefix}{epoch}"),
                                 "lists": {"all_rooms": {"count": 0}},
                                 "rooms": {},
                                 "extensions": {}
