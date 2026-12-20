@@ -4,6 +4,21 @@ use super::*;
 use crate::display_demand::{Rendition, WorkKey};
 use koushi_state::{OperationFailureKind, TimelineMediaDownloadState as MediaState};
 
+/// Parse a canonical base-10 non-negative slot index (`"0"`, `"1"`, `"2"`, ...).
+///
+/// Rejects non-canonical spellings accepted by `usize::from_str` (leading
+/// zeros such as `"00"` or `"01"`, leading `"+"` signs, etc.) so every
+/// occurrence has a single ledger slot identity and cannot alias another slot.
+fn parse_canonical_slot_index(suffix: &str) -> Option<usize> {
+    if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if suffix.len() > 1 && suffix.starts_with('0') {
+        return None;
+    }
+    suffix.parse::<usize>().ok()
+}
+
 impl DisplaySourceMirror {
     pub(super) fn validate_display_slot(
         &self,
@@ -51,7 +66,10 @@ impl DisplaySourceMirror {
             };
         };
         let slot = entry.slot.slot.as_str();
-        let indexed = |prefix: &str| slot.strip_prefix(prefix)?.parse::<usize>().ok();
+        let indexed = |prefix: &str| {
+            slot.strip_prefix(prefix)
+                .and_then(parse_canonical_slot_index)
+        };
         let valid = match entry.purpose {
             DisplayPurpose::QuoteThumbnail
             | DisplayPurpose::InlineMedia

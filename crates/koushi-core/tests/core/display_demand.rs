@@ -3288,6 +3288,10 @@ fn a2_one_emoji_rendition_shares_one_job_across_body_reaction_and_picker() {
     let reaction_slot = format!("reaction:{EMOJI}");
     let reaction = entry("$row-b", &reaction_slot, 3);
 
+    let shared = WorkKey {
+        source: source.clone(),
+        rendition: Rendition::Thumbnail,
+    };
     h.replace(pane_a, vec![body0.clone(), body1.clone()])
         .unwrap();
     let starts = started(&h.ledger.take_effects());
@@ -3296,6 +3300,8 @@ fn a2_one_emoji_rendition_shares_one_job_across_body_reaction_and_picker() {
         1,
         "two identical body occurrences share one job"
     );
+    assert_eq!(starts[0].1, shared);
+    assert_eq!(starts[0].1.rendition, Rendition::Thumbnail);
     h.replace(pane_b, vec![reaction.clone()]).unwrap();
     assert!(started(&h.ledger.take_effects()).is_empty());
     let picker = h
@@ -3308,9 +3314,7 @@ fn a2_one_emoji_rendition_shares_one_job_across_body_reaction_and_picker() {
         .unwrap();
     assert!(started(&h.ledger.take_effects()).is_empty());
 
-    let shared = work(&body0);
-    assert_eq!(shared, work(&body1));
-    assert_eq!(shared, work(&reaction));
+    assert_eq!(h.ledger.job_of(&shared), Some(starts[0].0));
     assert_eq!(h.ledger.consumers_of(&shared), 4);
     assert!(h.ledger.complete_task(starts[0].0, published(4096, 7)));
     h.ledger.take_effects();
@@ -3350,12 +3354,22 @@ fn a2_shared_provider_gif_joins_row_and_picker_and_releases_only_on_last_consume
         purpose: DisplayPurpose::ProviderGif,
     };
 
+    let shared = WorkKey {
+        source: source.clone(),
+        rendition: Rendition::GifRemote,
+    };
     let mut h = Harness::new();
     let view = h.open(1, 0, "!a:example.invalid");
     h.replace(view, vec![row_entry.clone()]).unwrap();
     let starts = started(&h.ledger.take_effects());
     assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1, shared);
     let job = starts[0].0;
+    assert_eq!(
+        h.counts().pinned_bytes,
+        8 * MIB,
+        "row GIF job reserves 8 MiB before the picker joins"
+    );
     let picker = h
         .ledger
         .request_interim(
@@ -3365,23 +3379,31 @@ fn a2_shared_provider_gif_joins_row_and_picker_and_releases_only_on_last_consume
         )
         .unwrap();
     assert!(started(&h.ledger.take_effects()).is_empty());
-    assert_eq!(h.ledger.consumers_of(&work(&row_entry)), 2);
+    assert_eq!(h.ledger.consumers_of(&shared), 2);
+    assert_eq!(
+        h.counts().pinned_bytes,
+        8 * MIB,
+        "picker joining the active GIF job must not double-count the 8 MiB reservation"
+    );
 
     // Replacing the set with the same shared key does not restart the work.
     h.replace(view, vec![row_entry.clone()]).unwrap();
     let effects = h.ledger.take_effects();
     assert!(started(&effects).is_empty());
     assert!(cancelled(&effects).is_empty());
-    assert_eq!(h.ledger.consumers_of(&work(&row_entry)), 2);
+    assert_eq!(h.ledger.consumers_of(&shared), 2);
+    assert_eq!(h.counts().pinned_bytes, 8 * MIB);
 
     // Row exit leaves the picker's independent token.
     assert!(h.ledger.close_view(view));
     assert!(cancelled(&h.ledger.take_effects()).is_empty());
-    assert_eq!(h.ledger.consumers_of(&work(&row_entry)), 1);
+    assert_eq!(h.ledger.consumers_of(&shared), 1);
+    assert_eq!(h.counts().pinned_bytes, 8 * MIB);
     // The last consumer cancels; a late result attaches nothing and writes
     // no cache entry.
     assert!(h.ledger.release_interim(picker));
     assert_eq!(cancelled(&h.ledger.take_effects()), vec![job]);
+    assert_eq!(h.counts().pinned_bytes, 8 * MIB);
     assert!(!h.ledger.complete_task(job, published(1024, 1)));
     assert_eq!(
         h.ledger.take_effects(),

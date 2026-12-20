@@ -95,38 +95,99 @@ struct MirrorRow {
     reaction_keys: Vec<String>,
 }
 
-/// Custom emoji nodes of a sanitized formatted body, in document order.
-fn custom_emoji_sources(html: &str) -> Vec<String> {
-    use matrix_sdk::ruma::html::NodeRef;
+/// Maximum byte prefix of a formatted HTML body examined for custom emoji.
+/// Aligned with Matrix's 64 KiB event ceiling so oversized bodies never trigger
+/// unbounded HTML parsing or DOM allocation.
+const CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES: usize = 64 * 1024;
 
-    fn collect(nodes: impl Iterator<Item = NodeRef>, out: &mut Vec<String>) {
-        for node in nodes {
-            if let Some(element) = node.as_element() {
-                if element.name.local.as_ref() == "img" {
-                    let attrs = element.attrs.borrow();
-                    let emoticon = attrs
-                        .iter()
-                        .any(|attr| attr.name.local.as_ref() == "data-mx-emoticon");
-                    let src = attrs
-                        .iter()
-                        .find(|attr| attr.name.local.as_ref() == "src")
-                        .map(|attr| attr.value.to_string());
-                    if emoticon
-                        && let Some(src) = src
-                        && let Ok(src) = koushi_state::validate_mxc_uri(&src)
-                    {
-                        out.push(src);
-                    }
-                    continue;
+/// Maximum custom-emoji occurrences recorded per formatted body or quote.
+/// Matches `TIMELINE_DEMAND_SET_ENTRIES_MAX`, since a single view's demand set
+/// cannot admit more entries than this cap.
+const CUSTOM_EMOJI_OCCURRENCES_MAX: usize = crate::display_demand::TIMELINE_DEMAND_SET_ENTRIES_MAX;
+
+/// Maximum DOM nodes visited during the custom-emoji walk, bounding wide trees
+/// (many non-emoji sibling elements) within the byte scan window.
+const CUSTOM_EMOJI_NODES_MAX: usize = 4_096;
+
+/// Maximum element nesting depth descended during the custom-emoji walk,
+/// bounding stack memory even if an unsanitized body reaches the mirror.
+const CUSTOM_EMOJI_DEPTH_MAX: usize = 128;
+
+/// Custom emoji nodes of a sanitized formatted body, in document order.
+///
+/// Work and output are explicitly bounded before demand caps apply:
+/// - Only the prefix up to `CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES` (rounded down to
+///   a UTF-8 character boundary) is scanned. If that prefix contains no
+///   `data-mx-emoticon` marker, HTML parsing is skipped and an empty list is
+///   returned. Any incomplete tag straddling the cutoff is dropped by HTML5
+///   EOF rules and never yields a truncated MXC URI.
+/// - An iterative pre-order walk stops once `CUSTOM_EMOJI_OCCURRENCES_MAX`
+///   valid emoji occurrences are collected or `CUSTOM_EMOJI_NODES_MAX` DOM
+///   nodes are visited, and does not descend deeper than
+///   `CUSTOM_EMOJI_DEPTH_MAX`.
+/// - Over-limit behavior: emoji appearing past the byte scan window, node
+///   budget, depth bound, or occurrence cap are omitted from the mirror and
+///   therefore rejected as `SourceValidity::Unauthorized`.
+fn custom_emoji_sources(html: &str) -> Vec<String> {
+    const EMOTICON_MARKER: &[u8] = b"data-mx-emoticon";
+
+    let bounded = if html.len() > CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES {
+        let mut end = CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES;
+        while end > 0 && !html.is_char_boundary(end) {
+            end -= 1;
+        }
+        &html[..end]
+    } else {
+        html
+    };
+
+    if !bounded
+        .as_bytes()
+        .windows(EMOTICON_MARKER.len())
+        .any(|window| window.eq_ignore_ascii_case(EMOTICON_MARKER))
+    {
+        return Vec::new();
+    }
+
+    let parsed = matrix_sdk::ruma::html::Html::parse(bounded);
+    let mut out = Vec::new();
+    let mut stack = vec![parsed.children()];
+    let mut visited_nodes = 0usize;
+
+    while let Some(iter) = stack.last_mut() {
+        let Some(node) = iter.next() else {
+            stack.pop();
+            continue;
+        };
+        visited_nodes += 1;
+        if visited_nodes > CUSTOM_EMOJI_NODES_MAX {
+            break;
+        }
+        let Some(element) = node.as_element() else {
+            continue;
+        };
+        if element.name.local.as_ref() == "img" {
+            let attrs = element.attrs.borrow();
+            if attrs
+                .iter()
+                .any(|attr| attr.name.local.as_ref() == "data-mx-emoticon")
+                && let Some(src) = attrs
+                    .iter()
+                    .find(|attr| attr.name.local.as_ref() == "src")
+                    .and_then(|attr| koushi_state::validate_mxc_uri(&attr.value).ok())
+            {
+                out.push(src);
+                if out.len() >= CUSTOM_EMOJI_OCCURRENCES_MAX {
+                    break;
                 }
-                collect(node.children(), out);
             }
+            continue;
+        }
+        if stack.len() < CUSTOM_EMOJI_DEPTH_MAX {
+            stack.push(node.children());
         }
     }
 
-    let parsed = matrix_sdk::ruma::html::Html::parse(html);
-    let mut out = Vec::new();
-    collect(parsed.children(), &mut out);
     out
 }
 
