@@ -14,6 +14,8 @@
 //! The contract is `docs/architecture/state-machine.md`, "Display media demand
 //! and release (#2545)".
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::TimelineKey;
@@ -62,14 +64,14 @@ pub enum DisplayPurpose {
 
 /// Stable identity of one display slot: the row identity plus a slot name
 /// within the row, never a list offset.
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct SlotKey {
     pub row: String,
     pub slot: String,
 }
 
 /// One entry of a replacement set, in the renderer's viewport order.
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct DemandEntry {
     pub slot: SlotKey,
     pub attachment: DisplayAttachmentId,
@@ -95,7 +97,7 @@ pub struct OpenDisplayView {
 }
 
 /// Install a complete demand set for `view`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReplaceDisplayDemand {
     pub view: DisplayViewId,
     #[serde(with = "crate::u64_decimal_string")]
@@ -120,7 +122,7 @@ pub struct CloseDisplayView {
 }
 
 /// Where a handle is opened from.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum MediaHandleOrigin {
     /// From a visible row's slot (Core demand rule 2): carried on the view's
@@ -135,7 +137,7 @@ pub enum MediaHandleOrigin {
 }
 
 /// Open a viewer handle on one source version.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OpenMediaHandle {
     pub origin: MediaHandleOrigin,
     pub source_event_id: String,
@@ -169,14 +171,14 @@ pub enum EntryRefusal {
 }
 
 /// One refused entry of an acknowledged set.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RefusedSlot {
     pub slot: SlotKey,
     pub refusal: EntryRefusal,
 }
 
 /// Core installed the set: acknowledgement means installed, not admitted.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReplaceAck {
     pub view: DisplayViewId,
     #[serde(with = "crate::u64_decimal_string")]
@@ -227,7 +229,7 @@ pub enum OpenMediaHandleOutcome {
 /// The answer to a view operation: accepted with its value, or refused with
 /// a typed [`DemandError`] the renderer acts on (renderer rule 7: an expired,
 /// retired or unknown view is reopened silently with a full set).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum DisplayDemandReply<T> {
     Accepted { value: T },
@@ -239,6 +241,108 @@ impl<T> From<Result<T, DemandError>> for DisplayDemandReply<T> {
         match result {
             Ok(value) => Self::Accepted { value },
             Err(error) => Self::Refused { error },
+        }
+    }
+}
+
+impl fmt::Debug for SlotKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SlotKey")
+            .field("row", &"RowId(..)")
+            .field("slot", &self.slot)
+            .finish()
+    }
+}
+
+impl fmt::Debug for DemandEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DemandEntry")
+            .field("slot", &self.slot)
+            .field("attachment", &self.attachment)
+            .field("source_event_id", &"EventId(..)")
+            .field("source_revision", &self.source_revision)
+            .field("purpose", &self.purpose)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ReplaceDisplayDemand {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ReplaceDisplayDemand")
+            .field("view", &self.view)
+            .field("actor_generation", &self.actor_generation)
+            .field("timeline_generation", &self.timeline_generation)
+            .field("revision", &self.revision)
+            .field("entries", &self.entries)
+            .finish()
+    }
+}
+
+impl fmt::Debug for MediaHandleOrigin {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Row {
+                view,
+                slot,
+                attachment,
+            } => formatter
+                .debug_struct("Row")
+                .field("view", view)
+                .field("slot", slot)
+                .field("attachment", attachment)
+                .finish(),
+            Self::Explicit => formatter.write_str("Explicit"),
+        }
+    }
+}
+
+impl fmt::Debug for OpenMediaHandle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OpenMediaHandle")
+            .field("origin", &self.origin)
+            .field("source_event_id", &"EventId(..)")
+            .field("source_revision", &self.source_revision)
+            .finish()
+    }
+}
+
+impl fmt::Debug for RefusedSlot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RefusedSlot")
+            .field("slot", &self.slot)
+            .field("refusal", &self.refusal)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ReplaceAck {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ReplaceAck")
+            .field("view", &self.view)
+            .field("revision", &self.revision)
+            .field("replayed", &self.replayed)
+            .field("refused", &self.refused)
+            .finish()
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for DisplayDemandReply<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Accepted { value } => formatter
+                .debug_struct("Accepted")
+                .field("value", value)
+                .finish(),
+            Self::Refused { error } => formatter
+                .debug_struct("Refused")
+                .field("error", error)
+                .finish(),
         }
     }
 }
@@ -263,5 +367,77 @@ mod tests {
         assert_eq!(wire["attachment"], serde_json::json!(u64::MAX.to_string()));
         assert_eq!(wire["purpose"], serde_json::json!("quoteThumbnail"));
         assert_eq!(serde_json::from_value::<DemandEntry>(wire).unwrap(), entry);
+    }
+
+    #[test]
+    fn wire_dto_debug_redacts_row_and_event_identities() {
+        let row = "$row-secret:example.invalid";
+        let source = "$source-secret:example.invalid";
+        let slot = SlotKey {
+            row: row.to_owned(),
+            slot: "quote".to_owned(),
+        };
+        let entry = DemandEntry {
+            slot: slot.clone(),
+            attachment: DisplayAttachmentId(7),
+            source_event_id: source.to_owned(),
+            source_revision: 9,
+            purpose: DisplayPurpose::QuoteThumbnail,
+        };
+        let replace = ReplaceDisplayDemand {
+            view: DisplayViewId(5),
+            actor_generation: 3,
+            timeline_generation: 4,
+            revision: 6,
+            entries: vec![entry],
+        };
+        let handle = OpenMediaHandle {
+            origin: MediaHandleOrigin::Row {
+                view: DisplayViewId(5),
+                slot: slot.clone(),
+                attachment: DisplayAttachmentId(7),
+            },
+            source_event_id: source.to_owned(),
+            source_revision: 8,
+        };
+        let slot_debug = format!("{slot:?}");
+        let refused = RefusedSlot {
+            slot,
+            refusal: EntryRefusal::DuplicateSlot,
+        };
+        let ack = ReplaceAck {
+            view: DisplayViewId(5),
+            revision: 6,
+            replayed: false,
+            refused: vec![refused],
+        };
+        let reply = DisplayDemandReply::Accepted { value: ack.clone() };
+
+        let debug = [
+            slot_debug,
+            format!("{:?}", replace.entries[0]),
+            format!("{replace:?}"),
+            format!("{:?}", handle.origin),
+            format!("{handle:?}"),
+            format!("{:?}", ack.refused[0]),
+            format!("{ack:?}"),
+            format!("{reply:?}"),
+        ];
+        for text in &debug {
+            assert!(!text.contains(row), "{text}");
+            assert!(!text.contains(source), "{text}");
+            for marker in ['$', '!', '@'] {
+                assert!(!text.contains(marker), "{text}");
+            }
+        }
+        assert_eq!(debug[0], "SlotKey { row: \"RowId(..)\", slot: \"quote\" }");
+        for entry in [&debug[1], &debug[2], &debug[4]] {
+            assert!(entry.contains("RowId(..)"), "{entry}");
+            assert!(entry.contains("EventId(..)"), "{entry}");
+        }
+        assert!(debug[3].contains("RowId(..)"), "{}", debug[3]);
+        assert!(debug[5].contains("RowId(..)"), "{}", debug[5]);
+        assert!(debug[6].contains("RowId(..)"), "{}", debug[6]);
+        assert!(debug[7].contains("RowId(..)"), "{}", debug[7]);
     }
 }
