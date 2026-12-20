@@ -406,3 +406,52 @@ fn native_decode_diagnostics_are_categorical() {
     let serialized = serde_json::to_string(event).unwrap();
     assert!(!serialized.contains("camera"));
 }
+
+/// #2561: a large native-decoded HEIF keeps full resolution for both
+/// Original+Keep and Original+JPEG uploads while serving a bounded preview
+/// rendition derived without decoding the HEIF a second time.
+#[test]
+fn large_native_heif_serves_bounded_preview_without_second_decode() {
+    let decoder = FakeDecoder::ready(2000, 1500);
+    let mut registry = registry_with(&decoder);
+    let item = prepare(&mut registry, input("large-heif", FIXTURE.to_vec()));
+
+    assert_eq!(
+        decoder.calls(),
+        1,
+        "bounded preview must be derived from converted pixels without decoding HEIF twice"
+    );
+    assert_eq!(
+        item.kind,
+        StagedUploadKind::Image {
+            width: Some(2000),
+            height: Some(1500),
+        }
+    );
+
+    let original_upload = registry
+        .variant_bytes(&target(), "large-heif", "original-keep")
+        .expect("exact HEIC upload bytes");
+    assert_eq!(original_upload, FIXTURE);
+
+    let jpeg_upload = registry
+        .variant_bytes(&target(), "large-heif", "original-jpeg")
+        .expect("full-size converted JPEG upload");
+    assert_eq!(
+        image::load_from_memory(&jpeg_upload).unwrap().dimensions(),
+        (2000, 1500)
+    );
+
+    let keep_preview = registry
+        .variant_preview_bytes(&target(), "large-heif", "original-keep")
+        .expect("bounded preview for Original+Keep");
+    let jpeg_preview = registry
+        .variant_preview_bytes(&target(), "large-heif", "original-jpeg")
+        .expect("bounded preview for Original+JPEG");
+    assert_eq!(keep_preview, jpeg_preview);
+    assert_ne!(keep_preview, jpeg_upload);
+    assert_eq!(keep_preview[..3], [0xFF, 0xD8, 0xFF]);
+    assert!(keep_preview.len() <= COMPOSER_PREVIEW_MAX_BYTES);
+    let decoded_preview = image::load_from_memory(&keep_preview).expect("preview decodes");
+    assert_eq!(decoded_preview.dimensions(), (800, 600));
+}

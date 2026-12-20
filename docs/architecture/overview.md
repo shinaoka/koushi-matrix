@@ -412,13 +412,27 @@ inputs, convert opaque composer tokens, call these Core methods, and serialize
 the settled published generation or preview bytes; they contain no batch, MIME,
 preparation, selection-generation, registry-merge, replacement, or send policy.
 
-The preview byte lookup is deliberately separate from the upload payload (#1147).
-`MediaPreparationRegistry::variant_bytes` stays the exact bytes the send path
-uploads — for an Original+Keep HEIF selection that is the untouched source —
-while `variant_preview_bytes` returns what the WebView may render and resolves an
-Original+Keep HEIF selection to the converted variant the same item already
-caches. An Original+Keep selection therefore previews `image/jpeg`-class bytes
-while its descriptor keeps the original filename, byte count and dimensions.
+The preview byte lookup is deliberately separate from the upload payload
+(#1147, #2561). `MediaPreparationRegistry::variant_bytes` and
+`selected_upload` stay the exact bytes the send path uploads — preserving the
+user's chosen quality, resize, and format, including full-size Original+Keep
+sources — while `variant_preview_bytes` always resolves to a cached,
+WebView-renderable preview rendition bounded by both
+`COMPOSER_PREVIEW_MAX_LONG_EDGE` (800 px) and `COMPOSER_PREVIEW_MAX_BYTES`
+(512 KiB), independent of the selected outbound variant. Images that exceed
+either bound or require conversion for WebView rendering (such as large photos,
+HEIF, or BMP) encode and cache one internal bounded preview rendition per staged
+item (never exposed as a selectable upload variant) and point every variant's
+`preview_variant_id` to it so subsequent lazy variant selections reuse the
+cached rendition without re-encoding. Already-bounded, WebView-renderable
+variants (such as small PNG/JPEG/WebP/GIF inputs or small converted HEIF JPEGs)
+reuse that cached variant via `preview_variant_id` without duplicating retained
+bytes; non-image files leave `preview_variant_id` unset and return no preview
+bytes. In the desktop staging dialog, `PreparedUploadPreview` loads the item's
+bounded preview once via a stable ready variant anchor (sniffing the preview
+bytes' MIME type for the Blob URL) instead of reloading on outbound
+quality/format changes, while the output toolbar continues to display the
+selected outbound variant's exact filename, byte count, and dimensions.
 
 JPEG outputs composite transparent pixels over white before resampling and
 encoding, including native decoded pixels and history-export thumbnails.

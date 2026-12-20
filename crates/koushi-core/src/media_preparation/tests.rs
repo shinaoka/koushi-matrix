@@ -864,3 +864,265 @@ fn use_original_keeps_declared_mime_when_generic_mif1_heif_preparation_fails() {
         .expect("unlabeled mif1 fallback");
     assert_eq!(unlabeled_original.mime_type, "image/heif");
 }
+
+/// Deterministic high-detail PNG exceeding `COMPOSER_PREVIEW_MAX_LONG_EDGE`.
+fn fixed_large_png_input(id: &str, width: u32, height: u32) -> StageUploadBytesInput {
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    let image = RgbaImage::from_fn(width, height, |x, y| {
+        let r = ((x.wrapping_mul(37) ^ y.wrapping_mul(17)) & 0xff) as u8;
+        let g = ((x.wrapping_mul(13).wrapping_add(y.wrapping_mul(29))) & 0xff) as u8;
+        let b = (((x ^ y).wrapping_mul(53)) & 0xff) as u8;
+        Rgba([r, g, b, 255])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(image)
+        .write_to(&mut bytes, ImageFormat::Png)
+        .expect("encode fixed large PNG");
+    StageUploadBytesInput {
+        staged_id: id.to_owned(),
+        position: 1,
+        filename: "full-size.png".to_owned(),
+        mime_type: "image/png".to_owned(),
+        bytes: bytes.into_inner(),
+    }
+}
+
+/// #2561: a full-size Original+Keep selection uploads the untouched source
+/// bytes while `variant_preview_bytes` serves a bounded preview rendition and
+/// reuses that cached rendition across lazily encoded outbound variants.
+#[test]
+fn full_size_image_preview_is_bounded_and_reused_across_variants() {
+    let target = target(None);
+    let mut registry = MediaPreparationRegistry::default();
+    let input = fixed_large_png_input("large-1", 1600, 1200);
+    let original_bytes = input.bytes.clone();
+
+    let item = registry
+        .prepare_items(
+            &target,
+            vec![input],
+            ImageUploadCompressionPolicy::default(),
+        )
+        .pop()
+        .expect("one staged large PNG");
+    let StagedUploadPreparation::Ready { variants, .. } = &item.preparation else {
+        panic!("expected Ready preparation");
+    };
+    assert_eq!(variants.len(), 1);
+    let original_id = variants[0].variant_id.clone();
+    assert_eq!(original_id, "original-keep");
+
+    // Outbound upload preserves the exact full-size original PNG bytes.
+    let upload = registry
+        .selected_upload(&target, "large-1")
+        .expect("selected upload");
+    assert_eq!(upload.bytes, original_bytes);
+    assert_eq!(
+        registry.variant_bytes(&target, "large-1", &original_id),
+        Some(original_bytes.clone())
+    );
+
+    // Preview bytes are bounded in both dimensions and encoded byte size.
+    let original_preview = registry
+        .variant_preview_bytes(&target, "large-1", &original_id)
+        .expect("bounded preview for full-size original");
+    assert_ne!(original_preview, original_bytes);
+    assert!(
+        original_preview.len() <= COMPOSER_PREVIEW_MAX_BYTES,
+        "preview bytes {} exceeded cap {}",
+        original_preview.len(),
+        COMPOSER_PREVIEW_MAX_BYTES
+    );
+    let decoded = image::load_from_memory(&original_preview).expect("preview must decode");
+    assert!(
+        decoded.width().max(decoded.height()) <= COMPOSER_PREVIEW_MAX_LONG_EDGE,
+        "preview dimensions {:?} exceeded long edge cap {}",
+        decoded.dimensions(),
+        COMPOSER_PREVIEW_MAX_LONG_EDGE
+    );
+    assert_eq!(decoded.dimensions(), (800, 600));
+
+    let stats_after_prepare = registry.stats();
+    assert_eq!(stats_after_prepare.source_backed_variant_count, 1);
+    assert_eq!(stats_after_prepare.variant_bytes, original_preview.len());
+
+    // Internal preview cache key is never selectable or uploadable.
+    assert!(!registry.select_variant(&target, "large-1", COMPOSER_PREVIEW_VARIANT_ID));
+    assert!(
+        registry
+            .variant_bytes(&target, "large-1", COMPOSER_PREVIEW_VARIANT_ID)
+            .is_none()
+    );
+    assert!(
+        registry
+            .variant_preview_bytes(&target, "large-1", COMPOSER_PREVIEW_VARIANT_ID)
+            .is_none()
+    );
+
+    // Lazily encode full-size JPEG and half-size WebP: each keeps its chosen
+    // outbound bytes while reusing the exact same cached bounded preview.
+    let source = registry
+        .source_input(&target, "large-1")
+        .expect("retained source");
+    let mut expected_variant_count = stats_after_prepare.variant_count;
+    let mut expected_variant_bytes = stats_after_prepare.variant_bytes;
+    for selection in [
+        StagedUploadOutputSelection {
+            resize: StagedUploadResizeChoice::Original,
+            format: StagedUploadFormatChoice::Jpeg,
+        },
+        StagedUploadOutputSelection {
+            resize: StagedUploadResizeChoice::Half,
+            format: StagedUploadFormatChoice::Webp,
+        },
+    ] {
+        let (descriptor, bytes) = MediaPreparationRegistry::encode_output(
+            &source,
+            selection,
+            ImageUploadCompressionPolicy::default(),
+            None,
+        )
+        .expect("lazy output encodes");
+        let variant_id = descriptor.variant_id.clone();
+        let output_len = bytes.len();
+        registry.insert_prepared_output(&target, "large-1", descriptor, bytes.clone());
+        expected_variant_count += 1;
+        expected_variant_bytes += output_len;
+
+        assert_eq!(
+            registry
+                .selected_upload(&target, "large-1")
+                .expect("selected lazy upload")
+                .bytes,
+            bytes
+        );
+        assert_eq!(
+            registry
+                .variant_preview_bytes(&target, "large-1", &variant_id)
+                .expect("reused bounded preview"),
+            original_preview,
+            "every outbound variant must reuse the cached bounded preview"
+        );
+        let stats = registry.stats();
+        assert_eq!(
+            stats.variant_count, expected_variant_count,
+            "reusing the cached preview must not create extra preview variants"
+        );
+        assert_eq!(
+            stats.variant_bytes, expected_variant_bytes,
+            "reusing the cached preview must not duplicate preview bytes"
+        );
+    }
+
+    // `use_original` keeps the cached bounded preview while restoring original bytes.
+    let fallback = registry
+        .use_original(&target, "large-1")
+        .expect("use_original succeeds");
+    assert_eq!(
+        registry
+            .selected_upload(&target, "large-1")
+            .expect("original fallback upload")
+            .bytes,
+        original_bytes
+    );
+    let fallback_variant_id = match fallback.preparation {
+        StagedUploadPreparation::Ready { variants, .. } => variants[0].variant_id.clone(),
+        other => panic!("expected Ready fallback, got {other:?}"),
+    };
+    assert_eq!(
+        registry
+            .variant_preview_bytes(&target, "large-1", &fallback_variant_id)
+            .expect("preserved bounded preview after use_original"),
+        original_preview
+    );
+}
+
+/// #2561: `insert_prepared_output` populates and caches a bounded preview even
+/// when called standalone, and `store_original_file` never leaks raw non-image
+/// or unbounded image bytes through `variant_preview_bytes`.
+#[test]
+fn standalone_insert_and_original_file_respect_bounded_preview_contract() {
+    let target = target(None);
+    let mut registry = MediaPreparationRegistry::default();
+
+    // Non-image file has no renderable preview bytes.
+    let pdf_item = registry
+        .prepare_items(
+            &target,
+            vec![file("doc-1", b"%PDF-1.7 raw document payload")],
+            ImageUploadCompressionPolicy::default(),
+        )
+        .pop()
+        .expect("staged pdf");
+    let pdf_variant_id = match pdf_item.preparation {
+        StagedUploadPreparation::Ready { variants, .. } => variants[0].variant_id.clone(),
+        other => panic!("expected Ready pdf, got {other:?}"),
+    };
+    assert!(
+        registry
+            .variant_preview_bytes(&target, "doc-1", &pdf_variant_id)
+            .is_none(),
+        "non-image files must not expose raw upload bytes as image previews"
+    );
+
+    // Full-size PNG declared with generic MIME (`store_original_file` path)
+    // still gets a bounded preview while preserving exact original upload bytes.
+    let mut generic_png = fixed_large_png_input("generic-png", 1200, 900);
+    generic_png.mime_type = "application/octet-stream".to_owned();
+    let generic_bytes = generic_png.bytes.clone();
+    let generic_item = registry
+        .prepare_items(
+            &target,
+            vec![generic_png],
+            ImageUploadCompressionPolicy::default(),
+        )
+        .pop()
+        .expect("staged generic PNG");
+    let generic_variant_id = match generic_item.preparation {
+        StagedUploadPreparation::Ready { variants, .. } => variants[0].variant_id.clone(),
+        other => panic!("expected Ready generic file, got {other:?}"),
+    };
+    assert_eq!(
+        registry
+            .selected_upload(&target, "generic-png")
+            .expect("upload bytes")
+            .bytes,
+        generic_bytes
+    );
+    let generic_preview = registry
+        .variant_preview_bytes(&target, "generic-png", &generic_variant_id)
+        .expect("bounded preview for original-file image");
+    assert!(generic_preview.len() <= COMPOSER_PREVIEW_MAX_BYTES);
+    let generic_decoded = image::load_from_memory(&generic_preview).expect("decodes");
+    assert!(
+        generic_decoded.width().max(generic_decoded.height()) <= COMPOSER_PREVIEW_MAX_LONG_EDGE
+    );
+
+    // Standalone `insert_prepared_output` with a full-size image generates and
+    // caches a bounded preview without requiring `prepare_one` first.
+    let standalone_input = fixed_large_png_input("standalone", 1400, 1000);
+    let selection = StagedUploadOutputSelection {
+        resize: StagedUploadResizeChoice::Original,
+        format: StagedUploadFormatChoice::Png,
+    };
+    let (descriptor, encoded_bytes) = MediaPreparationRegistry::encode_output(
+        &standalone_input,
+        selection,
+        ImageUploadCompressionPolicy::default(),
+        None,
+    )
+    .expect("encode standalone");
+    let standalone_variant_id = descriptor.variant_id.clone();
+    registry.insert_prepared_output(&target, "standalone", descriptor, encoded_bytes.clone());
+
+    let standalone_preview = registry
+        .variant_preview_bytes(&target, "standalone", &standalone_variant_id)
+        .expect("standalone bounded preview");
+    assert_ne!(standalone_preview, encoded_bytes);
+    assert!(standalone_preview.len() <= COMPOSER_PREVIEW_MAX_BYTES);
+    let standalone_decoded = image::load_from_memory(&standalone_preview).expect("decodes");
+    assert!(
+        standalone_decoded.width().max(standalone_decoded.height())
+            <= COMPOSER_PREVIEW_MAX_LONG_EDGE
+    );
+}

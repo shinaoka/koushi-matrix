@@ -4,7 +4,8 @@ use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, reco
 use koushi_media::{
     ImageOutputFormat, ImageOutputRequest, ImagePreparationError, ImagePreparationPolicy,
     ImageResizeScale, PreparedImageFormat, PreparedImageVariant, detected_image_format_token,
-    heif_mime_type, image_kind, prepare_decoded_image_output, prepare_image_output,
+    extract_gif_first_frame, heif_mime_type, image_kind, prepare_decoded_image_output,
+    prepare_image_output, prepare_image_output_fitted, probe_image_dimensions,
 };
 use koushi_state::{
     ComposerTarget, ImageUploadCompressionPolicy, MediaPreparationFailureKind,
@@ -17,6 +18,31 @@ use tokio::sync::{Mutex, MutexGuard};
 use crate::native_image_decoder::{DecodeLimits, NativeImageDecodeError, NativeStillImageDecoder};
 
 pub const MAX_PREPARATION_BATCH_SIZE: usize = 16;
+
+/// Maximum long edge (in pixels) of a composer upload preview rendition.
+/// Bounds WebView decode memory regardless of the selected outbound upload
+/// resolution.
+pub const COMPOSER_PREVIEW_MAX_LONG_EDGE: u32 = 800;
+
+/// Maximum encoded byte size of a composer upload preview rendition.
+pub const COMPOSER_PREVIEW_MAX_BYTES: usize = 512 * 1024;
+
+/// Reserved internal cache key storing the item's bounded preview rendition.
+/// Never exposed in `StagedUploadPreparation::Ready::variants` and never
+/// selectable as an upload payload.
+const COMPOSER_PREVIEW_VARIANT_ID: &str = "__composer_preview__";
+
+/// Quality and edge ladder for encoding a bounded JPEG preview rendition so
+/// both [`COMPOSER_PREVIEW_MAX_LONG_EDGE`] and [`COMPOSER_PREVIEW_MAX_BYTES`]
+/// hold even for dense or noisy sources.
+const COMPOSER_PREVIEW_ENCODE_LADDER: &[(u32, u8)] = &[
+    (COMPOSER_PREVIEW_MAX_LONG_EDGE, 80),
+    (COMPOSER_PREVIEW_MAX_LONG_EDGE, 65),
+    (600, 65),
+    (480, 60),
+    (320, 50),
+    (200, 40),
+];
 
 #[derive(Default)]
 pub struct MediaPreparationService {
@@ -177,9 +203,9 @@ impl fmt::Debug for StageUploadBytesInput {
 struct CachedVariant {
     descriptor: PreparedUploadVariant,
     storage: CachedVariantStorage,
-    /// Variant whose bytes the preview surface may render when the upload bytes
-    /// themselves are not WebView-renderable (Original+Keep of a HEIF source).
-    /// `None` means "serve this variant's own bytes".
+    /// Variant whose bounded, WebView-renderable bytes the preview surface
+    /// renders for this staged item, independent of the upload payload.
+    /// `None` means no renderable preview is available (e.g. non-image files).
     preview_variant_id: Option<String>,
 }
 
@@ -481,12 +507,51 @@ impl MediaPreparationRegistry {
         bytes: Vec<u8>,
     ) {
         let variant_id = descriptor.variant_id.clone();
+        if variant_id == COMPOSER_PREVIEW_VARIANT_ID {
+            return;
+        }
+        let byte_len = bytes.len();
         let source_backed = descriptor.resize == StagedUploadResizeChoice::Original
             && descriptor.format_choice == StagedUploadFormatChoice::Keep
             && self
                 .sources
                 .get(&(target.clone(), staged_id.to_owned()))
                 .is_some_and(|source| source.bytes == bytes);
+        let preview_variant_id = match self.existing_preview_variant_id(target, staged_id) {
+            Some(existing_id) if existing_id != variant_id => Some(existing_id),
+            _ if descriptor_is_bounded_preview(&descriptor, byte_len) => Some(variant_id.clone()),
+            _ => {
+                // Prefer the retained source if available, falling back to the
+                // supplied output bytes when this entry is inserted standalone.
+                let fallback_bytes = bytes.as_slice();
+                let filename = descriptor.filename.clone();
+                if let Some(source) = self.sources.get(&(target.clone(), staged_id.to_owned())) {
+                    let source_bytes = source.bytes.clone();
+                    let source_filename = source.filename.clone();
+                    self.cache_bounded_preview_rendition(
+                        target,
+                        staged_id,
+                        &source_bytes,
+                        &source_filename,
+                    )
+                    .or_else(|| {
+                        self.cache_bounded_preview_rendition(
+                            target,
+                            staged_id,
+                            fallback_bytes,
+                            &filename,
+                        )
+                    })
+                } else {
+                    self.cache_bounded_preview_rendition(
+                        target,
+                        staged_id,
+                        fallback_bytes,
+                        &filename,
+                    )
+                }
+            }
+        };
         let storage = if source_backed {
             CachedVariantStorage::Source
         } else {
@@ -497,7 +562,7 @@ impl MediaPreparationRegistry {
             CachedVariant {
                 descriptor,
                 storage,
-                preview_variant_id: None,
+                preview_variant_id,
             },
         );
         self.selected
@@ -511,6 +576,9 @@ impl MediaPreparationRegistry {
         staged_id: &str,
         variant_id: &str,
     ) -> bool {
+        if variant_id == COMPOSER_PREVIEW_VARIANT_ID {
+            return false;
+        }
         let cache_key = (target.clone(), staged_id.to_owned(), variant_id.to_owned());
         if !self.variants.contains_key(&cache_key) {
             return false;
@@ -544,6 +612,9 @@ impl MediaPreparationRegistry {
         staged_id: &str,
         variant_id: &str,
     ) -> Option<Vec<u8>> {
+        if variant_id == COMPOSER_PREVIEW_VARIANT_ID {
+            return None;
+        }
         let cached =
             self.variants
                 .get(&(target.clone(), staged_id.to_owned(), variant_id.to_owned()))?;
@@ -552,28 +623,114 @@ impl MediaPreparationRegistry {
 
     /// Bytes the preview surface may render for `variant_id`.
     ///
-    /// Kept separate from [`Self::variant_bytes`]: Original+Keep must upload the
-    /// exact source bytes, while the WebView cannot render raw HEIF, so that
-    /// variant previews the converted output the item already caches. Every
-    /// other variant previews its own upload bytes.
+    /// Kept separate from [`Self::variant_bytes`]: upload variants stay the
+    /// exact bytes the send path uploads (including full-size Original+Keep or
+    /// high-quality outbound encodings), while `variant_preview_bytes` always
+    /// resolves to a cached bounded preview rendition independent of the
+    /// selected upload variant.
     pub fn variant_preview_bytes(
         &self,
         target: &ComposerTarget,
         staged_id: &str,
         variant_id: &str,
     ) -> Option<Vec<u8>> {
+        if variant_id == COMPOSER_PREVIEW_VARIANT_ID {
+            return None;
+        }
         let cached =
             self.variants
                 .get(&(target.clone(), staged_id.to_owned(), variant_id.to_owned()))?;
-        let Some(preview_variant_id) = cached.preview_variant_id.as_deref() else {
-            return self.cached_variant_bytes(target, staged_id, cached);
-        };
+        let preview_variant_id = cached.preview_variant_id.as_deref()?;
         let preview = self.variants.get(&(
             target.clone(),
             staged_id.to_owned(),
             preview_variant_id.to_owned(),
         ))?;
-        self.cached_variant_bytes(target, staged_id, preview)
+        let bytes = self.cached_variant_bytes(target, staged_id, preview)?;
+        (bytes.len() <= COMPOSER_PREVIEW_MAX_BYTES).then_some(bytes)
+    }
+
+    fn existing_preview_variant_id(
+        &self,
+        target: &ComposerTarget,
+        staged_id: &str,
+    ) -> Option<String> {
+        let dedicated_key = (
+            target.clone(),
+            staged_id.to_owned(),
+            COMPOSER_PREVIEW_VARIANT_ID.to_owned(),
+        );
+        if self.variants.contains_key(&dedicated_key) {
+            return Some(COMPOSER_PREVIEW_VARIANT_ID.to_owned());
+        }
+        self.variants
+            .iter()
+            .find_map(|((item_target, item_id, _), cached)| {
+                if item_target != target || item_id != staged_id {
+                    return None;
+                }
+                let preview_id = cached.preview_variant_id.as_deref()?;
+                let preview_key = (target.clone(), staged_id.to_owned(), preview_id.to_owned());
+                self.variants
+                    .contains_key(&preview_key)
+                    .then(|| preview_id.to_owned())
+            })
+    }
+
+    fn cache_bounded_preview_rendition(
+        &mut self,
+        target: &ComposerTarget,
+        staged_id: &str,
+        source_bytes: &[u8],
+        filename: &str,
+    ) -> Option<String> {
+        let dedicated_key = (
+            target.clone(),
+            staged_id.to_owned(),
+            COMPOSER_PREVIEW_VARIANT_ID.to_owned(),
+        );
+        if self.variants.contains_key(&dedicated_key) {
+            return Some(COMPOSER_PREVIEW_VARIANT_ID.to_owned());
+        }
+        let preview = encode_bounded_preview_rendition(source_bytes, filename)?;
+        let mut descriptor = descriptor_from_image_variant(
+            &preview,
+            source_bytes.len(),
+            StagedUploadOutputSelection::default(),
+        );
+        descriptor.variant_id = COMPOSER_PREVIEW_VARIANT_ID.to_owned();
+        self.variants.insert(
+            dedicated_key,
+            CachedVariant {
+                descriptor,
+                storage: CachedVariantStorage::Owned(preview.bytes),
+                preview_variant_id: Some(COMPOSER_PREVIEW_VARIANT_ID.to_owned()),
+            },
+        );
+        Some(COMPOSER_PREVIEW_VARIANT_ID.to_owned())
+    }
+
+    fn extract_cached_preview(
+        &self,
+        target: &ComposerTarget,
+        staged_id: &str,
+    ) -> Option<PreservedPreview> {
+        let preview_id = self.existing_preview_variant_id(target, staged_id)?;
+        let preview = self
+            .variants
+            .get(&(target.clone(), staged_id.to_owned(), preview_id))?;
+        match &preview.storage {
+            CachedVariantStorage::Source => Some(PreservedPreview::Source),
+            CachedVariantStorage::Owned(bytes) => {
+                let mut descriptor = preview.descriptor.clone();
+                descriptor.variant_id = COMPOSER_PREVIEW_VARIANT_ID.to_owned();
+                Some(PreservedPreview::Owned(CachedVariant {
+                    descriptor,
+                    storage: CachedVariantStorage::Owned(bytes.clone()),
+                    preview_variant_id: Some(COMPOSER_PREVIEW_VARIANT_ID.to_owned()),
+                }))
+            }
+        }
     }
 
     fn cached_variant_bytes(
@@ -733,8 +890,26 @@ impl MediaPreparationRegistry {
             return None;
         }
         let byte_count = u64::try_from(input.bytes.len()).unwrap_or(u64::MAX);
+        // Preserve any already-cached bounded preview across the fallback to
+        // the original file without re-running decoders on failed items.
+        let preserved_preview = self.extract_cached_preview(target, staged_id);
         self.remove_prepared_variants(target, staged_id);
-        Some(self.store_original_file(target, input, byte_count))
+        let source_is_preview = match preserved_preview {
+            Some(PreservedPreview::Owned(preview)) => {
+                self.variants.insert(
+                    (
+                        target.clone(),
+                        staged_id.to_owned(),
+                        COMPOSER_PREVIEW_VARIANT_ID.to_owned(),
+                    ),
+                    preview,
+                );
+                false
+            }
+            Some(PreservedPreview::Source) => true,
+            None => false,
+        };
+        Some(self.store_original_file(target, input, byte_count, false, source_is_preview))
     }
 
     fn remove_prepared_variants(&mut self, target: &ComposerTarget, staged_id: &str) {
@@ -774,7 +949,7 @@ impl MediaPreparationRegistry {
         }
 
         if !image_candidate {
-            return self.store_original_file(target, input, byte_count);
+            return self.store_original_file(target, input, byte_count, true, false);
         }
 
         // #305: the staging dialog always asks, so preparation encodes exactly
@@ -801,6 +976,25 @@ impl MediaPreparationRegistry {
                 }
             };
         let descriptor = descriptor_from_image_variant(&variant, input.bytes.len(), selected);
+        let preview_variant_id = if descriptor_is_bounded_preview(&descriptor, variant.bytes.len())
+        {
+            Some(descriptor.variant_id.clone())
+        } else {
+            self.cache_bounded_preview_rendition(
+                target,
+                &input.staged_id,
+                &input.bytes,
+                &input.filename,
+            )
+            .or_else(|| {
+                self.cache_bounded_preview_rendition(
+                    target,
+                    &input.staged_id,
+                    &variant.bytes,
+                    &descriptor.filename,
+                )
+            })
+        };
         // An untouched source is shared, but a decode-only source such as BMP
         // (#1630) keeps as converted PNG bytes the upload must use instead.
         let storage = if variant.bytes == input.bytes {
@@ -817,7 +1011,7 @@ impl MediaPreparationRegistry {
             CachedVariant {
                 descriptor: descriptor.clone(),
                 storage,
-                preview_variant_id: None,
+                preview_variant_id,
             },
         );
         self.selected.insert(
@@ -852,6 +1046,8 @@ impl MediaPreparationRegistry {
         target: &ComposerTarget,
         input: StageUploadBytesInput,
         byte_count: u64,
+        allow_preview_encode: bool,
+        source_is_preview: bool,
     ) -> StagedUploadItem {
         // A non-image attachment is only ever its untouched self.
         let selected = StagedUploadOutputSelection::default();
@@ -869,6 +1065,16 @@ impl MediaPreparationRegistry {
             metadata_stripped: false,
             thumbnail_refreshed: false,
         };
+        let preview_variant_id =
+            if let Some(existing_id) = self.existing_preview_variant_id(target, &input.staged_id) {
+                Some(existing_id)
+            } else if source_is_preview {
+                Some(descriptor.variant_id.clone())
+            } else if allow_preview_encode {
+                self.resolve_original_file_preview(target, &input, &descriptor.variant_id)
+            } else {
+                None
+            };
         self.variants.insert(
             (
                 target.clone(),
@@ -878,7 +1084,7 @@ impl MediaPreparationRegistry {
             CachedVariant {
                 descriptor: descriptor.clone(),
                 storage: CachedVariantStorage::Source,
-                preview_variant_id: None,
+                preview_variant_id,
             },
         );
         self.selected.insert(
@@ -953,6 +1159,20 @@ impl MediaPreparationRegistry {
         };
         let converted_descriptor =
             descriptor_from_image_variant(&converted, input.bytes.len(), selected);
+        // Derive a bounded preview from the already-decoded converted JPEG so
+        // native HEIF decoders are never called twice while large HEIF photos
+        // still serve a bounded preview rendition.
+        let preview_variant_id =
+            if descriptor_is_bounded_preview(&converted_descriptor, converted.bytes.len()) {
+                Some(converted_descriptor.variant_id.clone())
+            } else {
+                self.cache_bounded_preview_rendition(
+                    target,
+                    &input.staged_id,
+                    &converted.bytes,
+                    &converted_descriptor.filename,
+                )
+            };
         self.variants.insert(
             (
                 target.clone(),
@@ -962,10 +1182,7 @@ impl MediaPreparationRegistry {
             CachedVariant {
                 descriptor: original.clone(),
                 storage: CachedVariantStorage::Source,
-                // The exact HEIC bytes stay the upload payload, but a WebView
-                // cannot render them, so the preview renders the converted
-                // variant this same item already caches.
-                preview_variant_id: Some(converted_descriptor.variant_id.clone()),
+                preview_variant_id: preview_variant_id.clone(),
             },
         );
         self.variants.insert(
@@ -977,7 +1194,7 @@ impl MediaPreparationRegistry {
             CachedVariant {
                 descriptor: converted_descriptor.clone(),
                 storage: CachedVariantStorage::Owned(converted.bytes),
-                preview_variant_id: None,
+                preview_variant_id,
             },
         );
         self.selected.insert(
@@ -1006,6 +1223,124 @@ impl MediaPreparationRegistry {
             },
         }
     }
+
+    fn resolve_original_file_preview(
+        &mut self,
+        target: &ComposerTarget,
+        input: &StageUploadBytesInput,
+        original_variant_id: &str,
+    ) -> Option<String> {
+        let detected = image_kind(&input.bytes)?;
+        let renderable_mime = matches!(
+            detected.mime_type,
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        );
+        if renderable_mime
+            && input.bytes.len() <= COMPOSER_PREVIEW_MAX_BYTES
+            && let Some((width, height)) = probe_image_dimensions(&input.bytes)
+            && width > 0
+            && height > 0
+            && width.max(height) <= COMPOSER_PREVIEW_MAX_LONG_EDGE
+        {
+            return Some(original_variant_id.to_owned());
+        }
+        if matches!(
+            detected.mime_type,
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/bmp"
+        ) {
+            return self.cache_bounded_preview_rendition(
+                target,
+                &input.staged_id,
+                &input.bytes,
+                &input.filename,
+            );
+        }
+        None
+    }
+}
+
+enum PreservedPreview {
+    Source,
+    Owned(CachedVariant),
+}
+
+fn descriptor_is_bounded_preview(descriptor: &PreparedUploadVariant, byte_len: usize) -> bool {
+    if byte_len == 0 || byte_len > COMPOSER_PREVIEW_MAX_BYTES {
+        return false;
+    }
+    let Some((width, height)) = descriptor.width.zip(descriptor.height) else {
+        return false;
+    };
+    if width == 0 || height == 0 || width.max(height) > u64::from(COMPOSER_PREVIEW_MAX_LONG_EDGE) {
+        return false;
+    }
+    matches!(
+        descriptor.mime_type.as_str(),
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    )
+}
+
+/// Produce a WebView-renderable preview rendition bounded by both
+/// [`COMPOSER_PREVIEW_MAX_LONG_EDGE`] and [`COMPOSER_PREVIEW_MAX_BYTES`].
+///
+/// Returns `None` when the input is not a decodable image or cannot fit within
+/// the preview byte budget.
+fn encode_bounded_preview_rendition(
+    source_bytes: &[u8],
+    filename: &str,
+) -> Option<PreparedImageVariant> {
+    if source_bytes.is_empty() {
+        return None;
+    }
+    if source_bytes.starts_with(b"GIF87a") || source_bytes.starts_with(b"GIF89a") {
+        let first_frame = extract_gif_first_frame(source_bytes)?;
+        if first_frame.len() > COMPOSER_PREVIEW_MAX_BYTES {
+            return None;
+        }
+        let dimensions = probe_image_dimensions(&first_frame)?;
+        if dimensions.0 == 0
+            || dimensions.1 == 0
+            || dimensions.0.max(dimensions.1) > COMPOSER_PREVIEW_MAX_LONG_EDGE
+        {
+            return None;
+        }
+        return Some(PreparedImageVariant {
+            id: COMPOSER_PREVIEW_VARIANT_ID.to_owned(),
+            filename: filename.to_owned(),
+            mime_type: "image/gif".to_owned(),
+            format: PreparedImageFormat::Gif,
+            bytes: first_frame,
+            dimensions,
+            metadata_stripped: false,
+            thumbnail_refreshed: false,
+            recommended: false,
+        });
+    }
+    for &(max_edge, quality_percent) in COMPOSER_PREVIEW_ENCODE_LADDER {
+        let preview_policy = ImagePreparationPolicy {
+            target_long_edge: max_edge,
+            quality_percent,
+        };
+        match prepare_image_output_fitted(
+            source_bytes,
+            filename,
+            max_edge,
+            ImageOutputFormat::Jpeg,
+            &preview_policy,
+        ) {
+            Ok(mut variant) => {
+                if variant.bytes.len() <= COMPOSER_PREVIEW_MAX_BYTES
+                    && variant.dimensions.0.max(variant.dimensions.1)
+                        <= COMPOSER_PREVIEW_MAX_LONG_EDGE
+                {
+                    variant.id = COMPOSER_PREVIEW_VARIANT_ID.to_owned();
+                    return Some(variant);
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 /// Map a pure-encoder failure onto the state's failure kind.
