@@ -260,22 +260,71 @@ fn repro_2605_start_original_settles_authorization_immediately() {
 }
 
 /// Investigation row "Compatibility" (#2605): `revalidate_display` excludes
-/// quote-rendition grants (`grant.work.rendition.is_quote()`) so a lagged or
-/// degraded mirror leaves quote grants installed; quote revalidation is left
-/// to the #2567 quote recovery/revalidation boundary.
+/// quote-rendition grants (`grant.work.rendition.is_quote()`), so a projection
+/// change that makes a quote grant's source non-Valid still leaves the grant
+/// installed; quote revalidation is left to the #2567 quote
+/// recovery/revalidation boundary. The control is an avatar grant in the same
+/// view whose row changes in the same diff batch and which the same pass
+/// revokes. (A lagged/degraded mirror is not a usable trigger: the validator
+/// deliberately keeps quotes Valid while degraded.)
 #[test]
 fn repro_2605_quote_grant_skips_generic_display_revalidation() {
     let mut h = Harness::new();
+    let mut rows = projection();
+    let with_avatar = |id: &str| {
+        let mut row = item(id, None);
+        row.sender_avatar = Some(koushi_state::AvatarImage {
+            mxc_uri: AVATAR.into(),
+            thumbnail: Default::default(),
+        });
+        row
+    };
+    rows.push(with_avatar("$a"));
+    h.core.observe_event(&initial(&h.key, 1, rows));
     let view = h.open(1, T0);
-    let (ack, commands) = h.replace(view, 1, vec![quote_entry("$reply1", 1, "$img")], T0);
+    let (ack, commands) = h.replace(
+        view,
+        1,
+        vec![quote_entry("$reply1", 1, "$img"), avatar("$a", 2)],
+        T0,
+    );
     assert!(ack.unwrap().refused.is_empty());
-    assert_eq!(h.core.ledger().counts().live_grants, 1);
+    assert_eq!(h.core.ledger().counts().live_grants, 2);
     drop(commands);
 
-    h.core.event_stream_lagged();
+    // One diff batch: `$reply1` now quotes `$img` at a newer revision (its
+    // grant's source is Replaced) and `$a` lost its avatar (its grant's source
+    // is no longer displayed).
+    let edited = TimelineEvent::ItemsUpdated {
+        key: h.key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: TimelineBatchId(1),
+        diffs: vec![
+            TimelineDiff::Set {
+                index: 1,
+                item: item("$reply1", Some(("$img", REV + 1))),
+            },
+            TimelineDiff::Set {
+                index: 4,
+                item: item("$a", None),
+            },
+        ],
+    };
+    h.core.observe_event(&edited);
+    let ledger_view = h.core.ledger_view(view).expect("open view");
+    let remaining: Vec<String> = h
+        .core
+        .ledger()
+        .granted(ledger_view)
+        .into_iter()
+        .map(|(slot, _)| slot.slot)
+        .collect();
     assert_eq!(
-        h.core.ledger().counts().live_grants,
-        1,
-        "current behavior: the quote grant is not revoked by generic revalidation"
+        remaining,
+        vec!["quote".to_owned()],
+        "control: the same revalidation pass revokes the avatar grant; current \
+         behavior: the Replaced quote grant survives only because quote \
+         renditions are excluded"
     );
+    assert_eq!(h.core.ledger().counts().live_grants, 1);
 }
