@@ -88,11 +88,17 @@ impl MediaCachePins {
         pins.push(pin);
     }
 
-    /// Release every reply-quote hold whose quoted event no resident row
-    /// quotes anymore (#2509 review round 2): a quote preview is consumed by
-    /// the rows that reply to it, so its pin lives exactly as long as one of
-    /// them is in the window, and quote churn cannot grow the protected set.
-    pub(super) fn retain_quoted_by(&mut self, resident_items: &[TimelineItem]) {
+    /// Release every reply-quote hold whose quoted event has no resident row
+    /// and no live consumer (#2509 review round 2, #2567): a quote preview is
+    /// consumed by resident rows that quote it, a resident original media row,
+    /// an interim consumer, or a waiting display demand job, so quote churn
+    /// cannot grow the protected set while live consumers keep their pin.
+    pub(super) fn retain_for_consumers<V>(
+        &mut self,
+        resident_items: &[TimelineItem],
+        interim_consumers: &HashSet<String>,
+        display_jobs: &HashMap<String, V>,
+    ) {
         let mut quoted = quoted_event_ids(resident_items);
         // A composer quotes the target directly, without a reply row.
         // Release from the ledger still clears the pin immediately.
@@ -100,8 +106,16 @@ impl MediaCachePins {
             TimelineItemId::Event { event_id } if item.media.is_some() => Some(event_id.as_str()),
             _ => None,
         }));
-        self.by_event
-            .retain(|event_id, _| quoted.contains(event_id.as_str()));
+        self.by_event.retain(|event_id, _| {
+            quoted.contains(event_id.as_str())
+                || interim_consumers.contains(event_id)
+                || display_jobs.contains_key(event_id)
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn retain_quoted_by(&mut self, resident_items: &[TimelineItem]) {
+        self.retain_for_consumers::<()>(resident_items, &HashSet::new(), &HashMap::new());
     }
 
     pub(super) fn release_event(&mut self, event_id: &str) {
@@ -137,6 +151,8 @@ pub(super) struct ReplyQuoteProbe {
     pub(super) pinned_paths: Vec<PathBuf>,
     /// A resident row quotes the event.
     pub(super) quoted_by_resident_row: bool,
+    /// The quoted original media row is resident.
+    pub(super) resident_media_row: bool,
     /// The quote's current private source.
     pub(super) source: Option<PrivateMediaEntry>,
 }
@@ -1299,15 +1315,25 @@ impl TimelineActor {
             pinned_paths: self.reply_quote_media_pins.held_paths(quoted_event_id),
             quoted_by_resident_row: quoted_event_ids(&self.navigation_items)
                 .contains(quoted_event_id),
+            resident_media_row: self.navigation_items.iter().any(|item| {
+                matches!(
+                    &item.id,
+                    TimelineItemId::Event { event_id }
+                        if event_id == quoted_event_id && item.media.is_some()
+                )
+            }),
             source: self.reply_quote_media_source(quoted_event_id),
         }
     }
 
     /// Reconcile reply quotes against the committed resident window.
     pub(super) async fn sweep_reply_quotes_after_projection(&mut self) {
-        self.reply_quote_media_pins
-            .retain_quoted_by(&self.navigation_items);
         self.clear_reply_quotes_kept_past_their_consumers().await;
+        self.reply_quote_media_pins.retain_for_consumers(
+            &self.navigation_items,
+            &self.reply_quote_interim_consumers,
+            &self.reply_quote_display_jobs,
+        );
     }
 
     pub(super) async fn clear_reply_quotes_kept_past_their_consumers(&mut self) {

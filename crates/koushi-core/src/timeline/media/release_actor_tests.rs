@@ -793,7 +793,7 @@ async fn a_quote_kept_for_an_interim_consumer_is_cleared_when_its_last_resident_
     );
 }
 
-async fn check_recovery_quote_sweep(path: super::TestQuoteRecovery) {
+async fn setup_kept_reply_quote() -> (QuoteFixture, std::path::PathBuf) {
     let mut fixture = QuoteFixture::new().await;
     serve_media(&fixture.server, "v1").await;
     let (_, path_on_disk) = fixture.preview_entry();
@@ -854,6 +854,12 @@ async fn check_recovery_quote_sweep(path: super::TestQuoteRecovery) {
         &fixture.published[published_before_release..]
     );
 
+    (fixture, path_on_disk)
+}
+
+async fn check_recovery_quote_sweep(path: super::TestQuoteRecovery) {
+    let (mut fixture, path_on_disk) = setup_kept_reply_quote().await;
+
     for remove_row in [false, true] {
         let before = fixture.published.len();
         let (response, result) = oneshot::channel();
@@ -862,6 +868,7 @@ async fn check_recovery_quote_sweep(path: super::TestQuoteRecovery) {
             .send(TimelineActorMessage::TestRecoverReplyQuote {
                 path,
                 remove_row,
+                renew_interim: false,
                 quoted_event_id: IMG.to_owned(),
                 response,
             })
@@ -874,6 +881,7 @@ async fn check_recovery_quote_sweep(path: super::TestQuoteRecovery) {
         fixture.pump().await;
         if remove_row {
             assert!(!probe.quoted_by_resident_row);
+            assert!(!probe.resident_media_row);
             assert_cleared(&probe, "after recovery");
             assert!(!media_cache_budget::is_pinned(&path_on_disk));
             assert_eq!(
@@ -882,6 +890,7 @@ async fn check_recovery_quote_sweep(path: super::TestQuoteRecovery) {
             );
         } else {
             assert!(probe.quoted_by_resident_row && probe.kept_for_interim);
+            assert_eq!(probe.pinned_paths, vec![path_on_disk.clone()]);
             assert!(media_cache_budget::is_pinned(&path_on_disk));
             assert_eq!(fixture.published.len(), before);
         }
@@ -901,6 +910,46 @@ async fn send_queue_recovery_sweeps_reply_quotes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn initial_items_replay_sweeps_reply_quotes() {
     check_recovery_quote_sweep(super::TestQuoteRecovery::Replay).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initial_items_replay_preserves_pin_for_off_window_quote_with_renewed_interim_consumer() {
+    let (mut fixture, path_on_disk) = setup_kept_reply_quote().await;
+    let before = fixture.published.len();
+    assert!(matches!(
+        fixture.published.last(),
+        Some(TimelineMediaDownloadState::Ready { .. })
+    ));
+
+    let (response, result) = oneshot::channel();
+    fixture
+        .tx()
+        .send(TimelineActorMessage::TestRecoverReplyQuote {
+            path: super::TestQuoteRecovery::Replay,
+            remove_row: true,
+            renew_interim: true,
+            quoted_event_id: IMG.to_owned(),
+            response,
+        })
+        .await
+        .expect("actor mailbox");
+    let probe = tokio::time::timeout(WAIT, result)
+        .await
+        .expect("recovery timeout")
+        .expect("recovery probe");
+    fixture.pump().await;
+
+    assert!(!probe.quoted_by_resident_row);
+    assert!(!probe.resident_media_row);
+    assert!(probe.kept_for_interim);
+    assert!(probe.interim_registered);
+    assert_eq!(probe.pinned_paths, vec![path_on_disk.clone()]);
+    assert!(media_cache_budget::is_pinned(&path_on_disk));
+    assert_eq!(fixture.published.len(), before);
+    assert!(matches!(
+        fixture.published.last(),
+        Some(TimelineMediaDownloadState::Ready { .. })
+    ));
 }
 
 /// Blocking stage-5 audit fix: when the projection batch evicts the last

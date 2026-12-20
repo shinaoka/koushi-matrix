@@ -501,6 +501,7 @@ pub(super) enum TimelineActorMessage {
     TestRecoverReplyQuote {
         path: super::media::TestQuoteRecovery,
         remove_row: bool,
+        renew_interim: bool,
         quoted_event_id: String,
         response: oneshot::Sender<super::media::ReplyQuoteProbe>,
     },
@@ -3829,6 +3830,7 @@ impl TimelineActor {
             TimelineActorMessage::TestRecoverReplyQuote {
                 path,
                 remove_row,
+                renew_interim,
                 quoted_event_id,
                 response,
             } => {
@@ -3839,6 +3841,10 @@ impl TimelineActor {
                         TestQuoteRecovery::Replay => self.navigation_items.clear(),
                         _ => self.timeline.clear().await,
                     }
+                }
+                if renew_interim {
+                    self.reply_quote_interim_consumers
+                        .insert(quoted_event_id.clone());
                 }
                 match path {
                     TestQuoteRecovery::Replay => self.handle_replay_initial_items(None).await,
