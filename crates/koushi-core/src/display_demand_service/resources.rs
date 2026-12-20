@@ -4,17 +4,57 @@ use super::*;
 use crate::display_demand::{Rendition, WorkKey};
 use koushi_state::{OperationFailureKind, TimelineMediaDownloadState as MediaState};
 
+/// Parse a canonical base-10 non-negative slot index (`"0"`, `"1"`, `"2"`, ...).
+///
+/// Rejects non-canonical spellings accepted by `usize::from_str` (leading
+/// zeros such as `"00"` or `"01"`, leading `"+"` signs, etc.) so every
+/// occurrence has a single ledger slot identity and cannot alias another slot.
+fn parse_canonical_slot_index(suffix: &str) -> Option<usize> {
+    if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if suffix.len() > 1 && suffix.starts_with('0') {
+        return None;
+    }
+    suffix.parse::<usize>().ok()
+}
+
 impl DisplaySourceMirror {
     pub(super) fn validate_display_slot(
         &self,
         timeline: &TimelineKey,
         entry: &DemandEntry,
     ) -> SourceValidity {
+        let source = &entry.source;
+        let quote = entry.purpose == DisplayPurpose::QuoteThumbnail;
+        let snapshot = self.snapshots.as_ref().map(|rx| rx.borrow());
+        let state = snapshot.as_ref().map(|snapshot| &snapshot.state);
+        let id = source.event_id.as_str();
+
+        // Gallery previews are validated against the room gallery projection,
+        // which also holds items outside the loaded timeline window.
+        if entry.purpose == DisplayPurpose::GalleryPreview {
+            let valid = entry.slot.row == id
+                && entry.slot.slot == "gallery"
+                && state
+                    .and_then(|state| state.media_gallery.rooms.get(timeline.room_id()))
+                    .and_then(|items| items.iter().find(|item| item.event_id == id))
+                    .is_some_and(|item| {
+                        source.revision
+                            == crate::display_demand::display_source_revision(
+                                &item.media.source.mxc_uri,
+                            )
+                    });
+            return if valid {
+                SourceValidity::Valid
+            } else {
+                SourceValidity::Unauthorized
+            };
+        }
+
         let Some(mirror) = self.timeline(timeline) else {
             return SourceValidity::Unknown;
         };
-        let source = &entry.source;
-        let quote = entry.purpose == DisplayPurpose::QuoteThumbnail;
         if mirror.degraded && !quote {
             return SourceValidity::Unknown;
         }
@@ -26,10 +66,10 @@ impl DisplaySourceMirror {
             };
         };
         let slot = entry.slot.slot.as_str();
-        let id = source.event_id.as_str();
-        let indexed = |prefix: &str| slot.strip_prefix(prefix)?.parse::<usize>().ok();
-        let snapshot = self.snapshots.as_ref().map(|rx| rx.borrow());
-        let state = snapshot.as_ref().map(|snapshot| &snapshot.state);
+        let indexed = |prefix: &str| {
+            slot.strip_prefix(prefix)
+                .and_then(parse_canonical_slot_index)
+        };
         let valid = match entry.purpose {
             DisplayPurpose::QuoteThumbnail
             | DisplayPurpose::InlineMedia
@@ -103,6 +143,46 @@ impl DisplaySourceMirror {
                         .and_then(|index| row.links.get(index)?.as_deref())
                         .is_some_and(|uri| id.strip_prefix("link:") == Some(uri))
             }
+            DisplayPurpose::ProviderGif => {
+                let Some(url) = id.strip_prefix("gif:") else {
+                    return SourceValidity::Unauthorized;
+                };
+                source.revision == 0
+                    && indexed("gif:")
+                        .and_then(|index| row.gifs.get(index))
+                        .filter(|gif| gif.url == url)
+                        .is_some_and(|gif| {
+                            state.is_some_and(|state| {
+                                let settings = state.settings.values.gif_picker;
+                                settings.enabled
+                                    && settings.provider == gif.provider
+                                    && crate::gif_provider::shared_gif_provider(settings.provider)
+                                        .is_allowed_media_url(&gif.url)
+                            })
+                        })
+            }
+            DisplayPurpose::ImagePackEmoji => {
+                let Some(mxc) = id.strip_prefix("emoji:") else {
+                    return SourceValidity::Unauthorized;
+                };
+                let exact_occurrence = if let Some(index) = indexed("body:") {
+                    row.body_emojis.get(index).is_some_and(|found| found == mxc)
+                } else if let Some(index) = indexed("quote:emoji:") {
+                    row.quote_emojis
+                        .get(index)
+                        .is_some_and(|found| found == mxc)
+                } else if let Some(key) = slot.strip_prefix("reaction:") {
+                    key.starts_with("mxc://")
+                        && key == mxc
+                        && row.reaction_keys.iter().any(|reaction| reaction == key)
+                } else {
+                    false
+                };
+                source.revision == 0
+                    && koushi_state::validate_mxc_uri(mxc).is_ok()
+                    && exact_occurrence
+            }
+            DisplayPurpose::GalleryPreview => unreachable!("handled above"),
         };
         if !valid {
             SourceValidity::Unauthorized

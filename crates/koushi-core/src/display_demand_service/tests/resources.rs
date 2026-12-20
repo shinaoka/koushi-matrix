@@ -351,3 +351,1131 @@ fn repro_2605_display_demand_caps_are_the_frozen_values() {
         "a valid provider GIF can exceed the generic preview entry rule"
     );
 }
+
+// ----- #2605 A1–A3: projection validation and ownership for the new display
+// purposes -----------------------------------------------------------------
+
+#[test]
+fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership() {
+    use crate::display_demand::{
+        AttachmentId, DemandEntry, DemandSourceValidator, DisplayPurpose, SlotKey, SourceValidity,
+        SourceVersion, display_source_revision,
+    };
+    use koushi_protocol::event::{ReactionGroup, TimelineFormattedBody, TimelineRemoteGif};
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{
+        AppState, GifProviderKind, ReplyQuoteFormattedBody, TimelineMediaGalleryItem,
+        TimelineMediaGalleryMedia, TimelineMediaGallerySource, TimelineMediaKind,
+    };
+
+    const EMOJI_FIRST: &str = "mxc://example.invalid/emoji-first";
+    const EMOJI_SECOND: &str = "mxc://example.invalid/emoji-second";
+    const EMOJI_QUOTE_FIRST: &str = "mxc://example.invalid/quote-first";
+    const EMOJI_QUOTE_SECOND: &str = "mxc://example.invalid/quote-second";
+    const EMOJI_REACTION: &str = "mxc://example.invalid/emoji-reaction";
+    const EMOJI_REACTION_REMOVED: &str = "mxc://example.invalid/emoji-reaction-removed";
+    const MALFORMED_MXC: &str = "mxc://invalid";
+    const OTHER: &str = "mxc://example.invalid/other";
+    const GIF_URL: &str = "https://media.giphy.com/media/repro/giphy.gif";
+    const GALLERY_EVENT: &str = "$gallery";
+    const GALLERY_MXC: &str = "mxc://example.invalid/gallery-source";
+
+    let mut h = Harness::new();
+    let mut state = AppState::default();
+    state.settings.values.gif_picker.enabled = true;
+    state.media_gallery.rooms.insert(
+        h.key.room_id().to_owned(),
+        vec![TimelineMediaGalleryItem {
+            event_id: GALLERY_EVENT.to_owned(),
+            room_id: h.key.room_id().to_owned(),
+            sender: Some("@alice:example.invalid".to_owned()),
+            sender_label: None,
+            timestamp_ms: 1,
+            media: TimelineMediaGalleryMedia {
+                kind: TimelineMediaKind::Image,
+                filename: "gallery.png".to_owned(),
+                source: TimelineMediaGallerySource {
+                    mxc_uri: GALLERY_MXC.to_owned(),
+                    encrypted: false,
+                    encryption_version: None,
+                },
+                mimetype: Some("image/png".to_owned()),
+                size: Some(10),
+                width: Some(1),
+                height: Some(1),
+                thumbnail: None,
+            },
+        }],
+    );
+    let (snapshots_tx, snapshots_rx) = tokio::sync::watch::channel(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+    h.core.mirror.snapshots = Some(snapshots_rx);
+
+    let emoji_html = format!(
+        "<p><span><img data-mx-emoticon src=\"{EMOJI_FIRST}\" alt=\":first:\"></span></p> \
+         <blockquote><img data-mx-emoticon src=\"{EMOJI_SECOND}\" alt=\":second:\"></blockquote> \
+         <img data-mx-emoticon src=\"{MALFORMED_MXC}\" alt=\":bad:\"> \
+         <img src=\"{OTHER}\" alt=\"not an emoticon\">"
+    );
+    let mut row = item("$row", Some(("$quoted", REV)));
+    row.formatted = Some(TimelineFormattedBody {
+        html: emoji_html,
+        plain_text: ":first: :second: :bad:".to_owned(),
+        code_blocks: Vec::new(),
+    });
+    row.reply_quote.as_mut().expect("quote fixture").formatted = Some(ReplyQuoteFormattedBody {
+        html: format!(
+            "<img data-mx-emoticon src=\"{EMOJI_QUOTE_FIRST}\" alt=\":q1:\"> \
+             <img data-mx-emoticon src=\"{EMOJI_QUOTE_SECOND}\" alt=\":q2:\"> \
+             <img data-mx-emoticon src=\"{MALFORMED_MXC}\" alt=\":qbad:\">"
+        ),
+        plain_text: ":q1: :q2: :qbad:".to_owned(),
+        code_blocks: Vec::new(),
+    });
+    row.remote_gifs = vec![TimelineRemoteGif {
+        url: GIF_URL.to_owned(),
+        provider: GifProviderKind::Giphy,
+        standalone: true,
+    }];
+    row.reactions = vec![
+        ReactionGroup {
+            key: "👍".to_owned(),
+            count: 1,
+            reacted_by_me: false,
+            my_reaction_event_id: None,
+            sender_preview: Vec::new(),
+        },
+        ReactionGroup {
+            key: EMOJI_REACTION_REMOVED.to_owned(),
+            count: 1,
+            reacted_by_me: false,
+            my_reaction_event_id: None,
+            sender_preview: Vec::new(),
+        },
+        ReactionGroup {
+            key: EMOJI_REACTION.to_owned(),
+            count: 1,
+            reacted_by_me: false,
+            my_reaction_event_id: None,
+            sender_preview: Vec::new(),
+        },
+        ReactionGroup {
+            key: MALFORMED_MXC.to_owned(),
+            count: 1,
+            reacted_by_me: false,
+            my_reaction_event_id: None,
+            sender_preview: Vec::new(),
+        },
+    ];
+    let row_fixture = row.clone();
+    assert!(
+        h.core
+            .observe_event(&initial(&h.key, 1, vec![row]))
+            .is_empty()
+    );
+
+    let entry = |slot: &str, event: &str, revision: u64, purpose| DemandEntry {
+        slot: SlotKey::new(
+            if purpose == DisplayPurpose::GalleryPreview {
+                GALLERY_EVENT
+            } else {
+                "$row"
+            },
+            slot,
+        ),
+        attachment: AttachmentId(1),
+        source: SourceVersion::new(event, revision),
+        purpose,
+    };
+    let validity = |h: &Harness, entry: &DemandEntry| h.core.mirror.validate_slot(&h.key, entry);
+
+    // Provider GIF: exact allowlisted entry at its occurrence, no raw URL or
+    // stale/mismatched occurrence.
+    let gif = format!("gif:{GIF_URL}");
+    assert_eq!(
+        validity(&h, &entry("gif:0", &gif, 0, DisplayPurpose::ProviderGif)),
+        SourceValidity::Valid
+    );
+    assert_eq!(
+        validity(&h, &entry("gif:1", &gif, 0, DisplayPurpose::ProviderGif)),
+        SourceValidity::Unauthorized
+    );
+    assert_eq!(
+        validity(&h, &entry("gif:0", GIF_URL, 0, DisplayPurpose::ProviderGif)),
+        SourceValidity::Unauthorized
+    );
+    assert_eq!(
+        validity(&h, &entry("gif:0", &gif, 1, DisplayPurpose::ProviderGif)),
+        SourceValidity::Unauthorized
+    );
+
+    // Custom emoji: exact occurrence in document order across body, formatted
+    // quote and reaction.
+    let emoji_first = format!("emoji:{EMOJI_FIRST}");
+    let emoji_second = format!("emoji:{EMOJI_SECOND}");
+    let quote_first = format!("emoji:{EMOJI_QUOTE_FIRST}");
+    let quote_second = format!("emoji:{EMOJI_QUOTE_SECOND}");
+    let reaction_emoji = format!("emoji:{EMOJI_REACTION}");
+    let reaction_slot = format!("reaction:{EMOJI_REACTION}");
+    let removed_reaction_emoji = format!("emoji:{EMOJI_REACTION_REMOVED}");
+    let removed_reaction_slot = format!("reaction:{EMOJI_REACTION_REMOVED}");
+    let malformed_emoji = format!("emoji:{MALFORMED_MXC}");
+    let malformed_reaction_slot = format!("reaction:{MALFORMED_MXC}");
+    for (slot, event) in [
+        ("body:0", emoji_first.as_str()),
+        ("body:1", emoji_second.as_str()),
+        ("quote:emoji:0", quote_first.as_str()),
+        ("quote:emoji:1", quote_second.as_str()),
+        (reaction_slot.as_str(), reaction_emoji.as_str()),
+        (
+            removed_reaction_slot.as_str(),
+            removed_reaction_emoji.as_str(),
+        ),
+    ] {
+        assert_eq!(
+            validity(&h, &entry(slot, event, 0, DisplayPurpose::ImagePackEmoji)),
+            SourceValidity::Valid,
+            "{slot}"
+        );
+    }
+    for (slot, event) in [
+        // Swapped document order must fail.
+        ("body:0", emoji_second.clone()),
+        ("body:1", emoji_first.clone()),
+        ("quote:emoji:0", quote_second.clone()),
+        ("quote:emoji:1", quote_first.clone()),
+        // Marked <img> nodes and a reaction key carrying a genuinely malformed
+        // MXC URI at otherwise-matching slots must fail MXC validation.
+        ("body:2", malformed_emoji.clone()),
+        ("quote:emoji:2", malformed_emoji.clone()),
+        (malformed_reaction_slot.as_str(), malformed_emoji.clone()),
+        // Unmarked <img>, wrong prefixes and non-matching occurrences.
+        ("body:2", format!("emoji:{OTHER}")),
+        ("body:3", format!("emoji:{OTHER}")),
+        ("quote:0", quote_first.clone()),
+        ("body:0", format!("emoji:{OTHER}")),
+        ("reaction:1", reaction_emoji.clone()),
+        (&format!("reaction:{OTHER}"), reaction_emoji.clone()),
+        ("body:0", EMOJI_FIRST.to_owned()),
+    ] {
+        assert_eq!(
+            validity(&h, &entry(slot, &event, 0, DisplayPurpose::ImagePackEmoji)),
+            SourceValidity::Unauthorized,
+            "{slot} {event}"
+        );
+    }
+
+    // Removing a preceding unrelated reaction keeps the custom-emoji slot
+    // and its grant valid: the slot is keyed by the reaction key, not index.
+    let mut without_unicode = row_fixture;
+    without_unicode
+        .reactions
+        .retain(|reaction| reaction.key == EMOJI_REACTION);
+    let _ = h.core.observe_event(&TimelineEvent::ItemsUpdated {
+        key: h.key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: TimelineBatchId(1),
+        diffs: vec![TimelineDiff::Set {
+            index: 0,
+            item: without_unicode,
+        }],
+    });
+    assert_eq!(
+        validity(
+            &h,
+            &entry(
+                &reaction_slot,
+                &reaction_emoji,
+                0,
+                DisplayPurpose::ImagePackEmoji
+            )
+        ),
+        SourceValidity::Valid
+    );
+    assert_eq!(
+        validity(
+            &h,
+            &entry(
+                &removed_reaction_slot,
+                &removed_reaction_emoji,
+                0,
+                DisplayPurpose::ImagePackEmoji
+            )
+        ),
+        SourceValidity::Unauthorized,
+        "removed reaction key must be gone from the mirror"
+    );
+
+    // Gallery preview: membership from the gallery projection, including an
+    // item outside the loaded timeline rows.
+    let gallery_revision = display_source_revision(GALLERY_MXC);
+    assert_eq!(
+        validity(
+            &h,
+            &entry(
+                "gallery",
+                GALLERY_EVENT,
+                gallery_revision,
+                DisplayPurpose::GalleryPreview
+            )
+        ),
+        SourceValidity::Valid
+    );
+    assert_eq!(
+        validity(
+            &h,
+            &entry(
+                "gallery",
+                GALLERY_EVENT,
+                gallery_revision + 1,
+                DisplayPurpose::GalleryPreview
+            )
+        ),
+        SourceValidity::Unauthorized
+    );
+    let mut mismatched_row = entry(
+        "gallery",
+        GALLERY_EVENT,
+        gallery_revision,
+        DisplayPurpose::GalleryPreview,
+    );
+    mismatched_row.slot.row = "$wrong-row".to_owned();
+    assert_eq!(validity(&h, &mismatched_row), SourceValidity::Unauthorized);
+    assert_eq!(
+        validity(
+            &h,
+            &entry(
+                "gallery",
+                "$outside-gallery",
+                gallery_revision,
+                DisplayPurpose::GalleryPreview
+            )
+        ),
+        SourceValidity::Unauthorized
+    );
+    // An explicit gallery launch validates against the off-window gallery
+    // projection without borrowing the preview as an original.
+    let (open, _) = h.core.open_handle(wire::OpenMediaHandle {
+        origin: wire::MediaHandleOrigin::Explicit,
+        source_event_id: GALLERY_EVENT.to_owned(),
+        source_revision: gallery_revision,
+    });
+    assert!(matches!(
+        open,
+        wire::OpenMediaHandleOutcome::Handle {
+            preview_pinned: false,
+            ..
+        }
+    ));
+    if let wire::OpenMediaHandleOutcome::Handle { handle, .. } = open {
+        let (closed, _) = h.core.close_handle(handle);
+        assert!(closed);
+    }
+
+    // Drive the real ledger through the service mirror: all three purposes
+    // hold grants, then a policy change, redaction and gallery removal each
+    // revoke only what their projection no longer authorizes.
+    let view = h.open(1, T0);
+    let ledger_view = h.core.ledger_view(view).expect("open view");
+    let entries = vec![
+        entry("gif:0", &gif, 0, DisplayPurpose::ProviderGif),
+        entry("body:0", &emoji_first, 0, DisplayPurpose::ImagePackEmoji),
+        entry(
+            "gallery",
+            GALLERY_EVENT,
+            gallery_revision,
+            DisplayPurpose::GalleryPreview,
+        ),
+    ];
+    let ack = {
+        let (ledger, mirror) = (&mut h.core.ledger, &h.core.mirror);
+        ledger
+            .replace_demand(ledger_view, 1, 1, 1, entries, mirror, T0)
+            .expect("entries accepted")
+    };
+    assert!(ack.refused.is_empty());
+    assert_eq!(h.core.ledger().counts().live_grants, 3);
+    // Start and settle the tasks as cancelled so the grants stay installed
+    // without a live writer.
+    let commands = h.core.drain();
+    drop(commands);
+    let _ = h.settle_reports();
+    assert_eq!(h.core.ledger().counts().live_grants, 3);
+
+    // Disabling the provider revokes only the provider GIF grant.
+    let mut disabled = snapshots_tx.borrow().state.clone();
+    disabled.settings.values.gif_picker.enabled = false;
+    snapshots_tx.send_replace(VersionedAppStateSnapshot {
+        generation: 2,
+        state: disabled,
+    });
+    let _ = h.core.observe_event(&TimelineEvent::ItemsUpdated {
+        key: h.key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: TimelineBatchId(2),
+        diffs: Vec::new(),
+    });
+    let granted: Vec<String> = h
+        .core
+        .ledger()
+        .granted(ledger_view)
+        .into_iter()
+        .map(|(slot, _)| slot.slot)
+        .collect();
+    assert_eq!(granted, vec!["body:0".to_owned(), "gallery".to_owned()]);
+
+    // Redacting the row revokes its emoji grant; the gallery item is a
+    // separate surface and stays live.
+    let mut redacted = item("$row", Some(("$quoted", REV)));
+    redacted.is_redacted = true;
+    let _ = h.core.observe_event(&TimelineEvent::ItemsUpdated {
+        key: h.key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: TimelineBatchId(3),
+        diffs: vec![TimelineDiff::Set {
+            index: 0,
+            item: redacted,
+        }],
+    });
+    let granted: Vec<String> = h
+        .core
+        .ledger()
+        .granted(ledger_view)
+        .into_iter()
+        .map(|(slot, _)| slot.slot)
+        .collect();
+    assert_eq!(granted, vec!["gallery".to_owned()]);
+    assert_eq!(h.core.ledger().counts().live_grants, 1);
+
+    // Removing the gallery item revokes the last grant; no history remains.
+    let mut emptied = snapshots_tx.borrow().state.clone();
+    emptied.media_gallery.rooms.clear();
+    snapshots_tx.send_replace(VersionedAppStateSnapshot {
+        generation: 3,
+        state: emptied,
+    });
+    let _ = h.core.observe_event(&TimelineEvent::ItemsUpdated {
+        key: h.key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: TimelineBatchId(4),
+        diffs: Vec::new(),
+    });
+    assert_eq!(h.core.ledger().counts().live_grants, 0);
+    let _ = h.settle_reports();
+    assert_eq!(h.core.ledger().counts().works, 0);
+}
+
+#[test]
+fn a3_explicit_handles_are_independent_consumers_and_view_exit_does_not_release_them() {
+    let mut h = Harness::new();
+    let view = h.open(1, T0);
+    let mut open = || {
+        h.core.open_handle(wire::OpenMediaHandle {
+            origin: wire::MediaHandleOrigin::Explicit,
+            source_event_id: "$img".into(),
+            source_revision: REV,
+        })
+    };
+    let (first, _) = open();
+    let (second, _) = open();
+    let wire::OpenMediaHandleOutcome::Handle { handle: first, .. } = first else {
+        panic!("first handle opens");
+    };
+    let wire::OpenMediaHandleOutcome::Handle { handle: second, .. } = second else {
+        panic!("second handle opens");
+    };
+    assert_ne!(first, second);
+    assert_eq!(h.core.ledger().counts().handles, 2);
+    let first_ledger =
+        crate::display_demand::HandleId(h.core.ledger_id(first.0).expect("handle of this session"));
+    let second_ledger = crate::display_demand::HandleId(
+        h.core.ledger_id(second.0).expect("handle of this session"),
+    );
+    assert!(h.core.ledger().handle_acquired(first_ledger));
+    assert!(h.core.ledger().handle_acquired(second_ledger));
+
+    // Closing the row view leaves both explicit handles untouched.
+    let (_, commands) = h.core.close(view);
+    assert!(commands.is_empty());
+    assert_eq!(h.core.ledger().counts().handles, 2);
+    assert!(h.core.ledger().handle_acquired(first_ledger));
+    assert!(h.core.ledger().handle_acquired(second_ledger));
+
+    // Closing one handle leaves the other; duplicate close is a no-op.
+    let (closed, _) = h.core.close_handle(first);
+    assert!(closed);
+    let (duplicate, _) = h.core.close_handle(first);
+    assert!(!duplicate);
+    assert_eq!(h.core.ledger().counts().handles, 1);
+    assert!(h.core.ledger().handle_acquired(second_ledger));
+
+    // A late acquisition for the closed handle is released on arrival and
+    // never marks it acquired again.
+    let source = crate::display_demand::SourceVersion::new("$img", REV);
+    assert!(!h.core.ledger_mut().original_settled(first_ledger, &source));
+    assert!(
+        h.core
+            .ledger_mut()
+            .take_effects()
+            .iter()
+            .any(|effect| matches!(
+                effect,
+                crate::display_demand::DemandEffect::ReleaseLateAcquisition { .. }
+            ))
+    );
+
+    let (closed, _) = h.core.close_handle(second);
+    assert!(closed);
+    assert_eq!(h.core.ledger().counts().handles, 0);
+}
+
+#[test]
+fn b1_numeric_slot_suffixes_require_canonical_spelling_and_prevent_aliasing() {
+    use crate::display_demand::{
+        AttachmentId, DemandEntry, DemandSourceValidator, DisplayPurpose, EntryRefusal, SlotKey,
+        SourceValidity, SourceVersion,
+    };
+    use koushi_protocol::event::{
+        LinkPreview, LinkPreviewState, TimelineFormattedBody, TimelineRemoteGif,
+    };
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, GifProviderKind, ReplyQuoteFormattedBody};
+
+    const GIF_0: &str = "https://media.giphy.com/media/alias0/giphy.gif";
+    const GIF_1: &str = "https://media.giphy.com/media/alias1/giphy.gif";
+    const BODY_0: &str = "mxc://example.invalid/body-0";
+    const BODY_1: &str = "mxc://example.invalid/body-1";
+    const QUOTE_0: &str = "mxc://example.invalid/quote-0";
+    const QUOTE_1: &str = "mxc://example.invalid/quote-1";
+    const RECEIPT_0: &str = "mxc://example.invalid/receipt-0";
+    const RECEIPT_1: &str = "mxc://example.invalid/receipt-1";
+    const LINK_0: &str = "mxc://example.invalid/link-0";
+    const LINK_1: &str = "mxc://example.invalid/link-1";
+
+    let mut h = Harness::new();
+    let mut state = AppState::default();
+    state.settings.values.gif_picker.enabled = true;
+    state
+        .live_signals
+        .rooms
+        .entry(h.key.room_id().to_owned())
+        .or_default()
+        .receipts_by_event
+        .insert(
+            "$row".into(),
+            koushi_state::LiveEventReceiptSummary {
+                total_count: 2,
+                overflow_count: 0,
+                readers: [
+                    ("@r0:example.invalid", RECEIPT_0),
+                    ("@r1:example.invalid", RECEIPT_1),
+                ]
+                .into_iter()
+                .map(|(user_id, uri)| koushi_state::LiveReadReceipt {
+                    user_id: user_id.into(),
+                    original_display_label: String::new(),
+                    display_name: None,
+                    timestamp_ms: None,
+                    avatar: Some(koushi_state::AvatarImage {
+                        mxc_uri: uri.into(),
+                        thumbnail: Default::default(),
+                    }),
+                })
+                .collect(),
+            },
+        );
+    let (_tx, rx) = tokio::sync::watch::channel(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+    h.core.mirror.snapshots = Some(rx);
+
+    let mut row = item("$row", Some(("$quoted", REV)));
+    row.remote_gifs = [GIF_0, GIF_1]
+        .into_iter()
+        .map(|url| TimelineRemoteGif {
+            url: url.to_owned(),
+            provider: GifProviderKind::Giphy,
+            standalone: true,
+        })
+        .collect();
+    row.formatted = Some(TimelineFormattedBody {
+        html: format!(
+            "<img data-mx-emoticon src=\"{BODY_0}\" alt=\":b0:\"> \
+             <img data-mx-emoticon src=\"{BODY_1}\" alt=\":b1:\">"
+        ),
+        plain_text: ":b0: :b1:".to_owned(),
+        code_blocks: Vec::new(),
+    });
+    row.reply_quote.as_mut().expect("quote fixture").formatted = Some(ReplyQuoteFormattedBody {
+        html: format!(
+            "<img data-mx-emoticon src=\"{QUOTE_0}\" alt=\":q0:\"> \
+             <img data-mx-emoticon src=\"{QUOTE_1}\" alt=\":q1:\">"
+        ),
+        plain_text: ":q0: :q1:".to_owned(),
+        code_blocks: Vec::new(),
+    });
+    row.link_previews = Some(
+        [LINK_0, LINK_1]
+            .into_iter()
+            .map(|uri| LinkPreview {
+                url: "https://example.invalid".into(),
+                title: None,
+                description: None,
+                image: Some(crate::link_preview::link_preview_image_from_mxc(
+                    uri.to_owned(),
+                )),
+                state: LinkPreviewState::Ready,
+            })
+            .collect(),
+    );
+    assert!(
+        h.core
+            .observe_event(&initial(&h.key, 1, vec![row]))
+            .is_empty()
+    );
+
+    let make = |slot: &str, event: &str, purpose, attachment: u64| DemandEntry {
+        slot: SlotKey::new("$row", slot),
+        attachment: AttachmentId(attachment),
+        source: SourceVersion::new(event, 0),
+        purpose,
+    };
+
+    let families = [
+        (
+            "gif:",
+            format!("gif:{GIF_0}"),
+            format!("gif:{GIF_1}"),
+            DisplayPurpose::ProviderGif,
+        ),
+        (
+            "body:",
+            format!("emoji:{BODY_0}"),
+            format!("emoji:{BODY_1}"),
+            DisplayPurpose::ImagePackEmoji,
+        ),
+        (
+            "quote:emoji:",
+            format!("emoji:{QUOTE_0}"),
+            format!("emoji:{QUOTE_1}"),
+            DisplayPurpose::ImagePackEmoji,
+        ),
+        (
+            "receipt:",
+            format!("avatar:{RECEIPT_0}"),
+            format!("avatar:{RECEIPT_1}"),
+            DisplayPurpose::ReceiptImage,
+        ),
+        (
+            "link:",
+            format!("link:{LINK_0}"),
+            format!("link:{LINK_1}"),
+            DisplayPurpose::LinkPreview,
+        ),
+    ];
+
+    for (prefix, event0, event1, purpose) in &families {
+        assert_eq!(
+            h.core
+                .mirror
+                .validate_slot(&h.key, &make(&format!("{prefix}0"), event0, *purpose, 1)),
+            SourceValidity::Valid,
+            "{prefix}0 must validate"
+        );
+        assert_eq!(
+            h.core
+                .mirror
+                .validate_slot(&h.key, &make(&format!("{prefix}1"), event1, *purpose, 2)),
+            SourceValidity::Valid,
+            "{prefix}1 must validate"
+        );
+        for malformed in ["00", "000", "+0", "-0", " 0", "0 ", ""] {
+            let slot = format!("{prefix}{malformed}");
+            assert_eq!(
+                h.core
+                    .mirror
+                    .validate_slot(&h.key, &make(&slot, event0, *purpose, 3)),
+                SourceValidity::Unauthorized,
+                "{slot} must be rejected as non-canonical"
+            );
+        }
+        for malformed in ["01", "+1", "001", "1 "] {
+            let slot = format!("{prefix}{malformed}");
+            assert_eq!(
+                h.core
+                    .mirror
+                    .validate_slot(&h.key, &make(&slot, event1, *purpose, 4)),
+                SourceValidity::Unauthorized,
+                "{slot} must be rejected as non-canonical"
+            );
+        }
+    }
+
+    // Drive the real ledger: submitting each canonical slot alongside its
+    // leading-zero and '+' aliases must admit only the canonical slot and
+    // refuse every alias as Invalid(Unauthorized).
+    let view = h.open(1, T0);
+    let ledger_view = h.core.ledger_view(view).expect("open view");
+    let mut entries = Vec::new();
+    let mut expected_granted = Vec::new();
+    let mut expected_refused = Vec::new();
+    let mut next_att = 1u64;
+    for (prefix, event0, event1, purpose) in &families {
+        let canonical0 = format!("{prefix}0");
+        let canonical1 = format!("{prefix}1");
+        entries.push(make(&canonical0, event0, *purpose, next_att));
+        next_att += 1;
+        expected_granted.push(canonical0);
+
+        for alias in [format!("{prefix}00"), format!("{prefix}+0")] {
+            entries.push(make(&alias, event0, *purpose, next_att));
+            next_att += 1;
+            expected_refused.push((
+                SlotKey::new("$row", alias),
+                EntryRefusal::Invalid(SourceValidity::Unauthorized),
+            ));
+        }
+
+        entries.push(make(&canonical1, event1, *purpose, next_att));
+        next_att += 1;
+        expected_granted.push(canonical1);
+
+        let alias1 = format!("{prefix}01");
+        entries.push(make(&alias1, event1, *purpose, next_att));
+        next_att += 1;
+        expected_refused.push((
+            SlotKey::new("$row", alias1),
+            EntryRefusal::Invalid(SourceValidity::Unauthorized),
+        ));
+    }
+
+    let ack = {
+        let (ledger, mirror) = (&mut h.core.ledger, &h.core.mirror);
+        ledger
+            .replace_demand(ledger_view, 1, 1, 1, entries, mirror, T0)
+            .expect("replacement accepted")
+    };
+    assert_eq!(ack.refused, expected_refused);
+    assert_eq!(h.core.ledger().counts().live_grants, expected_granted.len());
+    let granted: Vec<String> = h
+        .core
+        .ledger()
+        .granted(ledger_view)
+        .into_iter()
+        .map(|(slot, _)| slot.slot)
+        .collect();
+    assert_eq!(granted, expected_granted);
+}
+
+#[test]
+fn b2_custom_emoji_extractor_bounds_occurrence_count_text_length_and_dom_width() {
+    use crate::display_demand::{
+        AttachmentId, DemandEntry, DemandSourceValidator, DisplayPurpose, SlotKey, SourceValidity,
+        SourceVersion,
+    };
+    use crate::display_demand_service::{
+        CUSTOM_EMOJI_DEPTH_MAX, CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES, CUSTOM_EMOJI_NODES_MAX,
+        CUSTOM_EMOJI_OCCURRENCES_MAX, custom_emoji_sources,
+    };
+    use koushi_protocol::event::TimelineFormattedBody;
+
+    let mut h = Harness::new();
+    let observe_body = |h: &mut Harness, generation: u64, html: String| {
+        let mut row = item("$row", None);
+        row.formatted = Some(TimelineFormattedBody {
+            html,
+            plain_text: String::new(),
+            code_blocks: Vec::new(),
+        });
+        let _ = h
+            .core
+            .observe_event(&initial(&h.key, generation, vec![row]));
+    };
+    let check = |h: &Harness, slot: &str, mxc: &str| {
+        h.core.mirror.validate_slot(
+            &h.key,
+            &DemandEntry {
+                slot: SlotKey::new("$row", slot),
+                attachment: AttachmentId(1),
+                source: SourceVersion::new(format!("emoji:{mxc}"), 0),
+                purpose: DisplayPurpose::ImagePackEmoji,
+            },
+        )
+    };
+
+    // 1. Very large number of emoji occurrences within the byte scan window:
+    //    capped at CUSTOM_EMOJI_OCCURRENCES_MAX; occurrences past the cap are
+    //    omitted and rejected as Unauthorized.
+    let total_emojis = CUSTOM_EMOJI_OCCURRENCES_MAX + 50;
+    let mut many_emojis = String::new();
+    for i in 0..total_emojis {
+        many_emojis.push_str(&format!(
+            "<img data-mx-emoticon src=\"mxc://example.invalid/e{i}\">"
+        ));
+    }
+    assert!(
+        many_emojis.len() <= CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES,
+        "fixture stays inside byte cap to isolate the occurrence cap"
+    );
+    let extracted = custom_emoji_sources(&many_emojis);
+    assert_eq!(extracted.len(), CUSTOM_EMOJI_OCCURRENCES_MAX);
+    assert_eq!(extracted[0], "mxc://example.invalid/e0");
+    assert_eq!(
+        extracted[CUSTOM_EMOJI_OCCURRENCES_MAX - 1],
+        format!(
+            "mxc://example.invalid/e{}",
+            CUSTOM_EMOJI_OCCURRENCES_MAX - 1
+        )
+    );
+    observe_body(&mut h, 1, many_emojis);
+    assert_eq!(
+        check(&h, "body:0", "mxc://example.invalid/e0"),
+        SourceValidity::Valid
+    );
+    assert_eq!(
+        check(
+            &h,
+            &format!("body:{}", CUSTOM_EMOJI_OCCURRENCES_MAX - 1),
+            &format!(
+                "mxc://example.invalid/e{}",
+                CUSTOM_EMOJI_OCCURRENCES_MAX - 1
+            ),
+        ),
+        SourceValidity::Valid
+    );
+    assert_eq!(
+        check(
+            &h,
+            &format!("body:{CUSTOM_EMOJI_OCCURRENCES_MAX}"),
+            &format!("mxc://example.invalid/e{CUSTOM_EMOJI_OCCURRENCES_MAX}"),
+        ),
+        SourceValidity::Unauthorized
+    );
+
+    // 2. Very long text body:
+    //    (a) An emoji before the byte cutoff is extracted while trailing text
+    //        beyond CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES is skipped.
+    const HEAD_EMOJI: &str = "mxc://example.invalid/head";
+    const TAIL_EMOJI: &str = "mxc://example.invalid/tail";
+    let mut head_then_long_text = format!("<img data-mx-emoticon src=\"{HEAD_EMOJI}\">");
+    head_then_long_text.push_str(&"a".repeat(CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES * 4));
+    head_then_long_text.push_str(&format!("<img data-mx-emoticon src=\"{TAIL_EMOJI}\">"));
+    assert_eq!(
+        custom_emoji_sources(&head_then_long_text),
+        vec![HEAD_EMOJI.to_owned()]
+    );
+    observe_body(&mut h, 2, head_then_long_text);
+    assert_eq!(check(&h, "body:0", HEAD_EMOJI), SourceValidity::Valid);
+    assert_eq!(
+        check(&h, "body:1", TAIL_EMOJI),
+        SourceValidity::Unauthorized
+    );
+
+    //    (b) Very long plain text followed by an emoji past the byte cutoff
+    //        skips parsing completely and authorizes nothing.
+    let mut long_text_then_tail = "b".repeat(CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES * 4);
+    long_text_then_tail.push_str(&format!("<img data-mx-emoticon src=\"{TAIL_EMOJI}\">"));
+    assert!(custom_emoji_sources(&long_text_then_tail).is_empty());
+    observe_body(&mut h, 3, long_text_then_tail);
+    assert_eq!(
+        check(&h, "body:0", TAIL_EMOJI),
+        SourceValidity::Unauthorized
+    );
+
+    //    (c) An emoji tag straddling the exact byte cutoff (including a
+    //        multi-byte UTF-8 character right at the boundary) is dropped by
+    //        HTML5 EOF rules rather than yielding a truncated MXC URI.
+    const STRADDLE_TAG: &str =
+        "<img data-mx-emoticon src=\"mxc://example.invalid/straddling-name\">";
+    let pad_len = CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES - 32;
+    let mut straddling = "c".repeat(pad_len - 2);
+    straddling.push('é'); // 2-byte UTF-8 char to exercise char-boundary rounding
+    straddling.push_str(STRADDLE_TAG);
+    assert!(custom_emoji_sources(&straddling).is_empty());
+
+    // 3. Very wide DOM within the byte cap: stops after CUSTOM_EMOJI_NODES_MAX
+    //    visited nodes so a trailing emoji past the node budget is omitted.
+    let mut wide_html = "<i></i>".repeat(CUSTOM_EMOJI_NODES_MAX + 100);
+    wide_html.push_str(&format!("<img data-mx-emoticon src=\"{TAIL_EMOJI}\">"));
+    assert!(
+        wide_html.len() <= CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES,
+        "fixture stays inside byte cap to isolate the node budget"
+    );
+    assert!(custom_emoji_sources(&wide_html).is_empty());
+    observe_body(&mut h, 4, wide_html);
+    assert_eq!(
+        check(&h, "body:0", TAIL_EMOJI),
+        SourceValidity::Unauthorized
+    );
+
+    // 4. Deeply nested unsanitized DOM: iterative walk does not overflow the
+    //    stack and omits emoji beyond CUSTOM_EMOJI_DEPTH_MAX.
+    let mut deep_html = "<div>".repeat(CUSTOM_EMOJI_DEPTH_MAX + 20);
+    deep_html.push_str(&format!("<img data-mx-emoticon src=\"{TAIL_EMOJI}\">"));
+    deep_html.push_str(&"</div>".repeat(CUSTOM_EMOJI_DEPTH_MAX + 20));
+    assert!(deep_html.len() <= CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES);
+    assert!(custom_emoji_sources(&deep_html).is_empty());
+}
+
+#[test]
+fn b3_gallery_original_open_requires_explicit_path_and_rejects_stale_row_attachments() {
+    use crate::display_demand::{
+        AttachmentId, DemandEffect, DemandEntry, DisplayPurpose, HandleKind, OpenOutcome, SlotKey,
+        SourceValidity, SourceVersion, display_source_revision,
+    };
+    use koushi_protocol::event::{TimelineMedia, TimelineMediaKind, TimelineMediaSource};
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{
+        AppState, TimelineMediaGalleryItem, TimelineMediaGalleryMedia, TimelineMediaGallerySource,
+        TimelineMediaKind as StateMediaKind,
+    };
+
+    const GALLERY_ONLY_EVENT: &str = "$gallery-only";
+    const GALLERY_ONLY_MXC: &str = "mxc://example.invalid/gallery-only";
+    const BOTH_EVENT: &str = "$gallery-and-timeline";
+    const BOTH_MXC: &str = "mxc://example.invalid/gallery-and-timeline";
+
+    let gallery_only_rev = display_source_revision(GALLERY_ONLY_MXC);
+    let both_rev = display_source_revision(BOTH_MXC);
+
+    let gallery_item = |event_id: &str, mxc: &str, room_id: &str| TimelineMediaGalleryItem {
+        event_id: event_id.to_owned(),
+        room_id: room_id.to_owned(),
+        sender: Some("@alice:example.invalid".to_owned()),
+        sender_label: None,
+        timestamp_ms: 1,
+        media: TimelineMediaGalleryMedia {
+            kind: StateMediaKind::Image,
+            filename: "photo.png".to_owned(),
+            source: TimelineMediaGallerySource {
+                mxc_uri: mxc.to_owned(),
+                encrypted: false,
+                encryption_version: None,
+            },
+            mimetype: Some("image/png".to_owned()),
+            size: Some(64),
+            width: Some(1),
+            height: Some(1),
+            thumbnail: None,
+        },
+    };
+
+    let mut h = Harness::new();
+    let room_id = h.key.room_id().to_owned();
+    let mut state = AppState::default();
+    state.media_gallery.rooms.insert(
+        room_id.clone(),
+        vec![
+            gallery_item(GALLERY_ONLY_EVENT, GALLERY_ONLY_MXC, &room_id),
+            gallery_item(BOTH_EVENT, BOTH_MXC, &room_id),
+        ],
+    );
+    let (_tx, rx) = tokio::sync::watch::channel(VersionedAppStateSnapshot {
+        generation: 1,
+        state,
+    });
+    h.core.mirror.snapshots = Some(rx);
+
+    let mut both_row = item(BOTH_EVENT, None);
+    both_row.media = Some(TimelineMedia {
+        kind: TimelineMediaKind::Image,
+        source_revision: both_rev,
+        filename: "photo.png".into(),
+        source: TimelineMediaSource {
+            mxc_uri: BOTH_MXC.into(),
+            encrypted: false,
+            encryption_version: None,
+        },
+        mimetype: Some("image/png".into()),
+        size: Some(64),
+        width: Some(1),
+        height: Some(1),
+        thumbnail: None,
+        document_version: None,
+    });
+    assert!(
+        h.core
+            .observe_event(&initial(&h.key, 1, vec![both_row]))
+            .is_empty()
+    );
+
+    let view = h.open(1, T0);
+    let ledger_view = h.core.ledger_view(view).expect("open view");
+    let gallery_only_slot = SlotKey::new(GALLERY_ONLY_EVENT, "gallery");
+    let both_gallery_slot = SlotKey::new(BOTH_EVENT, "gallery");
+    let gallery_only_source = SourceVersion::new(GALLERY_ONLY_EVENT, gallery_only_rev);
+    let both_source = SourceVersion::new(BOTH_EVENT, both_rev);
+
+    let entries = vec![
+        DemandEntry {
+            slot: gallery_only_slot.clone(),
+            attachment: AttachmentId(1),
+            source: gallery_only_source.clone(),
+            purpose: DisplayPurpose::GalleryPreview,
+        },
+        DemandEntry {
+            slot: both_gallery_slot.clone(),
+            attachment: AttachmentId(2),
+            source: both_source.clone(),
+            purpose: DisplayPurpose::GalleryPreview,
+        },
+    ];
+    {
+        let (ledger, mirror) = (&mut h.core.ledger, &h.core.mirror);
+        let ack = ledger
+            .replace_demand(ledger_view, 1, 1, 1, entries, mirror, T0)
+            .expect("gallery grants admitted");
+        assert!(ack.refused.is_empty());
+        ledger.take_effects();
+
+        // 1. Live gallery slot with exact attachment: rejected as Unauthorized.
+        assert_eq!(
+            ledger.open_from_row(
+                ledger_view,
+                &gallery_only_slot,
+                AttachmentId(1),
+                &gallery_only_source,
+                mirror,
+            ),
+            OpenOutcome::Unavailable(SourceValidity::Unauthorized)
+        );
+        // 2. Live gallery slot with STALE attachment: must NOT fall through to
+        //    validate_open and start an original acquisition, whether the
+        //    event is off-window or also present in the timeline mirror.
+        assert_eq!(
+            ledger.open_from_row(
+                ledger_view,
+                &gallery_only_slot,
+                AttachmentId(999),
+                &gallery_only_source,
+                mirror,
+            ),
+            OpenOutcome::Unavailable(SourceValidity::Unauthorized)
+        );
+        assert_eq!(
+            ledger.open_from_row(
+                ledger_view,
+                &both_gallery_slot,
+                AttachmentId(999),
+                &both_source,
+                mirror,
+            ),
+            OpenOutcome::Unavailable(SourceValidity::Unauthorized)
+        );
+        assert!(ledger.take_effects().is_empty());
+        assert_eq!(ledger.counts().handles, 0);
+    }
+
+    // 3. Through DisplayDemandCore::open_handle with MediaHandleOrigin::Row
+    //    and a stale attachment on the gallery slot: rejected.
+    let (row_open, _) = h.core.open_handle(wire::OpenMediaHandle {
+        origin: wire::MediaHandleOrigin::Row {
+            view,
+            slot: wire::SlotKey {
+                row: GALLERY_ONLY_EVENT.into(),
+                slot: "gallery".into(),
+            },
+            attachment: wire::DisplayAttachmentId(999),
+        },
+        source_event_id: GALLERY_ONLY_EVENT.into(),
+        source_revision: gallery_only_rev,
+    });
+    assert_eq!(
+        row_open,
+        wire::OpenMediaHandleOutcome::Unavailable {
+            validity: wire::DisplaySourceValidity::Unauthorized,
+        }
+    );
+    assert_eq!(h.core.ledger().counts().handles, 0);
+
+    // 4. After the gallery slot exits (no live grant), row-origin open still
+    //    cannot use the gallery projection to authorize an original.
+    {
+        let (ledger, mirror) = (&mut h.core.ledger, &h.core.mirror);
+        ledger
+            .replace_demand(ledger_view, 1, 1, 2, Vec::new(), mirror, T0)
+            .expect("gallery grants cleared");
+        ledger.take_effects();
+
+        assert_eq!(
+            ledger.open_from_row(
+                ledger_view,
+                &gallery_only_slot,
+                AttachmentId(999),
+                &gallery_only_source,
+                mirror,
+            ),
+            OpenOutcome::Unavailable(SourceValidity::Unknown)
+        );
+        assert!(ledger.take_effects().is_empty());
+        assert_eq!(ledger.counts().handles, 0);
+    }
+
+    // A row-origin open claiming a non-gallery slot or a retired session view
+    // still cannot authorize a gallery-only event.
+    let (retired_row_open, _) = h.core.open_handle(wire::OpenMediaHandle {
+        origin: wire::MediaHandleOrigin::Row {
+            view: wire::DisplayViewId(u64::MAX),
+            slot: wire::SlotKey {
+                row: GALLERY_ONLY_EVENT.into(),
+                slot: "inline".into(),
+            },
+            attachment: wire::DisplayAttachmentId(999),
+        },
+        source_event_id: GALLERY_ONLY_EVENT.into(),
+        source_revision: gallery_only_rev,
+    });
+    assert_eq!(
+        retired_row_open,
+        wire::OpenMediaHandleOutcome::Unavailable {
+            validity: wire::DisplaySourceValidity::Unknown,
+        }
+    );
+    assert_eq!(h.core.ledger().counts().handles, 0);
+
+    // 5. Explicit open on the SAME real mirror DOES authorize the off-window
+    //    gallery original and starts original acquisition.
+    {
+        let (ledger, mirror) = (&mut h.core.ledger, &h.core.mirror);
+        let outcome = ledger.open_explicit(HandleKind::Viewer, &gallery_only_source, mirror);
+        let OpenOutcome::Handle {
+            handle,
+            preview_pinned,
+        } = outcome
+        else {
+            panic!("explicit gallery open must succeed, got {outcome:?}");
+        };
+        assert!(!preview_pinned);
+        assert_eq!(
+            ledger.take_effects(),
+            vec![DemandEffect::StartOriginal {
+                handle,
+                source: gallery_only_source.clone(),
+            }]
+        );
+        assert!(ledger.close_handle(handle));
+        ledger.take_effects();
+        assert_eq!(ledger.counts().handles, 0);
+    }
+
+    let (explicit_open, _) = h.core.open_handle(wire::OpenMediaHandle {
+        origin: wire::MediaHandleOrigin::Explicit,
+        source_event_id: GALLERY_ONLY_EVENT.into(),
+        source_revision: gallery_only_rev,
+    });
+    let wire::OpenMediaHandleOutcome::Handle {
+        handle,
+        preview_pinned,
+    } = explicit_open
+    else {
+        panic!("explicit wire open for gallery item must succeed, got {explicit_open:?}");
+    };
+    assert!(!preview_pinned);
+    assert_eq!(h.core.ledger().counts().handles, 1);
+    let (closed, _) = h.core.close_handle(handle);
+    assert!(closed);
+    assert_eq!(h.core.ledger().counts().handles, 0);
+}

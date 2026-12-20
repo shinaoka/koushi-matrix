@@ -69,6 +69,12 @@ struct MirrorSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct MirrorGif {
+    url: String,
+    provider: koushi_state::GifProviderKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct MirrorRow {
     row: String,
     redacted: bool,
@@ -78,6 +84,111 @@ struct MirrorRow {
     is_file: bool,
     own: Option<MirrorSource>,
     quote: Option<MirrorSource>,
+    gifs: Vec<MirrorGif>,
+    /// Custom-emoji MXC URIs of the sanitized formatted body in occurrence
+    /// order. Repeated uses stay repeated: each occurrence has its own slot.
+    body_emojis: Vec<String>,
+    /// Custom-emoji MXC URIs of the sanitized formatted quote in occurrence
+    /// order.
+    quote_emojis: Vec<String>,
+    /// Reaction keys in projected order; only `mxc://` keys are custom emoji.
+    reaction_keys: Vec<String>,
+}
+
+/// Maximum byte prefix of a formatted HTML body examined for custom emoji.
+/// Aligned with Matrix's 64 KiB event ceiling so oversized bodies never trigger
+/// unbounded HTML parsing or DOM allocation.
+const CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES: usize = 64 * 1024;
+
+/// Maximum custom-emoji occurrences recorded per formatted body or quote.
+/// Matches `TIMELINE_DEMAND_SET_ENTRIES_MAX`, since a single view's demand set
+/// cannot admit more entries than this cap.
+const CUSTOM_EMOJI_OCCURRENCES_MAX: usize = crate::display_demand::TIMELINE_DEMAND_SET_ENTRIES_MAX;
+
+/// Maximum DOM nodes visited during the custom-emoji walk, bounding wide trees
+/// (many non-emoji sibling elements) within the byte scan window.
+const CUSTOM_EMOJI_NODES_MAX: usize = 4_096;
+
+/// Maximum element nesting depth descended during the custom-emoji walk,
+/// bounding stack memory even if an unsanitized body reaches the mirror.
+const CUSTOM_EMOJI_DEPTH_MAX: usize = 128;
+
+/// Custom emoji nodes of a sanitized formatted body, in document order.
+///
+/// Work and output are explicitly bounded before demand caps apply:
+/// - Only the prefix up to `CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES` (rounded down to
+///   a UTF-8 character boundary) is scanned. If that prefix contains no
+///   `data-mx-emoticon` marker, HTML parsing is skipped and an empty list is
+///   returned. Any incomplete tag straddling the cutoff is dropped by HTML5
+///   EOF rules and never yields a truncated MXC URI.
+/// - An iterative pre-order walk stops once `CUSTOM_EMOJI_OCCURRENCES_MAX`
+///   valid emoji occurrences are collected or `CUSTOM_EMOJI_NODES_MAX` DOM
+///   nodes are visited, and does not descend deeper than
+///   `CUSTOM_EMOJI_DEPTH_MAX`.
+/// - Over-limit behavior: emoji appearing past the byte scan window, node
+///   budget, depth bound, or occurrence cap are omitted from the mirror and
+///   therefore rejected as `SourceValidity::Unauthorized`.
+fn custom_emoji_sources(html: &str) -> Vec<String> {
+    const EMOTICON_MARKER: &[u8] = b"data-mx-emoticon";
+
+    let bounded = if html.len() > CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES {
+        let mut end = CUSTOM_EMOJI_HTML_SCAN_MAX_BYTES;
+        while end > 0 && !html.is_char_boundary(end) {
+            end -= 1;
+        }
+        &html[..end]
+    } else {
+        html
+    };
+
+    if !bounded
+        .as_bytes()
+        .windows(EMOTICON_MARKER.len())
+        .any(|window| window.eq_ignore_ascii_case(EMOTICON_MARKER))
+    {
+        return Vec::new();
+    }
+
+    let parsed = matrix_sdk::ruma::html::Html::parse(bounded);
+    let mut out = Vec::new();
+    let mut stack = vec![parsed.children()];
+    let mut visited_nodes = 0usize;
+
+    while let Some(iter) = stack.last_mut() {
+        let Some(node) = iter.next() else {
+            stack.pop();
+            continue;
+        };
+        visited_nodes += 1;
+        if visited_nodes > CUSTOM_EMOJI_NODES_MAX {
+            break;
+        }
+        let Some(element) = node.as_element() else {
+            continue;
+        };
+        if element.name.local.as_ref() == "img" {
+            let attrs = element.attrs.borrow();
+            if attrs
+                .iter()
+                .any(|attr| attr.name.local.as_ref() == "data-mx-emoticon")
+                && let Some(src) = attrs
+                    .iter()
+                    .find(|attr| attr.name.local.as_ref() == "src")
+                    .and_then(|attr| koushi_state::validate_mxc_uri(&attr.value).ok())
+            {
+                out.push(src);
+                if out.len() >= CUSTOM_EMOJI_OCCURRENCES_MAX {
+                    break;
+                }
+            }
+            continue;
+        }
+        if stack.len() < CUSTOM_EMOJI_DEPTH_MAX {
+            stack.push(node.children());
+        }
+    }
+
+    out
 }
 
 impl MirrorRow {
@@ -131,6 +242,30 @@ impl MirrorRow {
                 },
             })
         });
+        let gifs = item
+            .remote_gifs
+            .iter()
+            .map(|gif| MirrorGif {
+                url: gif.url.clone(),
+                provider: gif.provider,
+            })
+            .collect();
+        let body_emojis = item
+            .formatted
+            .as_ref()
+            .map(|formatted| custom_emoji_sources(&formatted.html))
+            .unwrap_or_default();
+        let quote_emojis = item
+            .reply_quote
+            .as_ref()
+            .and_then(|quote| quote.formatted.as_ref())
+            .map(|formatted| custom_emoji_sources(&formatted.html))
+            .unwrap_or_default();
+        let reaction_keys = item
+            .reactions
+            .iter()
+            .map(|reaction| reaction.key.clone())
+            .collect();
         Self {
             row: display_row_identity(&item.id),
             redacted: item.is_redacted,
@@ -156,6 +291,10 @@ impl MirrorRow {
 
             own,
             quote,
+            gifs,
+            body_emojis,
+            quote_emojis,
+            reaction_keys,
         }
     }
 }
@@ -376,6 +515,32 @@ impl DemandSourceValidator for DisplaySourceMirror {
                 return SourceValidity::Valid;
             }
             seen = true;
+        }
+        if seen {
+            SourceValidity::Replaced
+        } else {
+            SourceValidity::Unknown
+        }
+    }
+
+    fn validate_explicit_open(&self, source: &SourceVersion) -> SourceValidity {
+        let row_validity = self.validate_open(source);
+        if row_validity == SourceValidity::Valid {
+            return SourceValidity::Valid;
+        }
+        let mut seen = row_validity == SourceValidity::Replaced;
+        if let Some(snapshots) = &self.snapshots {
+            let snapshot = snapshots.borrow();
+            for items in snapshot.state.media_gallery.rooms.values() {
+                for item in items.iter().filter(|item| item.event_id == source.event_id) {
+                    if crate::display_demand::display_source_revision(&item.media.source.mxc_uri)
+                        == source.revision
+                    {
+                        return SourceValidity::Valid;
+                    }
+                    seen = true;
+                }
+            }
         }
         if seen {
             SourceValidity::Replaced
@@ -868,6 +1033,9 @@ impl DisplayDemandCore {
     ) -> (wire::OpenMediaHandleOutcome, Vec<DisplayExecutorCommand>) {
         let source = SourceVersion::new(request.source_event_id, request.source_revision);
         let outcome = match request.origin {
+            wire::MediaHandleOrigin::Row { slot, .. } if slot.slot == "gallery" => {
+                OpenOutcome::Unavailable(SourceValidity::Unauthorized)
+            }
             wire::MediaHandleOrigin::Row {
                 view,
                 slot,
@@ -881,10 +1049,9 @@ impl DisplayDemandCore {
                     &self.mirror,
                 ),
                 // The view's session ended: exit has won, so the open is
-                // validated independently.
-                Err(_) => self
-                    .ledger
-                    .open_explicit(HandleKind::Viewer, &source, &self.mirror),
+                // validated against row sources only (never gallery-only
+                // projection entries).
+                Err(_) => self.ledger.open_from_retired_row(&source, &self.mirror),
             },
             wire::MediaHandleOrigin::Explicit => {
                 self.ledger

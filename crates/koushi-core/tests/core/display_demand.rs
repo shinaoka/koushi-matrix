@@ -3183,3 +3183,491 @@ fn a_declared_size_near_u64_max_is_deferred_beside_a_pinned_entry() {
     );
     assert_eq!(h.counts().pinned_bytes, MIB);
 }
+
+// ----- #2605 A1–A3: ownership model for provider GIFs, custom emoji and
+// gallery previews ---------------------------------------------------------
+
+fn new_purpose_entry(
+    row: &str,
+    slot: &str,
+    attachment: u64,
+    source: &str,
+    revision: u64,
+    purpose: DisplayPurpose,
+) -> DemandEntry {
+    DemandEntry {
+        slot: SlotKey::new(row, slot),
+        attachment: AttachmentId(attachment),
+        source: SourceVersion::new(source, revision),
+        purpose,
+    }
+}
+
+#[test]
+fn a1_provider_gif_admits_five_and_eight_mib_and_refuses_over_eight_mib() {
+    use koushi_core::display_demand::PROVIDER_GIF_ENTRY_MAX_BYTES;
+    assert_eq!(PROVIDER_GIF_ENTRY_MAX_BYTES, 8 * MIB);
+
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let gif = |name: &str, attachment: u64| {
+        new_purpose_entry(
+            "$row",
+            "gif:0",
+            attachment,
+            &format!("gif:https://media.giphy.com/media/{name}/giphy.gif"),
+            0,
+            DisplayPurpose::ProviderGif,
+        )
+    };
+
+    // 5 MiB is above the generic 4 MiB preview rule but valid for the
+    // provider-GIF purpose.
+    let five = gif("five", 1);
+    h.replace(view, vec![five.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1.rendition, Rendition::GifRemote);
+    assert!(h.ledger.complete_task(starts[0].0, published(5 * MIB, 1)));
+    assert!(
+        h.ledger
+            .take_effects()
+            .contains(&DemandEffect::ReadyPublished {
+                work: work(&five),
+                from_cache: false,
+            })
+    );
+    assert!(h.ledger.is_ready(&work(&five)));
+    assert_eq!(h.counts().pinned_bytes, 5 * MIB);
+
+    // The exact 8 MiB class boundary is admitted.
+    let eight = gif("eight", 2);
+    h.replace(view, vec![eight.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts.len(), 1);
+    assert!(h.ledger.complete_task(starts[0].0, published(8 * MIB, 2)));
+    assert!(h.ledger.is_ready(&work(&eight)));
+    assert_eq!(h.counts().pinned_bytes, 8 * MIB);
+
+    // One byte over the class cap is refused with the typed TooLarge result.
+    let over = gif("over", 3);
+    h.replace(view, vec![over.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts.len(), 1);
+    assert!(
+        h.ledger
+            .complete_task(starts[0].0, published(8 * MIB + 1, 3))
+    );
+    let effects = h.ledger.take_effects();
+    assert!(effects.contains(&DemandEffect::DiscardStaging { job: starts[0].0 }));
+    assert!(effects.contains(&DemandEffect::WorkSettled {
+        work: work(&over),
+        reason: SettledReason::TooLarge,
+    }));
+    assert!(!h.ledger.is_ready(&work(&over)));
+    assert_eq!(h.ledger.cache_digest(&work(&over)), None);
+    assert_eq!(h.counts().pinned_bytes, 0);
+}
+
+#[test]
+fn a2_one_emoji_rendition_shares_one_job_across_body_reaction_and_picker() {
+    const EMOJI: &str = "mxc://example.invalid/original-emoji";
+    let source = SourceVersion::new(format!("emoji:{EMOJI}"), 0);
+    let entry = |row: &str, slot: &str, attachment: u64| DemandEntry {
+        slot: SlotKey::new(row, slot),
+        attachment: AttachmentId(attachment),
+        source: source.clone(),
+        purpose: DisplayPurpose::ImagePackEmoji,
+    };
+
+    let mut h = Harness::new();
+    let pane_a = h.open(1, 0, "!a:example.invalid");
+    let pane_b = h.open(1, 1, "!a:example.invalid");
+    let body0 = entry("$row", "body:0", 1);
+    let body1 = entry("$row", "body:1", 2);
+    let reaction_slot = format!("reaction:{EMOJI}");
+    let reaction = entry("$row-b", &reaction_slot, 3);
+
+    let shared = WorkKey {
+        source: source.clone(),
+        rendition: Rendition::Thumbnail,
+    };
+    h.replace(pane_a, vec![body0.clone(), body1.clone()])
+        .unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(
+        starts.len(),
+        1,
+        "two identical body occurrences share one job"
+    );
+    assert_eq!(starts[0].1, shared);
+    assert_eq!(starts[0].1.rendition, Rendition::Thumbnail);
+    h.replace(pane_b, vec![reaction.clone()]).unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    let picker = h
+        .ledger
+        .request_interim(
+            source.clone(),
+            DisplayPurpose::ImagePackEmoji,
+            &MediaFacts::default(),
+        )
+        .unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+
+    assert_eq!(h.ledger.job_of(&shared), Some(starts[0].0));
+    assert_eq!(h.ledger.consumers_of(&shared), 4);
+    assert!(h.ledger.complete_task(starts[0].0, published(4096, 7)));
+    h.ledger.take_effects();
+    assert!(h.ledger.is_ready(&shared));
+    assert_eq!(h.counts().pinned_bytes, 4096);
+
+    // Order 1 (picker-first): releasing the picker and some row uses keeps the
+    // publication live until the final row grant leaves.
+    assert!(h.ledger.release_interim(picker));
+    assert!(h.ledger.take_effects().is_empty());
+    assert!(h.ledger.is_ready(&shared));
+    assert_eq!(h.ledger.consumers_of(&shared), 3);
+    h.replace(pane_a, vec![body1.clone()]).unwrap();
+    assert!(h.ledger.take_effects().is_empty());
+    assert!(h.ledger.is_ready(&shared));
+    assert_eq!(h.ledger.consumers_of(&shared), 2);
+    assert!(h.ledger.close_view(pane_b));
+    assert!(h.ledger.take_effects().is_empty());
+    assert!(h.ledger.is_ready(&shared));
+    assert_eq!(h.ledger.consumers_of(&shared), 1);
+    h.replace(pane_a, Vec::new()).unwrap();
+    let effects = h.ledger.take_effects();
+    assert!(effects.contains(&DemandEffect::WithdrawReady {
+        work: shared.clone()
+    }));
+    assert_eq!(h.counts().live_grants, 0);
+    assert_eq!(h.counts().interim_consumers, 0);
+    assert_eq!(h.counts().works, 0);
+    assert_eq!(h.counts().pinned_bytes, 0);
+
+    // Order 2 (rows/views-first, picker last): releasing every row use keeps
+    // the publication live while the picker holds its consumer token; dropping
+    // the picker last withdraws it cleanly.
+    let mut h2 = Harness::new();
+    let pane_a2 = h2.open(1, 0, "!a:example.invalid");
+    let pane_b2 = h2.open(1, 1, "!a:example.invalid");
+    h2.replace(pane_a2, vec![body0.clone(), body1.clone()])
+        .unwrap();
+    let starts2 = started(&h2.ledger.take_effects());
+    assert_eq!(starts2.len(), 1);
+    assert_eq!(starts2[0].1, shared);
+    h2.replace(pane_b2, vec![reaction.clone()]).unwrap();
+    assert!(started(&h2.ledger.take_effects()).is_empty());
+    let picker2 = h2
+        .ledger
+        .request_interim(
+            source.clone(),
+            DisplayPurpose::ImagePackEmoji,
+            &MediaFacts::default(),
+        )
+        .unwrap();
+    assert!(started(&h2.ledger.take_effects()).is_empty());
+    assert_eq!(h2.ledger.consumers_of(&shared), 4);
+    assert!(h2.ledger.complete_task(starts2[0].0, published(4096, 8)));
+    h2.ledger.take_effects();
+    assert!(h2.ledger.is_ready(&shared));
+    assert_eq!(h2.counts().pinned_bytes, 4096);
+
+    h2.replace(pane_a2, Vec::new()).unwrap();
+    assert!(h2.ledger.take_effects().is_empty());
+    assert!(h2.ledger.is_ready(&shared));
+    assert_eq!(h2.ledger.consumers_of(&shared), 2);
+    assert!(h2.ledger.close_view(pane_b2));
+    assert!(h2.ledger.take_effects().is_empty());
+    assert!(h2.ledger.is_ready(&shared));
+    assert_eq!(h2.counts().live_grants, 0);
+    assert_eq!(h2.ledger.consumers_of(&shared), 1);
+    assert_eq!(h2.counts().pinned_bytes, 4096);
+
+    assert!(h2.ledger.release_interim(picker2));
+    let effects2 = h2.ledger.take_effects();
+    assert!(effects2.contains(&DemandEffect::WithdrawReady {
+        work: shared.clone()
+    }));
+    assert_eq!(h2.counts().live_grants, 0);
+    assert_eq!(h2.counts().interim_consumers, 0);
+    assert_eq!(h2.counts().works, 0);
+    assert_eq!(h2.counts().pinned_bytes, 0);
+}
+
+#[test]
+fn a2_shared_provider_gif_joins_row_and_picker_and_releases_only_on_last_consumer() {
+    let source = SourceVersion::new(
+        "gif:https://media.giphy.com/media/shared/giphy.gif".to_owned(),
+        0,
+    );
+    let row_entry = DemandEntry {
+        slot: SlotKey::new("$row", "gif:0"),
+        attachment: AttachmentId(1),
+        source: source.clone(),
+        purpose: DisplayPurpose::ProviderGif,
+    };
+
+    let shared = WorkKey {
+        source: source.clone(),
+        rendition: Rendition::GifRemote,
+    };
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    h.replace(view, vec![row_entry.clone()]).unwrap();
+    let starts = started(&h.ledger.take_effects());
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1, shared);
+    let job = starts[0].0;
+    assert_eq!(
+        h.counts().pinned_bytes,
+        8 * MIB,
+        "row GIF job reserves 8 MiB before the picker joins"
+    );
+    let picker = h
+        .ledger
+        .request_interim(
+            source.clone(),
+            DisplayPurpose::ProviderGif,
+            &MediaFacts::default(),
+        )
+        .unwrap();
+    assert!(started(&h.ledger.take_effects()).is_empty());
+    assert_eq!(h.ledger.consumers_of(&shared), 2);
+    assert_eq!(
+        h.counts().pinned_bytes,
+        8 * MIB,
+        "picker joining the active GIF job must not double-count the 8 MiB reservation"
+    );
+
+    // Replacing the set with the same shared key does not restart the work.
+    h.replace(view, vec![row_entry.clone()]).unwrap();
+    let effects = h.ledger.take_effects();
+    assert!(started(&effects).is_empty());
+    assert!(cancelled(&effects).is_empty());
+    assert_eq!(h.ledger.consumers_of(&shared), 2);
+    assert_eq!(h.counts().pinned_bytes, 8 * MIB);
+
+    // Row exit leaves the picker's independent token.
+    assert!(h.ledger.close_view(view));
+    assert!(cancelled(&h.ledger.take_effects()).is_empty());
+    assert_eq!(h.ledger.consumers_of(&shared), 1);
+    assert_eq!(h.counts().pinned_bytes, 8 * MIB);
+    // The last consumer cancels; a late result attaches nothing and writes
+    // no cache entry.
+    assert!(h.ledger.release_interim(picker));
+    assert_eq!(cancelled(&h.ledger.take_effects()), vec![job]);
+    assert_eq!(h.counts().pinned_bytes, 8 * MIB);
+    assert!(!h.ledger.complete_task(job, published(1024, 1)));
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::DiscardStaging { job }]
+    );
+    let counts = h.counts();
+    assert_eq!(
+        (
+            counts.live_grants,
+            counts.works,
+            counts.ready_works,
+            counts.pinned_bytes,
+            counts.cache_entries,
+            counts.active_tasks + counts.retiring_tasks
+        ),
+        (0, 0, 0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn a1_late_completion_for_provider_gif_emoji_and_gallery_discards_only_staging() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let entries = vec![
+        new_purpose_entry(
+            "$row",
+            "gif:0",
+            1,
+            "gif:https://media.giphy.com/media/late/giphy.gif",
+            0,
+            DisplayPurpose::ProviderGif,
+        ),
+        new_purpose_entry(
+            "$row",
+            "body:0",
+            2,
+            "emoji:mxc://example.invalid/late",
+            0,
+            DisplayPurpose::ImagePackEmoji,
+        ),
+        new_purpose_entry(
+            "$gallery",
+            "gallery",
+            3,
+            "$gallery",
+            1,
+            DisplayPurpose::GalleryPreview,
+        ),
+    ];
+    h.replace(view, entries).unwrap();
+    let jobs: Vec<JobId> = started(&h.ledger.take_effects())
+        .into_iter()
+        .map(|(job, _)| job)
+        .collect();
+    assert_eq!(jobs.len(), 3, "all three purposes start one task each");
+
+    h.replace(view, Vec::new()).unwrap();
+    let effects = h.ledger.take_effects();
+    let mut cancelled_jobs = cancelled(&effects);
+    cancelled_jobs.sort();
+    let mut expected = jobs.clone();
+    expected.sort();
+    assert_eq!(cancelled_jobs, expected);
+    assert_eq!(
+        h.counts().active_tasks + h.counts().retiring_tasks,
+        3,
+        "cancelled work stays counted until it settles"
+    );
+
+    for job in jobs {
+        assert!(!h.ledger.complete_task(job, published(8 * MIB, 99)));
+        assert_eq!(
+            h.ledger.take_effects(),
+            vec![DemandEffect::DiscardStaging { job }]
+        );
+    }
+    assert_eq!(h.counts(), open_view_only());
+    assert_eq!(h.counts().cache_entries, 0);
+}
+
+#[test]
+fn a1_new_thumbnail_only_purposes_never_authorize_an_original_open() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let entries = vec![
+        new_purpose_entry(
+            "$row",
+            "gif:0",
+            1,
+            "gif:https://media.giphy.com/media/no-open/giphy.gif",
+            0,
+            DisplayPurpose::ProviderGif,
+        ),
+        new_purpose_entry(
+            "$row",
+            "body:0",
+            2,
+            "emoji:mxc://example.invalid/no-open",
+            0,
+            DisplayPurpose::ImagePackEmoji,
+        ),
+        new_purpose_entry(
+            "$gallery",
+            "gallery",
+            3,
+            "$gallery",
+            1,
+            DisplayPurpose::GalleryPreview,
+        ),
+    ];
+    h.replace(view, entries.clone()).unwrap();
+    h.ledger.take_effects();
+    for entry in &entries {
+        for attachment in [entry.attachment, AttachmentId(entry.attachment.0 + 100)] {
+            assert!(
+                matches!(
+                    h.ledger.open_from_row(
+                        view,
+                        &entry.slot,
+                        attachment,
+                        &entry.source,
+                        &h.projection,
+                    ),
+                    OpenOutcome::Unavailable(SourceValidity::Unauthorized)
+                ),
+                "{:?} is thumbnail-only (attachment {:?})",
+                entry.purpose,
+                attachment
+            );
+        }
+    }
+    assert!(h.ledger.take_effects().is_empty());
+    assert_eq!(h.counts().handles, 0);
+}
+
+#[test]
+fn a3_row_exit_keeps_explicit_viewer_and_save_handles_and_late_arrival_releases() {
+    let mut h = Harness::new();
+    let view = h.open(1, 0, "!a:example.invalid");
+    let slot = inline("$r1", 1);
+    h.replace(view, vec![slot.clone()]).unwrap();
+    let job = started(&h.ledger.take_effects())[0].0;
+    assert!(h.ledger.complete_task(job, published(1024, 11)));
+    h.ledger.take_effects();
+
+    let (viewer, preview_pinned) = match h.ledger.open_from_row(
+        view,
+        &slot.slot,
+        slot.attachment,
+        &slot.source,
+        &h.projection,
+    ) {
+        OpenOutcome::Handle {
+            handle,
+            preview_pinned,
+        } => (handle, preview_pinned),
+        other => panic!("unexpected open outcome: {other:?}"),
+    };
+    assert!(preview_pinned);
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::StartOriginal {
+            handle: viewer,
+            source: slot.source.clone(),
+        }]
+    );
+    let save = h.ledger.accept_save(viewer).expect("save accepted");
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::StartOriginal {
+            handle: save,
+            source: slot.source.clone(),
+        }]
+    );
+    assert!(h.ledger.original_settled(viewer, &slot.source));
+    assert!(h.ledger.original_settled(save, &slot.source));
+    h.ledger.take_effects();
+
+    // The row leaving the viewport ends only the display grant; both
+    // explicit consumers keep their own handles and the preview bytes.
+    assert!(h.ledger.close_view(view));
+    let effects = h.ledger.take_effects();
+    assert!(effects.iter().all(|effect| !matches!(
+        effect,
+        DemandEffect::CancelOriginal { .. } | DemandEffect::ReleaseOriginal { .. }
+    )));
+    assert_eq!(h.counts().live_grants, 0);
+    assert_eq!(h.counts().handles, 2);
+    assert!(h.ledger.handle_acquired(viewer));
+    assert!(h.ledger.handle_acquired(save));
+    assert_eq!(h.ledger.handle_preview_digest(viewer), Some(11));
+    assert_eq!(h.ledger.handle_preview_digest(save), Some(11));
+
+    assert!(h.ledger.close_handle(viewer));
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::ReleaseOriginal { handle: viewer }]
+    );
+    assert!(!h.ledger.close_handle(viewer), "duplicate close is a no-op");
+    assert!(h.ledger.handle_acquired(save), "save outlives the viewer");
+    assert!(h.ledger.close_handle(save));
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::ReleaseOriginal { handle: save }]
+    );
+    // A late arrival for a closed handle is released on arrival.
+    assert!(!h.ledger.original_settled(viewer, &slot.source));
+    assert_eq!(
+        h.ledger.take_effects(),
+        vec![DemandEffect::ReleaseLateAcquisition { handle: viewer }]
+    );
+    assert_eq!(h.counts().handles, 0);
+}
