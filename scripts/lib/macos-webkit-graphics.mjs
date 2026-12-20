@@ -97,6 +97,100 @@ function isNonNegativeNumber(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+function round2(value) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.round(value * 100) / 100
+    : null;
+}
+
+function percentile(sorted, p) {
+  if (!Array.isArray(sorted) || sorted.length === 0) return null;
+  if (sorted.length === 1) return sorted[0];
+  const idx = (sorted.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+function unavailableDisplayLinkCadence(source = "none") {
+  return {
+    status: "unavailable",
+    source,
+    callback_count: null,
+    interval_count: null,
+    duration_ms: null,
+    mean_ms: null,
+    p50_ms: null,
+    p95_ms: null,
+    p99_ms: null,
+    max_ms: null,
+    long_interval_count: null,
+    long_interval_threshold_ms: null,
+    estimated_callbacks_per_second: null
+  };
+}
+
+/**
+ * Parse raw display-link callback cadence intervals (from the macOS CADisplayLink sampler or a
+ * synthetic fixture) into aggregate-only metrics. Never throws; absent or
+ * malformed input yields status "unavailable" (the Linux/CI default).
+ */
+export function parseDisplayLinkCadence(input) {
+  let raw = input;
+  if (typeof raw === "string") {
+    if (!raw.trim()) return unavailableDisplayLinkCadence("none");
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return unavailableDisplayLinkCadence("invalid");
+    }
+  }
+  if (!raw || typeof raw !== "object") return unavailableDisplayLinkCadence("none");
+  const source =
+    typeof raw.source === "string" && raw.source.trim() ? raw.source.trim() : "unknown";
+  if (raw.status !== "available") return unavailableDisplayLinkCadence(source);
+
+  const rawIntervals = Array.isArray(raw.intervals_ms) ? raw.intervals_ms : null;
+  if (!rawIntervals) return unavailableDisplayLinkCadence(source);
+
+  const intervals = rawIntervals.filter(
+    (v) => typeof v === "number" && Number.isFinite(v) && v >= 0
+  );
+  if (intervals.length === 0) return unavailableDisplayLinkCadence(source);
+
+  const sorted = [...intervals].sort((a, b) => a - b);
+  const sum = intervals.reduce((acc, v) => acc + v, 0);
+  const mean = sum / intervals.length;
+  const p50 = percentile(sorted, 0.5);
+  const p95 = percentile(sorted, 0.95);
+  const p99 = percentile(sorted, 0.99);
+  const max = sorted[sorted.length - 1];
+  const threshold = p50 > 0 ? p50 * 1.5 : null;
+  const longCount =
+    threshold === null ? 0 : intervals.filter((v) => v > threshold).length;
+  const durationMs = finiteOrNull(raw.duration_ms) ?? sum;
+  const callbackCount = Number.isInteger(raw.callback_count)
+    ? raw.callback_count
+    : intervals.length + 1;
+
+  return {
+    status: "available",
+    source,
+    callback_count: callbackCount,
+    interval_count: intervals.length,
+    duration_ms: round2(durationMs),
+    mean_ms: round2(mean),
+    p50_ms: round2(p50),
+    p95_ms: round2(p95),
+    p99_ms: round2(p99),
+    max_ms: round2(max),
+    long_interval_count: longCount,
+    long_interval_threshold_ms: threshold === null ? null : round2(threshold),
+    estimated_callbacks_per_second: mean > 0 ? round2(1000 / mean) : null
+  };
+}
+
 function isGraphicsCategoryName(name) {
   const key = String(name ?? "").trim().toLowerCase();
   return GRAPHICS_CATEGORY_KEYS.has(key) || key.includes("(graphics)");
@@ -1002,7 +1096,8 @@ export function buildAttributionSample({
   vmmapSummary = null,
   layers = null,
   compositingReasons = null,
-  staticBaselineGraphicsBytes = 0
+  staticBaselineGraphicsBytes = 0,
+  displayLinkCadence = null
 } = {}) {
   const pid = Number.isInteger(processIdentity?.pid) && processIdentity.pid > 0 ? processIdentity.pid : null;
   const startTime =
@@ -1131,7 +1226,8 @@ export function buildAttributionSample({
     iosurface,
     layers: normalizedLayers,
     compositing_reasons: normalizedReasons,
-    retention_breakdown: retentionBreakdown
+    retention_breakdown: retentionBreakdown,
+    display_link_callback_cadence: parseDisplayLinkCadence(displayLinkCadence)
   };
 }
 
@@ -1296,6 +1392,20 @@ export function validateAttributionSample(sample) {
     }
   }
 
+  // display_link_callback_cadence was added after schema version 1 shipped; legacy saved reports
+  // without it remain valid and are treated as unavailable on read.
+  if (sample.display_link_callback_cadence !== undefined) {
+    const fp = sample.display_link_callback_cadence;
+    if (!fp || typeof fp !== "object") {
+      throw new Error("Missing required section object: display_link_callback_cadence");
+    }
+    for (const key of ["status", "source", "p50_ms", "p95_ms", "max_ms", "long_interval_count"]) {
+      if (!Object.hasOwn(fp, key) || fp[key] === undefined) {
+        throw new Error(`Missing required field: display_link_callback_cadence.${key}`);
+      }
+    }
+  }
+
   // Validate process_identity consistency
   const pid = sample.process_identity.pid;
   const startTime = sample.process_identity.start_time;
@@ -1441,6 +1551,47 @@ function summarizeScenario(samples = []) {
 }
 
 /**
+ * Aggregate per-cycle repeated width/room change checkpoints
+ * (`cycle_<N>_width`, `cycle_<N>_room`) into stable rows for Markdown tables.
+ * Unavailable measurements stay null (rendered as "unavailable").
+ */
+export function summarizeCycles(samples = []) {
+  const rows = [];
+  for (const sample of samples) {
+    const match = /^cycle_(\d+)_(width|room)$/.exec(String(sample?.checkpoint ?? ""));
+    if (!match) continue;
+    const iosurfaceAvailable = sample?.iosurface?.status === "available";
+    const pacing =
+      sample?.display_link_callback_cadence && typeof sample.display_link_callback_cadence === "object"
+        ? sample.display_link_callback_cadence
+        : parseDisplayLinkCadence(sample?.display_link_callback_cadence);
+    rows.push({
+      cycle: Number(match[1]),
+      step: match[2],
+      checkpoint: sample.checkpoint,
+      iosurface_resident_bytes: iosurfaceAvailable
+        ? finiteOrNull(sample.iosurface.bytes)
+        : null,
+      iosurface_reusable_bytes: iosurfaceAvailable
+        ? finiteOrNull(sample.iosurface.reusable_purgeable_bytes)
+        : null,
+      webcontent_graphics_bytes: finiteOrNull(sample?.memory?.graphics_charge_bytes),
+      display_link_callback_cadence: pacing
+    });
+  }
+  rows.sort((a, b) => {
+    if (a.cycle !== b.cycle) return a.cycle - b.cycle;
+    if (a.step === b.step) return 0;
+    return a.step === "width" ? -1 : 1;
+  });
+  const cycleNumbers = [...new Set(rows.map((r) => r.cycle))].sort((a, b) => a - b);
+  return {
+    cycle_count: cycleNumbers.length,
+    steps: rows
+  };
+}
+
+/**
  * Analyze a controlled comparison between (a) static control page and
  * (b) virtualized 3,000-row timeline (scroll, room change, width change,
  * leave room, idle).
@@ -1501,11 +1652,20 @@ export function analyzeComparisonReport({
       fixture: metadata.fixture ?? "synthetic-3000-row-timeline",
       server: metadata.server ?? "local-http-disposable",
       window_size: metadata.window_size ?? "1280x820",
-      display_scale: metadata.display_scale ?? 2
+      display_scale: metadata.display_scale ?? 2,
+      cycles: metadata.cycles ?? null,
+      width_sequence: Array.isArray(metadata.width_sequence)
+        ? metadata.width_sequence
+        : null,
+      room_sequence: Array.isArray(metadata.room_sequence)
+        ? metadata.room_sequence
+        : null
     },
+    webkit_frame_pacing: { status: "unavailable" },
     static_control: staticControl,
     timeline,
     ...(liveApp ? { live_app: liveApp } : {}),
+    cycles: summarizeCycles(timelineSamples),
     surviving_surfaces_after_leave_room: survivingComparison,
     limits_of_attribution: LIMITS_OF_ATTRIBUTION
   };
@@ -1596,9 +1756,19 @@ export function formatAttributionMarkdown(report) {
     `- **Platform:** \`${meta.os ?? "unknown"}\` / \`${meta.arch ?? "unknown"}\` (macOS \`${meta.os_version ?? "unavailable"}\`)`,
     `- **Fixture / server:** \`${meta.fixture ?? "unknown"}\` / \`${meta.server ?? "unknown"}\``,
     `- **Window size / display scale:** \`${meta.window_size ?? "unknown"}\` / \`${meta.display_scale ?? "unavailable"}x\``,
+    "- **WebKit frame pacing:** unavailable (no frame presentations observed). Display-link callbacks do not measure presentations.",
     `- **WebContent process replacements:** static_control=${report.static_control?.process_replacements?.length ?? 0}, timeline=${report.timeline?.process_replacements?.length ?? 0}`,
     ""
   ];
+  if (typeof meta.cycles === "number") {
+    lines.splice(
+      lines.length - 1,
+      0,
+      `- **Cycles (N):** ${meta.cycles}`,
+      `- **Width sequence per cycle:** ${Array.isArray(meta.width_sequence) ? `\`${meta.width_sequence.join(" -> ")}\`` : "unavailable"}`,
+      `- **Room sequence per cycle:** ${Array.isArray(meta.room_sequence) ? `\`${meta.room_sequence.join(" -> ")}\`` : "unavailable"}`
+    );
+  }
 
   const renderTable = (title, samples) => {
     lines.push(`## ${title}`, "");
@@ -1628,6 +1798,29 @@ export function formatAttributionMarkdown(report) {
   }
   if (report.live_app?.samples?.length) {
     renderTable("Live koushi-desktop App Verification", report.live_app.samples);
+  }
+
+  const cycleRows = report.cycles?.steps ?? [];
+  if (cycleRows.length > 0) {
+    lines.push(
+      `## Repeated Width/Room Change Cycles (N = ${report.cycles.cycle_count})`,
+      ""
+    );
+    lines.push(
+      "| Cycle | Step | IOSurface resident | IOSurface reusable | WebContent graphics | Display-link callback cadence (p50 / p95 / max, long intervals) |"
+    );
+    lines.push("| ---: | --- | ---: | ---: | ---: | --- |");
+    for (const row of cycleRows) {
+      const cadence = row.display_link_callback_cadence;
+      const cadenceText =
+        cadence?.status === "available"
+          ? `${formatNum(cadence.p50_ms, " ms")} / ${formatNum(cadence.p95_ms, " ms")} / ${formatNum(cadence.max_ms, " ms")} (long ${formatNum(cadence.long_interval_count)})`
+          : "unavailable";
+      lines.push(
+        `| ${row.cycle} | \`${row.step}\` | ${formatBytesMiB(row.iosurface_resident_bytes)} | ${formatBytesMiB(row.iosurface_reusable_bytes)} | ${formatBytesMiB(row.webcontent_graphics_bytes)} | ${cadenceText} |`
+      );
+    }
+    lines.push("");
   }
 
   const surv = report.surviving_surfaces_after_leave_room;

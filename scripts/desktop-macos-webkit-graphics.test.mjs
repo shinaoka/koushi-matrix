@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,15 +16,18 @@ import {
   formatAttributionMarkdown,
   parseCaLayerTree,
   parseFootprintGraphicsBreakdown,
+  parseDisplayLinkCadence,
   parsePsWithStartTime,
   parseScrollingTree,
   parseVmmapGraphicsSummary,
   parseVmmapLaunchTime,
   segmentSamplesByProcessIdentity,
   summarizeCompositingReasons,
+  summarizeCycles,
   validateAttributionReport,
   validateAttributionSample
 } from "./lib/macos-webkit-graphics.mjs";
+import { parseCliArgs, parseRunnerCheckpoints } from "./desktop-macos-webkit-graphics.mjs";
 import { MIB, assertPrivateDataFree } from "./lib/macos-memory-parser.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -358,6 +363,11 @@ test("required sample fields contract: fails closed if any required attribution 
       `deleting top-level ${topKey} must fail validation`
     );
   }
+
+  // Legacy saved reports from before #2531 omitted display_link_callback_cadence; they stay readable.
+  const legacy = structuredClone(sample);
+  delete legacy.display_link_callback_cadence;
+  assert.doesNotThrow(() => validateAttributionSample(legacy));
 });
 
 test("process replacement guard: detects changed PID or reused PID with new start_time and refuses merged series", () => {
@@ -623,3 +633,292 @@ test("vmmap-only fallback reports purgeable/volatile graphics bytes without fabr
   assert.equal(fallbackSample.memory.purgeable_bytes, 16 * MIB);
 });
 
+
+test("--cycles defaults to 3, accepts N >= 3 in both forms, and rejects N < 3", () => {
+  assert.equal(parseCliArgs([]).cycles, 3);
+  assert.equal(parseCliArgs(["--cycles=5"]).cycles, 5);
+  assert.equal(parseCliArgs(["--cycles", "4"]).cycles, 4);
+  assert.throws(() => parseCliArgs(["--cycles=2"]), />= 3/);
+  assert.throws(() => parseCliArgs(["--cycles", "0"]), />= 3/);
+  assert.throws(() => parseCliArgs(["--cycles=abc"]), /integer/);
+});
+
+test("--compare rejects cycles that exceed Node's timer limit", () => {
+  assert.equal(parseCliArgs(["--compare", "--cycles=71574"]).cycles, 71574);
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, "--compare", "--cycles=71575", "--help"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"]
+    }),
+    { status: 1, stderr: /--cycles.*maximum is 71574.*2147483647 ms/ }
+  );
+  assert.equal(parseCliArgs(["--compare", "--cycles=71575", "--idle-seconds=0"]).cycles, 71575);
+  assert.throws(
+    () => parseCliArgs(["--compare", "--cycles=71574", "--idle-seconds=90,0"]),
+    /--cycles.*maximum is 71573/
+  );
+});
+
+test("display-link callback cadence parser aggregates synthetic intervals and reports unavailable without input", () => {
+  const available = parseDisplayLinkCadence(
+    JSON.stringify({
+      status: "available",
+      source: "cadisplaylink",
+      duration_ms: 82,
+      callback_count: 5,
+      intervals_ms: [16, 16, 17, 33]
+    })
+  );
+  assert.equal(available.status, "available");
+  assert.equal(available.source, "cadisplaylink");
+  assert.equal(available.interval_count, 4);
+  assert.equal(available.callback_count, 5);
+  assert.equal(available.mean_ms, 20.5);
+  assert.equal(available.p50_ms, 16.5);
+  assert.equal(available.max_ms, 33);
+  assert.equal(available.long_interval_count, 1);
+  assert.equal(available.long_interval_threshold_ms, 24.75);
+  assert.equal(available.estimated_callbacks_per_second, 48.78);
+
+  for (const missing of [null, undefined, "", "not-json", { status: "unavailable" }, { status: "available", intervals_ms: [] }]) {
+    const u = parseDisplayLinkCadence(missing);
+    assert.equal(u.status, "unavailable");
+    assert.equal(u.p50_ms, null);
+    assert.equal(u.long_interval_count, null);
+  }
+});
+
+test("N-cycle aggregation and Markdown table render synthetic cycle samples deterministically", () => {
+  const displayLinkCadence = (intervals) =>
+    parseDisplayLinkCadence({
+      status: "available",
+      source: "cadisplaylink",
+      intervals_ms: intervals
+    });
+  const timelineSamples = [
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "before",
+      elapsedS: 0,
+      sharedDirtyBytes: 16 * MIB,
+      sharedReclaimableBytes: 8 * MIB
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_1_width",
+      elapsedS: 10,
+      sharedDirtyBytes: 20 * MIB,
+      sharedReclaimableBytes: 10 * MIB,
+      patch: { display_link_callback_cadence: displayLinkCadence([16, 17, 18, 32]) }
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_1_room",
+      elapsedS: 12,
+      sharedDirtyBytes: 24 * MIB,
+      sharedReclaimableBytes: 12 * MIB
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_2_width",
+      elapsedS: 20,
+      sharedDirtyBytes: 28 * MIB,
+      sharedReclaimableBytes: 14 * MIB,
+      patch: { display_link_callback_cadence: displayLinkCadence([16, 16, 16, 16]) }
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_2_room",
+      elapsedS: 22,
+      sharedDirtyBytes: 30 * MIB,
+      sharedReclaimableBytes: 16 * MIB
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_3_width",
+      elapsedS: 30,
+      sharedDirtyBytes: 32 * MIB,
+      sharedReclaimableBytes: 18 * MIB,
+      patch: { display_link_callback_cadence: displayLinkCadence([16, 48, 16, 16]) }
+    }),
+    makeCompleteSample({
+      scenario: "timeline_3000_rows",
+      checkpoint: "cycle_3_room",
+      elapsedS: 32,
+      sharedDirtyBytes: 34 * MIB,
+      sharedReclaimableBytes: 20 * MIB
+    })
+  ];
+
+  const cycles = summarizeCycles(timelineSamples);
+  assert.equal(cycles.cycle_count, 3);
+  assert.equal(cycles.steps.length, 6);
+  assert.deepEqual(
+    cycles.steps.map((r) => `${r.cycle}:${r.step}`),
+    ["1:width", "1:room", "2:width", "2:room", "3:width", "3:room"]
+  );
+  assert.equal(cycles.steps[0].iosurface_resident_bytes, 30 * MIB);
+  assert.equal(cycles.steps[0].iosurface_reusable_bytes, 10 * MIB);
+  assert.equal(cycles.steps[0].webcontent_graphics_bytes, 20 * MIB);
+  assert.equal(cycles.steps[0].display_link_callback_cadence.status, "available");
+  assert.equal(cycles.steps[0].display_link_callback_cadence.long_interval_count, 1);
+  assert.equal(cycles.steps[1].display_link_callback_cadence.status, "unavailable");
+  assert.equal(cycles.steps[5].iosurface_resident_bytes, 54 * MIB);
+  assert.equal(cycles.steps[5].iosurface_reusable_bytes, 20 * MIB);
+  assert.equal(cycles.steps[5].webcontent_graphics_bytes, 34 * MIB);
+
+  const report = analyzeComparisonReport({
+    metadata: {
+      fixture: "synthetic-3000-row-timeline",
+      server: "local-http-disposable",
+      window_size: "1280x820",
+      display_scale: 2,
+      git_sha: "abc1234",
+      cycles: 3,
+      width_sequence: [1440, 960, 1120, 1280],
+      room_sequence: ["Room A", "Room B", "Room A"]
+    },
+    staticControlSamples: [
+      makeCompleteSample({ scenario: "static_control", elapsedS: 0, checkpoint: "before" })
+    ],
+    timelineSamples
+  });
+  assert.equal(report.cycles.cycle_count, 3);
+  assert.deepEqual(report.webkit_frame_pacing, { status: "unavailable" });
+  assert.doesNotThrow(() => validateAttributionReport(report));
+
+  const md = formatAttributionMarkdown(report);
+  assert.doesNotThrow(() => assertPrivateDataFree(md));
+  assert.match(md, /WebKit frame pacing:\*\* unavailable/);
+  assert.match(md, /\*\*Cycles \(N\):\*\* 3/);
+  assert.match(md, /Width sequence per cycle:\*\* `1440 -> 960 -> 1120 -> 1280`/);
+  assert.match(md, /Room sequence per cycle:\*\* `Room A -> Room B -> Room A`/);
+  assert.match(md, /Revision:\*\* `abc1234`/);
+  assert.match(
+    md,
+    /\| Cycle \| Step \| IOSurface resident \| IOSurface reusable \| WebContent graphics \| Display-link callback cadence/
+  );
+  assert.match(md, /\| 1 \| `width` \| 30\.0 MiB \| 10\.0 MiB \| 20\.0 MiB \| .*long 1\) \|/);
+  assert.match(md, /\| 1 \| `room` \| 36\.0 MiB \| 12\.0 MiB \| 24\.0 MiB \| unavailable \|/);
+  assert.match(md, /\| 3 \| `room` \| 54\.0 MiB \| 20\.0 MiB \| 34\.0 MiB \| unavailable \|/);
+
+  const dir = mkdtempSync(join(tmpdir(), "koushi-wk-legacy-"));
+  try {
+    const path = join(dir, "legacy.json");
+    const legacy = JSON.stringify(report).replaceAll('"display_link_callback_cadence"', '"frame_pacing"');
+    writeFileSync(path, legacy);
+    for (const flag of ["--analyze", "--render-md"]) {
+      const json = execFileSync(process.execPath, [cliPath, `${flag}=${path}`, "--json"], { encoding: "utf8" });
+      assert.deepEqual(JSON.parse(json).webkit_frame_pacing, { status: "unavailable" });
+      assert.doesNotMatch(json, /"frame_pacing"/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("runner checkpoint parser couples Swift display_link_callback_cadence_json and cycle checkpoints into cycle rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "koushi-wk-checkpoints-"));
+  try {
+    const writeCheckpoint = (idx, checkpoint, displayLinkCadence) => {
+      const raw = {
+        index: idx,
+        checkpoint,
+        scenario: "timeline_3000_rows",
+        timestamp_utc: "2026-12-20T00:00:00.000Z",
+        elapsed_s: idx * 10,
+        display_scale: 2,
+        host_pid: 53548,
+        web_pid: 53587,
+        gpu_pid: 53585,
+        net_pid: 53586,
+        ps_lstart: "Tue Dec 15 16:42:47 2026",
+        footprint_json: makeSharedFootprintFixture(),
+        vmmap_web_summary: SAMPLE_VMMAP_WEB,
+        ca_layer_tree: SAMPLE_CA_LAYER_TREE,
+        scrolling_tree: SAMPLE_SCROLLING_TREE,
+        dom_probe_json: JSON.stringify({
+          dom_node_count: 10,
+          mounted_timeline_rows: 2,
+          dom_reasons: { overflow_scroll: 1 }
+        }),
+        ...(displayLinkCadence === undefined
+          ? { frame_pacing_json: JSON.stringify({ status: "available", source: "cadisplaylink", intervals_ms: [16, 16] }) }
+          : { display_link_callback_cadence_json: JSON.stringify(displayLinkCadence) })
+      };
+      const file = `checkpoint-${String(idx).padStart(2, "0")}-${checkpoint}.json`;
+      writeFileSync(join(dir, file), JSON.stringify(raw), "utf8");
+    };
+    writeCheckpoint(1, "cycle_1_width", {
+      status: "available",
+      source: "cadisplaylink",
+      duration_ms: 50,
+      callback_count: 4,
+      intervals_ms: [16, 16, 17]
+    });
+    writeCheckpoint(2, "cycle_1_room");
+
+    const samples = parseRunnerCheckpoints(dir, 0);
+    assert.equal(samples.length, 2);
+    assert.equal(samples[0].display_link_callback_cadence.status, "available");
+    assert.equal(samples[0].display_link_callback_cadence.p50_ms, 16);
+    assert.equal(samples[1].display_link_callback_cadence.status, "unavailable");
+
+    const cycles = summarizeCycles(samples);
+    assert.equal(cycles.cycle_count, 1);
+    assert.equal(cycles.steps.length, 2);
+    assert.equal(cycles.steps[0].step, "width");
+    assert.equal(cycles.steps[0].display_link_callback_cadence.status, "available");
+    assert.equal(cycles.steps[1].step, "room");
+    assert.equal(cycles.steps[1].display_link_callback_cadence.status, "unavailable");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("runner checkpoint parser orders checkpoints by numeric index past 99", () => {
+  const dir = mkdtempSync(join(tmpdir(), "koushi-wk-checkpoints-"));
+  try {
+    const writeCheckpoint = (idx) => {
+      const raw = {
+        index: idx,
+        checkpoint: `cycle_${idx}_width`,
+        scenario: "timeline_3000_rows",
+        timestamp_utc: "2026-12-20T00:00:00.000Z",
+        elapsed_s: idx * 10,
+        display_scale: 2,
+        host_pid: 53548,
+        web_pid: 53587,
+        gpu_pid: 53585,
+        net_pid: 53586,
+        ps_lstart: "Tue Dec 15 16:42:47 2026",
+        footprint_json: makeSharedFootprintFixture(),
+        vmmap_web_summary: SAMPLE_VMMAP_WEB,
+        ca_layer_tree: SAMPLE_CA_LAYER_TREE,
+        scrolling_tree: SAMPLE_SCROLLING_TREE,
+        dom_probe_json: JSON.stringify({
+          dom_node_count: 10,
+          mounted_timeline_rows: 2,
+          dom_reasons: { overflow_scroll: 1 }
+        })
+      };
+      // Mirrors Swift's "%02d": index 100 keeps three digits and sorts before "11" as text.
+      const file = `checkpoint-${String(idx).padStart(2, "0")}-${raw.checkpoint}.json`;
+      writeFileSync(join(dir, file), JSON.stringify(raw), "utf8");
+    };
+    for (const idx of [9, 10, 11, 100]) writeCheckpoint(idx);
+
+    const samples = parseRunnerCheckpoints(dir, 0);
+    assert.deepEqual(
+      samples.map((s) => s.checkpoint),
+      ["cycle_9_width", "cycle_10_width", "cycle_11_width", "cycle_100_width"]
+    );
+    assert.deepEqual(
+      samples.map((s) => s.elapsed_s),
+      [90, 100, 110, 1000]
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

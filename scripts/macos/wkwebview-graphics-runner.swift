@@ -15,6 +15,7 @@
 import AppKit
 import Darwin
 import Foundation
+import QuartzCore
 import WebKit
 
 struct RunnerConfig {
@@ -25,8 +26,9 @@ struct RunnerConfig {
     var outDir: String = "/tmp/koushi-wk-graphics"
     var idleCheckpointsSeconds: [Int] = [10, 60]
     var scrollCycles: Int = 6
-    var roomSwitchCycles: Int = 6
-    var widthResizeCycles: Int = 4
+    var cycles: Int = 3
+    var cycleWidths: [CGFloat] = []
+    var roomSequence: [String] = ["Room A", "Room B", "Room A"]
     var rowCount: Int = 3000
 }
 
@@ -48,10 +50,14 @@ func parseArgs() -> RunnerConfig {
             cfg.idleCheckpointsSeconds = raw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.sorted()
         } else if arg.hasPrefix("--scroll-cycles="), let v = Int(arg.dropFirst("--scroll-cycles=".count)) {
             cfg.scrollCycles = max(1, v)
-        } else if arg.hasPrefix("--room-switch-cycles="), let v = Int(arg.dropFirst("--room-switch-cycles=".count)) {
-            cfg.roomSwitchCycles = max(1, v)
-        } else if arg.hasPrefix("--width-resize-cycles="), let v = Int(arg.dropFirst("--width-resize-cycles=".count)) {
-            cfg.widthResizeCycles = max(1, v)
+        } else if arg.hasPrefix("--cycles="), let v = Int(arg.dropFirst("--cycles=".count)) {
+            cfg.cycles = v
+        } else if arg.hasPrefix("--cycle-widths=") {
+            let raw = String(arg.dropFirst("--cycle-widths=".count))
+            cfg.cycleWidths = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }.map { CGFloat($0) }
+        } else if arg.hasPrefix("--room-sequence=") {
+            let raw = String(arg.dropFirst("--room-sequence=".count))
+            cfg.roomSequence = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         } else if arg.hasPrefix("--row-count="), let v = Int(arg.dropFirst("--row-count=".count)) {
             cfg.rowCount = max(50, v)
         }
@@ -144,6 +150,51 @@ let DOM_PROBE_JS = """
 })()
 """
 
+@available(macOS 14.0, *)
+final class DisplayLinkCadenceSampler: NSObject {
+    private weak var view: NSView?
+    private var link: CADisplayLink?
+    private var timestamps: [Double] = []
+    private var startedAt: Double = 0
+
+    init(view: NSView) {
+        self.view = view
+    }
+
+    func start() {
+        timestamps = []
+        startedAt = CACurrentMediaTime()
+        guard let view = view else { return }
+        let l = view.displayLink(target: self, selector: #selector(onDisplayLinkCallback(_:)))
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    @objc private func onDisplayLinkCallback(_ link: CADisplayLink) {
+        timestamps.append(link.timestamp)
+    }
+
+    func stop() -> [String: Any] {
+        link?.invalidate()
+        link = nil
+        let durationMs = (CACurrentMediaTime() - startedAt) * 1000.0
+        var intervals: [Double] = []
+        if timestamps.count >= 2 {
+            for i in 1..<timestamps.count {
+                intervals.append((timestamps[i] - timestamps[i - 1]) * 1000.0)
+            }
+        }
+        let status = timestamps.count >= 2 ? "available" : "unavailable"
+        return [
+            "status": status,
+            "source": "cadisplaylink",
+            "duration_ms": durationMs,
+            "callback_count": timestamps.count,
+            "intervals_ms": intervals
+        ]
+    }
+}
+
 class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     let config: RunnerConfig
     var window: NSWindow!
@@ -151,6 +202,7 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
     var startTime = Date()
     var checkpointIndex = 0
     var startedScenario = false
+    var displayLinkCadenceSampler: AnyObject?
 
     init(config: RunnerConfig) {
         self.config = config
@@ -220,11 +272,38 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
         return webView.perform(sel)?.takeUnretainedValue() as? String
     }
 
+    private func beginDisplayLinkCadence() {
+        if #available(macOS 14.0, *), let existing = displayLinkCadenceSampler as? DisplayLinkCadenceSampler {
+            _ = existing.stop()
+        }
+        displayLinkCadenceSampler = nil
+        if #available(macOS 14.0, *) {
+            guard let webView = webView else { return }
+            let sampler = DisplayLinkCadenceSampler(view: webView)
+            sampler.start()
+            displayLinkCadenceSampler = sampler
+        }
+    }
+
+    private func finishDisplayLinkCadenceJson() -> String {
+        var obj: [String: Any] = ["status": "unavailable", "source": "none"]
+        if #available(macOS 14.0, *), let sampler = displayLinkCadenceSampler as? DisplayLinkCadenceSampler {
+            obj = sampler.stop()
+        }
+        displayLinkCadenceSampler = nil
+        if let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+           let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        return "{\"status\":\"unavailable\",\"source\":\"none\"}"
+    }
+
     private func captureCheckpoint(name: String, completion: @escaping () -> Void) {
         let idx = checkpointIndex
         checkpointIndex += 1
         let elapsed = Date().timeIntervalSince(startTime)
         let isoNow = ISO8601DateFormatter().string(from: Date())
+        let displayLinkCadenceJson = finishDisplayLinkCadenceJson()
 
         webView.evaluateJavaScript(DOM_PROBE_JS) { value, _ in
             let domJsonStr = (value as? String) ?? "{}"
@@ -272,7 +351,8 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
                 "vmmap_web_summary": vmSummary,
                 "ca_layer_tree": caTree,
                 "scrolling_tree": scrollTree,
-                "dom_probe_json": domJsonStr
+                "dom_probe_json": domJsonStr,
+                "display_link_callback_cadence_json": displayLinkCadenceJson
             ]
 
             let outFile = "\(self.config.outDir)/checkpoint-\(String(format: "%02d", idx))-\(name).json"
@@ -472,62 +552,66 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
             fflush(stdout)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 self.captureCheckpoint(name: "after_scroll") {
-                    self.runRoomSwitchPhase()
+                    self.runCyclePhase(cycle: 1)
                 }
             }
         }
     }
 
-    private func runRoomSwitchPhase() {
+    private func runCyclePhase(cycle: Int) {
+        if cycle > config.cycles {
+            self.runLeaveRoomAndIdlePhase()
+            return
+        }
+        self.beginDisplayLinkCadence()
+        let widths = config.cycleWidths.isEmpty ? [1440, 960, 1120, config.width] : config.cycleWidths
+        self.runWidthChangeStep(widths: widths, idx: 0) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self.captureCheckpoint(name: "cycle_\(cycle)_width") {
+                    self.beginDisplayLinkCadence()
+                    self.runRoomChangeStep {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            self.captureCheckpoint(name: "cycle_\(cycle)_room") {
+                                self.runCyclePhase(cycle: cycle + 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func runWidthChangeStep(widths: [CGFloat], idx: Int, completion: @escaping () -> Void) {
+        if idx >= widths.count {
+            completion()
+            return
+        }
+        self.window.setContentSize(NSSize(width: widths[idx], height: self.config.height))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            self.runWidthChangeStep(widths: widths, idx: idx + 1, completion: completion)
+        }
+    }
+
+    private func runRoomChangeStep(completion: @escaping () -> Void) {
         let switchJs = """
         const h = window.__koushi2504;
         if (!h) return 'no_helper';
-        for (let c = 0; c < \(config.roomSwitchCycles); c += 1) {
-          await h.switchRoom(h.ROOM_B_ID, 'Synthetic Room B');
-          await new Promise((r) => setTimeout(r, 250));
-          await h.switchRoom(h.ROOM_A_ID, 'Harness Room');
-          await new Promise((r) => setTimeout(r, 250));
-          const scroller = document.querySelector('.timeline-view');
-          if (scroller) {
-            scroller.scrollTop = Math.round((scroller.scrollHeight - scroller.clientHeight) * 0.4);
-          }
-          await new Promise((r) => setTimeout(r, 150));
+        await h.switchRoom(h.ROOM_B_ID, '\(config.roomSequence.count > 1 ? config.roomSequence[1] : "Room B")');
+        await new Promise((r) => setTimeout(r, 250));
+        await h.switchRoom(h.ROOM_A_ID, '\(config.roomSequence.count > 2 ? config.roomSequence[2] : "Room A")');
+        await new Promise((r) => setTimeout(r, 250));
+        const scroller = document.querySelector('.timeline-view');
+        if (scroller) {
+          scroller.scrollTop = Math.round((scroller.scrollHeight - scroller.clientHeight) * 0.4);
         }
+        await new Promise((r) => setTimeout(r, 150));
         return 'switched';
         """
         evalAsyncJs(switchJs) { res in
             print("SWITCH_RESULT=\(res ?? "nil")")
             fflush(stdout)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                self.captureCheckpoint(name: "after_room_change") {
-                    self.runWidthChangePhase(remainingCycles: self.config.widthResizeCycles)
-                }
-            }
+            completion()
         }
-    }
-
-    private func runWidthChangePhase(remainingCycles: Int) {
-        if remainingCycles <= 0 {
-            window.setContentSize(NSSize(width: config.width, height: config.height))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                self.captureCheckpoint(name: "after_width_change") {
-                    self.runLeaveRoomAndIdlePhase()
-                }
-            }
-            return
-        }
-        let widths: [CGFloat] = [1440, 960, 1120, config.width]
-        func applyWidths(_ idx: Int) {
-            if idx >= widths.count {
-                self.runWidthChangePhase(remainingCycles: remainingCycles - 1)
-                return
-            }
-            self.window.setContentSize(NSSize(width: widths[idx], height: self.config.height))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                applyWidths(idx + 1)
-            }
-        }
-        applyWidths(0)
     }
 
     private func runLeaveRoomAndIdlePhase() {

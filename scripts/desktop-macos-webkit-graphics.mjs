@@ -50,6 +50,7 @@ import {
 import { checkTools, readRepoMetadata } from "./desktop-macos-memory-sampler.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const NODE_MAX_TIMER_MS = 2_147_483_647;
 const SUBPROCESS_TIMEOUT_MS = 30_000;
 const SUBPROCESS_MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -73,8 +74,7 @@ export function parseCliArgs(argv) {
     height: 820,
     rowCount: 3000,
     scrollCycles: 6,
-    roomSwitchCycles: 6,
-    widthResizeCycles: 4,
+    cycles: 3,
     scratchDir: null,
     outJson: null,
     outMd: null,
@@ -152,11 +152,8 @@ export function parseCliArgs(argv) {
       case "--scroll-cycles":
         opts.scrollCycles = parsePositiveInt(val(), "--scroll-cycles");
         break;
-      case "--room-switch-cycles":
-        opts.roomSwitchCycles = parsePositiveInt(val(), "--room-switch-cycles");
-        break;
-      case "--width-resize-cycles":
-        opts.widthResizeCycles = parsePositiveInt(val(), "--width-resize-cycles");
+      case "--cycles":
+        opts.cycles = parseCycleCount(val());
         break;
       case "--scratch-dir":
         opts.scratchDir = val();
@@ -174,12 +171,31 @@ export function parseCliArgs(argv) {
         throw new Error(`Unknown option: ${flag}`);
     }
   }
+  if (opts.compare) comparisonTimeoutMs(opts);
   return opts;
+}
+
+function comparisonTimeoutMs(opts) {
+  const maxIdle = opts.idleSeconds.at(-1) ?? 0;
+  const timeoutMs = (maxIdle + 180 + opts.cycles * 30) * 1000;
+  if (timeoutMs > NODE_MAX_TIMER_MS) {
+    const maxCycles = Math.floor((NODE_MAX_TIMER_MS / 1000 - maxIdle - 180) / 30);
+    const limit = maxCycles >= 3 ? `maximum is ${maxCycles}` : "no cycle count of at least 3 fits";
+    throw new Error(`--cycles: ${limit} with these idle settings (Node timer limit: ${NODE_MAX_TIMER_MS} ms)`);
+  }
+  return timeoutMs;
 }
 
 function parsePositiveInt(raw, flag) {
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0) throw new Error(`${flag} must be a positive integer`);
+  return n;
+}
+
+function parseCycleCount(raw) {
+  const n = Number(raw);
+  if (!Number.isInteger(n)) throw new Error("--cycles must be an integer");
+  if (n < 3) throw new Error("--cycles must be >= 3");
   return n;
 }
 
@@ -288,6 +304,7 @@ Options:
   --idle-seconds=<csv>           Idle settle offsets in seconds for --compare (default: 10,60)
   --width=<px> --height=<px>     Fixed logical window dimensions (default: 1280x820)
   --row-count=<N>                Timeline row count for --compare (default: 3000)
+  --cycles=<N>                   Repeated width+room cycles for --compare (default: 3, minimum 3)
   --scratch-dir=<dir>            Directory for temporary raw captures (outside repo)
   --out-json=<path>              Write private-data-free aggregate JSON report
   --out-md=<path>                Write generated Markdown report
@@ -546,13 +563,16 @@ async function startDisposableViteHarnessServer() {
   };
 }
 
-function parseRunnerCheckpoints(outDir, staticBaselineGraphicsBytes = 0) {
-  const files = readdirSync(outDir)
+export function parseRunnerCheckpoints(outDir, staticBaselineGraphicsBytes = 0) {
+  const checkpoints = readdirSync(outDir)
     .filter((f) => f.startsWith("checkpoint-") && f.endsWith(".json"))
-    .sort();
+    .map((file) => ({
+      file,
+      raw: JSON.parse(readFileSync(join(outDir, file), "utf8"))
+    }))
+    .sort((a, b) => Number(a.raw.index) - Number(b.raw.index));
   const samples = [];
-  for (const file of files) {
-    const raw = JSON.parse(readFileSync(join(outDir, file), "utf8"));
+  for (const { raw } of checkpoints) {
     const displayScale = Number.isFinite(raw.display_scale) && raw.display_scale > 0 ? raw.display_scale : 2;
     const fpBreakdown = parseFootprintGraphicsBreakdown(raw.footprint_json ?? "", {
       webcontentPids: raw.web_pid > 0 ? [raw.web_pid] : [],
@@ -588,7 +608,8 @@ function parseRunnerCheckpoints(outDir, staticBaselineGraphicsBytes = 0) {
       vmmapSummary: vmSummary,
       layers,
       compositingReasons: reasons,
-      staticBaselineGraphicsBytes
+      staticBaselineGraphicsBytes,
+      displayLinkCadence: raw.display_link_callback_cadence_json ?? raw.display_link_callback_cadence ?? null
     });
     validateAttributionSample(sample);
     samples.push(sample);
@@ -622,8 +643,9 @@ async function runControlledComparison(opts) {
   mkdirSync(timelineOutDir, { recursive: true });
 
   const idleArg = opts.idleSeconds.join(",");
-  const maxIdle = opts.idleSeconds.length > 0 ? opts.idleSeconds[opts.idleSeconds.length - 1] : 0;
-  const runTimeoutMs = (maxIdle + 180) * 1000;
+  const runTimeoutMs = comparisonTimeoutMs(opts);
+  const widthSequence = [1440, 960, 1120, opts.width];
+  const roomSequence = ["Room A", "Room B", "Room A"];
 
   // (a) Static control page
   const staticSrv = await startStaticControlServer();
@@ -663,8 +685,9 @@ async function runControlledComparison(opts) {
         `--height=${opts.height}`,
         `--row-count=${opts.rowCount}`,
         `--scroll-cycles=${opts.scrollCycles}`,
-        `--room-switch-cycles=${opts.roomSwitchCycles}`,
-        `--width-resize-cycles=${opts.widthResizeCycles}`,
+        `--cycles=${opts.cycles}`,
+        `--cycle-widths=${widthSequence.join(",")}`,
+        `--room-sequence=${roomSequence.join(",")}`,
         `--idle-seconds=${idleArg}`,
         `--out-dir=${timelineOutDir}`
       ],
@@ -691,7 +714,10 @@ async function runControlledComparison(opts) {
       fixture: `synthetic-${opts.rowCount}-row-timeline`,
       server: "local-http-disposable",
       window_size: `${opts.width}x${opts.height}`,
-      display_scale: displayScale
+      display_scale: displayScale,
+      cycles: opts.cycles,
+      width_sequence: widthSequence,
+      room_sequence: roomSequence
     },
     staticControlSamples: staticSamples,
     timelineSamples
@@ -752,9 +778,15 @@ async function main() {
       : input;
     validateAttributionReport(report);
     const md = formatAttributionMarkdown(report);
-    if (opts.outJson) writeSafeArtifact(opts.outJson, `${JSON.stringify(report, null, 2)}\n`);
+    // Older reports mislabeled display-link callbacks as WebKit frames.
+    const json = `${JSON.stringify(
+      { ...report, webkit_frame_pacing: { status: "unavailable" } },
+      (key, value) => key === "frame_pacing" ? undefined : value,
+      2
+    )}\n`;
+    if (opts.outJson) writeSafeArtifact(opts.outJson, json);
     if (opts.outMd) writeSafeArtifact(opts.outMd, md, { requireMarker: true });
-    process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : md);
+    process.stdout.write(opts.json ? json : md);
     process.exit(0);
   }
 
