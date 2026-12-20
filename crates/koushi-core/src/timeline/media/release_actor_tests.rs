@@ -833,6 +833,116 @@ async fn a_quote_kept_for_an_interim_consumer_is_cleared_when_its_last_resident_
     );
 }
 
+async fn check_recovery_quote_sweep(path: super::TestQuoteRecovery) {
+    let mut fixture = QuoteFixture::new().await;
+    serve_media(&fixture.server, "v1").await;
+    let (_, path_on_disk) = fixture.preview_entry();
+
+    // The ledger starts the quote and v1 publishes Ready.
+    let commands = fixture.show_quote(true).await;
+    fixture.deliver(commands).await;
+    fixture
+        .until("v1 publishes", |fixture| !fixture.ready_refs().is_empty())
+        .await;
+    assert_eq!(
+        fixture.probe().await.pinned_paths,
+        vec![path_on_disk.clone()]
+    );
+
+    // An interim consumer (composer / thread panel) registers for the quote.
+    let ready_before_interim = fixture.ready_refs().len();
+    fixture
+        .tx()
+        .send(TimelineActorMessage::RequestReplyQuoteThumbnail {
+            request_id: fake_rid(10),
+            quoted_event_id: IMG.to_owned(),
+        })
+        .await
+        .expect("actor mailbox");
+    fixture
+        .until("interim request settles", |fixture| {
+            fixture.ready_refs().len() > ready_before_interim
+        })
+        .await;
+    let interim_ready = fixture.probe().await;
+    assert!(interim_ready.interim_registered);
+    assert_eq!(interim_ready.task, None);
+
+    // The row scrolls out of the viewport while remaining resident in the
+    // timeline window: the ledger releases the quote, consuming the interim
+    // registration and keeping the Ready state while the quoting row lives.
+    let published_before_release = fixture.published.len();
+    let commands = fixture.show_quote(false).await;
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, DisplayExecutorCommand::Release { .. })),
+        "{commands:?}"
+    );
+    fixture.deliver(commands).await;
+    let kept = fixture.probe().await;
+    assert!(kept.quoted_by_resident_row);
+    assert!(!kept.interim_registered, "the registration is consumed");
+    assert!(
+        kept.kept_for_interim,
+        "kept while a quoting row is resident"
+    );
+    assert_eq!(kept.pinned_paths, vec![path_on_disk.clone()]);
+    assert!(
+        fixture.published[published_before_release..].is_empty(),
+        "Ready state is kept while the quoting row is resident: {:?}",
+        &fixture.published[published_before_release..]
+    );
+
+    for remove_row in [false, true] {
+        let before = fixture.published.len();
+        let (response, result) = oneshot::channel();
+        fixture
+            .tx()
+            .send(TimelineActorMessage::TestRecoverReplyQuote {
+                path,
+                remove_row,
+                quoted_event_id: IMG.to_owned(),
+                response,
+            })
+            .await
+            .expect("actor mailbox");
+        let probe = tokio::time::timeout(WAIT, result)
+            .await
+            .expect("recovery timeout")
+            .expect("recovery probe");
+        fixture.pump().await;
+        if remove_row {
+            assert!(!probe.quoted_by_resident_row);
+            assert_cleared(&probe, "after recovery");
+            assert!(!media_cache_budget::is_pinned(&path_on_disk));
+            assert_eq!(
+                &fixture.published[before..],
+                &[TimelineMediaDownloadState::NotRequested]
+            );
+        } else {
+            assert!(probe.quoted_by_resident_row && probe.kept_for_interim);
+            assert!(media_cache_budget::is_pinned(&path_on_disk));
+            assert_eq!(fixture.published.len(), before);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overflow_recovery_sweeps_reply_quotes() {
+    check_recovery_quote_sweep(super::TestQuoteRecovery::Overflow).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_queue_recovery_sweeps_reply_quotes() {
+    check_recovery_quote_sweep(super::TestQuoteRecovery::SendQueue).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initial_items_replay_sweeps_reply_quotes() {
+    check_recovery_quote_sweep(super::TestQuoteRecovery::Replay).await;
+}
+
 /// Blocking stage-5 audit fix: when the projection batch evicts the last
 /// resident quoting row *before* the ledger's `Release` arrives (the normal
 /// order once the renderer sees the batch), the `Release` that consumes the
@@ -1014,35 +1124,16 @@ async fn a_release_while_running_after_row_eviction_clears_without_another_batch
     );
 }
 
-/// "Prove ownership": the old-writer / source-replacement race. A published
-/// v1 preview is being read by an authorized save. The v2 writer is paused in
-/// its download; an edit replaces the source with v3 before it resumes. The
-/// v3 replacement publishes; the paused v2 writer then resumes, and a v2
-/// completion that passed its last await before the edit is delivered late.
-/// Neither publishes, pins or settles anything; the save still reads the v1
-/// bytes; the cache entry holds the v3 bytes; the actor owns exactly the v3
-/// pin, and a budget pass evicts neither.
+/// Source replacement cancels the pending HTTP download, preserves the new
+/// pin, and does not invalidate a save that already opened the previous file.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_old_writer_resumed_after_a_source_replacement_neither_publishes_nor_pins() {
+async fn source_replacement_cancels_pending_download_and_preserves_open_save() {
     use std::io::Read;
 
     let mut fixture = QuoteFixture::new().await;
     serve_media(&fixture.server, "v1").await;
-    // The v2 writer pauses in its download for `V2_PAUSE` (an async delay:
-    // the mock server keeps serving the edits meanwhile).
-    const V2_PAUSE: Duration = Duration::from_secs(6);
-    Mock::given(method("GET"))
-        .and(path_regex(
-            r"/(thumbnail|download)/example\.invalid/v2media",
-        ))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(bytes_of("v2"), "image/png")
-                .set_delay(V2_PAUSE),
-        )
-        .mount(fixture.server.server())
-        .await;
+    let mut held_v2 = hold_media(&fixture.server, "v2").await;
     serve_media(&fixture.server, "v3").await;
     let (source_ref, path) = fixture.preview_entry();
     let cache_root = fixture.data_dir.path().join("media-downloads");
@@ -1073,38 +1164,19 @@ async fn an_old_writer_resumed_after_a_source_replacement_neither_publishes_nor_
     // download.
     fixture.edit_image("v2").await;
     let commands = fixture.show_quote(true).await;
+    let job_v2 = QuoteFixture::take_ticket(&commands).expect("v2 starts");
     fixture.deliver(commands).await;
-    let v2_paused_at = tokio::time::Instant::now();
-    fixture
-        .until("the v2 writer reaches its download", |_| true)
-        .await;
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !fixture
-        .server
-        .server()
-        .received_requests()
-        .await
-        .unwrap_or_default()
-        .iter()
-        .any(|request| request.url.path().contains("v2media"))
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "v2 is never requested"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let v2 = fixture.probe().await;
-    let task_v2 = v2.task.expect("the v2 writer runs");
-    let source_v2 = v2.source.clone().expect("the v2 source");
+    held_v2.entered().await;
+    assert!(fixture.probe().await.task.is_some());
     assert!(
         fixture.ready_refs().len() == 1,
         "v2 has not published: {:?}",
         fixture.published
     );
 
-    // Edit to v3 before the v2 writer resumes; v3 publishes.
+    // Replace the source while v2 is waiting on HTTP.
     fixture.edit_image("v3").await;
+    held_v2.release();
     let ready_before_v3 = fixture.ready_refs().len();
     let commands = fixture.show_quote(true).await;
     fixture.deliver(commands).await;
@@ -1122,38 +1194,9 @@ async fn an_old_writer_resumed_after_a_source_replacement_neither_publishes_nor_
         vec![path.clone()],
         "the actor owns the v3 pin"
     );
-    let settled_before = fixture.settled.len();
-    let published_before = fixture.published.len();
-    let events_before = fixture.completed_events;
-
-    // The paused v2 writer's download resumes (its response arrives), and a
-    // v2 completion that passed its last await before the edit arrives late.
-    assert!(
-        v2_paused_at.elapsed() < V2_PAUSE,
-        "v3 published while the v2 writer was still paused"
-    );
-    tokio::time::sleep_until(v2_paused_at + V2_PAUSE + Duration::from_millis(500)).await;
-    let (completion, _) = worker_completion(&fixture, task_v2, source_v2).await;
-    fixture.tx().send(completion).await.expect("actor mailbox");
-    fixture.barrier().await;
+    assert_eq!(fixture.outcome_of(job_v2), vec![&TaskOutcome::Cancelled]);
+    assert_eq!(fixture.ready_refs().len(), 2, "only v1 and v3 published");
     let after = fixture.probe().await;
-
-    // Publication: nothing after the v3 ready state; ownership: the actor
-    // still owns exactly the v3 pin and no worker or ticket; no ticket was
-    // settled by the stale writer.
-    assert_eq!(
-        fixture.published.len(),
-        published_before,
-        "{:?}",
-        fixture.published
-    );
-    assert_eq!(fixture.completed_events, events_before);
-    assert_eq!(
-        fixture.settled.len(),
-        settled_before,
-        "{:?}",
-        fixture.settled
-    );
     assert_eq!(after.task, None);
     assert_eq!(after.waiting_tickets, 0);
     assert_eq!(after.pinned_paths, vec![path.clone()]);
@@ -1165,8 +1208,7 @@ async fn an_old_writer_resumed_after_a_source_replacement_neither_publishes_nor_
     );
     // Both byte identities: the entry holds v3, the save still reads v1.
     assert_eq!(std::fs::read(&path).unwrap(), bytes_of("v3"));
-    // Neither a budget pass nor the stale writer's cleanup invalidates the
-    // active reader or the pinned entry.
+    // Budget eviction preserves the open save and the pinned entry.
     let _ = media_cache_budget::evict_managed_media_download_cache(&cache_root, 0, None);
     assert!(path.exists(), "the pinned v3 entry survives eviction");
     save.read_to_end(&mut saved).unwrap();

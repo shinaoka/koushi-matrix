@@ -1303,10 +1303,13 @@ impl TimelineActor {
         }
     }
 
-    /// #2545 stage 5: after a committed batch, clear the quotes kept through a
-    /// ledger release for an interim consumer that nothing needs any more.
-    /// Their pins already followed the rows (`retain_quoted_by`); this drops
-    /// the published state with them, so it cannot outlive every consumer.
+    /// Reconcile reply quotes against the committed resident window.
+    pub(super) async fn sweep_reply_quotes_after_projection(&mut self) {
+        self.reply_quote_media_pins
+            .retain_quoted_by(&self.navigation_items);
+        self.clear_reply_quotes_kept_past_their_consumers().await;
+    }
+
     pub(super) async fn clear_reply_quotes_kept_past_their_consumers(&mut self) {
         let released = self.reply_quote_release_marks.sweep_kept_for_interim(
             &self.navigation_items,
@@ -1990,6 +1993,14 @@ fn classify_media_download_error(error: &matrix_sdk::Error) -> TimelineFailureKi
         return TimelineFailureKind::Network;
     }
     TimelineFailureKind::Sdk
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(super) enum TestQuoteRecovery {
+    Overflow,
+    SendQueue,
+    Replay,
 }
 
 #[cfg(test)]

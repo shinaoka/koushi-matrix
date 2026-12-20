@@ -1771,7 +1771,10 @@ impl TimelineActor {
     /// subscription or tearing down the actor. Idempotent Subscribe supplies
     /// an exact cause; internal replay recovery does not. The projection ACK
     /// identity remains owned by the actor in both cases.
-    pub(super) fn handle_replay_initial_items(&mut self, cause_request_id: Option<RequestId>) {
+    pub(super) async fn handle_replay_initial_items(
+        &mut self,
+        cause_request_id: Option<RequestId>,
+    ) {
         let window = if matches!(self.key.kind, TimelineKind::Room { .. }) {
             self.display_projection
                 .canonical_window_range(self.navigation_items.len())
@@ -1838,6 +1841,7 @@ impl TimelineActor {
             );
         }
         if emitted.accepted {
+            self.sweep_reply_quotes_after_projection().await;
             let _ = self.thread_attention.reconcile(
                 &self.key,
                 &self.navigation_items,
