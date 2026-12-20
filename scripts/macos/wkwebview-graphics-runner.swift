@@ -152,14 +152,20 @@ let DOM_PROBE_JS = """
 
 @available(macOS 14.0, *)
 final class FramePacingSampler: NSObject {
+    private weak var view: NSView?
     private var link: CADisplayLink?
     private var timestamps: [Double] = []
     private var startedAt: Double = 0
 
+    init(view: NSView) {
+        self.view = view
+    }
+
     func start() {
         timestamps = []
         startedAt = CACurrentMediaTime()
-        let l = CADisplayLink(target: self, selector: #selector(onFrame(_:)))
+        guard let view = view else { return }
+        let l = view.displayLink(target: self, selector: #selector(onFrame(_:)))
         l.add(to: .main, forMode: .common)
         link = l
     }
@@ -272,7 +278,8 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
         }
         framePacingSampler = nil
         if #available(macOS 14.0, *) {
-            let sampler = FramePacingSampler()
+            guard let webView = webView else { return }
+            let sampler = FramePacingSampler(view: webView)
             sampler.start()
             framePacingSampler = sampler
         }

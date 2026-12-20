@@ -551,12 +551,15 @@ async function startDisposableViteHarnessServer() {
 }
 
 export function parseRunnerCheckpoints(outDir, staticBaselineGraphicsBytes = 0) {
-  const files = readdirSync(outDir)
+  const checkpoints = readdirSync(outDir)
     .filter((f) => f.startsWith("checkpoint-") && f.endsWith(".json"))
-    .sort();
+    .map((file) => ({
+      file,
+      raw: JSON.parse(readFileSync(join(outDir, file), "utf8"))
+    }))
+    .sort((a, b) => Number(a.raw.index) - Number(b.raw.index));
   const samples = [];
-  for (const file of files) {
-    const raw = JSON.parse(readFileSync(join(outDir, file), "utf8"));
+  for (const { raw } of checkpoints) {
     const displayScale = Number.isFinite(raw.display_scale) && raw.display_scale > 0 ? raw.display_scale : 2;
     const fpBreakdown = parseFootprintGraphicsBreakdown(raw.footprint_json ?? "", {
       webcontentPids: raw.web_pid > 0 ? [raw.web_pid] : [],

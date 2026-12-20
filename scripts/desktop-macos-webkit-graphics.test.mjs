@@ -841,3 +841,50 @@ test("runner checkpoint parser couples Swift frame_pacing_json and cycle checkpo
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test("runner checkpoint parser orders checkpoints by numeric index past 99", () => {
+  const dir = mkdtempSync(join(tmpdir(), "koushi-wk-checkpoints-"));
+  try {
+    const writeCheckpoint = (idx) => {
+      const raw = {
+        index: idx,
+        checkpoint: `cycle_${idx}_width`,
+        scenario: "timeline_3000_rows",
+        timestamp_utc: "2026-12-20T00:00:00.000Z",
+        elapsed_s: idx * 10,
+        display_scale: 2,
+        host_pid: 53548,
+        web_pid: 53587,
+        gpu_pid: 53585,
+        net_pid: 53586,
+        ps_lstart: "Tue Dec 15 16:42:47 2026",
+        footprint_json: makeSharedFootprintFixture(),
+        vmmap_web_summary: SAMPLE_VMMAP_WEB,
+        ca_layer_tree: SAMPLE_CA_LAYER_TREE,
+        scrolling_tree: SAMPLE_SCROLLING_TREE,
+        dom_probe_json: JSON.stringify({
+          dom_node_count: 10,
+          mounted_timeline_rows: 2,
+          dom_reasons: { overflow_scroll: 1 }
+        })
+      };
+      // Mirrors Swift's "%02d": index 100 keeps three digits and sorts before "11" as text.
+      const file = `checkpoint-${String(idx).padStart(2, "0")}-${raw.checkpoint}.json`;
+      writeFileSync(join(dir, file), JSON.stringify(raw), "utf8");
+    };
+    for (const idx of [9, 10, 11, 100]) writeCheckpoint(idx);
+
+    const samples = parseRunnerCheckpoints(dir, 0);
+    assert.deepEqual(
+      samples.map((s) => s.checkpoint),
+      ["cycle_9_width", "cycle_10_width", "cycle_11_width", "cycle_100_width"]
+    );
+    assert.deepEqual(
+      samples.map((s) => s.elapsed_s),
+      [90, 100, 110, 1000]
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
