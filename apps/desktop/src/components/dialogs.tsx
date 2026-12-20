@@ -1869,6 +1869,50 @@ function formatPreparedDimensions(width: number | null, height: number | null): 
     : formatUploadDimensions({ width, height });
 }
 
+function detectPreviewMimeType(bytes: Uint8Array): string {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return "image/gif";
+  }
+  return "";
+}
+
 function PreparedUploadPreview({
   item,
   loadPreview
@@ -1877,12 +1921,10 @@ function PreparedUploadPreview({
   loadPreview: (stagedId: string, variantId: string) => Promise<number[]>;
 }) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewIsGif, setPreviewIsGif] = useState<boolean | null>(null);
   const [actualSizeOpen, setActualSizeOpen] = useState(false);
   const previewButtonRef = useRef<HTMLButtonElement>(null);
   const activePreviewUrlRef = useRef<string | null>(null);
-  // The preview follows the Rust-owned selection: find the prepared output for
-  // the selected pair. While a pair is `pending` there is none yet, so the
-  // previously loaded preview stays on screen.
   const selectedVariantId =
     item.preparation.kind === "ready"
       ? item.preparation.variants.find(
@@ -1893,6 +1935,20 @@ function PreparedUploadPreview({
         )?.variant_id ?? null
       : null;
 
+  // The preview renders the Rust-owned bounded preview rendition, independent
+  // of whichever outbound resize/format variant the user selects. Any ready
+  // variant on the item resolves to that cached preview rendition, so anchor
+  // on one stable variant and avoid reloading when upload quality changes.
+  const previewVariantId =
+    item.preparation.kind === "ready"
+      ? item.preparation.variants.find(
+          (variant) =>
+            variant.resize === "original" && variant.format_choice === "keep"
+        )?.variant_id ??
+        item.preparation.variants[0]?.variant_id ??
+        null
+      : null;
+
   const recompressing =
     item.preparation.kind === "ready" &&
     item.preparation.pending != null &&
@@ -1901,28 +1957,27 @@ function PreparedUploadPreview({
   useEffect(() => {
     let cancelled = false;
     let pendingObjectUrl: string | null = null;
-    if (!selectedVariantId) {
-      // Keep the last valid preview on screen: clearing it here would blank the
-      // viewport while a new pair is still encoding, or after a failure.
+    if (!previewVariantId) {
       return () => {
         cancelled = true;
       };
     }
-    void loadPreview(item.staged_id, selectedVariantId)
+    void loadPreview(item.staged_id, previewVariantId)
       .then((bytes) => {
         if (cancelled || bytes.length === 0) return;
+        const byteArray = new Uint8Array(bytes);
+        const detectedMime = detectPreviewMimeType(byteArray);
         const nextObjectUrl = createTrackedObjectURL(
-          new Blob([new Uint8Array(bytes)], { type: item.mime_type })
+          new Blob([byteArray], { type: detectedMime })
         );
         if (cancelled) {
           revokeTrackedObjectURL(nextObjectUrl);
           return;
         }
         pendingObjectUrl = nextObjectUrl;
-        // Swap image and metadata together: the summary reads the same
-        // Rust-owned prepared output this URL was built from.
         const previousObjectUrl = activePreviewUrlRef.current;
         activePreviewUrlRef.current = nextObjectUrl;
+        setPreviewIsGif(detectedMime ? detectedMime === "image/gif" : null);
         setPreviewUrl(nextObjectUrl);
         pendingObjectUrl = null;
         if (previousObjectUrl && previousObjectUrl !== nextObjectUrl) {
@@ -1937,7 +1992,7 @@ function PreparedUploadPreview({
         pendingObjectUrl = null;
       }
     };
-  }, [item.mime_type, item.staged_id, loadPreview, selectedVariantId]);
+  }, [item.staged_id, loadPreview, previewVariantId]);
 
   useEffect(() => {
     return () => {
@@ -1946,6 +2001,8 @@ function PreparedUploadPreview({
       if (activeObjectUrl) revokeTrackedObjectURL(activeObjectUrl);
     };
   }, []);
+
+  const renderAsGif = previewIsGif ?? isGifMimeType(item.mime_type);
 
   return (
     <div className="upload-preview-shell">
@@ -1965,7 +2022,7 @@ function PreparedUploadPreview({
                 onClick={() => setActualSizeOpen(true)}
                 {...tooltipProps}
               >
-                {isGifMimeType(item.mime_type) ? (
+                {renderAsGif ? (
                   <AnimatedGifImage
                     className="upload-staging-preview"
                     src={previewUrl}

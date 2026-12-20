@@ -1494,6 +1494,109 @@ describe("UploadStagingDialog preview URL lifecycle", () => {
     expect(revokeObjectURL).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:upload-preview");
   });
+
+  it("keeps the bounded preview rendition without reloading when outbound quality or format changes", async () => {
+    const jpegBytes = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
+    const loadPreview = vi.fn(async () => jpegBytes);
+    const createdBlobs: Blob[] = [];
+    const createObjectURL = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((blob) => {
+        createdBlobs.push(blob as Blob);
+        return "blob:bounded-preview";
+      });
+    const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const props = {
+      onClear: vi.fn(),
+      onUpdateCaption: vi.fn(),
+      onSelectOutput: vi.fn(),
+      onRetryPreparation: vi.fn(),
+      onUseOriginal: vi.fn(),
+      onSendAttachments: vi.fn(),
+      loadPreview,
+      resolveComposerKeyAction: vi.fn(async () => "noop" as const),
+      surface: "main" as const
+    };
+    const originalVariant = preparedVariant("original", "keep", {
+      byte_count: 4_000_000,
+      width: 2400,
+      height: 1800
+    });
+    const halfJpegVariant = preparedVariant("half", "jpeg", {
+      byte_count: 420_000,
+      width: 1200,
+      height: 900,
+      savings_percent: 89
+    });
+
+    const { rerender, unmount } = render(
+      <UploadStagingDialog
+        items={[
+          stagedImage("", {
+            kind: "ready",
+            variants: [originalVariant],
+            selected: { resize: "original", format: "keep" },
+            pending: null,
+            generation: 0
+          })
+        ]}
+        {...props}
+      />
+    );
+
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    expect(loadPreview).toHaveBeenCalledTimes(1);
+    expect(loadPreview).toHaveBeenCalledWith("staged-1", "original-keep");
+    expect(createdBlobs[0]?.type).toBe("image/jpeg");
+
+    // Pending selection shows recompressing state without reloading preview.
+    rerender(
+      <UploadStagingDialog
+        items={[
+          stagedImage("", {
+            kind: "ready",
+            variants: [originalVariant],
+            selected: { resize: "half", format: "jpeg" },
+            pending: { resize: "half", format: "jpeg" },
+            generation: 1
+          })
+        ]}
+        {...props}
+      />
+    );
+    expect(document.querySelector(".upload-preview-viewport")?.getAttribute("data-recompressing")).toBe("true");
+    expect(loadPreview).toHaveBeenCalledTimes(1);
+
+    // Completed selection updates outbound metadata without reloading preview.
+    rerender(
+      <UploadStagingDialog
+        items={[
+          {
+            ...stagedImage("", {
+              kind: "ready",
+              variants: [originalVariant, halfJpegVariant],
+              selected: { resize: "half", format: "jpeg" },
+              pending: null,
+              generation: 1
+            }),
+            mime_type: "image/jpeg",
+            byte_count: 420_000,
+            kind: { kind: "image", width: 1200, height: 900 }
+          }
+        ]}
+        {...props}
+      />
+    );
+
+    expect(document.querySelector(".upload-preview-viewport")?.getAttribute("data-recompressing")).toBeNull();
+    expect(loadPreview).toHaveBeenCalledTimes(1);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    unmount();
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:bounded-preview");
+  });
 });
 
 describe("UploadStagingDialog send action", () => {

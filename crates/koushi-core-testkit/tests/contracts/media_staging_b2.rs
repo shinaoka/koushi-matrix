@@ -261,3 +261,109 @@ async fn heif_original_preview_is_not_the_raw_heic_payload() {
     );
     drop(runtime);
 }
+
+/// #2561: `prepared_upload_preview` serves a bounded preview rendition for
+/// full-size staged images and reuses the same cached preview across outbound
+/// variant selections without altering the selected outbound metadata.
+#[tokio::test]
+async fn prepared_upload_preview_is_bounded_for_full_size_and_reused_across_selections() {
+    use image::{DynamicImage, GenericImageView, ImageFormat, Rgba, RgbaImage};
+    use koushi_core::media_preparation::{
+        COMPOSER_PREVIEW_MAX_BYTES, COMPOSER_PREVIEW_MAX_LONG_EDGE,
+    };
+
+    let (runtime, mut connection, _stores) = ready_runtime().await;
+    let raw_image = RgbaImage::from_fn(1600, 1200, |x, y| {
+        Rgba([
+            ((x * 19 + y * 7) & 0xff) as u8,
+            (((x * 5) ^ (y * 23)) & 0xff) as u8,
+            ((x + y * 11) & 0xff) as u8,
+            255,
+        ])
+    });
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(raw_image)
+        .write_to(&mut encoded, ImageFormat::Png)
+        .expect("encode full-size PNG");
+    let source_bytes = encoded.into_inner();
+
+    connection
+        .stage_upload_bytes(
+            target(),
+            vec![StageUploadBytesInput {
+                staged_id: "full-size".to_owned(),
+                position: 1,
+                filename: "photo.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+                bytes: source_bytes.clone(),
+            }],
+            None,
+        )
+        .await
+        .expect("full-size PNG stages");
+
+    let initial_snapshot = connection.versioned_snapshot();
+    let initial_item = initial_snapshot
+        .state
+        .timeline
+        .staged_uploads
+        .iter()
+        .find(|item| item.staged_id == "full-size")
+        .expect("staged full-size item");
+    assert_eq!(initial_item.byte_count, source_bytes.len() as u64);
+    assert_eq!(
+        initial_item.kind,
+        koushi_state::StagedUploadKind::Image {
+            width: Some(1600),
+            height: Some(1200),
+        }
+    );
+
+    let original_preview = connection
+        .prepared_upload_preview(target(), "full-size".to_owned(), "original-keep".to_owned())
+        .await
+        .expect("bounded preview for original-keep");
+    assert_ne!(original_preview, source_bytes);
+    assert!(original_preview.len() <= COMPOSER_PREVIEW_MAX_BYTES);
+    let decoded = image::load_from_memory(&original_preview).expect("preview decodes");
+    assert!(decoded.width().max(decoded.height()) <= COMPOSER_PREVIEW_MAX_LONG_EDGE);
+    assert_eq!(decoded.dimensions(), (800, 600));
+
+    // Switch outbound selection to Half+JPEG and verify the outbound metadata
+    // reflects the chosen variant while preview bytes stay the cached rendition.
+    connection
+        .select_staged_upload_output(
+            target(),
+            "full-size".to_owned(),
+            StagedUploadOutputSelection {
+                resize: StagedUploadResizeChoice::Half,
+                format: StagedUploadFormatChoice::Jpeg,
+            },
+        )
+        .await
+        .expect("Half+JPEG selection settles");
+
+    let updated_snapshot = connection.versioned_snapshot();
+    let updated_item = updated_snapshot
+        .state
+        .timeline
+        .staged_uploads
+        .iter()
+        .find(|item| item.staged_id == "full-size")
+        .expect("updated staged item");
+    assert_eq!(updated_item.mime_type, "image/jpeg");
+    assert_eq!(
+        updated_item.kind,
+        koushi_state::StagedUploadKind::Image {
+            width: Some(800),
+            height: Some(600),
+        }
+    );
+
+    let after_selection_preview = connection
+        .prepared_upload_preview(target(), "full-size".to_owned(), "half-jpeg".to_owned())
+        .await
+        .expect("cached preview for half-jpeg");
+    assert_eq!(after_selection_preview, original_preview);
+    drop(runtime);
+}
