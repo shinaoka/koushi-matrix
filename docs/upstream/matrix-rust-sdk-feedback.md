@@ -2008,13 +2008,35 @@ Change, opt-in and disabled by default (upstream behaviour unchanged):
   persisted tail of an unloaded room so latest-event computation is unchanged.
 - `EventCacheMemoryDiagnostics` gains residency counters (unloaded, retained,
   unretained rooms with events, lifetime unloads and rehydrations).
+- A room cache created while the policy is enabled (the room list and
+  latest-event lookups after a restart) starts as an unloaded sentinel when it
+  is unretained, unobserved and its load holds events (`RoomStateSelector`
+  insertion), instead of keeping that tail until its next sync update. Found
+  by the headless Tuwunel lane: an offline restart left 99 rooms with 307
+  resident events.
+- Unread counts. Without a resident read receipt, `compute_unread_counts`
+  resets and recounts the resident events. After an unload only the last
+  stored chunk is rehydrated, so a recount forgot the unread events of earlier
+  chunks and a room's count could fall when a message arrived (seen on the
+  Tuwunel lane: a room with three unread messages reported two). While a
+  room's counts may cover non-resident events (set on unload or an unloaded
+  start), a recount that finds no resident receipt keeps the previous counts
+  and adds only the live sync events of the batch
+  (`compute_unread_counts_with_carry_over`); a resident receipt makes the
+  counts exact again and clears the state. Upstream has the same lower-bound
+  behaviour after an auto-shrink or a limited sync; the patch only changes
+  rooms the policy unloaded.
 
 Tests: `event_cache::caches::room::history_residency_tests` (120 rooms that
 never had a subscriber hold zero resident events after sync and after fresh
 traffic; a later subscriber sees the persisted tail; latest-event scan of an
 unloaded room; retained rooms keep their tail; enabling the policy spares
-subscribed rooms; disabling it lets rooms load again). The full `matrix-sdk`
-lib suite passes (804 tests).
+subscribed rooms; disabling it lets rooms load again; a redaction synced to an
+unloaded room persists; unread counts survive unloading across chunks and a
+resident receipt still resets them; room caches created after a restart start
+unloaded and still restore on subscription). The last two fail without their
+fixes (unread 3 instead of 4; 18 resident events instead of 0). The full
+`matrix-sdk` lib suite passes (807 tests).
 
 Known limits: thread, pinned-event and event-focused caches and the
 pending-redaction side table are not unloaded. A sync update for a cold room

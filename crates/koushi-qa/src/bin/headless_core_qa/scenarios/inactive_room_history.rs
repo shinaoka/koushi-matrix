@@ -50,7 +50,8 @@ use super::cleanup::cleanup_logged_in_runtime;
 use super::diagnostics::QaTcpProxy;
 use super::event_wait::{
     drain_queued_events_from_source, stop_sync_for_qa, subscribe_timeline_for_qa,
-    wait_for_logged_in, wait_for_ready_snapshot, wait_for_session_restored,
+    wait_for_logged_in, wait_for_ready_snapshot, wait_for_room_in_room_list,
+    wait_for_session_restored, wait_for_sync_running_after_reconnect, wait_for_sync_started,
     wait_for_sync_started_and_running,
 };
 use super::participants::{complete_new_identity_gate_for_qa, qa_data_dir};
@@ -108,10 +109,20 @@ async fn plain_client(
 
 impl Seed {
     async fn create(config: &QaConfig, rooms: usize) -> Result<Self, String> {
-        let peer = plain_client(&config.homeserver, &config.user_b, &config.password_b, "peer")
-            .await?;
-        let joiner =
-            plain_client(&config.homeserver, &config.user_a, &config.password_a, "joiner").await?;
+        let peer = plain_client(
+            &config.homeserver,
+            &config.user_b,
+            &config.password_b,
+            "peer",
+        )
+        .await?;
+        let joiner = plain_client(
+            &config.homeserver,
+            &config.user_a,
+            &config.password_a,
+            "joiner",
+        )
+        .await?;
         let invitee = OwnedUserId::try_from(format!("@{}:{}", config.user_a, config.server_name))
             .map_err(|_| format!("{LABEL}: account under test has no valid user id"))?;
         let mut room_ids = Vec::with_capacity(rooms);
@@ -291,7 +302,12 @@ impl Session {
             .map_err(|e| format!("{LABEL}: submit room selection failed: {e}"))?;
         let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
         loop {
-            let displayed = self.commands.snapshot().navigation.active_room_id.as_deref()
+            let displayed = self
+                .commands
+                .snapshot()
+                .navigation
+                .active_room_id
+                .as_deref()
                 == Some(room.as_str());
             if displayed && RoomHistoryBudget::global().is_foreground(&key) {
                 return Ok(started.elapsed().as_millis() as u64);
@@ -304,6 +320,20 @@ impl Session {
             self.drain("open").await?;
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// 1 while Core displays a room the budget never admitted, else 0.
+    fn displayed_rooms(&self) -> u64 {
+        u64::from(self.commands.snapshot().navigation.active_room_id.is_some())
+    }
+
+    fn displayed_seeded(&self, rooms: &[OwnedRoomId]) -> bool {
+        self.commands
+            .snapshot()
+            .navigation
+            .active_room_id
+            .as_deref()
+            .is_some_and(|active| rooms.iter().any(|room| room.as_str() == active))
     }
 
     /// The account's retained inactive rooms, most recent first.
@@ -342,9 +372,23 @@ impl Session {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
+                let pairs: Vec<String> = rooms
+                    .iter()
+                    .enumerate()
+                    .map(|(index, room)| {
+                        format!(
+                            "{}/{}",
+                            at_least(index),
+                            self.unread(room)
+                                .map_or("none".to_owned(), |n| n.to_string())
+                        )
+                    })
+                    .collect();
                 return Err(format!(
-                    "{LABEL}: {label}: {short} of {} rooms never reached their unread count",
-                    rooms.len()
+                    "{LABEL}: {label}: {short} of {} rooms never reached their unread count \
+                     (wanted/observed: {})",
+                    rooms.len(),
+                    pairs.join(" ")
                 ));
             }
             self.drain(label).await?;
@@ -389,7 +433,10 @@ fn counters_line(counters: &koushi_core::search::EventCacheRetentionCounters) ->
 /// The messages synced live after the first sync (the room list's first sync
 /// carries only the latest seed event) are all in the window, in order.
 fn window_has_history(items: &[TimelineItem], room: usize) -> bool {
-    let bodies: Vec<&str> = items.iter().filter_map(|item| item.body.as_deref()).collect();
+    let bodies: Vec<&str> = items
+        .iter()
+        .filter_map(|item| item.body.as_deref())
+        .collect();
     let expected: Vec<String> = (SEED_MESSAGES - 1..SEED_MESSAGES + FRESH_MESSAGES)
         .map(|n| body(room, n))
         .collect();
@@ -481,11 +528,21 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
         .wait_for_unread("first sync", &room_ids, |_| 1)
         .await?;
     session.checkpoint("first_sync").await?;
+    // Core may display a room on its own at startup. That is not a user open:
+    // it is never admitted, and its live subscriber owns its working set, so
+    // it is the only room allowed to hold events here.
+    let displayed = session.displayed_rooms();
+    eprintln!(
+        "{LABEL}: startup_displayed_rooms={displayed} startup_displayed_is_seeded={}",
+        session.displayed_seeded(&room_ids)
+    );
     let never_opened = session
-        .settle("never opened", |c| c.events == 0 && c.unretained_rooms_with_events == 0)
+        .settle("never opened", |c| {
+            c.unretained_idle_rooms_with_events == 0 && c.unretained_rooms_with_events <= displayed
+        })
         .await?;
     session.checkpoint("never_opened_settled").await?;
-    if never_opened.unloaded_rooms < rooms as u64 {
+    if never_opened.unloaded_rooms + displayed < rooms as u64 {
         return Err(format!(
             "{LABEL}: fewer unloaded rooms than seeded rooms: {}",
             counters_line(&never_opened)
@@ -498,15 +555,34 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
         .iter()
         .map(|room| session.unread(room).unwrap_or(0))
         .collect();
-    seed.send_all(SEED_MESSAGES, FRESH_MESSAGES).await?;
-    session
-        .wait_for_unread("fresh traffic", &room_ids, |index| {
-            before[index] + FRESH_MESSAGES as u64
-        })
-        .await?;
+    // One message per room per round, each round awaited: the room list
+    // syncs with a timeline limit of one, so two messages in one sync window
+    // would leave the earlier one behind a gap the client cannot count. Every
+    // room is unloaded between rounds, so the second round's count runs on a
+    // rehydrated room that must keep the first round's unread event.
+    for round in 0..FRESH_MESSAGES {
+        for room in 0..room_ids.len() {
+            seed.send(room, SEED_MESSAGES + round, 1).await?;
+        }
+        session
+            .wait_for_unread("fresh traffic", &room_ids, |index| {
+                before[index] + round as u64 + 1
+            })
+            .await?;
+        let displayed = session.displayed_rooms();
+        session
+            .settle("fresh traffic round", |c| {
+                c.unretained_idle_rooms_with_events == 0
+                    && c.unretained_rooms_with_events <= displayed
+            })
+            .await?;
+    }
     session.checkpoint("fresh_traffic").await?;
+    let displayed = session.displayed_rooms();
     session
-        .settle("fresh traffic", |c| c.events == 0 && c.unretained_rooms_with_events == 0)
+        .settle("fresh traffic", |c| {
+            c.unretained_idle_rooms_with_events == 0 && c.unretained_rooms_with_events <= displayed
+        })
         .await?;
     session.checkpoint("fresh_traffic_settled").await?;
     println!("inactive_room_history_fresh_traffic=ok");
@@ -525,25 +601,35 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
         ));
     }
     session
-        .settle("capacity two", |c| c.retained_rooms == 3 && c.unretained_rooms_with_events == 0)
+        .settle("capacity two", |c| {
+            c.retained_rooms == 3 && c.unretained_rooms_with_events == 0
+        })
         .await?;
     // Background traffic to B must not re-admit it.
     let b_unread = session.unread(&b).unwrap_or(0);
     seed.send(1, SEED_MESSAGES + FRESH_MESSAGES, 1).await?;
     session
-        .wait_for_unread("background to B", std::slice::from_ref(&b), |_| b_unread + 1)
+        .wait_for_unread("background to B", std::slice::from_ref(&b), |_| {
+            b_unread + 1
+        })
         .await?;
     session
-        .settle("background to B", |c| c.retained_rooms == 3 && c.unretained_rooms_with_events == 0)
+        .settle("background to B", |c| {
+            c.retained_rooms == 3 && c.unretained_rooms_with_events == 0
+        })
         .await?;
     if session.inactive() != expected {
-        return Err(format!("{LABEL}: background traffic changed the retained rooms"));
+        return Err(format!(
+            "{LABEL}: background traffic changed the retained rooms"
+        ));
     }
     session.checkpoint("capacity_two").await?;
     // Capacity 0: only the displayed room keeps history.
     session.set_capacity(0).await?;
     session
-        .settle("capacity zero", |c| c.retained_rooms == 1 && c.unretained_rooms_with_events == 0)
+        .settle("capacity zero", |c| {
+            c.retained_rooms == 1 && c.unretained_rooms_with_events == 0
+        })
         .await?;
     if !session.inactive().is_empty() {
         return Err(format!("{LABEL}: capacity 0 kept inactive rooms"));
@@ -552,7 +638,9 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
     println!("inactive_room_history_lru=ok");
 
     // 4. Default 20 with more than 20 distinct opens and revisits, twice.
-    session.set_capacity(RoomHistorySettings::DEFAULT_INACTIVE_ROOM_CAPACITY).await?;
+    session
+        .set_capacity(RoomHistorySettings::DEFAULT_INACTIVE_ROOM_CAPACITY)
+        .await?;
     let budget_capacity = RoomHistorySettings::DEFAULT_INACTIVE_ROOM_CAPACITY as usize;
     let cycle: Vec<OwnedRoomId> = room_ids[4..4 + DISTINCT_OPENS].to_vec();
     let mut cold_opens = Vec::new();
@@ -561,13 +649,21 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
         for room in &cycle {
             let warm = session.inactive().contains(&room.to_string());
             let ms = session.open(room).await?;
-            if warm { warm_opens.push(ms) } else { cold_opens.push(ms) }
+            if warm {
+                warm_opens.push(ms)
+            } else {
+                cold_opens.push(ms)
+            }
         }
         // Revisit the most recently left rooms.
         for room in cycle.iter().rev().skip(1).take(5) {
             let warm = session.inactive().contains(&room.to_string());
             let ms = session.open(room).await?;
-            if warm { warm_opens.push(ms) } else { cold_opens.push(ms) }
+            if warm {
+                warm_opens.push(ms)
+            } else {
+                cold_opens.push(ms)
+            }
         }
         let inactive = session.inactive();
         let distinct: BTreeSet<&String> = inactive.iter().collect();
@@ -583,7 +679,9 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
                 c.retained_rooms == retained && c.unretained_rooms_with_events == 0
             })
             .await?;
-        session.checkpoint(&format!("default_capacity_round_{round}")).await?;
+        session
+            .checkpoint(&format!("default_capacity_round_{round}"))
+            .await?;
     }
     eprintln!(
         "{LABEL}: open_to_admission cold n={} p50={}ms p95={}ms warm n={} p50={}ms p95={}ms",
@@ -612,15 +710,41 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
     }
     let evicted_index = evicted_rooms[0];
     let evicted = room_ids[evicted_index].clone();
+    // The first reopen may still resolve a genuine gap left by the room
+    // list's limited first sync; it is counted, not asserted. The room is
+    // then evicted again, and the second reopen must be served by the store.
+    let messages_before = proxy.room_messages_forwarded_count()?;
+    session.open(&evicted).await?;
+    let first_items = session.initial_window(&evicted).await?;
+    session.drain("first reopen").await?;
+    let first_requests = proxy.room_messages_forwarded_count()? - messages_before;
+    let other = room_ids[4 + DISTINCT_OPENS + 2].clone();
+    session.open(&other).await?;
+    session.set_capacity(0).await?;
+    session
+        .settle("evict again", |c| {
+            c.retained_rooms == 1 && c.unretained_rooms_with_events == 0
+        })
+        .await?;
+    session
+        .set_capacity(RoomHistorySettings::DEFAULT_INACTIVE_ROOM_CAPACITY)
+        .await?;
     let messages_before = proxy.room_messages_forwarded_count()?;
     session.open(&evicted).await?;
     let items = session.initial_window(&evicted).await?;
-    let messages_after = proxy.room_messages_forwarded_count()?;
-    if !window_has_history(&items, evicted_index) || messages_after != messages_before {
+    session.drain("second reopen").await?;
+    let second_requests = proxy.room_messages_forwarded_count()? - messages_before;
+    eprintln!(
+        "{LABEL}: evicted_reopen first_window_complete={} first_room_messages_requests={first_requests} \
+         second_window_complete={} second_room_messages_requests={second_requests} items={}",
+        window_has_history(&first_items, evicted_index),
+        window_has_history(&items, evicted_index),
+        items.len()
+    );
+    if !window_has_history(&items, evicted_index) || second_requests != 0 {
         return Err(format!(
-            "{LABEL}: evicted room reopen: complete_window={} room_messages_requests={}",
+            "{LABEL}: evicted room reopen: complete_window={} room_messages_requests={second_requests}",
             window_has_history(&items, evicted_index),
-            messages_after - messages_before
         ));
     }
     session.checkpoint("local_restore").await?;
@@ -629,15 +753,23 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
     // 6. Restart on the same stores, with every homeserver request refused.
     stop_sync_for_qa(&mut session.events, "inactive history stop before restart").await?;
     let Session {
-        runtime, account, ..
+        runtime,
+        account,
+        events,
+        commands,
     } = session;
+    drop(events);
+    drop(commands);
     tokio::time::timeout(EVENT_TIMEOUT, runtime.shutdown())
         .await
         .map_err(|_| format!("{LABEL}: timed out shutting down the first runtime"))?;
     if RoomHistoryBudget::global().diagnostics().inactive_retained != 0 {
         return Err(format!("{LABEL}: the budget outlived the account runtime"));
     }
-    proxy.disable();
+    // Every sliding-sync response is withheld, then the network is cut: the
+    // restored session hears nothing from the server, so the room list and
+    // the reopened window can only come from the encrypted local stores.
+    proxy.hold_sliding_sync_responses();
     let restored_runtime = CoreRuntime::start_with_data_dir(data_dir);
     let mut events = restored_runtime.attach();
     let restore_id = events.next_request_id();
@@ -648,8 +780,13 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
         }))
         .await
         .map_err(|e| format!("{LABEL}: submit restore failed: {e}"))?;
-    wait_for_session_restored(&mut events, restore_id, &account, "inactive history restore")
-        .await?;
+    wait_for_session_restored(
+        &mut events,
+        restore_id,
+        &account,
+        "inactive history restore",
+    )
+    .await?;
     wait_for_ready_snapshot(&mut events, "inactive history restored Ready").await?;
     let mut restored = Session {
         commands: restored_runtime.attach_without_events(),
@@ -659,6 +796,42 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
     };
     let offline_index = evicted_rooms[1];
     let offline_room = room_ids[offline_index].clone();
+    let sync_id = restored.events.next_request_id();
+    restored
+        .events
+        .command(CoreCommand::Sync(SyncCommand::Start {
+            request_id: sync_id,
+        }))
+        .await
+        .map_err(|e| format!("{LABEL}: submit restored sync start failed: {e}"))?;
+    wait_for_sync_started(
+        &mut restored.events,
+        sync_id,
+        "inactive history restored sync",
+    )
+    .await?;
+    let held_deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    while proxy.sliding_sync_responses_held_count() == 0 {
+        if tokio::time::Instant::now() >= held_deadline {
+            return Err(format!(
+                "{LABEL}: the restored session never issued a sync request"
+            ));
+        }
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
+    proxy.disable();
+    wait_for_room_in_room_list(
+        &mut restored.events,
+        offline_room.as_str(),
+        "inactive history cached room list",
+    )
+    .await?;
+    // The restart begins with an empty budget: the room caches the restore
+    // created from the store hold no payload once that work settles.
+    restored
+        .settle("restart", |c| c.unretained_idle_rooms_with_events == 0)
+        .await?;
+    restored.checkpoint("restart_settled").await?;
     restored.open(&offline_room).await?;
     let items = restored.initial_window(&offline_room).await?;
     if !window_has_history(&items, offline_index) {
@@ -667,16 +840,27 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
             items.len()
         ));
     }
+    restored
+        .settle("restart reopen", |c| {
+            c.unretained_idle_rooms_with_events == 0 && c.retained_rooms == 1
+        })
+        .await?;
     restored.checkpoint("restart_offline").await?;
     println!("inactive_room_history_restart_offline=ok");
     println!("inactive_room_history=ok");
 
     proxy.enable();
-    let Session {
-        runtime, events, account, ..
-    } = restored;
-    cleanup_logged_in_runtime(events, runtime, account, "inactive history cleanup")
+    proxy.release_sliding_sync_responses();
+    wait_for_sync_running_after_reconnect(&mut restored.events, "inactive history reconnect")
         .await?;
+    let Session {
+        runtime,
+        events,
+        account,
+        commands,
+    } = restored;
+    drop(commands);
+    cleanup_logged_in_runtime(events, runtime, account, "inactive history cleanup").await?;
     seed.logout().await;
     Ok(())
 }

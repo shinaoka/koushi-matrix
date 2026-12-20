@@ -2575,8 +2575,11 @@ is unchanged: an inactive room still has no timeline actor.
   no pagination runs and nothing is queued for the store. Triggers: the end
   of every sync update for that room (so a room that never had a subscriber
   is covered), the last subscriber drop, a release by the budget, enabling the
-  policy, and a sweep after a network crawl page. An unloaded room keeps an
-  empty sentinel; `rooms` still counts it, `events` does not.
+  policy, and a sweep after a network crawl page. A room cache the SDK
+  creates while the policy is enabled (room list and latest-event lookups
+  after a restart, for instance) starts unloaded instead of keeping the
+  persisted tail it just read. An unloaded room keeps an empty sentinel;
+  `rooms` still counts it, `events` does not.
 - **Working set and pins.** The displayed timeline holds an SDK subscriber;
   in-flight pagination, decryption, sends and crawls hold the cache's write
   path or a subscriber. That work pins the payload in the SDK until it ends,
@@ -2585,7 +2588,12 @@ is unchanged: an inactive room still has no timeline actor.
   drop, the next sync update for the room, or the crawl sweep.
 - **Background updates.** Sync for a cold room rehydrates the persisted last
   chunk transiently, appends, persists, computes unread and notification
-  counts exactly as before, then unloads again. Edits, redactions and other
+  counts, then unloads again. Without a resident read receipt the SDK counts
+  unread events from the resident linked chunk; once a room has been
+  unloaded, that recount keeps the previous counts and adds only the live
+  events of the batch, so unread events of earlier chunks are not forgotten.
+  A resident receipt (explicit or the user's own event) makes the counts
+  exact again. Edits, redactions and other
   changes persist through the same path. Background traffic never admits a
   room.
 - **Restore.** The next write access to an unloaded room (subscribe, sync,
