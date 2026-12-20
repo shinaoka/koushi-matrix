@@ -103,6 +103,7 @@ mod recovery_model;
 mod relay;
 mod reply_quote_hydration;
 mod residency;
+mod room_history_budget;
 mod room_key_recovery;
 mod room_spawn;
 mod sender_device_advisories;
@@ -158,6 +159,8 @@ pub(crate) use residency::{
     TimelineSubscriptionResidencyHandle, TimelineSubscriptionResidencyPermit,
     VisibleRoomObservation,
 };
+pub(crate) use room_history_budget::AccountRoomHistory;
+pub use room_history_budget::{RoomHistoryBudget, RoomHistoryBudgetDiagnostics};
 
 #[cfg(test)]
 #[path = "../tests/timeline_mutations/mod.rs"]

@@ -615,6 +615,9 @@ async fn subscribe_replay_path_records_subscribed_done_stage() {
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
         sync_deliveries: Default::default(),
         focused_builds: Default::default(),
+        room_history: crate::timeline::room_history_budget::AccountRoomHistory::new(
+            Default::default(),
+        ),
         test_session_available: true,
     };
 
@@ -842,6 +845,9 @@ async fn diagnostics_producer_paths_run_without_trace_environment() {
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
         sync_deliveries: Default::default(),
         focused_builds: Default::default(),
+        room_history: crate::timeline::room_history_budget::AccountRoomHistory::new(
+            Default::default(),
+        ),
         test_session_available: true,
     };
 

@@ -240,6 +240,9 @@ pub(super) fn live_tail_test_manager(
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
         sync_deliveries: Default::default(),
         focused_builds: Default::default(),
+        room_history: crate::timeline::room_history_budget::AccountRoomHistory::new(
+            Default::default(),
+        ),
         test_session_available: true,
     }
 }

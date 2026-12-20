@@ -540,6 +540,13 @@ pub struct EventCacheRetentionCounters {
     pub events: u64,
     pub zero_subscriber_rooms: u64,
     pub zero_subscriber_rooms_with_events: u64,
+    pub unloaded_rooms: u64,
+    pub retained_rooms: u64,
+    pub unretained_rooms_with_events: u64,
+    pub unretained_idle_rooms_with_events: u64,
+    pub unretained_events: u64,
+    pub history_unloads: u64,
+    pub history_rehydrations: u64,
 }
 
 /// Per-account retention snapshot sampled at diagnostic export time.
@@ -1257,6 +1264,15 @@ impl SearchActor {
                 zero_subscriber_rooms_with_events: sdk
                     .event_cache
                     .zero_subscriber_rooms_with_events,
+                unloaded_rooms: sdk.event_cache.unloaded_rooms,
+                retained_rooms: sdk.event_cache.retained_rooms,
+                unretained_rooms_with_events: sdk.event_cache.unretained_rooms_with_events,
+                unretained_idle_rooms_with_events: sdk
+                    .event_cache
+                    .unretained_idle_rooms_with_events,
+                unretained_events: sdk.event_cache.unretained_events,
+                history_unloads: sdk.event_cache.history_unloads,
+                history_rehydrations: sdk.event_cache.history_rehydrations,
             },
         }
     }

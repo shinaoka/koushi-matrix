@@ -1,0 +1,159 @@
+use koushi_protocol::ids::{AccountKey, TimelineKey};
+
+use super::{RoomHistoryBudget, recency};
+
+fn key(account: &str, room: &str) -> TimelineKey {
+    TimelineKey::room(
+        AccountKey(format!("@{account}:example.invalid")),
+        format!("!{room}:example.invalid"),
+    )
+}
+
+fn rooms(budget: &RoomHistoryBudget, account: &str) -> Vec<String> {
+    budget
+        .retained_rooms(&AccountKey(format!("@{account}:example.invalid")))
+        .into_iter()
+        .map(|room| {
+            room.trim_start_matches('!')
+                .split(':')
+                .next()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn inactive(budget: &RoomHistoryBudget) -> Vec<String> {
+    budget
+        .inactive_keys()
+        .into_iter()
+        .map(|key| {
+            key.room_id()
+                .trim_start_matches('!')
+                .split(':')
+                .next()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn capacity_two_keeps_the_two_most_recently_departed_rooms() {
+    let budget = RoomHistoryBudget::new(2);
+    for room in ["a", "b", "a", "c", "d"] {
+        budget.admit_foreground(&key("alice", room));
+    }
+    // D is displayed and counted apart; A and C are the reusable rooms.
+    assert_eq!(inactive(&budget), ["c", "a"]);
+    assert_eq!(rooms(&budget, "alice"), ["a", "c", "d"]);
+    let diagnostics = budget.diagnostics();
+    assert_eq!(diagnostics.inactive_retained, 2);
+    assert!(diagnostics.foreground);
+    assert_eq!(diagnostics.evictions, 1, "B was evicted");
+    // A was still retained when reopened: one hit, four misses.
+    assert_eq!((diagnostics.hits, diagnostics.misses), (1, 4));
+    // Nothing but a committed open admits: B gets no API to refresh itself,
+    // and its absence from the retained set is what the SDK releases.
+    assert!(!recency(&budget).contains_key(&key("alice", "b")));
+}
+
+#[test]
+fn reopening_the_displayed_room_coalesces() {
+    let budget = RoomHistoryBudget::new(2);
+    budget.admit_foreground(&key("alice", "a"));
+    budget.admit_foreground(&key("alice", "a"));
+    budget.admit_foreground(&key("alice", "a"));
+    let diagnostics = budget.diagnostics();
+    assert_eq!(diagnostics.admissions, 1);
+    assert_eq!(diagnostics.inactive_retained, 0);
+}
+
+#[test]
+fn capacity_zero_keeps_only_the_displayed_room() {
+    let budget = RoomHistoryBudget::new(0);
+    budget.admit_foreground(&key("alice", "a"));
+    budget.admit_foreground(&key("alice", "b"));
+    assert!(inactive(&budget).is_empty());
+    assert_eq!(rooms(&budget, "alice"), ["b"]);
+    budget.clear_foreground(&AccountKey("@alice:example.invalid".to_owned()));
+    assert!(rooms(&budget, "alice").is_empty());
+    assert_eq!(budget.diagnostics().evictions, 2);
+}
+
+#[test]
+fn capacity_one_keeps_the_previous_room_only() {
+    let budget = RoomHistoryBudget::new(1);
+    for room in ["a", "b", "c"] {
+        budget.admit_foreground(&key("alice", room));
+    }
+    assert_eq!(inactive(&budget), ["b"]);
+}
+
+#[test]
+fn default_capacity_is_twenty_and_more_visits_stay_bounded() {
+    let budget = RoomHistoryBudget::default();
+    assert_eq!(budget.capacity(), 20);
+    for cycle in 0..3 {
+        for index in 0..45 {
+            budget.admit_foreground(&key("alice", &format!("r{index}")));
+        }
+        let diagnostics = budget.diagnostics();
+        assert_eq!(diagnostics.inactive_retained, 20, "cycle {cycle}");
+    }
+    // The 20 most recently departed rooms, most recent first.
+    let expected: Vec<String> = (24..44).rev().map(|index| format!("r{index}")).collect();
+    assert_eq!(inactive(&budget), expected);
+}
+
+#[test]
+fn lowering_evicts_now_and_raising_never_restores() {
+    let budget = RoomHistoryBudget::new(5);
+    for room in ["a", "b", "c", "d", "e", "f"] {
+        budget.admit_foreground(&key("alice", room));
+    }
+    assert_eq!(inactive(&budget), ["e", "d", "c", "b", "a"]);
+    let mut revision = budget.subscribe();
+    revision.borrow_and_update();
+    budget.set_capacity(2);
+    assert!(
+        revision.has_changed().unwrap(),
+        "a reduction is published now"
+    );
+    assert_eq!(inactive(&budget), ["e", "d"]);
+    budget.set_capacity(10);
+    assert_eq!(inactive(&budget), ["e", "d"], "no eager restore");
+    budget.set_capacity(10_000);
+    assert_eq!(budget.capacity(), 200, "the range is enforced in Rust");
+}
+
+#[test]
+fn accounts_share_one_budget_without_mixing_overlapping_room_ids() {
+    let budget = RoomHistoryBudget::new(2);
+    budget.admit_foreground(&key("alice", "shared"));
+    budget.admit_foreground(&key("bob", "shared"));
+    budget.admit_foreground(&key("bob", "other"));
+    // alice/shared and bob/shared are distinct entries of one budget.
+    assert_eq!(rooms(&budget, "alice"), ["shared"]);
+    assert_eq!(rooms(&budget, "bob"), ["other", "shared"]);
+    budget.admit_foreground(&key("alice", "third"));
+    // Two inactive total, independent of account count: alice/shared evicted.
+    assert_eq!(rooms(&budget, "alice"), ["third"]);
+    assert_eq!(budget.diagnostics().inactive_retained, 2);
+
+    budget.forget_account(&AccountKey("@bob:example.invalid".to_owned()));
+    assert!(rooms(&budget, "bob").is_empty());
+    assert_eq!(rooms(&budget, "alice"), ["third"]);
+}
+
+#[test]
+fn leaving_a_room_forgets_it() {
+    let budget = RoomHistoryBudget::new(3);
+    for room in ["a", "b", "c"] {
+        budget.admit_foreground(&key("alice", room));
+    }
+    budget.forget_room(&key("alice", "a"));
+    budget.forget_room(&key("alice", "c"));
+    assert_eq!(inactive(&budget), ["b"]);
+    assert!(!budget.diagnostics().foreground);
+}

@@ -773,6 +773,9 @@ pub struct TimelineManagerActor {
     pub(super) sync_deliveries: SyncDeliverySupervisor,
     /// #1146: focused SDK builds in flight, polled by the manager loop.
     pub(super) focused_builds: FocusedBuildSupervisor,
+    /// #2614: this account's view of the app-wide inactive room-history
+    /// budget and the bridge that applies it to the SDK event cache.
+    pub(super) room_history: super::room_history_budget::AccountRoomHistory,
     #[cfg(any(test, feature = "test-hooks"))]
     pub(super) test_session_available: bool,
 }
@@ -789,6 +792,9 @@ impl Drop for TimelineManagerActor {
         self.sync_deliveries.cancel_all();
         self.focused_builds.abort_all();
         self.global_send_completion_observer_future.take();
+        // #2614: logout, account removal and session replacement end this
+        // account's share of the app-wide room-history budget.
+        self.room_history.forget_account();
     }
 }
 
@@ -868,6 +874,9 @@ impl TimelineManagerActor {
             live_tail_refreshes: LiveTailRefreshCoordinator::new(),
             sync_deliveries: SyncDeliverySupervisor::default(),
             focused_builds: Default::default(),
+            room_history: super::room_history_budget::AccountRoomHistory::new(
+                super::room_history_budget::RoomHistoryBudget::global().clone(),
+            ),
             #[cfg(any(test, feature = "test-hooks"))]
             test_session_available: false,
         };
@@ -939,7 +948,7 @@ impl TimelineManagerActor {
             global_send_completion_observer_future,
             send_enqueue_workers: SendEnqueueWorkerSupervisor::new(terminal_ingress.clone()),
             read_workers: ReadWorkerSupervisor::matrix(
-                session,
+                Arc::clone(&session),
                 read_session_generation,
                 restored_read_state,
                 read_persistence,
@@ -983,9 +992,18 @@ impl TimelineManagerActor {
             live_tail_refreshes: LiveTailRefreshCoordinator::new(),
             sync_deliveries: SyncDeliverySupervisor::default(),
             focused_builds: Default::default(),
+            room_history: super::room_history_budget::AccountRoomHistory::new(
+                super::room_history_budget::RoomHistoryBudget::global().clone(),
+            ),
             #[cfg(any(test, feature = "test-hooks"))]
             test_session_available: false,
         };
+        let mut actor = actor;
+        // #2614: this client's event cache unloads room history the app-wide
+        // budget does not retain.
+        actor
+            .room_history
+            .bind(AccountKey(session.info.user_id.clone()), session.client());
         executor::spawn(actor.run());
         TimelineManagerHandle {
             tx,
@@ -1129,6 +1147,12 @@ impl TimelineManagerActor {
                     continue;
                 }
                 _ = mutation_settled.notified() => continue,
+                // #2614: a budget change (another account's open, a setting
+                // change) re-evaluates this account's retained rooms now.
+                _ = self.room_history.changed() => {
+                    self.room_history.reconcile();
+                    continue;
+                }
                 _ = self.cold_rooms.poll_cleanup() => continue,
                 (key, fence, permit) = super::cold_room::reserve_cold_room_probe(cold_probe) => {
                     self.send_cold_room_probe(key, fence, permit);

@@ -292,6 +292,11 @@ async fn run_history_crawl_page(
                             .run_backwards_once(batch_size as u16)
                             .await
                             .map_err(|_| ())?;
+                        // #2614: the page is persisted; an unretained room
+                        // must not keep it resident after the crawl settles.
+                        if let Some(cache) = room.client().event_cache() {
+                            let _ = cache.unload_unretained_room_histories().await;
+                        }
                         Ok::<_, ()>(CrawlPage {
                             cached,
                             events: page.events,

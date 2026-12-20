@@ -977,6 +977,9 @@ async fn duplicate_submission_routes_one_manager_enqueue_worker() {
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
         sync_deliveries: Default::default(),
         focused_builds: Default::default(),
+        room_history: crate::timeline::room_history_budget::AccountRoomHistory::new(
+            Default::default(),
+        ),
         test_session_available: true,
     };
     manager.send_enqueue_workers.tasks.push(Box::pin(async {
@@ -1468,6 +1471,9 @@ async fn shutdown_cleans_captured_room_keys_before_acknowledging() {
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
         sync_deliveries: Default::default(),
         focused_builds: Default::default(),
+        room_history: crate::timeline::room_history_budget::AccountRoomHistory::new(
+            Default::default(),
+        ),
         test_session_available: true,
     };
     let run = executor::spawn(async move { manager.run().await });
@@ -1574,6 +1580,9 @@ async fn manager_enqueue_worker_waits_for_reducer_acceptance_delivery() {
         live_tail_refreshes: LiveTailRefreshCoordinator::new(),
         sync_deliveries: Default::default(),
         focused_builds: Default::default(),
+        room_history: crate::timeline::room_history_budget::AccountRoomHistory::new(
+            Default::default(),
+        ),
         test_session_available: true,
     };
     let submission_id = SubmissionId::new("paused-admission");

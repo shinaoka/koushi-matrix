@@ -430,6 +430,7 @@ impl TimelineManagerActor {
             live_tail_refreshes: LiveTailRefreshCoordinator::new(),
             sync_deliveries: Default::default(),
             focused_builds: Default::default(),
+            room_history: super::room_history_budget::AccountRoomHistory::new(Default::default()),
             #[cfg(any(test, feature = "test-hooks"))]
             test_session_available: true,
         }
@@ -817,6 +818,15 @@ impl TimelineManagerActor {
         self.room_leave_states
             .insert(room_id.clone(), RoomLeaveState::PendingLeftObservation);
         self.session_subscribed_rooms.remove(&room_id);
+        // #2614: a left or declined room leaves the history budget now.
+        if let Some(session) = &self.session {
+            self.room_history
+                .budget()
+                .forget_room(&koushi_protocol::ids::TimelineKey::room(
+                    koushi_protocol::ids::AccountKey(session.info.user_id.clone()),
+                    room_id.as_str(),
+                ));
+        }
         record_residency_intent("room_left", cause.token(), 0, 1);
         self.quiesce_left_room_timelines(&room_id).await;
         self.reconcile_subscriptions(SubscriptionReconcileTrigger::RoomLeft)

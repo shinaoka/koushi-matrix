@@ -21,7 +21,7 @@ use koushi_protocol::event::{
 };
 use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
 use koushi_protocol::ids::{
-    RequestId, TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind,
+    AccountKey, RequestId, TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind,
 };
 use koushi_sdk::MatrixLiveTailRefreshOutcome as LiveTailRefreshOutcome;
 
@@ -909,6 +909,12 @@ impl TimelineManagerActor {
         .await;
         let Some(intent) = demand.room else {
             self.account_work.set_selected_room(None);
+            // #2614: no room displayed for this account any more.
+            if let Some(session) = &self.session {
+                self.room_history
+                    .budget()
+                    .clear_foreground(&AccountKey(session.info.user_id.clone()));
+            }
             return;
         };
         if intent.generation < self.last_navigation_projection_generation {
@@ -955,6 +961,12 @@ impl TimelineManagerActor {
         {
             handle.cancel_link_previews_after_commit();
         }
+        // #2614: only a user command carries a non-internal cause; startup
+        // restore, account switching and recovery replays use the internal
+        // connection and never admit a room to the history budget.
+        let user_initiated = intent.cause_request_id.connection_id
+            != super::manager::internal_timeline_request_id().connection_id;
+        let key = intent.key.clone();
         Box::pin(self.handle_committed_room_selection(
             intent.cause_request_id,
             intent.key,
@@ -962,6 +974,21 @@ impl TimelineManagerActor {
             false,
         ))
         .await;
+        if user_initiated && self.timelines.contains_key(&key) {
+            self.admit_room_history(&key);
+        }
+    }
+
+    /// #2614: a committed, displayed, user-initiated room open.
+    pub(super) fn admit_room_history(&mut self, key: &TimelineKey) {
+        let hit = self.room_history.budget().admit_foreground(key);
+        super::diagnostics::record_room_history_admission(
+            hit,
+            self.room_history.budget().diagnostics(),
+        );
+        self.room_history.reconcile();
+        // The room's event cache exists now; make sure its retain flag landed.
+        self.room_history.refresh_room(key.room_id());
     }
     pub(super) async fn handle_committed_room_selection(
         &mut self,
