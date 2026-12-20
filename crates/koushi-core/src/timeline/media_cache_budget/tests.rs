@@ -1324,3 +1324,48 @@ fn retired_session_epoch_refuses_later_acquisition() {
     let (zero, _) = registry.acquire_for_path(&path, 0, t0);
     assert!(zero.is_ok(), "epoch 0 is never fenced");
 }
+
+/// #2605 F1: the fence holds for every epoch retired within the memory bound
+/// even when retirements arrive fully out of order. Every epoch here is
+/// retired in descending order, so each one is the smallest value in the set
+/// when it is retired; once the set is full, a value-ordered eviction would
+/// drop the epoch it just fenced, and a snapshot published after it could
+/// still carry that epoch unfenced.
+#[test]
+fn out_of_order_retirements_keep_every_recent_fence() {
+    use super::{LeaseRegistry, MediaCacheLeaseError, RETIRED_EPOCH_MEMORY};
+
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let path = root.join("room-a").join("held.bin");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"payload").unwrap();
+    let t0 = std::time::Instant::now();
+    let mut registry = LeaseRegistry::default();
+
+    let total = 2 * RETIRED_EPOCH_MEMORY as u64;
+    let retired: Vec<u64> = (1..=total).rev().collect();
+    for (index, &epoch) in retired.iter().enumerate() {
+        registry.retire_session(epoch);
+        let (late, _) = registry.acquire_for_path(&path, epoch, t0);
+        assert_eq!(
+            late,
+            Err(MediaCacheLeaseError::InvalidOrExpired),
+            "retirement #{index} (epoch {epoch}) is fenced right after it retires"
+        );
+    }
+    let recent = &retired[retired.len() - RETIRED_EPOCH_MEMORY..];
+    for &epoch in recent {
+        let (late, _) = registry.acquire_for_path(&path, epoch, t0);
+        assert_eq!(
+            late,
+            Err(MediaCacheLeaseError::InvalidOrExpired),
+            "epoch {epoch} is among the last {RETIRED_EPOCH_MEMORY} retirements"
+        );
+    }
+    assert_eq!(registry.len(), 0, "no retired epoch re-entered the table");
+
+    // The least recently retired epoch is the one forgotten, whatever its value.
+    let (forgotten, _) = registry.acquire_for_path(&path, total, t0);
+    assert!(forgotten.is_ok(), "the first retirement aged out of memory");
+}

@@ -68,6 +68,8 @@ export function useDownloadedMediaHold(
     function report(status: DownloadedMediaHoldStatus): void {
       if (!released) setHold({ acquisition, status });
     }
+    // Required for correctness: this update forces the re-render in which the
+    // render-time read of activeAcquisition.current sees the new acquisition.
     report("pending");
     let leaseId: number | null = null;
     let renewTimer: ReturnType<typeof setInterval> | null = null;

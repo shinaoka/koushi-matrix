@@ -216,12 +216,17 @@ pub(super) struct LeaseRegistry {
     /// so a hold that still reads the old epoch must be refused here, under
     /// the same lock as the sweep, rather than by a snapshot recheck.
     retired_epochs: std::collections::BTreeSet<u64>,
+    /// Retirement order of `retired_epochs`, oldest first. Eviction follows
+    /// retirement order, not epoch value: statuses can retire epochs out of
+    /// order, and evicting the smallest value could drop the epoch that was
+    /// just retired before the snapshot with its successor is published.
+    retired_order: std::collections::VecDeque<u64>,
 }
 
-/// Bound on remembered retired epochs. Epochs are allocated monotonically, so
-/// the oldest is forgotten first; a hold carrying an epoch that old has had
-/// thousands of session changes to observe its own retirement.
-const RETIRED_EPOCH_MEMORY: usize = 4096;
+/// Bound on remembered retired epochs. The least recently retired epoch is
+/// forgotten first; a hold carrying it has had thousands of later
+/// retirements (each followed by a snapshot publication) to observe its own.
+pub(super) const RETIRED_EPOCH_MEMORY: usize = 4096;
 
 impl LeaseRegistry {
     pub(super) fn acquire_for_path(
@@ -307,9 +312,16 @@ impl LeaseRegistry {
     /// placeholder and is never fenced.
     pub(super) fn retire_session(&mut self, session_epoch: u64) -> Vec<Lease> {
         if session_epoch != 0 {
-            self.retired_epochs.insert(session_epoch);
-            while self.retired_epochs.len() > RETIRED_EPOCH_MEMORY {
-                self.retired_epochs.pop_first();
+            if !self.retired_epochs.insert(session_epoch) {
+                // A repeated retirement refreshes the fence: it must outlive
+                // the publication that follows this retirement too.
+                self.retired_order.retain(|epoch| *epoch != session_epoch);
+            }
+            self.retired_order.push_back(session_epoch);
+            while self.retired_order.len() > RETIRED_EPOCH_MEMORY {
+                if let Some(oldest) = self.retired_order.pop_front() {
+                    self.retired_epochs.remove(&oldest);
+                }
             }
         }
         self.release_session(session_epoch)
