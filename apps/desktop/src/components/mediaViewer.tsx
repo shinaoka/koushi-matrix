@@ -268,6 +268,7 @@ function ViewerVideo({ src, label }: { src: string; label: string }) {
     <video
       ref={videoRef}
       className="media-viewer-video"
+      // media-boundary: explicit viewer video, source held by the selection-scoped download hold.
       src={src}
       aria-label={label}
       controls
@@ -357,6 +358,7 @@ export function MediaViewer({
   // The protocol mints one URL per ready download, whatever the kind.
   const readyUrl =
     download?.kind === "ready"
+      // media-boundary: explicit viewer source for the selected, held download only.
       ? mediaSourceUrl(download.source_ref, readyMimeType)
       : null;
   // #2509/#2605: the viewer can outlive the row that pinned this file, and its
@@ -771,6 +773,7 @@ export function MediaViewer({
                 className="media-viewer-image"
                 src={sourceUrl}
                 stillSrc={
+                  // media-boundary: reduced-motion still of the selected, held download.
                   download?.kind === "ready" ? mediaStillSourceUrl(download.source_ref) : null
                 }
                 alt={label}
@@ -789,6 +792,7 @@ export function MediaViewer({
               <img
                 ref={imageRef}
                 className="media-viewer-image"
+                // media-boundary: explicit viewer image of the selected, held download.
                 src={sourceUrl}
                 alt={label}
                 draggable={false}
@@ -883,6 +887,7 @@ export function MediaViewer({
                 }
                 void saveMediaSource(
                   download.source_ref,
+                  // media-boundary: explicit user save of the selected download.
                   mediaSourceUrl(download.source_ref, download.mime_type ?? item.mimetype),
                   item.filename,
                   item.saveName,

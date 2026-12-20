@@ -80,3 +80,69 @@ test("rejects cache-to-source helpers and direct automatic fetch calls in unrevi
   );
   assert.equal(violations.length, 3);
 });
+
+test("aliasing a forbidden function counts like calling it", () => {
+  const source = `
+    import { mediaSourceUrl as toUrl } from "../backend/linkMediaRuntime";
+    export function AliasLeaf({ rt, mxc }: any) {
+      const f = rt.requestThumbnail;
+      const { downloadMedia } = rt;
+      const g = rt["fetchRemoteGifMedia"];
+      useEffect(() => schedule(rt.requestReplyQuoteThumbnail), []);
+      return <Child load={downloadMedia} url={toUrl(mxc)} />;
+    }
+  `;
+  const violations = findMediaAttachmentViolations(
+    source,
+    "apps/desktop/src/components/timeline/AliasLeaf.tsx"
+  );
+  const messages = violations.map((v) => v.message).join("\n");
+  for (const name of [
+    "mediaSourceUrl",
+    "requestThumbnail",
+    "downloadMedia",
+    "fetchRemoteGifMedia",
+    "requestReplyQuoteThumbnail"
+  ]) {
+    assert.ok(messages.includes(`'${name}'`), `${name} alias is reported`);
+  }
+});
+
+test("type members, method definitions and plain imports are not references", () => {
+  const source = `
+    import { mediaSourceUrl } from "../backend/linkMediaRuntime";
+    interface Port { requestThumbnail(mxc: string): void; downloadMedia: () => void }
+    class Client { async fetchRemoteGifMedia(url: string) { return url; } }
+    const fallback = { downloadMedia: async () => undefined };
+  `;
+  assert.deepEqual(
+    findMediaAttachmentViolations(source, "apps/desktop/src/components/timeline/Types.tsx"),
+    []
+  );
+});
+
+test("coordinator roots are scanned and need a reviewed annotation per access", () => {
+  const file = "apps/desktop/src/components/TimelineView.tsx";
+  const unannotated = `
+    export function TimelineView({ transport }: any) {
+      transport.downloadMedia("!r", "$e");
+      return <img src={x} />;
+    }
+  `;
+  const violations = findMediaAttachmentViolations(unannotated, file);
+  assert.equal(violations.length, 2, "a coordinator is no longer exempt as a whole");
+
+  const annotated = `
+    export function TimelineView({ transport }: any) {
+      // media-boundary: explicit user download.
+      transport.downloadMedia("!r", "$e");
+      return (
+        <img
+          // media-boundary: granted visible slot only.
+          src={x}
+        />
+      );
+    }
+  `;
+  assert.deepEqual(findMediaAttachmentViolations(annotated, file), []);
+});

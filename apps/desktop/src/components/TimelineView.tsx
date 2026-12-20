@@ -861,6 +861,7 @@ export const TimelineView = memo(function TimelineView({
         return;
       }
       setPendingQuotedMediaViewer(quote);
+      // media-boundary: explicit user open of a quoted media item (viewer consumer).
       void transport.downloadMedia(roomId, quote.event_id, timelineKey).catch(() => {
         setPendingQuotedMediaViewer(null);
       });
@@ -2905,6 +2906,7 @@ export const TimelineView = memo(function TimelineView({
     previewRequests.replace(active, (id) => {
       const state = mediaDownloads[id]?.kind;
       if (state === "ready" || state === "pending") return undefined;
+      // media-boundary: no-port fallback only (displayDemandPort absent): visible inline/file slots, replaced per visible set.
       return transport.downloadMedia(roomId, id);
     });
   }, [mediaDownloads, roomId, displaySlots, displayDemandPort, transport, previewRequests]);
@@ -2948,6 +2950,7 @@ export const TimelineView = memo(function TimelineView({
       .map((slot) => slot.sourceEventId)
       .filter((id) => (replyQuoteThumbnails[id]?.kind ?? "notRequested") === "notRequested");
     quoteRequests.replace(needed, (id) =>
+      // media-boundary: no-port fallback only (displayDemandPort absent): visible quote slots, replaced per visible set.
       transport.requestReplyQuoteThumbnail?.(roomId, id, timelineKey)
     );
   }, [displayDemandPort, quoteRequests, replyQuoteThumbnails, roomId, timelineKey, transport, displaySlots]);
@@ -5261,6 +5264,7 @@ export const TimelineView = memo(function TimelineView({
           downloadState={mediaDownloads[launchedGalleryItem.event_id]}
           canDownload
           onDownload={() => {
+            // media-boundary: explicit user download from the launched gallery item.
             void transport
               .downloadMedia(roomId, launchedGalleryItem.event_id, timelineKey)
               .catch(() => undefined);
@@ -5290,6 +5294,7 @@ export const TimelineView = memo(function TimelineView({
             }
           }}
           onRequestDownload={(eventId) => {
+            // media-boundary: explicit viewer request for the selected item only (no neighbour prefetch).
             void transport.downloadMedia(roomId, eventId, timelineKey).catch(() => undefined);
           }}
           actionsFor={mediaViewerActionsFor}

@@ -338,6 +338,7 @@ function RoomMediaGallery({
           (!displayDemandPort || Boolean(permittedSlot));
         const previewUrl =
           canRenderPreview && readySource
+            // media-boundary: gallery tile source, only for a visible tile granted by the gallery display view.
             ? mediaSourceUrl(
                 readySource.source_ref,
                 readySource.mime_type ?? item.media.mimetype
@@ -362,6 +363,7 @@ function RoomMediaGallery({
             {previewUrl ? (
               <img
                 className="room-media-gallery-preview"
+                // media-boundary: renders the granted previewUrl above; null when not granted.
                 src={previewUrl}
                 alt={label}
                 loading="lazy"
@@ -635,6 +637,7 @@ function PinnedEventsList({
           );
           const avatarSource =
             profile?.avatar?.thumbnail.kind === "ready"
+              // media-boundary: pinned-events popover sender avatar from the profile projection; popover-lifetime consumer.
               ? renderableThumbnailSourceUrl(profile.avatar.thumbnail.source_ref)
               : null;
           return (

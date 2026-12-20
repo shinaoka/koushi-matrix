@@ -17,7 +17,10 @@
  * - inline CSS `url(...)` styles, and
  * - `URL.createObjectURL`
  * are confined strictly to reviewed display-demand attachment adapters or
- * documented explicit-consumer exceptions.
+ * documented explicit-consumer exceptions. A reference that aliases one of
+ * those functions (`const f = rt.requestThumbnail`, destructuring, imports)
+ * counts like a call. The coordinator roots are scanned too: each access in
+ * them needs a reviewed `media-boundary:` annotation.
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -33,10 +36,6 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * Every entry names its owner and the automated test proving release/cleanup.
  */
 export const APPROVED_MEDIA_ADAPTERS = new Map([
-  [
-    "apps/desktop/src/components/TimelineView.tsx",
-    "Pane display-demand coordinator + explicit viewer handle lifecycle (TimelineView.media.test.tsx, timeline-demand-bounds.spec.ts)"
-  ],
   [
     "apps/desktop/src/components/timeline/TimelineMedia.tsx",
     "Display-demand inline/sticker/file slot attachment adapter (TimelineView.media.test.tsx, timeline-resource-lifetime.spec.ts)"
@@ -64,14 +63,6 @@ export const APPROVED_MEDIA_ADAPTERS = new Map([
   [
     "apps/desktop/src/components/timeline/pdfThumbnailQueue.ts",
     "Display-demand bounded PDF thumbnail object-URL adapter, revoked once on visible exit (pdfThumbnailQueue.test.ts)"
-  ],
-  [
-    "apps/desktop/src/components/mediaLists.tsx",
-    "Gallery-surface display-demand view owner (RoomMediaGallery) for visible tiles only (mediaOwnershipReproduction2605.test.tsx, mediaLists.test.tsx)"
-  ],
-  [
-    "apps/desktop/src/components/mediaViewer.tsx",
-    "Explicit full-screen media viewer with selection-scoped hold and zero neighbour prefetch (mediaViewer.test.tsx, mediaOwnershipReproduction2605.test.tsx)"
   ],
   [
     "apps/desktop/src/components/CustomEmojiImage.tsx",
@@ -127,6 +118,29 @@ export const APPROVED_MEDIA_ADAPTERS = new Map([
   ]
 ]);
 
+/**
+ * Coordinator modules: their own contents ARE scanned. Each media access in
+ * them must carry a reviewed `media-boundary:` comment (same line or the
+ * comment lines directly above it) naming why it is an attachment adapter or
+ * explicit consumer; any unannotated access is a violation (#2605 review).
+ */
+export const ANNOTATED_MEDIA_COORDINATORS = new Map([
+  [
+    "apps/desktop/src/components/TimelineView.tsx",
+    "Pane display-demand coordinator + explicit viewer handle lifecycle (TimelineView.media.test.tsx, timeline-demand-bounds.spec.ts)"
+  ],
+  [
+    "apps/desktop/src/components/mediaLists.tsx",
+    "Gallery-surface display-demand view owner (RoomMediaGallery) for visible tiles only (mediaOwnershipReproduction2605.test.tsx, mediaLists.test.tsx)"
+  ],
+  [
+    "apps/desktop/src/components/mediaViewer.tsx",
+    "Explicit full-screen media viewer with selection-scoped hold and zero neighbour prefetch (mediaViewer.test.tsx, mediaOwnershipReproduction2605.test.tsx)"
+  ],
+]);
+
+export const MEDIA_BOUNDARY_ANNOTATION = "media-boundary:";
+
 const FORBIDDEN_CALL_NAMES = new Set([
   "fetchRemoteGifMedia",
   "requestThumbnail",
@@ -145,6 +159,28 @@ const MEDIA_JSX_ATTRS = new Map([
   ["audio", new Set(["src"])]
 ]);
 
+/** A member or function name being defined (a type member, a method, an
+ * object-literal key or a function declaration), not a value reference. */
+function isDefinitionName(node) {
+  const parent = node.parent;
+  return (
+    (ts.isPropertySignature(parent) ||
+      ts.isMethodSignature(parent) ||
+      ts.isMethodDeclaration(parent) ||
+      ts.isPropertyDeclaration(parent) ||
+      ts.isPropertyAssignment(parent) ||
+      ts.isFunctionDeclaration(parent)) &&
+    parent.name === node
+  );
+}
+
+/** `import { mediaSourceUrl }` keeps the name, so every call stays visible to
+ * the call check; a renaming import (`as f`) is an alias and is reported. */
+function isPlainImport(node) {
+  const parent = node.parent;
+  return ts.isImportSpecifier(parent) && parent.propertyName === undefined;
+}
+
 function scriptKindFor(fileName) {
   return fileName.endsWith(".tsx") || fileName.endsWith(".jsx")
     ? ts.ScriptKind.TSX
@@ -156,11 +192,17 @@ function scriptKindFor(fileName) {
  * helpers, store cache reads, unguarded DOM media attributes, inline CSS
  * `url(...)`, or `URL.createObjectURL`.
  */
-export function findMediaAttachmentViolations(sourceText, fileName, approved = APPROVED_MEDIA_ADAPTERS) {
+export function findMediaAttachmentViolations(
+  sourceText,
+  fileName,
+  approved = APPROVED_MEDIA_ADAPTERS,
+  coordinators = ANNOTATED_MEDIA_COORDINATORS
+) {
   const normalized = fileName.replaceAll("\\", "/");
   if (approved.has(normalized)) {
     return [];
   }
+  const requireAnnotation = coordinators.has(normalized);
 
   const sourceFile = ts.createSourceFile(
     normalized,
@@ -170,9 +212,29 @@ export function findMediaAttachmentViolations(sourceText, fileName, approved = A
     scriptKindFor(normalized)
   );
   const violations = [];
+  const reported = new Set();
+  const lines = sourceText.split(/\r?\n/);
+
+  // A coordinator access is approved by a `media-boundary:` comment on its
+  // own line or on the contiguous comment lines directly above it.
+  function annotated(line) {
+    if (lines[line]?.includes(MEDIA_BOUNDARY_ANNOTATION)) return true;
+    for (let index = line - 1; index >= 0; index -= 1) {
+      const text = lines[index].trim();
+      if (!(text.startsWith("//") || text.startsWith("*") || text.startsWith("/*") || text.startsWith("{/*"))) {
+        return false;
+      }
+      if (text.includes(MEDIA_BOUNDARY_ANNOTATION)) return true;
+    }
+    return false;
+  }
 
   function add(node, message) {
-    const location = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+    const start = node.getStart(sourceFile);
+    if (reported.has(start)) return;
+    reported.add(start);
+    const location = sourceFile.getLineAndCharacterOfPosition(start);
+    if (requireAnnotation && annotated(location.line)) return;
     violations.push({
       file: normalized,
       line: location.line + 1,
@@ -182,6 +244,38 @@ export function findMediaAttachmentViolations(sourceText, fileName, approved = A
   }
 
   function visit(node) {
+    // 0. References that alias a forbidden function past the call check:
+    //    `const f = rt.requestThumbnail`, `rt["downloadMedia"]`,
+    //    `const { requestThumbnail } = rt`, `import { mediaSourceUrl }`,
+    //    or passing it on as a value. Type member names are not references.
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      FORBIDDEN_CALL_NAMES.has(node.name.text) &&
+      !(ts.isCallExpression(node.parent) && node.parent.expression === node)
+    ) {
+      add(node, `reference to '${node.name.text}' is confined to reviewed media attachment adapters`);
+    }
+    if (
+      ts.isElementAccessExpression(node) &&
+      ts.isStringLiteralLike(node.argumentExpression) &&
+      FORBIDDEN_CALL_NAMES.has(node.argumentExpression.text)
+    ) {
+      add(
+        node,
+        `reference to '${node.argumentExpression.text}' is confined to reviewed media attachment adapters`
+      );
+    }
+    if (
+      ts.isIdentifier(node) &&
+      FORBIDDEN_CALL_NAMES.has(node.text) &&
+      !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
+      !(ts.isCallExpression(node.parent) && node.parent.expression === node) &&
+      !isDefinitionName(node) &&
+      !isPlainImport(node)
+    ) {
+      add(node, `reference to '${node.text}' is confined to reviewed media attachment adapters`);
+    }
+
     // 1. Forbidden call expressions (direct fetch, cache-to-source helpers, URL.createObjectURL)
     if (ts.isCallExpression(node)) {
       const expr = node.expression;
