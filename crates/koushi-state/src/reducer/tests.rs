@@ -2166,12 +2166,14 @@ fn repro_2605_image_pack_thumbnail_metadata_has_no_matching_eviction() {
     );
 }
 
-/// Investigation row "Shared caches" (#2605): the GIF metadata cap (128) is
-/// enforced only in the reducer, separately from the renderable-thumbnail
-/// byte cache; evicting metadata does not touch bytes and evicting bytes does
-/// not clear this `Ready` record.
+/// Investigation row "Shared caches" (#2605): the reducer bounds GIF metadata
+/// by its own 128-entry cap, evicting by insertion order. This test covers only
+/// the reducer side; that the byte cache evicts independently and a `Ready`
+/// record outlives its bytes is `renderable_thumbnail/tests.rs`
+/// `repro_2605_ready_gif_metadata_outlives_its_evicted_bytes` in koushi-core.
 #[test]
-fn repro_2605_gif_metadata_cap_is_separate_from_the_byte_cache() {
+fn repro_2605_gif_metadata_reducer_caps_itself_at_128_entries() {
+    assert_eq!(crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES, 128);
     let mut state = ready_state();
     state.settings.values.gif_picker.enabled = true;
     for index in 0..=crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES {

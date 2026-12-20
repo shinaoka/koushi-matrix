@@ -1040,3 +1040,19 @@ fn repro_2605_live_lease_expires_at_the_age_cap_without_renewal() {
         "current behavior: the live reader's lease is dropped at 30 min"
     );
 }
+
+/// #2605 stage-0 contract: the unpinned disk target, the minimum residency
+/// and the platform lease bounds the frozen table quotes.
+#[test]
+fn repro_2605_disk_target_residency_and_lease_caps_are_the_frozen_values() {
+    assert_eq!(super::MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES, 512 * 1024 * 1024);
+    assert_eq!(
+        super::MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY,
+        Duration::from_secs(300)
+    );
+    assert_eq!(super::MEDIA_CACHE_LEASE_MAX_COUNT, 64);
+    assert_eq!(
+        super::MEDIA_CACHE_LEASE_MAX_AGE,
+        Duration::from_secs(30 * 60)
+    );
+}

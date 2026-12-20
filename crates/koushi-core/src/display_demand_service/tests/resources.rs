@@ -328,3 +328,26 @@ fn repro_2605_quote_grant_skips_generic_display_revalidation() {
     );
     assert_eq!(h.core.ledger().counts().live_grants, 1);
 }
+
+/// #2605 stage-0 contract: the display-demand caps the frozen table quotes,
+/// including the 4 MiB automatic-preview entry rule a provider-GIF purpose
+/// must not inherit (provider GIFs keep their 8 MiB cache class).
+#[test]
+fn repro_2605_display_demand_caps_are_the_frozen_values() {
+    use crate::display_demand::{
+        DISPLAY_PINNED_BYTES_MAX, DISPLAY_PREVIEW_ENTRY_MAX_BYTES, DISPLAY_TASKS_ACTIVE_MAX,
+        DISPLAY_TASKS_UNSETTLED_MAX, TIMELINE_DEMAND_SET_ENTRIES_MAX, TIMELINE_DEMAND_VIEWS_MAX,
+    };
+    const MIB: u64 = 1024 * 1024;
+    assert_eq!(TIMELINE_DEMAND_VIEWS_MAX, 8);
+    assert_eq!(TIMELINE_DEMAND_SET_ENTRIES_MAX, 256);
+    assert_eq!(DISPLAY_TASKS_ACTIVE_MAX, 6);
+    assert_eq!(DISPLAY_TASKS_UNSETTLED_MAX, 16);
+    assert_eq!(DISPLAY_PINNED_BYTES_MAX, 256 * MIB);
+    assert_eq!(DISPLAY_PREVIEW_ENTRY_MAX_BYTES, 4 * MIB);
+    assert!(
+        crate::renderable_thumbnail::MAX_GIF_REMOTE_ENTRY_BYTES as u64
+            > DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
+        "a valid provider GIF can exceed the generic preview entry rule"
+    );
+}

@@ -1024,3 +1024,36 @@ fn repro_2605_ready_gif_metadata_outlives_its_evicted_bytes() {
     );
     clear_renderable_thumbnail_cache();
 }
+
+/// #2605 stage-0 contract: the per-kind renderable-thumbnail caps the frozen
+/// table quotes (entries / total bytes / bytes per entry), and the 96 MiB
+/// independent lease charge.
+#[test]
+fn repro_2605_per_kind_thumbnail_caps_are_the_frozen_values() {
+    const MIB: usize = 1024 * 1024;
+    let caps = |kind: RenderableThumbnailKind| {
+        let budget = kind.budget();
+        (
+            budget.max_entries,
+            budget.max_total_bytes,
+            budget.max_entry_bytes,
+        )
+    };
+    assert_eq!(
+        caps(RenderableThumbnailKind::Avatar),
+        (256, 8 * MIB, 256 * 1024)
+    );
+    assert_eq!(
+        caps(RenderableThumbnailKind::LinkPreview),
+        (256, 32 * MIB, 32 * MIB)
+    );
+    assert_eq!(
+        caps(RenderableThumbnailKind::ImagePack),
+        (256, 16 * MIB, 2 * MIB)
+    );
+    assert_eq!(
+        caps(RenderableThumbnailKind::GifRemote),
+        (128, 24 * MIB, 8 * MIB)
+    );
+    assert_eq!(MAX_THUMBNAIL_LEASE_BYTES, 96 * MIB);
+}
