@@ -2620,6 +2620,8 @@ impl TimelineActor {
             },
             || {},
         );
+        drop(lease);
+        self.sweep_reply_quotes_after_projection().await;
         self.publish_sender_device_window();
     }
     async fn resync_send_queue_statuses(&mut self) {

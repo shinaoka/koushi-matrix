@@ -1166,3 +1166,68 @@ fn a_release_with_a_waiting_ticket_and_an_interim_registration_drops_a_late_comp
     assert_eq!(marks.len(), 0);
     assert!(!marks.take_completion_to_drop("$img", &[], &interim));
 }
+
+/// Regression (#2567): a resident original media row is a consumer for both
+/// kept-quote cleanup (`sweep_kept_for_interim`, `take_completion_to_drop`,
+/// `on_release`) and pin retention (`retain_for_consumers`).
+#[test]
+fn original_media_row_alone_preserves_kept_quote_and_pin() {
+    use super::super::media_cache_budget::MediaCachePin;
+    use super::{MediaCachePins, ReplyQuoteReleaseAction, ReplyQuoteReleaseMarks};
+
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let preview = data_dir.path().join("quoted.bin");
+    std::fs::write(&preview, b"png").expect("preview");
+
+    let original_only = vec![timeline_media_item(
+        "$img",
+        "@alice:example.invalid",
+        None,
+        1,
+        "photo.png",
+        TimelineMediaKind::Image,
+    )];
+    let reply_and_original = vec![original_only[0].clone(), quoting_row("$reply", "$img")];
+    let no_jobs: std::collections::HashMap<String, ()> = Default::default();
+
+    let mut marks = ReplyQuoteReleaseMarks::default();
+    let mut pins = MediaCachePins::default();
+    pins.hold("$img", MediaCachePin::acquire(&preview));
+    let mut interim = std::collections::HashSet::from(["$img".to_owned()]);
+
+    // Release consumes interim registration while the reply row is resident.
+    assert_eq!(
+        marks.on_release("$img", false, &reply_and_original, &mut interim),
+        ReplyQuoteReleaseAction::KeepForInterim
+    );
+    assert!(interim.is_empty());
+
+    // Reply leaves; only the original media row remains (no interim, no jobs).
+    assert!(
+        marks
+            .sweep_kept_for_interim(&original_only, &interim, &no_jobs)
+            .is_empty()
+    );
+    assert!(marks.is_kept_for_interim("$img"));
+    pins.retain_for_consumers(&original_only, &interim, &no_jobs);
+    assert!(pins.is_holding("$img"));
+    assert!(!marks.take_completion_to_drop("$img", &original_only, &interim));
+
+    // Release arriving after the reply left still keeps while original stays.
+    let mut marks_late_release = ReplyQuoteReleaseMarks::default();
+    let mut interim_late = std::collections::HashSet::from(["$img".to_owned()]);
+    assert_eq!(
+        marks_late_release.on_release("$img", false, &original_only, &mut interim_late),
+        ReplyQuoteReleaseAction::KeepForInterim
+    );
+
+    // Once the original media row is redacted (no media) or evicted, both clear.
+    let redacted_original = vec![timeline_item("$img", None, "@alice:example.invalid", false)];
+    assert_eq!(
+        marks.sweep_kept_for_interim(&redacted_original, &interim, &no_jobs),
+        vec!["$img".to_owned()]
+    );
+    pins.retain_for_consumers(&redacted_original, &interim, &no_jobs);
+    assert!(!pins.is_holding("$img"));
+    assert_eq!(marks.len(), 0);
+}
