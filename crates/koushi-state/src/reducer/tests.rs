@@ -2139,3 +2139,62 @@ fn subspaces_on_the_flat_rail_sort_by_their_own_order() {
 
 #[path = "tests/room_mark_all_as_read.rs"]
 mod room_mark_all_as_read;
+
+/// Investigation row "Shared caches" (#2605): image-pack thumbnail metadata
+/// is inserted by MXC with no matching eviction bound here.
+#[test]
+fn repro_2605_image_pack_thumbnail_metadata_has_no_matching_eviction() {
+    let mut state = ready_state();
+    for index in 0..300u64 {
+        reduce(
+            &mut state,
+            AppAction::ImagePackThumbnailUpdated {
+                mxc_uri: format!("mxc://example.invalid/pack-{index}"),
+                thumbnail: AvatarThumbnailState::Ready {
+                    source_ref: format!("image-pack/{index:016x}"),
+                    width: None,
+                    height: None,
+                    mime_type: None,
+                },
+            },
+        );
+    }
+    assert_eq!(
+        state.image_packs.thumbnails.len(),
+        300,
+        "current behavior: metadata grows without a 256-entry matching eviction"
+    );
+}
+
+/// Investigation row "Shared caches" (#2605): the reducer bounds GIF metadata
+/// by its own 128-entry cap, evicting by insertion order. This test covers only
+/// the reducer side; that the byte cache evicts independently and a `Ready`
+/// record outlives its bytes is `renderable_thumbnail/tests.rs`
+/// `repro_2605_ready_gif_metadata_outlives_its_evicted_bytes` in koushi-core.
+#[test]
+fn repro_2605_gif_metadata_reducer_caps_itself_at_128_entries() {
+    assert_eq!(crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES, 128);
+    let mut state = ready_state();
+    state.settings.values.gif_picker.enabled = true;
+    for index in 0..=crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES {
+        reduce(
+            &mut state,
+            AppAction::GifRemoteMediaUpdated {
+                url: format!("https://provider.example.invalid/gif-{index}.gif"),
+                media_state: crate::GifRemoteMediaState::Pending,
+            },
+        );
+    }
+    assert_eq!(
+        state.gif_picker.media_cache.len(),
+        crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES,
+        "the reducer caps metadata at 128 entries on its own"
+    );
+    assert!(
+        !state
+            .gif_picker
+            .media_cache
+            .contains_key("https://provider.example.invalid/gif-0.gif"),
+        "the oldest metadata entry was evicted by insertion order"
+    );
+}

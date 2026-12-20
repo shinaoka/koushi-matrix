@@ -967,3 +967,300 @@ fn display_pins_keep_the_uri_resolvable_only_until_the_last_release() {
     assert!(cache.get(key).is_none());
     assert_eq!(*cache.lease_bytes.lock().unwrap(), 0);
 }
+
+/// Investigation row "Shared caches" (#2605): GIF metadata (`Ready` in
+/// `AppState`) is separate from the bounded byte cache. A `Ready` record can
+/// outlive its evicted bytes: the byte cache drops the oldest GIF after its
+/// 128-entry cap while the reducer keeps the `Ready` record.
+#[test]
+fn repro_2605_ready_gif_metadata_outlives_its_evicted_bytes() {
+    let _guard = cache_test_lock();
+    clear_renderable_thumbnail_cache();
+
+    let url = "https://provider.example.invalid/repro-2605.gif";
+    let ready = store_renderable_thumbnail(
+        RenderableThumbnailKind::GifRemote,
+        url,
+        b"gif-bytes".to_vec(),
+    )
+    .expect("gif bytes fit the 8 MiB entry cap");
+    let AvatarThumbnailState::Ready { source_ref, .. } = ready.clone() else {
+        panic!("expected a ready thumbnail");
+    };
+
+    let mut state = koushi_state::AppState::default();
+    state.settings.values.gif_picker.enabled = true;
+    koushi_state::reduce(
+        &mut state,
+        koushi_state::AppAction::GifRemoteMediaUpdated {
+            url: url.to_owned(),
+            media_state: koushi_state::GifRemoteMediaState::Ready {
+                source_ref: source_ref.clone(),
+                width: Some(1),
+                height: Some(1),
+                byte_count: 9,
+            },
+        },
+    );
+    for index in 0..=128 {
+        store_renderable_thumbnail(
+            RenderableThumbnailKind::GifRemote,
+            &format!("https://provider.example.invalid/churn-{index}.gif"),
+            vec![1; 8],
+        )
+        .expect("churn entry fits");
+    }
+
+    assert!(
+        lookup_renderable_thumbnail(&source_ref).is_none(),
+        "current behavior: byte cache eviction removed the original GIF bytes"
+    );
+    assert!(
+        matches!(
+            state.gif_picker.media_cache.get(url),
+            Some(koushi_state::GifRemoteMediaState::Ready { .. })
+        ),
+        "current behavior: the reducer's Ready record survived the byte eviction"
+    );
+    clear_renderable_thumbnail_cache();
+}
+
+/// Build a structurally valid 2-frame 2x2 animated GIF89a of exact byte length
+/// `target_bytes` by inserting a spec-compliant GIF89a comment extension
+/// (`0x21 0xFE`, 255-byte sub-blocks, `0x00`) right before the `0x3B` trailer.
+fn valid_animated_gif_of_len(target_bytes: usize) -> Vec<u8> {
+    let prefix: &[u8] = &[
+        // Header: GIF89a
+        b'G', b'I', b'F', b'8', b'9', b'a',
+        // Logical Screen Descriptor: 2x2, GCT flag=1 (2 colors), bg=0, aspect=0
+        0x02, 0x00, 0x02, 0x00, 0x80, 0x00, 0x00,
+        // Global Color Table: color 0 = red, color 1 = blue
+        0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF,
+        // Application Extension: NETSCAPE2.0 (infinite loop)
+        0x21, 0xFF, 0x0B, b'N', b'E', b'T', b'S', b'C', b'A', b'P', b'E', b'2', b'.', b'0', 0x03,
+        0x01, 0x00, 0x00, 0x00, // Graphic Control Extension for Frame 0
+        0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00, // Image Descriptor Frame 0: 2x2
+        0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00,
+        // LZW min code size = 2, data sub-block, terminator
+        0x02, 0x02, 0x44, 0x01, 0x00, // Graphic Control Extension for Frame 1
+        0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00, // Image Descriptor Frame 1: 2x2
+        0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00,
+        // LZW min code size = 2, data sub-block, terminator
+        0x02, 0x02, 0x4C, 0x01, 0x00,
+    ];
+    // Comment extension framing ([0x21, 0xFE] + sub-blocks + [0x00]) + trailer ([0x3B]).
+    let min_bytes = prefix.len() + 2 + 1 + 1;
+    assert!(target_bytes >= min_bytes);
+    let mut rem = target_bytes - min_bytes;
+    assert_ne!(rem, 1, "a single byte cannot form a GIF sub-block");
+
+    let mut out = Vec::with_capacity(target_bytes);
+    out.extend_from_slice(prefix);
+    out.extend_from_slice(&[0x21, 0xFE]);
+    while rem > 0 {
+        let payload = if rem > 256 {
+            if rem - 256 == 1 { 254 } else { 255 }
+        } else {
+            rem - 1
+        };
+        out.push(payload as u8);
+        out.resize(out.len() + payload, 0);
+        rem -= payload + 1;
+    }
+    out.push(0x00);
+    out.push(0x3B);
+    assert_eq!(out.len(), target_bytes);
+    out
+}
+
+/// #2605 stage-0 contract (4 MiB preview rule vs. 8 MiB provider-GIF class):
+/// a valid animated provider GIF over 4 MiB (~5 MiB) is admitted as `Ready`
+/// and display-pinnable in `RenderableThumbnailKind::GifRemote`, while the
+/// exact same byte length is refused as `SettledReason::TooLarge` by the
+/// display ledger's 4 MiB `DISPLAY_PREVIEW_ENTRY_MAX_BYTES` rule. A valid GIF
+/// one byte above the 8 MiB `GifRemote` cap gets the typed `TooLarge` refusal.
+#[test]
+fn repro_2605_valid_provider_gif_over_4_mib_is_admitted_and_refused_above_8_mib() {
+    use crate::display_demand::{
+        AttachmentId, ConnectionId, DISPLAY_PREVIEW_ENTRY_MAX_BYTES, DemandEffect, DemandEntry,
+        DemandSourceValidator, DisplayDemandLedger, DisplayPurpose, MediaFacts, PaneId,
+        SettledReason, SlotKey, SourceValidity, SourceVersion, TaskOutcome, ViewScope,
+    };
+    use koushi_protocol::{AccountKey, TimelineKey};
+    use std::time::Duration;
+
+    struct AlwaysValid;
+    impl DemandSourceValidator for AlwaysValid {
+        fn validate_entry(&self, _: &TimelineKey, _: &str, _: &SourceVersion) -> SourceValidity {
+            SourceValidity::Valid
+        }
+
+        fn validate_open(&self, _: &SourceVersion) -> SourceValidity {
+            SourceValidity::Valid
+        }
+
+        fn media_facts(&self, _: &SourceVersion) -> MediaFacts {
+            MediaFacts::default()
+        }
+    }
+
+    let _guard = cache_test_lock();
+    clear_renderable_thumbnail_cache();
+
+    const FIVE_MIB: usize = 5 * 1024 * 1024;
+    let gif = valid_animated_gif_of_len(FIVE_MIB);
+    assert!(
+        (gif.len() as u64) > DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
+        "test fixture must exceed the 4 MiB automatic preview cap"
+    );
+    assert!(
+        gif.len() <= MAX_GIF_REMOTE_ENTRY_BYTES,
+        "test fixture must fit inside the 8 MiB GifRemote entry cap"
+    );
+    assert_eq!(
+        koushi_media::image_kind(&gif).map(|kind| kind.mime_type),
+        Some("image/gif")
+    );
+    assert_eq!(koushi_media::probe_gif_dimensions(&gif), Some((2, 2)));
+    assert!(koushi_media::is_animated_gif(&gif));
+    assert!(koushi_media::extract_gif_first_frame(&gif).is_some());
+
+    let url = "https://provider.example.invalid/repro-2605-five-mib.gif";
+    let stored = store_renderable_thumbnail(RenderableThumbnailKind::GifRemote, url, gif.clone())
+        .expect("a valid 5 MiB provider GIF must be admitted under the 8 MiB GifRemote cap");
+    let AvatarThumbnailState::Ready {
+        source_ref,
+        mime_type,
+        ..
+    } = stored
+    else {
+        panic!("expected Ready for 5 MiB provider GIF");
+    };
+    assert_eq!(mime_type.as_deref(), Some("image/gif"));
+
+    let cached = lookup_renderable_thumbnail(&source_ref)
+        .expect("admitted 5 MiB provider GIF bytes must be retrievable");
+    assert_eq!(cached.bytes.len(), FIVE_MIB);
+    assert_eq!(cached.mime_type.as_deref(), Some("image/gif"));
+
+    let pin = pin_display_thumbnail(&source_ref)
+        .expect("admitted 5 MiB provider GIF must be display-pinnable");
+    assert_eq!(pin.byte_len(), FIVE_MIB);
+    drop(pin);
+
+    // Behavioural proof that the exact same 5 MiB byte count is refused when a
+    // display purpose inherits the 4 MiB `DISPLAY_PREVIEW_ENTRY_MAX_BYTES` cap.
+    let mut ledger = DisplayDemandLedger::new();
+    let now = Duration::from_secs(1_000);
+    let view = ledger
+        .open_view(
+            ViewScope {
+                connection: ConnectionId(1),
+                pane: PaneId(1),
+                timeline: TimelineKey::room(
+                    AccountKey("@alice:example.invalid".to_owned()),
+                    "!room:example.invalid",
+                ),
+                actor_generation: 1,
+                timeline_generation: 1,
+            },
+            now,
+        )
+        .expect("open display view");
+    let preview_entry = DemandEntry {
+        slot: SlotKey::new("$gif-row", "link:0"),
+        attachment: AttachmentId(1),
+        source: SourceVersion::new("link:https://provider.example.invalid/five-mib.gif", 0),
+        purpose: DisplayPurpose::LinkPreview,
+    };
+    ledger
+        .replace_demand(view, 1, 1, 1, vec![preview_entry], &AlwaysValid, now)
+        .expect("replace demand");
+    let (job, work) = ledger
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            DemandEffect::StartTask { job, work } => Some((job, work)),
+            _ => None,
+        })
+        .expect("preview task should start");
+    ledger.complete_task(
+        job,
+        TaskOutcome::Published {
+            bytes: gif.len() as u64,
+            digest: 1,
+        },
+    );
+    let effects = ledger.take_effects();
+    assert!(
+        !ledger.is_ready(&work),
+        "a generic 4 MiB preview purpose must not admit the 5 MiB GIF"
+    );
+    assert!(effects.contains(&DemandEffect::DiscardStaging { job }));
+    assert!(effects.contains(&DemandEffect::WorkSettled {
+        work,
+        reason: SettledReason::TooLarge,
+    }));
+
+    // Anything above the 8 MiB per-purpose GIF cap gets the typed refusal.
+    let oversized_len = MAX_GIF_REMOTE_ENTRY_BYTES + 1;
+    let oversized_gif = valid_animated_gif_of_len(oversized_len);
+    assert_eq!(
+        koushi_media::probe_gif_dimensions(&oversized_gif),
+        Some((2, 2))
+    );
+    assert!(koushi_media::is_animated_gif(&oversized_gif));
+    let oversized_url = "https://provider.example.invalid/repro-2605-over-8-mib.gif";
+    let refused = store_renderable_thumbnail(
+        RenderableThumbnailKind::GifRemote,
+        oversized_url,
+        oversized_gif,
+    );
+    assert_eq!(
+        refused,
+        Err(RenderableThumbnailStoreError::TooLarge {
+            byte_count: oversized_len,
+            max_bytes: MAX_GIF_REMOTE_ENTRY_BYTES,
+        })
+    );
+    let oversized_key =
+        renderable_thumbnail_cache_key(RenderableThumbnailKind::GifRemote, "", oversized_url);
+    assert!(
+        !contains_renderable_thumbnail(&oversized_key),
+        "refused over-8-MiB provider GIF must not be cached"
+    );
+    clear_renderable_thumbnail_cache();
+}
+
+/// #2605 stage-0 contract: the per-kind renderable-thumbnail caps the frozen
+/// table quotes (entries / total bytes / bytes per entry), and the 96 MiB
+/// independent lease charge.
+#[test]
+fn repro_2605_per_kind_thumbnail_caps_are_the_frozen_values() {
+    const MIB: usize = 1024 * 1024;
+    let caps = |kind: RenderableThumbnailKind| {
+        let budget = kind.budget();
+        (
+            budget.max_entries,
+            budget.max_total_bytes,
+            budget.max_entry_bytes,
+        )
+    };
+    assert_eq!(
+        caps(RenderableThumbnailKind::Avatar),
+        (256, 8 * MIB, 256 * 1024)
+    );
+    assert_eq!(
+        caps(RenderableThumbnailKind::LinkPreview),
+        (256, 32 * MIB, 32 * MIB)
+    );
+    assert_eq!(
+        caps(RenderableThumbnailKind::ImagePack),
+        (256, 16 * MIB, 2 * MIB)
+    );
+    assert_eq!(
+        caps(RenderableThumbnailKind::GifRemote),
+        (128, 24 * MIB, 8 * MIB)
+    );
+    assert_eq!(MAX_THUMBNAIL_LEASE_BYTES, 96 * MIB);
+}

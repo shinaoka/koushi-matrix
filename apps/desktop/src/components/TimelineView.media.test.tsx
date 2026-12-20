@@ -1723,3 +1723,72 @@ describe("TimelineView", () => {
     expect(requestedEventIds.length).toBeLessThanOrEqual(Math.ceil(600 / 72));
   });
 });
+
+describe("#2605 stage-0 compatibility reproduction", () => {
+  it("no-port transport still issues legacy automatic requests for inline media and quotes", async () => {
+    let emit: (payload: CoreEventPayload) => void = () => undefined;
+    const downloadMedia = vi.fn(async () => undefined);
+    const requestReplyQuoteThumbnail = vi.fn(async () => undefined);
+    const transport = baseTransport({
+      downloadMedia,
+      requestReplyQuoteThumbnail,
+      listenCoreEvents(nextListener) {
+        emit = nextListener;
+        return () => undefined;
+      }
+    });
+    const quoted = {
+      event_id: "$legacy-quote-target:example.invalid",
+      sender: "@bob:example.invalid",
+      sender_label: "Bob",
+      body_preview: null,
+      media: {
+        kind: "image" as const,
+        animated: false,
+        width: 640,
+        height: 480,
+        has_thumbnail_source: true,
+        source_revision: 7
+      },
+      permalink: null,
+      can_open: true,
+      state: "ready" as const
+    };
+    render(
+      <TimelineView
+        timelineKey={KEY}
+        roomId="!room:example.invalid"
+        transport={transport}
+        onReply={vi.fn()}
+      />
+    );
+    act(() => {
+      emit({
+        kind: "Timeline",
+        event: {
+          InitialItems: {
+            request_id: null,
+            key: KEY,
+            generation: 1,
+            items: [
+              imageMessage("$legacy-inline", false),
+              { ...message("$legacy-quote-row", "reply"), reply_quote: quoted }
+            ]
+          }
+        }
+      });
+    });
+
+    await waitFor(() => {
+      expect(downloadMedia).toHaveBeenCalledWith(
+        "!room:example.invalid",
+        "$legacy-inline"
+      );
+      expect(requestReplyQuoteThumbnail).toHaveBeenCalledWith(
+        "!room:example.invalid",
+        "$legacy-quote-target:example.invalid",
+        KEY
+      );
+    });
+  });
+});

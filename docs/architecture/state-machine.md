@@ -3864,6 +3864,12 @@ retired or unknown view.
 
 All mounted timeline display resources use replace demand. The source of an
 inline image or file is the event and its Core-projected source revision.
+The #2605 stage-0 entry-point contract (existing/target owner, release edge,
+cap and automated check per provider GIF, custom emoji, gallery, explicit
+reader, save, cache, no-port and compatibility path) is frozen in the
+[#2605 media ownership contract](../design/2605-media-ownership-contract.md);
+its release edge is the first committed visible exit for a display slot and
+the last-consumer release for work/publication/pins.
 An avatar or receipt names the same immutable avatar MXC with the avatar
 namespace. Link images use a separate link namespace. These thumbnail-only
 identities cannot authorize original opens. Core validates sender, scoped

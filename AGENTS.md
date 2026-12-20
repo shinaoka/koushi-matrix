@@ -18,6 +18,13 @@ only through the task table below.
   rejected; see [history](docs/agents/history.md#retired-qa-vocabulary).
 - Reproduce behavior bugs with a failing headless check before fixing them.
   Manual GUI inspection is confirmation, not correctness evidence.
+- Every attached media source, pending request, publication and pin belongs to
+  a current explicit consumer (visible slot, viewer/player/editor/save, or
+  picker/composer/settings/preview lifetime). The first committed visible exit
+  ends a slot's use; the last consumer release is the single cleanup edge,
+  without a room switch, purge, renderer restart or forced GC. See the
+  [Timeline Resource Lifetime](docs/architecture/overview.md#timeline-resource-lifetime-2545)
+  and the [stage-0 media ownership contract](docs/design/2605-media-ownership-contract.md).
 - Never put secrets or real-account private data in logs, fixtures, screenshots,
   or QA artifacts. All automated QA uses disposable local homeservers; external
   homeserver QA is retired.

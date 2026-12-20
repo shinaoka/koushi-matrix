@@ -230,3 +230,124 @@ fn media_receipts_and_links_are_owned_by_the_view_and_expire_together() {
     assert_eq!(h.core.ledger().counts().live_grants, 0);
     assert_eq!(h.core.ledger().counts().retiring_tasks, 0);
 }
+
+/// Investigation row "Actual reader ownership" (#2605): an explicit open in
+/// the service settles its `StartOriginal` authorization immediately. The
+/// ledger never waits for a pending acquisition here; the desktop viewer/save
+/// path separately issues the download command and takes its own file hold.
+#[test]
+fn repro_2605_start_original_settles_authorization_immediately() {
+    let mut h = Harness::new();
+    let (outcome, commands) = h.core.open_handle(wire::OpenMediaHandle {
+        origin: wire::MediaHandleOrigin::Explicit,
+        source_event_id: "$img".into(),
+        source_revision: REV,
+    });
+    assert!(matches!(
+        outcome,
+        wire::OpenMediaHandleOutcome::Handle { .. }
+    ));
+    assert!(
+        commands.is_empty(),
+        "current behavior: no pending original work is dispatched"
+    );
+    assert_eq!(h.core.ledger().counts().handles, 1);
+    assert_eq!(
+        h.core.ledger().counts().active_tasks,
+        0,
+        "authorization was settled at once, not held pending"
+    );
+}
+
+/// Investigation row "Compatibility" (#2605): `revalidate_display` excludes
+/// quote-rendition grants (`grant.work.rendition.is_quote()`), so a projection
+/// change that makes a quote grant's source non-Valid still leaves the grant
+/// installed; quote revalidation is left to the #2567 quote
+/// recovery/revalidation boundary. The control is an avatar grant in the same
+/// view whose row changes in the same diff batch and which the same pass
+/// revokes. (A lagged/degraded mirror is not a usable trigger: the validator
+/// deliberately keeps quotes Valid while degraded.)
+#[test]
+fn repro_2605_quote_grant_skips_generic_display_revalidation() {
+    let mut h = Harness::new();
+    let mut rows = projection();
+    let with_avatar = |id: &str| {
+        let mut row = item(id, None);
+        row.sender_avatar = Some(koushi_state::AvatarImage {
+            mxc_uri: AVATAR.into(),
+            thumbnail: Default::default(),
+        });
+        row
+    };
+    rows.push(with_avatar("$a"));
+    h.core.observe_event(&initial(&h.key, 1, rows));
+    let view = h.open(1, T0);
+    let (ack, commands) = h.replace(
+        view,
+        1,
+        vec![quote_entry("$reply1", 1, "$img"), avatar("$a", 2)],
+        T0,
+    );
+    assert!(ack.unwrap().refused.is_empty());
+    assert_eq!(h.core.ledger().counts().live_grants, 2);
+    drop(commands);
+
+    // One diff batch: `$reply1` now quotes `$img` at a newer revision (its
+    // grant's source is Replaced) and `$a` lost its avatar (its grant's source
+    // is no longer displayed).
+    let edited = TimelineEvent::ItemsUpdated {
+        key: h.key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: TimelineBatchId(1),
+        diffs: vec![
+            TimelineDiff::Set {
+                index: 1,
+                item: item("$reply1", Some(("$img", REV + 1))),
+            },
+            TimelineDiff::Set {
+                index: 4,
+                item: item("$a", None),
+            },
+        ],
+    };
+    h.core.observe_event(&edited);
+    let ledger_view = h.core.ledger_view(view).expect("open view");
+    let remaining: Vec<String> = h
+        .core
+        .ledger()
+        .granted(ledger_view)
+        .into_iter()
+        .map(|(slot, _)| slot.slot)
+        .collect();
+    assert_eq!(
+        remaining,
+        vec!["quote".to_owned()],
+        "control: the same revalidation pass revokes the avatar grant; current \
+         behavior: the Replaced quote grant survives only because quote \
+         renditions are excluded"
+    );
+    assert_eq!(h.core.ledger().counts().live_grants, 1);
+}
+
+/// #2605 stage-0 contract: the display-demand caps the frozen table quotes,
+/// including the 4 MiB automatic-preview entry rule a provider-GIF purpose
+/// must not inherit (provider GIFs keep their 8 MiB cache class).
+#[test]
+fn repro_2605_display_demand_caps_are_the_frozen_values() {
+    use crate::display_demand::{
+        DISPLAY_PINNED_BYTES_MAX, DISPLAY_PREVIEW_ENTRY_MAX_BYTES, DISPLAY_TASKS_ACTIVE_MAX,
+        DISPLAY_TASKS_UNSETTLED_MAX, TIMELINE_DEMAND_SET_ENTRIES_MAX, TIMELINE_DEMAND_VIEWS_MAX,
+    };
+    const MIB: u64 = 1024 * 1024;
+    assert_eq!(TIMELINE_DEMAND_VIEWS_MAX, 8);
+    assert_eq!(TIMELINE_DEMAND_SET_ENTRIES_MAX, 256);
+    assert_eq!(DISPLAY_TASKS_ACTIVE_MAX, 6);
+    assert_eq!(DISPLAY_TASKS_UNSETTLED_MAX, 16);
+    assert_eq!(DISPLAY_PINNED_BYTES_MAX, 256 * MIB);
+    assert_eq!(DISPLAY_PREVIEW_ENTRY_MAX_BYTES, 4 * MIB);
+    assert!(
+        crate::renderable_thumbnail::MAX_GIF_REMOTE_ENTRY_BYTES as u64
+            > DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
+        "a valid provider GIF can exceed the generic preview entry rule"
+    );
+}
