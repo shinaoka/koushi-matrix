@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -25,7 +27,7 @@ import {
   validateAttributionReport,
   validateAttributionSample
 } from "./lib/macos-webkit-graphics.mjs";
-import { parseCliArgs } from "./desktop-macos-webkit-graphics.mjs";
+import { parseCliArgs, parseRunnerCheckpoints } from "./desktop-macos-webkit-graphics.mjs";
 import { MIB, assertPrivateDataFree } from "./lib/macos-memory-parser.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -339,8 +341,7 @@ test("required sample fields contract: fails closed if any required attribution 
     ["compositing_reasons", "by_reason"],
     ["retention_breakdown", "active_layers_bytes"],
     ["retention_breakdown", "reusable_buffers_bytes"],
-    ["retention_breakdown", "unexplained_retention_bytes"],
-    ["frame_pacing", "status"]
+    ["retention_breakdown", "unexplained_retention_bytes"]
   ];
 
   for (const [section, key] of requiredPaths) {
@@ -353,7 +354,7 @@ test("required sample fields contract: fails closed if any required attribution 
     );
   }
 
-  for (const topKey of ["process_identity", "memory", "iosurface", "layers", "compositing_reasons", "retention_breakdown", "frame_pacing"]) {
+  for (const topKey of ["process_identity", "memory", "iosurface", "layers", "compositing_reasons", "retention_breakdown"]) {
     const mutated = structuredClone(sample);
     delete mutated[topKey];
     assert.throws(
@@ -362,6 +363,11 @@ test("required sample fields contract: fails closed if any required attribution 
       `deleting top-level ${topKey} must fail validation`
     );
   }
+
+  // Legacy saved reports from before #2531 omitted frame_pacing; they stay readable.
+  const legacy = structuredClone(sample);
+  delete legacy.frame_pacing;
+  assert.doesNotThrow(() => validateAttributionSample(legacy));
 });
 
 test("process replacement guard: detects changed PID or reused PID with new start_time and refuses merged series", () => {
@@ -777,4 +783,61 @@ test("N-cycle aggregation and Markdown table render synthetic cycle samples dete
   assert.match(md, /\| 1 \| `width` \| 30\.0 MiB \| 10\.0 MiB \| 20\.0 MiB \| .*long 1\) \|/);
   assert.match(md, /\| 1 \| `room` \| 36\.0 MiB \| 12\.0 MiB \| 24\.0 MiB \| unavailable \|/);
   assert.match(md, /\| 3 \| `room` \| 54\.0 MiB \| 20\.0 MiB \| 34\.0 MiB \| unavailable \|/);
+});
+
+test("runner checkpoint parser couples Swift frame_pacing_json and cycle checkpoints into cycle rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "koushi-wk-checkpoints-"));
+  try {
+    const writeCheckpoint = (idx, checkpoint, framePacing) => {
+      const raw = {
+        index: idx,
+        checkpoint,
+        scenario: "timeline_3000_rows",
+        timestamp_utc: "2026-12-20T00:00:00.000Z",
+        elapsed_s: idx * 10,
+        display_scale: 2,
+        host_pid: 53548,
+        web_pid: 53587,
+        gpu_pid: 53585,
+        net_pid: 53586,
+        ps_lstart: "Tue Dec 15 16:42:47 2026",
+        footprint_json: makeSharedFootprintFixture(),
+        vmmap_web_summary: SAMPLE_VMMAP_WEB,
+        ca_layer_tree: SAMPLE_CA_LAYER_TREE,
+        scrolling_tree: SAMPLE_SCROLLING_TREE,
+        dom_probe_json: JSON.stringify({
+          dom_node_count: 10,
+          mounted_timeline_rows: 2,
+          dom_reasons: { overflow_scroll: 1 }
+        }),
+        ...(framePacing === undefined ? {} : { frame_pacing_json: JSON.stringify(framePacing) })
+      };
+      const file = `checkpoint-${String(idx).padStart(2, "0")}-${checkpoint}.json`;
+      writeFileSync(join(dir, file), JSON.stringify(raw), "utf8");
+    };
+    writeCheckpoint(1, "cycle_1_width", {
+      status: "available",
+      source: "cadisplaylink",
+      duration_ms: 50,
+      frame_count: 4,
+      intervals_ms: [16, 16, 17]
+    });
+    writeCheckpoint(2, "cycle_1_room");
+
+    const samples = parseRunnerCheckpoints(dir, 0);
+    assert.equal(samples.length, 2);
+    assert.equal(samples[0].frame_pacing.status, "available");
+    assert.equal(samples[0].frame_pacing.p50_ms, 16);
+    assert.equal(samples[1].frame_pacing.status, "unavailable");
+
+    const cycles = summarizeCycles(samples);
+    assert.equal(cycles.cycle_count, 1);
+    assert.equal(cycles.steps.length, 2);
+    assert.equal(cycles.steps[0].step, "width");
+    assert.equal(cycles.steps[0].frame_pacing.status, "available");
+    assert.equal(cycles.steps[1].step, "room");
+    assert.equal(cycles.steps[1].frame_pacing.status, "unavailable");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

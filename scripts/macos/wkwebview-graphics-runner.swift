@@ -26,9 +26,9 @@ struct RunnerConfig {
     var outDir: String = "/tmp/koushi-wk-graphics"
     var idleCheckpointsSeconds: [Int] = [10, 60]
     var scrollCycles: Int = 6
-    var roomSwitchCycles: Int = 6
-    var widthResizeCycles: Int = 4
     var cycles: Int = 3
+    var cycleWidths: [CGFloat] = []
+    var roomSequence: [String] = ["Room A", "Room B", "Room A"]
     var rowCount: Int = 3000
 }
 
@@ -50,12 +50,14 @@ func parseArgs() -> RunnerConfig {
             cfg.idleCheckpointsSeconds = raw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.sorted()
         } else if arg.hasPrefix("--scroll-cycles="), let v = Int(arg.dropFirst("--scroll-cycles=".count)) {
             cfg.scrollCycles = max(1, v)
-        } else if arg.hasPrefix("--room-switch-cycles="), let v = Int(arg.dropFirst("--room-switch-cycles=".count)) {
-            cfg.roomSwitchCycles = max(1, v)
-        } else if arg.hasPrefix("--width-resize-cycles="), let v = Int(arg.dropFirst("--width-resize-cycles=".count)) {
-            cfg.widthResizeCycles = max(1, v)
         } else if arg.hasPrefix("--cycles="), let v = Int(arg.dropFirst("--cycles=".count)) {
-            cfg.cycles = max(3, v)
+            cfg.cycles = v
+        } else if arg.hasPrefix("--cycle-widths=") {
+            let raw = String(arg.dropFirst("--cycle-widths=".count))
+            cfg.cycleWidths = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }.map { CGFloat($0) }
+        } else if arg.hasPrefix("--room-sequence=") {
+            let raw = String(arg.dropFirst("--room-sequence=".count))
+            cfg.roomSequence = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         } else if arg.hasPrefix("--row-count="), let v = Int(arg.dropFirst("--row-count=".count)) {
             cfg.rowCount = max(50, v)
         }
@@ -265,6 +267,9 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
     }
 
     private func beginFramePacing() {
+        if #available(macOS 14.0, *), let existing = framePacingSampler as? FramePacingSampler {
+            _ = existing.stop()
+        }
         framePacingSampler = nil
         if #available(macOS 14.0, *) {
             let sampler = FramePacingSampler()
@@ -552,7 +557,8 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
             return
         }
         self.beginFramePacing()
-        self.runWidthChangeStep(widths: [1440, 960, 1120, config.width], idx: 0) {
+        let widths = config.cycleWidths.isEmpty ? [1440, 960, 1120, config.width] : config.cycleWidths
+        self.runWidthChangeStep(widths: widths, idx: 0) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 self.captureCheckpoint(name: "cycle_\(cycle)_width") {
                     self.beginFramePacing()
@@ -583,9 +589,9 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
         let switchJs = """
         const h = window.__koushi2504;
         if (!h) return 'no_helper';
-        await h.switchRoom(h.ROOM_B_ID, 'Synthetic Room B');
+        await h.switchRoom(h.ROOM_B_ID, '\(config.roomSequence.count > 1 ? config.roomSequence[1] : "Room B")');
         await new Promise((r) => setTimeout(r, 250));
-        await h.switchRoom(h.ROOM_A_ID, 'Harness Room');
+        await h.switchRoom(h.ROOM_A_ID, '\(config.roomSequence.count > 2 ? config.roomSequence[2] : "Room A")');
         await new Promise((r) => setTimeout(r, 250));
         const scroller = document.querySelector('.timeline-view');
         if (scroller) {

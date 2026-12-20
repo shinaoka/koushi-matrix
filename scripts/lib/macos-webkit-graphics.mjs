@@ -32,8 +32,7 @@ export const REQUIRED_WEBKIT_GRAPHICS_SAMPLE_FIELDS = Object.freeze([
   "iosurface",
   "layers",
   "compositing_reasons",
-  "retention_breakdown",
-  "frame_pacing"
+  "retention_breakdown"
 ]);
 
 export const CLOSED_COMPOSITING_REASON_KEYS = Object.freeze([
@@ -153,26 +152,7 @@ export function parseFramePacing(input) {
   if (raw.status !== "available") return unavailableFramePacing(source);
 
   const rawIntervals = Array.isArray(raw.intervals_ms) ? raw.intervals_ms : null;
-  if (!rawIntervals) {
-    if (finiteOrNull(raw.p50_ms) !== null && finiteOrNull(raw.max_ms) !== null) {
-      return {
-        status: "available",
-        source,
-        frame_count: finiteOrNull(raw.frame_count),
-        interval_count: finiteOrNull(raw.interval_count),
-        duration_ms: finiteOrNull(raw.duration_ms),
-        mean_ms: finiteOrNull(raw.mean_ms),
-        p50_ms: finiteOrNull(raw.p50_ms),
-        p95_ms: finiteOrNull(raw.p95_ms),
-        p99_ms: finiteOrNull(raw.p99_ms),
-        max_ms: finiteOrNull(raw.max_ms),
-        long_frame_count: finiteOrNull(raw.long_frame_count),
-        long_frame_threshold_ms: finiteOrNull(raw.long_frame_threshold_ms),
-        estimated_fps: finiteOrNull(raw.estimated_fps)
-      };
-    }
-    return unavailableFramePacing(source);
-  }
+  if (!rawIntervals) return unavailableFramePacing(source);
 
   const intervals = rawIntervals.filter(
     (v) => typeof v === "number" && Number.isFinite(v) && v >= 0
@@ -1397,14 +1377,6 @@ export function validateAttributionSample(sample) {
       "active_layers_bytes",
       "reusable_buffers_bytes",
       "unexplained_retention_bytes"
-    ],
-    frame_pacing: [
-      "status",
-      "source",
-      "p50_ms",
-      "p95_ms",
-      "max_ms",
-      "long_frame_count"
     ]
   };
 
@@ -1416,6 +1388,20 @@ export function validateAttributionSample(sample) {
     for (const key of keys) {
       if (!Object.hasOwn(obj, key) || obj[key] === undefined) {
         throw new Error(`Missing required field: ${section}.${key}`);
+      }
+    }
+  }
+
+  // frame_pacing was added after schema version 1 shipped; legacy saved reports
+  // without it remain valid and are treated as unavailable on read.
+  if (sample.frame_pacing !== undefined) {
+    const fp = sample.frame_pacing;
+    if (!fp || typeof fp !== "object") {
+      throw new Error("Missing required section object: frame_pacing");
+    }
+    for (const key of ["status", "source", "p50_ms", "p95_ms", "max_ms", "long_frame_count"]) {
+      if (!Object.hasOwn(fp, key) || fp[key] === undefined) {
+        throw new Error(`Missing required field: frame_pacing.${key}`);
       }
     }
   }
@@ -1575,6 +1561,10 @@ export function summarizeCycles(samples = []) {
     const match = /^cycle_(\d+)_(width|room)$/.exec(String(sample?.checkpoint ?? ""));
     if (!match) continue;
     const iosurfaceAvailable = sample?.iosurface?.status === "available";
+    const pacing =
+      sample?.frame_pacing && typeof sample.frame_pacing === "object"
+        ? sample.frame_pacing
+        : parseFramePacing(sample?.frame_pacing);
     rows.push({
       cycle: Number(match[1]),
       step: match[2],
@@ -1586,8 +1576,7 @@ export function summarizeCycles(samples = []) {
         ? finiteOrNull(sample.iosurface.reusable_purgeable_bytes)
         : null,
       webcontent_graphics_bytes: finiteOrNull(sample?.memory?.graphics_charge_bytes),
-      frame_pacing: parseFramePacing(sample?.frame_pacing),
-      process_identity: sample?.process_identity?.identity_key ?? null
+      frame_pacing: pacing
     });
   }
   rows.sort((a, b) => {
@@ -1598,11 +1587,7 @@ export function summarizeCycles(samples = []) {
   const cycleNumbers = [...new Set(rows.map((r) => r.cycle))].sort((a, b) => a - b);
   return {
     cycle_count: cycleNumbers.length,
-    steps: rows,
-    cycles: cycleNumbers.map((cycle) => ({
-      cycle,
-      steps: rows.filter((r) => r.cycle === cycle)
-    }))
+    steps: rows
   };
 }
 
@@ -1771,11 +1756,17 @@ export function formatAttributionMarkdown(report) {
     `- **Fixture / server:** \`${meta.fixture ?? "unknown"}\` / \`${meta.server ?? "unknown"}\``,
     `- **Window size / display scale:** \`${meta.window_size ?? "unknown"}\` / \`${meta.display_scale ?? "unavailable"}x\``,
     `- **WebContent process replacements:** static_control=${report.static_control?.process_replacements?.length ?? 0}, timeline=${report.timeline?.process_replacements?.length ?? 0}`,
-    `- **Cycles (N):** ${meta.cycles ?? "unavailable"}`,
-    `- **Width sequence per cycle:** ${Array.isArray(meta.width_sequence) ? `\`${meta.width_sequence.join(" -> ")}\`` : "unavailable"}`,
-    `- **Room sequence per cycle:** ${Array.isArray(meta.room_sequence) ? `\`${meta.room_sequence.join(" -> ")}\`` : "unavailable"}`,
     ""
   ];
+  if (typeof meta.cycles === "number") {
+    lines.splice(
+      lines.length - 1,
+      0,
+      `- **Cycles (N):** ${meta.cycles}`,
+      `- **Width sequence per cycle:** ${Array.isArray(meta.width_sequence) ? `\`${meta.width_sequence.join(" -> ")}\`` : "unavailable"}`,
+      `- **Room sequence per cycle:** ${Array.isArray(meta.room_sequence) ? `\`${meta.room_sequence.join(" -> ")}\`` : "unavailable"}`
+    );
+  }
 
   const renderTable = (title, samples) => {
     lines.push(`## ${title}`, "");

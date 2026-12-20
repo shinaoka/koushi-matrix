@@ -40,7 +40,6 @@ import {
   formatAttributionMarkdown,
   parseCaLayerTree,
   parseFootprintGraphicsBreakdown,
-  parseFramePacing,
   parsePsWithStartTime,
   parseScrollingTree,
   parseVmmapGraphicsSummary,
@@ -74,8 +73,6 @@ export function parseCliArgs(argv) {
     height: 820,
     rowCount: 3000,
     scrollCycles: 6,
-    roomSwitchCycles: 6,
-    widthResizeCycles: 4,
     cycles: 3,
     scratchDir: null,
     outJson: null,
@@ -153,12 +150,6 @@ export function parseCliArgs(argv) {
         break;
       case "--scroll-cycles":
         opts.scrollCycles = parsePositiveInt(val(), "--scroll-cycles");
-        break;
-      case "--room-switch-cycles":
-        opts.roomSwitchCycles = parsePositiveInt(val(), "--room-switch-cycles");
-        break;
-      case "--width-resize-cycles":
-        opts.widthResizeCycles = parsePositiveInt(val(), "--width-resize-cycles");
         break;
       case "--cycles":
         opts.cycles = parseCycleCount(val());
@@ -559,7 +550,7 @@ async function startDisposableViteHarnessServer() {
   };
 }
 
-function parseRunnerCheckpoints(outDir, staticBaselineGraphicsBytes = 0) {
+export function parseRunnerCheckpoints(outDir, staticBaselineGraphicsBytes = 0) {
   const files = readdirSync(outDir)
     .filter((f) => f.startsWith("checkpoint-") && f.endsWith(".json"))
     .sort();
@@ -602,7 +593,7 @@ function parseRunnerCheckpoints(outDir, staticBaselineGraphicsBytes = 0) {
       layers,
       compositingReasons: reasons,
       staticBaselineGraphicsBytes,
-      framePacing: parseFramePacing(raw.frame_pacing_json ?? raw.frame_pacing ?? null)
+      framePacing: raw.frame_pacing_json ?? raw.frame_pacing ?? null
     });
     validateAttributionSample(sample);
     samples.push(sample);
@@ -637,7 +628,7 @@ async function runControlledComparison(opts) {
 
   const idleArg = opts.idleSeconds.join(",");
   const maxIdle = opts.idleSeconds.length > 0 ? opts.idleSeconds[opts.idleSeconds.length - 1] : 0;
-  const runTimeoutMs = (maxIdle + 180 + opts.cycles * 10) * 1000;
+  const runTimeoutMs = (maxIdle + 180 + opts.cycles * 30) * 1000;
   const widthSequence = [1440, 960, 1120, opts.width];
   const roomSequence = ["Room A", "Room B", "Room A"];
 
@@ -679,9 +670,9 @@ async function runControlledComparison(opts) {
         `--height=${opts.height}`,
         `--row-count=${opts.rowCount}`,
         `--scroll-cycles=${opts.scrollCycles}`,
-        `--room-switch-cycles=${opts.roomSwitchCycles}`,
-        `--width-resize-cycles=${opts.widthResizeCycles}`,
         `--cycles=${opts.cycles}`,
+        `--cycle-widths=${widthSequence.join(",")}`,
+        `--room-sequence=${roomSequence.join(",")}`,
         `--idle-seconds=${idleArg}`,
         `--out-dir=${timelineOutDir}`
       ],

@@ -72,6 +72,7 @@ dumps, no private data, no local home paths, no screenshots of real rooms).
 | CoreAnimation layers | `live_layer_count`, `active_layer_count` (`w*h > 0 && opacity > 0`), `backing_tile_layer_count` (leaf tiles `<= 512x512`), `summed_layer_area_px2`, `summed_backing_tile_area_px2`, `estimated_backing_bytes_at_scale` (`tile_area * scale^2 * 4`) | `WKWebView` `_caLayerTreeAsText` (parsed in-memory to aggregates only) |
 | Compositing reasons | Closed aggregate counts: `overflow_scroll`, `position_sticky`, `position_fixed`, `backdrop_filter`, `contain_layout_style`, `3d_transform`, `will_change`, `filter_or_mask`, `opacity_or_isolation`, `media_or_canvas`, `tiled_backing_layer`, `scrolling_tree_overflow_nodes`, `scrolling_tree_sticky_nodes`, plus `dom_node_count` and `mounted_timeline_rows` | `_scrollingTreeAsText` + in-page computed-style probe |
 | Retention breakdown | `active_layers_bytes`, `reusable_buffers_bytes`, `unexplained_retention_bytes` | Derived from dirty graphics charge, purgeable graphics pools, active tile backing estimate, and static baseline |
+| Frame pacing | `status`, `source`, `frame_count`, `interval_count`, `duration_ms`, `mean_ms`, `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`, `long_frame_count`, `long_frame_threshold_ms`, `estimated_fps` | macOS `CADisplayLink` sampler in `scripts/macos/wkwebview-graphics-runner.swift`; unavailable on Linux/CI |
 
 ### Commands
 
@@ -125,6 +126,10 @@ failing. No measured cycle results are committed yet; the #2531 measurement is
 run by the owner on macOS.
 
 ## Controlled Comparison Results (macOS 26.7.2, Apple M5 Max, 2x Retina)
+
+> Historical capture from the #2504 harness before the #2531 cycle extension.
+> The runner now emits `cycle_<k>_width` / `cycle_<k>_room` checkpoints instead
+> of `after_room_change` / `after_width_change` and defaults to `--cycles=3`.
 
 Captured on a real macOS host (`darwin` / `arm64`, macOS `26.7.2`, `1280x820`
 logical window at `2x` Retina display scale, zero WebContent process
