@@ -114,6 +114,8 @@ jobs:
     name: macOS real WKWebView memory measurement (${{ inputs.lane || 'smoke' }})
     needs: synthetic-verify
     if: ${{ (inputs.lane || 'smoke') != 'synthetic-only' }}
+    # Hosted launch failures are non-blocking in observation mode, not in an explicit gate.
+    continue-on-error: ${{ inputs.mode != 'gate' }}
     runs-on: macos-15
     timeout-minutes: 60
     env:
