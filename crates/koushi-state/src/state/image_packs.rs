@@ -370,6 +370,10 @@ pub struct ImagePacksState {
     /// emoji, and reactions.
     #[serde(default)]
     pub thumbnails: BTreeMap<String, AvatarThumbnailState>,
+    /// Least-recently-used order of `thumbnails` keys (#2605); bookkeeping,
+    /// never serialized and never part of equality.
+    #[serde(skip)]
+    pub thumbnail_recency: super::MetadataRecency,
     #[serde(default)]
     pub operation: ImagePacksOperationState,
     #[serde(default)]

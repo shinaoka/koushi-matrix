@@ -266,6 +266,9 @@ export function CustomEmojiImage({
       thumbnail &&
       (thumbnail.kind === "ready" || thumbnail.kind === "loading" || thumbnail.kind === "failed")
     ) {
+      // #2605: Core answered. If the bounded metadata map later evicts this
+      // entry while the emoji is still shown, request it once more.
+      requestedRef.current = null;
       return;
     }
     if (requestedRef.current === mxcUri) {

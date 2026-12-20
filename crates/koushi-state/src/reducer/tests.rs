@@ -2240,3 +2240,145 @@ fn repro_2605_gif_metadata_reducer_caps_itself_at_128_entries() {
         "oldest idle metadata entry was evicted"
     );
 }
+
+/// #2605 review: the idle bound evicts the least recently used entry, not the
+/// alphabetically first key, so a just-`Ready` thumbnail survives; live
+/// `Loading` requests are bounded separately by the same cap.
+#[test]
+fn image_pack_metadata_bound_evicts_least_recently_used_and_bounds_live_requests() {
+    let ready = |index: u64| AvatarThumbnailState::Ready {
+        source_ref: format!("image-pack/{index:016x}"),
+        width: Some(32),
+        height: Some(32),
+
+        mime_type: None,
+    };
+    let mut state = ready_state();
+    // "mxc://a/..." sorts before every other key; it becomes Ready last.
+    let first_key = "mxc://a.example.invalid/just-ready".to_owned();
+    for index in 0..256u64 {
+        reduce(
+            &mut state,
+            AppAction::ImagePackThumbnailUpdated {
+                mxc_uri: format!("mxc://example.invalid/idle-{index:03}"),
+                thumbnail: ready(index),
+            },
+        );
+    }
+    reduce(
+        &mut state,
+        AppAction::ImagePackThumbnailUpdated {
+            mxc_uri: first_key.clone(),
+            thumbnail: ready(999),
+        },
+    );
+    assert!(
+        state.image_packs.thumbnails.contains_key(&first_key),
+        "the most recent Ready entry is never the victim"
+    );
+    assert!(
+        !state
+            .image_packs
+            .thumbnails
+            .contains_key("mxc://example.invalid/idle-000"),
+        "the least recently used idle entry was evicted"
+    );
+    // Touching an old entry protects it from the next eviction.
+    reduce(
+        &mut state,
+        AppAction::ImagePackThumbnailUpdated {
+            mxc_uri: "mxc://example.invalid/idle-001".to_owned(),
+            thumbnail: ready(1),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::ImagePackThumbnailUpdated {
+            mxc_uri: "mxc://example.invalid/idle-new".to_owned(),
+            thumbnail: ready(1000),
+        },
+    );
+    assert!(
+        state
+            .image_packs
+            .thumbnails
+            .contains_key("mxc://example.invalid/idle-001")
+    );
+    assert!(
+        !state
+            .image_packs
+            .thumbnails
+            .contains_key("mxc://example.invalid/idle-002")
+    );
+
+    // Live requests: at most 256, oldest request evicted first.
+    for index in 0..257u64 {
+        reduce(
+            &mut state,
+            AppAction::ImagePackThumbnailRequested {
+                request_id: 10_000 + index,
+                mxc_uri: format!("mxc://example.invalid/live-{index:03}"),
+            },
+        );
+    }
+    let live = state
+        .image_packs
+        .thumbnails
+        .values()
+        .filter(|entry| matches!(entry, AvatarThumbnailState::Loading { .. }))
+        .count();
+    assert_eq!(live, 256, "live Loading requests are bounded");
+    assert!(
+        !state
+            .image_packs
+            .thumbnails
+            .contains_key("mxc://example.invalid/live-000")
+    );
+    assert!(
+        state
+            .image_packs
+            .thumbnails
+            .contains_key("mxc://example.invalid/live-256")
+    );
+}
+
+/// #2605 review: GIF metadata evicts its least recently used idle entry.
+#[test]
+fn gif_metadata_bound_evicts_least_recently_used() {
+    let ready = |index: usize| crate::GifRemoteMediaState::Ready {
+        source_ref: format!("gif-remote/{index:016x}"),
+        width: Some(64),
+        height: Some(64),
+        byte_count: 1024,
+    };
+    let mut state = ready_state();
+    state.settings.values.gif_picker.enabled = true;
+    for index in 0..crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES {
+        reduce(
+            &mut state,
+            AppAction::GifRemoteMediaUpdated {
+                url: format!("https://provider.example.invalid/gif-{index:03}.gif"),
+                media_state: ready(index),
+            },
+        );
+    }
+    let first_key = "https://a.provider.example.invalid/just-ready.gif".to_owned();
+    reduce(
+        &mut state,
+        AppAction::GifRemoteMediaUpdated {
+            url: first_key.clone(),
+            media_state: ready(999),
+        },
+    );
+    assert!(state.gif_picker.media_cache.contains_key(&first_key));
+    assert!(
+        !state
+            .gif_picker
+            .media_cache
+            .contains_key("https://provider.example.invalid/gif-000.gif")
+    );
+    assert_eq!(
+        state.gif_picker.media_cache.len(),
+        crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES
+    );
+}

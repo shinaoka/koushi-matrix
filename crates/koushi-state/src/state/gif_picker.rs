@@ -286,6 +286,10 @@ pub struct GifPickerState {
     pub search: GifPickerSearchState,
     /// Remote GIF fetch statuses keyed by canonical provider HTTPS URL.
     pub media_cache: BTreeMap<String, GifRemoteMediaState>,
+    /// Least-recently-used order of `media_cache` keys (#2605); bookkeeping,
+    /// never serialized and never part of equality.
+    #[serde(skip)]
+    pub media_cache_recency: super::MetadataRecency,
 }
 
 impl fmt::Debug for GifPickerState {

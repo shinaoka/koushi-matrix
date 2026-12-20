@@ -266,8 +266,8 @@ pub(crate) fn handle_mutation_failed(
 
 /// Maximum idle (`Ready` / `Failed` / `NotRequested`) image-pack thumbnail
 /// metadata records retained in `AppState`, matching the 256-entry byte cache
-/// cap (#2605). Active `Loading` requests are tracked separately so in-flight
-/// work is never evicted by idle metadata pressure.
+/// cap (#2605). Active `Loading` requests are bounded separately by the same
+/// cap, so in-flight work is never evicted by idle metadata pressure.
 pub const MAX_IMAGE_PACK_THUMBNAIL_METADATA_ENTRIES: usize = 256;
 
 fn is_live_thumbnail_request(state: &AvatarThumbnailState) -> bool {
@@ -275,25 +275,15 @@ fn is_live_thumbnail_request(state: &AvatarThumbnailState) -> bool {
 }
 
 fn enforce_thumbnail_metadata_bound(state: &mut AppState) {
-    let mut idle_count = state
-        .image_packs
-        .thumbnails
-        .values()
-        .filter(|entry| !is_live_thumbnail_request(entry))
-        .count();
-    while idle_count > MAX_IMAGE_PACK_THUMBNAIL_METADATA_ENTRIES {
-        let Some(victim) = state
-            .image_packs
-            .thumbnails
-            .iter()
-            .find(|(_, entry)| !is_live_thumbnail_request(entry))
-            .map(|(key, _)| key.clone())
-        else {
-            break;
-        };
-        state.image_packs.thumbnails.remove(&victim);
-        idle_count -= 1;
-    }
+    // Each class (idle, live) evicts its least recently used entry first: a
+    // just-`Ready` visible thumbnail is the most recent, never the victim.
+    let packs = &mut state.image_packs;
+    crate::state::bound_metadata(
+        &mut packs.thumbnails,
+        &mut packs.thumbnail_recency,
+        MAX_IMAGE_PACK_THUMBNAIL_METADATA_ENTRIES,
+        is_live_thumbnail_request,
+    );
 }
 
 pub(crate) fn handle_thumbnail_requested(
@@ -308,12 +298,15 @@ pub(crate) fn handle_thumbnail_requested(
         state.image_packs.thumbnails.get(&mxc_uri),
         Some(AvatarThumbnailState::Loading { .. })
     ) {
+        state.image_packs.thumbnail_recency.touch(&mxc_uri);
         return Vec::new();
     }
+    state.image_packs.thumbnail_recency.touch(&mxc_uri);
     state
         .image_packs
         .thumbnails
         .insert(mxc_uri, AvatarThumbnailState::Loading { request_id });
+    enforce_thumbnail_metadata_bound(state);
     changed()
 }
 
@@ -326,8 +319,10 @@ pub(crate) fn handle_thumbnail_updated(
         return Vec::new();
     }
     if state.image_packs.thumbnails.get(&mxc_uri) == Some(&thumbnail) {
+        state.image_packs.thumbnail_recency.touch(&mxc_uri);
         return Vec::new();
     }
+    state.image_packs.thumbnail_recency.touch(&mxc_uri);
     state.image_packs.thumbnails.insert(mxc_uri, thumbnail);
     enforce_thumbnail_metadata_bound(state);
     changed()

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Existing cohesive submodules (pre-#87) ──────────────────────────────────
 pub mod media_download;
+mod metadata_recency;
 pub mod search_crawler;
 
 // ── New per-feature submodules (#87 Phase 2) ────────────────────────────────
@@ -54,6 +55,7 @@ mod timeline;
 
 // ── Re-exports: media_download ──────────────────────────────────────────────
 pub use media_download::{MediaTransferProgress, TimelineMediaDownloadState};
+pub use metadata_recency::{MetadataRecency, bound_metadata};
 
 // ── Re-exports: search_crawler ──────────────────────────────────────────────
 pub use search_crawler::{
