@@ -1365,7 +1365,6 @@ async fn source_replacement_cancels_pending_download_and_preserves_open_save() {
         &source_ref,
         media_cache_budget::TEST_LEASE_EPOCH,
     )
-    .ok()
     .expect("the save holds the published entry");
     let mut save = std::fs::File::open(&path).expect("the save opens the entry");
     let mut saved = vec![0_u8; 8];
