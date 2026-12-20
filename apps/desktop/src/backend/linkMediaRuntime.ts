@@ -116,7 +116,7 @@ export async function readDownloadedMediaBytes(
 export async function holdDownloadedMedia(
   sourceRef: string,
   accountTabId?: string
-): Promise<number | null> {
+): Promise<number | null | undefined> {
   return activePort().holdDownloadedMedia(sourceRef, accountTabId);
 }
 

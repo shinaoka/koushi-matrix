@@ -155,7 +155,7 @@ export const tauriLinkMediaPort: LinkMediaPort = {
     return invoke<number | null>("hold_downloaded_media", {
       sourceRef,
       ...(accountTabId === undefined ? {} : { accountTabId })
-    }).catch(() => null);
+    }).catch(() => undefined);
   },
   async releaseDownloadedMedia(leaseId) {
     await invoke("release_downloaded_media", { leaseId }).catch(() => undefined);

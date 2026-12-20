@@ -3131,8 +3131,10 @@ fn thread_reply_target_is_ignored_while_the_thread_is_opening() {
 #[test]
 fn display_release_is_room_guarded_and_preserves_explicit_downloads() {
     use koushi_state::TimelineMediaDownloadState as Download;
-    let mut state = AppState::default();
-    state.session = SessionState::Ready(session_info());
+    let mut state = AppState {
+        session: SessionState::Ready(session_info()),
+        ..Default::default()
+    };
     let room = "!display:example.invalid";
     state.timeline.room_id = Some(room.into());
     let ready = Download::Ready {

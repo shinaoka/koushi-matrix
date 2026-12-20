@@ -23,6 +23,7 @@ export function useDownloadedMediaHold(
     let released = false;
     let leaseId: number | null = null;
     void holdDownloadedMedia(sourceRef).then((id) => {
+      if (id === undefined) return;
       if (id === null) {
         if (!released) missing.current?.(sourceRef);
         return;

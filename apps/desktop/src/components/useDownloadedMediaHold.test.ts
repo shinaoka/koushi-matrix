@@ -64,6 +64,16 @@ describe("useDownloadedMediaHold (#2509)", () => {
     expect(releaseDownloadedMedia).toHaveBeenCalledWith(5);
   });
 
+  it("does not request an original when cache lookup is unavailable", async () => {
+    const missing = vi.fn();
+    vi.mocked(holdDownloadedMedia).mockResolvedValueOnce(undefined);
+    const { unmount } = renderHook(() => useDownloadedMediaHold(REF, missing));
+    await settle();
+    expect(missing).not.toHaveBeenCalled();
+    unmount();
+    expect(releaseDownloadedMedia).not.toHaveBeenCalled();
+  });
+
   it("reacquires an evicted original only for the still active reader", async () => {
     const missing = vi.fn();
     vi.mocked(holdDownloadedMedia).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
