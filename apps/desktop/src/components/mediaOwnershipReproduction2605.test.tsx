@@ -32,6 +32,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const pausedGifAlt = "Paused provider GIF";
+const customEmojiAlt = ":emoji:";
+
 function imageQuote(eventId: string): ReplyQuote {
   return {
     event_id: eventId,
@@ -177,7 +180,7 @@ describe("#2605 stage-0 investigation reproductions", () => {
       <AnimatedGifImage
         src="koushi-thumbnail://localhost/gif-remote/0123456789abcdef"
         stillSrc="koushi-thumbnail://localhost/gif-still/gif-remote/0123456789abcdef"
-        alt="Paused provider GIF"
+        alt={pausedGifAlt}
         byteSize={MAX_INLINE_ANIMATED_GIF_BYTES + 1}
         width={320}
         height={240}
@@ -196,7 +199,7 @@ describe("#2605 stage-0 investigation reproductions", () => {
       <ImagePacksRuntimeContext.Provider value={{ requestThumbnail }}>
         <CustomEmojiImage
           mxcUri="mxc://example.invalid/emoji"
-          alt=":emoji:"
+          alt={customEmojiAlt}
           className="custom-emoji-inline"
           dataMxEmoticon
         />
@@ -208,7 +211,7 @@ describe("#2605 stage-0 investigation reproductions", () => {
       <ImagePacksRuntimeContext.Provider value={{ requestThumbnail }}>
         <CustomEmojiImage
           mxcUri="mxc://example.invalid/emoji"
-          alt=":emoji:"
+          alt={customEmojiAlt}
           className="custom-emoji-inline"
           dataMxEmoticon
           thumbnailOverride={{

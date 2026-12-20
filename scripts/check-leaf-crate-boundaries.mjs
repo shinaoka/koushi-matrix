@@ -64,6 +64,7 @@ export const coreLocalIntegrationTargets = [
   "gif_picker.rs",
   "link_preview.rs",
   "local_upload.rs",
+  "media_ownership_2605.rs",
   "media_save.rs",
   "native_artifact_boundary.rs",
   "quick_reactions.rs",
