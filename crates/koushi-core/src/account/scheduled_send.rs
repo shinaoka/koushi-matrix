@@ -612,13 +612,17 @@ impl AccountActor {
                 return;
             }
         };
-        let content = match build_scheduled_message_content(
-            document,
-            thread_root_event_id.as_deref(),
-            formatting_options,
-            &self.image_packs,
-            &room_id,
-        ) {
+        let content = {
+            let snapshot = self.snapshot_rx.borrow();
+            build_scheduled_message_content(
+                document,
+                thread_root_event_id.as_deref(),
+                formatting_options,
+                &snapshot.state.image_packs,
+                &room_id,
+            )
+        };
+        let content = match content {
             Ok(content) => content,
             Err(kind) => {
                 self.emit_failure(request_id, CoreFailure::TimelineOperationFailed { kind });
@@ -1083,13 +1087,16 @@ impl AccountActor {
         };
 
         let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| ())?;
-        let content = build_scheduled_message_content(
-            document,
-            thread_root_event_id,
-            formatting_options,
-            &self.image_packs,
-            room_id.as_str(),
-        )
+        let content = {
+            let snapshot = self.snapshot_rx.borrow();
+            build_scheduled_message_content(
+                document,
+                thread_root_event_id,
+                formatting_options,
+                &snapshot.state.image_packs,
+                room_id.as_str(),
+            )
+        }
         .map_err(|_| ())?;
         let request = delayed_message_event::msc4140::Request::new(
             room_id,

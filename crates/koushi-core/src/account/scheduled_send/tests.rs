@@ -16,7 +16,7 @@ use super::{
 use crate::account::actor::{AccountActorHandle, AccountMessage};
 use crate::account::test_support::{
     recv_account_action_with_sliding_sync_effects, shutdown_and_ack,
-    spawn_actor_with_dirs_and_registry,
+    spawn_actor_with_dirs_and_registry, spawn_actor_with_dirs_registry_and_snapshot,
 };
 use crate::composer_draft_lifecycle::ComposerDraftLeaseRegistry;
 use koushi_protocol::command::AccountCommand;
@@ -3040,6 +3040,43 @@ fn image_packs_with_party(usage: koushi_state::ImagePackUsage) -> koushi_state::
     }
 }
 
+fn room_image_packs_with_party(
+    room_id: &str,
+    usage: koushi_state::ImagePackUsage,
+) -> koushi_state::ImagePacksState {
+    use koushi_state::{ImagePack, ImagePackImage, ImagePackInfo, ImagePackScope, ImagePacksState};
+    use std::collections::BTreeMap;
+
+    let mut images = BTreeMap::new();
+    images.insert(
+        "party".to_owned(),
+        ImagePackImage {
+            url: "mxc://example.invalid/room_party".to_owned(),
+            body: Some("Room Party".to_owned()),
+            info: None,
+            usage: vec![usage],
+        },
+    );
+    let mut packs = ImagePacksState::default();
+    packs.room_packs.insert(
+        room_id.to_owned(),
+        vec![ImagePack {
+            scope: ImagePackScope::Room {
+                room_id: room_id.to_owned(),
+                state_key: String::new(),
+            },
+            pack: ImagePackInfo {
+                display_name: Some("Room Emotes".to_owned()),
+                avatar_url: None,
+                attribution: None,
+                usage: vec![usage],
+            },
+            images,
+        }],
+    );
+    packs
+}
+
 /// #2560: scheduled content resolves custom emoji shortcodes with matching
 /// `emoticon` pack images, and leaves them literal without a pack or outside
 /// `emoticon` usage.
@@ -3103,7 +3140,7 @@ fn scheduled_content_resolves_custom_emoji_only_with_emoticon_pack_image() {
     );
 
     let sticker_only = build_scheduled_message_content(
-        document,
+        document.clone(),
         None,
         formatting,
         &image_packs_with_party(koushi_state::ImagePackUsage::Sticker),
@@ -3120,6 +3157,58 @@ fn scheduled_content_resolves_custom_emoji_only_with_emoticon_pack_image() {
         "sticker-only usage must not resolve the shortcode: {:?}",
         text.formatted
     );
+
+    let room_id = "!scheduled:example.invalid";
+    // Same shortcode in the active room's pack and the account pack: room_id
+    // threading selects the room image only in its own room.
+    let mut room_packs = image_packs_with_party(koushi_state::ImagePackUsage::Emoticon);
+    room_packs.room_packs =
+        room_image_packs_with_party(room_id, koushi_state::ImagePackUsage::Emoticon).room_packs;
+    let resolved_room =
+        build_scheduled_message_content(document.clone(), None, formatting, &room_packs, room_id)
+            .expect("scheduled content with matching room pack should build");
+    let MessageType::Text(text) = &resolved_room.msgtype else {
+        panic!("expected text content");
+    };
+    let formatted = text
+        .formatted
+        .as_ref()
+        .expect("room pack emoji must produce formatted html");
+    assert!(
+        formatted
+            .body
+            .contains("src=\"mxc://example.invalid/room_party\""),
+        "formatted={}",
+        formatted.body
+    );
+
+    let other_room = build_scheduled_message_content(
+        document,
+        None,
+        formatting,
+        &room_packs,
+        "!other:example.invalid",
+    )
+    .expect("scheduled content for another room should build");
+    let MessageType::Text(text) = &other_room.msgtype else {
+        panic!("expected text content");
+    };
+    let formatted = text
+        .formatted
+        .as_ref()
+        .expect("account pack fallback must produce formatted html");
+    assert!(
+        formatted
+            .body
+            .contains("src=\"mxc://example.invalid/party\""),
+        "other room must fall back to the account image: formatted={}",
+        formatted.body
+    );
+    assert!(
+        !formatted.body.contains("room_party"),
+        "another room's pack must not win: formatted={}",
+        formatted.body
+    );
 }
 
 /// #2560: Composer Preview and scheduled content carry the same body and
@@ -3129,17 +3218,17 @@ fn scheduled_content_matches_composer_preview_with_custom_emoji() {
     use koushi_protocol::event::ComposerPreview;
     use matrix_sdk::ruma::events::room::message::MessageType;
 
-    let formatting = koushi_state::ComposerFormattingOptions::default();
     let document = koushi_state::ComposerDocument::from_plain_text("Hello :party:");
-    let packs = image_packs_with_party(koushi_state::ImagePackUsage::Emoticon);
+    let state = koushi_state::AppState {
+        image_packs: image_packs_with_party(koushi_state::ImagePackUsage::Emoticon),
+        ..koushi_state::AppState::default()
+    };
+    let formatting = state.settings.values.composer.formatting_options();
+    let packs = state.image_packs.clone();
     let room_id = "!scheduled:example.invalid";
 
-    let preview = crate::timeline::render_composer_preview_with_packs(
-        document.clone(),
-        formatting,
-        Some(&packs),
-        Some(room_id),
-    );
+    let preview =
+        crate::timeline::render_composer_preview_for_state(document.clone(), &state, Some(room_id));
     let ComposerPreview::Message {
         body: preview_body,
         formatted: preview_formatted,
@@ -3220,11 +3309,12 @@ async fn server_delayed_schedule_resolves_custom_emoji_shortcodes() {
     let credential_dir = tempdir().expect("credential tempdir");
     let data_dir = tempdir().expect("data tempdir");
     let registry = Arc::new(ComposerDraftLeaseRegistry::new());
-    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
-        credential_dir.path(),
-        data_dir.path(),
-        registry.clone(),
-    );
+    let (handle, mut action_rx, _event_rx, snapshot_tx) =
+        spawn_actor_with_dirs_registry_and_snapshot(
+            credential_dir.path(),
+            data_dir.path(),
+            registry.clone(),
+        );
 
     configure_synthetic_oidc_session(
         &handle,
@@ -3245,13 +3335,16 @@ async fn server_delayed_schedule_resolves_custom_emoji_shortcodes() {
             break;
         }
     }
-    assert!(
-        handle
-            .send(AccountMessage::SyncImagePacks(Arc::new(
-                image_packs_with_party(koushi_state::ImagePackUsage::Emoticon),
-            )))
-            .await
-    );
+    let state = koushi_state::AppState {
+        image_packs: image_packs_with_party(koushi_state::ImagePackUsage::Emoticon),
+        ..koushi_state::AppState::default()
+    };
+    snapshot_tx
+        .send(koushi_protocol::state_update::VersionedAppStateSnapshot {
+            generation: 1,
+            state,
+        })
+        .expect("publish image pack snapshot");
 
     let request_id = RequestId {
         connection_id: RuntimeConnectionId(65),
@@ -3381,11 +3474,12 @@ async fn local_fallback_dispatch_resolves_custom_emoji_shortcodes() {
     );
     let credential_dir = tempdir().expect("credential tempdir");
     let data_dir = tempdir().expect("data tempdir");
-    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs_and_registry(
-        credential_dir.path(),
-        data_dir.path(),
-        Arc::new(ComposerDraftLeaseRegistry::new()),
-    );
+    let (handle, mut action_rx, _event_rx, snapshot_tx) =
+        spawn_actor_with_dirs_registry_and_snapshot(
+            credential_dir.path(),
+            data_dir.path(),
+            Arc::new(ComposerDraftLeaseRegistry::new()),
+        );
 
     configure_synthetic_oidc_session(
         &handle,
@@ -3406,13 +3500,16 @@ async fn local_fallback_dispatch_resolves_custom_emoji_shortcodes() {
             break;
         }
     }
-    assert!(
-        handle
-            .send(AccountMessage::SyncImagePacks(Arc::new(
-                image_packs_with_party(koushi_state::ImagePackUsage::Emoticon),
-            )))
-            .await
-    );
+    let state = koushi_state::AppState {
+        image_packs: image_packs_with_party(koushi_state::ImagePackUsage::Emoticon),
+        ..koushi_state::AppState::default()
+    };
+    snapshot_tx
+        .send(koushi_protocol::state_update::VersionedAppStateSnapshot {
+            generation: 1,
+            state,
+        })
+        .expect("publish image pack snapshot");
 
     assert!(
         handle

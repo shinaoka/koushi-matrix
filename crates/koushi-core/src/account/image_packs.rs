@@ -526,10 +526,9 @@ impl AccountActor {
     }
 
     pub(super) fn handle_sync_image_packs(
-        &mut self,
+        &self,
         packs: Arc<koushi_state::ImagePacksState>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        self.image_packs = Arc::clone(&packs);
         Box::pin(async move {
             let _ = self
                 .timeline_manager

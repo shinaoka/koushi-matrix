@@ -1721,9 +1721,6 @@ pub struct AccountActor {
     /// The own profile's current avatar source, so a change retires the
     /// superseded bytes (#1396).
     pub(super) own_avatar_mxc_uri: Option<String>,
-    /// Latest Rust-owned image packs, kept current so scheduled sends resolve
-    /// custom emoji shortcodes identically to immediate sends and preview (#2560).
-    pub(super) image_packs: Arc<koushi_state::ImagePacksState>,
     /// #1433: sources whose bytes another source's store evicted while the
     /// scoped demand still referenced them. A working set larger than the
     /// renderable cache cannot be satisfied by refetching, so these are
@@ -2008,7 +2005,6 @@ impl AccountActor {
             avatar_demand_rx,
             avatar_demand: None,
             own_avatar_mxc_uri: None,
-            image_packs: Arc::new(koushi_state::ImagePacksState::default()),
             avatar_capacity_evicted: std::collections::HashSet::new(),
             image_pack_thumbnails: super::image_packs::ImagePackThumbnailPool::default(),
         };

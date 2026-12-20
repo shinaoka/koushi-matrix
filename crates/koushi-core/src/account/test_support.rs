@@ -743,6 +743,44 @@ pub(super) fn spawn_actor_with_dirs_and_registry(
     (handle, action_rx, event_rx)
 }
 
+/// Like [`spawn_actor_with_dirs_and_registry`], also returning the AppState
+/// snapshot sender so a test can publish reducer state the actor reads (#2560).
+pub(super) fn spawn_actor_with_dirs_registry_and_snapshot(
+    cred_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    composer_draft_leases: Arc<ComposerDraftLeaseRegistry>,
+) -> (
+    AccountActorHandle,
+    mpsc::Receiver<Vec<AppAction>>,
+    broadcast::Receiver<CoreEvent>,
+    tokio::sync::watch::Sender<koushi_protocol::state_update::VersionedAppStateSnapshot>,
+) {
+    let store = StoreActor::with_backend(
+        CredentialStoreBackend::FileDir(koushi_store::FileCredentialStore::new(cred_dir)),
+        data_dir,
+    );
+    let (action_tx, action_rx) = mpsc::channel(16);
+    let (event_tx, event_rx) = broadcast::channel(16);
+    let (snapshot_tx, snapshot_rx) =
+        tokio::sync::watch::channel(koushi_protocol::state_update::VersionedAppStateSnapshot {
+            generation: 0,
+            state: koushi_state::AppState::default(),
+        });
+    let handle = AccountActor::spawn_with_diagnostics_and_native_artifacts(
+        store,
+        action_tx,
+        event_tx,
+        LinkPreviewContext::default(),
+        composer_draft_leases,
+        true,
+        crate::SlidingSyncDiagnostics::default(),
+        Arc::new(crate::native_artifact::RejectingNativeArtifactPort),
+        crate::account_work::AccountWorkScheduler::default(),
+        snapshot_rx,
+    );
+    (handle, action_rx, event_rx, snapshot_tx)
+}
+
 /// Like [`spawn_actor_with_dirs`], with a caller-owned native artifact port.
 pub(crate) fn spawn_actor_with_native_artifacts(
     cred_dir: &std::path::Path,
