@@ -1972,3 +1972,53 @@ the change, since the complete encrypted mapping is still scanned.
 Reopening after edit returned 1,001,000 live documents, 1,000 original
 markers and one updated marker. The separate full merge preserved 1,000
 markers. These figures describe the SDK process, not total desktop memory.
+
+## 2026-12-21 (#2614): unloading room history the embedder does not retain
+
+Patch surface: `crates/matrix-sdk/src/event_cache/{mod.rs,tasks.rs,states/,caches/room/state.rs}`
+on the fork branch `koushi/2614-unload-unretained-room-history`.
+
+Gap in the public API. The event cache keeps the last chunk of every room that
+received sync resident for the life of the client. Auto-shrink runs only when a
+last subscriber drops, so a room that never had a subscriber keeps its tail,
+and later sync traffic repopulates it. The only public ways to drop a room's
+resident chunk (`forget_room`, `clear_all_rooms`, a cache reset) delete stored
+events. Removing the `by_room` entry while clones of the room cache live would
+create competing owners. A desktop client with hundreds of joined rooms
+therefore keeps history for rooms the user never opened.
+
+Change, opt-in and disabled by default (upstream behaviour unchanged):
+
+- `EventCache::set_unload_unretained_room_history(bool)` enables the policy and
+  unloads every eligible room at once.
+- `EventCache::set_room_history_retained(&RoomId, bool)` lets the embedder keep
+  a room's tail (its recently opened set); releasing a room unloads it now.
+- `EventCache::unload_unretained_room_histories()` is a sweep for embedder work
+  that settled without a subscriber drop or sync update (a crawl page).
+- Unloading replaces the in-memory linked chunk with an empty one (no store
+  update, no diff) when the room is unretained, has no subscriber, no running
+  pagination and no queued store-only updates; queued linked-chunk updates are
+  flushed first. A per-room flag records the unloaded state.
+- `CacheStateLock::write` reloads the last persisted chunk of an unloaded room
+  (exactly the auto-shrink reload, diffs discarded because no subscriber
+  exists) before handing out any write access, so sync, pagination, subscribe
+  and redecryption all start from the persisted tail.
+- Sync handling unloads each unretained room after its update, the auto-shrink
+  task unloads after shrinking, and `rfind_map_event_until_gap_by` walks the
+  persisted tail of an unloaded room so latest-event computation is unchanged.
+- `EventCacheMemoryDiagnostics` gains residency counters (unloaded, retained,
+  unretained rooms with events, lifetime unloads and rehydrations).
+
+Tests: `event_cache::caches::room::history_residency_tests` (120 rooms that
+never had a subscriber hold zero resident events after sync and after fresh
+traffic; a later subscriber sees the persisted tail; latest-event scan of an
+unloaded room; retained rooms keep their tail; enabling the policy spares
+subscribed rooms; disabling it lets rooms load again). The full `matrix-sdk`
+lib suite passes (804 tests).
+
+Known limits: thread, pinned-event and event-focused caches and the
+pending-redaction side table are not unloaded. A sync update for a cold room
+reloads its last chunk and the full chunk metadata transiently, so cold-room
+sync costs one extra store read per update. Upstreaming intent: propose an
+embedder-controlled residency hook (retain/unload) next to auto-shrink; the
+policy belongs to the embedder, the mechanism to the event cache.

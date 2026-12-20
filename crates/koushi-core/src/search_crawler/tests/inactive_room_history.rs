@@ -291,3 +291,147 @@ async fn evicted_room_restores_its_local_window_after_restart_without_history_re
         "restart restore needs no history request"
     );
 }
+
+/// Process-wide resident set size in bytes (Linux `/proc/self/statm`), or 0.
+fn process_rss_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|statm| statm.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .map_or(0, |pages| pages * 4096)
+}
+
+fn percentile(samples: &mut [Duration], fraction: f64) -> Duration {
+    samples.sort_unstable();
+    let index = ((samples.len() as f64 - 1.0) * fraction).round() as usize;
+    samples[index]
+}
+
+/// Evidence run for docs/qa/2614-inactive-room-history.md, not a gate:
+/// the same workload with the policy off (baseline) and on. Many unvisited
+/// rooms with deep synced history, more than 20 distinct visits, revisits and
+/// idle sync rounds. Prints resident counts, process RSS and the time to the
+/// initial items of a revisit (subscribe) on warm and evicted rooms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "measurement harness for #2614; run explicitly with --ignored --nocapture"]
+async fn inactive_room_history_before_after_measurement() {
+    const MEASURED_ROOMS: usize = 200;
+    const DEPTH: usize = 60;
+    const VISITS: usize = 30;
+    // One mode per process so process RSS is comparable:
+    // KOUSHI_2614_POLICY=off|on (default: both, RSS then not comparable).
+    let modes: Vec<bool> = match std::env::var("KOUSHI_2614_POLICY").as_deref() {
+        Ok("off") => vec![false],
+        Ok("on") => vec![true],
+        _ => vec![false, true],
+    };
+    for enabled in modes {
+        let sdk = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let server = MatrixMockServer::new().await;
+        let client = sqlite_client(&server, sdk.path(), cache.path()).await;
+        let session = session_for(&client, &server);
+        let account = AccountKey(client.user_id().unwrap().to_string());
+        let rss_start = process_rss_bytes();
+        // Deep history in four sync rounds of DEPTH/4 events.
+        for round in 0..4 {
+            sync_rooms(
+                &server,
+                &client,
+                0..MEASURED_ROOMS,
+                round * DEPTH / 4,
+                DEPTH / 4,
+                (round == 0).then_some("prev"),
+            )
+            .await;
+        }
+        let budget = RoomHistoryBudget::new(20);
+        let mut history = AccountRoomHistory::new(budget.clone());
+        if enabled {
+            history.bind(account.clone(), client.clone());
+        }
+        let event_cache = client.event_cache().unwrap();
+        let mut warm = Vec::new();
+        let mut evicted = Vec::new();
+        for cycle in 0..3 {
+            // 30 distinct rooms, then the 8 most recent again (warm hits).
+            let order = (0..VISITS).chain(VISITS - 9..VISITS - 1);
+            for index in order {
+                let key =
+                    koushi_protocol::ids::TimelineKey::room(account.clone(), room(index).as_str());
+                let was_retained = budget
+                    .inactive_keys()
+                    .iter()
+                    .any(|retained| retained == &key);
+                let (room_cache, _drop) = event_cache.room(&room(index)).await.unwrap();
+                let started = std::time::Instant::now();
+                let (events, subscriber) = room_cache.subscribe().await.unwrap();
+                let elapsed = started.elapsed();
+                assert!(!events.is_empty());
+                if cycle > 0 {
+                    if was_retained {
+                        warm.push(elapsed)
+                    } else {
+                        evicted.push(elapsed)
+                    }
+                }
+                budget.admit_foreground(&key);
+                history.reconcile();
+                drop(subscriber);
+            }
+            // Idle sync: one new event in every room.
+            sync_rooms(&server, &client, 0..MEASURED_ROOMS, DEPTH + cycle, 1, None).await;
+        }
+        let sample = settle(&session, |sample| {
+            !enabled || sample.unretained_idle_rooms_with_events == 0
+        })
+        .await;
+        let rss_end = process_rss_bytes();
+        let requests = server
+            .server()
+            .received_requests()
+            .await
+            .unwrap_or_default();
+        let history_requests = requests
+            .iter()
+            .filter(|request| request.url.path().ends_with("/messages"))
+            .count();
+        let fmt = |samples: &mut Vec<Duration>| {
+            if samples.is_empty() {
+                "n/a".to_owned()
+            } else {
+                format!(
+                    "n={} p50_us={} p95_us={}",
+                    samples.len(),
+                    percentile(samples, 0.5).as_micros(),
+                    percentile(samples, 0.95).as_micros()
+                )
+            }
+        };
+        println!(
+            "issue2614 policy={} rooms={} resident_rooms={} resident_events={} unloaded_rooms={} \
+             retained_rooms={} unretained_rooms_with_events={} unretained_events={} \
+             unloads={} rehydrations={} budget={:?} history_requests={} \
+             rss_start_bytes={} rss_end_bytes={} warm_revisit[{}] evicted_revisit[{}]",
+            if enabled { "on" } else { "off" },
+            MEASURED_ROOMS,
+            sample.rooms,
+            sample.events,
+            sample.unloaded_rooms,
+            sample.retained_rooms,
+            sample.unretained_rooms_with_events,
+            sample.unretained_events,
+            sample.history_unloads,
+            sample.history_rehydrations,
+            budget.diagnostics(),
+            history_requests,
+            rss_start,
+            rss_end,
+            fmt(&mut warm),
+            fmt(&mut evicted),
+        );
+        if enabled {
+            assert_eq!(sample.unretained_idle_rooms_with_events, 0, "{sample:?}");
+            assert!(sample.retained_rooms <= 21, "{sample:?}");
+        }
+    }
+}

@@ -5256,6 +5256,13 @@ window, releases its actor resource lease, and cancels and awaits its tasks.
 The SDK room subscription and persisted events remain available. The foreground
 Room, Thread actors, and Focused actors retain their respective lifetimes.
 
+Retirement drops the actor's SDK subscriber. When the room is not retained by
+the app-wide inactive room-history budget (#2614), that drop unloads the
+room's resident history in the SDK, last chunk included; a retained room keeps
+its last chunk. Budget admission happens only for a committed, user-initiated
+selection whose actor was installed; see the
+[overview](overview.md#inactive-room-history-budget-2614).
+
 ## Focused Context
 
 A focused context is the Rust-owned result-context timeline used when the
