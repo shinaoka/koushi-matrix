@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.42.4] - 2026-12-20
+
+### Changed
+
+- Unified timeline media lifetime ownership across Rust core, adapter, and renderer — releasing media when the last display consumer leaves and unifying timeline GIFs, custom emoji, gallery tiles, and explicit readers (#2601, #2605, #2607, #2608, #2609).
+
+### Fixed
+
+- Redacted identities from display-demand DTO `Debug` output (#2602).
+- Served bounded cached composer previews independent of upload variant (#2561, #2604).
+- Swept kept reply quotes after timeline recovery (#2606).
+- Kept the PDF viewer alive outside timeline rows and contained scroll chaining (#2591).
+- Forwarded loopback GIF media URLs to Core (#2575) and dropped stale GIF picker key hydration outcomes (#2596).
+- Resolved custom emoji in scheduled sends (#2560, #2603), reflected scheduled-send in-flight and `InvalidSendState` refusals (#2593), and expanded scheduled-send control test coverage (#2598).
+- Recovered or failed actionably on terminal SDK sync errors (#2569, #2571) and split `RoomLeft` and `RoomForgotten` snapshot match arms (#2599).
+- Closed the Leave-Space dialog and settled `leave_space` cleanly (#2592).
+- Fixed timeline spoilers: reveal hidden spoilers inside links without navigating (#2589, #2590), reset spoiler reveals when edited content changes (#2583), and separate reply-quote spoiler reveal keys (#2574, #2579).
+- Added a space between emote sender and action in timeline messages (#2576) and aligned Recent row times in a fixed right column in Activity (#2585).
+- Made desktop draft release creation idempotent (#2581), kept observation-only WKWebView failures non-blocking (#2610), and aligned QA/testkit sent-event checks (#2578, #2580, #2584).
+
 ## [0.42.3] - 2026-12-18
 
 ### Security
