@@ -54,7 +54,8 @@ export const browserLinkMediaPort: LinkMediaPort = {
     return undefined;
   },
   async renewDownloadedMediaLease() {
-    return true;
+    // The browser shell never grants a lease, so there is none to renew.
+    return false;
   },
   async releaseDownloadedMedia() {},
   async readDownloadedText() {

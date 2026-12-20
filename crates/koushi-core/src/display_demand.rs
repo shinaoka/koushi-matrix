@@ -938,7 +938,12 @@ impl DisplayDemandLedger {
             .views
             .iter()
             .filter(|(_, view)| {
-                view.scope.timeline == *timeline
+                // A gallery view reads the room gallery projection, not the
+                // timeline window, so a window generation change does not
+                // make its sources stale (#2605); its entries are still
+                // revalidated one by one.
+                view.scope.surface == DisplaySurface::Timeline
+                    && view.scope.timeline == *timeline
                     && (view.scope.actor_generation != actor_generation
                         || view.scope.timeline_generation != timeline_generation)
             })

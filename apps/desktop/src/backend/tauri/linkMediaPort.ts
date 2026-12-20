@@ -134,12 +134,41 @@ export const tauriLinkMediaPort: LinkMediaPort = {
     if (isManagedDownload && typeof leaseId !== "number") {
       throw new Error("managed media hold could not be acquired");
     }
+    // #2605: a refused or failed renewal means the dialog is no longer
+    // protected; hold the file again, and refuse the copy if that fails.
+    let holdLost = false;
     const renewTimer =
       typeof leaseId === "number"
         ? globalThis.setInterval(() => {
-            void invoke<boolean>("renew_downloaded_media_lease", { leaseId }).catch(
-              () => false
-            );
+            const current = leaseId;
+            if (typeof current !== "number") return;
+            void invoke<boolean>("renew_downloaded_media_lease", {
+              leaseId: current,
+              ...accountArgs
+            })
+              .catch(() => false)
+              .then(async (renewed) => {
+                if (renewed || leaseId !== current) return;
+                const replacement = await invoke<number | null>("hold_downloaded_media", {
+                  sourceRef,
+                  ...accountArgs
+                }).catch(() => null);
+                if (leaseId !== current) {
+                  // The save settled while re-holding; drop the late hold.
+                  if (typeof replacement === "number") {
+                    await invoke("release_downloaded_media", {
+                      leaseId: replacement,
+                      ...accountArgs
+                    }).catch(() => undefined);
+                  }
+                  return;
+                }
+                if (typeof replacement === "number") {
+                  leaseId = replacement;
+                } else {
+                  holdLost = true;
+                }
+              });
           }, MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS)
         : null;
     try {
@@ -166,6 +195,9 @@ export const tauriLinkMediaPort: LinkMediaPort = {
       if (accountTabId !== undefined && !isRendererSelectedAccountTabId(accountTabId)) {
         throw new Error("account tab is no longer selected");
       }
+      if (holdLost) {
+        throw new Error("managed media hold was lost before the copy");
+      }
       await invoke("save_downloaded_media", {
         sourceRef,
         destinationPath: selected,
@@ -175,8 +207,12 @@ export const tauriLinkMediaPort: LinkMediaPort = {
       if (renewTimer !== null) {
         globalThis.clearInterval(renewTimer);
       }
-      if (typeof leaseId === "number") {
-        await invoke("release_downloaded_media", { leaseId }).catch(() => undefined);
+      const held = leaseId;
+      leaseId = null;
+      if (typeof held === "number") {
+        await invoke("release_downloaded_media", { leaseId: held, ...accountArgs }).catch(
+          () => undefined
+        );
       }
     }
   },
@@ -186,11 +222,19 @@ export const tauriLinkMediaPort: LinkMediaPort = {
       ...(accountTabId === undefined ? {} : { accountTabId })
     }).catch(() => undefined);
   },
-  async renewDownloadedMediaLease(leaseId) {
-    return invoke<boolean>("renew_downloaded_media_lease", { leaseId }).catch(() => false);
+  async renewDownloadedMediaLease(leaseId, accountTabId) {
+    // An IPC failure cannot prove the lease is still held: report it lost so
+    // the reader holds the file again (#2605).
+    return invoke<boolean>("renew_downloaded_media_lease", {
+      leaseId,
+      ...(accountTabId === undefined ? {} : { accountTabId })
+    }).catch(() => false);
   },
-  async releaseDownloadedMedia(leaseId) {
-    await invoke("release_downloaded_media", { leaseId }).catch(() => undefined);
+  async releaseDownloadedMedia(leaseId, accountTabId) {
+    await invoke("release_downloaded_media", {
+      leaseId,
+      ...(accountTabId === undefined ? {} : { accountTabId })
+    }).catch(() => undefined);
   },
   async readDownloadedText(sourceRef, accountTabId) {
     return invoke<string>("read_downloaded_media_text", {

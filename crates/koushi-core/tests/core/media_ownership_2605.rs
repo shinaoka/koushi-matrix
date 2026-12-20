@@ -133,6 +133,9 @@ fn repro_2605_reader_lease_capacity_evicts_the_oldest_live_lease() {
         Duration::from_secs(10 * 60)
     );
 
+    // An epoch no runtime mints (disclosure epochs stay below 2^53), so no
+    // session change elsewhere in this process can release these leases.
+    const LEASE_EPOCH: u64 = 1 << 60;
     let data_dir = tempfile::tempdir().expect("cache root");
     let root = data_dir.path().join("media-downloads");
     let mut leases = Vec::new();
@@ -142,7 +145,7 @@ fn repro_2605_reader_lease_capacity_evicts_the_oldest_live_lease() {
         let path = media_download_cache_path(&root, &source_ref).expect("valid cache ref");
         std::fs::create_dir_all(path.parent().expect("room dir")).expect("room dir");
         std::fs::write(&path, b"media").expect("seed cache entry");
-        let lease = try_acquire_media_cache_lease(&root, &source_ref, 7)
+        let lease = try_acquire_media_cache_lease(&root, &source_ref, LEASE_EPOCH)
             .expect("first 64 live leases are admitted");
         leases.push(lease);
     }
@@ -153,7 +156,7 @@ fn repro_2605_reader_lease_capacity_evicts_the_oldest_live_lease() {
     std::fs::create_dir_all(extra_path.parent().expect("room dir")).expect("room dir");
     std::fs::write(&extra_path, b"media").expect("seed 65th cache entry");
     assert_eq!(
-        try_acquire_media_cache_lease(&root, &extra_ref, 7),
+        try_acquire_media_cache_lease(&root, &extra_ref, LEASE_EPOCH),
         Err(MediaCacheLeaseError::Capacity),
         "65th live lease must fail with typed Capacity without evicting any"
     );
@@ -163,7 +166,7 @@ fn repro_2605_reader_lease_capacity_evicts_the_oldest_live_lease() {
         release_media_cache_lease(leases[0]),
         "lease 0 was preserved under capacity pressure"
     );
-    let retried = try_acquire_media_cache_lease(&root, &extra_ref, 7)
+    let retried = try_acquire_media_cache_lease(&root, &extra_ref, LEASE_EPOCH)
         .expect("retrying after releasing one lease succeeds");
     assert!(release_media_cache_lease(retried));
     for lease in leases.into_iter().skip(1) {

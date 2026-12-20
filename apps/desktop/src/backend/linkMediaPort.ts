@@ -157,11 +157,14 @@ export interface LinkMediaPort {
   holdDownloadedMedia(sourceRef: string, accountTabId?: string): Promise<number | null | undefined>;
   /**
    * #2605: renew a live external reader's lease on the 10-minute heartbeat
-   * before its 30-minute inactivity expiry.
+   * before its 30-minute inactivity expiry. `false` when the lease is no
+   * longer held (expired, released, an earlier session's, or the renewal
+   * could not reach Core): the caller holds the file again or reports it
+   * unavailable, never keeps reading as if it were protected.
    */
-  renewDownloadedMediaLease?(leaseId: number): Promise<boolean>;
-  /** #2509: release a lease from `holdDownloadedMedia`. */
-  releaseDownloadedMedia(leaseId: number): Promise<void>;
+  renewDownloadedMediaLease(leaseId: number, accountTabId?: string): Promise<boolean>;
+  /** #2509: release a lease from `holdDownloadedMedia` of the same account tab. */
+  releaseDownloadedMedia(leaseId: number, accountTabId?: string): Promise<void>;
 }
 
 /** #2605: heartbeat interval matching `MEDIA_CACHE_LEASE_RENEW_INTERVAL` (10 min). */

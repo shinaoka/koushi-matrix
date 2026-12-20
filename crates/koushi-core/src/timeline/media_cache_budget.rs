@@ -175,7 +175,7 @@ impl Eq for MediaCachePin {}
 /// file after the user picks a destination); the inactivity cap only bounds a
 /// lease whose release never arrives.
 ///
-/// How long a platform consumer's lease ([`acquire_media_cache_lease`]) may
+/// How long a platform consumer's lease ([`try_acquire_media_cache_lease`]) may
 /// hold an entry without a renewal before the budget gives up on it (#2605).
 pub const MEDIA_CACHE_LEASE_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 
@@ -310,10 +310,23 @@ static LEASES: Mutex<Option<LeaseRegistry>> = Mutex::new(None);
 /// a fake-clock sweep or a 64-lease capacity check must not observe another
 /// test's leases.
 #[cfg(test)]
-pub(crate) fn lease_registry_test_guard() -> std::sync::MutexGuard<'static, ()> {
-    static GUARD: Mutex<()> = Mutex::new(());
-    GUARD.lock().unwrap_or_else(|poison| poison.into_inner())
+static LEASE_TEST_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) fn lease_registry_test_guard() -> tokio::sync::MutexGuard<'static, ()> {
+    LEASE_TEST_GUARD.blocking_lock()
 }
+
+#[cfg(test)]
+pub(crate) async fn lease_registry_test_guard_async() -> tokio::sync::MutexGuard<'static, ()> {
+    LEASE_TEST_GUARD.lock().await
+}
+
+/// A session epoch no runtime mints (disclosure epochs stay below 2^53), for
+/// tests that drive the process-global registry directly: a runtime's
+/// session change elsewhere in the test process can never release it.
+#[cfg(test)]
+pub(crate) const TEST_LEASE_EPOCH: u64 = 1 << 60;
 
 /// Live leases in the process-global registry (test observation).
 #[cfg(test)]
@@ -368,12 +381,6 @@ pub(crate) fn try_acquire_media_cache_lease_at(
     try_acquire_media_cache_lease_for_path(&path, session_epoch, now)
 }
 
-/// Convenience wrapper over [`try_acquire_media_cache_lease`] for session 0
-/// (tests and callers without an account session).
-pub fn acquire_media_cache_lease(cache_root: &Path, source_ref: &str) -> Option<u64> {
-    try_acquire_media_cache_lease(cache_root, source_ref, 0).ok()
-}
-
 pub(super) fn try_acquire_media_cache_lease_for_path(
     path: &Path,
     session_epoch: u64,
@@ -396,7 +403,7 @@ pub(super) fn acquire_media_cache_lease_for_path(
     path: &Path,
     now: std::time::Instant,
 ) -> Option<u64> {
-    try_acquire_media_cache_lease_for_path(path, 0, now).ok()
+    try_acquire_media_cache_lease_for_path(path, TEST_LEASE_EPOCH, now).ok()
 }
 
 /// Renew a live external reader's lease (#2605). Rejects unknown, expired, or
@@ -425,7 +432,8 @@ pub(crate) fn renew_media_cache_lease_at(
     }
 }
 
-/// Release a lease from [`acquire_media_cache_lease`]. Returns whether it was
+/// Release a lease from [`try_acquire_media_cache_lease`] regardless of its
+/// session (tests and process-level cleanup). Returns whether it was
 /// still held (an expired or unknown id is a no-op).
 pub fn release_media_cache_lease(id: u64) -> bool {
     let released = LEASES

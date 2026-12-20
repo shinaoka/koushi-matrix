@@ -1135,6 +1135,14 @@ impl CoreRuntime {
         let _ = self.injected_action_tx.send(actions).await;
     }
 
+    /// Test hook: a sender for [`Self::inject_actions`] that outlives a
+    /// borrow of the runtime (the account manager keeps runtimes behind a
+    /// lock that cannot be held across an await).
+    #[cfg(test)]
+    pub(crate) fn action_injector(&self) -> mpsc::Sender<Vec<AppAction>> {
+        self.injected_action_tx.clone()
+    }
+
     /// Test hook: inject one typed persisted-draft mutation and wait until the
     /// AppActor has reduced, lifecycle-reconciled, and persisted it.
     #[cfg(any(test, feature = "test-hooks"))]

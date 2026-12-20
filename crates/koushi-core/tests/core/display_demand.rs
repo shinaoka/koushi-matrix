@@ -4132,3 +4132,31 @@ fn ac6_bounds_views_entries_tasks_disk_and_thumbnail_caches_at_each_limit() {
     h.settle();
     assert_eq!(h.counts().pinned_bytes, 0);
 }
+
+/// #2605 review: a timeline window generation change retires the pane's
+/// timeline view but not its gallery view on the same timeline, so gallery
+/// tiles keep their grants instead of churning on every window change.
+#[test]
+fn a_generation_change_retires_timeline_views_but_keeps_gallery_views() {
+    use koushi_core::display_demand::DisplaySurface;
+    let mut ledger = DisplayDemandLedger::new();
+    let timeline_view = ledger
+        .open_view(scope(1, 0, "!room:example.invalid"), T0)
+        .expect("timeline view");
+    let gallery_view = ledger
+        .open_view(
+            ViewScope {
+                surface: DisplaySurface::Gallery,
+                ..scope(1, 0, "!room:example.invalid")
+            },
+            T0,
+        )
+        .expect("gallery view on the same pane and timeline");
+    let retired = ledger.generation_changed(&timeline("!room:example.invalid"), 1, 2);
+    assert_eq!(retired, vec![timeline_view]);
+    assert_eq!(ledger.counts().views, 1);
+    assert!(
+        ledger.close_view(gallery_view),
+        "the gallery view stayed live"
+    );
+}

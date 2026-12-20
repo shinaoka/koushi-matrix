@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 
+import { rendererSelectedAccountTabId } from "../backend/client";
 import { MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS } from "../backend/linkMediaPort";
 import {
   holdDownloadedMedia,
@@ -12,6 +13,12 @@ import {
  * as the calling external reader shows it. Renews on the frozen 10-minute
  * heartbeat before the 30-minute inactivity expiry, stops renewal immediately
  * on local release, and releases late acquisitions immediately.
+ *
+ * The lease belongs to the account tab shown when it was taken; renewal and
+ * release name that tab, so an account switch cannot strand it. A refused
+ * renewal (expired, another session's, or Core unreachable) fails closed: the
+ * reader holds the file again, and a file that is gone is reported through
+ * `onMissing` exactly like a first-hold miss.
  */
 export function useDownloadedMediaHold(
   sourceRef: string | null,
@@ -23,34 +30,58 @@ export function useDownloadedMediaHold(
     if (!sourceRef || !sourceRef.startsWith("download/")) {
       return;
     }
+    const ref = sourceRef;
+    const accountTabId = rendererSelectedAccountTabId() ?? undefined;
     let released = false;
     let leaseId: number | null = null;
     let renewTimer: ReturnType<typeof setInterval> | null = null;
 
-    void holdDownloadedMedia(sourceRef).then((id) => {
-      if (id === undefined) return;
-      if (id === null) {
-        if (!released) missing.current?.(sourceRef);
-        return;
-      }
-      if (released) {
-        void releaseDownloadedMedia(id);
-      } else {
-        leaseId = id;
-        renewTimer = globalThis.setInterval(() => {
-          if (released || leaseId === null) return;
-          void renewDownloadedMediaLease(leaseId);
-        }, MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
-      }
-    });
-    return () => {
-      released = true;
+    function stopRenewal(): void {
       if (renewTimer !== null) {
         globalThis.clearInterval(renewTimer);
         renewTimer = null;
       }
+    }
+
+    function adopt(id: number | null | undefined): void {
+      if (id === undefined) {
+        // The cache cannot be queried: nothing is protected, nothing to renew.
+        stopRenewal();
+        return;
+      }
+      if (id === null) {
+        stopRenewal();
+        if (!released) missing.current?.(ref);
+        return;
+      }
+      if (released) {
+        void releaseDownloadedMedia(id, accountTabId);
+        return;
+      }
+      leaseId = id;
+      if (renewTimer === null) {
+        renewTimer = globalThis.setInterval(renew, MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+      }
+    }
+
+    function renew(): void {
+      const current = leaseId;
+      if (released || current === null) return;
+      void renewDownloadedMediaLease(current, accountTabId).then((renewed) => {
+        if (renewed || released || leaseId !== current) return;
+        // Lost renewal: the old lease no longer protects the file.
+        leaseId = null;
+        void holdDownloadedMedia(ref, accountTabId).then(adopt);
+      });
+    }
+
+    void holdDownloadedMedia(ref, accountTabId).then(adopt);
+    return () => {
+      released = true;
+      stopRenewal();
       if (leaseId !== null) {
-        void releaseDownloadedMedia(leaseId);
+        void releaseDownloadedMedia(leaseId, accountTabId);
+        leaseId = null;
       }
     };
   }, [sourceRef]);

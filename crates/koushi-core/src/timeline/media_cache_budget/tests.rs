@@ -817,6 +817,7 @@ async fn releasing_the_last_pin_converges_a_cache_held_over_budget() {
 /// release it. Releasing the lease makes it evictable again.
 #[test]
 fn a_consumer_lease_keeps_an_aged_entry_until_released() {
+    let _lease_guard = crate::timeline::lease_registry_test_guard();
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
     let saved = root.join("room-a").join("saved.bin");
@@ -850,6 +851,7 @@ fn a_consumer_lease_keeps_an_aged_entry_until_released() {
 /// A lease whose release never arrives is bounded by its age cap.
 #[test]
 fn an_unreleased_lease_expires_after_its_age_cap() {
+    let _lease_guard = crate::timeline::lease_registry_test_guard();
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
     let saved = root.join("room-a").join("saved.bin");
@@ -867,6 +869,7 @@ fn an_unreleased_lease_expires_after_its_age_cap() {
 /// its age cap, without another hit or download, and records the expiry.
 #[tokio::test]
 async fn an_expired_lease_converges_a_cache_without_another_hit_or_download() {
+    let _lease_guard = crate::timeline::lease_registry_test_guard_async().await;
     // The diagnostic assertion reads the process-wide ring.
     let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
     let data_dir = tempfile::tempdir().expect("data dir");
@@ -1022,6 +1025,7 @@ fn cancellation_at_publication_still_runs_the_budget_pass() {
 /// expires it 30 minutes after the last accepted renewal.
 #[test]
 fn repro_2605_live_lease_expires_at_the_age_cap_without_renewal() {
+    let _lease_guard = crate::timeline::lease_registry_test_guard();
     let data_dir = tempfile::tempdir().expect("data dir");
     let root = cache_dir(data_dir.path());
     let saved = root.join("room-a").join("live-reader.bin");
@@ -1029,13 +1033,18 @@ fn repro_2605_live_lease_expires_at_the_age_cap_without_renewal() {
     let start = std::time::Instant::now();
 
     let lease =
-        super::try_acquire_media_cache_lease_for_path(&saved, 42, start).expect("lease an entry");
+        super::try_acquire_media_cache_lease_for_path(&saved, super::TEST_LEASE_EPOCH + 42, start)
+            .expect("lease an entry");
     // Renew at 10 min and 20 min heartbeats; at 35 min it is still alive.
-    super::renew_media_cache_lease_at(lease, 42, start + super::MEDIA_CACHE_LEASE_RENEW_INTERVAL)
-        .expect("10 min renewal");
     super::renew_media_cache_lease_at(
         lease,
-        42,
+        super::TEST_LEASE_EPOCH + 42,
+        start + super::MEDIA_CACHE_LEASE_RENEW_INTERVAL,
+    )
+    .expect("10 min renewal");
+    super::renew_media_cache_lease_at(
+        lease,
+        super::TEST_LEASE_EPOCH + 42,
         start + super::MEDIA_CACHE_LEASE_RENEW_INTERVAL * 2,
     )
     .expect("20 min renewal");

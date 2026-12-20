@@ -120,14 +120,26 @@ export async function holdDownloadedMedia(
   return activePort().holdDownloadedMedia(sourceRef, accountTabId);
 }
 
-/** #2605: renew a live lease on the 10-minute heartbeat. */
-export async function renewDownloadedMediaLease(leaseId: number): Promise<boolean> {
-  const port = activePort();
-  if (!port.renewDownloadedMediaLease) return true;
-  return port.renewDownloadedMediaLease(leaseId);
+/**
+ * #2605: renew a live lease on the 10-minute heartbeat. Fails closed: a port
+ * error is `false`, so the reader holds the file again instead of assuming it
+ * is still protected.
+ */
+export async function renewDownloadedMediaLease(
+  leaseId: number,
+  accountTabId?: string
+): Promise<boolean> {
+  try {
+    return await activePort().renewDownloadedMediaLease(leaseId, accountTabId);
+  } catch {
+    return false;
+  }
 }
 
-/** #2509: release a hold from `holdDownloadedMedia`. */
-export async function releaseDownloadedMedia(leaseId: number): Promise<void> {
-  await activePort().releaseDownloadedMedia(leaseId);
+/** #2509: release a hold from `holdDownloadedMedia` of the same account tab. */
+export async function releaseDownloadedMedia(
+  leaseId: number,
+  accountTabId?: string
+): Promise<void> {
+  await activePort().releaseDownloadedMedia(leaseId, accountTabId);
 }

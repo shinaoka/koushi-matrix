@@ -1324,6 +1324,7 @@ async fn a_release_while_running_after_row_eviction_clears_without_another_batch
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_replacement_cancels_pending_download_and_preserves_open_save() {
+    let _lease_guard = crate::timeline::lease_registry_test_guard_async().await;
     use std::io::Read;
 
     let mut fixture = QuoteFixture::new().await;
@@ -1359,8 +1360,13 @@ async fn source_replacement_cancels_pending_download_and_preserves_open_save() {
     assert_eq!(v1.pinned_paths, vec![path.clone()]);
 
     // An authorized save holds the v1 entry and starts reading it.
-    let lease = media_cache_budget::acquire_media_cache_lease(&cache_root, &source_ref)
-        .expect("the save holds the published entry");
+    let lease = media_cache_budget::try_acquire_media_cache_lease(
+        &cache_root,
+        &source_ref,
+        media_cache_budget::TEST_LEASE_EPOCH,
+    )
+    .ok()
+    .expect("the save holds the published entry");
     let mut save = std::fs::File::open(&path).expect("the save opens the entry");
     let mut saved = vec![0_u8; 8];
     save.read_exact(&mut saved).unwrap();
@@ -1467,6 +1473,7 @@ async fn source_replacement_cancels_pending_download_and_preserves_open_save() {
 /// the save drops the remaining hold. Previews are never saved as originals.
 #[test]
 fn ac7_thousand_selection_walk_retains_only_current_reader_and_active_save() {
+    let _lease_guard = crate::timeline::lease_registry_test_guard();
     use crate::display_demand::{
         DemandEffect, DemandSourceValidator, DisplayDemandLedger, DisplayPurpose, HandleKind,
         MediaFacts, MediaShape, OpenOutcome, SourceValidity, SourceVersion,
@@ -1590,8 +1597,12 @@ fn ac7_thousand_selection_walk_retains_only_current_reader_and_active_save() {
     let new_bytes = b"original-v2-replacement".to_vec();
     std::fs::write(&old_path, &old_bytes).unwrap();
     std::fs::write(&new_path, &new_bytes).unwrap();
-    let save_lease = media_cache_budget::try_acquire_media_cache_lease(&cache_root, &old_ref, 5)
-        .expect("save holds old original before dialog");
+    let save_lease = media_cache_budget::try_acquire_media_cache_lease(
+        &cache_root,
+        &old_ref,
+        media_cache_budget::TEST_LEASE_EPOCH + 5,
+    )
+    .expect("save holds old original before dialog");
 
     // Viewer closes while save is in flight; source is replaced to rev 2.
     assert!(ledger.close_handle(viewer));
@@ -1625,7 +1636,8 @@ fn ac7_thousand_selection_walk_retains_only_current_reader_and_active_save() {
     assert!(ledger.close_handle(new_viewer));
     assert!(ledger.close_handle(save));
     assert!(media_cache_budget::release_media_cache_lease_for_session(
-        save_lease, 5
+        save_lease,
+        media_cache_budget::TEST_LEASE_EPOCH + 5
     ));
     assert_eq!(ledger.counts().handles, 0);
 

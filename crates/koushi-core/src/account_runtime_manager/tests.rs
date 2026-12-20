@@ -810,3 +810,228 @@ async fn removing_an_account_drops_its_agent_role() {
     assert!(roles.role_for("@keep:example.invalid").is_some());
     manager.shutdown_all().await;
 }
+
+fn seed_cache_entry(cache_root: &std::path::Path, index: usize) -> String {
+    let source_ref = crate::media_download_ref::media_download_ref(
+        "1111111111111111",
+        &format!("{:016}", index + 1),
+    );
+    let path = crate::media_download_ref::media_download_cache_path(cache_root, &source_ref)
+        .expect("valid cache ref");
+    std::fs::create_dir_all(path.parent().expect("room dir")).expect("room dir");
+    std::fs::write(&path, format!("payload-{index}")).expect("seed cache entry");
+    source_ref
+}
+
+fn session_epoch(manager: &AccountRuntimeManager, id: &AccountTabId) -> u64 {
+    manager
+        .tab_connection_without_events(id)
+        .expect("live tab")
+        .snapshot()
+        .session_disclosure_epoch
+}
+
+/// #2605 AC8 through the account manager — the state the Tauri
+/// `hold_downloaded_media` / `renew_downloaded_media_lease` /
+/// `release_downloaded_media` commands call — with a fake monotonic clock.
+/// Leases carry the tab's real session epoch: 64 live holds reject the 65th
+/// without evicting any; another account's session can neither renew nor
+/// release them; one tick before the 30-minute inactivity expiry holds and
+/// exactly at it expires; a reader renewed on the 10-minute heartbeat survives
+/// its original deadline and expires 30 minutes after its last renewal; and
+/// logout, a lost renderer and shutdown release the session's leases at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ac8_leases_follow_the_account_session_through_the_manager_path() {
+    use crate::timeline::{
+        MEDIA_CACHE_LEASE_MAX_AGE, MEDIA_CACHE_LEASE_MAX_COUNT, MEDIA_CACHE_LEASE_RENEW_INTERVAL,
+        MediaCacheLeaseError, live_lease_count,
+    };
+    let _lease_guard = crate::timeline::lease_registry_test_guard_async().await;
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let store = StoreActor::with_backend(
+        CredentialStoreBackend::FileDir(FileCredentialStore::new(credentials.path())),
+        data.path().to_path_buf(),
+    );
+    let manager = AccountRuntimeManager::new(
+        store,
+        SettingsStore::new(data.path()),
+        Arc::new(|| Arc::new(crate::native_artifact::NativeArtifactRegistry::new())),
+    );
+    let alice = manager.selected_tab_id();
+    manager
+        .bind_authenticated_session(&alice, &session("@lease-alice:example.invalid"))
+        .await
+        .unwrap();
+    let bob = manager.add_account_tab().await.unwrap();
+    manager
+        .bind_authenticated_session(&bob, &session("@lease-bob:example.invalid"))
+        .await
+        .unwrap();
+    let alice_root = manager
+        .media_cache_dir_for_tab(&alice)
+        .expect("alice cache");
+    let bob_root = manager.media_cache_dir_for_tab(&bob).expect("bob cache");
+    assert_ne!(alice_root, bob_root);
+    let alice_refs = (0..=MEDIA_CACHE_LEASE_MAX_COUNT)
+        .map(|index| seed_cache_entry(&alice_root, index))
+        .collect::<Vec<_>>();
+    let bob_ref = seed_cache_entry(&bob_root, 0);
+    assert_eq!(live_lease_count(), 0, "no other test holds a lease");
+
+    // Fixed fake-clock origin; every step below names its instant.
+    let t0 = std::time::Instant::now();
+    let minutes = |m: u64| std::time::Duration::from_secs(m * 60);
+
+    // 64 live holds under alice's session; the 65th is a typed refusal.
+    let leases = alice_refs[..MEDIA_CACHE_LEASE_MAX_COUNT]
+        .iter()
+        .map(|source_ref| {
+            manager
+                .hold_downloaded_media_at(&alice, source_ref, t0)
+                .expect("within capacity")
+                .expect("cached entry")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(leases.len(), 64);
+    assert_eq!(
+        manager.hold_downloaded_media_at(&alice, &alice_refs[64], t0),
+        Err(MediaCacheLeaseError::Capacity)
+    );
+    assert_eq!(live_lease_count(), 64, "the 65th evicted none of the 64");
+    // A ref that does not resolve to a cached file holds nothing.
+    assert_eq!(
+        manager.hold_downloaded_media_at(
+            &alice,
+            &crate::media_download_ref::media_download_ref("1111111111111111", "9999999999999999"),
+            t0
+        ),
+        Ok(None)
+    );
+
+    // Another account's session can neither renew nor release alice's lease.
+    assert_eq!(
+        manager.renew_downloaded_media_lease_at(&bob, leases[0], t0),
+        Err(MediaCacheLeaseError::InvalidOrExpired)
+    );
+    assert!(!manager.release_downloaded_media(&bob, leases[0]));
+    assert_eq!(live_lease_count(), 64);
+
+    // Release one (a second release is a no-op) and the retry succeeds.
+    assert!(manager.release_downloaded_media(&alice, leases[0]));
+    assert!(!manager.release_downloaded_media(&alice, leases[0]));
+    let lease65 = manager
+        .hold_downloaded_media_at(&alice, &alice_refs[64], t0)
+        .expect("a slot was freed")
+        .expect("cached entry");
+    assert_eq!(live_lease_count(), 64);
+
+    // Heartbeat renewal at 10 min; a renewal one tick before the 30-minute
+    // deadline is still accepted.
+    let reader = leases[1];
+    let tick_reader = leases[2];
+    assert_eq!(
+        manager.renew_downloaded_media_lease_at(
+            &alice,
+            reader,
+            t0 + MEDIA_CACHE_LEASE_RENEW_INTERVAL
+        ),
+        Ok(())
+    );
+    let one_tick_before = t0 + MEDIA_CACHE_LEASE_MAX_AGE - std::time::Duration::from_nanos(1);
+    assert_eq!(
+        manager.renew_downloaded_media_lease_at(&alice, tick_reader, one_tick_before),
+        Ok(())
+    );
+    assert_eq!(live_lease_count(), 64, "nothing expires one tick early");
+
+    // Exactly at 30 min every lease without a renewal expires.
+    assert_eq!(
+        manager.renew_downloaded_media_lease_at(&alice, lease65, t0 + MEDIA_CACHE_LEASE_MAX_AGE),
+        Err(MediaCacheLeaseError::InvalidOrExpired)
+    );
+    assert_eq!(live_lease_count(), 2, "only the two renewed readers remain");
+
+    // The 10-minute reader survives its original deadline when it renews at
+    // 35 min; losing renewal expires it exactly 30 min after that.
+    assert_eq!(
+        manager.renew_downloaded_media_lease_at(&alice, reader, t0 + minutes(35)),
+        Ok(())
+    );
+    assert_eq!(
+        manager.renew_downloaded_media_lease_at(
+            &alice,
+            reader,
+            t0 + minutes(35) + MEDIA_CACHE_LEASE_MAX_AGE
+        ),
+        Err(MediaCacheLeaseError::InvalidOrExpired)
+    );
+    assert_eq!(live_lease_count(), 0, "both readers lost their renewal");
+
+    // Logout: alice's session epoch changes and the runtime releases her
+    // leases at once; bob's session keeps his.
+    let t1 = t0 + minutes(70);
+    let alice_lease = manager
+        .hold_downloaded_media_at(&alice, &alice_refs[3], t1)
+        .unwrap()
+        .unwrap();
+    let bob_lease = manager
+        .hold_downloaded_media_at(&bob, &bob_ref, t1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(live_lease_count(), 2);
+    let before = session_epoch(&manager, &alice);
+    let injector = {
+        let state = manager.state.lock().unwrap();
+        state
+            .tabs
+            .iter()
+            .find(|tab| tab.descriptor.id == alice)
+            .unwrap()
+            .runtime
+            .action_injector()
+    };
+    injector
+        .send(vec![
+            koushi_state::AppAction::LogoutRequested,
+            koushi_state::AppAction::LogoutFinished,
+        ])
+        .await
+        .unwrap();
+    let mut alice_connection = manager.tab_connection(&alice).unwrap();
+    wait_for(&mut alice_connection, |state| {
+        state.session_disclosure_epoch != before && state.session == SessionState::SignedOut
+    })
+    .await;
+    drop(alice_connection);
+    drop(injector);
+    assert_eq!(live_lease_count(), 1, "logout released alice's lease");
+    assert_eq!(
+        manager.renew_downloaded_media_lease_at(&alice, alice_lease, t1),
+        Err(MediaCacheLeaseError::InvalidOrExpired),
+        "the new session cannot renew the old session's lease"
+    );
+    assert!(!manager.release_downloaded_media(&alice, alice_lease));
+    assert_eq!(
+        manager.renew_downloaded_media_lease_at(&bob, bob_lease, t1),
+        Ok(())
+    );
+
+    // A lost renderer drops every live tab's session leases.
+    manager
+        .hold_downloaded_media_at(&alice, &alice_refs[4], t1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(live_lease_count(), 2);
+    assert_eq!(manager.release_renderer_media_leases(), 2);
+    assert_eq!(live_lease_count(), 0);
+
+    // Shutdown ends every session.
+    manager
+        .hold_downloaded_media_at(&bob, &bob_ref, t1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(live_lease_count(), 1);
+    manager.shutdown_all().await;
+    assert_eq!(live_lease_count(), 0, "shutdown released the last lease");
+}
