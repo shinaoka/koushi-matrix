@@ -80,7 +80,8 @@ pub use media_cache_budget::{
     MEDIA_CACHE_LEASE_MAX_AGE, MEDIA_CACHE_LEASE_MAX_COUNT, MEDIA_CACHE_LEASE_RENEW_INTERVAL,
     MediaCacheLeaseError, MediaDownloadCacheStats, cache_stats as media_download_cache_stats,
     release_media_cache_lease, release_media_cache_lease_for_session,
-    release_media_cache_leases_for_session, renew_media_cache_lease, try_acquire_media_cache_lease,
+    release_media_cache_leases_for_session, renew_media_cache_lease, retire_media_cache_session,
+    try_acquire_media_cache_lease,
 };
 mod mutation;
 pub(crate) use direct_attachment::{AttachmentFailure, fetch_attachment};

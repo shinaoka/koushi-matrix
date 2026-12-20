@@ -1289,3 +1289,38 @@ fn repro_2605_disk_target_residency_and_lease_caps_are_the_frozen_values() {
         Duration::from_secs(10 * 60)
     );
 }
+
+/// #2605 F1: retiring a session epoch releases its leases and fences it, so an
+/// acquisition that still carries the retired epoch is refused under the same
+/// lock as the sweep; other epochs, and the placeholder epoch 0, stay usable.
+#[test]
+fn retired_session_epoch_refuses_later_acquisition() {
+    use super::{LeaseRegistry, MediaCacheLeaseError};
+
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let path = root.join("room-a").join("held.bin");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"payload").unwrap();
+    let t0 = std::time::Instant::now();
+    let mut registry = LeaseRegistry::default();
+
+    let (held, _) = registry.acquire_for_path(&path, 21, t0);
+    let held = held.expect("live epoch acquires");
+    assert_eq!(registry.retire_session(21).len(), 1);
+    assert!(!registry.is_held(held));
+
+    let (late, _) = registry.acquire_for_path(&path, 21, t0);
+    assert_eq!(late, Err(MediaCacheLeaseError::InvalidOrExpired));
+    assert_eq!(
+        registry.len(),
+        0,
+        "a retired epoch cannot re-enter the table"
+    );
+
+    let (other, _) = registry.acquire_for_path(&path, 22, t0);
+    assert!(other.is_ok(), "another epoch is unaffected");
+    registry.retire_session(0);
+    let (zero, _) = registry.acquire_for_path(&path, 0, t0);
+    assert!(zero.is_ok(), "epoch 0 is never fenced");
+}

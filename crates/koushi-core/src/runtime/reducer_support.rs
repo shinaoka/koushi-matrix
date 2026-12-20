@@ -286,7 +286,10 @@ impl super::AppActor {
             // epoch that acquired them. Logout, disconnect, an account switch
             // or a lock ends that session, so its leases are released here
             // rather than surviving until their 30-minute inactivity expiry.
-            crate::timeline::release_media_cache_leases_for_session(previous_disclosure_epoch);
+            // F1: retiring also fences the old epoch in the lease registry,
+            // because this runs before the new snapshot is published and a
+            // concurrent hold may still read the old epoch from it.
+            crate::timeline::retire_media_cache_session(previous_disclosure_epoch);
             self.session_revision = self
                 .session_revision
                 .and_then(|revision| revision.checked_add(1));

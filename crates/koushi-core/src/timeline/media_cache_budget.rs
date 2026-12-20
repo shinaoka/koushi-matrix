@@ -211,7 +211,17 @@ pub(super) struct Lease {
 pub(super) struct LeaseRegistry {
     next_id: u64,
     leases: std::collections::BTreeMap<u64, Lease>,
+    /// #2605 F1: session epochs whose leases were swept. The reducer retires
+    /// an epoch before the runtime publishes the snapshot with its successor,
+    /// so a hold that still reads the old epoch must be refused here, under
+    /// the same lock as the sweep, rather than by a snapshot recheck.
+    retired_epochs: std::collections::BTreeSet<u64>,
 }
+
+/// Bound on remembered retired epochs. Epochs are allocated monotonically, so
+/// the oldest is forgotten first; a hold carrying an epoch that old has had
+/// thousands of session changes to observe its own retirement.
+const RETIRED_EPOCH_MEMORY: usize = 4096;
 
 impl LeaseRegistry {
     pub(super) fn acquire_for_path(
@@ -220,6 +230,9 @@ impl LeaseRegistry {
         session_epoch: u64,
         now: std::time::Instant,
     ) -> (Result<u64, MediaCacheLeaseError>, Vec<Lease>) {
+        if self.retired_epochs.contains(&session_epoch) {
+            return (Err(MediaCacheLeaseError::InvalidOrExpired), Vec::new());
+        }
         // Pin first, then check: a pass either sees the pin or already removed it.
         let pin = MediaCachePin::acquire(path);
         if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
@@ -287,6 +300,19 @@ impl LeaseRegistry {
         ids.into_iter()
             .filter_map(|id| self.leases.remove(&id))
             .collect()
+    }
+
+    /// End `session_epoch`: release its leases and refuse every later
+    /// acquisition for it (#2605 F1). Epoch 0 is the signed-out/exhausted
+    /// placeholder and is never fenced.
+    pub(super) fn retire_session(&mut self, session_epoch: u64) -> Vec<Lease> {
+        if session_epoch != 0 {
+            self.retired_epochs.insert(session_epoch);
+            while self.retired_epochs.len() > RETIRED_EPOCH_MEMORY {
+                self.retired_epochs.pop_first();
+            }
+        }
+        self.release_session(session_epoch)
     }
 
     pub(super) fn sweep_expired(&mut self, now: std::time::Instant) -> Vec<Lease> {
@@ -464,6 +490,21 @@ pub fn release_media_cache_leases_for_session(session_epoch: u64) -> usize {
         .as_mut()
         .map(|registry| registry.release_session(session_epoch))
         .unwrap_or_default();
+    let count = released.len();
+    drop(released);
+    count
+}
+
+/// End `session_epoch` for good (logout, disconnect, account switch, lock,
+/// tab removal, shutdown): release its leases and fence the epoch so an
+/// acquisition that read it before the new snapshot was published is refused
+/// atomically with the sweep (#2605 F1). Returns how many leases were dropped.
+pub fn retire_media_cache_session(session_epoch: u64) -> usize {
+    let released = LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get_or_insert_with(LeaseRegistry::default)
+        .retire_session(session_epoch);
     let count = released.len();
     drop(released);
     count

@@ -753,10 +753,13 @@ impl AccountRuntimeManager {
             now,
         ) {
             Ok(lease) => {
-                // #2605 F1: re-read the tab's live scope under the manager lock
-                // after acquiring. If logout, tab removal or renderer release
-                // landed in between, release the stale lease immediately so it
-                // cannot survive until its 30-minute inactivity expiry.
+                // #2605 F1: an epoch retired by the reducer (logout, lock,
+                // switch) or by tab removal is fenced in the lease registry
+                // itself, so an acquire after the sweep is refused even while
+                // the published snapshot still shows that epoch. This recheck
+                // covers what the fence does not: a renderer release (its
+                // generation bump precedes its sweep) and a tab removed or
+                // re-bound under the manager lock in between.
                 if self.media_lease_scope(id).as_ref() != Some(&scope) {
                     crate::timeline::release_media_cache_lease_for_session(
                         lease,
@@ -831,7 +834,9 @@ impl AccountRuntimeManager {
             .attach_without_events()
             .snapshot()
             .session_disclosure_epoch;
-        crate::timeline::release_media_cache_leases_for_session(epoch);
+        // The runtime is leaving the manager: its epoch never comes back, so
+        // fence it as well as releasing it (#2605 F1).
+        crate::timeline::retire_media_cache_session(epoch);
     }
 
     pub fn media_cache_dirs(&self) -> Vec<PathBuf> {
