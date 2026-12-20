@@ -3868,7 +3868,9 @@ each published preview runs the unpinned-entry budget pass. The typed commands
 `close_display_view`, `open_media_handle`, `close_media_handle` and
 `begin_display_renderer_connection`) carry `koushi-protocol`'s
 `display_demand` DTOs, mirrored in `apps/desktop/src/domain/displayDemand.ts`
-and pinned by `displayDemand.generated.json`. The renderer's view client
+and pinned by `displayDemand.generated.json`. Their `Debug` is artifact-facing:
+row identities print as `RowId(..)` and source event identities as `EventId(..)`.
+The renderer's view client
 renews after 20 s without an accepted replace and silently reopens an expired,
 retired or unknown view. Reply quotes are the migrated slot kind; the other
 rows of the migration table below keep their interim paths. Composer and
