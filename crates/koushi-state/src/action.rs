@@ -1678,6 +1678,10 @@ pub enum AppAction {
         items: Vec<TimelineMediaGalleryItem>,
         pagination: MediaGalleryPagination,
     },
+    DisplayMediaReplaced {
+        room_id: String,
+        entries: std::collections::BTreeMap<String, TimelineMediaDownloadState>,
+    },
     MediaDownloadUpdated {
         room_id: String,
         event_id: String,

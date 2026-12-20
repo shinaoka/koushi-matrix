@@ -37,7 +37,7 @@ use super::{
     managed_media_download_entry,
 };
 use crate::display_demand::{JobId, TaskOutcome};
-use crate::display_demand_service::{DisplayDemandCore, JobReport, QuoteExecutorCommand};
+use crate::display_demand_service::{DisplayDemandCore, DisplayExecutorCommand, JobReport};
 use crate::link_preview::LinkPreviewContext;
 
 const IMG: &str = "$quoted-image:example.invalid";
@@ -357,7 +357,7 @@ impl QuoteFixture {
         }
     }
 
-    async fn deliver(&mut self, commands: Vec<QuoteExecutorCommand>) {
+    async fn deliver(&mut self, commands: Vec<DisplayExecutorCommand>) {
         for command in commands {
             self.tx()
                 .send(TimelineActorMessage::DisplayExecutor(command))
@@ -401,7 +401,7 @@ impl QuoteFixture {
     }
 
     /// Replace the view's demand: the quoting row's quote slot when `shown`.
-    async fn show_quote(&mut self, shown: bool) -> Vec<QuoteExecutorCommand> {
+    async fn show_quote(&mut self, shown: bool) -> Vec<DisplayExecutorCommand> {
         let row = Self::reply_row();
         let (actor_generation, timeline_generation, revision) = self
             .core
@@ -461,7 +461,7 @@ impl QuoteFixture {
 
     /// Replace the open view's demand with an empty set, even after the
     /// quoting row has left the projection mirror.
-    async fn clear_demand(&mut self) -> Vec<QuoteExecutorCommand> {
+    async fn clear_demand(&mut self) -> Vec<DisplayExecutorCommand> {
         let view = self.view.expect("view is open");
         let (actor_generation, timeline_generation) =
             self.view_generations.expect("view generations recorded");
@@ -565,9 +565,9 @@ impl QuoteFixture {
         .expect("a managed preview entry")
     }
 
-    fn take_ticket(commands: &[QuoteExecutorCommand]) -> Option<JobId> {
+    fn take_ticket(commands: &[DisplayExecutorCommand]) -> Option<JobId> {
         commands.iter().find_map(|command| match command {
-            QuoteExecutorCommand::Start { ticket, .. } => Some(ticket.job()),
+            DisplayExecutorCommand::Start { ticket, .. } => Some(ticket.job()),
             _ => None,
         })
     }
@@ -678,13 +678,13 @@ async fn a_late_completion_after_release_and_row_eviction_pins_nothing() {
     assert!(
         commands
             .iter()
-            .any(|command| matches!(command, QuoteExecutorCommand::Release { .. })),
+            .any(|command| matches!(command, DisplayExecutorCommand::Release { .. })),
         "{commands:?}"
     );
     assert!(
         !commands
             .iter()
-            .any(|command| matches!(command, QuoteExecutorCommand::Cancel { .. })),
+            .any(|command| matches!(command, DisplayExecutorCommand::Cancel { .. })),
         "{commands:?}"
     );
     fixture.deliver(commands).await;
@@ -799,7 +799,7 @@ async fn a_quote_kept_for_an_interim_consumer_is_cleared_when_its_last_resident_
     assert!(
         commands
             .iter()
-            .any(|command| matches!(command, QuoteExecutorCommand::Release { .. })),
+            .any(|command| matches!(command, DisplayExecutorCommand::Release { .. })),
         "{commands:?}"
     );
     fixture.deliver(commands).await;
@@ -893,7 +893,7 @@ async fn a_release_after_the_last_resident_row_is_evicted_clears_without_another
     assert!(
         commands
             .iter()
-            .any(|command| matches!(command, QuoteExecutorCommand::Release { .. })),
+            .any(|command| matches!(command, DisplayExecutorCommand::Release { .. })),
         "{commands:?}"
     );
     fixture.deliver(commands).await;
@@ -958,13 +958,13 @@ async fn a_release_while_running_after_row_eviction_clears_without_another_batch
     assert!(
         commands
             .iter()
-            .any(|command| matches!(command, QuoteExecutorCommand::Release { .. })),
+            .any(|command| matches!(command, DisplayExecutorCommand::Release { .. })),
         "{commands:?}"
     );
     assert!(
         !commands
             .iter()
-            .any(|command| matches!(command, QuoteExecutorCommand::Cancel { .. })),
+            .any(|command| matches!(command, DisplayExecutorCommand::Cancel { .. })),
         "{commands:?}"
     );
     fixture.deliver(commands).await;

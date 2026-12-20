@@ -216,6 +216,7 @@ pub(crate) fn handle_directory_join_succeeded(
         staged_uploads: state.upload_staging.items_for_room(&room_id),
         media_gallery: state.media_gallery.items_for_room(&room_id),
         media_gallery_pagination: state.media_gallery.pagination_for_room(&room_id),
+        display_media: Default::default(),
         media_downloads: Default::default(),
         reply_quote_thumbnails: Default::default(),
         continuity: Default::default(),

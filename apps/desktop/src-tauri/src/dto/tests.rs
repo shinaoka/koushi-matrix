@@ -2433,6 +2433,15 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
         staged_uploads: Vec::new(),
         media_gallery: Vec::new(),
         media_gallery_pagination: koushi_state::MediaGalleryPagination::ReachedStart,
+        display_media: BTreeMap::from([(
+            "$image:example.invalid:7".to_owned(),
+            TimelineMediaDownloadState::Ready {
+                source_ref: "download/1234567890123456/6543210987654321/800x600".to_owned(),
+                width: Some(800),
+                height: Some(600),
+                mime_type: Some("image/jpeg".to_owned()),
+            },
+        )]),
         media_downloads: {
             let mut m = BTreeMap::new();
             m.insert(

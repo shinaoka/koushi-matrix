@@ -14,7 +14,7 @@ use koushi_protocol::{AccountKey, TimelineBatchId, TimelineGeneration, TimelineK
 use koushi_state::{ReplyQuote, ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState};
 use tokio::sync::mpsc;
 
-use super::{DisplayDemandCore, QuoteExecutorCommand, display_row_identity};
+use super::{DisplayDemandCore, DisplayExecutorCommand, display_row_identity};
 use crate::display_demand::{
     DISPLAY_PREVIEW_ENTRY_MAX_BYTES, TIMELINE_DEMAND_VIEW_EXPIRY, TaskOutcome,
 };
@@ -167,7 +167,7 @@ impl Harness {
         now: Duration,
     ) -> (
         Result<wire::ReplaceAck, wire::DemandError>,
-        Vec<QuoteExecutorCommand>,
+        Vec<DisplayExecutorCommand>,
     ) {
         self.core.replace(
             wire::ReplaceDisplayDemand {
@@ -182,7 +182,7 @@ impl Harness {
     }
 
     /// Settle every reported job through the service, as the task loop does.
-    fn settle_reports(&mut self) -> Vec<QuoteExecutorCommand> {
+    fn settle_reports(&mut self) -> Vec<DisplayExecutorCommand> {
         let mut commands = Vec::new();
         while let Ok(report) = self.reports.try_recv() {
             commands.extend(self.core.task_reported(report));
@@ -191,11 +191,11 @@ impl Harness {
     }
 }
 
-fn starts(commands: &[QuoteExecutorCommand]) -> Vec<&str> {
+fn starts(commands: &[DisplayExecutorCommand]) -> Vec<&str> {
     commands
         .iter()
         .filter_map(|command| match command {
-            QuoteExecutorCommand::Start {
+            DisplayExecutorCommand::Start {
                 quoted_event_id, ..
             } => Some(quoted_event_id.as_str()),
             _ => None,
@@ -203,11 +203,11 @@ fn starts(commands: &[QuoteExecutorCommand]) -> Vec<&str> {
         .collect()
 }
 
-fn released(commands: &[QuoteExecutorCommand]) -> Vec<&str> {
+fn released(commands: &[DisplayExecutorCommand]) -> Vec<&str> {
     commands
         .iter()
         .filter_map(|command| match command {
-            QuoteExecutorCommand::Release {
+            DisplayExecutorCommand::Release {
                 quoted_event_id, ..
             } => Some(quoted_event_id.as_str()),
             _ => None,
@@ -215,11 +215,11 @@ fn released(commands: &[QuoteExecutorCommand]) -> Vec<&str> {
         .collect()
 }
 
-fn take_ticket(commands: Vec<QuoteExecutorCommand>) -> super::DisplayJobTicket {
+fn take_ticket(commands: Vec<DisplayExecutorCommand>) -> super::DisplayJobTicket {
     commands
         .into_iter()
         .find_map(|command| match command {
-            QuoteExecutorCommand::Start { ticket, .. } => Some(ticket),
+            DisplayExecutorCommand::Start { ticket, .. } => Some(ticket),
             _ => None,
         })
         .expect("a quote task started")
@@ -303,7 +303,7 @@ fn exit_before_completion_cancels_the_download_and_a_late_report_restores_nothin
     let (_, commands) = harness.replace(view, 2, Vec::new(), T0);
     assert!(commands.iter().any(|command| matches!(
         command,
-        QuoteExecutorCommand::Cancel { job: cancelled, .. } if *cancelled == job
+        DisplayExecutorCommand::Cancel { job: cancelled, .. } if *cancelled == job
     )));
     assert_eq!(released(&commands), vec!["$img"]);
     assert_eq!(harness.core.ledger().counts().retiring_tasks, 1);
@@ -336,7 +336,7 @@ fn re_entry_after_release_issues_a_fresh_demand() {
     assert!(starts(&commands).is_empty());
     assert!(commands.iter().any(|command| matches!(
         command,
-        QuoteExecutorCommand::Republish { quoted_event_id, .. } if quoted_event_id == "$img"
+        DisplayExecutorCommand::Republish { quoted_event_id, .. } if quoted_event_id == "$img"
     )));
     assert_eq!(harness.core.ledger().counts().live_grants, 1);
 }
@@ -589,7 +589,7 @@ fn a_session_end_retires_every_view_and_its_ids_never_name_the_next_sessions() {
 }
 
 #[test]
-fn a_purpose_that_has_not_migrated_takes_no_task_place() {
+fn a_mismatched_purpose_takes_no_task_place() {
     let mut harness = Harness::new();
     let view = harness.open(1, T0);
     let mut inline = quote_entry("$reply1", 1, "$img");
@@ -723,11 +723,11 @@ fn a_session_end_returns_the_ledgers_places_to_the_counter() {
 // ----- audit regressions (PR #2563) ---------------------------------------
 
 fn quote_release_key<'a>(
-    commands: &'a [QuoteExecutorCommand],
+    commands: &'a [DisplayExecutorCommand],
     quoted: &str,
 ) -> Option<&'a TimelineKey> {
     commands.iter().find_map(|command| match command {
-        QuoteExecutorCommand::Release {
+        DisplayExecutorCommand::Release {
             key,
             quoted_event_id,
         } if quoted_event_id == quoted => Some(key),
@@ -948,7 +948,7 @@ fn carried_tasks_hold_the_unsettled_cap_across_a_relogin() {
 struct DiscardPort;
 
 impl super::DisplayExecutorPort for DiscardPort {
-    async fn dispatch(&self, commands: Vec<QuoteExecutorCommand>) {
+    async fn dispatch(&self, commands: Vec<DisplayExecutorCommand>) {
         drop(commands);
     }
 }
@@ -1010,11 +1010,11 @@ async fn unrelated_service_activity_never_postpones_view_expiry() {
 
 // ----- audit regressions, pass 3 (PR #2563) -------------------------------
 
-fn release_keys<'a>(commands: &'a [QuoteExecutorCommand], quoted: &str) -> Vec<&'a TimelineKey> {
+fn release_keys<'a>(commands: &'a [DisplayExecutorCommand], quoted: &str) -> Vec<&'a TimelineKey> {
     commands
         .iter()
         .filter_map(|command| match command {
-            QuoteExecutorCommand::Release {
+            DisplayExecutorCommand::Release {
                 key,
                 quoted_event_id,
             } if quoted_event_id == quoted => Some(key),
@@ -1038,7 +1038,7 @@ fn a_quote_release_reaches_the_actor_that_ran_its_download() {
     let start_key = commands
         .iter()
         .find_map(|command| match command {
-            QuoteExecutorCommand::Start { key, .. } => Some(key.clone()),
+            DisplayExecutorCommand::Start { key, .. } => Some(key.clone()),
             _ => None,
         })
         .expect("a quote task started");
@@ -1164,12 +1164,12 @@ fn a_retiring_jobs_cancel_precedes_its_quote_release() {
     let (_, commands) = harness.replace(view, 2, Vec::new(), T0);
     let release = commands
         .iter()
-        .position(|command| matches!(command, QuoteExecutorCommand::Release { .. }))
+        .position(|command| matches!(command, DisplayExecutorCommand::Release { .. }))
         .expect("the quote is released");
     let cancel = commands
         .iter()
         .position(|command| {
-            matches!(command, QuoteExecutorCommand::Cancel { job: cancelled, .. } if *cancelled == job)
+            matches!(command, DisplayExecutorCommand::Cancel { job: cancelled, .. } if *cancelled == job)
         })
         .expect("the retiring job is cancelled");
     assert!(cancel < release, "{commands:?}");
@@ -1199,7 +1199,7 @@ fn a_job_that_cannot_be_cancelled_retires_without_a_cancel_and_its_output_is_dro
     assert!(
         !commands
             .iter()
-            .any(|command| matches!(command, QuoteExecutorCommand::Cancel { .. })),
+            .any(|command| matches!(command, DisplayExecutorCommand::Cancel { .. })),
         "{commands:?}"
     );
     let counts = harness.core.ledger().counts();
@@ -1319,12 +1319,12 @@ fn scroll_through_and_return(rows: usize) -> WalkObservation {
     };
     // Settle every started download (and the deferred work their reports
     // start), returning the quotes that were started.
-    let mut settle = |core: &mut DisplayDemandCore, mut commands: Vec<QuoteExecutorCommand>| {
+    let mut settle = |core: &mut DisplayDemandCore, mut commands: Vec<DisplayExecutorCommand>| {
         let mut started = Vec::new();
         loop {
             let mut progressed = false;
             for command in std::mem::take(&mut commands) {
-                if let QuoteExecutorCommand::Start {
+                if let DisplayExecutorCommand::Start {
                     quoted_event_id,
                     ticket,
                     ..
@@ -1455,3 +1455,5 @@ fn scrolling_through_history_and_returning_leaves_only_current_consumers() {
         assert_eq!(walk.peak_cache_bytes, small.peak_cache_bytes);
     }
 }
+
+mod resources;

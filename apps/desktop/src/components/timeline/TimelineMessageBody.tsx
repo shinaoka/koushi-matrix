@@ -889,23 +889,24 @@ export type SpoilerRevealState = {
   reveal: (spoilerKey: string) => void;
 };
 
-/** Which spoilers of one rendered body the reader has revealed. */
+const NO_REVEALED_SPOILERS: ReadonlySet<string> = new Set();
+
+/** Store the content scope in state only while spoilers are revealed. An edit
+ * with nothing revealed needs neither a state reset nor a second render. */
 export function useSpoilerReveal(scope?: string): SpoilerRevealState {
-  const [previousScope, setPreviousScope] = useState(scope);
-  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
-  // Reset before committing a render with replacement content.
-  if (previousScope !== scope) {
-    setPreviousScope(scope);
-    setRevealed(new Set());
-  }
+  const [state, setState] = useState<{
+    scope: string | undefined;
+    keys: ReadonlySet<string>;
+  } | null>(null);
+  if (state && state.scope !== scope) setState(null);
+  const revealed = state && state.scope === scope ? state.keys : NO_REVEALED_SPOILERS;
   const reveal = useCallback((spoilerKey: string) => {
-    setRevealed((current) => {
-      if (current.has(spoilerKey)) return current;
-      const next = new Set(current);
-      next.add(spoilerKey);
-      return next;
+    setState((current) => {
+      const keys = current && current.scope === scope ? current.keys : NO_REVEALED_SPOILERS;
+      if (keys.has(spoilerKey)) return current;
+      return { scope, keys: new Set(keys).add(spoilerKey) };
     });
-  }, []);
+  }, [scope]);
   return useMemo(() => ({ revealed, reveal }), [revealed, reveal]);
 }
 

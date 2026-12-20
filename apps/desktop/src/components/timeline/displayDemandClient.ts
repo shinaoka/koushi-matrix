@@ -28,6 +28,7 @@ import {
   TIMELINE_DEMAND_SET_ENTRIES_MAX,
   type DecimalId,
   type DemandEntry,
+  type ReplaceAck,
   type DemandError,
   type DisplayDemandPort,
   type DisplayDemandReply,
@@ -124,6 +125,7 @@ export interface DisplayDemandViewOptions {
   actorGeneration: number;
   timelineGeneration: number;
   timers?: DisplayDemandTimers;
+  onGrantsChanged?: () => void;
 }
 
 export class DisplayDemandViewClient {
@@ -147,9 +149,12 @@ export class DisplayDemandViewClient {
   /** Consecutive opens refused for a stale renderer connection. */
   private staleConnectionOpens = 0;
   private slots: DisplayDemandSlot[] = [];
+  private readonly onGrantsChanged?: () => void;
+  private granted = new Set<DecimalId>();
   private attachments = new Map<string, Attachment>();
 
   constructor(options: DisplayDemandViewOptions) {
+    this.onGrantsChanged = options.onGrantsChanged;
     this.port = options.port;
     this.pane = options.pane;
     this.timelineKey = options.timelineKey;
@@ -171,8 +176,10 @@ export class DisplayDemandViewClient {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.slots = [];
     this.clearRenewTimer();
     this.attachments.clear();
+    this.granted.clear();
     const view = this.view;
     this.view = null;
     if (view !== null) void this.port.close({ view }).catch(() => undefined);
@@ -181,6 +188,18 @@ export class DisplayDemandViewClient {
   /** The current attachment of a demanded slot (for an open from a row). */
   attachmentOf(row: string, slot: string): DecimalId | null {
     return this.attachments.get(slotId({ row, slot }))?.attachment ?? null;
+  }
+
+  permits(slot: DisplayDemandSlot): boolean {
+    const current = this.attachments.get(slotId(slot));
+    return !!current && current.sourceEventId === slot.sourceEventId &&
+      current.sourceRevision === slot.sourceRevision && this.granted.has(current.attachment);
+  }
+
+  private replaceGrants(next: Set<DecimalId>): void {
+    if (next.size === this.granted.size && [...next].every((id) => this.granted.has(id))) return;
+    this.granted = next;
+    this.onGrantsChanged?.();
   }
 
   currentView(): DecimalId | null {
@@ -210,6 +229,7 @@ export class DisplayDemandViewClient {
 
   /** Every attachment ID is invalidated: the view's grants are gone. */
   private invalidateAttachments(): void {
+    this.replaceGrants(new Set());
     this.attachments.clear();
     this.reassignAttachments();
   }
@@ -252,6 +272,8 @@ export class DisplayDemandViewClient {
   }
 
   private retryLater(): void {
+    this.replaceGrants(new Set());
+    this.dirty = true;
     this.immediateRetries = 0;
     this.waitingForRetry = true;
     this.scheduleRenew();
@@ -309,14 +331,15 @@ export class DisplayDemandViewClient {
 
   private async sendReplace(view: DecimalId): Promise<void> {
     this.revision += 1;
-    let reply: DisplayDemandReply<unknown>;
+    const entries = this.entries();
+    let reply: DisplayDemandReply<ReplaceAck>;
     try {
       reply = await this.port.replace({
         view,
         actor_generation: this.actorGeneration,
         timeline_generation: this.timelineGeneration,
         revision: String(this.revision),
-        entries: this.entries()
+        entries
       });
     } catch {
       // A lost acknowledgement: the current set is sent again as the next
@@ -332,6 +355,10 @@ export class DisplayDemandViewClient {
       return;
     }
     if (reply.kind === "accepted") {
+      const refused = new Set(reply.value.refused.map(({ slot }) => slotId(slot)));
+      this.replaceGrants(new Set(entries.filter(({ slot, attachment }) =>
+        !refused.has(slotId(slot)) && this.attachmentOf(slot.row, slot.slot) === attachment
+      ).map(({ attachment }) => attachment)));
       this.immediateRetries = 0;
       this.scheduleRenew();
       return;

@@ -137,6 +137,7 @@ impl fmt::Display for RenderableThumbnailStoreError {
 impl std::error::Error for RenderableThumbnailStoreError {}
 
 struct RenderableThumbnailEntry {
+    display_pins: std::sync::atomic::AtomicUsize,
     kind: RenderableThumbnailKind,
     account_scope: String,
     /// The media source this entry was derived from, so a superseded owner
@@ -173,6 +174,10 @@ impl Drop for ChargedThumbnail {
 impl RenderableThumbnailLease {
     pub(crate) fn source_ref(&self) -> &str {
         &self.0.source_ref
+    }
+
+    pub(crate) fn byte_len(&self) -> usize {
+        self.0.entry.bytes.len()
     }
 
     pub(crate) fn control_bytes(&self) -> usize {
@@ -289,7 +294,15 @@ impl RenderableThumbnailCache {
                 max_bytes: budget.max_entry_bytes,
             });
         }
+        if self
+            .entries
+            .get(&cache_key)
+            .is_some_and(|entry| entry.displayed())
+        {
+            return Ok(());
+        }
         let entry = RenderableThumbnailEntry {
+            display_pins: Default::default(),
             kind,
             account_scope: account_scope.to_owned(),
             source: source.to_owned(),
@@ -450,7 +463,7 @@ impl RenderableThumbnailCache {
                 .find(|key| {
                     self.entries
                         .get(*key)
-                        .is_some_and(|entry| entry.kind == kind)
+                        .is_some_and(|entry| entry.kind == kind && !entry.displayed())
                 })
                 .cloned()
             else {
@@ -500,8 +513,10 @@ impl RenderableThumbnailCache {
             .entries
             .iter()
             .filter_map(|(key, entry)| {
-                (entry.account_scope == account_scope && entry.source == source)
-                    .then_some(key.clone())
+                (entry.account_scope == account_scope
+                    && entry.source == source
+                    && !entry.displayed())
+                .then_some(key.clone())
             })
             .collect();
         let mut removed_bytes = 0usize;
@@ -654,6 +669,55 @@ pub(crate) fn retire_renderable_thumbnail_source_for_account(
         .lock()
         .expect("renderable thumbnail cache should not be poisoned")
         .retire_source(account_scope, source)
+}
+
+impl RenderableThumbnailEntry {
+    fn displayed(&self) -> bool {
+        self.display_pins.load(std::sync::atomic::Ordering::Acquire) != 0
+    }
+}
+
+/// Unlike private reader leases, a displayed URI must remain discoverable
+/// through the asset protocol. Account clearing still revokes it unconditionally.
+pub(crate) struct DisplayThumbnailPin(RenderableThumbnailLease);
+
+impl Drop for DisplayThumbnailPin {
+    fn drop(&mut self) {
+        self.0
+            .0
+            .entry
+            .display_pins
+            .fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl DisplayThumbnailPin {
+    pub(crate) fn byte_len(&self) -> usize {
+        self.0.byte_len()
+    }
+}
+
+impl RenderableThumbnailCache {
+    fn pin_display(&mut self, key: &str) -> Result<DisplayThumbnailPin, ThumbnailLeaseError> {
+        let lease = self.lease(key)?;
+        lease
+            .0
+            .entry
+            .display_pins
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(DisplayThumbnailPin(lease))
+    }
+}
+
+pub(crate) fn pin_display_thumbnail(
+    source_ref: &str,
+) -> Result<DisplayThumbnailPin, ThumbnailLeaseError> {
+    let key =
+        validated_renderable_thumbnail_ref(source_ref).ok_or(ThumbnailLeaseError::Unavailable)?;
+    renderable_thumbnail_cache()
+        .lock()
+        .expect("thumbnail cache poisoned")
+        .pin_display(key)
 }
 
 pub(crate) fn lease_renderable_thumbnail(

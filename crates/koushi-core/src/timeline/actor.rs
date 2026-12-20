@@ -380,7 +380,7 @@ pub(super) enum TimelineActorMessage {
         quoted_event_id: String,
     },
     /// #2545 stage 4: a reply-quote task of the display demand ledger.
-    DisplayExecutor(crate::display_demand_service::QuoteExecutorCommand),
+    DisplayExecutor(crate::display_demand_service::DisplayExecutorCommand),
     /// #1969: load older media into the room gallery.
     PaginateMediaGallery,
     /// #1969: rows or a page outcome from the media browser task `serial`.
@@ -1070,6 +1070,7 @@ pub(super) struct TimelineActor {
     /// concurrent downloads when the user clicks an attachment repeatedly.
     pub(super) media_downloads_in_progress: HashSet<String>,
     /// In-flight media download workers keyed by event id; aborted on actor drop.
+    pub(super) display_jobs: HashMap<crate::display_demand::JobId, executor::JoinHandle<()>>,
     pub(super) media_download_tasks: HashMap<String, executor::JoinHandle<()>>,
     /// In-flight reply-quote thumbnail workers, keyed by quoted event, with
     /// the identity each worker's completion carries; the map is also the
@@ -1084,20 +1085,12 @@ pub(super) struct TimelineActor {
     /// a ticket dropped with the actor reports it cancelled.
     pub(super) reply_quote_display_jobs:
         HashMap<String, Vec<crate::display_demand_service::DisplayJobTicket>>,
-    /// #2545 stage 4: quoted events a consumer outside the display demand
-    /// ledger requested (the composer's staged quote, the thread panel). Their
+    /// Quoted events a legacy transport without display demand requested. Their
     /// thumbnail state is kept as before when the ledger releases the quote.
     pub(super) reply_quote_interim_consumers: HashSet<String>,
     /// #2545 stage 5: quotes released by the ledger whose state still waits
     /// for a worker or is kept for a consumed interim registration.
     pub(super) reply_quote_release_marks: super::media::ReplyQuoteReleaseMarks,
-    /// #2509: the managed cache entries this actor handed to the renderer, by
-    /// event id. A held pin keeps the budget pass from evicting a `source_ref`
-    /// the row or its inline player may still resolve; it is released when the
-    /// event leaves `media_sources` (no longer resident) or the actor drops. A
-    /// consumer that outlives the row (`Save`, whose dialog opens before the
-    /// copy) holds its own lease (`acquire_media_cache_lease`).
-    pub(super) media_cache_pins: super::media::MediaCachePins,
     /// #2509: the reply-quote thumbnail entry handed out per quoted event. The
     /// quoted original is usually not resident, so a hold follows the rows that
     /// quote it instead: it is released after the batch in which the last
@@ -1305,6 +1298,7 @@ impl TimelineActor {
         .collect();
         tasks.extend(self.link_preview_fetches.drain().map(|(_, task)| task));
         tasks.extend(self.reply_quote_tasks.drain().map(|(_, (_, task))| task));
+        tasks.extend(self.display_jobs.drain().map(|(_, task)| task));
         tasks.extend(self.media_download_tasks.drain().map(|(_, task)| task));
         tasks.extend(
             self.reply_quote_thumbnail_tasks
@@ -2648,13 +2642,13 @@ impl TimelineActor {
             sent_event_txns,
             media_sources,
             media_downloads_in_progress: HashSet::new(),
+            display_jobs: HashMap::new(),
             media_download_tasks: HashMap::new(),
             reply_quote_thumbnail_tasks: HashMap::new(),
             next_reply_quote_thumbnail_task: 0,
             reply_quote_display_jobs: HashMap::new(),
             reply_quote_interim_consumers: HashSet::new(),
             reply_quote_release_marks: Default::default(),
-            media_cache_pins: Default::default(),
             reply_quote_media_pins: Default::default(),
             search_index_tx,
             thread_attention,
@@ -2904,6 +2898,7 @@ impl TimelineActor {
             || self.decrypt_retry.pending.is_some()
             || !self.decrypt_retry_network_tasks.is_empty()
             || self.media_gallery_pagination == koushi_state::MediaGalleryPagination::Loading
+            || !self.display_jobs.is_empty()
             || !self.media_download_tasks.is_empty()
             || !self.reply_quote_thumbnail_tasks.is_empty()
             || !self.link_preview_fetches.is_empty()

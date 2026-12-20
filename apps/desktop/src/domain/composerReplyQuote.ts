@@ -18,6 +18,7 @@ function quoteMedia(item: TimelineItem): ReplyQuote["media"] {
           : media.kind === "File"
             ? "file"
             : "audio",
+    source_revision: media.source_revision,
     animated: /image\/(?:gif|webp)/.test(media.mimetype ?? ""),
     width: media.width ?? null,
     height: media.height ?? null,

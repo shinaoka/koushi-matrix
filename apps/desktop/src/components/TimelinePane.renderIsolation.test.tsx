@@ -10,7 +10,7 @@ import type { DesktopSnapshot } from "../domain/types";
 import { applyTimelineEvent, createTimelineStore } from "../domain/timelineStore";
 import { focusedTimelineKey, roomTimelineKey, type TimelineKey } from "../domain/coreEvents";
 import { TimelineStoreContext } from "./timelineStoreContext";
-import { message } from "./timelineViewTestSupport";
+import { message, mockMeasuredViewport } from "./timelineViewTestSupport";
 import { TimelinePane } from "./panes";
 import type { TimelineTransport } from "./TimelineView";
 
@@ -55,6 +55,7 @@ vi.mock("./TimelineView", async () => {
 
 describe("TimelinePane render isolation", () => {
   test("shows the ready own avatar beside messages when self is absent from user profiles", () => {
+    mockMeasuredViewport({}, 600, 72);
     const snapshot = makeSnapshot();
     const readyAvatar = {
       mxc_uri: "mxc://example.invalid/own",
@@ -245,6 +246,7 @@ describe("TimelinePane render isolation", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     cleanup();
     clearAppStoreSnapshot();
   });

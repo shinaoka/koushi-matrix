@@ -854,11 +854,9 @@ async fn an_aged_cache_hit_is_not_evicted_while_its_consumer_holds_it() {
     );
 }
 
-/// Review finding (p180.13) 2, the release side: the actor holds a handed-out
-/// entry's pin while the event's media metadata is kept, and releases it when
-/// the event leaves `media_sources`; only then can an aged entry be evicted.
+/// Display and explicit readers own independent holds on the same path.
 #[test]
-fn the_actor_releases_a_consumer_pin_when_its_event_is_no_longer_resident() {
+fn last_reader_releases_the_file_even_if_its_event_is_resident() {
     use super::super::media_cache_budget::{
         MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY, MediaCachePin, evict_managed_media_download_cache,
     };
@@ -877,25 +875,14 @@ fn the_actor_releases_a_consumer_pin_when_its_event_is_no_longer_resident() {
     )
     .expect("age");
 
-    let mut pins = super::MediaCachePins::default();
-    pins.hold("$event:test", MediaCachePin::acquire(&held));
-    // A second handoff of the same path replaces the hold rather than stacking.
-    pins.hold("$event:test", MediaCachePin::acquire(&held));
-    let mut media_sources = std::collections::HashMap::new();
-    media_sources.insert("$event:test".to_owned(), media_entry());
-
-    pins.retain_events(&media_sources);
-    assert!(pins.is_holding("$event:test"), "resident: still held");
+    let display = MediaCachePin::acquire(&held);
+    let player = MediaCachePin::acquire(&held);
+    drop(display);
     let report = evict_managed_media_download_cache(&root, 0, None).expect("eviction");
     assert!(held.exists(), "a held entry is never the victim");
     assert_eq!(report.entries_protected, 1);
 
-    media_sources.clear();
-    pins.retain_events(&media_sources);
-    assert!(
-        !pins.is_holding("$event:test"),
-        "no longer resident: released"
-    );
+    drop(player);
     evict_managed_media_download_cache(&root, 0, None).expect("eviction");
     assert!(!held.exists(), "released and aged: evictable");
 }

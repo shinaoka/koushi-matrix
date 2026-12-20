@@ -948,3 +948,22 @@ fn avatar_and_link_preview_budgets_are_independent() {
     assert_eq!(stats.link_preview_retained_bytes, 1024);
     assert!(cache.get("link-preview/keep").is_some());
 }
+
+#[test]
+fn display_pins_keep_the_uri_resolvable_only_until_the_last_release() {
+    let mut cache = RenderableThumbnailCache::default();
+    let key = "avatar/display";
+    insert_avatar_entry(&mut cache, key, vec![7]);
+    let first = cache.pin_display(key).unwrap();
+    let second = cache.pin_display(key).unwrap();
+    drop(first);
+    for i in 0..MAX_RENDERABLE_THUMBNAIL_ENTRIES {
+        insert_avatar_entry(&mut cache, &format!("avatar/{i}"), vec![0]);
+    }
+    assert_eq!(cache.retire_source("", key), 0);
+    assert_eq!(cache.get(key).unwrap().bytes, vec![7]);
+    drop(second);
+    assert_eq!(cache.retire_source("", key), 1);
+    assert!(cache.get(key).is_none());
+    assert_eq!(*cache.lease_bytes.lock().unwrap(), 0);
+}

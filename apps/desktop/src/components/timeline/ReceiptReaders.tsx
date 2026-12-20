@@ -24,6 +24,7 @@ import { cachedDateTimeFormat } from "../../domain/intlFormatCache";
  * and focus open the same popup so keyboard users reach what pointer users see.
  */
 export function ReceiptReaders({
+  displayActive = true,
   accountTabId,
   overflowCount,
   receipts,
@@ -31,6 +32,7 @@ export function ReceiptReaders({
   totalCount,
   onRequestAvatarThumbnail
 }: {
+  displayActive?: boolean;
   accountTabId?: string;
   overflowCount: number;
   receipts: LiveReadReceipt[];
@@ -364,7 +366,7 @@ export function ReceiptReaders({
       <span className="receipt-avatars" aria-hidden="true">
         {receipts.map((receipt) => (
           <EntityAvatar
-            avatar={receipt.avatar}
+            avatar={displayActive ? receipt.avatar : null}
             className="receipt-reader-avatar"
             colorSeed={receipt.user_id}
             fallback={avatarInitial(receiptDisplayName(receipt))}

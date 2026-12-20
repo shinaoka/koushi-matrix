@@ -3556,21 +3556,9 @@ root fetched from outside the window, a hydrated sent reply), so it projects
   the full file in the existing media viewer; the composer reply strip uses the
   same quote projection and a 32 px slot. Text, redacted, loading, failed,
   missing, and unsupported quotes render no slot.
-  Legacy request path (#2545). Current code, to be replaced: React issues
-  quote requests by scanning the whole resident projection (not the visible
-  rows), the command has no release, and it reuses a cached original `File` as
-  the inline thumbnail. Target contract: visible-only demand and the
-  preview/original split in
   [Display media demand and release](#display-media-demand-and-release-2545)
-  govern this path as well, including while the interim
-  `RequestReplyQuoteThumbnail` command remains the demand owner (migration
-  table there): it is requested only for a quoting slot in the visible slot
-  set, it is released when that slot leaves (the `reply_quote_thumbnails`
-  entry is dropped when the quoted event's last quote grant goes, so it never
-  becomes a history key), and it uses the 480x360 preview rendition whenever
-  one exists; the original is used only through the quote's original-derived
-  rendition (Media source rule 1), never by reusing the cached original `File`
-  kept for a viewer or save.
+  governs row and composer quote thumbnails. Each visible slot holds a grant.
+  The last release drops the quoted event's state and preview pin.
 - **Room media browser (#1969).** The room's main `TimelineActor` owns the
   gallery's `MediaGalleryPagination` (`Idle`, `Loading`, `ReachedStart`,
   `Failed`), published with every `MediaGalleryUpdated` and mirrored by the
@@ -3856,8 +3844,8 @@ replace demand, grants, shared work, task and pinned-byte accounting,
 completion fencing, handles and version-specific cache entries), proved by
 `crates/koushi-core/tests/core/display_demand.rs` with fakes. Stage 4 wires
 it: `display_demand_service.rs` owns the ledger per runtime, validates entries
-against a mirror of the published timeline projections (a lagged or
-inconsistent mirror validates permissively rather than refusing visible rows),
+against a mirror of the published timeline projections (only the legacy quote
+lookup tolerates missing rows after lag),
 expires a view at its own deadline (`TIMELINE_DEMAND_VIEW_EXPIRY` after its
 open, renewal or last accepted replace; a rejected replace never renews, and
 unrelated service activity never postpones the timer), and runs reply-quote work through the timeline
@@ -3870,30 +3858,31 @@ each published preview runs the unpinned-entry budget pass. The typed commands
 `display_demand` DTOs, mirrored in `apps/desktop/src/domain/displayDemand.ts`
 and pinned by `displayDemand.generated.json`. The renderer's view client
 renews after 20 s without an accepted replace and silently reopens an expired,
-retired or unknown view. Reply quotes are the migrated slot kind; the other
-rows of the migration table below keep their interim paths. Composer and
-thread-panel quotes still use `RequestReplyQuoteThumbnail` as interim
-consumers. A ledger release that finds one consumes its registration and keeps
-the quote's state only while a resident row still quotes the event; if no
-resident row quotes the event at release time, the state and pin clear
-immediately without waiting for another committed batch, and otherwise the
-post-batch sweep clears them when the last quoting row leaves, unless the
-consumer requested it again or the ledger demands it again (a consumer still
-showing the quote re-requests a cleared one). A release that finds a ticket of a
-retiring job still waiting (one the ledger could not cancel) is recorded, and
-that worker's completion settles its tickets as cancelled and publishes and
-pins nothing, so the completion fence does not depend on cancellability
-(stage 5). When such a release also finds an interim registration, it consumes
-the registration and keeps the quote for that consumer only while a resident
-row still quotes the event; the worker's completion then publishes only if a
-resident row still quotes the event or the consumer requested it again, and is
-otherwise dropped like the first case. Until they migrate in stage 5, the
-avatar bridge (which carries the row receipt-avatar stack) and link-preview
-images count only in the account's shared display task counter
-(`display_task_places.rs`): each fetch waits for a place under the combined
-`DISPLAY_TASKS_ACTIVE_MAX` and `DISPLAY_TASKS_UNSETTLED_MAX` caps and holds it
-while it runs, without a grant or pinned bytes; the ledger admits its own
-tasks against the same counter, so the sum never exceeds either cap. A session
+retired or unknown view.
+
+All mounted timeline display resources use replace demand. The source of an
+inline image or file is the event and its Core-projected source revision.
+An avatar or receipt names the same immutable avatar MXC with the avatar
+namespace. Link images use a separate link namespace. These thumbnail-only
+identities cannot authorize original opens. Core validates sender, scoped
+receipt membership and link image against the indicated row and current
+profile or receipt projection. Unknown and mismatched sources fail closed.
+
+The account service holds one publication per active work key and projects
+the current room's ready or failed results through `DisplayMediaReplaced`
+into `timeline.display_media`. Only a live job can publish its result and
+its file pin or thumbnail lease. An empty replacement clears the map.
+Revalidation, view close, expiry, disconnect and logout use the same release
+path. A late completion drops its own lease. Renderer attachment is local
+to a current visible slot. Explicit opens and saves use their independent
+original acquisition and never consume a display thumbnail as an original.
+Link metadata acquisition does not acquire image bytes.
+
+Main and thread composers include the visible reply banner in the pane's
+replacement as a separate composer slot on its target event. Closing the
+banner removes that grant even if its target remains resident. The legacy
+quote command remains for transports without the demand port. Account-level
+avatar work outside the timeline shares the task counter. A session
 end carries the ended ledger's unsettled tasks in that counter as retiring
 until each reports, so a re-login of the same account cannot exceed the
 unsettled cap; the process drops an account's counter when nothing references
@@ -3934,8 +3923,7 @@ Slot sets. For one view and one committed revision, four nested sets are kept
 apart; each is a subset of the one before:
 
 - **Visible**: slots of visible rows (overview terminology).
-- **Demanded**: the visible slots the renderer sends in its replacement set
-  (or, for a slot kind not yet migrated, requests on its interim path). It
+- **Demanded**: the visible slots the renderer sends in its replacement set. It
   equals the visible set unless the visible set exceeds
   `TIMELINE_DEMAND_SET_ENTRIES_MAX`; then it is the first
   `TIMELINE_DEMAND_SET_ENTRIES_MAX` visible slots in viewport order (top to
@@ -4038,22 +4026,14 @@ only by the explicit consumer acquiring its own handle; the row's grant is never
 moved. The row then releases on its own schedule without affecting the other
 consumer.
 
-Demand owners during migration. Until a slot kind moves onto the replace-demand
-operation below, its demand stays on the path named here, but that path must
-already follow visible-only demand, release on exit, the preview/original split
-(Media source rule 1) and the shared task and byte accounting in Bounds; a
-separate path is allowed, a wider demand range or an unaccounted task is not.
+Each pane sends one set covering inline images and stickers, bounded file
+previews, reply thumbnails, sender and receipt avatars and link images.
+A slot may attach a shared publication only after its own attachment was
+accepted. The renderer withdraws it on exit, refusal or view retirement.
+Video and audio playback, saves and viewers acquire the original explicitly.
+The actor hands the file off under a pin and refreshes the residency window
+on cache hits. Consumers hold separate leases while reading it.
 
-| Slot kind | Demand owner until migrated | Required change before #2545 closes |
-| --- | --- | --- |
-| Inline image, video, animated image, file preview | Visible media slot through the existing `DownloadMedia` path | Request only while the slot is in `Pending` (a file-preview text read or PDF job starts once Bounds admit it, which may be after entry but never after the slot leaves `Pending`); release on every exit edge. |
-| Reply-quote thumbnail | Visible quoting slot through `RequestReplyQuoteThumbnail` | Derive from the visible slot set, not the projection; add the release that the command lacks today and drop the quoted event's `reply_quote_thumbnails` entry with its last grant; use the 480x360 preview rendition whenever one exists and otherwise the quote's original-derived rendition (Media source rule 1), never the cached original `File` kept for a viewer or save. |
-| Row avatar (sender avatar, row receipt-avatar stack) | Visible media slot through the existing avatar bridge (`onRequestAvatarThumbnail` and its returned cleanup) | Request on entry and run the cleanup on exit; no prefetch. |
-| Link-preview image | Visible media slot; the image settles through `AvatarThumbnailState` and the renderable thumbnail cache | Load requests use the visible range instead of `TIMELINE_LINK_PREVIEW_OVERSCAN_ITEMS` (8 rows of overscan); the image is attached and released like any slot. Fetching preview metadata for an overscan row is allowed; fetching its image is not. |
-
-An interim request that Core cannot start waits as deferred work keyed by its
-consumer and is removed when that consumer releases, so interim deferred
-entries never outnumber live interim consumers, which are visible slots.
 
 The full-reader avatar scope in
 [Profiles And Avatars](#profiles-and-avatars), with its eight prefetch
@@ -4214,7 +4194,7 @@ Media source and cache invalidation:
 
 1. Core state and command routing separate the **automatic preview** from the
    **original** before file pins are shortened, on the replace-demand
-   operation and on every interim path of the migration table. Core selects
+   operation. Core selects
    the rendition; the original is not used when a thumbnail rendition exists.
    An inline image of a plaintext source uses the server
    `Thumbnail { 800, 600 }`, except PNG and lossless WebP, which stay
@@ -4253,7 +4233,7 @@ Media source and cache invalidation:
    its save is refused until the original settles. The retired entry is
    reclaimed after its last hold. A version the ledger knows when its source
    is invalidated (cached, demanded, running or retiring work, or named by a
-   grant, handle or interim) is never admitted again in the session (a new
+   grant or handle) is never admitted again in the session (a new
    consumer of it settles `Invalidated` with no writer), so a retired entry is
    never replaced while a holder reads it, a retiring writer is never joined
    by a new one, and the last holder keeps byte identity until it releases. Eviction never
@@ -4351,7 +4331,6 @@ Bounds:
    | Path | Running | Queued or deferred | Settling | Bytes |
    | --- | --- | --- | --- | --- |
    | Replace-demand entries | `DISPLAY_TASKS_ACTIVE_MAX` | Installed sets only: at most `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` per connection; Core keeps no queue entry without an installed grant | `DISPLAY_TASKS_UNSETTLED_MAX` | Pinned, Core in-memory |
-   | Interim `DownloadMedia`, `RequestReplyQuoteThumbnail`, avatar bridge, link-preview image | Same shared counters | One entry per live interim consumer (visible slots), removed on release | Same shared counter | Pinned, Core in-memory, renderer payload |
    | Renderer text preview read | At most one *unsettled* read (running, or aborted but not yet settled) per file-preview slot, keyed by the slot identity (`TimelineKey`, event ID, slot) and not by row instance or view instance, so a remount or a reopened view does not open a second place; at most `TIMELINE_DEMAND_SET_ENTRIES_MAX` unsettled reads per view; and at most `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` unsettled reads per renderer connection, a counter that also includes reads started by retired views, by a view superseded by a replacement view, and by unmounted rows until they settle, so a replacement view's new reads share the ceiling with the superseded view's reads still settling | A `Pending` slot whose read cannot start under any of these limits waits in `Pending` with no read; it starts when the slot's previous read settles or a per-view or per-connection place frees, and is dropped if the slot leaves `Pending` first | Aborted at the exit edge (including view retirement and unmount) but counted against every limit it was admitted under until its IPC promise settles; the settled result is discarded unless its attachment ID is current | Each unsettled read reserves `MAX_TEXT_PREVIEW_BYTES` (256 KiB, enforced by the bounded UTF-8 reader) of renderer payload from start until settlement; once attached, the text is the slot's one per-entry-capped payload |
    | Renderer PDF thumbnail job | 1 (serial queue, one per renderer connection) | At most one queued job per demanded PDF slot in `Pending`, keyed by slot identity, so at most `TIMELINE_DEMAND_SET_ENTRIES_MAX` per view and `TIMELINE_DEMAND_VIEWS_MAX` × `TIMELINE_DEMAND_SET_ENTRIES_MAX` per connection; removed from the queue at the slot's exit edge, including view retirement and unmount | At most 1 (the cancelled running job, from any view including a retired or superseded one; running and settling together are at most 1, because the next starts only after it settles) | One `PDF_THUMBNAIL_JOB_RESERVED_BYTES` reservation of renderer payload, charged when the job starts (before it loads the document) and held through cancellation until it settles, then returned; queued jobs reserve nothing; once attached, the thumbnail is the slot's one per-entry-capped payload |
    | Viewer, player, save handle | One handle per open viewer or player selection plus one per accepted save; not a display task, so outside the display counters | None in this contract | Late acquisition released on arrival | Own pins, outside `DISPLAY_PINNED_BYTES_MAX`; this contract claims no cap on them beyond that handle count |
@@ -4360,9 +4339,7 @@ Bounds:
    starts the next deferred entry in one account-wide order: views in
    descending order of the acceptance time of their latest accepted revision
    (ties by view instance), taking one entry per view per pass; within a view,
-   the entry order of its latest accepted revision; interim consumers form one
-   further queue in request order, taking its turn after the views in each
-   pass. A pass continues across admissions: Core records which queues had
+   the entry order of its latest accepted revision. A pass continues across admissions: Core records which queues had
    their turn in the current pass, and when a place frees the next start
    comes from the first queue, in the current order, that has not had its
    turn; the pass ends (and the next starts at the newest view) once no

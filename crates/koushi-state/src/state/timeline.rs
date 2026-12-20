@@ -30,6 +30,8 @@ pub struct TimelinePaneState {
     #[serde(default)]
     pub media_gallery_pagination: MediaGalleryPagination,
     #[serde(default)]
+    pub display_media: std::collections::BTreeMap<String, TimelineMediaDownloadState>,
+    #[serde(default)]
     pub media_downloads: std::collections::BTreeMap<String, TimelineMediaDownloadState>,
     /// #1769: thumbnails for quoted originals, keyed by the quoted event so
     /// several replies to one picture share one fetch and one state.
@@ -54,6 +56,7 @@ impl fmt::Debug for TimelinePaneState {
             .field("staged_uploads", &self.staged_uploads.len())
             .field("media_gallery", &self.media_gallery.len())
             .field("media_gallery_pagination", &self.media_gallery_pagination)
+            .field("display_media", &self.display_media.len())
             .field("media_downloads", &self.media_downloads.len())
             .field("reply_quote_thumbnails", &self.reply_quote_thumbnails.len())
             .field("continuity", &self.continuity)

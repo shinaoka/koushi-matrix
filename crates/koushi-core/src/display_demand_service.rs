@@ -13,13 +13,9 @@
 //! service drains that stream, so a set the renderer derived from a published
 //! projection never races ahead of the mirror.
 //!
-//! Migrated slot kinds: the reply-quote thumbnail runs on replace demand; its
-//! task is the timeline actor's existing quote download, started, cancelled
-//! and released through [`QuoteExecutorCommand`]. When the last grant of a
-//! quote goes, the ledger reports `QuoteReleased` and the actor drops the
-//! quote's `reply_quote_thumbnails` entry and its file pin. Other purposes
-//! stay on their interim paths until they migrate; an entry naming one is
-//! installed and settles as failed, so no task place is taken by it.
+//! All six display purposes enter one ledger. Quote downloads use the
+//! existing timeline executor. Other workers transfer their file or image
+//! lease to the service, which owns it through the last grant.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
@@ -76,6 +72,10 @@ struct MirrorSource {
 struct MirrorRow {
     row: String,
     redacted: bool,
+    sender: Option<String>,
+    avatar: Option<String>,
+    links: Vec<Option<String>>,
+    is_file: bool,
     own: Option<MirrorSource>,
     quote: Option<MirrorSource>,
 }
@@ -134,6 +134,26 @@ impl MirrorRow {
         Self {
             row: display_row_identity(&item.id),
             redacted: item.is_redacted,
+            sender: item.sender.clone(),
+            avatar: item.sender_avatar.as_ref().map(|a| a.mxc_uri.clone()),
+            links: item
+                .link_previews
+                .iter()
+                .flatten()
+                .map(|preview| {
+                    if preview.state != koushi_protocol::event::LinkPreviewState::Ready {
+                        return None;
+                    }
+                    preview
+                        .image
+                        .as_ref()
+                        .map(|image| image.source.mxc_uri.clone())
+                })
+                .collect(),
+            is_file: item.media.as_ref().is_some_and(|media| {
+                matches!(media.kind, koushi_protocol::event::TimelineMediaKind::File)
+            }),
+
             own,
             quote,
         }
@@ -170,6 +190,7 @@ pub(crate) struct MirrorGeneration {
 /// as Core demand rule 1 validates against them.
 #[derive(Debug, Default)]
 pub(crate) struct DisplaySourceMirror {
+    snapshots: Option<watch::Receiver<koushi_protocol::state_update::VersionedAppStateSnapshot>>,
     timelines: BTreeMap<String, (TimelineKey, TimelineMirror)>,
     order: VecDeque<String>,
 }
@@ -312,7 +333,13 @@ fn apply_diff(mirror: &mut TimelineMirror, diff: &TimelineDiff) {
     }
 }
 
+mod resources;
+pub(crate) use resources::DisplayPublication;
+use resources::DisplayResources;
 impl DemandSourceValidator for DisplaySourceMirror {
+    fn validate_slot(&self, timeline: &TimelineKey, entry: &DemandEntry) -> SourceValidity {
+        self.validate_display_slot(timeline, entry)
+    }
     fn validate_entry(
         &self,
         timeline: &TimelineKey,
@@ -377,6 +404,7 @@ pub(crate) struct JobReport {
     session_epoch: u64,
     job: JobId,
     outcome: TaskOutcome,
+    publication: Option<DisplayPublication>,
 }
 
 #[cfg(test)]
@@ -414,6 +442,7 @@ impl DisplayJobTicket {
             let _ = reporter.send(JobReport {
                 session_epoch: self.session_epoch,
                 job: self.job,
+                publication: None,
                 outcome,
             });
         }
@@ -426,10 +455,22 @@ impl Drop for DisplayJobTicket {
     }
 }
 
-/// What the service asks a timeline actor to do for the reply-quote slot
-/// kind. Routed account actor → timeline manager → the actor of `key`.
-#[derive(Debug)]
-pub(crate) enum QuoteExecutorCommand {
+/// The account actor publishes room state and routes work to the timeline
+/// actor of `key`. Debug output must never include source identities.
+pub(crate) enum DisplayExecutorCommand {
+    Fetch {
+        key: TimelineKey,
+        work: crate::display_demand::WorkKey,
+        ticket: DisplayJobTicket,
+    },
+    Stop {
+        key: TimelineKey,
+        job: JobId,
+    },
+    ReplaceMedia {
+        key: TimelineKey,
+        entries: BTreeMap<String, koushi_state::TimelineMediaDownloadState>,
+    },
     /// Start (or join) the quote download of `quoted_event_id` for `ticket`.
     Start {
         key: TimelineKey,
@@ -457,10 +498,27 @@ pub(crate) enum QuoteExecutorCommand {
     },
 }
 
-impl QuoteExecutorCommand {
+impl std::fmt::Debug for DisplayExecutorCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Fetch { .. } => "Fetch(..)",
+            Self::Stop { .. } => "Stop(..)",
+            Self::ReplaceMedia { .. } => "ReplaceMedia(..)",
+            Self::Start { .. } => "Start(..)",
+            Self::Cancel { .. } => "Cancel(..)",
+            Self::Republish { .. } => "Republish(..)",
+            Self::Release { .. } => "Release(..)",
+        })
+    }
+}
+
+impl DisplayExecutorCommand {
     pub(crate) fn key(&self) -> &TimelineKey {
         match self {
-            Self::Start { key, .. }
+            Self::Fetch { key, .. }
+            | Self::Stop { key, .. }
+            | Self::ReplaceMedia { key, .. }
+            | Self::Start { key, .. }
             | Self::Cancel { key, .. }
             | Self::Republish { key, .. }
             | Self::Release { key, .. } => key,
@@ -474,6 +532,7 @@ impl QuoteExecutorCommand {
 /// headlessly. Time is a [`Duration`] since the service started.
 #[derive(Debug)]
 pub(crate) struct DisplayDemandCore {
+    resources: DisplayResources,
     ledger: DisplayDemandLedger,
     mirror: DisplaySourceMirror,
     /// Incremented when a session ends; part of every wire view and handle ID.
@@ -513,6 +572,7 @@ pub(crate) struct DisplayDemandCore {
 impl DisplayDemandCore {
     pub(crate) fn new(reporter: mpsc::UnboundedSender<JobReport>) -> Self {
         Self {
+            resources: DisplayResources::default(),
             ledger: DisplayDemandLedger::new(),
             mirror: DisplaySourceMirror::default(),
             session_epoch: 0,
@@ -536,7 +596,7 @@ impl DisplayDemandCore {
     pub(crate) fn bind_task_places(
         &mut self,
         places: Option<std::sync::Arc<crate::display_task_places::DisplayTaskPlaces>>,
-    ) -> Vec<QuoteExecutorCommand> {
+    ) -> Vec<DisplayExecutorCommand> {
         if let Some(old) = &self.task_places
             && !places
                 .as_ref()
@@ -551,7 +611,7 @@ impl DisplayDemandCore {
     }
 
     /// An external display task settled: deferred work may now fit.
-    pub(crate) fn external_tasks_changed(&mut self) -> Vec<QuoteExecutorCommand> {
+    pub(crate) fn external_tasks_changed(&mut self) -> Vec<DisplayExecutorCommand> {
         self.ledger.task_places_changed();
         self.drain()
     }
@@ -616,7 +676,7 @@ impl DisplayDemandCore {
             .ok_or(wire::DemandError::ViewRetired)
     }
 
-    pub(crate) fn observe_event(&mut self, event: &TimelineEvent) -> Vec<QuoteExecutorCommand> {
+    pub(crate) fn observe_event(&mut self, event: &TimelineEvent) -> Vec<DisplayExecutorCommand> {
         if let Some(changed) = self.mirror.observe(event) {
             let retired = self.ledger.generation_changed(
                 &changed.timeline,
@@ -626,20 +686,25 @@ impl DisplayDemandCore {
             for view in retired {
                 self.view_timelines.remove(&view);
             }
-            return self.drain();
         }
-        Vec::new()
+        self.ledger.revalidate_display(&self.mirror);
+        self.drain()
     }
 
-    pub(crate) fn event_stream_lagged(&mut self) {
+    pub(crate) fn event_stream_lagged(&mut self) -> Vec<DisplayExecutorCommand> {
         self.mirror.lagged();
+        self.ledger.revalidate_display(&self.mirror);
+        self.drain()
     }
 
     /// A new renderer connection (a WebView load) retires every view of the
     /// previous one: renderer reload and window replacement.
     pub(crate) fn begin_connection(
         &mut self,
-    ) -> (wire::DisplayRendererConnectionId, Vec<QuoteExecutorCommand>) {
+    ) -> (
+        wire::DisplayRendererConnectionId,
+        Vec<DisplayExecutorCommand>,
+    ) {
         if let Some(previous) = self.current_connection {
             for view in self.ledger.connection_lost(previous) {
                 self.view_timelines.remove(&view);
@@ -692,7 +757,7 @@ impl DisplayDemandCore {
         now: Duration,
     ) -> (
         Result<wire::ReplaceAck, wire::DemandError>,
-        Vec<QuoteExecutorCommand>,
+        Vec<DisplayExecutorCommand>,
     ) {
         let view = match self.ledger_view(request.view) {
             Ok(view) => view,
@@ -773,7 +838,10 @@ impl DisplayDemandCore {
         self.ledger.renew(view, now).map_err(wire_error)
     }
 
-    pub(crate) fn close(&mut self, view: wire::DisplayViewId) -> (bool, Vec<QuoteExecutorCommand>) {
+    pub(crate) fn close(
+        &mut self,
+        view: wire::DisplayViewId,
+    ) -> (bool, Vec<DisplayExecutorCommand>) {
         let Ok(view) = self.ledger_view(view) else {
             return (false, Vec::new());
         };
@@ -787,7 +855,7 @@ impl DisplayDemandCore {
         self.ledger.next_expiry()
     }
 
-    pub(crate) fn expire(&mut self, now: Duration) -> Vec<QuoteExecutorCommand> {
+    pub(crate) fn expire(&mut self, now: Duration) -> Vec<DisplayExecutorCommand> {
         for view in self.ledger.expire(now) {
             self.view_timelines.remove(&view);
         }
@@ -797,7 +865,7 @@ impl DisplayDemandCore {
     pub(crate) fn open_handle(
         &mut self,
         request: wire::OpenMediaHandle,
-    ) -> (wire::OpenMediaHandleOutcome, Vec<QuoteExecutorCommand>) {
+    ) -> (wire::OpenMediaHandleOutcome, Vec<DisplayExecutorCommand>) {
         let source = SourceVersion::new(request.source_event_id, request.source_revision);
         let outcome = match request.origin {
             wire::MediaHandleOrigin::Row {
@@ -841,7 +909,7 @@ impl DisplayDemandCore {
     pub(crate) fn close_handle(
         &mut self,
         handle: wire::MediaHandleId,
-    ) -> (bool, Vec<QuoteExecutorCommand>) {
+    ) -> (bool, Vec<DisplayExecutorCommand>) {
         let Some(handle) = self.ledger_id(handle.0) else {
             return (false, Vec::new());
         };
@@ -851,9 +919,9 @@ impl DisplayDemandCore {
 
     /// A ticket reported. A task of an ended session leaves the shared
     /// counter that carried it; a task of this session settles in the ledger.
-    pub(crate) fn task_reported(&mut self, report: JobReport) -> Vec<QuoteExecutorCommand> {
+    pub(crate) fn task_reported(&mut self, report: JobReport) -> Vec<DisplayExecutorCommand> {
         if report.session_epoch == self.session_epoch {
-            return self.task_settled(report.job, report.outcome);
+            return self.finish_resource(report);
         }
         if let Some(places) = self.carried.remove(&(report.session_epoch, report.job)) {
             places.settle_carried();
@@ -869,7 +937,7 @@ impl DisplayDemandCore {
     /// actor's download, whose post-write disk-budget pass ran just before
     /// this report; the ledger's unpinned cache index is reaped in the same
     /// pass (Media source rule 4).
-    fn task_settled(&mut self, job: JobId, outcome: TaskOutcome) -> Vec<QuoteExecutorCommand> {
+    fn task_settled(&mut self, job: JobId, outcome: TaskOutcome) -> Vec<DisplayExecutorCommand> {
         let published = matches!(outcome, TaskOutcome::Published { .. });
         let source = self.jobs.remove(&job).map(|(_, source)| source);
         // A late report (its job retired, its quote released) is dropped by
@@ -897,7 +965,7 @@ impl DisplayDemandCore {
 
     /// Logout or session change: every view, interim consumer and handle is
     /// retired; started tasks keep retiring until they settle.
-    pub(crate) fn session_ended(&mut self) -> Vec<QuoteExecutorCommand> {
+    pub(crate) fn session_ended(&mut self) -> Vec<DisplayExecutorCommand> {
         self.ledger.logout();
         let commands = self.drain();
         let reporter = self.reporter.clone();
@@ -912,10 +980,8 @@ impl DisplayDemandCore {
             // The ended ledger's started tasks keep their places until each
             // reports (they are retiring now): a re-login of the same account
             // shares the counter with them, so the caps hold across it.
-            // Every started task is a quote job here; any other start settles
-            // inline.
-            places.carry_ledger_tasks(self.jobs.len());
-            for job in self.jobs.keys() {
+            places.carry_ledger_tasks(self.jobs.len() + self.carry_resource_jobs().count());
+            for job in self.jobs.keys().chain(self.carry_resource_jobs()) {
                 carried.insert((self.session_epoch, *job), std::sync::Arc::clone(&places));
             }
         }
@@ -931,14 +997,15 @@ impl DisplayDemandCore {
         commands
     }
 
-    /// Execute the ledger's effects. Completing a job inline (a purpose not
-    /// yet migrated, a quote whose download already failed) produces more
+    /// Execute the ledger's effects. Completing a job inline (for example
+    /// a quote whose download already failed) produces more
     /// effects, so this loops until none are left.
-    fn drain(&mut self) -> Vec<QuoteExecutorCommand> {
+    fn drain(&mut self) -> Vec<DisplayExecutorCommand> {
         let mut commands = Vec::new();
         loop {
             let effects = self.ledger.take_effects();
             if effects.is_empty() {
+                self.reconcile_resources(&mut commands);
                 return commands;
             }
             for effect in effects {
@@ -955,14 +1022,13 @@ impl DisplayDemandCore {
         }
     }
 
-    fn execute(&mut self, effect: DemandEffect, commands: &mut Vec<QuoteExecutorCommand>) {
+    fn execute(&mut self, effect: DemandEffect, commands: &mut Vec<DisplayExecutorCommand>) {
         match effect {
+            DemandEffect::StartTask { job, work } if !work.rendition.is_quote() => {
+                self.start_resource(job, work, commands)
+            }
             DemandEffect::StartTask { job, work } => {
-                let origin = work
-                    .rendition
-                    .is_quote()
-                    .then(|| self.quote_origin.get(&work.source).cloned())
-                    .flatten();
+                let origin = self.quote_origin.get(&work.source).cloned();
                 if let Some(published) = origin
                     .as_ref()
                     .and_then(|_| self.published_quotes.get(&work.source))
@@ -975,7 +1041,7 @@ impl DisplayDemandCore {
                     Some(key) if !self.failed_quotes.contains(&work.source) => {
                         self.engage_quote_actor(&work.source, &key);
                         self.jobs.insert(job, (key.clone(), work.source.clone()));
-                        commands.push(QuoteExecutorCommand::Start {
+                        commands.push(DisplayExecutorCommand::Start {
                             key,
                             quoted_event_id: work.source.event_id,
                             ticket: DisplayJobTicket {
@@ -991,8 +1057,9 @@ impl DisplayDemandCore {
                 }
             }
             DemandEffect::CancelTask { job } => {
+                self.cancel_resource(job, commands);
                 if let Some((key, source)) = self.jobs.get(&job).cloned() {
-                    commands.push(QuoteExecutorCommand::Cancel {
+                    commands.push(DisplayExecutorCommand::Cancel {
                         key,
                         quoted_event_id: source.event_id,
                         job,
@@ -1005,7 +1072,7 @@ impl DisplayDemandCore {
             } if work.rendition.is_quote() => {
                 if let Some(key) = self.quote_origin.get(&work.source).cloned() {
                     self.engage_quote_actor(&work.source, &key);
-                    commands.push(QuoteExecutorCommand::Republish {
+                    commands.push(DisplayExecutorCommand::Republish {
                         key,
                         quoted_event_id: work.source.event_id,
                     });
@@ -1024,7 +1091,7 @@ impl DisplayDemandCore {
                     actors.push(key);
                 }
                 for key in actors {
-                    commands.push(QuoteExecutorCommand::Release {
+                    commands.push(DisplayExecutorCommand::Release {
                         key,
                         quoted_event_id: source.event_id.clone(),
                     });
@@ -1225,7 +1292,7 @@ impl DisplayDemandHandle {
 pub(crate) trait DisplayExecutorPort: Send + 'static {
     fn dispatch(
         &self,
-        commands: Vec<QuoteExecutorCommand>,
+        commands: Vec<DisplayExecutorCommand>,
     ) -> impl std::future::Future<Output = ()> + Send;
 }
 
@@ -1255,6 +1322,7 @@ async fn run_display_demand_service<P: DisplayExecutorPort>(
 ) {
     let (report_tx, mut reports) = mpsc::unbounded_channel();
     let mut core = DisplayDemandCore::new(report_tx);
+    core.mirror.snapshots = Some(snapshots.clone());
     let origin = executor::Instant::now();
     let mut session = session_identity(&snapshots.borrow().state);
     let mut external_tasks = None;
@@ -1282,8 +1350,7 @@ async fn run_display_demand_service<P: DisplayExecutorPort>(
                 Ok(CoreEvent::Timeline(event)) => core.observe_event(&event),
                 Ok(_) => Vec::new(),
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    core.event_stream_lagged();
-                    Vec::new()
+                    core.event_stream_lagged()
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     events_open = false;
@@ -1309,7 +1376,8 @@ async fn run_display_demand_service<P: DisplayExecutorPort>(
                     ));
                     commands
                 } else {
-                    Vec::new()
+                    core.ledger.revalidate_display(&core.mirror);
+                    core.drain()
                 }
             }
             changed = external_task_changed(external_tasks.as_mut()) => {
@@ -1344,7 +1412,7 @@ fn bind_session_task_places(
     core: &mut DisplayDemandCore,
     session: Option<&(String, String)>,
     external_tasks: &mut Option<watch::Receiver<usize>>,
-) -> Vec<QuoteExecutorCommand> {
+) -> Vec<DisplayExecutorCommand> {
     let places = session
         .map(|(user_id, _)| crate::display_task_places::DisplayTaskPlaces::for_account(user_id));
     *external_tasks = places.as_ref().map(|places| places.watch_external());
@@ -1364,13 +1432,15 @@ fn drain_events(
     events: &mut broadcast::Receiver<CoreEvent>,
     events_open: &mut bool,
     core: &mut DisplayDemandCore,
-) -> Vec<QuoteExecutorCommand> {
+) -> Vec<DisplayExecutorCommand> {
     let mut commands = Vec::new();
     while *events_open {
         match events.try_recv() {
             Ok(CoreEvent::Timeline(event)) => commands.extend(core.observe_event(&event)),
             Ok(_) => {}
-            Err(broadcast::error::TryRecvError::Lagged(_)) => core.event_stream_lagged(),
+            Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                commands.extend(core.event_stream_lagged())
+            }
             Err(broadcast::error::TryRecvError::Empty) => break,
             Err(broadcast::error::TryRecvError::Closed) => *events_open = false,
         }
@@ -1382,7 +1452,7 @@ fn handle_request(
     core: &mut DisplayDemandCore,
     request: DisplayDemandRequest,
     now: Duration,
-) -> Vec<QuoteExecutorCommand> {
+) -> Vec<DisplayExecutorCommand> {
     match request {
         DisplayDemandRequest::BeginConnection(response) => {
             let (id, commands) = core.begin_connection();

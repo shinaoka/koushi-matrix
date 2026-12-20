@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { CoreEventPayload } from "../domain/coreEvents";
 import { t } from "../i18n/messages";
 import { TimelineView, clearTimelineViewportSessionMemoryForTests } from "./TimelineView";
-import { KEY, baseTransport, fileMessage } from "./timelineViewTestSupport";
+import { KEY, baseTransport, fileMessage, mockMeasuredViewport } from "./timelineViewTestSupport";
 
 vi.mock("./timeline/pdfRenderer", () => ({
   openPdf: vi.fn(async () => ({
@@ -19,6 +19,10 @@ vi.mock("./timeline/pdfRenderer", () => ({
   })),
   renderPdfThumbnail: vi.fn(async () => ({ dataUrl: "data:image/png;base64,AAAA", degraded: false }))
 }));
+
+beforeEach(() => {
+  mockMeasuredViewport({ "$pdf:example.invalid": { top: 0, height: 72 } });
+});
 
 afterEach(() => {
   cleanup();

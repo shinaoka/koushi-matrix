@@ -347,7 +347,8 @@ function TimelineItemRowView({
   onRequestHistoryKeys,
   historyKeyRecovery,
   onForwardMessage = () => undefined,
-  autoLoadLinkPreviews = false,
+  displayActive = true,
+  displayMedia,
   onLoadLinkPreviews = () => undefined,
   onHideLinkPreview = () => undefined,
   onCopyText = () => undefined,
@@ -443,7 +444,8 @@ function TimelineItemRowView({
   onRequestHistoryKeys?: (roomId: string, forceAll?: boolean) => void;
   historyKeyRecovery?: HistoryKeyRecoveryState;
   onForwardMessage?: TimelineRowActionHandlers["onForwardMessage"];
-  autoLoadLinkPreviews?: boolean;
+  displayActive?: boolean;
+  displayMedia?: Record<string, TimelineMediaDownloadState>;
   onLoadLinkPreviews?: TimelineRowActionHandlers["onLoadLinkPreviews"];
   onHideLinkPreview?: TimelineRowActionHandlers["onHideLinkPreview"];
   onCopyText?: TimelineRowActionHandlers["onCopyText"];
@@ -529,7 +531,14 @@ function TimelineItemRowView({
     : null;
   const isRedacted = item.is_redacted;
   // Render only cards with content; pending requests still load through the effect below.
-  const visibleLinkPreviews = item.link_previews?.filter((preview) =>
+  const visibleLinkPreviews = item.link_previews?.map((preview, index) => {
+    const image = preview.image;
+    const thumbnail = displayMedia?.[`link:${index}`];
+    if (displayMedia && !thumbnail) return { ...preview, image: undefined };
+    return image && thumbnail?.kind === "ready"
+      ? { ...preview, image: { ...image, thumbnail } }
+      : preview;
+  }).filter((preview) =>
     preview.state === "ready" && (
       preview.title?.trim() || preview.description?.trim() ||
       (preview.image && thumbnailSourceUrl(preview.image.thumbnail))
@@ -604,7 +613,7 @@ function TimelineItemRowView({
   const actionMenuListRef = useRef<HTMLDivElement>(null);
   const actionMenuContentRef = useRef<HTMLDivElement>(null);
   const firstActionMenuItemRef = useRef<HTMLButtonElement>(null);
-  const requestedLinkPreviewsRef = useRef<Set<string>>(new Set());
+  const requestedLinkPreviewEvent = useRef<string | null>(null);
 
   useEffect(() => cancelReactionLongPress, []);
   useEffect(() => {
@@ -616,20 +625,22 @@ function TimelineItemRowView({
     }
   }, [senderListGroup, senderListKey]);
   useEffect(() => {
-    if (!autoLoadLinkPreviews) {
+    if (!displayActive) {
+      requestedLinkPreviewEvent.current = null;
       return;
     }
     const pendingCount =
       item.link_previews?.filter((preview) => preview.state === "pending").length ?? 0;
     if (!eventId || pendingCount === 0) {
+      requestedLinkPreviewEvent.current = null;
       return;
     }
-    if (requestedLinkPreviewsRef.current.has(eventId)) {
+    if (requestedLinkPreviewEvent.current === eventId) {
       return;
     }
-    requestedLinkPreviewsRef.current.add(eventId);
+    requestedLinkPreviewEvent.current = eventId;
     onLoadLinkPreviews(roomId, eventId, pendingCount);
-  }, [autoLoadLinkPreviews, eventId, item.link_previews, onLoadLinkPreviews, roomId]);
+  }, [displayActive, eventId, item.link_previews, onLoadLinkPreviews, roomId]);
 
   useEffect(() => {
     if (!isActionMenuOpen) {
@@ -1021,6 +1032,11 @@ function TimelineItemRowView({
     Boolean(item.media || item.poll || item.body?.trim() || item.formatted?.plain_text.trim());
   const postingTimestampMs = contentTimestampMs ?? item.timestamp_ms ?? null;
   const canShowReactions = !isRedacted && !isEditing && item.reactions.length > 0;
+  const withThumbnail = (avatar: UserProfile["avatar"], slot: string) => {
+    const thumbnail = displayMedia?.[slot];
+    if (displayMedia && !thumbnail) return null;
+    return avatar && thumbnail?.kind === "ready" ? { ...avatar, thumbnail } : avatar;
+  };
   const senderAvatar = resolvedAvatar(item.sender_avatar, profile?.avatar, ownAvatar);
   const senderDisplayLabel = peopleFacingLabel(item.sender_label);
   // Compact density drops the header's profile link on a continuation row. A
@@ -1328,6 +1344,9 @@ function TimelineItemRowView({
       <TimelineMediaAttachment
         media={item.media}
         progress={mediaUploadProgress}
+        displayActive={displayActive}
+        previewState={displayMedia && (item.media.kind === "Image" || item.media.kind === "Sticker"
+          ? displayMedia.inline ?? { kind: "notRequested" } : displayMedia.file)}
         downloadState={mediaDownload}
         canDownload={Boolean(eventId)}
         onDownload={submitDownloadMedia}
@@ -1495,11 +1514,11 @@ function TimelineItemRowView({
 
   const avatar = (
     <EntityAvatar
-      avatar={senderAvatar}
+      avatar={displayActive ? withThumbnail(senderAvatar, "avatar") : null}
       className="avatar-content"
       colorSeed={item.sender}
       fallback={avatarInitial(senderDisplayLabel || item.sender)}
-      onRequestAvatarThumbnail={onRequestAvatarThumbnail}
+      onRequestAvatarThumbnail={displayMedia ? undefined : onRequestAvatarThumbnail}
     />
   );
   const avatarElement = canStartDirectMessage ? (
@@ -2002,7 +2021,7 @@ function TimelineItemRowView({
                       }
                     }}
                   >
-                    {preview.image?.thumbnail && thumbnailSourceUrl(preview.image.thumbnail) ? (
+                    {displayActive && preview.image?.thumbnail && thumbnailSourceUrl(preview.image.thumbnail) ? (
                       <img
                         src={thumbnailSourceUrl(preview.image.thumbnail) ?? undefined}
                         alt={""}
@@ -2300,12 +2319,13 @@ function TimelineItemRowView({
             ) : null}
             {receiptTotalCount > 0 ? (
               <ReceiptReaders
+                displayActive={displayActive}
                 accountTabId={accountTabId}
                 overflowCount={receiptOverflowCount}
-                receipts={receipts}
+                receipts={displayMedia ? receipts.map((receipt, index) => ({ ...receipt, avatar: withThumbnail(receipt.avatar, `receipt:${index}`) })) : receipts}
                 source={receiptSource}
                 totalCount={receiptTotalCount}
-                onRequestAvatarThumbnail={onRequestAvatarThumbnail}
+                onRequestAvatarThumbnail={displayMedia ? undefined : onRequestAvatarThumbnail}
               />
             ) : null}
           </div>

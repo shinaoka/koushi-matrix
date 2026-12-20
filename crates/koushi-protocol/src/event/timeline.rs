@@ -1378,6 +1378,8 @@ impl fmt::Debug for MarkdownDocumentVersion {
 }
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TimelineMedia {
+    #[serde(default)]
+    pub source_revision: u64,
     pub kind: TimelineMediaKind,
     pub filename: String,
     pub source: TimelineMediaSource,

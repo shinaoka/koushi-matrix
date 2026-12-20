@@ -6,7 +6,11 @@ import { Tooltip } from "./Tooltip";
 
 export const ModalPortalContext = createContext<RefObject<HTMLDialogElement | null> | null>(null);
 
-let modalFocusOrigin: HTMLElement | null = null;
+function weakFocusTarget(target: HTMLElement | null) {
+  return target ? new WeakRef(target) : null;
+}
+
+let modalFocusOrigin: WeakRef<HTMLElement> | null = null;
 
 /** Install once at the application root; all listeners share its DOM lifetime.
  * Safari pointer activation does not focus buttons, so activeElement alone
@@ -18,12 +22,12 @@ export function useModalFocusTracking() {
       // Menu items disappear when they launch a dialog. Retain the menu's
       // persistent opener rather than returning focus to a detached item.
       if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
-      modalFocusOrigin = event.target instanceof Element
+      modalFocusOrigin = weakFocusTarget(event.target instanceof Element
         ? event.target.closest<HTMLElement>('button, a[href], input, select, textarea, [tabindex], [contenteditable="true"]')
-        : null;
+        : null);
     };
     const onFocus = (event: FocusEvent) => {
-      if (event.target instanceof HTMLElement && event.target !== document.body && !event.target.closest('[role="menu"]')) modalFocusOrigin = event.target;
+      if (event.target instanceof HTMLElement && event.target !== document.body && !event.target.closest('[role="menu"]')) modalFocusOrigin = weakFocusTarget(event.target);
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     // Safari may focus the containing dialog between pointerdown and click.
@@ -49,8 +53,9 @@ export function NativeModal({ onDismiss, dismissible = true, initialFocusRef, re
     onStartWindowDrag?: () => void;
   }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const previous = useRef((modalFocusOrigin?.isConnected ? modalFocusOrigin : null)
-    ?? (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  const origin = modalFocusOrigin?.deref();
+  const previous = useRef(weakFocusTarget((origin?.isConnected ? origin : null)
+    ?? (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null)));
   const composing = useRef(false);
   useLayoutEffect(() => {
     const dialog = ref.current!;
@@ -61,7 +66,7 @@ export function NativeModal({ onDismiss, dismissible = true, initialFocusRef, re
     (initialFocusRef?.current ?? initial)?.focus();
     return () => {
       dialog.close();
-      const target = returnFocusRef?.current ?? previous.current;
+      const target = returnFocusRef?.current ?? previous.current?.deref();
       if (target?.isConnected) target.focus();
     };
   }, [initialFocusRef, returnFocusRef]);

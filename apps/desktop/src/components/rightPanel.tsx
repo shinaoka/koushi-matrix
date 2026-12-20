@@ -2,8 +2,8 @@ import {
   type FormEvent,
   type ReactNode,
   type RefObject,
-  useEffect,
-  useMemo
+  useMemo,
+  useState
 } from "react";
 import { X } from "lucide-react";
 import { t } from "../i18n/messages";
@@ -105,7 +105,6 @@ import type { ComposerModeProp, OpenContextMenu } from "../app/uiShared";
 import { useStableEvent } from "./useStableEvent";
 import { useTimelineStoreContext } from "./timelineStoreContext";
 import { composerReplyQuote } from "../domain/composerReplyQuote";
-import { replyQuoteHasThumbnail } from "./timeline/ReplyQuoteThumbnail";
 import { touchpadScrollResamplingEnabled } from "./timeline/touchpadScrollResampler";
 import type { SettingsCategoryId } from "../domain/settingsNavigation";
 
@@ -688,6 +687,7 @@ export function ContextualRightPanel({
         : null,
     [threadCurrentUserId, timelineTransport, threadPreviewRoomId, threadPreviewRootEventId]
   );
+  const [composerGrant, setComposerGrant] = useState<string | null>(null);
   const threadComposerReplyQuote = useMemo(
     () =>
       threadReplyTargetEventId === null
@@ -699,39 +699,6 @@ export function ContextualRightPanel({
           ),
     [threadReplyTargetEventId, threadTimelineKeyValue, timelineStoreContext?.store]
   );
-  useEffect(() => {
-    const quote = threadComposerReplyQuote;
-    if (
-      !quote ||
-      !timelineTransport ||
-      !threadPreviewRoomId ||
-      !replyQuoteHasThumbnail(quote)
-    ) {
-      return;
-    }
-    const state =
-      snapshot.state.ui.timeline.reply_quote_thumbnails?.[quote.event_id];
-    if (
-      state?.kind === "ready" ||
-      state?.kind === "pending" ||
-      state?.kind === "failed"
-    ) {
-      return;
-    }
-    void timelineTransport
-      .requestReplyQuoteThumbnail?.(
-        threadPreviewRoomId,
-        quote.event_id,
-        threadTimelineKeyValue ?? undefined
-      )
-      .catch(() => undefined);
-  }, [
-    snapshot.state.ui.timeline.reply_quote_thumbnails,
-    threadComposerReplyQuote,
-    threadPreviewRoomId,
-    threadTimelineKeyValue,
-    timelineTransport
-  ]);
   const threadPreviewLoader = useMemo(() => {
     return (stagedId: string, variantId: string) =>
       threadPreviewRoomId && threadPreviewRootEventId
@@ -1353,6 +1320,7 @@ export function ContextualRightPanel({
               onMathModeChange={composerMathModeChangeStable}
               searchHighlightsByEventId={searchHighlightsByEventId}
               mediaDownloads={mediaDownloads}
+              displayMedia={snapshot.state.ui.timeline.display_media}
               replyQuoteThumbnails={
                 snapshot.state.ui.timeline.reply_quote_thumbnails ?? {}
               }
@@ -1466,6 +1434,8 @@ export function ContextualRightPanel({
             onRequestHistoryKeys={onRequestHistoryKeys}
             historyKeyRecovery={snapshot.state.domain.room_management.history_keys?.[threadRoomId]}
             timelineKey={threadTimelineKeyValue}
+            composerQuote={threadComposerReplyQuote}
+            onComposerGrant={setComposerGrant}
             transport={timelineTransport}
             onReply={threadReplyStable}
             onOpenContextMenu={onOpenContextMenu}
@@ -1509,6 +1479,7 @@ export function ContextualRightPanel({
             onMathModeChange={composerMathModeChangeStable}
             searchHighlightsByEventId={searchHighlightsByEventId}
             mediaDownloads={mediaDownloads}
+            displayMedia={snapshot.state.ui.timeline.display_media}
             replyQuoteThumbnails={
               snapshot.state.ui.timeline.reply_quote_thumbnails ?? {}
             }
@@ -1599,7 +1570,7 @@ export function ContextualRightPanel({
         composerMode={threadComposerMode}
         replyQuote={threadComposerReplyQuote}
         replyQuoteThumbnail={
-          threadComposerReplyQuote
+          threadComposerReplyQuote && (!timelineTransport?.displayDemand || composerGrant === threadComposerReplyQuote.event_id)
             ? snapshot.state.ui.timeline.reply_quote_thumbnails?.[
                 threadComposerReplyQuote.event_id
               ]

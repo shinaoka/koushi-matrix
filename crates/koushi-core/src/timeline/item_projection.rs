@@ -3376,6 +3376,7 @@ pub(super) fn sticker_projection_from_content(
     };
     let info = &content.info;
     let media = source.map(|source| TimelineMedia {
+        source_revision: crate::display_demand::display_source_revision(&source.mxc_uri),
         kind: TimelineMediaKind::Sticker,
         filename: if body.is_empty() {
             "sticker".to_owned()
@@ -3998,10 +3999,12 @@ fn timeline_media_from_audio(
     content: &matrix_sdk::ruma::events::room::message::AudioMessageEventContent,
 ) -> TimelineMedia {
     let info = content.info.as_deref();
+    let source = timeline_media_source_from_sdk(&content.source);
     TimelineMedia {
         kind: TimelineMediaKind::Audio,
         filename: content.filename().to_owned(),
-        source: timeline_media_source_from_sdk(&content.source),
+        source_revision: crate::display_demand::display_source_revision(&source.mxc_uri),
+        source,
         mimetype: info.and_then(|info| info.mimetype.clone()),
         size: info.and_then(|info| uint_to_u64(info.size.as_ref())),
         width: None,
@@ -4015,10 +4018,12 @@ fn timeline_media_from_image(
     content: &matrix_sdk::ruma::events::room::message::ImageMessageEventContent,
 ) -> TimelineMedia {
     let info = content.info.as_deref();
+    let source = timeline_media_source_from_sdk(&content.source);
     TimelineMedia {
         kind: TimelineMediaKind::Image,
         filename: content.filename().to_owned(),
-        source: timeline_media_source_from_sdk(&content.source),
+        source_revision: crate::display_demand::display_source_revision(&source.mxc_uri),
+        source,
         mimetype: info.and_then(|info| info.mimetype.clone()),
         size: info.and_then(|info| uint_to_u64(info.size.as_ref())),
         width: info.and_then(|info| uint_to_u64(info.width.as_ref())),
@@ -4037,10 +4042,12 @@ fn timeline_media_from_file(
     content: &matrix_sdk::ruma::events::room::message::FileMessageEventContent,
 ) -> TimelineMedia {
     let info = content.info.as_deref();
+    let source = timeline_media_source_from_sdk(&content.source);
     TimelineMedia {
         kind: TimelineMediaKind::File,
         filename: content.filename().to_owned(),
-        source: timeline_media_source_from_sdk(&content.source),
+        source_revision: crate::display_demand::display_source_revision(&source.mxc_uri),
+        source,
         mimetype: info.and_then(|info| info.mimetype.clone()),
         size: info.and_then(|info| uint_to_u64(info.size.as_ref())),
         width: None,
@@ -4059,10 +4066,12 @@ fn timeline_media_from_video(
     content: &matrix_sdk::ruma::events::room::message::VideoMessageEventContent,
 ) -> TimelineMedia {
     let info = content.info.as_deref();
+    let source = timeline_media_source_from_sdk(&content.source);
     TimelineMedia {
         kind: TimelineMediaKind::Video,
         filename: content.filename().to_owned(),
-        source: timeline_media_source_from_sdk(&content.source),
+        source_revision: crate::display_demand::display_source_revision(&source.mxc_uri),
+        source,
         mimetype: info.and_then(|info| info.mimetype.clone()),
         size: info.and_then(|info| uint_to_u64(info.size.as_ref())),
         width: info.and_then(|info| uint_to_u64(info.width.as_ref())),

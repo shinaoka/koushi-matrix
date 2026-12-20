@@ -383,6 +383,9 @@ pub trait DemandSourceValidator {
         row: &str,
         source: &SourceVersion,
     ) -> SourceValidity;
+    fn validate_slot(&self, timeline: &TimelineKey, entry: &DemandEntry) -> SourceValidity {
+        self.validate_entry(timeline, &entry.slot.row, &entry.source)
+    }
     /// Validate an independent original acquisition (Core demand rule 2, the
     /// exit-wins order).
     fn validate_open(&self, source: &SourceVersion) -> SourceValidity;
@@ -637,7 +640,13 @@ impl From<&MediaFacts> for WorkFacts {
 /// original-derived rendition its declared `info.size`
 /// (`ORIGINAL_UNKNOWN_SIZE_RESERVED_BYTES` when unknown).
 fn task_reservation(rendition: Rendition, declared_size: Option<u64>) -> u64 {
-    if rendition.is_original() {
+    if rendition == Rendition::BoundedPreview {
+        // A bounded PDF source may be larger than its generated preview.
+        declared_size.unwrap_or_default().clamp(
+            DISPLAY_PREVIEW_ENTRY_MAX_BYTES,
+            PDF_AUTO_THUMBNAIL_MAX_BYTES,
+        )
+    } else if rendition.is_original() {
         declared_size.unwrap_or(ORIGINAL_UNKNOWN_SIZE_RESERVED_BYTES)
     } else {
         DISPLAY_PREVIEW_ENTRY_MAX_BYTES
@@ -1057,7 +1066,7 @@ impl DisplayDemandLedger {
                 refused.push((entry.slot.clone(), *refusal));
                 continue;
             }
-            let validity = validator.validate_entry(timeline, &entry.slot.row, &entry.source);
+            let validity = validator.validate_slot(timeline, entry);
             if validity == SourceValidity::Valid {
                 continue;
             }
@@ -1356,7 +1365,7 @@ impl DisplayDemandLedger {
             // The `TooLarge` cap applies only to generated thumbnails; an
             // original-derived rendition is accepted at its real size.
             TaskOutcome::Published { bytes, .. }
-                if !work_key.rendition.is_original() && bytes > DISPLAY_PREVIEW_ENTRY_MAX_BYTES =>
+                if !work_key.rendition.is_original() && bytes > state.reserved =>
             {
                 self.effects.push(DemandEffect::DiscardStaging { job });
                 if let Some(rendition) = fallback {
@@ -1694,6 +1703,12 @@ impl DisplayDemandLedger {
             .and_then(|view| view.grants.get(slot))
             .filter(|grant| grant.attachment == attachment && grant.work.source == *source)
             .map(|grant| grant.work.clone());
+        if live_work
+            .as_ref()
+            .is_some_and(|work| work.rendition == Rendition::Thumbnail)
+        {
+            return OpenOutcome::Unavailable(SourceValidity::Unauthorized);
+        }
         let live_grant = live_work.is_some();
         let preview = live_work.filter(|work| {
             self.works
@@ -2134,6 +2149,62 @@ impl DisplayDemandLedger {
         })
     }
 
+    pub(crate) fn display_grants(&self) -> impl Iterator<Item = (&TimelineKey, &WorkKey)> {
+        self.views.values().flat_map(|view| {
+            view.grants
+                .values()
+                .map(|g| (&view.scope.timeline, &g.work))
+        })
+    }
+
+    /// A change of profile, membership, row source or authorization can revoke
+    /// an attachment even when the renderer has yet to replace its set.
+    pub(crate) fn revalidate_display(&mut self, validator: &dyn DemandSourceValidator) {
+        let mut revoked = Vec::new();
+        for (id, view) in &self.views {
+            let AcceptedPayload::Entries(entries) = &view.accepted else {
+                continue;
+            };
+            for entry in entries {
+                let Some(grant) = view.grants.get(&entry.slot) else {
+                    continue;
+                };
+                if grant.attachment != entry.attachment || grant.work.rendition.is_quote() {
+                    continue;
+                }
+                let validity = validator.validate_slot(&view.scope.timeline, entry);
+                if validity != SourceValidity::Valid {
+                    revoked.push((*id, entry.slot.clone(), validity));
+                }
+            }
+        }
+        for (id, slot, validity) in revoked {
+            let Some(view) = self.views.get_mut(&id) else {
+                continue;
+            };
+            let Some(grant) = view.grants.remove(&slot) else {
+                continue;
+            };
+            view.order.retain(|s| s != &slot);
+            view.refused
+                .insert(slot.clone(), EntryRefusal::Invalid(validity));
+            self.release_consumer(&grant.work, Consumer::Grant(id, grant.id));
+            self.effects
+                .push(DemandEffect::GrantRevoked { view: id, slot });
+        }
+        self.pump();
+    }
+
+    /// Display files are re-opened through the file cache, which revalidates
+    /// the backing file and acquires a new pin before another publication.
+    pub(crate) fn forget_unused_display_entries(&mut self) {
+        self.cache.retain(|key, entry| {
+            key.rendition.is_quote()
+                || self.works.contains_key(key)
+                || !entry.handle_pins.is_empty()
+        });
+    }
+
     pub fn view_live(&self, view: ViewId) -> bool {
         self.views.contains_key(&view)
     }
@@ -2163,7 +2234,7 @@ fn refusals(
             refused.push((entry.slot.clone(), EntryRefusal::DuplicateSlot));
             continue;
         }
-        let validity = validator.validate_entry(timeline, &entry.slot.row, &entry.source);
+        let validity = validator.validate_slot(timeline, entry);
         if validity != SourceValidity::Valid {
             refused.push((entry.slot.clone(), EntryRefusal::Invalid(validity)));
         }

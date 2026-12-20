@@ -9,7 +9,7 @@ import { applyTimelineEvent, createTimelineStore } from "../domain/timelineStore
 import { setActiveLocaleProfile } from "../i18n/messages";
 import { TimelineView } from "./TimelineView";
 import { TimelineStoreContext } from "./timelineStoreContext";
-import { baseTransport, message, KEY } from "./timelineViewTestSupport";
+import { baseTransport, message, KEY, mockMeasuredViewport } from "./timelineViewTestSupport";
 
 const AVATAR_URI = "mxc://example.invalid/avatar";
 const USER_ID = "@other:example.invalid";
@@ -50,11 +50,13 @@ function liveSignals(thumbnail: AvatarThumbnailState): LiveSignalsState {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   setActiveLocaleProfile("en", "none");
 });
 
 describe("authoritative avatar thumbnail convergence", () => {
   test("renders message and receipt images only after Rust profile/live state becomes ready", () => {
+    mockMeasuredViewport({ $message: { top: 0, height: 72 } });
     const item = {
       ...message("$message", "Message"),
       sender: USER_ID,

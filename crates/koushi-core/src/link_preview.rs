@@ -20,7 +20,7 @@ use koushi_protocol::event::{TimelineFormattedBody, TimelineMediaSource};
 pub const MAX_LINK_PREVIEWS_PER_MESSAGE: usize = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PreviewImageDownloadError {
+pub(crate) enum PreviewImageDownloadError {
     Network,
     TooLarge,
 }
@@ -536,20 +536,16 @@ pub async fn fetch_link_preview(
     if let Some(image_url) = json.get("og:image").and_then(|v| v.as_str()) {
         let mxc = <&MxcUri>::from(image_url);
         if mxc.is_valid() {
-            let uri = mxc.to_owned();
-            let thumbnail = download_preview_image(session, &uri, url).await.ok();
-            if let Some(thumbnail) = thumbnail {
-                image = Some(LinkPreviewImage {
-                    source: TimelineMediaSource {
-                        mxc_uri: uri.to_string(),
-                        encrypted: false,
-                        encryption_version: None,
-                    },
-                    width: image_width,
-                    height: image_height,
-                    thumbnail,
-                });
-            }
+            image = Some(LinkPreviewImage {
+                source: TimelineMediaSource {
+                    mxc_uri: image_url.to_owned(),
+                    encrypted: false,
+                    encryption_version: None,
+                },
+                width: image_width,
+                height: image_height,
+                thumbnail: AvatarThumbnailState::NotRequested,
+            });
         }
     }
 
@@ -562,18 +558,12 @@ pub async fn fetch_link_preview(
     })
 }
 
-async fn download_preview_image(
+pub(crate) async fn download_preview_image(
     session: &MatrixClientSession,
     uri: &matrix_sdk::ruma::OwnedMxcUri,
     url: &str,
 ) -> Result<AvatarThumbnailState, PreviewImageDownloadError> {
-    // #2545 stage 4 (owner decision 4): a link-preview image counts in the
-    // account's shared display task counter while it downloads; it holds no
-    // grant or pinned bytes. The place goes with the task, also on abort.
-    let _display_place =
-        crate::display_task_places::DisplayTaskPlaces::for_account(session.info.user_id.as_str())
-            .acquire()
-            .await;
+    // The account display ledger already reserved the task place.
     let client = session.client();
     let bytes = client
         .media()

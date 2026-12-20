@@ -7,7 +7,7 @@ import {
   type DisplayDemandPort,
   type ReplaceDisplayDemand
 } from "../../domain/displayDemand";
-import { FakeDisplayDemandCore } from "../../test/fakeDisplayDemandCore";
+import { fakePort } from "./fakeDisplayDemandPort.testSupport";
 import {
   DisplayDemandViewClient,
   allocateDisplayDemandPane,
@@ -19,39 +19,6 @@ const KEY = roomTimelineKey("@user:example.invalid", "!room:example.invalid");
 
 function slot(row: string, sourceEventId = `$quoted-${row}:example.invalid`): DisplayDemandSlot {
   return { row, slot: "quote", sourceEventId, sourceRevision: 7, purpose: "quoteThumbnail" };
-}
-
-/** A port backed by the headless Core stand-in, with call recording. */
-function fakePort() {
-  const demanded: string[] = [];
-  const released: string[] = [];
-  const core = new FakeDisplayDemandCore({
-    quoteDemanded: (_room, id) => demanded.push(id),
-    quoteReleased: (id) => released.push(id)
-  });
-  const calls = { open: 0, renew: 0, close: 0, replaces: [] as ReplaceDisplayDemand[] };
-  const port: DisplayDemandPort = {
-    beginRendererConnection: async () => core.handle("begin_display_renderer_connection", {}) as string,
-    openView: async (request) => {
-      calls.open += 1;
-      return core.handle("open_display_view", { request }) as never;
-    },
-    replace: async (request) => {
-      calls.replaces.push(request);
-      return core.handle("replace_display_demand", { request }) as never;
-    },
-    renew: async (request) => {
-      calls.renew += 1;
-      return core.handle("renew_display_view", { request }) as never;
-    },
-    close: async (request) => {
-      calls.close += 1;
-      return core.handle("close_display_view", { request }) as boolean;
-    },
-    openMediaHandle: async () => ({ kind: "unavailable", validity: "unknown" }),
-    closeMediaHandle: async () => false
-  };
-  return { port, core, calls, demanded, released };
 }
 
 function client(port: DisplayDemandPort) {
@@ -78,6 +45,29 @@ afterEach(() => {
 });
 
 describe("display demand view client (#2545)", () => {
+  it("does not authorize a refused slot sharing another row's source", async () => {
+    const { port } = fakePort();
+    const replace = port.replace;
+    port.replace = async (request) => {
+      const reply = await replace(request);
+      if (reply.kind === "accepted") {
+        reply.value.refused.push({ slot: { row: "b", slot: "quote" }, refusal: { kind: "duplicateSlot" } });
+      }
+      return reply;
+    };
+    const view = client(port);
+    const a = slot("a", "$shared");
+    const b = slot("b", "$shared");
+    view.setSlots([a, b]);
+    await flush();
+    expect(view.permits(a)).toBe(true);
+    expect(view.permits(b)).toBe(false);
+    view.setSlots([]);
+    view.setSlots([a]);
+    expect(view.permits(a)).toBe(false);
+    view.dispose();
+  });
+
   it("opens a view, sends the full set, and renews after 20 s without a replace", async () => {
     const { port, calls, demanded } = fakePort();
     const view = client(port);
