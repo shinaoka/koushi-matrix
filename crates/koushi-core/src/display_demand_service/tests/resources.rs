@@ -1573,7 +1573,11 @@ fn ac4_fences_blocked_worker_reentry_redaction_restart_relogin_and_two_accounts(
         !expired_cmds.is_empty(),
         "view expires at 60 s since last renewal"
     );
-    assert_eq!(live_weak.strong_count(), 0, "expiry drops publication and pin");
+    assert_eq!(
+        live_weak.strong_count(),
+        0,
+        "expiry drops publication and pin"
+    );
     assert!(
         !h.core.close(v1).0,
         "duplicate / post-expiry close is a no-op"
@@ -1581,38 +1585,23 @@ fn ac4_fences_blocked_worker_reentry_redaction_restart_relogin_and_two_accounts(
 
     // Reconnect and same-account re-login retire live views cleanly.
     let v2 = h.open(1, t20 + Duration::from_secs(60));
-    let (_, cmds_v2) = h.replace(
-        v2,
-        1,
-        vec![avatar("$a", 10)],
-        t20 + Duration::from_secs(60),
-    );
+    let (_, cmds_v2) = h.replace(v2, 1, vec![avatar("$a", 10)], t20 + Duration::from_secs(60));
     let _ = publish(cmds_v2);
     h.settle_reports();
     let (new_conn, _) = h.core.begin_connection();
     h.connection = new_conn;
     assert_eq!(
-        h.replace(
-            v2,
-            2,
-            vec![avatar("$a", 10)],
-            t20 + Duration::from_secs(61)
-        )
-        .0
-        .err(),
+        h.replace(v2, 2, vec![avatar("$a", 10)], t20 + Duration::from_secs(61))
+            .0
+            .err(),
         Some(wire::DemandError::ViewRetired),
         "reconnect retires old connection's views"
     );
 
     let v3 = h.open(1, t20 + Duration::from_secs(62));
-    h.replace(
-        v3,
-        1,
-        vec![avatar("$a", 11)],
-        t20 + Duration::from_secs(62),
-    )
-    .0
-    .expect("reopened view accepted");
+    h.replace(v3, 1, vec![avatar("$a", 11)], t20 + Duration::from_secs(62))
+        .0
+        .expect("reopened view accepted");
     let _ = h.core.session_ended();
     assert_eq!(
         h.core.renew(v3, t20 + Duration::from_secs(63)),

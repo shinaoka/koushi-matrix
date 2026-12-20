@@ -1503,9 +1503,7 @@ fn ac7_thousand_selection_walk_retains_only_current_reader_and_active_save() {
     }
 
     let mut validator = WalkValidator {
-        revisions: (0..1_000)
-            .map(|i| (format!("$sel-{i}"), 1))
-            .collect(),
+        revisions: (0..1_000).map(|i| (format!("$sel-{i}"), 1)).collect(),
     };
     let mut ledger = DisplayDemandLedger::default();
     let mut current_handle = None;
@@ -1518,9 +1516,9 @@ fn ac7_thousand_selection_walk_retains_only_current_reader_and_active_save() {
             assert!(ledger.close_handle(prev));
             let close_effects = ledger.take_effects();
             assert!(
-                close_effects
-                    .iter()
-                    .any(|e| matches!(e, DemandEffect::ReleaseOriginal { handle } if *handle == prev))
+                close_effects.iter().any(
+                    |e| matches!(e, DemandEffect::ReleaseOriginal { handle } if *handle == prev)
+                )
             );
         }
         let OpenOutcome::Handle {
@@ -1570,17 +1568,23 @@ fn ac7_thousand_selection_walk_retains_only_current_reader_and_active_save() {
     //    original byte-for-byte, new opens see only the NEW original, and
     //    closing both removes all holds.
     let viewer = current_handle.take().unwrap();
-    let save = ledger.accept_save(viewer).expect("save accepted from viewer");
+    let save = ledger
+        .accept_save(viewer)
+        .expect("save accepted from viewer");
     let old_src = SourceVersion::new("$sel-999", 1);
     assert!(ledger.original_settled(save, &old_src));
     ledger.take_effects();
 
     let data_dir = tempfile::tempdir().expect("tempdir");
     let cache_root = data_dir.path().join("media-downloads");
-    let old_ref = crate::media_download_ref::media_download_ref("1111111111111111", "0000000000000999");
-    let new_ref = crate::media_download_ref::media_download_ref("1111111111111111", "0000000000001999");
-    let old_path = crate::media_download_ref::media_download_cache_path(&cache_root, &old_ref).unwrap();
-    let new_path = crate::media_download_ref::media_download_cache_path(&cache_root, &new_ref).unwrap();
+    let old_ref =
+        crate::media_download_ref::media_download_ref("1111111111111111", "0000000000000999");
+    let new_ref =
+        crate::media_download_ref::media_download_ref("1111111111111111", "0000000000001999");
+    let old_path =
+        crate::media_download_ref::media_download_cache_path(&cache_root, &old_ref).unwrap();
+    let new_path =
+        crate::media_download_ref::media_download_cache_path(&cache_root, &new_ref).unwrap();
     std::fs::create_dir_all(old_path.parent().unwrap()).unwrap();
     let old_bytes = b"original-v1-exact-bytes".to_vec();
     let new_bytes = b"original-v2-replacement".to_vec();
@@ -1593,7 +1597,10 @@ fn ac7_thousand_selection_walk_retains_only_current_reader_and_active_save() {
     assert!(ledger.close_handle(viewer));
     ledger.take_effects();
     validator.revisions.insert("$sel-999".to_owned(), 2);
-    ledger.invalidate_source(&old_src.event_id, crate::display_demand::Invalidation::Edited);
+    ledger.invalidate_source(
+        &old_src.event_id,
+        crate::display_demand::Invalidation::Edited,
+    );
     ledger.take_effects();
 
     // Forced over-budget pass cannot evict the save-leased old original.
@@ -1609,18 +1616,29 @@ fn ac7_thousand_selection_walk_retains_only_current_reader_and_active_save() {
         OpenOutcome::Unavailable(SourceValidity::Replaced)
     );
     let new_src = SourceVersion::new("$sel-999", 2);
-    let OpenOutcome::Handle { handle: new_viewer, .. } =
-        ledger.open_explicit(HandleKind::Viewer, &new_src, &validator)
+    let OpenOutcome::Handle {
+        handle: new_viewer, ..
+    } = ledger.open_explicit(HandleKind::Viewer, &new_src, &validator)
     else {
         panic!("new open sees only the new original");
     };
     assert!(ledger.close_handle(new_viewer));
     assert!(ledger.close_handle(save));
-    assert!(media_cache_budget::release_media_cache_lease_for_session(save_lease, 5));
+    assert!(media_cache_budget::release_media_cache_lease_for_session(
+        save_lease, 5
+    ));
     assert_eq!(ledger.counts().handles, 0);
 
     // Preview/thumbnail-only purposes never authorize saving or opening an original.
-    assert!(DisplayPurpose::GalleryPreview.rendition().is_thumbnail_only());
+    assert!(
+        DisplayPurpose::GalleryPreview
+            .rendition()
+            .is_thumbnail_only()
+    );
     assert!(DisplayPurpose::ProviderGif.rendition().is_thumbnail_only());
-    assert!(DisplayPurpose::ImagePackEmoji.rendition().is_thumbnail_only());
+    assert!(
+        DisplayPurpose::ImagePackEmoji
+            .rendition()
+            .is_thumbnail_only()
+    );
 }

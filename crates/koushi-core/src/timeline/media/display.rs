@@ -84,34 +84,34 @@ async fn display_provider_gif(id: &str) -> Option<(DisplayPublication, u64, u64)
         "app",
         url,
     );
-    let (source_ref, width, height) =
-        if let Some(existing) = crate::renderable_thumbnail::lookup_renderable_thumbnail(&cache_key)
-        {
-            (cache_key, existing.width, existing.height)
-        } else {
-            let fetched = provider.fetch_media(url).await.ok()?;
-            let width = Some(u64::from(fetched.width));
-            let height = Some(u64::from(fetched.height));
-            let content = crate::renderable_thumbnail::RenderableThumbnailContent {
-                bytes: fetched.bytes,
-                mime_type: Some("image/gif".to_owned()),
-                width,
-                height,
-            };
-            let AvatarThumbnailState::Ready { source_ref, .. } =
-                crate::renderable_thumbnail::store_renderable_thumbnail_variant_for_account(
-                    crate::renderable_thumbnail::RenderableThumbnailKind::GifRemote,
-                    "app",
-                    url,
-                    "gif-remote",
-                    content,
-                )
-                .ok()?
-            else {
-                return None;
-            };
-            (source_ref, width, height)
+    let (source_ref, width, height) = if let Some(existing) =
+        crate::renderable_thumbnail::lookup_renderable_thumbnail(&cache_key)
+    {
+        (cache_key, existing.width, existing.height)
+    } else {
+        let fetched = provider.fetch_media(url).await.ok()?;
+        let width = Some(u64::from(fetched.width));
+        let height = Some(u64::from(fetched.height));
+        let content = crate::renderable_thumbnail::RenderableThumbnailContent {
+            bytes: fetched.bytes,
+            mime_type: Some("image/gif".to_owned()),
+            width,
+            height,
         };
+        let AvatarThumbnailState::Ready { source_ref, .. } =
+            crate::renderable_thumbnail::store_renderable_thumbnail_variant_for_account(
+                crate::renderable_thumbnail::RenderableThumbnailKind::GifRemote,
+                "app",
+                url,
+                "gif-remote",
+                content,
+            )
+            .ok()?
+        else {
+            return None;
+        };
+        (source_ref, width, height)
+    };
     let lease = crate::renderable_thumbnail::pin_display_thumbnail(&source_ref).ok()?;
     let bytes = lease.byte_len() as u64;
     let digest = display_source_revision(&source_ref);

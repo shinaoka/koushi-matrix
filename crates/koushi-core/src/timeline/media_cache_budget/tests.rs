@@ -1028,8 +1028,8 @@ fn repro_2605_live_lease_expires_at_the_age_cap_without_renewal() {
     sparse_file(&saved, MIB, aged(600));
     let start = std::time::Instant::now();
 
-    let lease = super::try_acquire_media_cache_lease_for_path(&saved, 42, start)
-        .expect("lease an entry");
+    let lease =
+        super::try_acquire_media_cache_lease_for_path(&saved, 42, start).expect("lease an entry");
     // Renew at 10 min and 20 min heartbeats; at 35 min it is still alive.
     super::renew_media_cache_lease_at(lease, 42, start + super::MEDIA_CACHE_LEASE_RENEW_INTERVAL)
         .expect("10 min renewal");
@@ -1159,7 +1159,11 @@ fn ac8_lease_capacity_renewal_expiry_foreign_release_and_managed_file_readabilit
 
     // At original 30-min deadline, unrenewed leases expire, renewed lease survives!
     let expired_at_30m = registry.sweep_expired(t0 + MEDIA_CACHE_LEASE_MAX_AGE);
-    assert_eq!(expired_at_30m.len(), 63, "63 unrenewed leases expired at 30 min");
+    assert_eq!(
+        expired_at_30m.len(),
+        63,
+        "63 unrenewed leases expired at 30 min"
+    );
     drop(expired_at_30m);
     assert!(
         registry.is_held(lease_prot),
@@ -1205,7 +1209,11 @@ fn ac8_lease_capacity_renewal_expiry_foreign_release_and_managed_file_readabilit
     let (s1, _) = registry.acquire_for_path(&save_src, 20, new_deadline);
     let lease_dialog = s1.expect("dialog hold");
     // Dialog cancel releases hold.
-    assert!(registry.release_for_session(lease_dialog, Some(20)).is_some());
+    assert!(
+        registry
+            .release_for_session(lease_dialog, Some(20))
+            .is_some()
+    );
     // Copy failure through save_downloaded_media (destination parent is a file).
     let bad_dest_parent = data_dir.path().join("not-a-dir");
     std::fs::write(&bad_dest_parent, b"blocker").unwrap();
@@ -1217,24 +1225,15 @@ fn ac8_lease_capacity_renewal_expiry_foreign_release_and_managed_file_readabilit
         fn create_dir_all(&self, p: &Path) -> Result<(), crate::media_save::MediaSaveIoError> {
             std::fs::create_dir_all(p).map_err(|_| crate::media_save::MediaSaveIoError::Other)
         }
-        fn copy(
-            &self,
-            src: &Path,
-            dst: &Path,
-        ) -> Result<(), crate::media_save::MediaSaveIoError> {
+        fn copy(&self, src: &Path, dst: &Path) -> Result<(), crate::media_save::MediaSaveIoError> {
             std::fs::copy(src, dst)
                 .map(|_| ())
                 .map_err(|_| crate::media_save::MediaSaveIoError::Other)
         }
     }
     assert!(
-        crate::save_downloaded_media(
-            &StdFs,
-            &root,
-            &save_src,
-            &bad_dest_parent.join("child.bin"),
-        )
-        .is_err()
+        crate::save_downloaded_media(&StdFs, &root, &save_src, &bad_dest_parent.join("child.bin"),)
+            .is_err()
     );
     // Neither copy failure nor dialog cancel leaked a pin: budget pass evicts.
     enforce_budget(&root, None, policy).expect("evict after copy failure");
@@ -1249,7 +1248,11 @@ fn ac8_lease_capacity_renewal_expiry_foreign_release_and_managed_file_readabilit
     let _ = (a.unwrap(), b.unwrap());
     let other_id = other_sess.unwrap();
     let dropped_30 = registry.release_session(30);
-    assert_eq!(dropped_30.len(), 2, "disconnect/logout drops session 30 leases");
+    assert_eq!(
+        dropped_30.len(),
+        2,
+        "disconnect/logout drops session 30 leases"
+    );
     drop(dropped_30);
     assert!(registry.is_held(other_id), "other session preserved");
     let dropped_31 = registry.release_session(31);

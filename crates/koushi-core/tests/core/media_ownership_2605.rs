@@ -128,7 +128,10 @@ fn repro_2605_reader_lease_capacity_evicts_the_oldest_live_lease() {
     };
     assert_eq!(MEDIA_CACHE_LEASE_MAX_COUNT, 64);
     assert_eq!(MEDIA_CACHE_LEASE_MAX_AGE, Duration::from_secs(30 * 60));
-    assert_eq!(MEDIA_CACHE_LEASE_RENEW_INTERVAL, Duration::from_secs(10 * 60));
+    assert_eq!(
+        MEDIA_CACHE_LEASE_RENEW_INTERVAL,
+        Duration::from_secs(10 * 60)
+    );
 
     let data_dir = tempfile::tempdir().expect("cache root");
     let root = data_dir.path().join("media-downloads");

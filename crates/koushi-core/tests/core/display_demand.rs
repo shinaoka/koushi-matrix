@@ -3712,7 +3712,8 @@ fn ac3_shared_rendition_uses_one_job_and_cache_entry_across_rows_picker_and_save
         DisplayPurpose::ImagePackEmoji,
     );
 
-    h.replace(pane_a, vec![body0.clone(), body1.clone()]).unwrap();
+    h.replace(pane_a, vec![body0.clone(), body1.clone()])
+        .unwrap();
     let jobs = started(&h.ledger.take_effects());
     assert_eq!(jobs.len(), 1, "two body occurrences share one fetch");
     let job = jobs[0].0;
@@ -3739,7 +3740,8 @@ fn ac3_shared_rendition_uses_one_job_and_cache_entry_across_rows_picker_and_save
     assert_eq!(h.counts().active_tasks, 1, "exactly one underlying job");
 
     // Replacing with the same shared key (new order / no-op) must not restart work.
-    h.replace(pane_a, vec![body1.clone(), body0.clone()]).unwrap();
+    h.replace(pane_a, vec![body1.clone(), body0.clone()])
+        .unwrap();
     assert!(started(&h.ledger.take_effects()).is_empty());
 
     assert!(h.ledger.complete_task(job, published(2048, 301)));
@@ -3822,7 +3824,10 @@ fn ac3_shared_rendition_uses_one_job_and_cache_entry_across_rows_picker_and_save
         )
         .unwrap();
     assert!(started(&h.ledger.take_effects()).is_empty());
-    assert!(h.ledger.complete_task(gif_job, published(5 * 1024 * 1024, 302)));
+    assert!(
+        h.ledger
+            .complete_task(gif_job, published(5 * 1024 * 1024, 302))
+    );
     h.ledger.take_effects();
     h.replace(pane_a, Vec::new()).unwrap();
     h.ledger.take_effects();
@@ -3892,11 +3897,18 @@ fn ac3_shared_rendition_uses_one_job_and_cache_entry_across_rows_picker_and_save
         OpenOutcome::Handle { handle, .. } => handle,
         other => panic!("expected viewer handle, got {other:?}"),
     };
-    let save = h.ledger.accept_save(viewer).expect("save accepted from viewer");
+    let save = h
+        .ledger
+        .accept_save(viewer)
+        .expect("save accepted from viewer");
     h.ledger.take_effects();
     assert!(h.ledger.close_view(gallery_view));
     h.ledger.take_effects();
-    assert_eq!(h.counts().handles, 2, "viewer and save survive gallery close");
+    assert_eq!(
+        h.counts().handles,
+        2,
+        "viewer and save survive gallery close"
+    );
     assert!(h.ledger.close_handle(viewer));
     assert_eq!(h.counts().handles, 1, "save survives viewer close");
     assert!(h.ledger.close_handle(save));
@@ -3941,7 +3953,8 @@ fn ac6_bounds_views_entries_tasks_disk_and_thumbnail_caches_at_each_limit() {
         views.push(v);
     }
     assert_eq!(
-        h.ledger.open_view(scope(1, 99, "!room:example.invalid"), T0),
+        h.ledger
+            .open_view(scope(1, 99, "!room:example.invalid"), T0),
         Err(DemandError::ViewCapacity)
     );
 
@@ -4110,10 +4123,10 @@ fn ac6_bounds_views_entries_tasks_disk_and_thumbnail_caches_at_each_limit() {
         1,
         "lone oversized original admitted when nothing else is pinned"
     );
-    assert!(h.ledger.complete_task(
-        big_jobs[0].0,
-        published(DISPLAY_PINNED_BYTES_MAX + 1, 999)
-    ));
+    assert!(
+        h.ledger
+            .complete_task(big_jobs[0].0, published(DISPLAY_PINNED_BYTES_MAX + 1, 999))
+    );
     assert_eq!(h.counts().pinned_bytes, DISPLAY_PINNED_BYTES_MAX + 1);
     h.ledger.close_view(v_big);
     h.settle();
