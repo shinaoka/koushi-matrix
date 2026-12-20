@@ -430,20 +430,21 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
     }];
     row.reactions = vec![
         ReactionGroup {
-            key: EMOJI.to_owned(),
-            count: 1,
-            reacted_by_me: false,
-            my_reaction_event_id: None,
-            sender_preview: Vec::new(),
-        },
-        ReactionGroup {
             key: "👍".to_owned(),
             count: 1,
             reacted_by_me: false,
             my_reaction_event_id: None,
             sender_preview: Vec::new(),
         },
+        ReactionGroup {
+            key: EMOJI.to_owned(),
+            count: 1,
+            reacted_by_me: false,
+            my_reaction_event_id: None,
+            sender_preview: Vec::new(),
+        },
     ];
+    let row_fixture = row.clone();
     assert!(
         h.core
             .observe_event(&initial(&h.key, 1, vec![row]))
@@ -463,33 +464,34 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
         source: SourceVersion::new(event, revision),
         purpose,
     };
-    let validity = |entry: &DemandEntry| h.core.mirror.validate_slot(&h.key, entry);
+    let validity = |h: &Harness, entry: &DemandEntry| h.core.mirror.validate_slot(&h.key, entry);
 
     // Provider GIF: exact allowlisted entry at its occurrence, no raw URL or
     // stale/mismatched occurrence.
     let gif = format!("gif:{GIF_URL}");
     assert_eq!(
-        validity(&entry("gif:0", &gif, 0, DisplayPurpose::ProviderGif)),
+        validity(&h, &entry("gif:0", &gif, 0, DisplayPurpose::ProviderGif)),
         SourceValidity::Valid
     );
     assert_eq!(
-        validity(&entry("gif:1", &gif, 0, DisplayPurpose::ProviderGif)),
+        validity(&h, &entry("gif:1", &gif, 0, DisplayPurpose::ProviderGif)),
         SourceValidity::Unauthorized
     );
     assert_eq!(
-        validity(&entry("gif:0", GIF_URL, 0, DisplayPurpose::ProviderGif)),
+        validity(&h, &entry("gif:0", GIF_URL, 0, DisplayPurpose::ProviderGif)),
         SourceValidity::Unauthorized
     );
     assert_eq!(
-        validity(&entry("gif:0", &gif, 1, DisplayPurpose::ProviderGif)),
+        validity(&h, &entry("gif:0", &gif, 1, DisplayPurpose::ProviderGif)),
         SourceValidity::Unauthorized
     );
 
     // Custom emoji: exact occurrence in body, formatted quote and reaction.
     let emoji = format!("emoji:{EMOJI}");
-    for slot in ["body:0", "body:1", "quote:0", "reaction:0"] {
+    let reaction_slot = format!("reaction:{EMOJI}");
+    for slot in ["body:0", "body:1", "quote:0", &reaction_slot] {
         assert_eq!(
-            validity(&entry(slot, &emoji, 0, DisplayPurpose::ImagePackEmoji)),
+            validity(&h, &entry(slot, &emoji, 0, DisplayPurpose::ImagePackEmoji)),
             SourceValidity::Valid,
             "{slot}"
         );
@@ -498,46 +500,105 @@ fn a1_projection_validates_provider_gif_emoji_occurrences_and_gallery_membership
         ("body:2", emoji.clone()),
         ("body:0", format!("emoji:{OTHER}")),
         ("reaction:1", emoji.clone()),
+        (&format!("reaction:{OTHER}"), emoji.clone()),
         ("body:0", EMOJI.to_owned()),
         ("body:0", "emoji:mxc://invalid".to_owned()),
     ] {
         assert_eq!(
-            validity(&entry(slot, &event, 0, DisplayPurpose::ImagePackEmoji)),
+            validity(&h, &entry(slot, &event, 0, DisplayPurpose::ImagePackEmoji)),
             SourceValidity::Unauthorized,
             "{slot} {event}"
         );
     }
 
+    // Removing a preceding unrelated reaction keeps the custom-emoji slot
+    // and its grant valid: the slot is keyed by the reaction key, not index.
+    let mut without_unicode = row_fixture;
+    without_unicode
+        .reactions
+        .retain(|reaction| reaction.key == EMOJI);
+    let _ = h.core.observe_event(&TimelineEvent::ItemsUpdated {
+        key: h.key.clone(),
+        generation: TimelineGeneration(1),
+        batch_id: TimelineBatchId(1),
+        diffs: vec![TimelineDiff::Set {
+            index: 0,
+            item: without_unicode,
+        }],
+    });
+    assert_eq!(
+        validity(
+            &h,
+            &entry(&reaction_slot, &emoji, 0, DisplayPurpose::ImagePackEmoji)
+        ),
+        SourceValidity::Valid
+    );
+
     // Gallery preview: membership from the gallery projection, including an
     // item outside the loaded timeline rows.
     let gallery_revision = display_source_revision(GALLERY_MXC);
     assert_eq!(
-        validity(&entry(
-            "gallery",
-            GALLERY_EVENT,
-            gallery_revision,
-            DisplayPurpose::GalleryPreview
-        )),
+        validity(
+            &h,
+            &entry(
+                "gallery",
+                GALLERY_EVENT,
+                gallery_revision,
+                DisplayPurpose::GalleryPreview
+            )
+        ),
         SourceValidity::Valid
     );
     assert_eq!(
-        validity(&entry(
-            "gallery",
-            GALLERY_EVENT,
-            gallery_revision + 1,
-            DisplayPurpose::GalleryPreview
-        )),
+        validity(
+            &h,
+            &entry(
+                "gallery",
+                GALLERY_EVENT,
+                gallery_revision + 1,
+                DisplayPurpose::GalleryPreview
+            )
+        ),
         SourceValidity::Unauthorized
     );
+    let mut mismatched_row = entry(
+        "gallery",
+        GALLERY_EVENT,
+        gallery_revision,
+        DisplayPurpose::GalleryPreview,
+    );
+    mismatched_row.slot.row = "$wrong-row".to_owned();
+    assert_eq!(validity(&h, &mismatched_row), SourceValidity::Unauthorized);
     assert_eq!(
-        validity(&entry(
-            "gallery",
-            "$outside-gallery",
-            gallery_revision,
-            DisplayPurpose::GalleryPreview
-        )),
+        validity(
+            &h,
+            &entry(
+                "gallery",
+                "$outside-gallery",
+                gallery_revision,
+                DisplayPurpose::GalleryPreview
+            )
+        ),
         SourceValidity::Unauthorized
     );
+    // An explicit gallery launch validates against the off-window gallery
+    // projection without borrowing the preview as an original.
+    let (open, _) = h.core.open_handle(wire::OpenMediaHandle {
+        origin: wire::MediaHandleOrigin::Explicit,
+        source_event_id: GALLERY_EVENT.to_owned(),
+        source_revision: gallery_revision,
+    });
+    assert!(matches!(
+        open,
+        wire::OpenMediaHandleOutcome::Handle {
+            preview_pinned: false,
+            ..
+        }
+    ));
+    if let wire::OpenMediaHandleOutcome::Handle { handle, .. } = open {
+        let (closed, _) = h.core.close_handle(handle);
+        assert!(closed);
+    }
 
     // Drive the real ledger through the service mirror: all three purposes
     // hold grants, then a policy change, redaction and gallery removal each

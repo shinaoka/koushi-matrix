@@ -124,8 +124,7 @@ fn custom_emoji_sources(html: &str) -> Vec<String> {
         }
     }
 
-    let sanitized = crate::timeline::html_sanitize::sanitize_matrix_html(html, &[]);
-    let parsed = matrix_sdk::ruma::html::Html::parse(&sanitized);
+    let parsed = matrix_sdk::ruma::html::Html::parse(html);
     let mut out = Vec::new();
     collect(parsed.children(), &mut out);
     out
@@ -455,6 +454,19 @@ impl DemandSourceValidator for DisplaySourceMirror {
                 return SourceValidity::Valid;
             }
             seen = true;
+        }
+        if let Some(snapshots) = &self.snapshots {
+            let snapshot = snapshots.borrow();
+            for items in snapshot.state.media_gallery.rooms.values() {
+                for item in items.iter().filter(|item| item.event_id == source.event_id) {
+                    if crate::display_demand::display_source_revision(&item.media.source.mxc_uri)
+                        == source.revision
+                    {
+                        return SourceValidity::Valid;
+                    }
+                    seen = true;
+                }
+            }
         }
         if seen {
             SourceValidity::Replaced

@@ -19,7 +19,8 @@ impl DisplaySourceMirror {
         // Gallery previews are validated against the room gallery projection,
         // which also holds items outside the loaded timeline window.
         if entry.purpose == DisplayPurpose::GalleryPreview {
-            let valid = entry.slot.slot == "gallery"
+            let valid = entry.slot.row == id
+                && entry.slot.slot == "gallery"
                 && state
                     .and_then(|state| state.media_gallery.rooms.get(timeline.room_id()))
                     .and_then(|items| items.iter().find(|item| item.event_id == id))
@@ -152,10 +153,10 @@ impl DisplaySourceMirror {
                     row.quote_emojis
                         .get(index)
                         .is_some_and(|found| found == mxc)
-                } else if let Some(index) = indexed("reaction:") {
-                    row.reaction_keys
-                        .get(index)
-                        .is_some_and(|key| key.starts_with("mxc://") && key == mxc)
+                } else if let Some(key) = slot.strip_prefix("reaction:") {
+                    key.starts_with("mxc://")
+                        && key == mxc
+                        && row.reaction_keys.iter().any(|reaction| reaction == key)
                 } else {
                     false
                 };
