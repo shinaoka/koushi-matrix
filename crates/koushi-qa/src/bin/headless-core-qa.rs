@@ -126,6 +126,8 @@ mod scenario_identity;
 mod scenario_idle_sync_gap_inspection;
 #[path = "headless_core_qa/scenarios/image_packs.rs"]
 mod scenario_image_packs;
+#[path = "headless_core_qa/scenarios/inactive_room_history.rs"]
+mod scenario_inactive_room_history;
 #[path = "headless_core_qa/scenarios/mcp_message_actions.rs"]
 mod scenario_mcp_message_actions;
 #[path = "headless_core_qa/scenarios/media_gallery_history.rs"]

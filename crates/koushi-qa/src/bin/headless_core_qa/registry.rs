@@ -149,6 +149,7 @@ pub(super) enum QaScenario {
     HistoryKeyRecoveryWindow,
     IdleSyncGapInspection,
     ScrollBackCachedHistory,
+    InactiveRoomHistory,
     NotificationDelivery,
     McpMessageActions,
     CachedReadBeforeFirstSync,
@@ -204,6 +205,7 @@ pub(super) enum QaStage {
     HistoryKeyRecoveryWindow,
     IdleSyncGapInspection,
     ScrollBackCachedHistory,
+    InactiveRoomHistory,
     NotificationDelivery,
     McpMessageActions,
     CachedReadBeforeFirstSync,
@@ -263,6 +265,7 @@ impl QaStage {
             Self::HistoryKeyRecoveryWindow => "history_key_recovery_window",
             Self::IdleSyncGapInspection => "idle_sync_gap_inspection",
             Self::ScrollBackCachedHistory => "scroll_back_cached_history",
+            Self::InactiveRoomHistory => "inactive_room_history",
             Self::NotificationDelivery => "notification_delivery",
             Self::McpMessageActions => "mcp_message_actions",
             Self::CachedReadBeforeFirstSync => "cached_read_before_first_sync",
@@ -416,6 +419,7 @@ impl QaScenario {
             "history_key_recovery_window" => Ok(Self::HistoryKeyRecoveryWindow),
             "idle_sync_gap_inspection" => Ok(Self::IdleSyncGapInspection),
             "scroll_back_cached_history" => Ok(Self::ScrollBackCachedHistory),
+            "inactive_room_history" => Ok(Self::InactiveRoomHistory),
             "notification_delivery" => Ok(Self::NotificationDelivery),
             "mcp_message_actions" => Ok(Self::McpMessageActions),
             "cached_read_before_first_sync" => Ok(Self::CachedReadBeforeFirstSync),
@@ -427,7 +431,7 @@ impl QaScenario {
             "polls" => Ok(Self::Polls),
             "gif_picker" => Ok(Self::GifPicker),
             other => Err(format!(
-                "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions, saved_messages, image_packs, polls, gif_picker; got {other}"
+                "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, inactive_room_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions, saved_messages, image_packs, polls, gif_picker; got {other}"
             )),
         }
     }
@@ -483,6 +487,7 @@ impl QaScenario {
             Self::HistoryKeyRecoveryWindow => QaCoverage::CoreOnly,
             Self::IdleSyncGapInspection => QaCoverage::SdkSuite,
             Self::ScrollBackCachedHistory => QaCoverage::CoreOnly,
+            Self::InactiveRoomHistory => QaCoverage::CoreOnly,
             Self::NotificationDelivery => QaCoverage::CoreOnly,
             Self::McpMessageActions => QaCoverage::SdkSuiteRequiringCore,
             Self::CachedReadBeforeFirstSync => QaCoverage::SdkSuiteRequiringCore,
@@ -511,6 +516,7 @@ impl QaScenario {
                     | QaStage::UserVerification
                     | QaStage::IdleSyncGapInspection
                     | QaStage::ScrollBackCachedHistory
+                    | QaStage::InactiveRoomHistory
                     | QaStage::NotificationDelivery
                     | QaStage::McpMessageActions
                     | QaStage::CachedReadBeforeFirstSync
@@ -763,6 +769,9 @@ impl QaScenario {
             }
             Self::ScrollBackCachedHistory => {
                 matches!(stage, QaStage::Safety | QaStage::ScrollBackCachedHistory)
+            }
+            Self::InactiveRoomHistory => {
+                matches!(stage, QaStage::Safety | QaStage::InactiveRoomHistory)
             }
             Self::SearchCrawlerCatchup => {
                 matches!(stage, QaStage::Safety | QaStage::SearchCrawlerCatchup)
@@ -1072,6 +1081,15 @@ pub(super) fn tokens_for_stage(stage: QaStage) -> &'static [&'static str] {
             "scroll_back_store_served=ok",
             "scroll_back_no_runaway=ok",
             "scroll_back_cached_history=ok",
+        ],
+        QaStage::InactiveRoomHistory => &[
+            "inactive_room_history_never_opened=ok",
+            "inactive_room_history_fresh_traffic=ok",
+            "inactive_room_history_lru=ok",
+            "inactive_room_history_bounded=ok",
+            "inactive_room_history_local_restore=ok",
+            "inactive_room_history_restart_offline=ok",
+            "inactive_room_history=ok",
         ],
         QaStage::NotificationDelivery => &[
             "notification_delivery_file_credential_store=ok",
@@ -1504,6 +1522,9 @@ pub(super) fn stages_for_scenario(scenario: QaScenario) -> Vec<QaStage> {
         QaScenario::ScrollBackCachedHistory => {
             vec![QaStage::Safety, QaStage::ScrollBackCachedHistory]
         }
+        QaScenario::InactiveRoomHistory => {
+            vec![QaStage::Safety, QaStage::InactiveRoomHistory]
+        }
         QaScenario::NotificationDelivery => {
             vec![QaStage::Safety, QaStage::NotificationDelivery]
         }
@@ -1626,6 +1647,7 @@ pub(super) fn final_tokens_for_scenario(scenario: QaScenario) -> Vec<&'static st
         | QaScenario::HistoryKeyRecoveryWindow
         | QaScenario::IdleSyncGapInspection
         | QaScenario::ScrollBackCachedHistory
+        | QaScenario::InactiveRoomHistory
         | QaScenario::NotificationDelivery
         | QaScenario::McpMessageActions
         | QaScenario::CachedReadBeforeFirstSync

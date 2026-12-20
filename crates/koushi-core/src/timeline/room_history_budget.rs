@@ -245,6 +245,13 @@ impl RoomHistoryBudget {
             .collect()
     }
 
+    /// Whether `key` is the displayed room the budget holds outside the
+    /// inactive LRU (test and diagnostics only).
+    pub fn is_foreground(&self, key: &TimelineKey) -> bool {
+        let state = self.state.lock().expect("room history budget lock");
+        state.foreground.as_ref() == Some(key)
+    }
+
     /// Retained inactive keys, most recent first (test and diagnostics only).
     pub fn inactive_keys(&self) -> Vec<TimelineKey> {
         let state = self.state.lock().expect("room history budget lock");
