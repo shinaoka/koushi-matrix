@@ -1662,35 +1662,49 @@ pub async fn hold_downloaded_media(
     let tab_id = account_tab_id
         .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
         .unwrap_or_else(|| state.runtime.selected_tab_id());
-    let Some(cache_root) = state.runtime.media_cache_dir_for_tab(&tab_id) else {
-        return Ok(None);
-    };
+    let runtime = state.runtime.clone();
+    // #2605: Core binds the lease to the tab's current session epoch, so a
+    // logout, disconnect or account switch releases it.
     tauri::async_runtime::spawn_blocking(move || {
-        match koushi_core::timeline::try_acquire_media_cache_lease(&cache_root, &source_ref, 0) {
-            Ok(id) => Ok(Some(id)),
-            Err(koushi_core::timeline::MediaCacheLeaseError::Missing) => Ok(None),
-            Err(koushi_core::timeline::MediaCacheLeaseError::Capacity) => {
-                Err("lease_capacity".to_owned())
-            }
-            Err(koushi_core::timeline::MediaCacheLeaseError::InvalidOrExpired) => Ok(None),
-        }
+        runtime
+            .hold_downloaded_media(&tab_id, &source_ref)
+            .map_err(|_| "lease_capacity".to_owned())
     })
     .await
     .map_err(|error| format!("media hold failed: {error}"))?
 }
 
 /// #2605: renew a live external reader's lease before its 30-minute inactivity
-/// expiry (10-minute heartbeat).
+/// expiry (10-minute heartbeat). `false` when the lease is unknown, expired,
+/// released, or belongs to an earlier session of the tab; the renderer then
+/// holds the file again or reports it unavailable.
 #[tauri::command]
-pub async fn renew_downloaded_media_lease(lease_id: u64) -> Result<bool, String> {
-    Ok(koushi_core::timeline::renew_media_cache_lease(lease_id, 0).is_ok())
+pub async fn renew_downloaded_media_lease(
+    account_tab_id: Option<String>,
+    lease_id: u64,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<bool, String> {
+    let tab_id = account_tab_id
+        .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
+        .unwrap_or_else(|| state.runtime.selected_tab_id());
+    Ok(state
+        .runtime
+        .renew_downloaded_media_lease(&tab_id, lease_id)
+        .is_ok())
 }
 
-/// #2509: release a lease from `hold_downloaded_media`. An unknown or already
-/// expired id is a no-op.
+/// #2509: release a lease from `hold_downloaded_media`. An unknown, expired or
+/// another session's id is a no-op.
 #[tauri::command]
-pub async fn release_downloaded_media(lease_id: u64) -> Result<(), String> {
-    koushi_core::timeline::release_media_cache_lease(lease_id);
+pub async fn release_downloaded_media(
+    account_tab_id: Option<String>,
+    lease_id: u64,
+    state: State<'_, CoreRuntimeState>,
+) -> Result<(), String> {
+    let tab_id = account_tab_id
+        .map(koushi_core::account_runtime_manager::AccountTabId::from_string)
+        .unwrap_or_else(|| state.runtime.selected_tab_id());
+    state.runtime.release_downloaded_media(&tab_id, lease_id);
     Ok(())
 }
 

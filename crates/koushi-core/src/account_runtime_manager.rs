@@ -418,6 +418,9 @@ impl AccountRuntimeManager {
         self.account_work
             .set_selected_account(Some(selected_tab_id.as_str()));
         let mut shutdown_failed = false;
+        for runtime in &old_runtimes {
+            Self::release_media_leases_of(runtime);
+        }
         for runtime in old_runtimes {
             shutdown_failed |= runtime.shutdown_checked().await.is_err();
         }
@@ -674,6 +677,122 @@ impl AccountRuntimeManager {
         )
     }
 
+    /// The tab's managed download cache and the session epoch platform leases
+    /// on it are bound to (#2605). The epoch is the runtime's session
+    /// disclosure epoch: it changes on logout, disconnect, an account switch
+    /// or a lock, and the runtime releases the previous epoch's leases then.
+    fn media_lease_scope(&self, id: &AccountTabId) -> Option<(PathBuf, u64)> {
+        let (key_id, connection) = {
+            let state = self.state.lock().expect("account runtime manager mutex");
+            let tab = state.tabs.iter().find(|tab| &tab.descriptor.id == id)?;
+            (
+                tab.session_key_id.clone()?,
+                tab.runtime.attach_without_events(),
+            )
+        };
+        let epoch = connection.snapshot().session_disclosure_epoch;
+        Some((
+            self.store
+                .account_local_data_dir(&key_id)
+                .join("media-downloads"),
+            epoch,
+        ))
+    }
+
+    /// The current session epoch of every live tab.
+    fn media_lease_epochs(&self) -> Vec<u64> {
+        let connections = self
+            .state
+            .lock()
+            .expect("account runtime manager mutex")
+            .tabs
+            .iter()
+            .map(|tab| tab.runtime.attach_without_events())
+            .collect::<Vec<_>>();
+        connections
+            .into_iter()
+            .map(|connection| connection.snapshot().session_disclosure_epoch)
+            .collect()
+    }
+
+    /// #2509/#2605: hold a managed download for an external reader (`Save`)
+    /// under the tab's current session epoch. `Ok(None)` when the tab has no
+    /// cache or the ref no longer resolves to a cached file.
+    pub fn hold_downloaded_media(
+        &self,
+        id: &AccountTabId,
+        source_ref: &str,
+    ) -> Result<Option<u64>, crate::timeline::MediaCacheLeaseError> {
+        self.hold_downloaded_media_at(id, source_ref, std::time::Instant::now())
+    }
+
+    pub(crate) fn hold_downloaded_media_at(
+        &self,
+        id: &AccountTabId,
+        source_ref: &str,
+        now: std::time::Instant,
+    ) -> Result<Option<u64>, crate::timeline::MediaCacheLeaseError> {
+        use crate::timeline::MediaCacheLeaseError;
+        let Some((cache_root, epoch)) = self.media_lease_scope(id) else {
+            return Ok(None);
+        };
+        match crate::timeline::try_acquire_media_cache_lease_at(&cache_root, source_ref, epoch, now)
+        {
+            Ok(lease) => Ok(Some(lease)),
+            Err(MediaCacheLeaseError::Missing | MediaCacheLeaseError::InvalidOrExpired) => Ok(None),
+            Err(MediaCacheLeaseError::Capacity) => Err(MediaCacheLeaseError::Capacity),
+        }
+    }
+
+    /// Renew a live reader's lease on the 10-minute heartbeat (#2605). Refused
+    /// for an unknown, expired or released lease, and for a lease acquired by
+    /// an earlier session of this tab or by another tab.
+    pub fn renew_downloaded_media_lease(
+        &self,
+        id: &AccountTabId,
+        lease: u64,
+    ) -> Result<(), crate::timeline::MediaCacheLeaseError> {
+        self.renew_downloaded_media_lease_at(id, lease, std::time::Instant::now())
+    }
+
+    pub(crate) fn renew_downloaded_media_lease_at(
+        &self,
+        id: &AccountTabId,
+        lease: u64,
+        now: std::time::Instant,
+    ) -> Result<(), crate::timeline::MediaCacheLeaseError> {
+        let Some((_, epoch)) = self.media_lease_scope(id) else {
+            return Err(crate::timeline::MediaCacheLeaseError::InvalidOrExpired);
+        };
+        crate::timeline::renew_media_cache_lease_at(lease, epoch, now)
+    }
+
+    /// Release a lease of this tab's current session. Another session's or
+    /// tab's lease is left alone. Returns whether it was still held.
+    pub fn release_downloaded_media(&self, id: &AccountTabId, lease: u64) -> bool {
+        self.media_lease_scope(id).is_some_and(|(_, epoch)| {
+            crate::timeline::release_media_cache_lease_for_session(lease, epoch)
+        })
+    }
+
+    /// A lost renderer (WebView reload or crash) cannot release or renew the
+    /// leases it held: drop every live tab's session leases (#2605). Returns
+    /// how many were released.
+    pub fn release_renderer_media_leases(&self) -> usize {
+        self.media_lease_epochs()
+            .into_iter()
+            .map(crate::timeline::release_media_cache_leases_for_session)
+            .sum()
+    }
+
+    fn release_media_leases_of(runtime: &CoreRuntime) {
+        let epoch = runtime
+            .attach_without_events()
+            .snapshot()
+            .session_disclosure_epoch;
+        crate::timeline::release_media_cache_leases_for_session(epoch);
+    }
+
     pub fn media_cache_dirs(&self) -> Vec<PathBuf> {
         self.state
             .lock()
@@ -811,6 +930,7 @@ impl AccountRuntimeManager {
             }
             let selection = SelectedAccountObservation::capture(&state);
             let runtime = state.tabs.remove(position).runtime;
+            Self::release_media_leases_of(&runtime);
             let return_to = state.add_return_to.take();
             if state.selected == *id {
                 state.selected = return_to
@@ -973,6 +1093,8 @@ impl AccountRuntimeManager {
             };
             let selection = SelectedAccountObservation::capture(&state);
             let runtime = state.tabs.remove(position).runtime;
+            // #2605: removing the account ends its session's leases now.
+            Self::release_media_leases_of(&runtime);
             if state.selected == *id
                 && let Some(tab) = state
                     .tabs
@@ -1032,6 +1154,10 @@ impl AccountRuntimeManager {
                 .collect::<Vec<_>>();
             (runtimes, std::mem::take(&mut state.retiring))
         };
+        // #2605: shutdown ends every session; no platform lease outlives it.
+        for runtime in &runtimes {
+            Self::release_media_leases_of(runtime);
+        }
         let mut result = Ok(());
         for runtime in runtimes {
             if let Err(error) = runtime.shutdown_checked().await {

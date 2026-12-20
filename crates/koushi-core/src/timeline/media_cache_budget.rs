@@ -171,12 +171,10 @@ impl PartialEq for MediaCachePin {
 
 impl Eq for MediaCachePin {}
 
-/// How long a platform consumer's lease ([`acquire_media_cache_lease`]) may
-/// hold an entry before the budget gives up on it.
-///
 /// A lease is released by its consumer when it is done (a `Save` copies the
-/// file after the user picks a destination); the age cap only bounds a lease
-/// whose release never arrives (a renderer reload mid-dialog).
+/// file after the user picks a destination); the inactivity cap only bounds a
+/// lease whose release never arrives.
+///
 /// How long a platform consumer's lease ([`acquire_media_cache_lease`]) may
 /// hold an entry without a renewal before the budget gives up on it (#2605).
 pub const MEDIA_CACHE_LEASE_MAX_AGE: Duration = Duration::from_secs(30 * 60);
@@ -308,6 +306,25 @@ impl LeaseRegistry {
 
 static LEASES: Mutex<Option<LeaseRegistry>> = Mutex::new(None);
 
+/// Serializes the lib tests that drive the process-global lease registry:
+/// a fake-clock sweep or a 64-lease capacity check must not observe another
+/// test's leases.
+#[cfg(test)]
+pub(crate) fn lease_registry_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static GUARD: Mutex<()> = Mutex::new(());
+    GUARD.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Live leases in the process-global registry (test observation).
+#[cfg(test)]
+pub(crate) fn live_lease_count() -> usize {
+    LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_ref()
+        .map_or(0, LeaseRegistry::len)
+}
+
 fn schedule_lease_expiry_pass(path: &Path, now: std::time::Instant) {
     // A lease bounds an entry the consumer holds outside the core's view; if
     // the root is over budget, schedule a deferred pass for when this lease
@@ -328,14 +345,31 @@ pub fn try_acquire_media_cache_lease(
     source_ref: &str,
     session_epoch: u64,
 ) -> Result<u64, MediaCacheLeaseError> {
+    try_acquire_media_cache_lease_at(
+        cache_root,
+        source_ref,
+        session_epoch,
+        std::time::Instant::now(),
+    )
+}
+
+/// [`try_acquire_media_cache_lease`] at a caller-supplied monotonic instant
+/// (the account manager's fake-clock seam).
+pub(crate) fn try_acquire_media_cache_lease_at(
+    cache_root: &Path,
+    source_ref: &str,
+    session_epoch: u64,
+    now: std::time::Instant,
+) -> Result<u64, MediaCacheLeaseError> {
     let Some(path) = crate::media_download_ref::media_download_cache_path(cache_root, source_ref)
     else {
         return Err(MediaCacheLeaseError::Missing);
     };
-    try_acquire_media_cache_lease_for_path(&path, session_epoch, std::time::Instant::now())
+    try_acquire_media_cache_lease_for_path(&path, session_epoch, now)
 }
 
-/// Convenience wrapper over [`try_acquire_media_cache_lease`] for session 0.
+/// Convenience wrapper over [`try_acquire_media_cache_lease`] for session 0
+/// (tests and callers without an account session).
 pub fn acquire_media_cache_lease(cache_root: &Path, source_ref: &str) -> Option<u64> {
     try_acquire_media_cache_lease(cache_root, source_ref, 0).ok()
 }
@@ -371,7 +405,7 @@ pub fn renew_media_cache_lease(id: u64, session_epoch: u64) -> Result<(), MediaC
     renew_media_cache_lease_at(id, session_epoch, std::time::Instant::now())
 }
 
-pub(super) fn renew_media_cache_lease_at(
+pub(crate) fn renew_media_cache_lease_at(
     id: u64,
     session_epoch: u64,
     now: std::time::Instant,

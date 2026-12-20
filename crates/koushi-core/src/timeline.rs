@@ -88,6 +88,9 @@ pub(crate) use direct_attachment::{AttachmentFailure, fetch_attachment};
 pub(crate) use direct_message::{latest_valid_edit_matching, run_direct_message_action};
 pub(crate) use direct_room_messages::read_room_messages;
 pub(crate) use media_cache_budget::MediaCachePin;
+pub(crate) use media_cache_budget::{renew_media_cache_lease_at, try_acquire_media_cache_lease_at};
+#[cfg(test)]
+pub(crate) use media_cache_budget::{lease_registry_test_guard, live_lease_count};
 mod navigation;
 mod outbound_send;
 mod read_state;
