@@ -976,6 +976,9 @@ fn settings_patch_field_names(patch: &SettingsPatch) -> Vec<&'static str> {
     if patch.webview.is_some() {
         fields.push("webview");
     }
+    if patch.room_history.is_some() {
+        fields.push("room_history");
+    }
     if patch.updates.is_some() {
         fields.push("updates");
     }
