@@ -137,38 +137,45 @@ export const tauriLinkMediaPort: LinkMediaPort = {
     // #2605: a refused or failed renewal means the dialog is no longer
     // protected; hold the file again, and refuse the copy if that fails.
     let holdLost = false;
+    // #2605 review B2: at most one renewal/recovery runs at a time, and the
+    // copy waits for it, so a dialog accepted mid-recovery never copies
+    // without a confirmed lease.
+    let recovery: Promise<void> | null = null;
+    const renewOrRecover = async (current: number): Promise<void> => {
+      const renewed = await invoke<boolean>("renew_downloaded_media_lease", {
+        leaseId: current,
+        ...accountArgs
+      }).catch(() => false);
+      if (renewed || leaseId !== current) return;
+      const replacement = await invoke<number | null>("hold_downloaded_media", {
+        sourceRef,
+        ...accountArgs
+      }).catch(() => null);
+      if (leaseId !== current) {
+        // The save settled while re-holding; drop the late hold.
+        if (typeof replacement === "number") {
+          await invoke("release_downloaded_media", {
+            leaseId: replacement,
+            ...accountArgs
+          }).catch(() => undefined);
+        }
+        return;
+      }
+      if (typeof replacement === "number") {
+        leaseId = replacement;
+      } else {
+        holdLost = true;
+      }
+    };
     const renewTimer =
       typeof leaseId === "number"
         ? globalThis.setInterval(() => {
             const current = leaseId;
-            if (typeof current !== "number") return;
-            void invoke<boolean>("renew_downloaded_media_lease", {
-              leaseId: current,
-              ...accountArgs
-            })
-              .catch(() => false)
-              .then(async (renewed) => {
-                if (renewed || leaseId !== current) return;
-                const replacement = await invoke<number | null>("hold_downloaded_media", {
-                  sourceRef,
-                  ...accountArgs
-                }).catch(() => null);
-                if (leaseId !== current) {
-                  // The save settled while re-holding; drop the late hold.
-                  if (typeof replacement === "number") {
-                    await invoke("release_downloaded_media", {
-                      leaseId: replacement,
-                      ...accountArgs
-                    }).catch(() => undefined);
-                  }
-                  return;
-                }
-                if (typeof replacement === "number") {
-                  leaseId = replacement;
-                } else {
-                  holdLost = true;
-                }
-              });
+            if (typeof current !== "number" || recovery !== null) return;
+            const running: Promise<void> = renewOrRecover(current).finally(() => {
+              if (recovery === running) recovery = null;
+            });
+            recovery = running;
           }, MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS)
         : null;
     try {
@@ -195,7 +202,12 @@ export const tauriLinkMediaPort: LinkMediaPort = {
       if (accountTabId !== undefined && !isRendererSelectedAccountTabId(accountTabId)) {
         throw new Error("account tab is no longer selected");
       }
-      if (holdLost) {
+      // A renewal or re-hold still in flight decides whether the copy is
+      // protected: wait for it before checking.
+      while (recovery !== null) {
+        await recovery;
+      }
+      if (holdLost || (isManagedDownload && typeof leaseId !== "number")) {
         throw new Error("managed media hold was lost before the copy");
       }
       await invoke("save_downloaded_media", {

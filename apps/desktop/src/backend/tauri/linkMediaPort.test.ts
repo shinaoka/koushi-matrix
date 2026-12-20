@@ -483,10 +483,6 @@ describe("Tauri link/media port", () => {
       accountTabId
     });
     expect(invoke).not.toHaveBeenCalledWith("release_downloaded_media", {
-      leaseId: 42,
-      accountTabId
-    });
-    expect(invoke).not.toHaveBeenCalledWith("release_downloaded_media", {
       leaseId: 99,
       accountTabId
     });
@@ -599,5 +595,71 @@ describe("Tauri link/media port", () => {
       leaseId: 77,
       accountTabId
     });
+  });
+
+  it("waits for an in-flight re-hold before copying when the dialog is accepted during recovery (#2605 review B2)", async () => {
+    vi.useFakeTimers();
+    const accountTabId = "account:alice";
+    setRendererSelectedAccountTabId(accountTabId);
+
+    for (const outcome of ["replacement", "refused"] as const) {
+      vi.clearAllMocks();
+      let resolveDialog: (path: string | null) => void = () => undefined;
+      vi.mocked(saveDialog).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDialog = resolve;
+          })
+      );
+      let resolveRehold: (lease: number | null) => void = () => undefined;
+      let holdAttempt = 0;
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === "hold_downloaded_media") {
+          holdAttempt += 1;
+          if (holdAttempt === 1) return 42;
+          return new Promise<number | null>((resolve) => {
+            resolveRehold = resolve;
+          });
+        }
+        if (command === "default_media_save_path") return "/downloads/default.png";
+        if (command === "renew_downloaded_media_lease") throw new Error("ipc timeout");
+        return undefined;
+      });
+
+      const savePromise = tauriLinkMediaPort.saveMediaFile(
+        DOWNLOAD_REF,
+        "media.png",
+        null,
+        accountTabId
+      );
+      const settled =
+        outcome === "refused"
+          ? expect(savePromise).rejects.toThrow("managed media hold was lost before the copy")
+          : savePromise;
+      await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+      expect(holdAttempt).toBe(2);
+
+      // Accept the dialog while the replacement hold is still pending.
+      resolveDialog("/downloads/chosen.png");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invoke).not.toHaveBeenCalledWith("save_downloaded_media", expect.anything());
+
+      resolveRehold(outcome === "replacement" ? 77 : null);
+      await settled;
+
+      if (outcome === "replacement") {
+        expect(invoke).toHaveBeenCalledWith("save_downloaded_media", {
+          sourceRef: DOWNLOAD_REF,
+          destinationPath: "/downloads/chosen.png",
+          accountTabId
+        });
+        expect(invoke).toHaveBeenLastCalledWith("release_downloaded_media", {
+          leaseId: 77,
+          accountTabId
+        });
+      } else {
+        expect(invoke).not.toHaveBeenCalledWith("save_downloaded_media", expect.anything());
+      }
+    }
   });
 });
