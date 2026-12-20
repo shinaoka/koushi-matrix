@@ -87,6 +87,15 @@ test("animated GIF renders inline and in Media Viewer, and reduced-motion shows 
       width: 200,
       height: 150
     };
+    // Distinct references prove that the row uses the display grant while
+    // the viewer independently opens the original.
+    next.state.ui.timeline.display_media = {
+      ...next.state.ui.timeline.display_media,
+      [`${eventId}:0`]: {
+        ...next.state.ui.timeline.media_downloads[eventId],
+        source_ref: "download/1234567890123456/1111111111111111"
+      }
+    };
     window.__harness.setSnapshot(next);
     window.__harness.pushStateUpdate();
   }, GIF_EVENT_ID);
@@ -96,7 +105,7 @@ test("animated GIF renders inline and in Media Viewer, and reduced-motion shows 
   await expect(inlineGif).toHaveAttribute("data-gif-playback", "animated");
   await expect(inlineGif).toHaveAttribute(
     "src",
-    /\/download\/gif\/1234567890123456\/6543210987654321$/
+    /\/download\/gif\/1234567890123456\/1111111111111111$/
   );
 
   // Reduced motion -> switches immediately to static first frame (`gif-still`).
@@ -104,7 +113,7 @@ test("animated GIF renders inline and in Media Viewer, and reduced-motion shows 
   await expect(inlineGif).toHaveAttribute("data-gif-playback", "reduced-motion");
   await expect(inlineGif).toHaveAttribute(
     "src",
-    /\/download\/gif-still\/1234567890123456\/6543210987654321$/
+    /\/download\/gif-still\/1234567890123456\/1111111111111111$/
   );
 
   // Open Media Viewer while reduced-motion is active -> still first frame.
