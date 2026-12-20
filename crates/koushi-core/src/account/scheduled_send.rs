@@ -1,4 +1,7 @@
 //! `scheduled_send` ownership for AccountActor.
+//!
+//! Scheduled content reads the live `AppState` snapshot at build time, so a
+//! pack change between scheduling and dispatch is reflected in the delivery.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -619,7 +622,7 @@ impl AccountActor {
                 thread_root_event_id.as_deref(),
                 formatting_options,
                 &snapshot.state.image_packs,
-                &room_id,
+                room.room_id().as_str(),
             )
         };
         let content = match content {
