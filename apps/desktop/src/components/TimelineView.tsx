@@ -1,4 +1,5 @@
 import { observeSettledReplyEnds } from "./timeline/settledReplyVisibility";
+import { useAppStore } from "../domain/appStore";
 import { canRetrySend, isUnsentForDisplay } from "./timeline/sendStateNeeds";
 import { NativeModal } from "./ModalDialog";
 import {
@@ -68,6 +69,7 @@ import {
   timelineRowsArePurePrepend
 } from "./timeline/TimelineEventProjection";
 export { timelineRowsArePurePrependForTests } from "./timeline/TimelineEventProjection";
+import { displaySourceRevision } from "../domain/displayDemand";
 import {
   allocateDisplayDemandPane,
   DisplayDemandViewClient
@@ -448,6 +450,10 @@ type ViewportIntent = { kind: "free-scroll" } | { kind: "live-edge" };
 // ---------------------------------------------------------------------------
 
 export type TimelineDiagnosticLogEntry = DiagnosticLogEntry;
+
+/** #2605: transport retries for a viewer's media handle (0.5 s, 1 s, 2 s). */
+const MEDIA_HANDLE_OPEN_RETRIES = 3;
+const MEDIA_HANDLE_OPEN_RETRY_BASE_MS = 500;
 
 export const TimelineView = memo(function TimelineView({
   timelineKey,
@@ -859,6 +865,7 @@ export const TimelineView = memo(function TimelineView({
         return;
       }
       setPendingQuotedMediaViewer(quote);
+      // media-boundary: explicit user open of a quoted media item (viewer consumer).
       void transport.downloadMedia(roomId, quote.event_id, timelineKey).catch(() => {
         setPendingQuotedMediaViewer(null);
       });
@@ -893,9 +900,17 @@ export const TimelineView = memo(function TimelineView({
   /** #1001: the event whose open inline edit form is kept in view, until the
    * reader scrolls or the form closes. */
   const editRevealRef = useRef<string | null>(null);
+  const [editingRowIds, setEditingRowIds] = useState<ReadonlySet<string>>(() => new Set());
   const onEditFormOpenChange = useCallback((eventId: string, open: boolean) => {
     if (open) editRevealRef.current = eventId;
     else if (editRevealRef.current === eventId) editRevealRef.current = null;
+    setEditingRowIds((prev) => {
+      if (open ? prev.has(eventId) : !prev.has(eventId)) return prev;
+      const next = new Set(prev);
+      if (open) next.add(eventId);
+      else next.delete(eventId);
+      return next;
+    });
   }, []);
 
   const lastPersistedViewportAnchorSignatureRef = useRef<string | null>(null);
@@ -2849,10 +2864,45 @@ export const TimelineView = memo(function TimelineView({
         : roomSignals.receipts_by_event
     : null;
   const displayDemandPort = transport.displayDemand;
+  const gifPickerEnabled = useAppStore(
+    (s) => s.snapshot?.state.domain.settings?.values.gif_picker?.enabled ?? true
+  );
+  const [revealedSpoilersByRow, setRevealedSpoilersByRow] = useState<
+    ReadonlyMap<string, ReadonlySet<string>>
+  >(() => new Map());
+  const onRowSpoilerRevealed = useCallback((rowIdentity: string, spoilerKey: string) => {
+    setRevealedSpoilersByRow((prev) => {
+      const existing = prev.get(rowIdentity);
+      if (existing?.has(spoilerKey)) return prev;
+      const next = new Map(prev);
+      const nextSet = new Set(existing);
+      nextSet.add(spoilerKey);
+      next.set(rowIdentity, nextSet);
+      return next;
+    });
+  }, []);
   // Every automatic resource of a measured row leaves with that row.
-  const displaySlots = useMemo(() => collectDisplaySlots(
-    displayRows, composerQuote, enableAvatarThumbnailDownloads, profileUsers, scopedReceiptsByEvent
-  ), [composerQuote, displayRows, enableAvatarThumbnailDownloads, profileUsers, scopedReceiptsByEvent]);
+  const displaySlots = useMemo(
+    () =>
+      collectDisplaySlots(
+        displayRows,
+        composerQuote,
+        enableAvatarThumbnailDownloads,
+        profileUsers,
+        scopedReceiptsByEvent,
+        { gifPickerEnabled, revealedSpoilersByRow, editingRowIds }
+      ),
+    [
+      composerQuote,
+      displayRows,
+      editingRowIds,
+      enableAvatarThumbnailDownloads,
+      gifPickerEnabled,
+      profileUsers,
+      revealedSpoilersByRow,
+      scopedReceiptsByEvent
+    ]
+  );
   useEffect(() => {
     const active = displayDemandPort ? [] : displaySlots
       .filter(({ purpose }) => purpose === "inlineMedia" || purpose === "filePreview")
@@ -2860,6 +2910,7 @@ export const TimelineView = memo(function TimelineView({
     previewRequests.replace(active, (id) => {
       const state = mediaDownloads[id]?.kind;
       if (state === "ready" || state === "pending") return undefined;
+      // media-boundary: no-port fallback only (displayDemandPort absent): visible inline/file slots, replaced per visible set.
       return transport.downloadMedia(roomId, id);
     });
   }, [mediaDownloads, roomId, displaySlots, displayDemandPort, transport, previewRequests]);
@@ -2903,6 +2954,7 @@ export const TimelineView = memo(function TimelineView({
       .map((slot) => slot.sourceEventId)
       .filter((id) => (replyQuoteThumbnails[id]?.kind ?? "notRequested") === "notRequested");
     quoteRequests.replace(needed, (id) =>
+      // media-boundary: no-port fallback only (displayDemandPort absent): visible quote slots, replaced per visible set.
       transport.requestReplyQuoteThumbnail?.(roomId, id, timelineKey)
     );
   }, [displayDemandPort, quoteRequests, replyQuoteThumbnails, roomId, timelineKey, transport, displaySlots]);
@@ -2926,6 +2978,84 @@ export const TimelineView = memo(function TimelineView({
     onComposerGrant?.(grantedComposerId);
     return () => onComposerGrant?.(null);
   }, [grantedComposerId, onComposerGrant]);
+
+  // #2605: Bind the active MediaViewer selection to an explicit MediaHandle in
+  // Core's display-demand ledger. Row exit never releases the handle; selection
+  // change or viewer close releases it, and a late acquisition after close is
+  // released immediately.
+  const activeViewerEventId = mediaViewer?.eventId ?? null;
+  // The handle names the exact source revision Core projected. Without one
+  // (neither the row nor the gallery item is known yet) no handle is opened:
+  // a revision-0 guess would only be refused. The effect re-runs once known.
+  const activeViewerSourceRevision = useMemo(() => {
+    if (!activeViewerEventId) return null;
+    const row =
+      visibleRowsById.get(activeViewerEventId)?.item ??
+      items.find(
+        (candidate) =>
+          "Event" in candidate.id && candidate.id.Event.event_id === activeViewerEventId
+      );
+    const fromRow = row?.media?.source_revision;
+    if (fromRow !== undefined) return fromRow;
+    const gallery = mediaGallery.find((entry) => entry.event_id === activeViewerEventId);
+    return gallery ? displaySourceRevision(gallery.media.source.mxc_uri) : null;
+  }, [activeViewerEventId, items, mediaGallery, visibleRowsById]);
+  useEffect(() => {
+    if (!displayDemandPort || !activeViewerEventId || activeViewerSourceRevision === null) {
+      return;
+    }
+    let closed = false;
+    let openedHandle: string | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const view = displayDemandClient?.currentView() ?? null;
+    const rowAttachment = view
+      ? displayDemandClient?.attachmentOf(activeViewerEventId, "inline") ?? null
+      : null;
+    const origin =
+      view && rowAttachment
+        ? ({
+            kind: "row",
+            view,
+            slot: { row: activeViewerEventId, slot: "inline" },
+            attachment: rowAttachment
+          } as const)
+        : ({ kind: "explicit" } as const);
+    // A transport failure is retried with a short bounded backoff while the
+    // viewer still shows this item; Core's `unavailable` answer is final.
+    const open = (attempt: number): void => {
+      void displayDemandPort
+        .openMediaHandle({
+          origin,
+          source_event_id: activeViewerEventId,
+          source_revision: String(activeViewerSourceRevision)
+        })
+        .then((outcome) => {
+          if (outcome.kind !== "handle") return;
+          if (closed) {
+            void displayDemandPort
+              .closeMediaHandle({ handle: outcome.handle })
+              .catch(() => undefined);
+            return;
+          }
+          openedHandle = outcome.handle;
+        })
+        .catch(() => {
+          if (closed || attempt >= MEDIA_HANDLE_OPEN_RETRIES) return;
+          retryTimer = setTimeout(
+            () => open(attempt + 1),
+            MEDIA_HANDLE_OPEN_RETRY_BASE_MS * 2 ** attempt
+          );
+        });
+    };
+    open(0);
+    return () => {
+      closed = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      if (openedHandle !== null) {
+        void displayDemandPort.closeMediaHandle({ handle: openedHandle }).catch(() => undefined);
+      }
+    };
+  }, [activeViewerEventId, activeViewerSourceRevision, displayDemandClient, displayDemandPort]);
   const latestReadableEventId = latestEventBackedItemId(items);
   const latestViewportEventId = visibleRows.at(-1)?.activity_event_id ?? null;
   useEffect(() => {
@@ -5057,6 +5187,7 @@ export const TimelineView = memo(function TimelineView({
                 historyKeyRecovery={historyKeyRecovery}
                 displayActive={measuredVisibleIds.has(row.row_id)}
                 displayMedia={granted}
+                onSpoilerRevealed={onRowSpoilerRevealed}
                 onOpenAliasDialog={onSetLocalUserAlias ? openAliasDialog : undefined}
                 onOpenMediaViewer={openMediaViewer}
                 onSaveMediaFile={transport.saveMediaFile}
@@ -5158,6 +5289,7 @@ export const TimelineView = memo(function TimelineView({
           downloadState={mediaDownloads[launchedGalleryItem.event_id]}
           canDownload
           onDownload={() => {
+            // media-boundary: explicit user download from the launched gallery item.
             void transport
               .downloadMedia(roomId, launchedGalleryItem.event_id, timelineKey)
               .catch(() => undefined);
@@ -5187,6 +5319,7 @@ export const TimelineView = memo(function TimelineView({
             }
           }}
           onRequestDownload={(eventId) => {
+            // media-boundary: explicit viewer request for the selected item only (no neighbour prefetch).
             void transport.downloadMedia(roomId, eventId, timelineKey).catch(() => undefined);
           }}
           actionsFor={mediaViewerActionsFor}

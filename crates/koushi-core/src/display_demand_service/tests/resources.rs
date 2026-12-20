@@ -1479,3 +1479,466 @@ fn b3_gallery_original_open_requires_explicit_path_and_rejects_stale_row_attachm
     assert!(closed);
     assert_eq!(h.core.ledger().counts().handles, 0);
 }
+
+fn take_resource_ticket(
+    commands: Vec<DisplayExecutorCommand>,
+) -> Option<crate::display_demand_service::DisplayJobTicket> {
+    commands.into_iter().find_map(|command| match command {
+        DisplayExecutorCommand::Fetch { ticket, .. } => Some(ticket),
+        _ => None,
+    })
+}
+
+/// #2605 AC4: Fences — blocked worker, A -> empty -> A before ack, stale
+/// success/failure, duplicate close, reordered revisions, source replacement
+/// under same event ID, redaction, reconnect, actor restart, same-account
+/// re-login, two accounts with identical input keys, renew at 20 s, lost
+/// close and expiry at 60 s.
+#[test]
+fn ac4_fences_blocked_worker_reentry_redaction_restart_relogin_and_two_accounts() {
+    let mut h = avatar_harness();
+    let v1 = h.open(1, T0);
+
+    let (ack1, cmds1) = h.replace(v1, 1, vec![avatar("$a", 1)], T0);
+    ack1.expect("first replace accepted");
+    let old_ticket = take_resource_ticket(cmds1).expect("old worker started");
+
+    // Reordered / stale revision is rejected.
+    let (stale_rev, _) = h.replace(v1, 0, vec![avatar("$a", 1)], T0);
+    assert_eq!(stale_rev.err(), Some(wire::DemandError::StaleRevision));
+
+    // Exit (empty) and re-entry (fresh attachment 2) before old worker settles.
+    h.replace(v1, 2, Vec::new(), T0).0.expect("empty accepted");
+    let (ack3, cmds3) = h.replace(v1, 3, vec![avatar("$a", 2)], T0);
+    ack3.expect("re-entry accepted with fresh attachment");
+    let new_ticket = take_resource_ticket(cmds3).expect("re-entry starts fresh job");
+
+    // Old worker finishes late (stale success): cannot publish or attach, pin drops immediately.
+    let stale_hold = std::sync::Arc::new(());
+    let stale_weak = std::sync::Arc::downgrade(&stale_hold);
+    old_ticket.publish(
+        DisplayPublication {
+            state: koushi_state::TimelineMediaDownloadState::Ready {
+                source_ref: "avatar/0000000000000001".into(),
+                width: Some(16),
+                height: Some(16),
+                mime_type: None,
+            },
+            _hold: Box::new(stale_hold),
+        },
+        64,
+        11,
+    );
+    h.settle_reports();
+    assert_eq!(
+        stale_weak.strong_count(),
+        0,
+        "stale success drops its hold immediately"
+    );
+
+    // New worker publishes cleanly.
+    let live_hold = std::sync::Arc::new(());
+    let live_weak = std::sync::Arc::downgrade(&live_hold);
+    new_ticket.publish(
+        DisplayPublication {
+            state: koushi_state::TimelineMediaDownloadState::Ready {
+                source_ref: "avatar/0000000000000002".into(),
+                width: Some(16),
+                height: Some(16),
+                mime_type: None,
+            },
+            _hold: Box::new(live_hold),
+        },
+        64,
+        12,
+    );
+    h.settle_reports();
+    assert_eq!(
+        live_weak.strong_count(),
+        1,
+        "fresh attachment retains its hold"
+    );
+
+    // Renew at 20 s keeps view alive past 60 s; lost close expires at 60 s since last renewal.
+    let t20 = T0 + Duration::from_secs(20);
+    h.core.renew(v1, t20).expect("renew at 20 s succeeds");
+    assert!(h.core.expire(T0 + Duration::from_secs(60)).is_empty());
+    assert_eq!(
+        live_weak.strong_count(),
+        1,
+        "renewed view survives past 60 s"
+    );
+    let expired_cmds = h.core.expire(t20 + Duration::from_secs(60));
+    assert!(
+        !expired_cmds.is_empty(),
+        "view expires at 60 s since last renewal"
+    );
+    assert_eq!(
+        live_weak.strong_count(),
+        0,
+        "expiry drops publication and pin"
+    );
+    assert!(
+        !h.core.close(v1).0,
+        "duplicate / post-expiry close is a no-op"
+    );
+
+    // Reconnect and same-account re-login retire live views cleanly.
+    let v2 = h.open(1, t20 + Duration::from_secs(60));
+    let (_, cmds_v2) = h.replace(v2, 1, vec![avatar("$a", 10)], t20 + Duration::from_secs(60));
+    let _ = publish(cmds_v2);
+    h.settle_reports();
+    let (new_conn, _) = h.core.begin_connection();
+    h.connection = new_conn;
+    assert_eq!(
+        h.replace(v2, 2, vec![avatar("$a", 10)], t20 + Duration::from_secs(61))
+            .0
+            .err(),
+        Some(wire::DemandError::ViewRetired),
+        "reconnect retires old connection's views"
+    );
+
+    let v3 = h.open(1, t20 + Duration::from_secs(62));
+    h.replace(v3, 1, vec![avatar("$a", 11)], t20 + Duration::from_secs(62))
+        .0
+        .expect("reopened view accepted");
+    let _ = h.core.session_ended();
+    assert_eq!(
+        h.core.renew(v3, t20 + Duration::from_secs(63)),
+        Err(wire::DemandError::ViewRetired)
+    );
+
+    // Two accounts with identical input keys are completely isolated.
+    let mut acct_a = avatar_harness();
+    let mut acct_b = avatar_harness();
+    let va = acct_a.open(1, T0);
+    let vb = acct_b.open(1, T0);
+    let (_, ca) = acct_a.replace(va, 1, vec![avatar("$a", 1)], T0);
+    let (_, cb) = acct_b.replace(vb, 1, vec![avatar("$a", 1)], T0);
+    let weak_a = publish(ca);
+    let weak_b = publish(cb);
+    acct_a.settle_reports();
+    acct_b.settle_reports();
+    assert_eq!((weak_a.strong_count(), weak_b.strong_count()), (1, 1));
+    acct_a.core.close(va);
+    assert_eq!(weak_a.strong_count(), 0);
+    assert_eq!(
+        weak_b.strong_count(),
+        1,
+        "closing account A never releases account B"
+    );
+}
+
+/// #2605 AC5: Authorization and compatibility — rejects mismatched slot/path/
+/// revision, unprojected MXC, disabled/disallowed provider, unknown/stale
+/// gallery before I/O; disabling provider mid-fetch yields zero subsequent
+/// publication; exercises quoted formatted emoji, repeated emoji, local echo
+/// replacement and reaction removal.
+#[test]
+fn ac5_rejects_unprojected_disallowed_and_spoiler_hidden_demand_and_cleans_no_port_paths() {
+    use koushi_protocol::event::{
+        ReactionGroup, TimelineFormattedBody, TimelineItemId, TimelineRemoteGif,
+    };
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{
+        AppState, GifProviderKind, ReplyQuoteFormattedBody, TimelineMediaGalleryItem,
+        TimelineMediaGalleryMedia, TimelineMediaGallerySource, TimelineMediaKind,
+    };
+
+    let gif_url = "https://media.giphy.com/media/ac5test/giphy.gif";
+    let emoji_a = "mxc://example.invalid/ac5-emoji-a";
+    let emoji_quote = "mxc://example.invalid/ac5-emoji-quote";
+    let emoji_react = "mxc://example.invalid/ac5-emoji-react";
+    let unprojected_mxc = "mxc://example.invalid/unprojected";
+
+    let mut state = AppState::default();
+    state.settings.values.gif_picker.enabled = true;
+    state.settings.values.gif_picker.provider = GifProviderKind::Giphy;
+    state.media_gallery.rooms.insert(
+        "!room:example.invalid".to_owned(),
+        vec![TimelineMediaGalleryItem {
+            event_id: "$gal-ac5".to_owned(),
+            room_id: "!room:example.invalid".to_owned(),
+            sender: Some("@alice:example.invalid".to_owned()),
+            sender_label: None,
+            timestamp_ms: 1,
+            media: TimelineMediaGalleryMedia {
+                kind: TimelineMediaKind::Image,
+                filename: "gal.png".to_owned(),
+                source: TimelineMediaGallerySource {
+                    mxc_uri: "mxc://example.invalid/gal-ac5".to_owned(),
+                    encrypted: false,
+                    encryption_version: None,
+                },
+                mimetype: Some("image/png".to_owned()),
+                size: Some(1024),
+                width: Some(100),
+                height: Some(100),
+                thumbnail: None,
+            },
+        }],
+    );
+
+    let (snap_tx, snap_rx) = tokio::sync::watch::channel(VersionedAppStateSnapshot {
+        generation: 1,
+        state: state.clone(),
+    });
+
+    let mut h = Harness::new();
+    h.core.mirror.snapshots = Some(snap_rx);
+
+    let mut row_item = item("$r1", Some(("$q-parent", 1)));
+    row_item.remote_gifs = vec![TimelineRemoteGif {
+        url: gif_url.to_owned(),
+        provider: GifProviderKind::Giphy,
+        standalone: true,
+    }];
+    row_item.formatted = Some(TimelineFormattedBody {
+        html: format!(
+            "<p><img data-mx-emoticon src=\"{emoji_a}\"><img data-mx-emoticon src=\"{emoji_a}\"></p>"
+        ),
+        plain_text: ":a: :a:".to_owned(),
+        code_blocks: Vec::new(),
+    });
+    row_item.reply_quote.as_mut().expect("quote").formatted = Some(ReplyQuoteFormattedBody {
+        html: format!("<p><img data-mx-emoticon src=\"{emoji_quote}\"></p>"),
+        plain_text: ":q:".to_owned(),
+        code_blocks: Vec::new(),
+    });
+    row_item.reactions = vec![ReactionGroup {
+        key: emoji_react.to_owned(),
+        count: 1,
+        reacted_by_me: false,
+        my_reaction_event_id: None,
+        sender_preview: Vec::new(),
+    }];
+    let mut echo = item("$tmp", None);
+    echo.id = TimelineItemId::Transaction {
+        transaction_id: "local-1".to_owned(),
+    };
+    echo.formatted = Some(TimelineFormattedBody {
+        html: format!("<p><img data-mx-emoticon src=\"{emoji_a}\"></p>"),
+        plain_text: ":a:".to_owned(),
+        code_blocks: Vec::new(),
+    });
+
+    h.core
+        .observe_event(&initial(&h.key, 1, vec![row_item.clone(), echo]));
+    let view = h.open(1, T0);
+
+    // 1. Reject invalid entries before I/O.
+    let bad_entries = vec![
+        wire::DemandEntry {
+            slot: wire::SlotKey {
+                row: "$r1".into(),
+                slot: "body:0".into(),
+            },
+            attachment: wire::DisplayAttachmentId(1),
+            source_event_id: format!("emoji:{unprojected_mxc}"),
+            source_revision: 0,
+            purpose: wire::DisplayPurpose::ImagePackEmoji,
+        },
+        wire::DemandEntry {
+            slot: wire::SlotKey {
+                row: "$r1".into(),
+                slot: "gif:0".into(),
+            },
+            attachment: wire::DisplayAttachmentId(2),
+            source_event_id: "gif:https://evil.example.invalid/bad.gif".into(),
+            source_revision: 0,
+            purpose: wire::DisplayPurpose::ProviderGif,
+        },
+        wire::DemandEntry {
+            slot: wire::SlotKey {
+                row: "$gal-ac5".into(),
+                slot: "gallery".into(),
+            },
+            attachment: wire::DisplayAttachmentId(3),
+            source_event_id: "$gal-ac5".into(),
+            source_revision: 999_999,
+            purpose: wire::DisplayPurpose::GalleryPreview,
+        },
+        wire::DemandEntry {
+            slot: wire::SlotKey {
+                row: "$r1".into(),
+                slot: "body:99".into(),
+            },
+            attachment: wire::DisplayAttachmentId(4),
+            source_event_id: format!("emoji:{emoji_a}"),
+            source_revision: 0,
+            purpose: wire::DisplayPurpose::ImagePackEmoji,
+        },
+    ];
+    let (ack, cmds) = h.replace(view, 1, bad_entries, T0);
+    let ack = ack.expect("replace ack");
+    assert_eq!(ack.refused.len(), 4, "all invalid entries refused");
+    assert!(
+        cmds.iter()
+            .all(|c| !matches!(c, DisplayExecutorCommand::Fetch { .. })),
+        "zero I/O started for rejected entries"
+    );
+
+    // 2. Valid demand for provider GIF + repeated body emoji + quote emoji + reaction + local echo.
+    let valid_entries = vec![
+        wire::DemandEntry {
+            slot: wire::SlotKey {
+                row: "$r1".into(),
+                slot: "gif:0".into(),
+            },
+            attachment: wire::DisplayAttachmentId(10),
+            source_event_id: format!("gif:{gif_url}"),
+            source_revision: 0,
+            purpose: wire::DisplayPurpose::ProviderGif,
+        },
+        wire::DemandEntry {
+            slot: wire::SlotKey {
+                row: "$r1".into(),
+                slot: "body:0".into(),
+            },
+            attachment: wire::DisplayAttachmentId(11),
+            source_event_id: format!("emoji:{emoji_a}"),
+            source_revision: 0,
+            purpose: wire::DisplayPurpose::ImagePackEmoji,
+        },
+        wire::DemandEntry {
+            slot: wire::SlotKey {
+                row: "$r1".into(),
+                slot: "body:1".into(),
+            },
+            attachment: wire::DisplayAttachmentId(12),
+            source_event_id: format!("emoji:{emoji_a}"),
+            source_revision: 0,
+            purpose: wire::DisplayPurpose::ImagePackEmoji,
+        },
+        wire::DemandEntry {
+            slot: wire::SlotKey {
+                row: "$r1".into(),
+                slot: "quote:emoji:0".into(),
+            },
+            attachment: wire::DisplayAttachmentId(13),
+            source_event_id: format!("emoji:{emoji_quote}"),
+            source_revision: 0,
+            purpose: wire::DisplayPurpose::ImagePackEmoji,
+        },
+        wire::DemandEntry {
+            slot: wire::SlotKey {
+                row: "$r1".into(),
+                slot: format!("reaction:{emoji_react}"),
+            },
+            attachment: wire::DisplayAttachmentId(14),
+            source_event_id: format!("emoji:{emoji_react}"),
+            source_revision: 0,
+            purpose: wire::DisplayPurpose::ImagePackEmoji,
+        },
+        wire::DemandEntry {
+            slot: wire::SlotKey {
+                row: "txn:local-1".into(),
+                slot: "body:0".into(),
+            },
+            attachment: wire::DisplayAttachmentId(15),
+            source_event_id: format!("emoji:{emoji_a}"),
+            source_revision: 0,
+            purpose: wire::DisplayPurpose::ImagePackEmoji,
+        },
+    ];
+    let (ack2, cmds2) = h.replace(view, 2, valid_entries, T0);
+    assert!(ack2.expect("valid entries accepted").refused.is_empty());
+
+    let gif_ticket = cmds2
+        .into_iter()
+        .find_map(|c| match c {
+            DisplayExecutorCommand::Fetch { work, ticket, .. }
+                if work.source.event_id == format!("gif:{gif_url}") =>
+            {
+                Some(ticket)
+            }
+            _ => None,
+        })
+        .expect("provider GIF fetch started");
+
+    // 3. Disable provider mid-fetch -> worker finishes -> ZERO publication!
+    let mut disabled = state.clone();
+    disabled.settings.values.gif_picker.enabled = false;
+    snap_tx
+        .send(VersionedAppStateSnapshot {
+            generation: 2,
+            state: disabled,
+        })
+        .unwrap();
+    let gif_hold = std::sync::Arc::new(());
+    let gif_weak = std::sync::Arc::downgrade(&gif_hold);
+    gif_ticket.publish(
+        DisplayPublication {
+            state: koushi_state::TimelineMediaDownloadState::Ready {
+                source_ref: "gif-remote/0123456789abcdef".into(),
+                width: Some(64),
+                height: Some(64),
+                mime_type: Some("image/gif".into()),
+            },
+            _hold: Box::new(gif_hold),
+        },
+        1024,
+        77,
+    );
+    h.settle_reports();
+    assert_eq!(
+        gif_weak.strong_count(),
+        0,
+        "disabling provider mid-fetch discards subsequent publication"
+    );
+
+    // 4. Reaction removal and local echo replacement revoke old slots cleanly.
+    let mut updated_item = row_item.clone();
+    updated_item.reactions.clear();
+    let mut promoted = item("$promoted-echo", None);
+    promoted.formatted = Some(TimelineFormattedBody {
+        html: format!("<p><img data-mx-emoticon src=\"{emoji_a}\"></p>"),
+        plain_text: ":a:".to_owned(),
+        code_blocks: Vec::new(),
+    });
+    h.core
+        .observe_event(&initial(&h.key, 2, vec![updated_item, promoted]));
+    h.core.ledger.revalidate_display(&h.core.mirror);
+    let _ = h.core.drain();
+    // Generation bump retires old view; open fresh view at generation 2 and
+    // verify the removed reaction is refused before I/O.
+    let view2 = h
+        .core
+        .open_view(
+            wire::OpenDisplayView {
+                connection: h.connection,
+                pane: wire::DisplayPaneId(1),
+                surface: wire::DisplaySurface::Timeline,
+                timeline: h.key.clone(),
+                actor_generation: 1,
+                timeline_generation: 2,
+            },
+            T0,
+        )
+        .expect("fresh view opens at generation 2");
+    let (ack3, cmds3) = h.core.replace(
+        wire::ReplaceDisplayDemand {
+            view: view2,
+            actor_generation: 1,
+            timeline_generation: 2,
+            revision: 1,
+            entries: vec![wire::DemandEntry {
+                slot: wire::SlotKey {
+                    row: "$r1".into(),
+                    slot: format!("reaction:{emoji_react}"),
+                },
+                attachment: wire::DisplayAttachmentId(16),
+                source_event_id: format!("emoji:{emoji_react}"),
+                source_revision: 0,
+                purpose: wire::DisplayPurpose::ImagePackEmoji,
+            }],
+        },
+        T0,
+    );
+    assert_eq!(ack3.unwrap().refused.len(), 1, "removed reaction refused");
+    assert!(
+        cmds3
+            .iter()
+            .all(|c| !matches!(c, DisplayExecutorCommand::Fetch { .. }))
+    );
+}

@@ -121,8 +121,22 @@ interface AppHarnessControl {
   /** Command arguments without transport metadata, for behavior assertions. */
   invocationsOf(command: string): IpcInvocation[];
   clearInvocations(): void;
-  /** #2545 stage 5: the fake Core's live display demand. */
-  displayDemandCounts(): { views: number; liveGrants: number; grantedSources: string[] };
+  /** #2545/#2605: the fake Core's live display demand. */
+  displayDemandCounts(): {
+    views: number;
+    liveGrants: number;
+    grantedSources: string[];
+    totalEntries: number;
+    entriesByPurpose: Record<string, number | undefined>;
+    viewsBySurface: Record<string, number | undefined>;
+    entries: Array<{
+      surface: string;
+      row: string;
+      slot: string;
+      purpose: string;
+      source_event_id: string;
+    }>;
+  };
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
    
   setCommandResponse(command: string, response: any): void;

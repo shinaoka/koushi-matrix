@@ -16,6 +16,8 @@ import type {
   DecimalId,
   DemandEntry,
   DisplayDemandReply,
+  DisplayPurpose,
+  DisplaySurface,
   OpenDisplayView,
   ReplaceAck,
   ReplaceDisplayDemand,
@@ -35,10 +37,13 @@ export const DISPLAY_DEMAND_COMMANDS = new Set([
 interface FakeView {
   connection: DecimalId;
   pane: DecimalId;
+  surface: DisplaySurface;
   timeline: TimelineKey;
   revision: bigint;
   /** Quote sources this view grants. */
   quotes: Set<string>;
+  /** All demanded entries currently held by this view (for AC1/AC9 introspection). */
+  entries: DemandEntry[];
 }
 
 export interface FakeDisplayDemandHooks {
@@ -92,13 +97,55 @@ export class FakeDisplayDemandCore {
    * #2545 stage 5: live demand for the bounds specs: open views, grants
    * summed over views and the distinct quote sources they name.
    */
-  counts(): { views: number; liveGrants: number; grantedSources: string[] } {
+  counts(): {
+    views: number;
+    liveGrants: number;
+    grantedSources: string[];
+    totalEntries: number;
+    entriesByPurpose: Partial<Record<DisplayPurpose, number>>;
+    viewsBySurface: Partial<Record<DisplaySurface, number>>;
+    entries: Array<{
+      surface: DisplaySurface;
+      row: string;
+      slot: string;
+      purpose: DisplayPurpose;
+      source_event_id: string;
+    }>;
+  } {
     let liveGrants = 0;
     for (const count of this.grants.values()) liveGrants += count;
+    let totalEntries = 0;
+    const entriesByPurpose: Partial<Record<DisplayPurpose, number>> = {};
+    const viewsBySurface: Partial<Record<DisplaySurface, number>> = {};
+    const entries: Array<{
+      surface: DisplaySurface;
+      row: string;
+      slot: string;
+      purpose: DisplayPurpose;
+      source_event_id: string;
+    }> = [];
+    for (const view of this.views.values()) {
+      viewsBySurface[view.surface] = (viewsBySurface[view.surface] ?? 0) + 1;
+      for (const entry of view.entries) {
+        totalEntries += 1;
+        entriesByPurpose[entry.purpose] = (entriesByPurpose[entry.purpose] ?? 0) + 1;
+        entries.push({
+          surface: view.surface,
+          row: entry.slot.row,
+          slot: entry.slot.slot,
+          purpose: entry.purpose,
+          source_event_id: entry.source_event_id,
+        });
+      }
+    }
     return {
       views: this.views.size,
       liveGrants,
       grantedSources: [...this.grants.keys()].sort(),
+      totalEntries,
+      entriesByPurpose,
+      viewsBySurface,
+      entries,
     };
   }
 
@@ -124,21 +171,32 @@ export class FakeDisplayDemandCore {
     if (request.connection !== this.currentConnection) {
       return { kind: "refused", error: "viewRetired" };
     }
+    const surface = request.surface ?? "timeline";
+    const timelineKey = JSON.stringify(request.timeline);
+    let liveOnConnection = 0;
     for (const view of this.views.values()) {
+      if (view.connection !== request.connection) continue;
+      liveOnConnection += 1;
       if (
-        view.connection === request.connection &&
-        view.pane === request.pane
+        view.pane === request.pane &&
+        view.surface === surface &&
+        JSON.stringify(view.timeline) === timelineKey
       ) {
         return { kind: "refused", error: "paneViewExists" };
       }
+    }
+    if (liveOnConnection >= 8) {
+      return { kind: "refused", error: "viewCapacity" };
     }
     const id = this.id();
     this.views.set(id, {
       connection: request.connection,
       pane: request.pane,
+      surface,
       timeline: request.timeline,
       revision: 0n,
       quotes: new Set(),
+      entries: [],
     });
     return { kind: "accepted", value: id };
   }
@@ -164,6 +222,7 @@ export class FakeDisplayDemandCore {
       if (!next.has(source)) this.ungrant(source);
     }
     view.quotes = next;
+    view.entries = [...request.entries];
     return {
       kind: "accepted",
       value: {

@@ -1033,4 +1033,173 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       ).not.toContain("removed-row");
     }
   });
+
+  test("ac2_first_committed_exit_detaches_departing_slot_while_ipc_ack_is_held", async ({
+    page,
+    browserName
+  }) => {
+    test.skip(browserName !== "chromium", "Chromium layout spec");
+    const emojiMxc = "mxc://example.invalid/ac2-emoji";
+    const gifUrl = "https://media.giphy.com/media/ac2/giphy.gif";
+    const targetRowId = "$ac2-departing-row:example.invalid";
+
+    // Build rows with a tall filler so scrolling the target row out of the
+    // viewport keeps it mounted in overscan (layout shell retained).
+    const rows = Array.from({ length: 40 }, (_, index) => {
+      if (index === 39) {
+        return {
+          ...(layoutBudgetItem(targetRowId, index) as Record<string, unknown>),
+          body: "AC2 target row",
+          formatted: {
+            html: `<p><img data-mx-emoticon src="${emojiMxc}" alt=":ac2:"></p>`,
+            plain_text: ":ac2:",
+            code_blocks: []
+          },
+          remote_gifs: [{ url: gifUrl, provider: "giphy", standalone: false }],
+          reactions: [
+            {
+              key: emojiMxc,
+              count: 1,
+              reacted_by_me: false,
+              my_reaction_event_id: null,
+              sender_preview: []
+            }
+          ]
+        };
+      }
+      return {
+        ...(layoutBudgetItem(`$ac2-filler-${index}:example.invalid`, index) as Record<
+          string,
+          unknown
+        >),
+        body: `Filler ${index}\n`.repeat(12)
+      };
+    });
+
+    await page.evaluate(
+      ({ thumbUrl, gif, emoji }) => {
+        const snap = window.__harness.currentSnapshot();
+        window.__harness.setSnapshot({
+          ...snap,
+          state: {
+            ...snap.state,
+            domain: {
+              ...snap.state.domain,
+              settings: {
+                ...snap.state.domain.settings,
+                values: {
+                  ...snap.state.domain.settings.values,
+                  gif_picker: { ...snap.state.domain.settings.values.gif_picker, enabled: true }
+                }
+              }
+            },
+            ui: {
+              ...snap.state.ui,
+              timeline: {
+                ...snap.state.ui.timeline,
+                display_media: {
+                  [`gif:${gif}`]: {
+                    kind: "ready",
+                    source_ref: thumbUrl,
+                    width: 160,
+                    height: 120,
+                    mime_type: "image/gif"
+                  },
+                  [`emoji:${emoji}`]: {
+                    kind: "ready",
+                    source_ref: thumbUrl,
+                    width: 16,
+                    height: 16,
+                    mime_type: "image/gif"
+                  }
+                } as never
+              }
+            }
+          }
+        });
+        window.__harness.pushStateUpdate();
+        window.__harness.clearInvocations();
+      },
+      { thumbUrl: THUMBNAIL_URL, gif: gifUrl, emoji: emojiMxc }
+    );
+    await seedTimelineItems(page, rows);
+    await settleFrames(page, 8);
+
+    // Positive control: while on screen and granted, target row renders GIF + emoji <img>s.
+    const onScreen = await page.evaluate((id) => {
+      const row = document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`);
+      return {
+        mounted: row !== null,
+        imgs: Array.from(row?.querySelectorAll("img[src]") ?? []).map((img) =>
+          img.getAttribute("src")
+        )
+      };
+    }, targetRowId);
+    expect(onScreen.mounted).toBe(true);
+    expect(onScreen.imgs.length).toBeGreaterThanOrEqual(3);
+
+    // Hold IPC acknowledgement of replace_display_demand BEFORE scrolling out!
+    await page.evaluate(() => {
+      window.__harness.clearInvocations();
+      window.__harness.deferCommand("replace_display_demand");
+    });
+
+    // Scroll target row out of the measured viewport while keeping it mounted in overscan.
+    await page.evaluate(() => {
+      const container = document.querySelector<HTMLElement>("[data-testid=timeline-view]")!;
+      container.scrollTop = Math.max(0, container.scrollTop - 1200);
+      container.dispatchEvent(new Event("scroll"));
+    });
+    await settleFrames(page, 6);
+
+    // BEFORE IPC ack resolves: row stays mounted (layout shell preserved), yet
+    // has ZERO attached animated or still <img> sources, ZERO owned object URLs,
+    // and ZERO unowned picker/pack fetches.
+    const whileHeld = await page.evaluate((id) => {
+      const row = document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`);
+      const res = window.__resourceLedger.snapshot();
+      return {
+        mounted: row !== null,
+        imgs: Array.from(row?.querySelectorAll("img[src]") ?? []).map((img) =>
+          img.getAttribute("src")
+        ),
+        shellFramePresent: row?.querySelector(".timeline-remote-gif-frame") !== null,
+        objectUrls: res.objectUrls,
+        playingMedia: res.playingMedia,
+        unownedGifFetches: window.__harness.invocationsOf("fetch_remote_gif_media").length,
+        unownedEmojiFetches: window.__harness.invocationsOf("download_image_pack_thumbnail").length,
+        pendingReplaces: window.__harness.invocationsOf("replace_display_demand").length
+      };
+    }, targetRowId);
+
+    expect(whileHeld.mounted, "departing row remains mounted in overscan").toBe(true);
+    expect(whileHeld.shellFramePresent, "layout shell preserved").toBe(true);
+    expect(whileHeld.imgs, "first committed exit detaches every <img> before IPC ack").toEqual([]);
+    expect(whileHeld.objectUrls).toBe(0);
+    expect(whileHeld.playingMedia).toBe(0);
+    expect(whileHeld.unownedGifFetches).toBe(0);
+    expect(whileHeld.unownedEmojiFetches).toBe(0);
+    expect(whileHeld.pendingReplaces).toBeGreaterThanOrEqual(1);
+
+    // Resolve held IPC ack -> Core withdraws the departing row's grants.
+    await page.evaluate(() => {
+      const reqs = window.__harness.invocationsOf("replace_display_demand");
+      const last = reqs[reqs.length - 1]?.args as { request?: { view: string; revision: string } } | undefined;
+      window.__harness.resolveDeferredCommand("replace_display_demand", 0, {
+        kind: "accepted",
+        value: {
+          view: last?.request?.view ?? "1",
+          revision: last?.request?.revision ?? "2",
+          replayed: false,
+          refused: []
+        }
+      });
+    });
+    await settleFrames(page, 4);
+    const afterAck = await page.evaluate((id) => {
+      const row = document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`);
+      return Array.from(row?.querySelectorAll("img[src]") ?? []).length;
+    }, targetRowId);
+    expect(afterAck).toBe(0);
+  });
 });

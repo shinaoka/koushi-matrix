@@ -17,6 +17,7 @@ pub(crate) fn reset_picker_runtime_when_disabled(state: &mut AppState) -> bool {
     if changed {
         state.gif_picker.search = GifPickerSearchState::Idle;
         state.gif_picker.media_cache.clear();
+        state.gif_picker.media_cache_recency.clear();
     }
     changed
 }
@@ -252,15 +253,17 @@ pub(crate) fn handle_remote_media_requested(state: &mut AppState, url: String) -
     }
     if matches!(
         state.gif_picker.media_cache.get(&url),
-        Some(GifRemoteMediaState::Pending | GifRemoteMediaState::Ready { .. })
+        Some(GifRemoteMediaState::Pending)
     ) {
+        state.gif_picker.media_cache_recency.touch(&url);
         return Vec::new();
     }
-    enforce_media_cache_bound(state);
+    state.gif_picker.media_cache_recency.touch(&url);
     state
         .gif_picker
         .media_cache
         .insert(url, GifRemoteMediaState::Pending);
+    enforce_media_cache_bound(state);
     vec![AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)]
 }
 
@@ -273,20 +276,25 @@ pub(crate) fn handle_remote_media_updated(
         return Vec::new();
     }
     if state.gif_picker.media_cache.get(&url) == Some(&media_state) {
+        state.gif_picker.media_cache_recency.touch(&url);
         return Vec::new();
     }
-    if !state.gif_picker.media_cache.contains_key(&url) {
-        enforce_media_cache_bound(state);
-    }
+    state.gif_picker.media_cache_recency.touch(&url);
     state.gif_picker.media_cache.insert(url, media_state);
+    enforce_media_cache_bound(state);
     vec![AppEffect::EmitUiEvent(UiEvent::GifPickerChanged)]
 }
 
 fn enforce_media_cache_bound(state: &mut AppState) {
-    while state.gif_picker.media_cache.len() >= MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES {
-        let Some(first_key) = state.gif_picker.media_cache.keys().next().cloned() else {
-            break;
-        };
-        state.gif_picker.media_cache.remove(&first_key);
-    }
+    // Bound idle (`Ready` / `Failed`) metadata and live `Pending` requests
+    // separately, each to the GIF cache's entry cap, evicting the least
+    // recently used entry of that class first (#2605): idle pressure never
+    // evicts in-flight work, and a just-`Ready` GIF is the most recent entry.
+    let picker = &mut state.gif_picker;
+    crate::state::bound_metadata(
+        &mut picker.media_cache,
+        &mut picker.media_cache_recency,
+        MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES,
+        |entry| matches!(entry, GifRemoteMediaState::Pending),
+    );
 }

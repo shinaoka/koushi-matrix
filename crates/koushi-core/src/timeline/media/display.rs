@@ -15,10 +15,18 @@ impl TimelineActor {
         let data_dir = self.data_dir.clone();
         let source = self.media_sources.get(&work.source.event_id).cloned();
         let task = executor::spawn(async move {
-            let result = if work.rendition == Rendition::Thumbnail {
-                display_thumbnail(&session, &work.source.event_id).await
-            } else {
-                display_file(session, data_dir, room_id, source, work).await
+            let result = match work.rendition {
+                Rendition::GifRemote => display_provider_gif(&work.source.event_id).await,
+                Rendition::Thumbnail if work.source.revision == 0 => {
+                    display_thumbnail(&session, &work.source.event_id).await
+                }
+                Rendition::Thumbnail => {
+                    // Gallery preview tile: resolve a bounded thumbnail rendition
+                    // under its own gallery cache identity so it never overwrites
+                    // or collides with an explicit original download (#2605).
+                    display_gallery_preview(session, data_dir, room_id, source, work).await
+                }
+                _ => display_file(session, data_dir, room_id, source, work).await,
             };
             if let Some((publication, bytes, digest)) = result {
                 ticket.publish(publication, bytes, digest);
@@ -28,6 +36,97 @@ impl TimelineActor {
         });
         self.display_jobs.insert(job, task);
     }
+}
+
+async fn display_gallery_preview(
+    session: Arc<MatrixClientSession>,
+    data_dir: Option<PathBuf>,
+    room: String,
+    entry: Option<PrivateMediaEntry>,
+    work: WorkKey,
+) -> Option<(DisplayPublication, u64, u64)> {
+    let entry = entry?;
+    let actual = super::super::item_projection::timeline_media_source_from_sdk(&entry.source);
+    if display_source_revision(&actual.mxc_uri) != work.source.revision {
+        return None;
+    }
+    let selection = MediaDownloadSelection::Thumbnail {
+        width: INLINE_THUMBNAIL_SIZE.0.into(),
+        height: INLINE_THUMBNAIL_SIZE.1.into(),
+    };
+    let request = media_request_for_download(&entry, &selection)?;
+    let identity = format!("gallery:{}:{}", work.source.event_id, work.source.revision);
+    let MediaDownloadOutcome::Ready(ready) = TimelineActor::download_media_for(
+        session, data_dir, room, identity, entry, &selection, request,
+    )
+    .await
+    else {
+        return None;
+    };
+    Some((
+        DisplayPublication {
+            state: ready.download_state,
+            _hold: Box::new(ready.pin),
+        },
+        ready.byte_count,
+        display_source_revision(&ready.source_ref),
+    ))
+}
+
+async fn display_provider_gif(id: &str) -> Option<(DisplayPublication, u64, u64)> {
+    let url = id.strip_prefix("gif:")?;
+    // The provider whose allowlist admits the URL; admission already matched
+    // it against the row's provider and the enabled setting.
+    let provider = crate::gif_provider::gif_provider_for_media_url(url)?;
+    let cache_key = crate::renderable_thumbnail::renderable_thumbnail_cache_key(
+        crate::renderable_thumbnail::RenderableThumbnailKind::GifRemote,
+        crate::gif_provider::GIF_REMOTE_CACHE_SCOPE,
+        url,
+    );
+    let (source_ref, width, height) = if let Some(existing) =
+        crate::renderable_thumbnail::lookup_renderable_thumbnail(&cache_key)
+    {
+        (cache_key, existing.width, existing.height)
+    } else {
+        let fetched = provider.fetch_media(url).await.ok()?;
+        let width = Some(u64::from(fetched.width));
+        let height = Some(u64::from(fetched.height));
+        let content = crate::renderable_thumbnail::RenderableThumbnailContent {
+            bytes: fetched.bytes,
+            mime_type: Some("image/gif".to_owned()),
+            width,
+            height,
+        };
+        let AvatarThumbnailState::Ready { source_ref, .. } =
+            crate::renderable_thumbnail::store_renderable_thumbnail_variant_for_account(
+                crate::renderable_thumbnail::RenderableThumbnailKind::GifRemote,
+                crate::gif_provider::GIF_REMOTE_CACHE_SCOPE,
+                url,
+                "gif-remote",
+                content,
+            )
+            .ok()?
+        else {
+            return None;
+        };
+        (source_ref, width, height)
+    };
+    let lease = crate::renderable_thumbnail::pin_display_thumbnail(&source_ref).ok()?;
+    let bytes = lease.byte_len() as u64;
+    let digest = display_source_revision(&source_ref);
+    Some((
+        DisplayPublication {
+            state: TimelineMediaDownloadState::Ready {
+                source_ref,
+                width,
+                height,
+                mime_type: Some("image/gif".to_owned()),
+            },
+            _hold: Box::new(lease),
+        },
+        bytes,
+        digest,
+    ))
 }
 
 async fn display_file(
@@ -77,6 +176,10 @@ async fn display_thumbnail(
 ) -> Option<(DisplayPublication, u64, u64)> {
     let thumbnail = if let Some(uri) = id.strip_prefix("avatar:") {
         crate::account::download_avatar_thumbnail(session, uri)
+            .await
+            .ok()?
+    } else if let Some(uri) = id.strip_prefix("emoji:") {
+        crate::account::download_image_pack_thumbnail(session, uri)
             .await
             .ok()?
     } else {

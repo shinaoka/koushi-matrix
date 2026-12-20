@@ -1698,7 +1698,15 @@ pub fn run() {
 
             Ok(())
         })
-        .on_page_load(|webview, _payload| {
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+                && let Some(state) = webview.try_state::<CoreRuntimeState>()
+            {
+                // #2605: a (re)loading WebView is a lost renderer; the leases
+                // it held can no longer be renewed or released by it.
+                state.runtime.release_renderer_media_leases();
+            }
             if webview.label() == "main" {
                 let window = webview.window();
                 ensure_main_window_visible_after_page_load(&window);
@@ -2042,6 +2050,7 @@ pub fn run() {
             commands::timeline::default_media_save_path,
             commands::timeline::save_downloaded_media,
             commands::timeline::hold_downloaded_media,
+            commands::timeline::renew_downloaded_media_lease,
             commands::timeline::release_downloaded_media,
             commands::timeline::read_downloaded_media_text,
             commands::timeline::read_downloaded_media_markdown,

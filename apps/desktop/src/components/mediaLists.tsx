@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Clock3,
   Edit3,
@@ -22,6 +22,13 @@ import type {
   TextRange,
   UserProfile
 } from "../domain/types";
+import type { TimelineKey } from "../domain/coreEvents";
+import { displaySourceRevision, type DisplayDemandPort } from "../domain/displayDemand";
+import {
+  DisplayDemandViewClient,
+  allocateDisplayDemandPane,
+  type DisplayDemandSlot
+} from "./timeline/displayDemandClient";
 import { contextMenuItems } from "../domain/contextMenus";
 import { useImageDecodeSupport } from "../backend/imageDecodeSupport";
 import {
@@ -111,7 +118,10 @@ function RoomMediaGallery({
   mediaDownloads,
   onOpenItem,
   pagination = "reachedStart",
-  onLoadOlder
+  onLoadOlder,
+  displayDemandPort,
+  timelineKey,
+  displayMedia
 }: {
   items: TimelineMediaGalleryItem[];
   mediaDownloads: Record<string, TimelineMediaDownloadState>;
@@ -119,6 +129,10 @@ function RoomMediaGallery({
   /** #1969: Rust's media-browser state; absent where nothing can page. */
   pagination?: MediaGalleryPagination;
   onLoadOlder?: () => void;
+  /** #2605: gallery-surface display demand port sharing the account ledger. */
+  displayDemandPort?: DisplayDemandPort | null;
+  timelineKey?: TimelineKey | null;
+  displayMedia?: Record<string, TimelineMediaDownloadState>;
 }) {
   useImageDecodeSupport();
   const canLoadOlder = onLoadOlder !== undefined && pagination !== "reachedStart";
@@ -126,9 +140,162 @@ function RoomMediaGallery({
     <MediaGalleryEnd pagination={pagination} onLoadOlder={onLoadOlder} />
   ) : null;
 
+  const containerRef = useRef<HTMLElement | null>(null);
+  const tileRefs = useRef(new Map<string, HTMLButtonElement>());
+  const [visibleEventIds, setVisibleEventIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  const measureVisibleTiles = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) {
+      setVisibleEventIds((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    const rootRect = container.getBoundingClientRect();
+    // Missing measurement or zero-height clipped viewport -> zero visible tiles (#2605 AC1).
+    if (rootRect.height <= 0 || rootRect.width <= 0) {
+      setVisibleEventIds((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    const next = new Set<string>();
+    for (const [eventId, node] of tileRefs.current) {
+      const rect = node.getBoundingClientRect();
+      if (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.bottom > rootRect.top &&
+        rect.top < rootRect.bottom &&
+        rect.right > rootRect.left &&
+        rect.left < rootRect.right
+      ) {
+        next.add(eventId);
+      }
+    }
+    setVisibleEventIds((prev) => {
+      if (prev.size === next.size && [...next].every((id) => prev.has(id))) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    measureVisibleTiles();
+  }, [items, measureVisibleTiles]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const onScroll = () => measureVisibleTiles();
+    container.addEventListener("scroll", onScroll, { passive: true });
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(onScroll);
+      resizeObserver.observe(container);
+    }
+    let intersectionObserver: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined") {
+      intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const rootRect = container.getBoundingClientRect();
+          if (rootRect.height <= 0 || rootRect.width <= 0) {
+            setVisibleEventIds((prev) => (prev.size === 0 ? prev : new Set()));
+            return;
+          }
+          setVisibleEventIds((prev) => {
+            const next = new Set(prev);
+            let changed = false;
+            for (const entry of entries) {
+              const eventId = (entry.target as HTMLElement).dataset.galleryEventId;
+              if (!eventId) continue;
+              if (entry.isIntersecting) {
+                if (!next.has(eventId)) {
+                  next.add(eventId);
+                  changed = true;
+                }
+              } else if (next.has(eventId)) {
+                next.delete(eventId);
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+        },
+        { root: container }
+      );
+      for (const node of tileRefs.current.values()) {
+        intersectionObserver.observe(node);
+      }
+    }
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      resizeObserver?.disconnect();
+      intersectionObserver?.disconnect();
+    };
+  }, [items, measureVisibleTiles]);
+
+  const galleryPaneRef = useRef<string | null>(null);
+  galleryPaneRef.current ??= allocateDisplayDemandPane();
+  const [grantRevision, setGrantRevision] = useState(0);
+  const [demandClient, setDemandClient] = useState<DisplayDemandViewClient | null>(null);
+  const timelineKeyHash = timelineKey ? JSON.stringify(timelineKey) : "";
+
+  useEffect(() => {
+    if (!displayDemandPort || !timelineKey) {
+      setDemandClient(null);
+      return;
+    }
+    const client = new DisplayDemandViewClient({
+      port: displayDemandPort,
+      pane: galleryPaneRef.current!,
+      surface: "gallery",
+      timelineKey,
+      actorGeneration: 0,
+      timelineGeneration: 0,
+      onGrantsChanged: () => setGrantRevision((value) => value + 1)
+    });
+    setDemandClient(client);
+    return () => client.dispose();
+  }, [displayDemandPort, timelineKeyHash]);
+
+  const gallerySlots = useMemo<DisplayDemandSlot[]>(() => {
+    const slots: DisplayDemandSlot[] = [];
+    for (const item of items) {
+      if (!visibleEventIds.has(item.event_id)) continue;
+      if (!isImageLikeMediaKind(item.media.kind)) continue;
+      slots.push({
+        row: item.event_id,
+        slot: "gallery",
+        sourceEventId: item.event_id,
+        sourceRevision: displaySourceRevision(item.media.source.mxc_uri),
+        purpose: "galleryPreview"
+      });
+    }
+    return slots;
+  }, [items, visibleEventIds]);
+
+  useLayoutEffect(() => {
+    demandClient?.setSlots(gallerySlots);
+  }, [demandClient, gallerySlots]);
+
+  const permittedSlotsByEvent = useMemo(() => {
+    const map = new Map<string, DisplayDemandSlot>();
+    if (!demandClient) return map;
+    for (const slot of gallerySlots) {
+      if (demandClient.permits(slot)) {
+        map.set(slot.row, slot);
+      }
+    }
+    return map;
+  }, [demandClient, gallerySlots, grantRevision]);
+
   if (items.length === 0) {
     return (
-      <section className="room-media-gallery room-media-gallery-empty" role="region" aria-label={t("mediaGallery.region")}>
+      <section
+        ref={containerRef}
+        className="room-media-gallery room-media-gallery-empty"
+        role="region"
+        aria-label={t("mediaGallery.region")}
+      >
         {canLoadOlder ? null : (
           <div className="room-media-gallery-empty-state">
             <ImageIcon size={ICON_SIZE.control} aria-hidden="true" />
@@ -141,20 +308,53 @@ function RoomMediaGallery({
   }
 
   return (
-    <section className="room-media-gallery" role="region" aria-label={t("mediaGallery.region")}>
+    <section
+      ref={containerRef}
+      className="room-media-gallery"
+      role="region"
+      aria-label={t("mediaGallery.region")}
+    >
       {items.map((item, index) => {
         const label = mediaGalleryItemLabel(item);
+        const isVisible = visibleEventIds.has(item.event_id);
+        const permittedSlot = displayDemandPort ? permittedSlotsByEvent.get(item.event_id) : null;
+        const displayEntry =
+          permittedSlot && displayMedia
+            ? displayMedia[`${item.event_id}:${permittedSlot.sourceRevision}`]
+            : undefined;
         const download = mediaDownloads[item.event_id];
+        const readySource =
+          displayEntry?.kind === "ready"
+            ? displayEntry
+            : download?.kind === "ready"
+              ? download
+              : null;
+        // #2605: Attach a preview `<img src>` ONLY for visible tiles (and, when
+        // display demand is active, only while granted). On a miss or offscreen
+        // tile, retain the existing `<ImageIcon>` placeholder.
+        const canRenderPreview =
+          isImageLikeMediaKind(item.media.kind) &&
+          isVisible &&
+          (!displayDemandPort || Boolean(permittedSlot));
         const previewUrl =
-          isImageLikeMediaKind(item.media.kind) && download?.kind === "ready"
+          canRenderPreview && readySource
+            // media-boundary: gallery tile source, only for a visible tile granted by the gallery display view.
             ? mediaSourceUrl(
-                download.source_ref,
-                download.mime_type ?? item.media.mimetype
+                readySource.source_ref,
+                readySource.mime_type ?? item.media.mimetype
               )
             : null;
         return (
           <button
+            ref={(node) => {
+              if (node) {
+                tileRefs.current.set(item.event_id, node);
+              } else {
+                tileRefs.current.delete(item.event_id);
+              }
+            }}
             className="room-media-gallery-item"
+            data-gallery-event-id={item.event_id}
             key={item.event_id}
             type="button"
             aria-label={t("mediaGallery.openItem", { filename: label })}
@@ -163,6 +363,7 @@ function RoomMediaGallery({
             {previewUrl ? (
               <img
                 className="room-media-gallery-preview"
+                // media-boundary: renders the granted previewUrl above; null when not granted.
                 src={previewUrl}
                 alt={label}
                 loading="lazy"
@@ -436,6 +637,7 @@ function PinnedEventsList({
           );
           const avatarSource =
             profile?.avatar?.thumbnail.kind === "ready"
+              // media-boundary: pinned-events popover sender avatar from the profile projection; popover-lifetime consumer.
               ? renderableThumbnailSourceUrl(profile.avatar.thumbnail.source_ref)
               : null;
           return (

@@ -112,15 +112,50 @@ export async function readDownloadedMediaBytes(
   return activePort().readDownloadedMediaBytes(sourceRef, accountTabId);
 }
 
-/** #2509: hold a downloaded file in Core's cache; see `LinkMediaPort`. */
+/**
+ * #2605 review B4: whether this shell protects managed files with Core leases.
+ * The browser QA shell has no managed cache, so its sources need no hold.
+ */
+export function managesMediaLeases(): boolean {
+  return isTauriRuntime();
+}
+
+/**
+ * #2509/#2605: hold a downloaded file in Core's cache; see `LinkMediaPort`.
+ * Fails closed: a port rejection (`lease_capacity` or IPC error) is `null`,
+ * never `undefined`, so readers do not treat an unheld file as protected.
+ */
 export async function holdDownloadedMedia(
   sourceRef: string,
   accountTabId?: string
 ): Promise<number | null | undefined> {
-  return activePort().holdDownloadedMedia(sourceRef, accountTabId);
+  try {
+    return await activePort().holdDownloadedMedia(sourceRef, accountTabId);
+  } catch {
+    return null;
+  }
 }
 
-/** #2509: release a hold from `holdDownloadedMedia`. */
-export async function releaseDownloadedMedia(leaseId: number): Promise<void> {
-  await activePort().releaseDownloadedMedia(leaseId);
+/**
+ * #2605: renew a live lease on the 10-minute heartbeat. Fails closed: a port
+ * error is `false`, so the reader holds the file again instead of assuming it
+ * is still protected.
+ */
+export async function renewDownloadedMediaLease(
+  leaseId: number,
+  accountTabId?: string
+): Promise<boolean> {
+  try {
+    return await activePort().renewDownloadedMediaLease(leaseId, accountTabId);
+  } catch {
+    return false;
+  }
+}
+
+/** #2509: release a hold from `holdDownloadedMedia` of the same account tab. */
+export async function releaseDownloadedMedia(
+  leaseId: number,
+  accountTabId?: string
+): Promise<void> {
+  await activePort().releaseDownloadedMedia(leaseId, accountTabId);
 }

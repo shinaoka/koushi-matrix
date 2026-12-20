@@ -13,8 +13,7 @@ use koushi_core::display_demand::{
 };
 use koushi_core::media_download_ref::{media_download_cache_path, media_download_ref};
 use koushi_core::timeline::{
-    MEDIA_CACHE_LEASE_MAX_AGE, MEDIA_CACHE_LEASE_MAX_COUNT, acquire_media_cache_lease,
-    release_media_cache_lease,
+    MEDIA_CACHE_LEASE_MAX_AGE, MEDIA_CACHE_LEASE_MAX_COUNT, release_media_cache_lease,
 };
 use koushi_protocol::{AccountKey, TimelineKey};
 
@@ -47,6 +46,7 @@ fn scope(connection: u64, pane: u64) -> ViewScope {
     ViewScope {
         connection: ConnectionId(connection),
         pane: PaneId(pane),
+        surface: koushi_core::display_demand::DisplaySurface::Timeline,
         timeline: timeline(),
         actor_generation: 1,
         timeline_generation: 1,
@@ -118,40 +118,58 @@ fn repro_2605_existing_ownership_releases_only_after_the_last_consumer() {
     );
 }
 
-/// Investigation row "Actual reader ownership": the process-wide platform
-/// lease registry caps at 64 and removes the oldest **live** lease on the 65th
-/// acquisition; a live reader is silently stripped of protection rather than
-/// receiving a typed capacity result. Current main ages every lease at 30 min
-/// from acquisition and has no renewal/heartbeat path.
+/// Stage B (#2605): the process-wide platform lease registry caps at 64 live
+/// leases, rejects the 65th with a typed `Capacity` error without evicting any
+/// of the first 64, and succeeds once one is released.
 #[test]
 fn repro_2605_reader_lease_capacity_evicts_the_oldest_live_lease() {
+    use koushi_core::timeline::{
+        MEDIA_CACHE_LEASE_RENEW_INTERVAL, MediaCacheLeaseError, try_acquire_media_cache_lease,
+    };
     assert_eq!(MEDIA_CACHE_LEASE_MAX_COUNT, 64);
     assert_eq!(MEDIA_CACHE_LEASE_MAX_AGE, Duration::from_secs(30 * 60));
+    assert_eq!(
+        MEDIA_CACHE_LEASE_RENEW_INTERVAL,
+        Duration::from_secs(10 * 60)
+    );
 
+    // An epoch no runtime mints (disclosure epochs stay below 2^53), so no
+    // session change elsewhere in this process can release these leases.
+    const LEASE_EPOCH: u64 = 1 << 60;
     let data_dir = tempfile::tempdir().expect("cache root");
     let root = data_dir.path().join("media-downloads");
     let mut leases = Vec::new();
-    for index in 0..=MEDIA_CACHE_LEASE_MAX_COUNT {
+    for index in 0..MEDIA_CACHE_LEASE_MAX_COUNT {
         let event_hash = format!("{:016}", index + 1);
         let source_ref = media_download_ref("1111111111111111", &event_hash);
         let path = media_download_cache_path(&root, &source_ref).expect("valid cache ref");
         std::fs::create_dir_all(path.parent().expect("room dir")).expect("room dir");
         std::fs::write(&path, b"media").expect("seed cache entry");
-        let lease = acquire_media_cache_lease(&root, &source_ref)
-            .expect("current main returns a lease for every live entry, never capacity");
+        let lease = try_acquire_media_cache_lease(&root, &source_ref, LEASE_EPOCH)
+            .expect("first 64 live leases are admitted");
         leases.push(lease);
     }
 
-    let oldest = leases[0];
-    assert!(
-        !release_media_cache_lease(oldest),
-        "current behavior: the 65th live acquisition evicted lease 0"
+    // 65th live acquisition fails with Capacity without evicting lease 0.
+    let extra_ref = media_download_ref("1111111111111111", "0000000000000065");
+    let extra_path = media_download_cache_path(&root, &extra_ref).expect("valid cache ref");
+    std::fs::create_dir_all(extra_path.parent().expect("room dir")).expect("room dir");
+    std::fs::write(&extra_path, b"media").expect("seed 65th cache entry");
+    assert_eq!(
+        try_acquire_media_cache_lease(&root, &extra_ref, LEASE_EPOCH),
+        Err(MediaCacheLeaseError::Capacity),
+        "65th live lease must fail with typed Capacity without evicting any"
     );
+
+    // Lease 0 is still held; releasing it makes room for the 65th.
     assert!(
-        release_media_cache_lease(leases[1]),
-        "the other 64 live leases remain registered"
+        release_media_cache_lease(leases[0]),
+        "lease 0 was preserved under capacity pressure"
     );
-    for lease in leases.into_iter().skip(2) {
-        release_media_cache_lease(lease);
+    let retried = try_acquire_media_cache_lease(&root, &extra_ref, LEASE_EPOCH)
+        .expect("retrying after releasing one lease succeeds");
+    assert!(release_media_cache_lease(retried));
+    for lease in leases.into_iter().skip(1) {
+        assert!(release_media_cache_lease(lease));
     }
 }

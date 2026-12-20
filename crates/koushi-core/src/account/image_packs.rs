@@ -231,6 +231,48 @@ pub(super) async fn fetch_bounded_media_url(
     }
 }
 
+/// Reusable producer for image-pack emoji/sticker thumbnails shared between
+/// explicit picker/composer consumers and display-demand slots (#2605).
+pub(crate) async fn download_image_pack_thumbnail(
+    session: &MatrixClientSession,
+    mxc_uri: &str,
+) -> Result<AvatarThumbnailState, AvatarThumbnailFailureKind> {
+    let cache_key = crate::renderable_thumbnail::renderable_thumbnail_cache_key(
+        RenderableThumbnailKind::ImagePack,
+        session.info.user_id.as_str(),
+        mxc_uri,
+    );
+    if let Some(existing) = crate::renderable_thumbnail::lookup_renderable_thumbnail(&cache_key) {
+        return Ok(AvatarThumbnailState::Ready {
+            source_ref: cache_key,
+            width: existing.width,
+            height: existing.height,
+            mime_type: existing.mime_type,
+        });
+    }
+    let bytes = download_image_pack_thumbnail_bytes(
+        session,
+        mxc_uri,
+        MAX_IMAGE_PACK_THUMBNAIL_ENTRY_BYTES,
+        IMAGE_PACK_THUMBNAIL_TIMEOUT,
+    )
+    .await?;
+    let detected_mime = validate_image_pack_thumbnail_bytes(&bytes)?;
+    store_renderable_thumbnail_variant_for_account(
+        RenderableThumbnailKind::ImagePack,
+        session.info.user_id.as_str(),
+        mxc_uri,
+        IMAGE_PACK_THUMBNAIL_IDENTITY,
+        RenderableThumbnailContent {
+            bytes,
+            mime_type: Some(detected_mime.to_owned()),
+            width: None,
+            height: None,
+        },
+    )
+    .map_err(|_| AvatarThumbnailFailureKind::Unsupported)
+}
+
 /// Download an image-pack thumbnail with thumbnail-first fallback, bounded
 /// streaming byte cap, and per-request timeout (#52).
 pub(super) async fn download_image_pack_thumbnail_bytes(

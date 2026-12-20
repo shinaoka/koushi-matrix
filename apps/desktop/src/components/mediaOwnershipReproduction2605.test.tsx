@@ -16,7 +16,10 @@ import type {
   TimelineItem,
   TimelineRemoteGif
 } from "../domain/coreEvents";
-import type { ReplaceDisplayDemand } from "../domain/displayDemand";
+import {
+  displaySourceRevision,
+  type ReplaceDisplayDemand
+} from "../domain/displayDemand";
 import type {
   TimelineMediaDownloadState,
   TimelineMediaGalleryItem
@@ -26,8 +29,7 @@ import { CustomEmojiImage, ImagePacksRuntimeContext } from "./CustomEmojiImage";
 import { RoomMediaGallery } from "./mediaLists";
 import { MediaViewer, mediaViewerEntryFromGallery } from "./mediaViewer";
 import {
-  renderableThumbnailSourceUrl,
-  renderableThumbnailStillSourceUrl
+  renderableThumbnailSourceUrl
 } from "../backend/linkMediaRuntime";
 import { GifPickerRuntimeContext } from "./GifPickerRuntimeContext";
 import { TimelineRemoteGifCard } from "./timeline/TimelineRemoteGifCard";
@@ -67,7 +69,6 @@ const GIF_READY = {
   byte_count: 4096
 };
 const GIF_ANIMATED_URL = renderableThumbnailSourceUrl(GIF_SOURCE_REF);
-const GIF_STILL_URL = renderableThumbnailStillSourceUrl(GIF_SOURCE_REF);
 const EMOJI_MXC = "mxc://example.invalid/repro-emoji";
 const EMOJI_SOURCE_REF = "data:image/png;base64,RU1PSkk=";
 const EMOJI_READY = {
@@ -258,79 +259,147 @@ describe("#2605 stage-0 investigation reproductions", () => {
       "inlineMedia:inline",
       "avatar:avatar",
       "receiptImage:receipt:0",
-      "linkPreview:link:0"
+      "linkPreview:link:0",
+      "providerGif:gif:0"
     ]);
     expect(
       slots.some((slot) => slot.slot === "inline" && slot.sourceEventId === "$row:example.invalid")
     ).toBe(true);
     expect(
-      slots.filter((slot) => slot.slot.startsWith("gif") || slot.slot.includes("remote")),
-      "current behavior: the row's provider GIF yields no display slot of any purpose"
-    ).toEqual([]);
+      slots.filter((slot) => slot.purpose === "providerGif"),
+      "stage B: the row's provider GIF yields a display-demand slot"
+    ).toHaveLength(1);
   });
 
-  it("Provider GIFs: the card requests the shared picker cache on mount without a display grant", () => {
+  it("Provider GIFs: in display-demand mode the card issues zero picker requests and renders only from granted displayState", () => {
     const fetchRemoteGifMedia = vi.fn(async () => undefined);
-    render(
+    const { rerender } = render(
       <GifPickerRuntimeContext.Provider value={gifRuntime(fetchRemoteGifMedia)}>
-        <TimelineRemoteGifCard gif={PROVIDER_GIF} />
+        <TimelineRemoteGifCard gif={PROVIDER_GIF} displayControlled displayActive />
       </GifPickerRuntimeContext.Provider>
     );
 
-    // Current behavior: the card itself calls the picker-cache fetch on mount;
-    // no TimelineView display grant or attachment check exists in the card.
-    expect(fetchRemoteGifMedia.mock.calls).toEqual([[PROVIDER_GIF.url]]);
+    expect(fetchRemoteGifMedia).not.toHaveBeenCalled();
+    expect(document.querySelector("img.timeline-remote-gif-image")).toBeNull();
+
+    // Positive control: granted Ready displayState renders the image when active,
+    // and detaches immediately (zero animated or still source) when displayActive flips false.
+    rerender(
+      <GifPickerRuntimeContext.Provider value={gifRuntime(fetchRemoteGifMedia)}>
+        <TimelineRemoteGifCard
+          gif={PROVIDER_GIF}
+          displayControlled
+          displayActive
+          displayState={{
+            kind: "ready",
+            source_ref: GIF_SOURCE_REF,
+            width: 320,
+            height: 240,
+            mime_type: "image/gif"
+          }}
+        />
+      </GifPickerRuntimeContext.Provider>
+    );
+    expect(document.querySelector("img.timeline-remote-gif-image")).not.toBeNull();
+
+    rerender(
+      <GifPickerRuntimeContext.Provider value={gifRuntime(fetchRemoteGifMedia)}>
+        <TimelineRemoteGifCard
+          gif={PROVIDER_GIF}
+          displayControlled
+          displayActive={false}
+          displayState={{
+            kind: "ready",
+            source_ref: GIF_SOURCE_REF,
+            width: 320,
+            height: 240,
+            mime_type: "image/gif"
+          }}
+        />
+      </GifPickerRuntimeContext.Provider>
+    );
+    expect(document.querySelector("img.timeline-remote-gif-image")).toBeNull();
+    expect(fetchRemoteGifMedia).not.toHaveBeenCalled();
   });
 
-  it("Provider GIFs: a Ready card reported offscreen by its IntersectionObserver keeps a still source attached while paused", () => {
+  it("Provider GIFs: a Ready card detaches both animated and still sources when displayActive is false", () => {
     const observers = installIntersectionObserver();
     useAppStore.setState({
       snapshot: warmSnapshot({ gif: true, emoji: false }) as never,
       stateGeneration: 1
     });
-    render(
+    const { rerender } = render(
       <GifPickerRuntimeContext.Provider value={gifRuntime(vi.fn(async () => undefined))}>
-        <TimelineRemoteGifCard gif={PROVIDER_GIF} />
+        <TimelineRemoteGifCard
+          gif={PROVIDER_GIF}
+          displayControlled
+          displayActive
+          displayState={{
+            kind: "ready",
+            source_ref: GIF_SOURCE_REF,
+            width: 320,
+            height: 240,
+            mime_type: "image/gif"
+          }}
+        />
       </GifPickerRuntimeContext.Provider>
     );
     const image = () =>
-      document.querySelector<HTMLImageElement>("img.timeline-remote-gif-image")!;
-    // The byte size is far below the inline cap, so this is not the
-    // `oversize` branch: only the observer decides between animated/paused.
+      document.querySelector<HTMLImageElement>("img.timeline-remote-gif-image");
     expect(GIF_READY.byte_count).toBeLessThan(MAX_INLINE_ANIMATED_GIF_BYTES);
     act(() => observers.report(true));
-    expect(image().getAttribute("data-gif-playback")).toBe("animated");
-    expect(image().getAttribute("src")).toBe(GIF_ANIMATED_URL);
+    expect(image()?.getAttribute("data-gif-playback")).toBe("animated");
+    expect(image()?.getAttribute("src")).toBe(GIF_ANIMATED_URL);
 
-    act(() => observers.report(false));
-    expect(image().getAttribute("data-gif-playback")).toBe("paused");
-    expect(
-      image().getAttribute("src"),
-      "current behavior: a paused offscreen card still owns an attached (still) source"
-    ).toBe(GIF_STILL_URL);
-    expect(image().isConnected).toBe(true);
+    // First committed visible exit detaches both animated and still sources immediately.
+    rerender(
+      <GifPickerRuntimeContext.Provider value={gifRuntime(vi.fn(async () => undefined))}>
+        <TimelineRemoteGifCard
+          gif={PROVIDER_GIF}
+          displayControlled
+          displayActive={false}
+          displayState={{
+            kind: "ready",
+            source_ref: GIF_SOURCE_REF,
+            width: 320,
+            height: 240,
+            mime_type: "image/gif"
+          }}
+        />
+      </GifPickerRuntimeContext.Provider>
+    );
+    expect(image(), "stage B: detached card keeps zero animated or still <img> source").toBeNull();
+    expect(document.querySelector(".timeline-remote-gif-frame")).not.toBeNull();
   });
 
-  it("Custom emoji: a mounted instance without a ready override requests a thumbnail on mount; ready rendering still assigns a lazy source", () => {
+  it("Custom emoji: passive row instances never call requestThumbnail or read picker cache, and render only when granted Ready", () => {
     const requestThumbnail = vi.fn();
+    useAppStore.setState({
+      snapshot: warmSnapshot({ gif: false, emoji: true }) as never,
+      stateGeneration: 1
+    });
     const { rerender } = render(
       <ImagePacksRuntimeContext.Provider value={{ requestThumbnail }}>
         <CustomEmojiImage
-          mxcUri="mxc://example.invalid/emoji"
+          mxcUri={EMOJI_MXC}
           alt={customEmojiAlt}
           className="custom-emoji-inline"
+          passive
           dataMxEmoticon
         />
       </ImagePacksRuntimeContext.Provider>
     );
-    expect(requestThumbnail).toHaveBeenCalledWith("mxc://example.invalid/emoji");
+    expect(requestThumbnail).not.toHaveBeenCalled();
+    expect(document.querySelector("img")).toBeNull();
 
+    // Positive control: granted Ready override renders <img>.
     rerender(
       <ImagePacksRuntimeContext.Provider value={{ requestThumbnail }}>
         <CustomEmojiImage
-          mxcUri="mxc://example.invalid/emoji"
+          mxcUri={EMOJI_MXC}
           alt={customEmojiAlt}
           className="custom-emoji-inline"
+          passive
           dataMxEmoticon
           thumbnailOverride={{
             kind: "ready",
@@ -344,11 +413,11 @@ describe("#2605 stage-0 investigation reproductions", () => {
     );
     const img = screen.getByRole("img", { name: ":emoji:" });
     expect(img.tagName).toBe("IMG");
-    expect(img.getAttribute("loading")).toBe("lazy");
     expect(img.getAttribute("src")).toBe("data:image/png;base64,AAAA");
+    expect(requestThumbnail).not.toHaveBeenCalled();
   });
 
-  it("Gallery and originals: RoomMediaGallery assigns lazy sources to every Ready item in the whole list", () => {
+  it("Gallery and originals: RoomMediaGallery attaches previews only to tiles intersecting its clipped viewport", () => {
     const items = [0, 1, 2].map((index) =>
       galleryItem(`$gallery-${index}:example.invalid`, index)
     );
@@ -364,6 +433,29 @@ describe("#2605 stage-0 investigation reproductions", () => {
         }
       ])
     );
+    // 1. Missing/zero-height viewport attaches ZERO previews.
+    const { unmount } = render(
+      <RoomMediaGallery
+        items={items}
+        mediaDownloads={mediaDownloads}
+        onOpenItem={() => undefined}
+      />
+    );
+    expect(document.querySelectorAll("img.room-media-gallery-preview")).toHaveLength(0);
+    unmount();
+
+    // 2. Clipped viewport (height 200) where only tile 0 intersects: attaches ONLY tile 0.
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("room-media-gallery")) {
+          return { x: 0, y: 0, top: 0, left: 0, bottom: 200, right: 300, width: 300, height: 200, toJSON: () => ({}) };
+        }
+        const id = this.dataset.galleryEventId;
+        const idx = items.findIndex((i) => i.event_id === id);
+        const top = idx >= 0 ? idx * 250 : 0;
+        return { x: 0, y: top, top, left: 0, bottom: top + 180, right: 300, width: 300, height: 180, toJSON: () => ({}) };
+      });
     render(
       <RoomMediaGallery
         items={items}
@@ -374,14 +466,12 @@ describe("#2605 stage-0 investigation reproductions", () => {
     const images = Array.from(
       document.querySelectorAll<HTMLImageElement>("img.room-media-gallery-preview")
     );
-    expect(images).toHaveLength(3);
-    for (const [index, image] of images.entries()) {
-      expect(image.getAttribute("src")).toBe(`data:image/png;base64,${index}`);
-      expect(image.getAttribute("loading")).toBe("lazy");
-    }
+    expect(images).toHaveLength(1);
+    expect(images[0]?.getAttribute("src")).toBe("data:image/png;base64,0");
+    rectSpy.mockRestore();
   });
 
-  it("Gallery and originals: the viewer requests both adjacent originals once the selection is ready and keeps a session retry set", () => {
+  it("Gallery and originals: the viewer requests zero adjacent originals (stage-0 frozen prefetch = 0)", () => {
     const items = [0, 1, 2].map((index) =>
       galleryItem(`$viewer-${index}:example.invalid`, index)
     );
@@ -406,34 +496,24 @@ describe("#2605 stage-0 investigation reproductions", () => {
         onRequestDownload={onRequestDownload}
       />
     );
-    // The Ready selection is not re-requested; only its two neighbours are,
-    // previous first.
-    expect(onRequestDownload.mock.calls).toEqual([
-      ["$viewer-0:example.invalid"],
-      ["$viewer-2:example.invalid"]
-    ]);
+    // Stage 0 policy: adjacent-image prefetch = 0. Neither neighbour is requested.
+    expect(onRequestDownload.mock.calls).toEqual([]);
   });
 
-  it("Gallery and originals: a failed neighbour is retried once in the same viewer session", () => {
+  it("Gallery and originals: failed selected image retries at most once per selection interval and never prefetches neighbours", () => {
     const items = [0, 1, 2].map((index) =>
       galleryItem(`$retry-${index}:example.invalid`, index)
     );
     const entries = items.map((item) => mediaViewerEntryFromGallery(item));
     const mediaDownloads: Record<string, TimelineMediaDownloadState> = {
-      "$retry-1:example.invalid": {
-        kind: "ready",
-        source_ref: "data:image/png;base64,1",
-        width: 320,
-        height: 200,
-        mime_type: "image/png"
-      },
+      "$retry-1:example.invalid": { kind: "failed", failure_kind: "network" },
       "$retry-0:example.invalid": { kind: "failed", failure_kind: "network" },
       "$retry-2:example.invalid": { kind: "failed", failure_kind: "network" }
     };
     const onRequestDownload = vi.fn();
-    const viewer = (downloads: Record<string, TimelineMediaDownloadState>) => (
+    const viewer = (downloads: Record<string, TimelineMediaDownloadState>, index = 1) => (
       <MediaViewer
-        index={1}
+        index={index}
         items={entries}
         mediaDownloads={downloads}
         onClose={vi.fn()}
@@ -441,18 +521,16 @@ describe("#2605 stage-0 investigation reproductions", () => {
         onRequestDownload={onRequestDownload}
       />
     );
-    const { rerender } = render(viewer(mediaDownloads));
+    const { rerender } = render(viewer(mediaDownloads, 1));
+    // Only the selected image is retried once; neighbours are never requested.
+    expect(onRequestDownload.mock.calls).toEqual([["$retry-1:example.invalid"]]);
+    rerender(viewer({ ...mediaDownloads }, 1));
+    rerender(viewer({ ...mediaDownloads }, 1));
+    expect(onRequestDownload.mock.calls).toEqual([["$retry-1:example.invalid"]]);
+    // Selecting another failed image gives it its own single retry interval (no session-wide set).
+    rerender(viewer({ ...mediaDownloads }, 2));
     expect(onRequestDownload.mock.calls).toEqual([
-      ["$retry-0:example.invalid"],
-      ["$retry-2:example.invalid"]
-    ]);
-    // Two more state updates with both neighbours still failed (fresh maps, so
-    // the request effect re-runs): the session retry set suppresses a second
-    // retry of either neighbour.
-    rerender(viewer({ ...mediaDownloads }));
-    rerender(viewer({ ...mediaDownloads }));
-    expect(onRequestDownload.mock.calls).toEqual([
-      ["$retry-0:example.invalid"],
+      ["$retry-1:example.invalid"],
       ["$retry-2:example.invalid"]
     ]);
   });
@@ -691,130 +769,164 @@ async function runPrimaryReproduction(warm: boolean) {
   return { onScreen, offScreen, completedOffScreen, reEntered };
 }
 
-const EMOJI_REQUEST = `emoji:${EMOJI_MXC}`;
-const GIF_REQUEST = `gif:${PROVIDER_GIF.url}`;
-/**
- * Mount order of the row's media requests: the quoted emoji, the two inline
- * emoji, the provider GIF card, then the reaction chip. Four emoji requests
- * for one rendition: every `CustomEmojiImage` instance requests on its own.
- */
-const COLD_MOUNT_REQUESTS = [
-  EMOJI_REQUEST,
-  EMOJI_REQUEST,
-  EMOJI_REQUEST,
-  GIF_REQUEST,
-  EMOJI_REQUEST
-];
-/** Attached `src` of the row's images in DOM order (quote, 2 inline, GIF, reaction). */
-const attached = (gif: string | null) => [
-  EMOJI_SOURCE_REF,
-  EMOJI_SOURCE_REF,
-  EMOJI_SOURCE_REF,
-  gif,
-  EMOJI_SOURCE_REF
+const EXPECTED_TARGET_SLOTS = [
+  "providerGif:gif:0",
+  "imagePackEmoji:body:0",
+  "imagePackEmoji:body:1",
+  "imagePackEmoji:quote:emoji:0",
+  `imagePackEmoji:reaction:${EMOJI_MXC}`
 ];
 
-describe("#2605 stage-0 primary reproduction: a mounted overscan row", () => {
-  it("cold caches: requests on mount, no withdrawal on exit, and a completion attaches to the offscreen row", async () => {
+describe("#2605 stage-B primary verification: a mounted overscan row", () => {
+  it("cold caches: zero unowned requests on mount, all 5 slots enter display demand, and offscreen cache completion attaches zero sources", async () => {
     const { onScreen, offScreen, completedOffScreen, reEntered } =
       await runPrimaryReproduction(false);
 
     expect(onScreen.mounted && onScreen.scrollTop === SCROLL_IN).toBe(true);
-    // Network/cache requests: one per mounted instance, none through a grant.
-    expect(onScreen.network).toEqual(COLD_MOUNT_REQUESTS);
-    // DOM: nothing is Ready yet, so no source is assigned.
+    // Stage B: zero direct picker/thumbnail calls bypass the display-demand ledger.
+    expect(onScreen.network).toEqual([]);
+    // DOM: acknowledgement is held -> zero sources attached.
     expect(onScreen.srcAssignments).toEqual([]);
-    // Grant/lease calls: one replace is in flight (its acknowledgement held)
-    // and it carries no entry for any of the row's five media; no handle.
+    // All 5 media slots are included in the ordered display-demand replace set.
     expect(onScreen.replaceRequests).toBe(1);
     expect(onScreen.acknowledgedReplaces).toBe(0);
-    expect(onScreen.targetSlots).toEqual([[]]);
+    expect(onScreen.targetSlots).toEqual([EXPECTED_TARGET_SLOTS]);
     expect(onScreen.handles).toEqual([]);
     expect(onScreen.legacyDownloads).toBe(0);
 
-    // Scrolled out, still mounted in the overscan.
+    // Scrolled out, still mounted in the overscan: zero sources, zero unowned requests.
     expect(offScreen.mounted && offScreen.scrollTop === SCROLL_OUT).toBe(true);
-    expect(
-      offScreen.network,
-      "current behavior: the exit neither withdraws nor re-issues any request"
-    ).toEqual(COLD_MOUNT_REQUESTS);
+    expect(offScreen.network).toEqual([]);
+    expect(offScreen.attachedSources).toEqual([]);
     expect(offScreen.replaceRequests).toBe(1);
-    expect(offScreen.targetSlots).toEqual([[]]);
     expect(offScreen.handles).toEqual([]);
 
-    // Rust completes while the row is offscreen.
+    // Picker/pack store completion while offscreen attaches ZERO sources to the row.
     expect(completedOffScreen?.mounted).toBe(true);
-    expect(completedOffScreen?.network).toEqual(COLD_MOUNT_REQUESTS);
-    expect(
-      completedOffScreen?.srcAssignments,
-      "current behavior: the completion attaches five sources to a row outside the viewport"
-    ).toEqual(attached(GIF_STILL_URL));
-    expect(completedOffScreen?.attachedSources).toEqual(attached(GIF_STILL_URL));
+    expect(completedOffScreen?.network).toEqual([]);
+    expect(completedOffScreen?.srcAssignments).toEqual([]);
+    expect(completedOffScreen?.attachedSources).toEqual([]);
     expect(completedOffScreen?.replaceRequests).toBe(1);
     expect(completedOffScreen?.handles).toEqual([]);
 
-    // Re-entry: no new request; only the GIF switches from still to animated.
+    // Re-entry while ack is still held: still zero ungranted sources, zero unowned requests.
     expect(reEntered.mounted && reEntered.scrollTop === SCROLL_IN).toBe(true);
-    expect(reEntered.network).toEqual(COLD_MOUNT_REQUESTS);
-    expect(reEntered.srcAssignments).toEqual([
-      ...attached(GIF_STILL_URL),
-      GIF_ANIMATED_URL
-    ]);
-    expect(reEntered.attachedSources).toEqual(attached(GIF_ANIMATED_URL));
+    expect(reEntered.network).toEqual([]);
+    expect(reEntered.srcAssignments).toEqual([]);
+    expect(reEntered.attachedSources).toEqual([]);
     expect(reEntered.replaceRequests).toBe(1);
     expect(reEntered.acknowledgedReplaces).toBe(0);
-    expect(reEntered.targetSlots).toEqual([[]]);
     expect(reEntered.handles).toEqual([]);
     expect(reEntered.legacyDownloads).toBe(0);
   });
 
-  it("warm caches: no request, sources attached on mount, and the emoji stay attached outside the viewport", async () => {
+  it("warm caches: warm picker/pack stores never bypass display grants while ack is held, and offscreen rows attach zero sources", async () => {
     const { onScreen, offScreen, completedOffScreen, reEntered } =
       await runPrimaryReproduction(true);
     expect(completedOffScreen).toBeNull();
 
     expect(onScreen.mounted && onScreen.scrollTop === SCROLL_IN).toBe(true);
     expect(onScreen.network).toEqual([]);
-    // The GIF mounts paused (its observer has not reported yet) and switches
-    // to the animated source once it reports intersecting.
-    expect(onScreen.srcAssignments).toEqual([
-      ...attached(GIF_STILL_URL),
-      GIF_ANIMATED_URL
-    ]);
-    expect(onScreen.attachedSources).toEqual(attached(GIF_ANIMATED_URL));
+    // Stage B: even on warm caches, an unacknowledged replace attaches ZERO sources.
+    expect(onScreen.srcAssignments).toEqual([]);
+    expect(onScreen.attachedSources).toEqual([]);
     expect(onScreen.replaceRequests).toBe(1);
     expect(onScreen.acknowledgedReplaces).toBe(0);
-    expect(onScreen.targetSlots).toEqual([[]]);
+    expect(onScreen.targetSlots).toEqual([EXPECTED_TARGET_SLOTS]);
     expect(onScreen.handles).toEqual([]);
 
     expect(offScreen.mounted && offScreen.scrollTop === SCROLL_OUT).toBe(true);
     expect(offScreen.network).toEqual([]);
-    // Only the GIF reacts to the exit (animated -> still); no source is
-    // detached and the four emoji keep theirs.
-    expect(offScreen.srcAssignments).toEqual([
-      ...attached(GIF_STILL_URL),
-      GIF_ANIMATED_URL,
-      GIF_STILL_URL
-    ]);
-    expect(
-      offScreen.attachedSources,
-      "current behavior: five sources stay attached to a row outside the viewport"
-    ).toEqual(attached(GIF_STILL_URL));
+    expect(offScreen.srcAssignments).toEqual([]);
+    expect(offScreen.attachedSources).toEqual([]);
     expect(offScreen.replaceRequests).toBe(1);
     expect(offScreen.handles).toEqual([]);
 
     expect(reEntered.mounted && reEntered.scrollTop === SCROLL_IN).toBe(true);
     expect(reEntered.network).toEqual([]);
-    expect(reEntered.srcAssignments).toEqual([
-      ...attached(GIF_STILL_URL),
-      GIF_ANIMATED_URL,
-      GIF_STILL_URL,
-      GIF_ANIMATED_URL
-    ]);
-    expect(reEntered.attachedSources).toEqual(attached(GIF_ANIMATED_URL));
+    expect(reEntered.srcAssignments).toEqual([]);
+    expect(reEntered.attachedSources).toEqual([]);
     expect(reEntered.replaceRequests).toBe(1);
-    expect(reEntered.targetSlots).toEqual([[]]);
     expect(reEntered.handles).toEqual([]);
     expect(reEntered.legacyDownloads).toBe(0);
+  });
+
+  it("editing a row omits provider GIF, body emoji, and custom-emoji reaction slots", () => {
+    const row = primaryRow();
+    const normalSlots = collectDisplaySlots([{ item: row }], null, false, {}, null, {
+      gifPickerEnabled: true
+    });
+    expect(normalSlots.map((slot) => slot.slot)).toEqual([
+      "gif:0",
+      "body:0",
+      "body:1",
+      "quote:emoji:0",
+      `reaction:${EMOJI_MXC}`
+    ]);
+
+    const editingSlots = collectDisplaySlots([{ item: row }], null, false, {}, null, {
+      gifPickerEnabled: true,
+      editingRowIds: new Set([TARGET])
+    });
+    expect(editingSlots.map((slot) => slot.slot)).toEqual(["quote:emoji:0"]);
+  });
+
+  it("opening an off-window gallery item in MediaViewer opens an explicit handle with its gallery source revision", async () => {
+    const offWindowItem = galleryItem("$off-window-gal:example.invalid", 42);
+    const expectedRevision = String(
+      displaySourceRevision(offWindowItem.media.source.mxc_uri)
+    );
+    const { port } = fakePort();
+    const openSpy = vi.fn(async () => ({
+      kind: "handle" as const,
+      handle: "77",
+      preview_pinned: false
+    }));
+    const closeSpy = vi.fn(async () => true);
+    let openGalleryItem: ((item: TimelineMediaGalleryItem) => void) | null = null;
+    const transport = baseTransport({
+      displayDemand: {
+        ...port,
+        openMediaHandle: openSpy,
+        closeMediaHandle: closeSpy
+      }
+    });
+
+    const { unmount } = render(
+      <TimelineView
+        roomId={ROOM}
+        timelineKey={KEY}
+        onReply={vi.fn()}
+        mediaDownloads={{}}
+        mediaGallery={[offWindowItem]}
+        onRegisterOpenGalleryItem={(handler) => {
+          openGalleryItem = handler;
+        }}
+        transport={transport}
+      />
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(openGalleryItem).not.toBeNull();
+
+    await act(async () => {
+      openGalleryItem!(offWindowItem);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(openSpy).toHaveBeenCalledWith({
+      origin: { kind: "explicit" },
+      source_event_id: "$off-window-gal:example.invalid",
+      source_revision: expectedRevision
+    });
+
+    unmount();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(closeSpy).toHaveBeenCalledWith({ handle: "77" });
   });
 });

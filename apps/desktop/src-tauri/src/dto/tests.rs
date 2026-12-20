@@ -2201,6 +2201,8 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
             request_id: 95,
             operation: koushi_state::ImagePacksOperation::AddImage,
         }],
+
+        thumbnail_recency: Default::default(),
     };
 
     // gif_picker (#2202) — opt-in GIF picker state with configured key flag
@@ -2234,6 +2236,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
                 byte_count: 4096,
             },
         )]),
+        media_cache_recency: Default::default(),
     };
 
     // contact_security (#1024) — a verified contact who added an unconfirmed

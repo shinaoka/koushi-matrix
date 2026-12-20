@@ -108,6 +108,11 @@ export function setRendererSelectedAccountTabId(id: string | null): void {
   selectedAccountTabId = id;
 }
 
+/** The account tab the renderer currently shows, or `null` before selection. */
+export function rendererSelectedAccountTabId(): string | null {
+  return selectedAccountTabId;
+}
+
 export function isRendererSelectedAccountTabId(id: string): boolean {
   return selectedAccountTabId === id;
 }

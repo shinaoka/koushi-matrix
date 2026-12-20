@@ -16,7 +16,12 @@ export type DisplayPurpose =
   | "avatar"
   | "linkPreview"
   | "receiptImage"
-  | "filePreview";
+  | "filePreview"
+  | "providerGif"
+  | "imagePackEmoji"
+  | "galleryPreview";
+
+export type DisplaySurface = "timeline" | "gallery";
 
 export interface SlotKey {
   row: string;
@@ -34,6 +39,7 @@ export interface DemandEntry {
 export interface OpenDisplayView {
   connection: DecimalId;
   pane: DecimalId;
+  surface: DisplaySurface;
   timeline: TimelineKey;
   actor_generation: DecimalId;
   timeline_generation: DecimalId;
@@ -127,3 +133,22 @@ export const TIMELINE_DEMAND_VIEW_EXPIRY_MS = 60_000;
  * Core expires the view.
  */
 export const TIMELINE_DEMAND_RENEW_AFTER_MS = TIMELINE_DEMAND_VIEW_EXPIRY_MS / 3;
+
+const FNV_OFFSET_BASIS = 0xcbf29ce484222325n;
+const FNV_PRIME = 0x00000100000001b3n;
+const MASK_64 = (1n << 64n) - 1n;
+const JS_SAFE_INTEGER_MASK = (1n << 53n) - 1n;
+
+/**
+ * Mirrors `display_source_revision` in `koushi-core/src/display_demand.rs`:
+ * FNV-1a 64-bit digest over UTF-8 bytes, masked to 53 bits.
+ */
+export function displaySourceRevision(identity: string): number {
+  const bytes = new TextEncoder().encode(identity);
+  let hash = FNV_OFFSET_BASIS;
+  for (const byte of bytes) {
+    hash ^= BigInt(byte);
+    hash = (hash * FNV_PRIME) & MASK_64;
+  }
+  return Number(hash & JS_SAFE_INTEGER_MASK);
+}

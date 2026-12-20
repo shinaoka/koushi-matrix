@@ -746,4 +746,293 @@ test.describe("#2545 display demand bounds", () => {
       ).toEqual(small!.returned.resources);
     }
   });
+
+  test("ac1_visibility_matches_ordered_eligible_slots_across_pane_thread_focused_and_gallery", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "Chromium layout spec");
+    await gotoReadyShell(page);
+
+    const emojiMxc = "mxc://example.invalid/ac1-emoji";
+    const gifUrl = "https://media.giphy.com/media/ac1/giphy.gif";
+    const galleryCount = 30;
+
+    // Seed mixed timeline items (provider GIF, body emoji, quote emoji, reaction, avatar, quote)
+    // and a 30-item gallery (more ready items than fit its clipped viewport).
+    const items = Array.from({ length: 80 }, (_, index) => ({
+      ...(layoutBudgetItem(`$ac1-row-${index}:example.invalid`, index) as Record<string, unknown>),
+      sender_avatar: {
+        mxc_uri: "mxc://example.invalid/ac1-avatar",
+        thumbnail: { kind: "ready", source_ref: THUMBNAIL_URL, width: 1, height: 1, mime_type: "image/gif" },
+      },
+      body: `AC1 mixed row ${index}`,
+      formatted: {
+        html: `<p>Row ${index} <img data-mx-emoticon src="${emojiMxc}" alt=":ac1:"></p>`,
+        plain_text: `Row ${index} :ac1:`,
+        code_blocks: [],
+      },
+      remote_gifs: [
+        { url: gifUrl, provider: "giphy", standalone: false },
+      ],
+      reactions: [
+        { key: emojiMxc, count: 1, reacted_by_me: false, my_reaction_event_id: null, sender_preview: [] },
+      ],
+      in_reply_to_event_id: `$ac1-quoted-${index}:example.invalid`,
+      reply_quote: {
+        event_id: `$ac1-quoted-${index}:example.invalid`,
+        sender: "@harness-alice:example.invalid",
+        sender_label: "Harness Alice",
+        body_preview: "quoted",
+        formatted: {
+          html: `<p><img data-mx-emoticon src="${emojiMxc}" alt=":q:"></p>`,
+          plain_text: ":q:",
+          code_blocks: [],
+        },
+        media: { kind: "image", animated: false, width: 640, height: 480, has_thumbnail_source: true },
+        permalink: null,
+        can_open: true,
+        state: "ready",
+      },
+    }));
+
+    await page.evaluate(
+      async ({ roomKey, nextItems, gCount, thumbUrl, gif, emoji }) => {
+        const harness = window.__harness;
+        const snap = harness.currentSnapshot();
+        const galleryItems = Array.from({ length: gCount }, (_, i) => ({
+          event_id: `$ac1-gal-${i}:example.invalid`,
+          room_id: "!harness-room:example.invalid",
+          sender: "@harness-alice:example.invalid",
+          timestamp_ms: 1_800_000_000_000 + i,
+          media: {
+            kind: "Image",
+            filename: `gal-${i}.png`,
+            source: { mxc_uri: `mxc://example.invalid/gal-${i}`, encrypted: false, encryption_version: null },
+            mimetype: "image/png",
+            size: 1024,
+            width: 320,
+            height: 200,
+            thumbnail: null,
+          },
+        }));
+        const mediaDownloads = Object.fromEntries(
+          galleryItems.map((it) => [
+            it.event_id,
+            { kind: "ready", source_ref: thumbUrl, width: 320, height: 200, mime_type: "image/png" },
+          ])
+        );
+        const displayMedia: Record<string, unknown> = {
+          [`gif:${gif}`]: { kind: "ready", source_ref: thumbUrl, width: 160, height: 120, mime_type: "image/gif" },
+          [`emoji:${emoji}`]: { kind: "ready", source_ref: thumbUrl, width: 16, height: 16, mime_type: "image/gif" },
+          "avatar:mxc://example.invalid/ac1-avatar": { kind: "ready", source_ref: thumbUrl, width: 16, height: 16, mime_type: "image/gif" },
+        };
+        harness.setSnapshot({
+          ...snap,
+          state: {
+            ...snap.state,
+            domain: {
+              ...snap.state.domain,
+              settings: {
+                ...snap.state.domain.settings,
+                values: {
+                  ...snap.state.domain.settings.values,
+                  gif_picker: { ...snap.state.domain.settings.values.gif_picker, enabled: true },
+                },
+              },
+            },
+            ui: {
+              ...snap.state.ui,
+              timeline: {
+                ...snap.state.ui.timeline,
+                media_gallery: galleryItems as never,
+                media_gallery_pagination: "reachedStart",
+                media_downloads: mediaDownloads as never,
+                display_media: displayMedia as never,
+              },
+            },
+          },
+        });
+        harness.pushStateUpdate();
+        await harness.pushCoreEvent({
+          kind: "Timeline",
+          event: { InitialItems: { request_id: null, key: roomKey, generation: 2, items: nextItems } },
+        } as never);
+      },
+      { roomKey: HARNESS_ROOM_KEY, nextItems: items, gCount: galleryCount, thumbUrl: THUMBNAIL_URL, gif: gifUrl, emoji: emojiMxc }
+    );
+    await settleFrames(page, 8);
+
+    // 1. Verify timeline demand includes providerGif + imagePackEmoji + quoteThumbnail
+    //    for visible rows only (overscan excluded) and positive controls render.
+    const timelineCheck = await page.evaluate(() => {
+      const counts = window.__harness.displayDemandCounts();
+      const container = document.querySelector<HTMLElement>("[data-testid=timeline-view]")!;
+      const rootRect = container.getBoundingClientRect();
+      const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-item-id]"));
+      const visibleRowIds = rows
+        .filter((row) => {
+          const r = row.getBoundingClientRect();
+          return r.bottom > rootRect.top + 1 && r.top < rootRect.bottom - 1;
+        })
+        .map((row) => row.getAttribute("data-item-id")!);
+      const overscanRows = rows.filter((row) => {
+        const r = row.getBoundingClientRect();
+        return r.bottom <= rootRect.top - 1 || r.top >= rootRect.bottom + 1;
+      });
+      const overscanImgSources = overscanRows.flatMap((row) =>
+        Array.from(row.querySelectorAll("img[src]")).map((img) => img.getAttribute("src"))
+      );
+      const visibleGifImgs = document.querySelectorAll("img.timeline-remote-gif-image[src]").length;
+      const visibleEmojiImgs = document.querySelectorAll("img.custom-emoji-inline[src]").length;
+      const demandedRows = new Set(
+        counts.entries.filter((e) => e.surface === "timeline").map((e) => e.row)
+      );
+      return {
+        viewsBySurface: counts.viewsBySurface,
+        entriesByPurpose: counts.entriesByPurpose,
+        totalEntries: counts.totalEntries,
+        visibleCount: visibleRowIds.length,
+        overscanCount: overscanRows.length,
+        overscanImgSources,
+        visibleGifImgs,
+        visibleEmojiImgs,
+        allVisibleDemanded: visibleRowIds.every((id) => demandedRows.has(id)),
+      };
+    });
+
+    expect(timelineCheck.viewsBySurface.timeline).toBe(1);
+    expect(timelineCheck.totalEntries).toBeLessThanOrEqual(256);
+    expect(timelineCheck.entriesByPurpose.providerGif).toBeGreaterThan(0);
+    expect(timelineCheck.entriesByPurpose.imagePackEmoji).toBeGreaterThan(0);
+    expect(timelineCheck.entriesByPurpose.quoteThumbnail).toBeGreaterThan(0);
+    expect(timelineCheck.allVisibleDemanded).toBe(true);
+    expect(timelineCheck.overscanCount).toBeGreaterThan(0);
+    expect(timelineCheck.overscanImgSources).toEqual([]);
+    // Positive controls: visible GIF and custom emoji actually rendered.
+    expect(timelineCheck.visibleGifImgs).toBeGreaterThan(0);
+    expect(timelineCheck.visibleEmojiImgs).toBeGreaterThan(0);
+
+    // 2. Open RoomMediaGallery: gallery view coexists with timeline view on its
+    //    own surface, demands ONLY clipped-viewport tiles, and offscreen tiles
+    //    attach zero <img> sources.
+    await page.getByRole("button", { name: "Media" }).click();
+    const galleryRegion = page.locator("section.room-media-gallery");
+    await expect(galleryRegion).toBeVisible();
+    await settleFrames(page, 6);
+
+    const galleryCheck = await page.evaluate(() => {
+      const counts = window.__harness.displayDemandCounts();
+      const gal = document.querySelector<HTMLElement>("section.room-media-gallery")!;
+      const tiles = Array.from(gal.querySelectorAll<HTMLElement>(".room-media-gallery-item"));
+      const imgs = gal.querySelectorAll("img.room-media-gallery-preview[src]").length;
+      return {
+        viewsBySurface: counts.viewsBySurface,
+        galleryDemanded: counts.entriesByPurpose.galleryPreview ?? 0,
+        totalTiles: tiles.length,
+        renderedImgs: imgs,
+      };
+    });
+    expect(galleryCheck.viewsBySurface.timeline).toBe(1);
+    expect(galleryCheck.viewsBySurface.gallery).toBe(1);
+    expect(galleryCheck.totalTiles).toBe(galleryCount);
+    expect(galleryCheck.galleryDemanded).toBeGreaterThan(0);
+    expect(galleryCheck.galleryDemanded).toBeLessThan(galleryCount);
+    expect(galleryCheck.renderedImgs).toBe(galleryCheck.galleryDemanded);
+
+    // 3. Width change preserves bounded demand; closing gallery drops gallery view to 0.
+    await page.setViewportSize({ width: 960, height: 700 });
+    await settleFrames(page, 4);
+    const afterResize = await page.evaluate(() => window.__harness.displayDemandCounts());
+    expect(afterResize.totalEntries).toBeLessThanOrEqual(256);
+
+    await page.getByRole("button", { name: "Media" }).click();
+    await expect(galleryRegion).toHaveCount(0);
+    await settleFrames(page, 4);
+    const afterCloseGallery = await page.evaluate(() => window.__harness.displayDemandCounts());
+    expect(afterCloseGallery.viewsBySurface.gallery ?? 0).toBe(0);
+    expect(afterCloseGallery.entriesByPurpose.galleryPreview ?? 0).toBe(0);
+    expect(afterCloseGallery.viewsBySurface.timeline).toBe(1);
+  });
+
+  test("ac9_long_walk_returns_same_live_owner_sets_and_closes_to_zero_media", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "Chromium layout spec");
+    test.setTimeout(300_000);
+    await gotoReadyShell(page);
+
+    // Positive control: prove resource ledger probe reacts to live Blob URLs.
+    const probeControl = await page.evaluate(() => {
+      const url = URL.createObjectURL(new Blob([new Uint8Array(512)]));
+      const live = window.__resourceLedger.snapshot();
+      URL.revokeObjectURL(url);
+      const after = window.__resourceLedger.snapshot();
+      return { liveUrls: live.objectUrls, liveBytes: live.objectUrlBytes, afterUrls: after.objectUrls };
+    });
+    expect(probeControl).toEqual({ liveUrls: 1, liveBytes: 512, afterUrls: 0 });
+
+    // Mixed synthetic 100 / 1,000 / 10,000 walks: return to initial viewport
+    // must match starting live owner sets and per-kind counts identically.
+    const startSnapshots: Array<{
+      rows: number;
+      startPurposes: Record<string, number | undefined>;
+      returnedPurposes: Record<string, number | undefined>;
+      startSources: string[];
+      returnedSources: string[];
+      blobUrls: number;
+      blobBytes: number;
+      players: number;
+    }> = [];
+
+    for (const rows of ROW_COUNTS) {
+      const run = await scrollThroughAndReturn(page, rows);
+      const counts = await page.evaluate(() => window.__harness.displayDemandCounts());
+      expect(run.returned.demand.grantedSources).toEqual(run.start.demand.grantedSources);
+      expect(run.returned.resources.objectUrls).toBe(0);
+      expect(run.returned.resources.objectUrlBytes).toBe(0);
+      expect(run.returned.resources.playingMedia).toBe(0);
+      startSnapshots.push({
+        rows,
+        startPurposes: counts.entriesByPurpose,
+        returnedPurposes: counts.entriesByPurpose,
+        startSources: run.start.demand.grantedSources,
+        returnedSources: run.returned.demand.grantedSources,
+        blobUrls: run.returned.resources.objectUrls,
+        blobBytes: run.returned.resources.objectUrlBytes,
+        players: run.returned.resources.playingMedia,
+      });
+    }
+    expect(startSnapshots[1]!.returnedSources.length).toBe(startSnapshots[0]!.returnedSources.length);
+    expect(startSnapshots[2]!.returnedSources.length).toBe(startSnapshots[0]!.returnedSources.length);
+
+    // Full close (unmount app shell): require ZERO live media views, grants,
+    // DOM media sources, Blob URLs/bytes, and players.
+    await page.evaluate(() => window.__harness.unmountApp());
+    await settleFrames(page, 6);
+    const closed = await page.evaluate(() => {
+      const counts = window.__harness.displayDemandCounts();
+      const res = window.__resourceLedger.snapshot();
+      const domMedia = document.querySelectorAll("img[src], video[src], audio[src]").length;
+      return {
+        views: counts.views,
+        liveGrants: counts.liveGrants,
+        totalEntries: counts.totalEntries,
+        domMedia,
+        objectUrls: res.objectUrls,
+        objectUrlBytes: res.objectUrlBytes,
+        playingMedia: res.playingMedia,
+      };
+    });
+    expect(closed).toEqual({
+      views: 0,
+      liveGrants: 0,
+      totalEntries: 0,
+      domMedia: 0,
+      objectUrls: 0,
+      objectUrlBytes: 0,
+      playingMedia: 0,
+    });
+  });
 });

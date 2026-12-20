@@ -125,6 +125,12 @@ export interface AnimatedGifImageProps {
    * and hidden-tab pausing.
    */
   alwaysVisible?: boolean;
+  /**
+   * #2605: When true, the slot is detached from the viewport (or ungranted).
+   * Drop both animated and still sources, observers and canvas probes immediately
+   * while preserving the layout box.
+   */
+  detached?: boolean;
   draggable?: boolean;
   style?: CSSProperties;
   onError?: () => void;
@@ -134,8 +140,7 @@ export interface AnimatedGifImageProps {
 /**
  * Renders an animated GIF while enforcing:
  * 1. `prefers-reduced-motion: reduce` -> static first frame only
- * 2. Offscreen / hidden-tab pause -> swaps to static first frame to bound
- *    decoded frame memory and scroll cost
+ * 2. Offscreen / detached pause -> detaches animated and still sources (#2605)
  * 3. Oversize inline GIFs (> 10 MiB or > 2048x2048) -> static first frame
  *    inline (full playback in MediaViewer)
  */
@@ -151,6 +156,7 @@ export const AnimatedGifImage = forwardRef<HTMLImageElement, AnimatedGifImagePro
       height,
       byteSize = null,
       alwaysVisible = false,
+      detached = false,
       draggable,
       style,
       onError,
@@ -173,6 +179,10 @@ export const AnimatedGifImage = forwardRef<HTMLImageElement, AnimatedGifImagePro
     }, [src, stillSrc]);
 
     useEffect(() => {
+      if (detached) {
+        setInViewport(false);
+        return;
+      }
       if (alwaysVisible) {
         setInViewport(true);
         return;
@@ -196,7 +206,7 @@ export const AnimatedGifImage = forwardRef<HTMLImageElement, AnimatedGifImagePro
       );
       observer.observe(element);
       return () => observer.disconnect();
-    }, [alwaysVisible, src]);
+    }, [alwaysVisible, detached, src]);
 
     const oversize = !alwaysVisible && isOversizeInlineGif(byteSize, width, height);
     const playbackMode: GifPlaybackMode = reducedMotion
@@ -214,7 +224,7 @@ export const AnimatedGifImage = forwardRef<HTMLImageElement, AnimatedGifImagePro
     // `data:` previews): decode frame 0 into a static PNG data URL via an
     // offscreen canvas so reduced-motion / paused never animates.
     useEffect(() => {
-      if (!needsStill || usableRustStill !== null || !src) {
+      if (detached || !needsStill || usableRustStill !== null || !src) {
         return;
       }
       if (typeof document === "undefined" || typeof Image === "undefined") {
@@ -253,6 +263,21 @@ export const AnimatedGifImage = forwardRef<HTMLImageElement, AnimatedGifImagePro
         probe.src = "";
       };
     }, [needsStill, usableRustStill, src, width, height]);
+
+    // #2605: When detached from the measured viewport, drop both animated and
+    // still sources immediately instead of retaining a still `<img>` source.
+    if (detached) {
+      return (
+        <div
+          className={className}
+          role="img"
+          aria-label={alt}
+          style={style}
+          data-testid={testId}
+          data-gif-playback="detached"
+        />
+      );
+    }
 
     const activeSrc = needsStill
       ? usableRustStill ?? capturedStillDataUrl ?? src

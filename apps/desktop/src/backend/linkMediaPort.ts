@@ -149,14 +149,38 @@ export interface LinkMediaPort {
    */
   readDownloadedMediaBytes(sourceRef: string, accountTabId?: string): Promise<Uint8Array>;
   /**
-   * #2509: keep a downloaded file in Core's byte-budgeted cache while a
+   * #2509/#2605: keep a downloaded file in Core's byte-budgeted cache while a
    * consumer that outlives its timeline row reads it (the media viewer's
    * player issues range requests for as long as it is open). Resolves to a
-   * lease id, `null` for a cache miss, or `undefined` if the cache cannot be queried.
+   * lease id, `null` for a cache miss or refused/failed hold (`lease_capacity`
+   * or IPC error), or `undefined` only when the runtime has no managed cache.
    */
   holdDownloadedMedia(sourceRef: string, accountTabId?: string): Promise<number | null | undefined>;
-  /** #2509: release a lease from `holdDownloadedMedia`. */
-  releaseDownloadedMedia(leaseId: number): Promise<void>;
+  /**
+   * #2605: renew a live external reader's lease on the 10-minute heartbeat
+   * before its 30-minute inactivity expiry. `false` when the lease is no
+   * longer held (expired, released, an earlier session's, or the renewal
+   * could not reach Core): the caller holds the file again or reports it
+   * unavailable, never keeps reading as if it were protected.
+   */
+  renewDownloadedMediaLease(leaseId: number, accountTabId?: string): Promise<boolean>;
+  /** #2509: release a lease from `holdDownloadedMedia` of the same account tab. */
+  releaseDownloadedMedia(leaseId: number, accountTabId?: string): Promise<void>;
+}
+
+/** #2605: heartbeat interval matching `MEDIA_CACHE_LEASE_RENEW_INTERVAL` (10 min). */
+export const MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS = 10 * 60 * 1000;
+
+/** #2605: typed refusal when all 64 platform leases are live. */
+export const MEDIA_LEASE_CAPACITY_ERROR = "lease_capacity";
+
+/** True when `sourceRef` names a thumbnail/preview rather than an original download (#2605). */
+export function isPreviewMediaSourceRef(sourceRef: string): boolean {
+  if (/^(?:avatar|link-preview|image-pack|gif-remote)\//.test(sourceRef)) {
+    return true;
+  }
+  const match = DOWNLOAD_SOURCE_REF.exec(sourceRef);
+  return Boolean(match && match[3]);
 }
 
 /** One quotable rendered block extracted by Core from a Markdown document (#2097). */

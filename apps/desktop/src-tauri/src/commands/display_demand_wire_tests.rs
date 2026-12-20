@@ -10,9 +10,9 @@
 use koushi_protocol::display_demand::{
     CloseDisplayView, CloseMediaHandle, DemandEntry, DemandError, DisplayAttachmentId,
     DisplayDemandReply, DisplayPaneId, DisplayPurpose, DisplayRendererConnectionId,
-    DisplaySourceValidity, DisplayViewId, EntryRefusal, MediaHandleId, MediaHandleOrigin,
-    OpenDisplayView, OpenMediaHandle, OpenMediaHandleOutcome, RefusedSlot, RenewDisplayView,
-    ReplaceAck, ReplaceDisplayDemand, SlotKey,
+    DisplaySourceValidity, DisplaySurface, DisplayViewId, EntryRefusal, MediaHandleId,
+    MediaHandleOrigin, OpenDisplayView, OpenMediaHandle, OpenMediaHandleOutcome, RefusedSlot,
+    RenewDisplayView, ReplaceAck, ReplaceDisplayDemand, SlotKey,
 };
 use koushi_protocol::{AccountKey, TimelineKey};
 
@@ -32,7 +32,11 @@ fn contract() -> serde_json::Value {
         DisplayPurpose::LinkPreview,
         DisplayPurpose::ReceiptImage,
         DisplayPurpose::FilePreview,
+        DisplayPurpose::ProviderGif,
+        DisplayPurpose::ImagePackEmoji,
+        DisplayPurpose::GalleryPreview,
     ];
+    let surfaces = [DisplaySurface::Timeline, DisplaySurface::Gallery];
     let errors = [
         DemandError::ViewCapacity,
         DemandError::PaneViewExists,
@@ -56,6 +60,7 @@ fn contract() -> serde_json::Value {
         "openDisplayView": value(serde_json::to_value(OpenDisplayView {
             connection: DisplayRendererConnectionId(1),
             pane: DisplayPaneId(2),
+            surface: DisplaySurface::Timeline,
             timeline: TimelineKey::room(
                 AccountKey("@member1:example.invalid".to_owned()),
                 "!room:example.invalid",
@@ -129,6 +134,7 @@ fn contract() -> serde_json::Value {
                 koushi_core::display_demand::TIMELINE_DEMAND_SET_ENTRIES_MAX,
         }),
         "purposes": value(serde_json::to_value(purposes)),
+        "surfaces": value(serde_json::to_value(surfaces)),
         "errors": value(serde_json::to_value(errors)),
         "validities": value(serde_json::to_value(validities)),
     })

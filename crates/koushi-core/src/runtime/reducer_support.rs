@@ -282,6 +282,14 @@ impl super::AppActor {
         if self.state.session != previous_session_state {
             self.state.session_disclosure_epoch =
                 crate::session_access_token::next_disclosure_epoch();
+            // #2605: platform media-cache leases are bound to the session
+            // epoch that acquired them. Logout, disconnect, an account switch
+            // or a lock ends that session, so its leases are released here
+            // rather than surviving until their 30-minute inactivity expiry.
+            // F1: retiring also fences the old epoch in the lease registry,
+            // because this runs before the new snapshot is published and a
+            // concurrent hold may still read the old epoch from it.
+            crate::timeline::retire_media_cache_session(previous_disclosure_epoch);
             self.session_revision = self
                 .session_revision
                 .and_then(|revision| revision.checked_add(1));

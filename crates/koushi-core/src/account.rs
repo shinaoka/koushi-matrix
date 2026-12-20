@@ -26,6 +26,7 @@ mod contact_security_tests;
 mod direct_action_ledger;
 mod history_export;
 mod image_packs;
+pub(crate) use image_packs::download_image_pack_thumbnail;
 #[cfg(test)]
 mod image_packs_tests;
 mod local_data_cleanup;

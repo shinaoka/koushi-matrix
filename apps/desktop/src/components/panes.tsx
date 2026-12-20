@@ -1302,6 +1302,9 @@ export function TimelinePane({
           mediaDownloads={mediaDownloads}
           pagination={mediaGalleryPagination}
           onLoadOlder={loadOlderMedia}
+          displayDemandPort={timelineTransport?.displayDemand ?? null}
+          timelineKey={timelineKey ?? null}
+          displayMedia={snapshot.state.ui.timeline.display_media}
           onOpenItem={(index) => {
             const opened = mediaGallery[index];
             if (opened) {

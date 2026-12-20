@@ -239,10 +239,21 @@ fn gif_picker_media_cache_stays_bounded_and_debug_redacts_urls_and_titles() {
     enable_gif_picker(&mut state);
 
     for index in 0..(MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES + 12) {
+        let url = format!("https://media.giphy.com/media/item{index:04}/giphy.gif");
         let _ = reduce(
             &mut state,
-            AppAction::GifRemoteMediaRequested {
-                url: format!("https://media.giphy.com/media/item{index:04}/giphy.gif"),
+            AppAction::GifRemoteMediaRequested { url: url.clone() },
+        );
+        let _ = reduce(
+            &mut state,
+            AppAction::GifRemoteMediaUpdated {
+                url,
+                media_state: GifRemoteMediaState::Ready {
+                    source_ref: format!("gif-remote/{index:016x}"),
+                    width: Some(480),
+                    height: Some(270),
+                    byte_count: 1234,
+                },
             },
         );
     }

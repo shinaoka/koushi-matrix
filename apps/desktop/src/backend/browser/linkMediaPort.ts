@@ -53,6 +53,10 @@ export const browserLinkMediaPort: LinkMediaPort = {
   async holdDownloadedMedia() {
     return undefined;
   },
+  async renewDownloadedMediaLease() {
+    // The browser shell never grants a lease, so there is none to renew.
+    return false;
+  },
   async releaseDownloadedMedia() {},
   async readDownloadedText() {
     // The browser QA shell has no media cache to read; the card falls back to

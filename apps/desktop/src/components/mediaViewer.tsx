@@ -49,7 +49,7 @@ import type {
   TimelineMediaKind
 } from "../domain/types";
 import type { TimelineTransport } from "./timeline/TimelineTransport";
-import { useDownloadedMediaHold } from "./useDownloadedMediaHold";
+import { isDownloadedMediaHoldUsable, useDownloadedMediaHold } from "./useDownloadedMediaHold";
 import {
   ICON_SIZE,
   formatDimensions,
@@ -268,6 +268,7 @@ function ViewerVideo({ src, label }: { src: string; label: string }) {
     <video
       ref={videoRef}
       className="media-viewer-video"
+      // media-boundary: explicit viewer video, source held by the selection-scoped download hold.
       src={src}
       aria-label={label}
       controls
@@ -328,8 +329,11 @@ export function MediaViewer({
   const wheelTravelRef = useRef(0);
   const wheelLastAtRef = useRef(0);
   const wheelBurstNavigatedRef = useRef(false);
-  /** A `failed` download is retried once per viewer session, not on every render. */
-  const retriedDownloadsRef = useRef(new Set<string>());
+  /**
+   * #2605: bound automatic retry to at most one retry per failed selection
+   * interval (no session-lifetime historical event-ID retry set).
+   */
+  const retriedSelectionRef = useRef<{ eventId: string; retried: boolean } | null>(null);
   // #163: a viewer opened for one image hides prev/next.
   const showNavigation = items.length > 1;
   const safeIndex = Math.min(Math.max(index, 0), Math.max(items.length - 1, 0));
@@ -351,19 +355,32 @@ export function MediaViewer({
     download?.kind === "ready"
       ? (download.mime_type ?? item?.mimetype ?? null)
       : (item?.mimetype ?? null);
+  // #2509/#2605: the viewer can outlive the row that pinned this file, and its
+  // player reads it in ranges for as long as it is open; hold it until then.
+  // Retry at most once per selection interval when missing.
+  const holdStatus = useDownloadedMediaHold(
+    download?.kind === "ready" ? download.source_ref : null,
+    () => {
+      if (!item) return;
+      if (retriedSelectionRef.current?.eventId !== item.eventId) {
+        retriedSelectionRef.current = { eventId: item.eventId, retried: true };
+        onRequestDownload?.(item.eventId);
+      } else if (!retriedSelectionRef.current.retried) {
+        retriedSelectionRef.current.retried = true;
+        onRequestDownload?.(item.eventId);
+      }
+    }
+  );
+  // #2605 review B4: the image and the range-reading player mount a managed
+  // file only on a confirmed hold; a refused or lost hold unmounts them (the
+  // browser shell, which has no lease port, reports `unmanaged`).
+  const holdUsable = isDownloadedMediaHoldUsable(holdStatus);
   // The protocol mints one URL per ready download, whatever the kind.
   const readyUrl =
-    download?.kind === "ready"
+    download?.kind === "ready" && holdUsable
+      // media-boundary: explicit viewer source for the selected, held download only.
       ? mediaSourceUrl(download.source_ref, readyMimeType)
       : null;
-  // #2509: the viewer can outlive the row that pinned this file, and its player
-  // reads it in ranges for as long as it is open; hold it until then.
-  useDownloadedMediaHold(download?.kind === "ready" ? download.source_ref : null, () => {
-    if (item && !retriedDownloadsRef.current.has(item.eventId)) {
-      retriedDownloadsRef.current.add(item.eventId);
-      onRequestDownload?.(item.eventId);
-    }
-  });
   const sourceUrl = itemIsImageLike ? readyUrl : null;
   const imageAttemptKey =
     item && sourceUrl ? `${item.eventId}\0${sourceUrl}` : null;
@@ -375,7 +392,9 @@ export function MediaViewer({
   }, [imageAttemptKey]);
   const canShowImage = Boolean(sourceUrl) && !imageDecodeFailed;
   const showImageFallback =
-    itemIsImageLike && download?.kind === "ready" && !canShowImage;
+    itemIsImageLike &&
+    download?.kind === "ready" &&
+    (holdStatus === "lost" || (holdUsable && !canShowImage));
   const actions = item ? (actionsFor?.(item.eventId) ?? null) : null;
   const timelineFooter = actionsFor !== undefined;
   const canForward = Boolean(actions?.canForward && actions.forwardDestinations.length > 0);
@@ -486,39 +505,33 @@ export function MediaViewer({
     }
   }, [items.length, onNearOldest, safeIndex]);
 
-  // The viewer asks for whatever it shows and prefetches the immediate
-  // neighbours, so a swipe does not land on a placeholder (#1810).
+  // #2605 frozen policy (stage 0): zero speculative original downloads for
+  // unselected neighbours (adjacent-image prefetch = 0). Request ONLY the
+  // currently selected image when not ready, retrying a failed selection at
+  // most once within that selection interval.
   useEffect(() => {
-    if (!onRequestDownload || !item) {
+    if (!item) {
+      retriedSelectionRef.current = null;
       return;
     }
-    const request = (eventId: string) => {
-      const state = mediaDownloads[eventId];
-      if (!state || state.kind === "notRequested") {
-        onRequestDownload(eventId);
-        return;
-      }
-      if (state.kind === "failed" && !retriedDownloadsRef.current.has(eventId)) {
-        // #1810: a neighbour that failed is retried once per viewer session, so
-        // a permanently failing download cannot flap on every state update.
-        retriedDownloadsRef.current.add(eventId);
-        onRequestDownload(eventId);
-      }
-    };
-    if (download?.kind !== "ready") {
-      // #1810: the viewer fetches the image it shows; files and videos keep the
-      // gallery's placeholder instead of starting a download.
-      if (isImageLikeMediaKind(item.kind)) {
-        request(item.eventId);
-      }
+    if (retriedSelectionRef.current?.eventId !== item.eventId) {
+      retriedSelectionRef.current = { eventId: item.eventId, retried: false };
+    }
+    if (!onRequestDownload || !isImageLikeMediaKind(item.kind)) {
       return;
     }
-    for (const neighbour of [items[safeIndex - 1], items[safeIndex + 1]]) {
-      if (neighbour && isImageLikeMediaKind(neighbour.kind)) {
-        request(neighbour.eventId);
-      }
+    if (download?.kind === "ready" || download?.kind === "pending") {
+      return;
     }
-  }, [download?.kind, item, items, mediaDownloads, onRequestDownload, safeIndex]);
+    if (!download || download.kind === "notRequested") {
+      onRequestDownload(item.eventId);
+      return;
+    }
+    if (download.kind === "failed" && !retriedSelectionRef.current.retried) {
+      retriedSelectionRef.current.retried = true;
+      onRequestDownload(item.eventId);
+    }
+  }, [download, item, onRequestDownload]);
 
   // React registers wheel listeners as passive, so the pan and the swipe-away
   // navigation own their own non-passive one; scrolling stays the dialog's
@@ -769,6 +782,7 @@ export function MediaViewer({
                 className="media-viewer-image"
                 src={sourceUrl}
                 stillSrc={
+                  // media-boundary: reduced-motion still of the selected, held download.
                   download?.kind === "ready" ? mediaStillSourceUrl(download.source_ref) : null
                 }
                 alt={label}
@@ -787,6 +801,7 @@ export function MediaViewer({
               <img
                 ref={imageRef}
                 className="media-viewer-image"
+                // media-boundary: explicit viewer image of the selected, held download.
                 src={sourceUrl}
                 alt={label}
                 draggable={false}
@@ -881,6 +896,7 @@ export function MediaViewer({
                 }
                 void saveMediaSource(
                   download.source_ref,
+                  // media-boundary: explicit user save of the selected download.
                   mediaSourceUrl(download.source_ref, download.mime_type ?? item.mimetype),
                   item.filename,
                   item.saveName,

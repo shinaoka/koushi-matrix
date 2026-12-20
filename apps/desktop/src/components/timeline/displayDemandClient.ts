@@ -32,7 +32,8 @@ import {
   type DemandError,
   type DisplayDemandPort,
   type DisplayDemandReply,
-  type DisplayPurpose
+  type DisplayPurpose,
+  type DisplaySurface
 } from "../../domain/displayDemand";
 
 /** One visible slot the renderer wants displayed, in viewport order. */
@@ -121,6 +122,7 @@ interface Attachment {
 export interface DisplayDemandViewOptions {
   port: DisplayDemandPort;
   pane: DecimalId;
+  surface?: DisplaySurface;
   timelineKey: TimelineKey;
   actorGeneration: number;
   timelineGeneration: number;
@@ -131,6 +133,7 @@ export interface DisplayDemandViewOptions {
 export class DisplayDemandViewClient {
   private readonly port: DisplayDemandPort;
   private readonly pane: DecimalId;
+  private readonly surface: DisplaySurface;
   private readonly timelineKey: TimelineKey;
   private readonly actorGeneration: DecimalId;
   private readonly timelineGeneration: DecimalId;
@@ -157,6 +160,7 @@ export class DisplayDemandViewClient {
     this.onGrantsChanged = options.onGrantsChanged;
     this.port = options.port;
     this.pane = options.pane;
+    this.surface = options.surface ?? "timeline";
     this.timelineKey = options.timelineKey;
     this.actorGeneration = String(options.actorGeneration);
     this.timelineGeneration = String(options.timelineGeneration);
@@ -287,6 +291,7 @@ export class DisplayDemandViewClient {
       reply = await this.port.openView({
         connection,
         pane: this.pane,
+        surface: this.surface,
         timeline: this.timelineKey,
         actor_generation: this.actorGeneration,
         timeline_generation: this.timelineGeneration

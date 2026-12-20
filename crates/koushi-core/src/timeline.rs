@@ -77,15 +77,22 @@ mod media_browser;
 mod media_cache_budget;
 pub use media_browser::MEDIA_BROWSER_START_SETTLE_TIMEOUT;
 pub use media_cache_budget::{
-    MEDIA_CACHE_LEASE_MAX_AGE, MEDIA_CACHE_LEASE_MAX_COUNT, MediaDownloadCacheStats,
-    acquire_media_cache_lease, cache_stats as media_download_cache_stats,
-    release_media_cache_lease,
+    MEDIA_CACHE_LEASE_MAX_AGE, MEDIA_CACHE_LEASE_MAX_COUNT, MEDIA_CACHE_LEASE_RENEW_INTERVAL,
+    MediaCacheLeaseError, MediaDownloadCacheStats, cache_stats as media_download_cache_stats,
+    release_media_cache_lease, release_media_cache_lease_for_session,
+    release_media_cache_leases_for_session, renew_media_cache_lease, retire_media_cache_session,
+    try_acquire_media_cache_lease,
 };
 mod mutation;
 pub(crate) use direct_attachment::{AttachmentFailure, fetch_attachment};
 pub(crate) use direct_message::{latest_valid_edit_matching, run_direct_message_action};
 pub(crate) use direct_room_messages::read_room_messages;
 pub(crate) use media_cache_budget::MediaCachePin;
+#[cfg(test)]
+pub(crate) use media_cache_budget::{
+    is_pinned, lease_registry_test_guard, lease_registry_test_guard_async, live_lease_count,
+};
+pub(crate) use media_cache_budget::{renew_media_cache_lease_at, try_acquire_media_cache_lease_at};
 mod navigation;
 mod outbound_send;
 mod read_state;

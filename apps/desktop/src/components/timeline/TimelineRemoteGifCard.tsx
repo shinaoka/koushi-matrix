@@ -8,6 +8,7 @@ import {
 } from "../../backend/linkMediaRuntime";
 import { useAppStore } from "../../domain/appStore";
 import type { TimelineRemoteGif } from "../../domain/coreEvents";
+import type { TimelineMediaDownloadState } from "../../domain/types";
 import { t } from "../../i18n/messages";
 import { ICON_SIZE } from "../../app/uiShared";
 import { AnimatedGifImage } from "../AnimatedGifImage";
@@ -41,29 +42,49 @@ function remoteGifFrameStyle(width: number | null, height: number | null): CSSPr
 export interface TimelineRemoteGifCardProps {
   gif: TimelineRemoteGif;
   onFetchRemoteGifMedia?: (url: string) => void | Promise<void>;
+  /**
+   * #2605: When true, the row's display-demand slot owns acquisition and
+   * publication. The card never reads `gif_picker.media_cache` and never calls
+   * `fetchRemoteGifMedia`; it renders only from `displayState` while
+   * `displayActive` is true.
+   */
+  displayControlled?: boolean;
+  /** Whether the owning row is currently in the measured visible viewport. */
+  displayActive?: boolean;
+  /** Current granted display publication for this slot (in display-demand mode). */
+  displayState?: TimelineMediaDownloadState;
 }
 
 /**
- * Renders a Rust-allowlisted provider GIF URL inside a timeline row (#2202).
+ * Renders a Rust-allowlisted provider GIF URL inside a timeline row (#2202, #2605).
  *
  * Rust only populates `item.remote_gifs` when the opt-in GIF picker is enabled
  * AND the URL host matches the configured provider's allowed media domains.
- * React never calls `fetch()`; it asks Rust to fetch into its bounded
- * `gif-remote` cache and serves bytes over `koushi-thumbnail://`.
+ * In display-demand mode (`displayControlled`), React never touches the picker
+ * cache and detaches both animated and still sources on the first committed
+ * visible exit while preserving the frame shell.
  */
 export function TimelineRemoteGifCard({
   gif,
-  onFetchRemoteGifMedia
+  onFetchRemoteGifMedia,
+  displayControlled = false,
+  displayActive = true,
+  displayState
 }: TimelineRemoteGifCardProps) {
   const gifPickerRuntime = useGifPickerRuntime();
   const fetchRemoteGif = onFetchRemoteGifMedia ?? gifPickerRuntime.fetchRemoteGifMedia;
-  const mediaState = useAppStore(
-    (store) => store.snapshot?.state.domain.gif_picker?.media_cache?.[gif.url]
+  const pickerMediaState = useAppStore((store) =>
+    displayControlled
+      ? undefined
+      : store.snapshot?.state.domain.gif_picker?.media_cache?.[gif.url]
   );
   const requestedUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (mediaState !== undefined) {
+    if (displayControlled || !displayActive) {
+      return;
+    }
+    if (pickerMediaState !== undefined) {
       return;
     }
     if (requestedUrlRef.current === gif.url) {
@@ -71,11 +92,33 @@ export function TimelineRemoteGifCard({
     }
     requestedUrlRef.current = gif.url;
     void fetchRemoteGif(gif.url);
-  }, [gif.url, mediaState, fetchRemoteGif]);
+  }, [displayActive, displayControlled, gif.url, pickerMediaState, fetchRemoteGif]);
 
-  if (mediaState?.kind === "ready") {
-    const animatedUrl = renderableThumbnailSourceUrl(mediaState.source_ref);
-    const stillUrl = renderableThumbnailStillSourceUrl(mediaState.source_ref);
+  const readySource = displayControlled
+    ? displayActive && displayState?.kind === "ready"
+      ? {
+          source_ref: displayState.source_ref,
+          width: displayState.width ?? null,
+          height: displayState.height ?? null,
+          byte_count: null as number | null
+        }
+      : null
+    : displayActive && pickerMediaState?.kind === "ready"
+      ? {
+          source_ref: pickerMediaState.source_ref,
+          width: pickerMediaState.width,
+          height: pickerMediaState.height,
+          byte_count: pickerMediaState.byte_count
+        }
+      : null;
+
+  const isFailed = displayControlled
+    ? displayActive && displayState?.kind === "failed"
+    : displayActive && pickerMediaState?.kind === "failed";
+
+  if (readySource) {
+    const animatedUrl = renderableThumbnailSourceUrl(readySource.source_ref);
+    const stillUrl = renderableThumbnailStillSourceUrl(readySource.source_ref);
     if (animatedUrl) {
       return (
         <div
@@ -85,16 +128,17 @@ export function TimelineRemoteGifCard({
         >
           <div
             className="timeline-remote-gif-frame"
-            style={remoteGifFrameStyle(mediaState.width, mediaState.height)}
+            style={remoteGifFrameStyle(readySource.width, readySource.height)}
           >
             <AnimatedGifImage
               className="timeline-remote-gif-image"
               src={animatedUrl}
               stillSrc={stillUrl}
               alt={t("timeline.gifRemoteLabel")}
-              width={mediaState.width ?? undefined}
-              height={mediaState.height ?? undefined}
-              byteSize={mediaState.byte_count}
+              width={readySource.width ?? undefined}
+              height={readySource.height ?? undefined}
+              byteSize={readySource.byte_count ?? undefined}
+              detached={!displayActive}
             />
             <span className="timeline-remote-gif-badge" aria-hidden="true">
               {t("timeline.gifPausedBadge")}
@@ -113,7 +157,7 @@ export function TimelineRemoteGifCard({
     }
   }
 
-  if (mediaState?.kind === "failed") {
+  if (isFailed) {
     return (
       <div
         className="timeline-remote-gif timeline-remote-gif-fallback"
@@ -136,6 +180,7 @@ export function TimelineRemoteGifCard({
     <div
       className="timeline-remote-gif timeline-remote-gif-loading"
       data-remote-gif-provider={gif.provider}
+      data-detached={displayActive ? undefined : "true"}
       role="status"
     >
       <div

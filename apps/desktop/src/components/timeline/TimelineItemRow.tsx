@@ -56,6 +56,7 @@ import { LazyEmojiPicker } from "../LazyEmojiPicker";
 import {
   CustomEmojiImage,
   collectCustomPackSections,
+  displayMediaToEmojiThumbnail,
   findCustomEmojiByMxc,
   resolveReactionKeyForSend
 } from "../CustomEmojiImage";
@@ -349,6 +350,7 @@ function TimelineItemRowView({
   onForwardMessage = () => undefined,
   displayActive = true,
   displayMedia,
+  onSpoilerRevealed,
   onLoadLinkPreviews = () => undefined,
   onHideLinkPreview = () => undefined,
   onCopyText = () => undefined,
@@ -446,6 +448,7 @@ function TimelineItemRowView({
   onForwardMessage?: TimelineRowActionHandlers["onForwardMessage"];
   displayActive?: boolean;
   displayMedia?: Record<string, TimelineMediaDownloadState>;
+  onSpoilerRevealed?: (rowIdentity: string, spoilerKey: string) => void;
   onLoadLinkPreviews?: TimelineRowActionHandlers["onLoadLinkPreviews"];
   onHideLinkPreview?: TimelineRowActionHandlers["onHideLinkPreview"];
   onCopyText?: TimelineRowActionHandlers["onCopyText"];
@@ -552,9 +555,10 @@ function TimelineItemRowView({
   // #2041: a notice is an information line, not a message. It has no avatar
   // slot and no separate sender column, and it offers no message actions.
   const isNoticeRow = messageKind === "notice";
+  const displayControlled = displayMedia !== undefined;
   const imagePacks = useAppStore((state) => state.snapshot?.state.domain.image_packs);
-  const gifMediaCache = useAppStore(
-    (state) => state.snapshot?.state.domain.gif_picker?.media_cache
+  const gifMediaCache = useAppStore((state) =>
+    displayControlled ? undefined : state.snapshot?.state.domain.gif_picker?.media_cache
   );
   const remoteGifs = item.remote_gifs ?? [];
   const customEmojiPacks = useMemo(
@@ -567,7 +571,9 @@ function TimelineItemRowView({
     !isEditing &&
     remoteGifs.length === 1 &&
     remoteGifs[0].standalone &&
-    gifMediaCache?.[remoteGifs[0].url]?.kind === "ready";
+    (displayControlled
+      ? displayActive && displayMedia["gif:0"]?.kind === "ready"
+      : displayActive && gifMediaCache?.[remoteGifs[0].url]?.kind === "ready");
   const [editDocument, setEditDocument] = useState(() => documentFromText(item.body ?? ""));
   const [reactionPopoverMode, setReactionPopoverMode] = useState<
     "closed" | "quick-bar" | "full-picker"
@@ -580,9 +586,26 @@ function TimelineItemRowView({
   const [isForwardMenuOpen, setForwardMenuOpen] = useState(false);
   const forwardMenuItemRef = useRef<HTMLDivElement>(null);
   const forwardMenuListRef = useRef<HTMLDivElement>(null);
-  const spoilerState = useSpoilerReveal(item.is_edited
+  const rawSpoilerState = useSpoilerReveal(item.is_edited
     ? JSON.stringify([item.body, item.formatted?.html, item.spoiler_spans])
     : undefined);
+  const spoilerState = useMemo(
+    () => ({
+      revealed: rawSpoilerState.revealed,
+      reveal: (key: string) => {
+        rawSpoilerState.reveal(key);
+        if (onSpoilerRevealed) {
+          const identity = "Event" in item.id
+            ? item.id.Event.event_id
+            : "Transaction" in item.id
+              ? `txn:${item.id.Transaction.transaction_id}`
+              : `syn:${item.id.Synthetic.synthetic_id}`;
+          onSpoilerRevealed(identity, key);
+        }
+      }
+    }),
+    [item.id, onSpoilerRevealed, rawSpoilerState]
+  );
   const reactionTriggerRef = useRef<HTMLButtonElement>(null);
   // #2111: the fixed list of everyone who reacted with one key. A tooltip
   // vanishes as soon as the pointer moves, so a chip opens this one instead.
@@ -1111,7 +1134,10 @@ function TimelineItemRowView({
     spoilerState,
     highlightRanges: searchHighlights,
     profileUsers: mentionProfileUsers,
-    onOpenMatrixTarget
+    onOpenMatrixTarget,
+    emojiDisplay: displayControlled
+      ? { prefix: "body:", granted: displayMedia, active: displayActive }
+      : undefined
   });
   const emotePrefix = messageKind === "emote" ? renderEmotePrefix(senderDisplayLabel) : null;
   const replyQuote = !isRedacted ? item.reply_quote : null;
@@ -1217,7 +1243,11 @@ function TimelineItemRowView({
                   },
                   // #2574: keep the quote's spoiler keys apart from the row body's
                   // even when both spoilers sit at the same node position.
-                  "quote"
+                  "quote",
+                  false,
+                  displayControlled
+                    ? { prefix: "quote:emoji:", granted: displayMedia, active: displayActive }
+                    : undefined
                 )
               : replyQuoteText}
           </div>
@@ -1962,8 +1992,14 @@ function TimelineItemRowView({
         )}
         {!isRedacted && remoteGifs.length > 0 ? (
           <div className="timeline-remote-gif-list">
-            {remoteGifs.map((gif) => (
-              <TimelineRemoteGifCard key={gif.url} gif={gif} />
+            {remoteGifs.map((gif, index) => (
+              <TimelineRemoteGifCard
+                key={gif.url}
+                gif={gif}
+                displayControlled={displayControlled}
+                displayActive={displayActive}
+                displayState={displayControlled ? displayMedia[`gif:${index}`] : undefined}
+              />
             ))}
           </div>
         ) : null}
@@ -2184,6 +2220,16 @@ function TimelineItemRowView({
                       alt={reactionAccessibleKey}
                       title={customEmojiMeta ? `:${customEmojiMeta.shortcode}:` : reaction.key}
                       className="reaction-custom-emoji"
+                      passive={displayControlled}
+                      thumbnailOverride={
+                        displayControlled
+                          ? displayActive
+                            ? displayMediaToEmojiThumbnail(
+                                displayMedia[`reaction:${reaction.key}`]
+                              )
+                            : undefined
+                          : undefined
+                      }
                       dataCustomEmojiMxc
                     />
                   ) : (

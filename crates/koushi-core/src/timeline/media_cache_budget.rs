@@ -104,7 +104,7 @@ pub(crate) struct MediaCachePin(Arc<PinnedPath>);
 struct PinnedPath(PathBuf);
 
 impl MediaCachePin {
-    pub(super) fn acquire(path: &Path) -> Self {
+    pub(crate) fn acquire(path: &Path) -> Self {
         let mut pinned = pinned_entries();
         *pinned
             .get_or_insert_with(HashMap::new)
@@ -149,7 +149,7 @@ fn cache_root_of_entry(entry: &Path) -> Option<&Path> {
 
 /// Whether any consumer pins `path` (test probe).
 #[cfg(test)]
-pub(super) fn is_pinned(path: &Path) -> bool {
+pub(crate) fn is_pinned(path: &Path) -> bool {
     pinned_entries()
         .as_ref()
         .is_some_and(|map| map.contains_key(path))
@@ -171,91 +171,355 @@ impl PartialEq for MediaCachePin {
 
 impl Eq for MediaCachePin {}
 
-/// How long a platform consumer's lease ([`acquire_media_cache_lease`]) may
-/// hold an entry before the budget gives up on it.
-///
 /// A lease is released by its consumer when it is done (a `Save` copies the
-/// file after the user picks a destination); the age cap only bounds a lease
-/// whose release never arrives (a renderer reload mid-dialog).
+/// file after the user picks a destination); the inactivity cap only bounds a
+/// lease whose release never arrives.
+///
+/// How long a platform consumer's lease ([`try_acquire_media_cache_lease`]) may
+/// hold an entry without a renewal before the budget gives up on it (#2605).
 pub const MEDIA_CACHE_LEASE_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 
-/// Most leases held at once; acquiring beyond this releases the oldest.
+/// Heartbeat interval for renewing a live external reader's lease (#2605).
+pub const MEDIA_CACHE_LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Most live leases held at once per process; the 65th live acquisition is
+/// rejected with [`MediaCacheLeaseError::Capacity`] without evicting any of
+/// the first 64 (#2605).
 pub const MEDIA_CACHE_LEASE_MAX_COUNT: usize = 64;
 
-struct Lease {
+/// Typed refusal of a platform media-cache lease operation (#2605).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaCacheLeaseError {
+    /// The reference is invalid or the managed file is no longer on disk.
+    Missing,
+    /// `MEDIA_CACHE_LEASE_MAX_COUNT` (64) live leases are already held.
+    Capacity,
+    /// The lease id is unknown, expired, already released, or belongs to a
+    /// different session.
+    InvalidOrExpired,
+}
+
+pub(super) struct Lease {
     /// Held only for its `Drop`: the lease is the pin's lifetime.
     _pin: MediaCachePin,
-    acquired: std::time::Instant,
+    path: PathBuf,
+    session_epoch: u64,
+    last_activity: std::time::Instant,
 }
 
-static NEXT_LEASE_ID: AtomicU64 = AtomicU64::new(1);
-static LEASES: Mutex<Option<std::collections::BTreeMap<u64, Lease>>> = Mutex::new(None);
-
-/// A platform consumer's hold on a managed entry it is about to read outside
-/// any timeline row (#2509 review round 2): the desktop `Save` opens the
-/// destination dialog *before* it copies the file, so the entry must stay
-/// resolvable until the copy is done, not just while its row is resident.
-///
-/// Resolves `source_ref` under `cache_root`, pins the entry and returns a lease
-/// id when the entry exists; `None` when the ref is invalid or the file is
-/// already gone (the caller then fails exactly as an unpinned read would).
-/// Release it with [`release_media_cache_lease`] when the consumer is done.
-pub fn acquire_media_cache_lease(cache_root: &Path, source_ref: &str) -> Option<u64> {
-    let path = crate::media_download_ref::media_download_cache_path(cache_root, source_ref)?;
-    acquire_media_cache_lease_for_path(&path, std::time::Instant::now())
+#[derive(Default)]
+pub(super) struct LeaseRegistry {
+    next_id: u64,
+    leases: std::collections::BTreeMap<u64, Lease>,
+    /// #2605 F1: session epochs whose leases were swept. The reducer retires
+    /// an epoch before the runtime publishes the snapshot with its successor,
+    /// so a hold that still reads the old epoch must be refused here, under
+    /// the same lock as the sweep, rather than by a snapshot recheck.
+    retired_epochs: std::collections::BTreeSet<u64>,
+    /// Retirement order of `retired_epochs`, oldest first. Eviction follows
+    /// retirement order, not epoch value: statuses can retire epochs out of
+    /// order, and evicting the smallest value could drop the epoch that was
+    /// just retired before the snapshot with its successor is published.
+    retired_order: std::collections::VecDeque<u64>,
 }
 
-pub(super) fn acquire_media_cache_lease_for_path(
-    path: &Path,
-    now: std::time::Instant,
-) -> Option<u64> {
-    // Pin first, then check: a pass either sees the pin or already removed it.
-    let pin = MediaCachePin::acquire(path);
-    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
-        return None;
-    }
-    let id = NEXT_LEASE_ID.fetch_add(1, Ordering::Relaxed);
-    let evicted = {
-        let mut leases = LEASES.lock().unwrap_or_else(|poison| poison.into_inner());
-        let leases = leases.get_or_insert_with(Default::default);
-        let mut evicted = take_expired_leases(leases, now);
-        while leases.len() >= MEDIA_CACHE_LEASE_MAX_COUNT {
-            // Ids are monotonic, so the first key is the oldest lease.
-            if let Some((_, oldest)) = leases.pop_first() {
-                evicted.push(oldest);
-            }
+/// Bound on remembered retired epochs. The least recently retired epoch is
+/// forgotten first; a hold carrying it has had thousands of later
+/// retirements (each followed by a snapshot publication) to observe its own.
+pub(super) const RETIRED_EPOCH_MEMORY: usize = 4096;
+
+impl LeaseRegistry {
+    pub(super) fn acquire_for_path(
+        &mut self,
+        path: &Path,
+        session_epoch: u64,
+        now: std::time::Instant,
+    ) -> (Result<u64, MediaCacheLeaseError>, Vec<Lease>) {
+        if self.retired_epochs.contains(&session_epoch) {
+            return (Err(MediaCacheLeaseError::InvalidOrExpired), Vec::new());
         }
-        leases.insert(
+        // Pin first, then check: a pass either sees the pin or already removed it.
+        let pin = MediaCachePin::acquire(path);
+        if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+            return (Err(MediaCacheLeaseError::Missing), Vec::new());
+        }
+        // Reclaim expired leases first before checking the 64-lease cap.
+        let expired = take_expired_leases(&mut self.leases, now);
+        if self.leases.len() >= MEDIA_CACHE_LEASE_MAX_COUNT {
+            return (Err(MediaCacheLeaseError::Capacity), expired);
+        }
+        self.next_id = self.next_id.saturating_add(1);
+        let id = self.next_id;
+        self.leases.insert(
             id,
             Lease {
                 _pin: pin,
-                acquired: now,
+                path: path.to_path_buf(),
+                session_epoch,
+                last_activity: now,
             },
         );
-        evicted
-    };
-    // Dropped outside the lease lock: a released pin may schedule a pass.
-    drop(evicted);
+        (Ok(id), expired)
+    }
+
+    pub(super) fn renew(
+        &mut self,
+        id: u64,
+        session_epoch: u64,
+        now: std::time::Instant,
+    ) -> (Result<PathBuf, MediaCacheLeaseError>, Vec<Lease>) {
+        let expired = take_expired_leases(&mut self.leases, now);
+        let Some(lease) = self.leases.get_mut(&id) else {
+            return (Err(MediaCacheLeaseError::InvalidOrExpired), expired);
+        };
+        if lease.session_epoch != session_epoch {
+            return (Err(MediaCacheLeaseError::InvalidOrExpired), expired);
+        }
+        lease.last_activity = now;
+        (Ok(lease.path.clone()), expired)
+    }
+
+    pub(super) fn release_for_session(
+        &mut self,
+        id: u64,
+        session_epoch: Option<u64>,
+    ) -> Option<Lease> {
+        let matches = self
+            .leases
+            .get(&id)
+            .is_some_and(|lease| session_epoch.is_none_or(|epoch| lease.session_epoch == epoch));
+        if matches {
+            self.leases.remove(&id)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn release_session(&mut self, session_epoch: u64) -> Vec<Lease> {
+        let ids: Vec<u64> = self
+            .leases
+            .iter()
+            .filter(|(_, lease)| lease.session_epoch == session_epoch)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.leases.remove(&id))
+            .collect()
+    }
+
+    /// End `session_epoch`: release its leases and refuse every later
+    /// acquisition for it (#2605 F1). Epoch 0 is the signed-out/exhausted
+    /// placeholder and is never fenced.
+    pub(super) fn retire_session(&mut self, session_epoch: u64) -> Vec<Lease> {
+        if session_epoch != 0 {
+            if !self.retired_epochs.insert(session_epoch) {
+                // A repeated retirement refreshes the fence: it must outlive
+                // the publication that follows this retirement too.
+                self.retired_order.retain(|epoch| *epoch != session_epoch);
+            }
+            self.retired_order.push_back(session_epoch);
+            while self.retired_order.len() > RETIRED_EPOCH_MEMORY {
+                if let Some(oldest) = self.retired_order.pop_front() {
+                    self.retired_epochs.remove(&oldest);
+                }
+            }
+        }
+        self.release_session(session_epoch)
+    }
+
+    pub(super) fn sweep_expired(&mut self, now: std::time::Instant) -> Vec<Lease> {
+        take_expired_leases(&mut self.leases, now)
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_held(&self, id: u64) -> bool {
+        self.leases.contains_key(&id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.leases.len()
+    }
+}
+
+static LEASES: Mutex<Option<LeaseRegistry>> = Mutex::new(None);
+
+/// Serializes the lib tests that drive the process-global lease registry:
+/// a fake-clock sweep or a 64-lease capacity check must not observe another
+/// test's leases.
+#[cfg(test)]
+static LEASE_TEST_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) fn lease_registry_test_guard() -> tokio::sync::MutexGuard<'static, ()> {
+    LEASE_TEST_GUARD.blocking_lock()
+}
+
+#[cfg(test)]
+pub(crate) async fn lease_registry_test_guard_async() -> tokio::sync::MutexGuard<'static, ()> {
+    LEASE_TEST_GUARD.lock().await
+}
+
+/// A session epoch no runtime mints (disclosure epochs stay below 2^53), for
+/// tests that drive the process-global registry directly: a runtime's
+/// session change elsewhere in the test process can never release it.
+#[cfg(test)]
+pub(crate) const TEST_LEASE_EPOCH: u64 = 1 << 60;
+
+/// Live leases in the process-global registry (test observation).
+#[cfg(test)]
+pub(crate) fn live_lease_count() -> usize {
+    LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_ref()
+        .map_or(0, LeaseRegistry::len)
+}
+
+fn schedule_lease_expiry_pass(path: &Path, now: std::time::Instant) {
     // A lease bounds an entry the consumer holds outside the core's view; if
     // the root is over budget, schedule a deferred pass for when this lease
-    // reaches its age cap so the root converges without another hit or write.
+    // reaches its inactivity expiry so the root converges without another hit
+    // or write.
     if let Some(root) = cache_root_of_entry(path) {
         let age = std::time::Instant::now().saturating_duration_since(now);
         let remaining = MEDIA_CACHE_LEASE_MAX_AGE.saturating_sub(age);
         schedule_pass_if_over_budget(root.to_path_buf(), remaining);
     }
-    Some(id)
 }
 
-/// Release a lease from [`acquire_media_cache_lease`]. Returns whether it was
+/// Typed platform lease acquisition (#2605): reclaims expired leases first,
+/// rejects the 65th live lease with [`MediaCacheLeaseError::Capacity`] without
+/// evicting any of the first 64, and binds the lease to `session_epoch`.
+pub fn try_acquire_media_cache_lease(
+    cache_root: &Path,
+    source_ref: &str,
+    session_epoch: u64,
+) -> Result<u64, MediaCacheLeaseError> {
+    try_acquire_media_cache_lease_at(
+        cache_root,
+        source_ref,
+        session_epoch,
+        std::time::Instant::now(),
+    )
+}
+
+/// [`try_acquire_media_cache_lease`] at a caller-supplied monotonic instant
+/// (the account manager's fake-clock seam).
+pub(crate) fn try_acquire_media_cache_lease_at(
+    cache_root: &Path,
+    source_ref: &str,
+    session_epoch: u64,
+    now: std::time::Instant,
+) -> Result<u64, MediaCacheLeaseError> {
+    let Some(path) = crate::media_download_ref::media_download_cache_path(cache_root, source_ref)
+    else {
+        return Err(MediaCacheLeaseError::Missing);
+    };
+    try_acquire_media_cache_lease_for_path(&path, session_epoch, now)
+}
+
+pub(super) fn try_acquire_media_cache_lease_for_path(
+    path: &Path,
+    session_epoch: u64,
+    now: std::time::Instant,
+) -> Result<u64, MediaCacheLeaseError> {
+    let (result, expired) = {
+        let mut guard = LEASES.lock().unwrap_or_else(|poison| poison.into_inner());
+        let registry = guard.get_or_insert_with(LeaseRegistry::default);
+        registry.acquire_for_path(path, session_epoch, now)
+    };
+    finish_expired_leases(expired);
+    if result.is_ok() {
+        schedule_lease_expiry_pass(path, now);
+    }
+    result
+}
+
+#[cfg(test)]
+pub(super) fn acquire_media_cache_lease_for_path(
+    path: &Path,
+    now: std::time::Instant,
+) -> Option<u64> {
+    try_acquire_media_cache_lease_for_path(path, TEST_LEASE_EPOCH, now).ok()
+}
+
+/// Renew a live external reader's lease (#2605). Rejects unknown, expired, or
+/// foreign-session leases with [`MediaCacheLeaseError::InvalidOrExpired`].
+pub fn renew_media_cache_lease(id: u64, session_epoch: u64) -> Result<(), MediaCacheLeaseError> {
+    renew_media_cache_lease_at(id, session_epoch, std::time::Instant::now())
+}
+
+pub(crate) fn renew_media_cache_lease_at(
+    id: u64,
+    session_epoch: u64,
+    now: std::time::Instant,
+) -> Result<(), MediaCacheLeaseError> {
+    let (result, expired) = {
+        let mut guard = LEASES.lock().unwrap_or_else(|poison| poison.into_inner());
+        let registry = guard.get_or_insert_with(LeaseRegistry::default);
+        registry.renew(id, session_epoch, now)
+    };
+    finish_expired_leases(expired);
+    match result {
+        Ok(path) => {
+            schedule_lease_expiry_pass(&path, now);
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Release a lease from [`try_acquire_media_cache_lease`] regardless of its
+/// session (tests and process-level cleanup). Returns whether it was
 /// still held (an expired or unknown id is a no-op).
 pub fn release_media_cache_lease(id: u64) -> bool {
     let released = LEASES
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .as_mut()
-        .and_then(|leases| leases.remove(&id));
+        .and_then(|registry| registry.release_for_session(id, None));
     released.is_some()
+}
+
+/// Release a session-bound lease; a foreign session id cannot drop another
+/// session's hold (#2605).
+pub fn release_media_cache_lease_for_session(id: u64, session_epoch: u64) -> bool {
+    let released = LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_mut()
+        .and_then(|registry| registry.release_for_session(id, Some(session_epoch)));
+    released.is_some()
+}
+
+/// Release every live lease owned by `session_epoch` (disconnect, logout,
+/// shutdown). Returns how many leases were dropped (#2605).
+pub fn release_media_cache_leases_for_session(session_epoch: u64) -> usize {
+    let released = LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_mut()
+        .map(|registry| registry.release_session(session_epoch))
+        .unwrap_or_default();
+    let count = released.len();
+    drop(released);
+    count
+}
+
+/// End `session_epoch` for good (logout, disconnect, account switch, lock,
+/// tab removal, shutdown): release its leases and fence the epoch so an
+/// acquisition that read it before the new snapshot was published is refused
+/// atomically with the sweep (#2605 F1). Returns how many leases were dropped.
+pub fn retire_media_cache_session(session_epoch: u64) -> usize {
+    let released = LEASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get_or_insert_with(LeaseRegistry::default)
+        .retire_session(session_epoch);
+    let count = released.len();
+    drop(released);
+    count
 }
 
 fn take_expired_leases(
@@ -265,7 +529,7 @@ fn take_expired_leases(
     let expired: Vec<u64> = leases
         .iter()
         .filter(|(_, lease)| {
-            now.saturating_duration_since(lease.acquired) >= MEDIA_CACHE_LEASE_MAX_AGE
+            now.saturating_duration_since(lease.last_activity) >= MEDIA_CACHE_LEASE_MAX_AGE
         })
         .map(|(id, _)| *id)
         .collect();
@@ -284,7 +548,7 @@ pub(super) fn sweep_expired_leases_at(now: std::time::Instant) {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .as_mut()
-        .map(|leases| take_expired_leases(leases, now))
+        .map(|registry| registry.sweep_expired(now))
         .unwrap_or_default();
     finish_expired_leases(expired);
 }
@@ -297,11 +561,11 @@ pub(super) fn expire_lease_at(id: u64, now: std::time::Instant) {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .as_mut()
-        .and_then(|leases| {
-            let expired = leases.get(&id).is_some_and(|lease| {
-                now.saturating_duration_since(lease.acquired) >= MEDIA_CACHE_LEASE_MAX_AGE
+        .and_then(|registry| {
+            let expired = registry.leases.get(&id).is_some_and(|lease| {
+                now.saturating_duration_since(lease.last_activity) >= MEDIA_CACHE_LEASE_MAX_AGE
             });
-            expired.then(|| leases.remove(&id)).flatten()
+            expired.then(|| registry.leases.remove(&id)).flatten()
         });
     finish_expired_leases(expired.into_iter().collect());
 }
@@ -327,7 +591,7 @@ pub(super) fn lease_is_held(id: u64) -> bool {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .as_ref()
-        .is_some_and(|leases| leases.contains_key(&id))
+        .is_some_and(|registry| registry.is_held(id))
 }
 
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
@@ -684,13 +948,14 @@ fn next_lease_expiry_under(root: &Path) -> Option<Duration> {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .as_ref()
-        .and_then(|leases| {
-            leases
+        .and_then(|registry| {
+            registry
+                .leases
                 .values()
                 .filter(|lease| cache_root_of_entry(lease._pin.path()) == Some(root))
                 .map(|lease| {
                     MEDIA_CACHE_LEASE_MAX_AGE
-                        .saturating_sub(now.saturating_duration_since(lease.acquired))
+                        .saturating_sub(now.saturating_duration_since(lease.last_activity))
                 })
                 .min()
         })
