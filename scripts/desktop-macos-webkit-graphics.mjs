@@ -50,6 +50,7 @@ import {
 import { checkTools, readRepoMetadata } from "./desktop-macos-memory-sampler.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const NODE_MAX_TIMER_MS = 2_147_483_647;
 const SUBPROCESS_TIMEOUT_MS = 30_000;
 const SUBPROCESS_MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -170,7 +171,19 @@ export function parseCliArgs(argv) {
         throw new Error(`Unknown option: ${flag}`);
     }
   }
+  if (opts.compare) comparisonTimeoutMs(opts);
   return opts;
+}
+
+function comparisonTimeoutMs(opts) {
+  const maxIdle = opts.idleSeconds.at(-1) ?? 0;
+  const timeoutMs = (maxIdle + 180 + opts.cycles * 30) * 1000;
+  if (timeoutMs > NODE_MAX_TIMER_MS) {
+    const maxCycles = Math.floor((NODE_MAX_TIMER_MS / 1000 - maxIdle - 180) / 30);
+    const limit = maxCycles >= 3 ? `maximum is ${maxCycles}` : "no cycle count of at least 3 fits";
+    throw new Error(`--cycles: ${limit} with these idle settings (Node timer limit: ${NODE_MAX_TIMER_MS} ms)`);
+  }
+  return timeoutMs;
 }
 
 function parsePositiveInt(raw, flag) {
@@ -630,8 +643,7 @@ async function runControlledComparison(opts) {
   mkdirSync(timelineOutDir, { recursive: true });
 
   const idleArg = opts.idleSeconds.join(",");
-  const maxIdle = opts.idleSeconds.length > 0 ? opts.idleSeconds[opts.idleSeconds.length - 1] : 0;
-  const runTimeoutMs = (maxIdle + 180 + opts.cycles * 30) * 1000;
+  const runTimeoutMs = comparisonTimeoutMs(opts);
   const widthSequence = [1440, 960, 1120, opts.width];
   const roomSequence = ["Room A", "Room B", "Room A"];
 

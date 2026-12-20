@@ -643,6 +643,22 @@ test("--cycles defaults to 3, accepts N >= 3 in both forms, and rejects N < 3", 
   assert.throws(() => parseCliArgs(["--cycles=abc"]), /integer/);
 });
 
+test("--compare rejects cycles that exceed Node's timer limit", () => {
+  assert.equal(parseCliArgs(["--compare", "--cycles=71574"]).cycles, 71574);
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, "--compare", "--cycles=71575", "--help"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"]
+    }),
+    { status: 1, stderr: /--cycles.*maximum is 71574.*2147483647 ms/ }
+  );
+  assert.equal(parseCliArgs(["--compare", "--cycles=71575", "--idle-seconds=0"]).cycles, 71575);
+  assert.throws(
+    () => parseCliArgs(["--compare", "--cycles=71574", "--idle-seconds=90,0"]),
+    /--cycles.*maximum is 71573/
+  );
+});
+
 test("frame pacing parser aggregates synthetic intervals and reports unavailable without input", () => {
   const available = parseFramePacing(
     JSON.stringify({
