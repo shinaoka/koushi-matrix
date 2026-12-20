@@ -2140,6 +2140,7 @@ function useVisibleAvatarThumbnailRequest(
     const observer = new IntersectionObserver(
       (entries) => {
         if (
+          disposed ||
           requestedAvatarUriRef.current === requestUri ||
           !entries.some((entry) => entry.isIntersecting)
         ) {

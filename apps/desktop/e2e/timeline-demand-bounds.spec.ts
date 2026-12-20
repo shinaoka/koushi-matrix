@@ -82,6 +82,8 @@ type Checkpoint = {
   partiallyVisibleRows: number;
   /** Quoted sources of mounted rows wholly outside the viewport (overscan). */
   overscanQuotes: string[];
+  offscreenResources: number;
+  visibleAvatars: number;
   resources: Resources;
 };
 
@@ -96,6 +98,16 @@ function quotedId(index: number): string {
 function boundsItems(rows: number): unknown[] {
   return Array.from({ length: rows }, (_, index) => ({
     ...(layoutBudgetItem(replyId(index), index) as Record<string, unknown>),
+    sender_avatar: {
+      mxc_uri: "mxc://example.invalid/shared-avatar",
+      thumbnail: {
+        kind: "ready",
+        source_ref: THUMBNAIL_URL + "#avatar",
+        mime_type: "image/gif",
+        width: 1,
+        height: 1,
+      },
+    },
     body: `Bounds reply ${index}`,
     in_reply_to_event_id: quotedId(index),
     reply_quote: {
@@ -329,6 +341,16 @@ async function checkpoint(page: Page): Promise<Checkpoint> {
       const visibleQuotes: string[] = [];
       const touchingQuotes: string[] = [];
       const overscanQuotes: string[] = [];
+      // Inspect the DOM independently of the renderer and its slot registry.
+      // Any new resource-bearing descendant is subject to the same rule.
+      let offscreenResources = 0;
+      for (const frame of container.querySelectorAll(".timeline-item-frame")) {
+        const rect = frame.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > top - tolerance && rect.top < bottom + tolerance) continue;
+        offscreenResources += frame.querySelectorAll(
+          "[src], [srcset], [poster], video, audio, canvas, object[data], svg image, [style*='url(']",
+        ).length;
+      }
       let partiallyVisibleRows = 0;
       for (const row of container.querySelectorAll<HTMLElement>(
         "[data-item-id]",
@@ -368,6 +390,8 @@ async function checkpoint(page: Page): Promise<Checkpoint> {
         visibleQuotes: visibleQuotes.sort(),
         touchingQuotes: touchingQuotes.sort(),
         overscanQuotes: overscanQuotes.sort(),
+        offscreenResources,
+        visibleAvatars: container.querySelectorAll(".avatar-content img[src]").length,
         partiallyVisibleRows,
         resources: {
           objectUrls: ledger.objectUrls,
@@ -409,6 +433,8 @@ async function settledCheckpoint(
         const touching = new Set(last.touchingQuotes);
         const granted = new Set(last.demand.grantedSources);
         return {
+          offscreenResources: last.offscreenResources,
+          hasAvatar: last.visibleAvatars > 0,
           grantsOutsideViewport: last.demand.grantedSources.filter(
             (id) => !touching.has(id),
           ),
@@ -430,6 +456,8 @@ async function settledCheckpoint(
       { message: label, timeout: 10_000 },
     )
     .toEqual({
+      offscreenResources: 0,
+      hasAvatar: true,
       grantsOutsideViewport: [],
       visibleWithoutGrant: [],
       thumbnailStatesEqualGrants: true,

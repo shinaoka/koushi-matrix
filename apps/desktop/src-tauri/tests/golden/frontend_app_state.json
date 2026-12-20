@@ -2054,6 +2054,15 @@
           "generation": 7,
           "kind": "failedIncomplete"
         },
+        "display_media": {
+          "$image:example.invalid:7": {
+            "height": 600,
+            "kind": "ready",
+            "mime_type": "image/jpeg",
+            "source_ref": "download/1234567890123456/6543210987654321/800x600",
+            "width": 800
+          }
+        },
         "is_paginating_backwards": false,
         "is_subscribed": true,
         "media_downloads": {

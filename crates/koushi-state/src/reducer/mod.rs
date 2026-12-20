@@ -1838,6 +1838,17 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             items,
             pagination,
         } => timeline::handle_media_gallery_updated(state, room_id, items, pagination),
+        AppAction::DisplayMediaReplaced { room_id, entries } => {
+            if !is_session_ready(state)
+                || state.timeline.room_id.as_deref() != Some(&room_id)
+                || state.timeline.display_media == entries
+            {
+                Vec::new()
+            } else {
+                state.timeline.display_media = entries;
+                vec![AppEffect::EmitUiEvent(UiEvent::TimelineChanged { room_id })]
+            }
+        }
         AppAction::MediaDownloadUpdated {
             room_id,
             event_id,
@@ -2987,6 +2998,7 @@ pub(crate) fn select_active_room_after_room_list_update(
         staged_uploads: state.upload_staging.items_for_room(&room_id),
         media_gallery: state.media_gallery.items_for_room(&room_id),
         media_gallery_pagination: state.media_gallery.pagination_for_room(&room_id),
+        display_media: Default::default(),
         media_downloads: Default::default(),
         reply_quote_thumbnails: Default::default(),
         continuity: Default::default(),
@@ -3024,6 +3036,7 @@ pub(crate) fn select_active_room_for_navigation(
         staged_uploads: state.upload_staging.items_for_room(&room_id),
         media_gallery: state.media_gallery.items_for_room(&room_id),
         media_gallery_pagination: state.media_gallery.pagination_for_room(&room_id),
+        display_media: Default::default(),
         media_downloads: Default::default(),
         reply_quote_thumbnails: Default::default(),
         continuity: Default::default(),

@@ -50,6 +50,7 @@ import { ImageAttachmentPlaceholder, formatMediaBytes } from "./ImageAttachmentP
 import { InlineMediaPlayer } from "./InlineMediaPlayer";
 import { MediaTextPreviewDialog } from "./MediaTextPreviewDialog";
 import { formatDimensions } from "../../app/uiShared";
+import { useDownloadedMediaHold } from "../useDownloadedMediaHold";
 import { saveMediaSource, type MediaViewerEntry } from "../mediaViewer";
 import { AnimatedGifImage, isGifMimeType } from "../AnimatedGifImage";
 
@@ -72,7 +73,9 @@ const FILE_TYPE_ICONS: Record<FileTypeCategory, typeof FileText> = {
 export function TimelineMediaAttachment({
   media,
   progress,
+  displayActive = true,
   downloadState,
+  previewState,
   canDownload,
   onDownload,
   onOpenMediaViewer,
@@ -88,7 +91,9 @@ export function TimelineMediaAttachment({
 }: {
   media: NonNullable<TimelineItem["media"]>;
   progress: MediaTransferProgress | null;
+  displayActive?: boolean;
   downloadState?: TimelineMediaDownloadState;
+  previewState?: TimelineMediaDownloadState;
   canDownload: boolean;
   onDownload: () => void;
   onOpenMediaViewer: (entry: MediaViewerEntry) => void;
@@ -116,8 +121,13 @@ export function TimelineMediaAttachment({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsTrigger = useRef<HTMLButtonElement>(null);
   const isImageLike = media.kind === "Image" || media.kind === "Sticker";
+  const previewFailed = previewState?.kind === "failed";
+  const displayDownload = previewFailed && downloadState && downloadState.kind !== "notRequested"
+    ? downloadState : previewState ?? downloadState;
+  const imageStatus = downloadState?.kind === "pending" || downloadState?.kind === "failed"
+    ? downloadState.kind : displayDownload?.kind;
   const readyImageDownload =
-    downloadState?.kind === "ready" && isImageLike ? downloadState : null;
+    displayDownload?.kind === "ready" && isImageLike && displayActive ? displayDownload : null;
   const readyImageMimeType = readyImageDownload?.mime_type ?? media.mimetype;
   const metadata = [
     isImageLike ? readyImageMimeType : media.mimetype,
@@ -159,12 +169,17 @@ export function TimelineMediaAttachment({
           height: readyImageDownload.height
         };
   const saveReadyImage = () => {
+    // Re-open a cached original through Core on an explicit save. A former
+    // ready entry can have aged out while only the preview was displayed.
+    if (downloadState?.kind !== "ready" || (previewState && downloadState.source_ref.startsWith("download/"))) {
+      return requestDownload();
+    }
     if (!readyImageDownload) {
       return;
     }
     void saveMediaSource(
-      readyImageDownload.source_ref,
-      readyImageSourceUrl ?? "",
+      downloadState.source_ref,
+      mediaSourceUrl(downloadState.source_ref, downloadState.mime_type ?? media.mimetype),
       media.filename,
       saveName,
       onSaveMediaFile
@@ -209,8 +224,19 @@ export function TimelineMediaAttachment({
     media.size <= PDF_PREVIEW_MAX_BYTES;
   const pdfOverSize =
     previewKind === "pdf" && media.size !== null && media.size > PDF_PREVIEW_MAX_BYTES;
-  const readyDownload = downloadState?.kind === "ready" ? downloadState : null;
+  const readyDownload = displayActive && displayDownload?.kind === "ready" ? displayDownload : null;
   const readyDownloadRef = readyDownload?.source_ref ?? null;
+  // Display publications own a pin already. Players and manually opened
+  // files hold the original only while they can read from it.
+  const retriedRef = useRef<string | null>(null);
+  useDownloadedMediaHold(
+    displayDownload === downloadState && (!isImageLike || previewFailed) ? readyDownloadRef : null,
+    (missing) => {
+      if (retriedRef.current === missing || !canDownload) return;
+      retriedRef.current = missing;
+      onDownload();
+    }
+  );
   const inlineMediaMimeType = readyDownload?.mime_type ?? media.mimetype;
   const playsInline =
     (previewKind === "audio" || previewKind === "video") &&
@@ -355,7 +381,7 @@ export function TimelineMediaAttachment({
       setPdfPreview(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setPdfPreview({ kind: "loading" });
     void runPdfThumbnailJob(
       async () => {
@@ -366,16 +392,17 @@ export function TimelineMediaAttachment({
           // the pdf.js worker and detach it. A read above the source cap (a
           // file larger than its declared size) is never parsed automatically:
           // the card keeps its capacity placeholder and opens on click.
+          if (controller.signal.aborted) return;
           const sourceBytes = bytes.byteLength;
           if (sourceBytes > PDF_AUTO_THUMBNAIL_MAX_BYTES) {
-            if (!cancelled) {
+            if (!controller.signal.aborted) {
               setPdfPreview({ kind: "overBudget" });
             }
             return;
           }
           const document = await renderer.openPdf(bytes);
           opened = document;
-          if (cancelled) {
+          if (controller.signal.aborted) {
             return;
           }
           if (document.numPages > PDF_PREVIEW_MAX_PAGES) {
@@ -387,21 +414,21 @@ export function TimelineMediaAttachment({
             320,
             sourceBytes
           );
-          if (!cancelled) {
+          if (!controller.signal.aborted) {
             setPdfPreview({ kind: "ready", thumbnail: dataUrl, degraded });
           }
         } catch {
-          if (!cancelled) {
+          if (!controller.signal.aborted) {
             setPdfPreview({ kind: "failed" });
           }
         } finally {
           await opened?.destroy().catch(() => undefined);
         }
       },
-      () => cancelled
+      controller.signal
     );
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [launchClosed, pdfPreviewAllowed, readPdfBytes, readyDownloadRef]);
   // #2317: the launched card's one-shot dispatch, decided from the same
@@ -537,7 +564,7 @@ export function TimelineMediaAttachment({
         className="message-media message-media-sticker"
         data-media-kind="Sticker"
         data-media-encrypted={media.source.encrypted || undefined}
-        data-download-state={downloadState?.kind ?? "notRequested"}
+        data-download-state={displayDownload?.kind ?? "notRequested"}
       >
         {readyImagePreview && readyImageDownload ? (
           isGifMimeType(readyImageMimeType) ? (
@@ -579,12 +606,12 @@ export function TimelineMediaAttachment({
             size={media.size}
             width={media.width}
             height={media.height}
-            downloadKind={downloadState?.kind}
+            downloadKind={imageStatus}
             progressPercent={progressPercent}
             onSave={showPlaceholderSave ? saveReadyImage : undefined}
           />
         )}
-        {!showPlaceholderSave && canDownload && downloadState?.kind === "failed" ? (
+        {!showPlaceholderSave && canDownload && imageStatus === "failed" ? (
           <div className="message-media-hover-actions is-visible">
             <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
               {(tooltipProps) => (
@@ -594,7 +621,8 @@ export function TimelineMediaAttachment({
                   aria-label={t("timeline.mediaDownloadRetry")}
                   onClick={(event) => {
                     event.stopPropagation();
-                    requestDownload();
+                    if (previewFailed) onDownload();
+                    else requestDownload();
                   }}
                   {...tooltipProps}
                 >
@@ -617,7 +645,7 @@ export function TimelineMediaAttachment({
         className="message-media message-media-image-ready"
         data-media-kind={media.kind}
         data-media-encrypted={media.source.encrypted || undefined}
-        data-download-state={downloadState?.kind ?? "notRequested"}
+        data-download-state={displayDownload?.kind ?? "notRequested"}
       >
         <div className="message-media-figure" style={mediaFrameStyle}>
           {readyImagePreview && readyImageDownload ? (
@@ -678,7 +706,7 @@ export function TimelineMediaAttachment({
               size={media.size}
               width={media.width}
               height={media.height}
-              downloadKind={downloadState?.kind}
+              downloadKind={imageStatus}
               progressPercent={progressPercent}
               onSave={showPlaceholderSave ? saveReadyImage : undefined}
             />
@@ -709,7 +737,7 @@ export function TimelineMediaAttachment({
                 </button>
               )}
             </Tooltip>
-            {showPlaceholderSave ? null : canDownload && downloadState?.kind === "failed" ? (
+            {showPlaceholderSave ? null : canDownload && imageStatus === "failed" ? (
               <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
                 {(tooltipProps) => (
                   <button
@@ -718,7 +746,8 @@ export function TimelineMediaAttachment({
                     aria-label={t("timeline.mediaDownloadRetry")}
                     onClick={(event) => {
                       event.stopPropagation();
-                      requestDownload();
+                      if (previewFailed) onDownload();
+                      else requestDownload();
                     }}
                     {...tooltipProps}
                   >
@@ -855,7 +884,7 @@ export function TimelineMediaAttachment({
     : downloadState?.kind === "pending"
       ? null
       : downloadState?.kind === "ready"
-        ? () => saveAction(downloadState)
+        ? previewState && downloadState.source_ref.startsWith("download/") ? requestDownload : () => saveAction(downloadState)
         : playsInline
           ? onDownload
           : requestDownload;
@@ -949,7 +978,7 @@ export function TimelineMediaAttachment({
       className="message-media message-media-file"
       data-media-kind={media.kind}
       data-media-encrypted={media.source.encrypted || undefined}
-      data-download-state={downloadState?.kind ?? "notRequested"}
+      data-download-state={displayDownload?.kind ?? "notRequested"}
       data-actionable={backgroundAction ? "true" : undefined}
       onClick={
         backgroundAction

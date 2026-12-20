@@ -18,20 +18,8 @@ import { layoutBudgetItem } from "./support/roomSwitch";
  * issue's "First failing test to write" table and asserts every release point
  * while the shell is still mounted — never at global teardown.
  *
- * Stage 4 derives quote demand from the measured viewport through the display
- * demand protocol (the harness answers it with a headless stand-in for Core),
- * so the demand, overscan release and return claims hold. The remaining
- * expected failure is the removed-row element retention claim. Every #2545
- * assertion is a named claim; preconditions are
- * ordinary assertions. By default the test requires that exactly the claims in
- * `FAILING_ON_CURRENT_MAIN` fail (TODO(#2545)) and every other assertion holds,
- * so an unrelated failure is never absorbed and a claim that starts to hold
- * turns the job red until stage 2 removes it from the list.
- * `KOUSHI_2545_UNSKIP=1` instead requires every claim to hold and prints the
- * ones that do not. One run reports every claim, not only the first failure.
+ * Collect all failed claims so a run reports every broken release edge.
  */
-
-const UNSKIP = process.env.KOUSHI_2545_UNSKIP === "1";
 
 const SHARED_QUOTED_ID = "$lifetime-shared-picture:example.invalid";
 const OFFSCREEN_QUOTED_IDS = [
@@ -43,19 +31,6 @@ const THUMBNAIL_URL = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs
 /** A thumbnail state published while no row consumes it. */
 const STALE_THUMBNAIL_URL =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='3'/%3E";
-const EVERY_REMEMBERED_ELEMENT = "every remembered row element";
-
-/**
- * TODO(#2545): the claims the current implementation fails, in check order,
- * each with the exact value it observes there. In default mode a listed claim
- * must fail *and* observe exactly this value, so a different wrong result (for
- * example another non-null `<img src>`) is a failure of the job, not the
- * expected reproduction.
- */
-const FAILING_ON_CURRENT_MAIN: readonly (readonly [string, unknown])[] = [
-  ["transition 3: no element of the removed rows survives GC", EVERY_REMEMBERED_ELEMENT]
-];
-
 /**
  * Records named #2545 claims, each with the value it observed. Only an
  * assertion error is recorded as a claim failure; anything else (a crash, a
@@ -97,19 +72,7 @@ class Claims {
       );
     }
     const failing = this.outcomes.filter((outcome) => outcome.error !== null);
-    if (UNSKIP) {
-      expect(failing, "#2545 claims that do not hold").toEqual([]);
-      return;
-    }
-    expect(
-      failing.map((outcome) => outcome.id),
-      "TODO(#2545): exactly these claims fail on the current implementation; " +
-        "remove a claim from FAILING_ON_CURRENT_MAIN once it holds"
-    ).toEqual(FAILING_ON_CURRENT_MAIN.map(([id]) => id));
-    expect(
-      failing.map((outcome) => [outcome.id, outcome.observed]),
-      "TODO(#2545): each listed claim fails with exactly the regression observed on main"
-    ).toEqual(FAILING_ON_CURRENT_MAIN.map(([id, observed]) => [id, observed]));
+    expect(failing, "#2545 claims that do not hold").toEqual([]);
   }
 }
 
@@ -184,6 +147,10 @@ function quoteOf(eventId: string, senderLabel: string) {
 function replyItem(eventId: string, index: number, quotedEventId: string, senderLabel: string) {
   return {
     ...(layoutBudgetItem(eventId, index) as Record<string, unknown>),
+    sender_avatar: {
+      mxc_uri: "mxc://example.invalid/row-avatar",
+      thumbnail: { kind: "ready", source_ref: THUMBNAIL_URL, width: 1, height: 1, mime_type: "image/gif" }
+    },
     body: `Lifetime reply ${index}`,
     in_reply_to_event_id: quotedEventId,
     reply_quote: quoteOf(quotedEventId, senderLabel)
@@ -492,7 +459,12 @@ async function capturedRemovalFrames(page: Page): Promise<RemovalFrame[]> {
     await page.evaluate(() => window.__resourceLedger.unobservedRemovals()),
     "the ledger observed the removal of every watched row"
   ).toBe(0);
-  const frames = await page.evaluate(() => window.__resourceLedger.removalFrames());
+  const frames = await page.evaluate(() => {
+    const frames = window.__resourceLedger.removalFrames();
+    // Drop the probe's own strong references before testing collection.
+    window.__resourceLedger.watchRemoval([]);
+    return frames;
+  });
   expect(
     frames.filter((frame) => !frame.traced),
     "no callback pending at removal was queued before tracing began"
@@ -603,6 +575,8 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
     // Transition 1: the first reply leaves the viewport but stays mounted,
     // and the mounted range is the same before and after the scroll.
     // ---------------------------------------------------------------------
+    const firstAvatar = page.locator(`[data-item-id="${REPLY_FIRST_ID}"] .avatar-content img`);
+    await expect(firstAvatar).toHaveCount(1);
     const mountedBefore = await mountedRowIds(page);
     await scrollRowBelowViewport(page, REPLY_FIRST_ID);
     expect(await rowViewport(page, REPLY_FIRST_ID), "first reply is in overscan").toEqual({
@@ -613,6 +587,8 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       mounted: true,
       inViewport: true
     });
+    await claims.check("overscan releases cached sender avatar", await firstAvatar.count(),
+      () => expect(firstAvatar).toHaveCount(0, { timeout: 1500 }));
     const mountedAfter = await mountedRowIds(page);
     console.log(
       `lifetime_2545 transition=1 mounted_before=${mountedBefore.length}` +
@@ -767,13 +743,9 @@ test.describe("#2545 timeline resource lifetimes within one room", () => {
       `lifetime_2545 transition=3 surviving_row_elements=${survivors.length}/${remembered}` +
         ` sample=${JSON.stringify(survivors.slice(0, 8))}`
     );
-    const survivorObservation =
-      survivors.length === remembered
-        ? EVERY_REMEMBERED_ELEMENT
-        : `${survivors.length} of ${remembered}`;
     await claims.check(
       "transition 3: no element of the removed rows survives GC",
-      survivorObservation,
+      survivors.length,
       () => expect(survivors).toEqual([])
     );
 

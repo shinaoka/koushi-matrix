@@ -423,6 +423,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         thread_root: None,
         thread_summary: None,
         media: Some(TimelineMedia {
+            source_revision: 0,
             kind: TimelineMediaKind::Image,
             filename: "fixture.png".to_owned(),
             source: TimelineMediaSource {
@@ -494,6 +495,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         thread_root: Some("$md1".to_owned()),
         thread_summary: None,
         media: Some(TimelineMedia {
+            source_revision: 0,
             kind: TimelineMediaKind::File,
             filename: "plan.md".to_owned(),
             source: TimelineMediaSource {
@@ -900,6 +902,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         media_initial["event"]["InitialItems"]["items"][0]["media"],
         json!({
                 "kind": "Image",
+                "source_revision": 0,
                 "filename": "fixture.png",
                 "source": {
                     "mxc_uri": "mxc://example.test/media",

@@ -2880,6 +2880,7 @@ export interface TimelinePaneState {
   media_gallery: TimelineMediaGalleryItem[];
   /** #1969: whether the room media browser can page further back. */
   media_gallery_pagination: MediaGalleryPagination;
+  display_media?: Record<string, TimelineMediaDownloadState>;
   media_downloads: Record<string, TimelineMediaDownloadState>;
   reply_quote_thumbnails: Record<string, TimelineMediaDownloadState>;
   continuity: TimelineContinuityState;

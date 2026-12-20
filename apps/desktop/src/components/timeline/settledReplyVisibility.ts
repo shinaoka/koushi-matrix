@@ -8,11 +8,12 @@ export function observeSettledReplyEnds(root: HTMLElement, report: (ids: string[
   const inactive = { dispose() {}, refresh() {} };
   if (typeof IntersectionObserver === "undefined") return inactive;
   const visible = new Map<HTMLElement, { since?: number; reported: boolean }>();
+  let disposed = false;
   let timer: number | undefined;
   const foreground = () => document.visibilityState === "visible" && document.hasFocus();
 
   function schedule() {
-    if (timer === undefined && visible.size && foreground()) {
+    if (!disposed && timer === undefined && visible.size && foreground()) {
       timer = window.setTimeout(sample, SAMPLE_MS);
     }
   }
@@ -26,6 +27,7 @@ export function observeSettledReplyEnds(root: HTMLElement, report: (ids: string[
     schedule();
   }
   function update(entries: IntersectionObserverEntry[]) {
+    if (disposed) return;
     for (const entry of entries) {
       const node = entry.target as HTMLElement;
       if (entry.isIntersecting && entry.intersectionRatio === 1 && root.contains(node)) {
@@ -45,7 +47,11 @@ export function observeSettledReplyEnds(root: HTMLElement, report: (ids: string[
     const now = performance.now();
     const ready: HTMLElement[] = [];
     for (const [node, state] of visible) {
-      if (state.reported || !root.contains(node)) continue;
+      if (!root.contains(node)) {
+        visible.delete(node);
+        continue;
+      }
+      if (state.reported) continue;
       const box = node.getBoundingClientRect();
       const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
       if (!hit || !node.closest("article")?.contains(hit)) {
@@ -91,6 +97,8 @@ export function observeSettledReplyEnds(root: HTMLElement, report: (ids: string[
       schedule();
     },
     dispose() {
+      disposed = true;
+      visible.clear();
       window.clearTimeout(timer);
       observer.disconnect();
       mounts.disconnect();

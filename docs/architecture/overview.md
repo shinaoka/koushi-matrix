@@ -2440,13 +2440,14 @@ Repeated Core evaluations with the same coarse signature are deduplicated.
 
 ### Timeline Resource Lifetime (#2545)
 
-Status: partially implemented. Stage 3 of #2545 implements the Core ledger and
-stage 4 wires it through typed IPC to the timeline: reply-quote thumbnails
-follow the measured visible slots and are released with their last grant (see
-[Display media demand and release](state-machine.md#display-media-demand-and-release-2545)).
-The other slot kinds keep their interim paths, and the current code is still
-known to differ elsewhere (request and diagnostic sets span scrolls, the height
-cache retains item references).
+The account display ledger owns timeline row requests for inline media,
+file previews, quote thumbnails, sender and receipt avatars and link images.
+The renderer derives one replacement set from measured, mounted rows.
+The last consumer releases the job, publication and display pin. Explicit
+viewer and save operations retain their own holds. See
+[Display media demand and release](state-machine.md#display-media-demand-and-release-2545).
+Row heights and modal focus restoration use weak references. Download
+diagnostics count distinct events in the current projection.
 The cause of the reported macOS memory growth remains open; this section
 defines resource ownership, not a WebKit memory fix. Graphics measurements are
 tracked separately in #2531.

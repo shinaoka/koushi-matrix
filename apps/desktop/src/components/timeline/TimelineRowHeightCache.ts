@@ -15,7 +15,7 @@ import { measuredItemHeight } from "./TimelineViewportVirtualization";
  * wheeling through history therefore measured rows and discarded the result, so
  * the spacer above kept estimates and every remount moved the reader.
  *
- * The entry keeps the item it was measured on, the list width and a font epoch:
+ * The entry weakly references the item it was measured on, the list width and a font epoch:
  * an entry that no longer matches any of those is *stale*. A stale entry is
  * still returned — an old height is a better estimate than 72 px — and the next
  * mount re-measures it. That is exactly main's behaviour for a row that was
@@ -94,7 +94,7 @@ export const TIMELINE_ROW_HEIGHT_CACHE_MAX_ENTRIES = 4096;
 
 interface Entry {
   height: number;
-  item: TimelineItem;
+  item: WeakRef<TimelineItem>;
   width: number;
   fontEpoch: number;
 }
@@ -126,7 +126,7 @@ export class TimelineRowHeightCache {
     const entry = this.entries.get(row.row_id);
     return (
       entry !== undefined &&
-      entry.item === row.item &&
+      entry.item.deref() === row.item &&
       entry.width === this.width &&
       entry.fontEpoch === fontEpoch
     );
@@ -158,7 +158,7 @@ export class TimelineRowHeightCache {
     this.entries.delete(row.row_id);
     this.entries.set(row.row_id, {
       height: changed ? rounded : previous.height,
-      item: row.item,
+      item: new WeakRef(row.item),
       width,
       fontEpoch
     });

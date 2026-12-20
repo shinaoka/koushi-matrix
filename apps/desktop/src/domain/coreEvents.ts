@@ -216,6 +216,7 @@ export interface MarkdownDocumentVersion {
 }
 
 export interface TimelineMedia {
+  source_revision?: number;
   kind: TimelineMediaKind;
   filename: string;
   source: TimelineMediaSource;

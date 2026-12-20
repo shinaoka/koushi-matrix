@@ -256,6 +256,7 @@ pub(super) fn timeline_media_item(
     item.sender_label = sender_label.map(ToOwned::to_owned);
     item.timestamp_ms = Some(timestamp_ms);
     item.media = Some(TimelineMedia {
+        source_revision: 0,
         kind,
         filename: filename.to_owned(),
         source: TimelineMediaSource {

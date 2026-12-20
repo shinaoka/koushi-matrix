@@ -728,6 +728,7 @@ fn timeline_item_serializes_media_metadata_without_encryption_secrets() {
         thread_root: None,
         thread_summary: None,
         media: Some(TimelineMedia {
+            source_revision: 0,
             kind: koushi_protocol::event::TimelineMediaKind::Image,
             filename: "synthetic-image.png".to_owned(),
             source: TimelineMediaSource {
@@ -777,6 +778,7 @@ fn timeline_item_serializes_media_metadata_without_encryption_secrets() {
         value["media"],
         json!({
                 "kind": "Image",
+                "source_revision": 0,
                 "filename": "synthetic-image.png",
                 "source": {
                     "mxc_uri": "mxc://example.invalid/media",

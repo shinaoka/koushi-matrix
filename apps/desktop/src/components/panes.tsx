@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -88,7 +87,6 @@ import { ImeSafeForm, ImeTextField } from "./ImeTextControl";
 import { useStableEvent } from "./useStableEvent";
 import { useTimelineStoreContext } from "./timelineStoreContext";
 import { composerReplyQuote } from "../domain/composerReplyQuote";
-import { replyQuoteHasThumbnail } from "./timeline/ReplyQuoteThumbnail";
 import { touchpadScrollResamplingEnabled } from "./timeline/touchpadScrollResampler";
 import { uiDateTimeFormat, uiNumberFormat } from "../domain/intlFormatCache";
 
@@ -966,6 +964,7 @@ export function TimelinePane({
     ]
   );
   const timelineStoreContext = useTimelineStoreContext();
+  const [composerGrant, setComposerGrant] = useState<string | null>(null);
   const composerReplyQuoteValue = useMemo(
     () =>
       composerMode.kind === "reply"
@@ -1077,35 +1076,6 @@ export function TimelinePane({
   const onOpenContextMenuStable = useStableEvent(onOpenContextMenu);
   const onOpenThreadStable = useStableEvent(onOpenThread);
   const onRedactMessageStable = useStableEvent(onRedactMessage);
-  useEffect(() => {
-    const quote = composerReplyQuoteValue;
-    if (
-      !quote ||
-      !timelineTransport ||
-      !timelineRoomId ||
-      !replyQuoteHasThumbnail(quote)
-    ) {
-      return;
-    }
-    const state =
-      snapshot.state.ui.timeline.reply_quote_thumbnails?.[quote.event_id];
-    if (
-      state?.kind === "ready" ||
-      state?.kind === "pending" ||
-      state?.kind === "failed"
-    ) {
-      return;
-    }
-    void timelineTransport
-      .requestReplyQuoteThumbnail?.(timelineRoomId, quote.event_id, timelineKey ?? undefined)
-      .catch(() => undefined);
-  }, [
-    composerReplyQuoteValue,
-    snapshot.state.ui.timeline.reply_quote_thumbnails,
-    timelineKey,
-    timelineRoomId,
-    timelineTransport
-  ]);
   const onReplyStable = useStableEvent(onReply);
   const onOpenMatrixTargetStable = useStableEvent(
     // A pane without in-app navigation must leave matrix.to links external,
@@ -1368,6 +1338,8 @@ export function TimelinePane({
               onRequestHistoryKeys={onRequestHistoryKeys}
               historyKeyRecovery={snapshot.state.domain.room_management.history_keys?.[timelineRoomId]}
               timelineKey={timelineKey!}
+              composerQuote={composerReplyQuoteValue}
+              onComposerGrant={setComposerGrant}
               accountTabId={accountTabId}
               isAnchored={Boolean(mainTimelineAnchorEventId)}
               inPlaceTarget={inPlaceTarget}
@@ -1412,6 +1384,7 @@ export function TimelinePane({
               mediaDownloads={mediaDownloads}
               mediaGallery={mediaGallery}
               onLoadOlderMedia={viewerLoadOlderMedia}
+              displayMedia={snapshot.state.ui.timeline.display_media}
               replyQuoteThumbnails={
                 snapshot.state.ui.timeline.reply_quote_thumbnails ?? {}
               }
@@ -1521,7 +1494,7 @@ export function TimelinePane({
         onCancelReply={onCancelReplyStable}
         replyQuote={composerReplyQuoteValue}
         replyQuoteThumbnail={
-          composerReplyQuoteValue
+          composerReplyQuoteValue && (!timelineTransport?.displayDemand || composerGrant === composerReplyQuoteValue.event_id)
             ? snapshot.state.ui.timeline.reply_quote_thumbnails?.[
                 composerReplyQuoteValue.event_id
               ]

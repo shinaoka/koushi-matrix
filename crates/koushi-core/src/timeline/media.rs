@@ -35,6 +35,8 @@ use super::item_projection::{
 use super::media_cache_budget;
 // END GENERATED SIBLING IMPORTS
 
+mod display;
+
 const MEDIA_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
@@ -86,18 +88,18 @@ impl MediaCachePins {
         pins.push(pin);
     }
 
-    /// Release every hold of an event whose media metadata is gone.
-    pub(super) fn retain_events(&mut self, media_sources: &HashMap<String, PrivateMediaEntry>) {
-        self.by_event
-            .retain(|event_id, _| media_sources.contains_key(event_id));
-    }
-
     /// Release every reply-quote hold whose quoted event no resident row
     /// quotes anymore (#2509 review round 2): a quote preview is consumed by
     /// the rows that reply to it, so its pin lives exactly as long as one of
     /// them is in the window, and quote churn cannot grow the protected set.
     pub(super) fn retain_quoted_by(&mut self, resident_items: &[TimelineItem]) {
-        let quoted = quoted_event_ids(resident_items);
+        let mut quoted = quoted_event_ids(resident_items);
+        // A composer quotes the target directly, without a reply row.
+        // Release from the ledger still clears the pin immediately.
+        quoted.extend(resident_items.iter().filter_map(|item| match &item.id {
+            TimelineItemId::Event { event_id } if item.media.is_some() => Some(event_id.as_str()),
+            _ => None,
+        }));
         self.by_event
             .retain(|event_id, _| quoted.contains(event_id.as_str()));
     }
@@ -1136,16 +1138,28 @@ impl TimelineActor {
     /// it starts, is cancelled and when the quote's state is released.
     pub(super) async fn handle_display_executor(
         &mut self,
-        command: crate::display_demand_service::QuoteExecutorCommand,
+        command: crate::display_demand_service::DisplayExecutorCommand,
     ) {
-        use crate::display_demand_service::QuoteExecutorCommand;
+        use crate::display_demand_service::DisplayExecutorCommand;
         // Internal requests carry no renderer request identity.
         let request_id = RequestId {
             connection_id: koushi_protocol::ids::RuntimeConnectionId(0),
             sequence: 0,
         };
         match command {
-            QuoteExecutorCommand::Start {
+            DisplayExecutorCommand::Fetch { work, ticket, .. } => {
+                self.start_display_job(work, ticket)
+            }
+            DisplayExecutorCommand::Stop { job, .. } => {
+                if let Some(task) = self.display_jobs.remove(&job) {
+                    task.abort();
+                    let _ = task.await;
+                }
+            }
+            DisplayExecutorCommand::ReplaceMedia { .. } => {
+                unreachable!("the account publishes display state")
+            }
+            DisplayExecutorCommand::Start {
                 quoted_event_id,
                 ticket,
                 ..
@@ -1160,7 +1174,7 @@ impl TimelineActor {
                 self.handle_request_reply_quote_thumbnail(request_id, quoted_event_id)
                     .await;
             }
-            QuoteExecutorCommand::Cancel {
+            DisplayExecutorCommand::Cancel {
                 quoted_event_id,
                 job,
                 ..
@@ -1196,13 +1210,13 @@ impl TimelineActor {
                 }
                 ticket.complete(crate::display_demand::TaskOutcome::Cancelled);
             }
-            QuoteExecutorCommand::Republish {
+            DisplayExecutorCommand::Republish {
                 quoted_event_id, ..
             } => {
                 self.handle_request_reply_quote_thumbnail(request_id, quoted_event_id)
                     .await;
             }
-            QuoteExecutorCommand::Release {
+            DisplayExecutorCommand::Release {
                 quoted_event_id, ..
             } => {
                 // The ledger sends a retiring job's `Cancel` before its
@@ -1213,8 +1227,7 @@ impl TimelineActor {
                 // completion or at the `Cancel` that removes it, so the fence
                 // does not depend on cancellability (#2545 stage 5).
                 //
-                // A consumer outside the ledger (the composer's staged quote,
-                // the thread panel) keeps the state it requested through this
+                // A compatibility transport without a display port keeps the state it requested through this
                 // release only while a resident row still quotes the event.
                 // Its request is consumed here: if no resident row quotes the
                 // event right now (e.g. the projection batch evicted the last
@@ -1486,6 +1499,15 @@ impl TimelineActor {
         self.media_download_tasks.remove(&event_id);
         match outcome {
             MediaDownloadOutcome::Ready(ready) => {
+                // Only the IPC handoff needs a new residency window. Display
+                // grants and direct readers keep the worker's pin instead.
+                let path = ready.path.clone();
+                let _ = crate::executor::spawn_blocking(move || {
+                    if let Ok(file) = std::fs::File::open(path) {
+                        let _ = file.set_modified(std::time::SystemTime::now());
+                    }
+                })
+                .await;
                 self.emit(CoreEvent::Timeline(TimelineEvent::MediaDownloadCompleted {
                     request_id,
                     key: self.key.clone(),
@@ -1496,7 +1518,9 @@ impl TimelineActor {
                     width: ready.width,
                     height: ready.height,
                 }));
-                self.media_cache_pins.hold(&event_id, ready.pin);
+                // Keep the handoff pin through publication. Players, viewers
+                // and saves own independent leases from here.
+                let _handoff = ready.pin;
                 self.emit_action_reliable(AppAction::MediaDownloadUpdated {
                     room_id: self.key.room_id().to_owned(),
                     event_id: event_id.clone(),
@@ -1512,9 +1536,6 @@ impl TimelineActor {
         // reconciliation keeps in-flight entries, so completion releases the
         // metadata once nothing needs it anymore.
         release_removed_media_source(&mut self.media_sources, &self.navigation_items, &event_id);
-        if !self.media_sources.contains_key(&event_id) {
-            self.media_cache_pins.release_event(&event_id);
-        }
     }
     async fn emit_media_download_current_state(&self, request_id: RequestId, event_id: &str) {
         let total = self

@@ -45,8 +45,10 @@ it("reports only the reply still visible after scrolling settles, and stops on d
   notify([{ target: oldReply, intersectionRatio: 0, isIntersecting: false }]);
   vi.advanceTimersByTime(300);
   expect(report.mock.calls).toEqual([[["new"]]]);
-  root.dispatchEvent(new Event("scroll"));
   stop.dispose();
+  // A notification already queued before disconnect must not re-arm sampling.
+  notify([{ target: newReply, intersectionRatio: 1, isIntersecting: true }]);
+  stop.refresh();
   vi.advanceTimersByTime(1000);
   expect(report).toHaveBeenCalledTimes(1);
 });

@@ -26,8 +26,8 @@
 //!   pass decides and removes each candidate under the pin registry lock, so a
 //!   hit on an entry older than the residency window is never the victim of
 //!   another download's pass between handoff and the consumer opening it. The
-//!   timeline actor holds the pin while the event is resident (the row, its
-//!   player or `Save` can still resolve the ref) and the direct-attachment
+//!   display service holds it through the last grant. A player, viewer or
+//!   save takes its own lease, and the direct-attachment
 //!   caller holds it inside the [`FetchedAttachment`](crate::FetchedAttachment)
 //!   it receives.
 //! * **staging files** (`*.part`). Each write attempt stages into its own

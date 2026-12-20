@@ -311,7 +311,7 @@ async fn remove_rejected_avatar_source(
     );
 }
 
-pub(super) async fn download_avatar_thumbnail(
+pub(crate) async fn download_avatar_thumbnail(
     session: &MatrixClientSession,
     mxc_uri: &str,
 ) -> Result<AvatarThumbnailState, AvatarThumbnailFailureKind> {

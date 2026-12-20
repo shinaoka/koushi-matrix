@@ -31,6 +31,7 @@ mod image_packs_tests;
 mod local_data_cleanup;
 mod own_sessions;
 mod profile;
+pub(crate) use profile::download_avatar_thumbnail;
 #[cfg(test)]
 mod profile_tests;
 mod recovery_backup;

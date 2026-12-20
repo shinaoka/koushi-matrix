@@ -215,7 +215,7 @@ pub(crate) enum AccountMessage {
         completed: oneshot::Sender<crate::room::HistoryKeyRecoveryDiagnostics>,
     },
     /// #2545 stage 4: display demand tasks, forwarded to the timeline manager.
-    DisplayExecutor(Vec<crate::display_demand_service::QuoteExecutorCommand>),
+    DisplayExecutor(Vec<crate::display_demand_service::DisplayExecutorCommand>),
     ReadReceiptWindow {
         source: koushi_protocol::view::ReceiptSourceRef,
         start: u64,
@@ -982,7 +982,7 @@ pub struct AccountActorHandle {
 }
 
 impl crate::display_demand_service::DisplayExecutorPort for AccountActorHandle {
-    async fn dispatch(&self, commands: Vec<crate::display_demand_service::QuoteExecutorCommand>) {
+    async fn dispatch(&self, commands: Vec<crate::display_demand_service::DisplayExecutorCommand>) {
         let _ = self.send(AccountMessage::DisplayExecutor(commands)).await;
     }
 }
@@ -2252,11 +2252,25 @@ impl AccountActor {
                     }
                 }
                 AccountMessage::DisplayExecutor(commands) => {
-                    let _ = Box::pin(
-                        self.timeline_manager
-                            .send(crate::timeline::TimelineMessage::DisplayExecutor(commands)),
-                    )
-                    .await;
+                    let mut jobs = Vec::new();
+                    for command in commands {
+                        match command {
+                            crate::display_demand_service::DisplayExecutorCommand::ReplaceMedia { key, entries } => {
+                                self.send_actions(vec![AppAction::DisplayMediaReplaced {
+                                    room_id: key.room_id().to_owned(),
+                                    entries,
+                                }]).await;
+                            }
+                            job => jobs.push(job),
+                        }
+                    }
+                    if !jobs.is_empty() {
+                        let _ = Box::pin(
+                            self.timeline_manager
+                                .send(crate::timeline::TimelineMessage::DisplayExecutor(jobs)),
+                        )
+                        .await;
+                    }
                 }
                 AccountMessage::ReadReceiptWindow {
                     source,

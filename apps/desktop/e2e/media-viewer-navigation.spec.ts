@@ -137,6 +137,9 @@ async function seedRoomImages(page: Page, ready: number[] = [0, 1, 2]): Promise<
             ...snapshot.state.ui.timeline,
             media_gallery: mediaGallery,
             media_gallery_pagination: "idle",
+            display_media: Object.fromEntries(
+              Object.entries(mediaDownloads).map(([id, state]) => [`${id}:0`, state])
+            ),
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             media_downloads: mediaDownloads as any
           }
@@ -172,6 +175,8 @@ async function openFirstImageFromTimeline(
   await seedTimelineItems(page, IMAGES.map((_, index) => timelineItem(index)));
   await seedRoomImages(page, ready);
   const row = page.locator(`[data-event-id="${eventIdOf(0)}"]`);
+  // Overscan rows have no image button until they enter the viewport.
+  await row.scrollIntoViewIfNeeded();
   await row.getByRole("button", { name: t("timeline.mediaOpenFile") }).click();
   const viewer = page.getByRole("dialog", { name: t("mediaGallery.viewerTitle") });
   await expect(viewer).toBeVisible();

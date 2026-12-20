@@ -1,3 +1,4 @@
+import { currentDisplayEntries } from "./support/displayDemand";
 import { expect, test } from "@playwright/test";
 
 import { t } from "../src/i18n/messages";
@@ -161,20 +162,13 @@ test("a timeline sender avatar renders after a Rust profile thumbnail update", a
   const firstRow = page.locator('[data-event-id="$headless-avatar-a:example.invalid"]');
   const secondRow = page.locator('[data-event-id="$headless-avatar-b:example.invalid"]');
 
-  await expect
-    .poll(async () =>
-      page.evaluate(() =>
-        window.__harness
-          .invocationsOf("download_avatar_thumbnail")
-          .map((invocation) => invocation.args.mxcUri)
-      )
-    )
-    .toEqual(
-      expect.arrayContaining([
-        "mxc://example.invalid/headless-avatar-a",
-        "mxc://example.invalid/headless-avatar-b"
-      ])
-    );
+  await expect.poll(async () => (await currentDisplayEntries(page))
+    .filter(({ purpose }) => purpose === "avatar")
+    .map(({ source_event_id }) => source_event_id)
+  ).toEqual(expect.arrayContaining([
+    "avatar:mxc://example.invalid/headless-avatar-a",
+    "avatar:mxc://example.invalid/headless-avatar-b"
+  ]));
 
   await expect(firstRow.getByText("Avatar headless row A")).toBeVisible();
   await expect(secondRow.getByText("Avatar headless row B")).toBeVisible();

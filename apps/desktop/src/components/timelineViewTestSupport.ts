@@ -141,7 +141,7 @@ export function baseTransport(
 
 export function mockTimelineRects(
   rects: Record<string, { top: number; height: number }>,
-  container: { top?: number; height?: number } = {},
+  container: { top?: number; height?: number; rowHeight?: number } = {},
   scrollContainerRef?: { current: HTMLElement | null }
 ) {
   return vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -161,7 +161,7 @@ export function mockTimelineRects(
     const height =
       testId === "timeline-view"
         ? container.height ?? 600
-        : rects[eventId ?? ""]?.height ?? 0;
+        : rects[eventId ?? ""]?.height ?? (this.hasAttribute("data-frame-item-id") ? container.rowHeight ?? 0 : 0);
     const bottom = top + height;
     return {
       x: 0,
@@ -184,9 +184,10 @@ export function mockTimelineRects(
  */
 export function mockMeasuredViewport(
   rects: Record<string, { top: number; height: number }>,
-  height = 600
+  height = 600,
+  rowHeight = 0
 ) {
-  mockTimelineRects(rects, { top: 0, height });
+  mockTimelineRects(rects, { top: 0, height, rowHeight });
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (
     this: HTMLElement
   ) {

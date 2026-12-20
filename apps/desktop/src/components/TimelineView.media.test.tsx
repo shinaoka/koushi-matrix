@@ -1,8 +1,10 @@
+import { fakePort } from "./timeline/fakeDisplayDemandPort.testSupport";
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { EntityAvatar } from "./Shell";
 import { openExternalHttpUrl } from "../backend/linkMediaRuntime";
 
 vi.mock("../backend/linkMediaRuntime", async (importOriginal) => ({
@@ -19,6 +21,7 @@ import {
   fileMessage,
   imageMessage,
   message,
+  mockMeasuredViewport,
   mockTimelineRects
 } from "./timelineViewTestSupport";
 import {
@@ -57,6 +60,8 @@ class MockIntersectionObserver {
 }
 
 beforeEach(() => {
+  // Give the small fixtures real row heights. Scroll tests override the geometry.
+  mockMeasuredViewport({}, 600, 72);
   MockIntersectionObserver.instances = [];
   vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
 });
@@ -107,7 +112,7 @@ describe("TimelineView", () => {
       }
     });
 
-    render(
+    const view = render(
       <TimelineView
         timelineKey={KEY}
         roomId="!room:example.invalid"
@@ -136,6 +141,23 @@ describe("TimelineView", () => {
         "$encrypted-image"
       );
     });
+    // A Core failure ends this attempt. A pending update must not clear
+    // the dispatch latch and create an automatic retry loop.
+    for (const state of [
+      { kind: "pending", progress: null },
+      { kind: "failed", failure_kind: "network" }
+    ] as const) {
+      view.rerender(
+        <TimelineView
+          timelineKey={KEY}
+          roomId="!room:example.invalid"
+          transport={transport}
+          onReply={vi.fn()}
+          mediaDownloads={{ "$encrypted-image": state }}
+        />
+      );
+    }
+    expect(downloadMedia).toHaveBeenCalledTimes(1);
   });
 
   // #2096: the timeline owns the one auto-fetch policy, so a text file small
@@ -191,6 +213,52 @@ describe("TimelineView", () => {
     });
 
     await waitFor(() => expect(readMediaBytes).toHaveBeenCalledWith(sourceRef));
+  });
+
+  it("routes automatic previews through the pane demand set", async () => {
+    let emit: (payload: CoreEventPayload) => void = () => undefined;
+    const downloadMedia = vi.fn(async (_roomId: string, _eventId: string) => undefined);
+    const { port, calls } = fakePort();
+    const transport = baseTransport({
+      displayDemand: port,
+      downloadMedia,
+      listenCoreEvents(nextListener) {
+        emit = nextListener;
+        return () => undefined;
+      }
+    });
+
+    render(
+      <TimelineView
+        timelineKey={KEY}
+        roomId="!room:example.invalid"
+        transport={transport}
+        onReply={vi.fn()}
+      />
+    );
+
+    act(() => {
+      emit({
+        kind: "Timeline",
+        event: {
+          InitialItems: {
+            request_id: null,
+            key: KEY,
+            generation: 1,
+            items: [
+              { ...fileMessage("$small-log"), media: { ...fileMessage("$small-log").media!, filename: "server.log", mimetype: "text/plain", size: 2048 } },
+              { ...fileMessage("$large-log"), media: { ...fileMessage("$large-log").media!, filename: "dump.log", mimetype: "text/plain", size: 256 * 1024 + 1 } },
+              { ...fileMessage("$voice"), media: { ...fileMessage("$voice").media!, filename: "voice.mp3", mimetype: "audio/mpeg", size: 64_000 } }
+            ]
+          }
+        }
+      });
+    });
+
+    await waitFor(() => expect(calls.replaces.at(-1)?.entries).toContainEqual(
+      expect.objectContaining({ purpose: "filePreview", source_event_id: "$small-log" })
+    ));
+    expect(downloadMedia).not.toHaveBeenCalled();
   });
 
   it("auto-fetches only the text attachment a card can preview", async () => {
@@ -1110,6 +1178,17 @@ describe("TimelineView", () => {
     expect(mountedWhenRequested).not.toContain("$avatar-window-0");
   });
 
+  it("ignores a late intersection after a row releases its avatar", () => {
+    const request = vi.fn();
+    const props = { className: "avatar", fallback: "A", onRequestAvatarThumbnail: request };
+    const avatar = { mxc_uri: "mxc://example.invalid/a", thumbnail: { kind: "notRequested" as const } };
+    const view = render(<EntityAvatar {...props} avatar={avatar} />);
+    const observer = MockIntersectionObserver.instances[0]!;
+    view.rerender(<EntityAvatar {...props} avatar={null} />);
+    observer.trigger();
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("requests profile avatar thumbnails when the timeline item has no sender avatar", async () => {
     let emit: (payload: CoreEventPayload) => void = () => undefined;
     const downloadAvatarThumbnail = vi.fn(async () => undefined);
@@ -1641,6 +1720,6 @@ describe("TimelineView", () => {
       expect(mountedEventIds).toContain(eventId);
     }
     expect(requestedEventIds).not.toContain("$preview-window-0");
-    expect(requestedEventIds.length).toBeLessThan(items.length);
+    expect(requestedEventIds.length).toBeLessThanOrEqual(Math.ceil(600 / 72));
   });
 });

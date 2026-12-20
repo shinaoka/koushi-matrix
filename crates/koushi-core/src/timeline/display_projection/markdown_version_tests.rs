@@ -24,6 +24,7 @@ fn file_attachment(
     item.timestamp_ms = Some(ts);
     item.thread_root = thread_root.map(ToOwned::to_owned);
     item.media = Some(TimelineMedia {
+        source_revision: 0,
         kind: TimelineMediaKind::File,
         filename: filename.to_owned(),
         source: TimelineMediaSource {

@@ -218,17 +218,6 @@ export function virtualRangeEquals(
   );
 }
 
-export function timelineItemIndexRangeEquals(
-  left: TimelineItemIndexRange,
-  right: TimelineItemIndexRange
-): boolean {
-  return left.startIndex === right.startIndex && left.endIndex === right.endIndex;
-}
-
-export function timelineItemIndexInRange(index: number, range: TimelineItemIndexRange): boolean {
-  return index >= range.startIndex && index < range.endIndex;
-}
-
 export function timelineVisibleBounds(metrics: TimelineViewportMetrics): {
   relativeScrollTop: number;
   viewportHeight: number;
@@ -237,36 +226,6 @@ export function timelineVisibleBounds(metrics: TimelineViewportMetrics): {
     relativeScrollTop: Math.max(0, metrics.scrollTop - metrics.listOffsetTop),
     viewportHeight: metrics.clientHeight || 600
   };
-}
-
-export function calculateTimelineItemIndexRange({
-  visibleItemsLength,
-  metrics,
-  model,
-  overscanItems
-}: {
-  visibleItemsLength: number;
-  metrics: TimelineViewportMetrics;
-  model: TimelineHeightModel;
-  overscanItems: number;
-}): TimelineItemIndexRange {
-  if (visibleItemsLength <= 0) {
-    return EMPTY_TIMELINE_ITEM_INDEX_RANGE;
-  }
-
-  const { relativeScrollTop, viewportHeight } = timelineVisibleBounds(metrics);
-  const firstVisibleIndex = timelineIndexAtOffset(model.offsets, relativeScrollTop);
-  const lastVisibleIndex = timelineIndexAtOffset(
-    model.offsets,
-    relativeScrollTop + viewportHeight
-  );
-  const startIndex = Math.max(0, firstVisibleIndex - overscanItems);
-  const endIndex = Math.min(
-    visibleItemsLength,
-    Math.max(startIndex + 1, lastVisibleIndex + overscanItems + 1)
-  );
-
-  return { startIndex, endIndex };
 }
 
 /**

@@ -2507,6 +2507,7 @@ fn timeline_and_thread_actions_are_ignored_without_ready_session() {
             staged_uploads: Vec::new(),
             media_gallery: Vec::new(),
             media_gallery_pagination: Default::default(),
+            display_media: Default::default(),
             media_downloads: Default::default(),
             reply_quote_thumbnails: Default::default(),
             continuity: Default::default(),
@@ -3125,4 +3126,42 @@ fn thread_reply_target_is_ignored_while_the_thread_is_opening() {
         },
     );
     assert_eq!(open_thread_composer(&state).mode, ComposerMode::Plain);
+}
+
+#[test]
+fn display_release_is_room_guarded_and_preserves_explicit_downloads() {
+    use koushi_state::TimelineMediaDownloadState as Download;
+    let mut state = AppState {
+        session: SessionState::Ready(session_info()),
+        ..Default::default()
+    };
+    let room = "!display:example.invalid";
+    state.timeline.room_id = Some(room.into());
+    let ready = Download::Ready {
+        source_ref: "synthetic-ref".into(),
+        width: None,
+        height: None,
+        mime_type: None,
+    };
+    state
+        .timeline
+        .media_downloads
+        .insert("$file".into(), ready.clone());
+    let replace = |room_id: &str, entries| AppAction::DisplayMediaReplaced {
+        room_id: room_id.into(),
+        entries,
+    };
+    reduce(
+        &mut state,
+        replace(room, [("$file:1".into(), ready)].into()),
+    );
+    assert_eq!(state.timeline.display_media.len(), 1);
+    reduce(
+        &mut state,
+        replace("!other:example.invalid", Default::default()),
+    );
+    assert_eq!(state.timeline.display_media.len(), 1);
+    reduce(&mut state, replace(room, Default::default()));
+    assert!(state.timeline.display_media.is_empty());
+    assert_eq!(state.timeline.media_downloads.len(), 1);
 }
