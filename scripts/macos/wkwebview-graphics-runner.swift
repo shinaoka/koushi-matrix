@@ -151,7 +151,7 @@ let DOM_PROBE_JS = """
 """
 
 @available(macOS 14.0, *)
-final class FramePacingSampler: NSObject {
+final class DisplayLinkCadenceSampler: NSObject {
     private weak var view: NSView?
     private var link: CADisplayLink?
     private var timestamps: [Double] = []
@@ -165,12 +165,12 @@ final class FramePacingSampler: NSObject {
         timestamps = []
         startedAt = CACurrentMediaTime()
         guard let view = view else { return }
-        let l = view.displayLink(target: self, selector: #selector(onFrame(_:)))
+        let l = view.displayLink(target: self, selector: #selector(onDisplayLinkCallback(_:)))
         l.add(to: .main, forMode: .common)
         link = l
     }
 
-    @objc private func onFrame(_ link: CADisplayLink) {
+    @objc private func onDisplayLinkCallback(_ link: CADisplayLink) {
         timestamps.append(link.timestamp)
     }
 
@@ -189,7 +189,7 @@ final class FramePacingSampler: NSObject {
             "status": status,
             "source": "cadisplaylink",
             "duration_ms": durationMs,
-            "frame_count": timestamps.count,
+            "callback_count": timestamps.count,
             "intervals_ms": intervals
         ]
     }
@@ -202,7 +202,7 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
     var startTime = Date()
     var checkpointIndex = 0
     var startedScenario = false
-    var framePacingSampler: AnyObject?
+    var displayLinkCadenceSampler: AnyObject?
 
     init(config: RunnerConfig) {
         self.config = config
@@ -272,25 +272,25 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
         return webView.perform(sel)?.takeUnretainedValue() as? String
     }
 
-    private func beginFramePacing() {
-        if #available(macOS 14.0, *), let existing = framePacingSampler as? FramePacingSampler {
+    private func beginDisplayLinkCadence() {
+        if #available(macOS 14.0, *), let existing = displayLinkCadenceSampler as? DisplayLinkCadenceSampler {
             _ = existing.stop()
         }
-        framePacingSampler = nil
+        displayLinkCadenceSampler = nil
         if #available(macOS 14.0, *) {
             guard let webView = webView else { return }
-            let sampler = FramePacingSampler(view: webView)
+            let sampler = DisplayLinkCadenceSampler(view: webView)
             sampler.start()
-            framePacingSampler = sampler
+            displayLinkCadenceSampler = sampler
         }
     }
 
-    private func finishFramePacingJson() -> String {
+    private func finishDisplayLinkCadenceJson() -> String {
         var obj: [String: Any] = ["status": "unavailable", "source": "none"]
-        if #available(macOS 14.0, *), let sampler = framePacingSampler as? FramePacingSampler {
+        if #available(macOS 14.0, *), let sampler = displayLinkCadenceSampler as? DisplayLinkCadenceSampler {
             obj = sampler.stop()
         }
-        framePacingSampler = nil
+        displayLinkCadenceSampler = nil
         if let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
            let text = String(data: data, encoding: .utf8) {
             return text
@@ -303,7 +303,7 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
         checkpointIndex += 1
         let elapsed = Date().timeIntervalSince(startTime)
         let isoNow = ISO8601DateFormatter().string(from: Date())
-        let framePacingJson = finishFramePacingJson()
+        let displayLinkCadenceJson = finishDisplayLinkCadenceJson()
 
         webView.evaluateJavaScript(DOM_PROBE_JS) { value, _ in
             let domJsonStr = (value as? String) ?? "{}"
@@ -352,7 +352,7 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
                 "ca_layer_tree": caTree,
                 "scrolling_tree": scrollTree,
                 "dom_probe_json": domJsonStr,
-                "frame_pacing_json": framePacingJson
+                "display_link_callback_cadence_json": displayLinkCadenceJson
             ]
 
             let outFile = "\(self.config.outDir)/checkpoint-\(String(format: "%02d", idx))-\(name).json"
@@ -563,12 +563,12 @@ class GraphicsRunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDeleg
             self.runLeaveRoomAndIdlePhase()
             return
         }
-        self.beginFramePacing()
+        self.beginDisplayLinkCadence()
         let widths = config.cycleWidths.isEmpty ? [1440, 960, 1120, config.width] : config.cycleWidths
         self.runWidthChangeStep(widths: widths, idx: 0) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 self.captureCheckpoint(name: "cycle_\(cycle)_width") {
-                    self.beginFramePacing()
+                    self.beginDisplayLinkCadence()
                     self.runRoomChangeStep {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                             self.captureCheckpoint(name: "cycle_\(cycle)_room") {

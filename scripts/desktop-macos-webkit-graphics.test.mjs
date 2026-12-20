@@ -16,7 +16,7 @@ import {
   formatAttributionMarkdown,
   parseCaLayerTree,
   parseFootprintGraphicsBreakdown,
-  parseFramePacing,
+  parseDisplayLinkCadence,
   parsePsWithStartTime,
   parseScrollingTree,
   parseVmmapGraphicsSummary,
@@ -364,9 +364,9 @@ test("required sample fields contract: fails closed if any required attribution 
     );
   }
 
-  // Legacy saved reports from before #2531 omitted frame_pacing; they stay readable.
+  // Legacy saved reports from before #2531 omitted display_link_callback_cadence; they stay readable.
   const legacy = structuredClone(sample);
-  delete legacy.frame_pacing;
+  delete legacy.display_link_callback_cadence;
   assert.doesNotThrow(() => validateAttributionSample(legacy));
 });
 
@@ -659,38 +659,38 @@ test("--compare rejects cycles that exceed Node's timer limit", () => {
   );
 });
 
-test("frame pacing parser aggregates synthetic intervals and reports unavailable without input", () => {
-  const available = parseFramePacing(
+test("display-link callback cadence parser aggregates synthetic intervals and reports unavailable without input", () => {
+  const available = parseDisplayLinkCadence(
     JSON.stringify({
       status: "available",
       source: "cadisplaylink",
       duration_ms: 82,
-      frame_count: 5,
+      callback_count: 5,
       intervals_ms: [16, 16, 17, 33]
     })
   );
   assert.equal(available.status, "available");
   assert.equal(available.source, "cadisplaylink");
   assert.equal(available.interval_count, 4);
-  assert.equal(available.frame_count, 5);
+  assert.equal(available.callback_count, 5);
   assert.equal(available.mean_ms, 20.5);
   assert.equal(available.p50_ms, 16.5);
   assert.equal(available.max_ms, 33);
-  assert.equal(available.long_frame_count, 1);
-  assert.equal(available.long_frame_threshold_ms, 24.75);
-  assert.equal(available.estimated_fps, 48.78);
+  assert.equal(available.long_interval_count, 1);
+  assert.equal(available.long_interval_threshold_ms, 24.75);
+  assert.equal(available.estimated_callbacks_per_second, 48.78);
 
   for (const missing of [null, undefined, "", "not-json", { status: "unavailable" }, { status: "available", intervals_ms: [] }]) {
-    const u = parseFramePacing(missing);
+    const u = parseDisplayLinkCadence(missing);
     assert.equal(u.status, "unavailable");
     assert.equal(u.p50_ms, null);
-    assert.equal(u.long_frame_count, null);
+    assert.equal(u.long_interval_count, null);
   }
 });
 
 test("N-cycle aggregation and Markdown table render synthetic cycle samples deterministically", () => {
-  const framePacing = (intervals) =>
-    parseFramePacing({
+  const displayLinkCadence = (intervals) =>
+    parseDisplayLinkCadence({
       status: "available",
       source: "cadisplaylink",
       intervals_ms: intervals
@@ -709,7 +709,7 @@ test("N-cycle aggregation and Markdown table render synthetic cycle samples dete
       elapsedS: 10,
       sharedDirtyBytes: 20 * MIB,
       sharedReclaimableBytes: 10 * MIB,
-      patch: { frame_pacing: framePacing([16, 17, 18, 32]) }
+      patch: { display_link_callback_cadence: displayLinkCadence([16, 17, 18, 32]) }
     }),
     makeCompleteSample({
       scenario: "timeline_3000_rows",
@@ -724,7 +724,7 @@ test("N-cycle aggregation and Markdown table render synthetic cycle samples dete
       elapsedS: 20,
       sharedDirtyBytes: 28 * MIB,
       sharedReclaimableBytes: 14 * MIB,
-      patch: { frame_pacing: framePacing([16, 16, 16, 16]) }
+      patch: { display_link_callback_cadence: displayLinkCadence([16, 16, 16, 16]) }
     }),
     makeCompleteSample({
       scenario: "timeline_3000_rows",
@@ -739,7 +739,7 @@ test("N-cycle aggregation and Markdown table render synthetic cycle samples dete
       elapsedS: 30,
       sharedDirtyBytes: 32 * MIB,
       sharedReclaimableBytes: 18 * MIB,
-      patch: { frame_pacing: framePacing([16, 48, 16, 16]) }
+      patch: { display_link_callback_cadence: displayLinkCadence([16, 48, 16, 16]) }
     }),
     makeCompleteSample({
       scenario: "timeline_3000_rows",
@@ -760,9 +760,9 @@ test("N-cycle aggregation and Markdown table render synthetic cycle samples dete
   assert.equal(cycles.steps[0].iosurface_resident_bytes, 30 * MIB);
   assert.equal(cycles.steps[0].iosurface_reusable_bytes, 10 * MIB);
   assert.equal(cycles.steps[0].webcontent_graphics_bytes, 20 * MIB);
-  assert.equal(cycles.steps[0].frame_pacing.status, "available");
-  assert.equal(cycles.steps[0].frame_pacing.long_frame_count, 1);
-  assert.equal(cycles.steps[1].frame_pacing.status, "unavailable");
+  assert.equal(cycles.steps[0].display_link_callback_cadence.status, "available");
+  assert.equal(cycles.steps[0].display_link_callback_cadence.long_interval_count, 1);
+  assert.equal(cycles.steps[1].display_link_callback_cadence.status, "unavailable");
   assert.equal(cycles.steps[5].iosurface_resident_bytes, 54 * MIB);
   assert.equal(cycles.steps[5].iosurface_reusable_bytes, 20 * MIB);
   assert.equal(cycles.steps[5].webcontent_graphics_bytes, 34 * MIB);
@@ -784,27 +784,43 @@ test("N-cycle aggregation and Markdown table render synthetic cycle samples dete
     timelineSamples
   });
   assert.equal(report.cycles.cycle_count, 3);
+  assert.deepEqual(report.webkit_frame_pacing, { status: "unavailable" });
   assert.doesNotThrow(() => validateAttributionReport(report));
 
   const md = formatAttributionMarkdown(report);
   assert.doesNotThrow(() => assertPrivateDataFree(md));
+  assert.match(md, /WebKit frame pacing:\*\* unavailable/);
   assert.match(md, /\*\*Cycles \(N\):\*\* 3/);
   assert.match(md, /Width sequence per cycle:\*\* `1440 -> 960 -> 1120 -> 1280`/);
   assert.match(md, /Room sequence per cycle:\*\* `Room A -> Room B -> Room A`/);
   assert.match(md, /Revision:\*\* `abc1234`/);
   assert.match(
     md,
-    /\| Cycle \| Step \| IOSurface resident \| IOSurface reusable \| WebContent graphics \| Frame pacing/
+    /\| Cycle \| Step \| IOSurface resident \| IOSurface reusable \| WebContent graphics \| Display-link callback cadence/
   );
   assert.match(md, /\| 1 \| `width` \| 30\.0 MiB \| 10\.0 MiB \| 20\.0 MiB \| .*long 1\) \|/);
   assert.match(md, /\| 1 \| `room` \| 36\.0 MiB \| 12\.0 MiB \| 24\.0 MiB \| unavailable \|/);
   assert.match(md, /\| 3 \| `room` \| 54\.0 MiB \| 20\.0 MiB \| 34\.0 MiB \| unavailable \|/);
+
+  const dir = mkdtempSync(join(tmpdir(), "koushi-wk-legacy-"));
+  try {
+    const path = join(dir, "legacy.json");
+    const legacy = JSON.stringify(report).replaceAll('"display_link_callback_cadence"', '"frame_pacing"');
+    writeFileSync(path, legacy);
+    for (const flag of ["--analyze", "--render-md"]) {
+      const json = execFileSync(process.execPath, [cliPath, `${flag}=${path}`, "--json"], { encoding: "utf8" });
+      assert.deepEqual(JSON.parse(json).webkit_frame_pacing, { status: "unavailable" });
+      assert.doesNotMatch(json, /"frame_pacing"/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test("runner checkpoint parser couples Swift frame_pacing_json and cycle checkpoints into cycle rows", () => {
+test("runner checkpoint parser couples Swift display_link_callback_cadence_json and cycle checkpoints into cycle rows", () => {
   const dir = mkdtempSync(join(tmpdir(), "koushi-wk-checkpoints-"));
   try {
-    const writeCheckpoint = (idx, checkpoint, framePacing) => {
+    const writeCheckpoint = (idx, checkpoint, displayLinkCadence) => {
       const raw = {
         index: idx,
         checkpoint,
@@ -826,7 +842,9 @@ test("runner checkpoint parser couples Swift frame_pacing_json and cycle checkpo
           mounted_timeline_rows: 2,
           dom_reasons: { overflow_scroll: 1 }
         }),
-        ...(framePacing === undefined ? {} : { frame_pacing_json: JSON.stringify(framePacing) })
+        ...(displayLinkCadence === undefined
+          ? { frame_pacing_json: JSON.stringify({ status: "available", source: "cadisplaylink", intervals_ms: [16, 16] }) }
+          : { display_link_callback_cadence_json: JSON.stringify(displayLinkCadence) })
       };
       const file = `checkpoint-${String(idx).padStart(2, "0")}-${checkpoint}.json`;
       writeFileSync(join(dir, file), JSON.stringify(raw), "utf8");
@@ -835,24 +853,24 @@ test("runner checkpoint parser couples Swift frame_pacing_json and cycle checkpo
       status: "available",
       source: "cadisplaylink",
       duration_ms: 50,
-      frame_count: 4,
+      callback_count: 4,
       intervals_ms: [16, 16, 17]
     });
     writeCheckpoint(2, "cycle_1_room");
 
     const samples = parseRunnerCheckpoints(dir, 0);
     assert.equal(samples.length, 2);
-    assert.equal(samples[0].frame_pacing.status, "available");
-    assert.equal(samples[0].frame_pacing.p50_ms, 16);
-    assert.equal(samples[1].frame_pacing.status, "unavailable");
+    assert.equal(samples[0].display_link_callback_cadence.status, "available");
+    assert.equal(samples[0].display_link_callback_cadence.p50_ms, 16);
+    assert.equal(samples[1].display_link_callback_cadence.status, "unavailable");
 
     const cycles = summarizeCycles(samples);
     assert.equal(cycles.cycle_count, 1);
     assert.equal(cycles.steps.length, 2);
     assert.equal(cycles.steps[0].step, "width");
-    assert.equal(cycles.steps[0].frame_pacing.status, "available");
+    assert.equal(cycles.steps[0].display_link_callback_cadence.status, "available");
     assert.equal(cycles.steps[1].step, "room");
-    assert.equal(cycles.steps[1].frame_pacing.status, "unavailable");
+    assert.equal(cycles.steps[1].display_link_callback_cadence.status, "unavailable");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

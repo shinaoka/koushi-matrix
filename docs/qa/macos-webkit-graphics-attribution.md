@@ -72,7 +72,7 @@ dumps, no private data, no local home paths, no screenshots of real rooms).
 | CoreAnimation layers | `live_layer_count`, `active_layer_count` (`w*h > 0 && opacity > 0`), `backing_tile_layer_count` (leaf tiles `<= 512x512`), `summed_layer_area_px2`, `summed_backing_tile_area_px2`, `estimated_backing_bytes_at_scale` (`tile_area * scale^2 * 4`) | `WKWebView` `_caLayerTreeAsText` (parsed in-memory to aggregates only) |
 | Compositing reasons | Closed aggregate counts: `overflow_scroll`, `position_sticky`, `position_fixed`, `backdrop_filter`, `contain_layout_style`, `3d_transform`, `will_change`, `filter_or_mask`, `opacity_or_isolation`, `media_or_canvas`, `tiled_backing_layer`, `scrolling_tree_overflow_nodes`, `scrolling_tree_sticky_nodes`, plus `dom_node_count` and `mounted_timeline_rows` | `_scrollingTreeAsText` + in-page computed-style probe |
 | Retention breakdown | `active_layers_bytes`, `reusable_buffers_bytes`, `unexplained_retention_bytes` | Derived from dirty graphics charge, purgeable graphics pools, active tile backing estimate, and static baseline |
-| Frame pacing | `status`, `source`, `frame_count`, `interval_count`, `duration_ms`, `mean_ms`, `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`, `long_frame_count`, `long_frame_threshold_ms`, `estimated_fps` | macOS `CADisplayLink` sampler in `scripts/macos/wkwebview-graphics-runner.swift`; unavailable on Linux/CI |
+| Display-link callback cadence | `callback_count`, `interval_count`, `duration_ms`, interval percentiles, `long_interval_count`, `long_interval_threshold_ms`, `estimated_callbacks_per_second` | Successive `CADisplayLink` timestamps from the runner on macOS 14+; not WebKit presentations |
 
 ### Commands
 
@@ -104,7 +104,7 @@ node scripts/desktop-macos-webkit-graphics.mjs \
   --out-json=/tmp/koushi-wk-live-app.json
 ```
 
-### Repeated width/room cycles and frame pacing (`--cycles`, Refs #2531)
+### Repeated width/room cycles and display-link callback cadence (`--cycles`, Refs #2531)
 
 `--compare` repeats the width-change and room-change steps `N` times
 (`--cycles=N` or `--cycles N`). `N` defaults to `3`; values below `3` are
@@ -116,11 +116,11 @@ rejected as an argument error. Each cycle emits two checkpoints
 | IOSurface resident bytes | `iosurface.bytes` (deduplicated active + reusable) |
 | IOSurface reusable bytes | `iosurface.reusable_purgeable_bytes` |
 | WebContent graphics bytes | `memory.graphics_charge_bytes` |
-| Frame pacing | `frame_pacing` aggregate from the macOS `CADisplayLink` sampler (`p50` / `p95` / `max` ms, long-frame count) |
+| Display-link callback cadence | `display_link_callback_cadence` aggregate (`p50` / `p95` / `max` ms, long-interval count) |
 
 The generated Markdown report includes the run conditions (`N`, width sequence
 per cycle, room sequence per cycle, commit) and a cycle-by-cycle table suitable
-for `docs/qa/`. When frame pacing or OS counters are unavailable (for example on
+for `docs/qa/`. WebKit frame pacing (`webkit_frame_pacing`) is unavailable because the runner does not observe frame presentations. When callback cadence or OS counters are unavailable (for example on
 Linux/CI synthetic runs), the value is rendered as `unavailable` instead of
 failing. No measured cycle results are committed yet; the #2531 measurement is
 run by the owner on macOS.

@@ -609,7 +609,7 @@ export function parseRunnerCheckpoints(outDir, staticBaselineGraphicsBytes = 0) 
       layers,
       compositingReasons: reasons,
       staticBaselineGraphicsBytes,
-      framePacing: raw.frame_pacing_json ?? raw.frame_pacing ?? null
+      displayLinkCadence: raw.display_link_callback_cadence_json ?? raw.display_link_callback_cadence ?? null
     });
     validateAttributionSample(sample);
     samples.push(sample);
@@ -778,9 +778,15 @@ async function main() {
       : input;
     validateAttributionReport(report);
     const md = formatAttributionMarkdown(report);
-    if (opts.outJson) writeSafeArtifact(opts.outJson, `${JSON.stringify(report, null, 2)}\n`);
+    // Older reports mislabeled display-link callbacks as WebKit frames.
+    const json = `${JSON.stringify(
+      { ...report, webkit_frame_pacing: { status: "unavailable" } },
+      (key, value) => key === "frame_pacing" ? undefined : value,
+      2
+    )}\n`;
+    if (opts.outJson) writeSafeArtifact(opts.outJson, json);
     if (opts.outMd) writeSafeArtifact(opts.outMd, md, { requireMarker: true });
-    process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : md);
+    process.stdout.write(opts.json ? json : md);
     process.exit(0);
   }
 
