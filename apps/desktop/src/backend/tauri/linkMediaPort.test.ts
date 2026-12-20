@@ -482,10 +482,15 @@ describe("Tauri link/media port", () => {
       leaseId: 100,
       accountTabId
     });
-    expect(invoke).not.toHaveBeenCalledWith("release_downloaded_media", {
-      leaseId: 99,
-      accountTabId
-    });
+    // #2605 review B3: a refused or failed renewal does not prove Core dropped
+    // the old lease, so each old id is released before its replacement hold.
+    const leaseCalls = vi
+      .mocked(invoke)
+      .mock.calls.filter(([cmd]) => cmd === "release_downloaded_media" || cmd === "hold_downloaded_media")
+      .map(([cmd, args]) =>
+        cmd === "hold_downloaded_media" ? "hold" : `release:${(args as { leaseId: number }).leaseId}`
+      );
+    expect(leaseCalls).toEqual(["hold", "release:42", "hold", "release:99", "hold", "release:100"]);
   });
 
   it("refuses the save copy when re-hold returns null or rejects after renewal loss (#2605 F3)", async () => {
@@ -660,6 +665,11 @@ describe("Tauri link/media port", () => {
       } else {
         expect(invoke).not.toHaveBeenCalledWith("save_downloaded_media", expect.anything());
       }
+      // The old lease was released before the replacement was requested.
+      expect(invoke).toHaveBeenCalledWith("release_downloaded_media", {
+        leaseId: 42,
+        accountTabId
+      });
     }
   });
 });

@@ -147,6 +147,12 @@ export const tauriLinkMediaPort: LinkMediaPort = {
         ...accountArgs
       }).catch(() => false);
       if (renewed || leaseId !== current) return;
+      // #2605 review B3: an IPC error does not prove Core dropped the old
+      // lease. Release it first (an expired id is a no-op) so it cannot keep
+      // one of the 64 lease slots until its inactivity expiry.
+      await invoke("release_downloaded_media", { leaseId: current, ...accountArgs }).catch(
+        () => undefined
+      );
       const replacement = await invoke<number | null>("hold_downloaded_media", {
         sourceRef,
         ...accountArgs

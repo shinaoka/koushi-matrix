@@ -131,8 +131,15 @@ describe("useDownloadedMediaHold (#2509)", () => {
     await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
     expect(renewDownloadedMediaLease).toHaveBeenLastCalledWith(12, undefined);
     unmount();
-    expect(releaseDownloadedMedia).toHaveBeenCalledWith(12, undefined);
-    expect(releaseDownloadedMedia).not.toHaveBeenCalledWith(11, undefined);
+    // #2605 review B3: the refused lease is released before the re-hold, the
+    // replacement on unmount.
+    expect(vi.mocked(releaseDownloadedMedia).mock.calls).toEqual([
+      [11, undefined],
+      [12, undefined]
+    ]);
+    expect(vi.mocked(releaseDownloadedMedia).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(holdDownloadedMedia).mock.invocationCallOrder[1]
+    );
   });
 
   it("reports the file missing when a lost lease cannot be held again (#2605)", async () => {
@@ -147,7 +154,8 @@ describe("useDownloadedMediaHold (#2509)", () => {
     await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
     expect(renewDownloadedMediaLease).toHaveBeenCalledTimes(1);
     unmount();
-    expect(releaseDownloadedMedia).not.toHaveBeenCalled();
+    // #2605 review B3: only the lost lease, released before the re-hold.
+    expect(vi.mocked(releaseDownloadedMedia).mock.calls).toEqual([[11, undefined]]);
   });
 
   it("reports the file missing when re-hold is refused with lease_capacity (#2605 F2)", async () => {
@@ -165,7 +173,8 @@ describe("useDownloadedMediaHold (#2509)", () => {
     await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
     expect(renewDownloadedMediaLease).toHaveBeenCalledTimes(1);
     unmount();
-    expect(releaseDownloadedMedia).not.toHaveBeenCalled();
+    // #2605 review B3: only the lost lease, released before the re-hold.
+    expect(vi.mocked(releaseDownloadedMedia).mock.calls).toEqual([[11, undefined]]);
   });
 
   it("reports the file missing when re-hold rejects with an IPC error or resolves undefined (#2605 F2)", async () => {
@@ -183,7 +192,7 @@ describe("useDownloadedMediaHold (#2509)", () => {
     await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
     expect(renewDownloadedMediaLease).toHaveBeenCalledTimes(1);
     first.unmount();
-    expect(releaseDownloadedMedia).not.toHaveBeenCalled();
+    expect(vi.mocked(releaseDownloadedMedia).mock.calls).toEqual([[11, undefined]]);
 
     vi.clearAllMocks();
     const missingOnUndefined = vi.fn();
@@ -199,6 +208,22 @@ describe("useDownloadedMediaHold (#2509)", () => {
     await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
     expect(renewDownloadedMediaLease).toHaveBeenCalledTimes(1);
     second.unmount();
-    expect(releaseDownloadedMedia).not.toHaveBeenCalled();
+    expect(vi.mocked(releaseDownloadedMedia).mock.calls).toEqual([[21, undefined]]);
+  });
+
+  it("releases the old lease before re-holding when renewal fails over IPC (#2605 review B3)", async () => {
+    vi.useFakeTimers();
+    vi.mocked(holdDownloadedMedia).mockResolvedValueOnce(11).mockResolvedValueOnce(12);
+    // The renewal IPC failed: Core may still hold lease 11.
+    vi.mocked(renewDownloadedMediaLease).mockResolvedValueOnce(false);
+    vi.mocked(releaseDownloadedMedia).mockRejectedValueOnce(new Error("ipc channel closed"));
+    const { unmount } = renderHook(() => useDownloadedMediaHold(REF));
+    await settle();
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    // Best effort: a failing release does not block the re-hold.
+    expect(releaseDownloadedMedia).toHaveBeenCalledWith(11, undefined);
+    expect(holdDownloadedMedia).toHaveBeenCalledTimes(2);
+    unmount();
+    expect(releaseDownloadedMedia).toHaveBeenLastCalledWith(12, undefined);
   });
 });

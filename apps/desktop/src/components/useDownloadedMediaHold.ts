@@ -68,10 +68,15 @@ export function useDownloadedMediaHold(
     function renew(): void {
       const current = leaseId;
       if (released || current === null) return;
-      void renewDownloadedMediaLease(current, accountTabId).then((renewed) => {
+      void renewDownloadedMediaLease(current, accountTabId).then(async (renewed) => {
         if (renewed || released || leaseId !== current) return;
         // Lost renewal: the old lease no longer protects the file.
         leaseId = null;
+        // #2605 review B3: an IPC error does not prove Core dropped the old
+        // lease. Release it first (an expired id is a no-op) so it cannot pin
+        // one of the 64 lease slots until expiry after the reader closes.
+        await releaseDownloadedMedia(current, accountTabId).catch(() => undefined);
+        if (released) return;
         void holdDownloadedMedia(ref, accountTabId)
           .catch(() => null)
           .then((id) => adopt(id, true));
