@@ -1164,3 +1164,62 @@ async fn f1_hold_releases_lease_immediately_when_scope_flips_before_acquire() {
 
     manager.shutdown_all().await;
 }
+
+/// #2605 F1 (review at ddf8b2a7): the reducer advances the session epoch and
+/// retires the previous epoch's leases *before* the runtime publishes the new
+/// snapshot. A hold that reads the old epoch from the still-published snapshot
+/// and acquires inside that window must be refused by the live epoch fence,
+/// not admitted because the snapshot recheck still matches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f1_hold_refused_when_acquire_lands_between_sweep_and_snapshot_publication() {
+    use crate::timeline::live_lease_count;
+    let _lease_guard = crate::timeline::lease_registry_test_guard_async().await;
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let store = StoreActor::with_backend(
+        CredentialStoreBackend::FileDir(FileCredentialStore::new(credentials.path())),
+        data.path().to_path_buf(),
+    );
+    let manager = AccountRuntimeManager::new(
+        store,
+        SettingsStore::new(data.path()),
+        Arc::new(|| Arc::new(crate::native_artifact::NativeArtifactRegistry::new())),
+    );
+    let alice = manager.selected_tab_id();
+    manager
+        .bind_authenticated_session(&alice, &session("@fence-alice:example.invalid"))
+        .await
+        .unwrap();
+    let alice_root = manager
+        .media_cache_dir_for_tab(&alice)
+        .expect("alice cache");
+    let alice_ref = seed_cache_entry(&alice_root, 0);
+    assert_eq!(live_lease_count(), 0);
+    let t0 = std::time::Instant::now();
+    let published_epoch = session_epoch(&manager, &alice);
+
+    // The reducer's sweep of the old epoch, with the snapshot not yet
+    // republished: the published snapshot still carries `published_epoch`.
+    let raced = manager.hold_downloaded_media_with_race_point(&alice, &alice_ref, t0, || {
+        crate::timeline::retire_media_cache_session(published_epoch);
+        assert_eq!(session_epoch(&manager, &alice), published_epoch);
+    });
+    assert_eq!(
+        raced,
+        Ok(None),
+        "an acquire after the sweep but before publication must be refused"
+    );
+    assert_eq!(
+        live_lease_count(),
+        0,
+        "no old-epoch lease may survive the sweep"
+    );
+    // Neither may a later hold against the unchanged published snapshot.
+    assert_eq!(
+        manager.hold_downloaded_media_at(&alice, &alice_ref, t0),
+        Ok(None)
+    );
+    assert_eq!(live_lease_count(), 0);
+
+    manager.shutdown_all().await;
+}
