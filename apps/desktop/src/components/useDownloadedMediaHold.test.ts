@@ -3,12 +3,19 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { holdDownloadedMedia, releaseDownloadedMedia } from "../backend/linkMediaRuntime";
+import { setRendererSelectedAccountTabId } from "../backend/client";
+import { MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS } from "../backend/linkMediaPort";
+import {
+  holdDownloadedMedia,
+  releaseDownloadedMedia,
+  renewDownloadedMediaLease
+} from "../backend/linkMediaRuntime";
 import { useDownloadedMediaHold } from "./useDownloadedMediaHold";
 
 vi.mock("../backend/linkMediaRuntime", () => ({
   holdDownloadedMedia: vi.fn(async () => 11),
-  releaseDownloadedMedia: vi.fn(async () => undefined)
+  releaseDownloadedMedia: vi.fn(async () => undefined),
+  renewDownloadedMediaLease: vi.fn(async () => true)
 }));
 
 const REF = "download/1234567890123456/6543210987654321";
@@ -21,17 +28,19 @@ async function settle() {
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.useRealTimers();
+  setRendererSelectedAccountTabId(null);
 });
 
 describe("useDownloadedMediaHold (#2509)", () => {
   it("holds the file while shown and releases it on unmount", async () => {
     const { unmount } = renderHook(() => useDownloadedMediaHold(REF));
     await settle();
-    expect(holdDownloadedMedia).toHaveBeenCalledWith(REF);
+    expect(holdDownloadedMedia).toHaveBeenCalledWith(REF, undefined);
     expect(releaseDownloadedMedia).not.toHaveBeenCalled();
 
     unmount();
-    expect(releaseDownloadedMedia).toHaveBeenCalledWith(11);
+    expect(releaseDownloadedMedia).toHaveBeenCalledWith(11, undefined);
   });
 
   it("moves the hold when the shown file changes", async () => {
@@ -43,10 +52,10 @@ describe("useDownloadedMediaHold (#2509)", () => {
     await settle();
     rerender({ sourceRef: OTHER });
     await settle();
-    expect(releaseDownloadedMedia).toHaveBeenCalledWith(1);
-    expect(holdDownloadedMedia).toHaveBeenLastCalledWith(OTHER);
+    expect(releaseDownloadedMedia).toHaveBeenCalledWith(1, undefined);
+    expect(holdDownloadedMedia).toHaveBeenLastCalledWith(OTHER, undefined);
     unmount();
-    expect(releaseDownloadedMedia).toHaveBeenLastCalledWith(2);
+    expect(releaseDownloadedMedia).toHaveBeenLastCalledWith(2, undefined);
   });
 
   it("releases a hold that resolves after the viewer closed", async () => {
@@ -61,7 +70,7 @@ describe("useDownloadedMediaHold (#2509)", () => {
     expect(releaseDownloadedMedia).not.toHaveBeenCalled();
     resolve(5);
     await settle();
-    expect(releaseDownloadedMedia).toHaveBeenCalledWith(5);
+    expect(releaseDownloadedMedia).toHaveBeenCalledWith(5, undefined);
   });
 
   it("does not request an original when cache lookup is unavailable", async () => {
@@ -92,6 +101,49 @@ describe("useDownloadedMediaHold (#2509)", () => {
     renderHook(() => useDownloadedMediaHold("blob:abc")).unmount();
     await settle();
     expect(holdDownloadedMedia).not.toHaveBeenCalled();
+    expect(releaseDownloadedMedia).not.toHaveBeenCalled();
+  });
+
+  it("holds, renews and releases under the account tab shown when it was taken (#2605)", async () => {
+    vi.useFakeTimers();
+    setRendererSelectedAccountTabId("account:@a:example.invalid");
+    const { unmount } = renderHook(() => useDownloadedMediaHold(REF));
+    await settle();
+    expect(holdDownloadedMedia).toHaveBeenCalledWith(REF, "account:@a:example.invalid");
+    setRendererSelectedAccountTabId("account:@b:example.invalid");
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(renewDownloadedMediaLease).toHaveBeenCalledWith(11, "account:@a:example.invalid");
+    unmount();
+    expect(releaseDownloadedMedia).toHaveBeenCalledWith(11, "account:@a:example.invalid");
+  });
+
+  it("holds again when a renewal is refused instead of failing open (#2605)", async () => {
+    vi.useFakeTimers();
+    vi.mocked(holdDownloadedMedia).mockResolvedValueOnce(11).mockResolvedValueOnce(12);
+    vi.mocked(renewDownloadedMediaLease).mockResolvedValueOnce(false);
+    const { unmount } = renderHook(() => useDownloadedMediaHold(REF));
+    await settle();
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(holdDownloadedMedia).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(renewDownloadedMediaLease).toHaveBeenLastCalledWith(12, undefined);
+    unmount();
+    expect(releaseDownloadedMedia).toHaveBeenCalledWith(12, undefined);
+    expect(releaseDownloadedMedia).not.toHaveBeenCalledWith(11, undefined);
+  });
+
+  it("reports the file missing when a lost lease cannot be held again (#2605)", async () => {
+    vi.useFakeTimers();
+    const missing = vi.fn();
+    vi.mocked(holdDownloadedMedia).mockResolvedValueOnce(11).mockResolvedValueOnce(null);
+    vi.mocked(renewDownloadedMediaLease).mockResolvedValueOnce(false);
+    const { unmount } = renderHook(() => useDownloadedMediaHold(REF, missing));
+    await settle();
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(missing).toHaveBeenCalledWith(REF);
+    await vi.advanceTimersByTimeAsync(MEDIA_CACHE_LEASE_RENEW_INTERVAL_MS);
+    expect(renewDownloadedMediaLease).toHaveBeenCalledTimes(1);
+    unmount();
     expect(releaseDownloadedMedia).not.toHaveBeenCalled();
   });
 });

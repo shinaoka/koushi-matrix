@@ -451,6 +451,10 @@ type ViewportIntent = { kind: "free-scroll" } | { kind: "live-edge" };
 
 export type TimelineDiagnosticLogEntry = DiagnosticLogEntry;
 
+/** #2605: transport retries for a viewer's media handle (0.5 s, 1 s, 2 s). */
+const MEDIA_HANDLE_OPEN_RETRIES = 3;
+const MEDIA_HANDLE_OPEN_RETRY_BASE_MS = 500;
+
 export const TimelineView = memo(function TimelineView({
   timelineKey,
   accountTabId,
@@ -2980,26 +2984,33 @@ export const TimelineView = memo(function TimelineView({
   // change or viewer close releases it, and a late acquisition after close is
   // released immediately.
   const activeViewerEventId = mediaViewer?.eventId ?? null;
-  useEffect(() => {
-    if (!displayDemandPort || !activeViewerEventId) {
-      return;
-    }
-    let closed = false;
-    let openedHandle: string | null = null;
-    const view = displayDemandClient?.currentView() ?? null;
-    const rowAttachment = view
-      ? displayDemandClient?.attachmentOf(activeViewerEventId, "inline") ?? null
-      : null;
-    const matchingRow =
+  // The handle names the exact source revision Core projected. Without one
+  // (neither the row nor the gallery item is known yet) no handle is opened:
+  // a revision-0 guess would only be refused. The effect re-runs once known.
+  const activeViewerSourceRevision = useMemo(() => {
+    if (!activeViewerEventId) return null;
+    const row =
       visibleRowsById.get(activeViewerEventId)?.item ??
       items.find(
         (candidate) =>
           "Event" in candidate.id && candidate.id.Event.event_id === activeViewerEventId
       );
-    const matchingGallery = mediaGallery.find((entry) => entry.event_id === activeViewerEventId);
-    const sourceRevision =
-      matchingRow?.media?.source_revision ??
-      (matchingGallery ? displaySourceRevision(matchingGallery.media.source.mxc_uri) : 0);
+    const fromRow = row?.media?.source_revision;
+    if (fromRow !== undefined) return fromRow;
+    const gallery = mediaGallery.find((entry) => entry.event_id === activeViewerEventId);
+    return gallery ? displaySourceRevision(gallery.media.source.mxc_uri) : null;
+  }, [activeViewerEventId, items, mediaGallery, visibleRowsById]);
+  useEffect(() => {
+    if (!displayDemandPort || !activeViewerEventId || activeViewerSourceRevision === null) {
+      return;
+    }
+    let closed = false;
+    let openedHandle: string | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const view = displayDemandClient?.currentView() ?? null;
+    const rowAttachment = view
+      ? displayDemandClient?.attachmentOf(activeViewerEventId, "inline") ?? null
+      : null;
     const origin =
       view && rowAttachment
         ? ({
@@ -3009,28 +3020,42 @@ export const TimelineView = memo(function TimelineView({
             attachment: rowAttachment
           } as const)
         : ({ kind: "explicit" } as const);
-    void displayDemandPort
-      .openMediaHandle({
-        origin,
-        source_event_id: activeViewerEventId,
-        source_revision: String(sourceRevision)
-      })
-      .then((outcome) => {
-        if (outcome.kind !== "handle") return;
-        if (closed) {
-          void displayDemandPort.closeMediaHandle({ handle: outcome.handle }).catch(() => undefined);
-          return;
-        }
-        openedHandle = outcome.handle;
-      })
-      .catch(() => undefined);
+    // A transport failure is retried with a short bounded backoff while the
+    // viewer still shows this item; Core's `unavailable` answer is final.
+    const open = (attempt: number): void => {
+      void displayDemandPort
+        .openMediaHandle({
+          origin,
+          source_event_id: activeViewerEventId,
+          source_revision: String(activeViewerSourceRevision)
+        })
+        .then((outcome) => {
+          if (outcome.kind !== "handle") return;
+          if (closed) {
+            void displayDemandPort
+              .closeMediaHandle({ handle: outcome.handle })
+              .catch(() => undefined);
+            return;
+          }
+          openedHandle = outcome.handle;
+        })
+        .catch(() => {
+          if (closed || attempt >= MEDIA_HANDLE_OPEN_RETRIES) return;
+          retryTimer = setTimeout(
+            () => open(attempt + 1),
+            MEDIA_HANDLE_OPEN_RETRY_BASE_MS * 2 ** attempt
+          );
+        });
+    };
+    open(0);
     return () => {
       closed = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
       if (openedHandle !== null) {
         void displayDemandPort.closeMediaHandle({ handle: openedHandle }).catch(() => undefined);
       }
     };
-  }, [activeViewerEventId, displayDemandClient, displayDemandPort]);
+  }, [activeViewerEventId, activeViewerSourceRevision, displayDemandClient, displayDemandPort]);
   const latestReadableEventId = latestEventBackedItemId(items);
   const latestViewportEventId = visibleRows.at(-1)?.activity_event_id ?? null;
   useEffect(() => {
