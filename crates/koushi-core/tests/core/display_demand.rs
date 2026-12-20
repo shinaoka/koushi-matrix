@@ -3285,7 +3285,8 @@ fn a2_one_emoji_rendition_shares_one_job_across_body_reaction_and_picker() {
     let pane_b = h.open(1, 1, "!a:example.invalid");
     let body0 = entry("$row", "body:0", 1);
     let body1 = entry("$row", "body:1", 2);
-    let reaction = entry("$row-b", "reaction:0", 3);
+    let reaction_slot = format!("reaction:{EMOJI}");
+    let reaction = entry("$row-b", &reaction_slot, 3);
 
     h.replace(pane_a, vec![body0.clone(), body1.clone()])
         .unwrap();
