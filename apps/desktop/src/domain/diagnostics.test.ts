@@ -489,6 +489,8 @@ describe("diagnosticReport", () => {
 
     const measured = diagnosticReport({
       ...baseInput,
+      logEntries: Array.from({ length: 2400 }, (_, timestampMs) =>
+        ({ timestampMs, source: "snapshot" as const, message: "kind=synthetic" })),
       rendererContextDiagnostics: {
         viewportWidth: 1134,
         viewportHeight: 742,
@@ -506,6 +508,9 @@ describe("diagnosticReport", () => {
           canvases: 1, canvasRgbaBytesEstimate: 400,
           objectUrls: 2, objectUrlBlobBytes: 350,
           timelineStoreKeys: 3, timelineStoreItems: 240,
+          scrollers: [{ id: 9, mountedMs: 111, unmountedMs: 222, state: "detached",
+            width: 873, height: 522, maxScrollHeight: 10836, scrollEvents: 30,
+            lastScrollMs: 200, resizes: 1, hides: 0 }],
           timelineStoreTextUtf16BytesEstimate: 2048
         }
       }
@@ -518,6 +523,8 @@ describe("diagnosticReport", () => {
     expect(measured).toContain("renderer.visibility=visible");
     expect(measured).toContain("renderer.mounted_images=12");
     expect(measured).toContain("renderer.mounted_timeline_rows=34");
+    expect(diagnosticReportPreview(measured)).toContain("preview_truncated=true");
+    expect(diagnosticReportPreview(measured)).toContain("renderer.scroller id=9 mounted_ms=111 unmounted_ms=222 state=detached width=873 height=522 max_scroll_height=10836 scroll_events=30 last_scroll_ms=200 resizes=1 hides=0");
     expect(measured).toContain("renderer.js_heap_source=performance_memory");
     expect(measured).toContain("renderer.js_heap_status=available");
     expect(measured).toContain("renderer.js_heap_accuracy=engine_reported_approximate");
