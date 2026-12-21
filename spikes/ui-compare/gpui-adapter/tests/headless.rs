@@ -3,7 +3,7 @@ use compare_core::conformance;
 use compare_core::engine::Engine;
 use gpui_adapter::App;
 use gpui_kit::component::Root;
-use gpui_kit::test::{TestInput, TestWindowExt};
+use gpui_kit::test::{TestEventExt, TestInput, TestWindowExt};
 use gpui_kit::{AppContext as _, ElementInputHandler, TestAppContext, VisualTestContext};
 
 fn open(cx: &mut TestAppContext) -> (gpui_kit::Entity<App>, &mut VisualTestContext) {
@@ -94,4 +94,66 @@ fn framework_measured_anchor_drift_on_prepend(cx: &mut TestAppContext) {
     let drift = (after - before.1).abs();
     eprintln!("GPUI anchor drift after prepend: {drift:.2}px (id {})", before.0);
     assert!(drift < 1.0, "drift {drift}");
+}
+
+#[gpui_kit::test]
+fn pdf_review_flow_zoom_select_comment_goto(cx: &mut TestAppContext) {
+    use compare_core::engine::Command;
+    use gpui_kit::{MouseButton, point, px};
+    let (app, vcx) = open(cx);
+    vcx.update(|window, cx| {
+        app.update(cx, |a, cx| a.open_pdf(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    // Drag a rectangle on page 1 at zoom 1.0.
+    let b = vcx.update(|window, _| window.find(("pg", 0usize)).bounds());
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let (x0, y0) = (b.origin.x + px(w * 0.2), b.origin.y + px(h * 0.3));
+    let (x1, y1) = (b.origin.x + px(w * 0.6), b.origin.y + px(h * 0.45));
+    vcx.update(|window, cx| {
+        window.pointer_down(point(x0, y0), MouseButton::Left, cx);
+        window.pointer_move(point(x1, y1), Some(MouseButton::Left), cx);
+        window.pointer_up(point(x1, y1), MouseButton::Left, cx);
+    });
+    let sel = app.read_with(vcx, |a, _| a.engine.pending_selection).expect("selection");
+    assert_eq!(sel.0, 0);
+    assert!((sel.1.x - 0.2).abs() < 0.02 && (sel.1.y - 0.3).abs() < 0.02, "rect {:?}", sel.1);
+    // Japanese comment via the IME path of the comment field.
+    let ci = app.read_with(vcx, |a, _| a.pdf.as_ref().unwrap().comment.clone());
+    vcx.update(|window, cx| {
+        ci.update(cx, |s, cx| s.focus(window, cx));
+        let bounds = window.find(("input", ci.entity_id())).bounds();
+        let mut t = TestInput::new(ElementInputHandler::new(bounds, ci.clone()), window);
+        t.compose_text(None, "ずひょう", None, cx);
+        t.commit_text("図表の凡例", cx);
+    });
+    vcx.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            let text = a.pdf.as_ref().unwrap().comment.read(cx).value().to_string();
+            a.pdf_cmd(Command::PdfComment { text }, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    app.read_with(vcx, |a, _| {
+        assert_eq!(a.engine.review.comments.len(), 1);
+        assert_eq!(a.engine.review.comments[0].text, "図表の凡例");
+    });
+    // Zoom, resize, reopen, then navigate back from the comment.
+    vcx.update(|window, cx| {
+        app.update(cx, |a, cx| {
+            a.pdf_cmd(Command::PdfZoom(1.25), cx);
+            a.pdf_cmd(Command::PdfResize { w: 900.0, h: 600.0 }, cx);
+            a.pdf_cmd(Command::PdfReopen, cx);
+            a.pdf_cmd(Command::PdfGoto { id: 1 }, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    let (cy, vp) = vcx.update(|window, _| {
+        let c = window.find(("c", 1usize)).bounds();
+        let v = window.find("pdf-vp").bounds();
+        (f32::from(c.origin.y + c.size.height / 2.0), (f32::from(v.origin.y), f32::from(v.origin.y + v.size.height)))
+    });
+    eprintln!("GPUI pdf highlight centre y={cy:.1} viewport=[{:.1},{:.1}]", vp.0, vp.1);
+    assert!(cy > vp.0 && cy < vp.1, "highlight outside viewport");
+    eprintln!("GPUI pdf pages rasterised: {}", app.read_with(vcx, |a, _| a.pdf.as_ref().unwrap().rasterised));
 }

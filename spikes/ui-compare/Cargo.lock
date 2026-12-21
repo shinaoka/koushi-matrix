@@ -2406,6 +2406,8 @@ version = "0.1.0"
 dependencies = [
  "compare-core",
  "gpui-kit",
+ "image",
+ "smallvec",
 ]
 
 [[package]]
