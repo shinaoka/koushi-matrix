@@ -186,8 +186,10 @@ pub struct RecoveryLabels {
     pub quit: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// Test-only view of the coordinator state; the menu item's enabled flag is the
+/// only production reader of the phase.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecreateAvailability {
     pub supported: bool,
     pub phase: RecreatePhase,
@@ -288,6 +290,7 @@ impl WebviewRecreateCoordinator {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    #[cfg(test)]
     pub fn availability(&self) -> RecreateAvailability {
         let inner = self.lock();
         RecreateAvailability {

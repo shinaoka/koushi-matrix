@@ -9,8 +9,8 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 use crate::webview_recreate::{
-    BeginRejection, DeferReason, RecoveryLabels, RecreateAvailability, RendererCompletion,
-    RendererHandoff, WebviewRecreateCoordinator,
+    BeginRejection, DeferReason, RecoveryLabels, RendererCompletion, RendererHandoff,
+    WebviewRecreateCoordinator,
 };
 
 pub(crate) type WebviewRecreateState = Arc<WebviewRecreateCoordinator>;
@@ -22,13 +22,6 @@ fn sync_menu(app: &AppHandle, state: &WebviewRecreateState) {
 
 #[cfg(not(target_os = "macos"))]
 fn sync_menu(_app: &AppHandle, _state: &WebviewRecreateState) {}
-
-#[tauri::command]
-pub fn get_webview_recreate_availability(
-    state: State<'_, WebviewRecreateState>,
-) -> RecreateAvailability {
-    state.availability()
-}
 
 /// The renderer that received the menu pick cannot hand over safely now.
 /// `notice` is the localized explanation shown natively. Stale attempts are

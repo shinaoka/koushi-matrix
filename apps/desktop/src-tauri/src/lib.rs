@@ -1888,7 +1888,6 @@ pub fn run() {
             commands::diagnostics::get_diagnostic_snapshot,
             commands::diagnostics::save_diagnostics_report,
             commands::diagnostics::observe_viewport_sync,
-            commands::webview_recreate::get_webview_recreate_availability,
             commands::webview_recreate::record_webview_recreate_deferred,
             commands::webview_recreate::request_webview_recreate,
             commands::webview_recreate::take_webview_recreate_handoff,
