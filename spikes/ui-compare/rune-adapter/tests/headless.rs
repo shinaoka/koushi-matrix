@@ -117,3 +117,70 @@ fn finding_commit_and_enter_in_same_batch_sends() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.engine.composer.sent.len(), 1, "behaviour changed: re-evaluate finding");
 }
+
+fn click_key(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn pdf_review_flow_zoom_select_comment_goto() {
+    let mut rt = runtime();
+    rt.update(|s, _| rune_adapter::open_pdf(s));
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    // Drag a rectangle on page 1 (pixel coordinates in window space).
+    let pg = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("pg0")).expect("page 0 mounted");
+    let [px, py, pw, ph] = pg.rect;
+    let (x0, y0, x1, y1) = (px + pw * 0.2, py + ph * 0.3, px + pw * 0.6, py + ph * 0.45);
+    rt.pointer_move(x0, y0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(x0, y0);
+    rt.pointer_move(x1, y1);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x1, y1);
+    rt.frame(1.0 / 60.0);
+    let sel = rt.state.engine.pending_selection.expect("selection");
+    assert_eq!(sel.0, 0);
+    assert!((sel.1.x - 0.2).abs() < 0.02 && (sel.1.y - 0.3).abs() < 0.02, "rect {:?}", sel.1);
+    // Japanese comment through the IME path.
+    let (cx, cy) = rt.find("comment").expect("comment field");
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    rt.ime(Ime::Preedit("ずひょう".into(), Some((0, 12)), Vec::new()));
+    rt.ime(Ime::Commit("図表の凡例".into()));
+    rt.frame(1.0 / 60.0);
+    click_key(&mut rt, "add-comment");
+    click_key(&mut rt, "zoom-in");
+    assert!(rt.state.engine.review.zoom > 1.2, "zoom {}", rt.state.engine.review.zoom);
+    assert_eq!(rt.state.engine.review.comments.len(), 1);
+    assert_eq!(rt.state.engine.review.comments[0].text, "図表の凡例");
+    // Resize, reopen, navigate back.
+    rt.update(|s, _| {
+        s.engine.dispatch(Command::PdfResize { w: 900.0, h: 600.0 });
+        s.engine.dispatch(Command::PdfReopen);
+    });
+    rt.frame(1.0 / 60.0);
+    click_key(&mut rt, "cm1");
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    let hl = rt.state.engine.review.highlighted.expect("highlighted");
+    assert_eq!(hl, 1);
+    let c = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("c1")).expect("highlight mounted");
+    let vp = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("pdf-vp")).unwrap();
+    let cy = c.rect[1] + c.rect[3] / 2.0;
+    eprintln!("RUNE pdf highlight centre y={cy:.1} viewport=[{:.1},{:.1}]", vp.rect[1], vp.rect[1] + vp.rect[3]);
+    assert!(cy > vp.rect[1] && cy < vp.rect[1] + vp.rect[3], "highlight outside viewport");
+    let rast = rt.state.pdf.as_ref().unwrap().rasterised.get();
+    eprintln!("RUNE pdf pages rasterised: {rast}");
+}
+
