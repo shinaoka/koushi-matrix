@@ -116,6 +116,7 @@ pub(crate) mod session_access_token;
 pub(crate) mod settings;
 pub(crate) mod timeline;
 pub(crate) mod views;
+pub(crate) mod webview_recreate;
 
 // ---- Core command dispatch helpers ----
 

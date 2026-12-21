@@ -8,6 +8,13 @@ license = "MIT"
 name = "koushi_desktop"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# #2626: experimental Recreate WebView diagnostic. Turns on Tauri's multiwebview
+# API (`Window::add_child`), which also embeds the main webview as a window
+# child. `scripts/desktop-build-dmg.mjs` enables it only for macOS pre-release
+# builds; stable builds keep the default embedding.
+webview-recreate = ["tauri/unstable"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

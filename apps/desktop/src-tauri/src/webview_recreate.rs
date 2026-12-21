@@ -1,0 +1,672 @@
+//! #2626: experimental, opt-in "Recreate WebView" diagnostic.
+//!
+//! Replaces the main window's WKWebView while the native window, its geometry
+//! and the Rust Core runtime (account sessions, sync, outbox) stay alive. It is
+//! a measurement aid for #2625, not a memory remedy.
+//!
+//! Availability has two gates:
+//!
+//! * build: the `webview-recreate` cargo feature, which turns on
+//!   `tauri/unstable` so a webview can be added to an existing window
+//!   (`Window::add_child`). `scripts/desktop-build-dmg.mjs` enables it only for
+//!   a pre-release version, so stable builds keep Tauri's default embedding;
+//! * runtime: the user opts in for the current process from the diagnostics
+//!   dialog. The opt-in is not persisted.
+//!
+//! The lifecycle below is platform-free so it is tested headlessly with a fake
+//! [`SwapHost`]. Only [`TauriSwapHost`] touches Tauri, and only when the
+//! feature is compiled in.
+//!
+//! Stages and their failure contract:
+//!
+//! 1. *prepare* (renderer): the old renderer checks that drafts are persisted
+//!    and no send or attachment staging is in flight, then hands over its
+//!    UI-only state. A deferral never reaches Rust as a swap; it is recorded as
+//!    an aggregate `deferred` outcome and the old UI stays as it was.
+//! 2. *teardown*: the old webview is closed. If closing fails the old webview
+//!    is still there, so the attempt ends as `failed_before_teardown`.
+//! 3. *create*: a new webview with the same label (`main`, so the capability
+//!    mapping and every `get_webview_window("main")` caller keep working) is
+//!    added to the window. One immediate retry is made; after that the
+//!    attempt is `failed_after_teardown` and the user is offered Retry or the
+//!    normal Quit path (Core state and drafts are already persisted by Core).
+//! 4. *restore* (renderer): the new renderer takes the handoff exactly once,
+//!    catches up through the snapshot/replay path, restores the viewport and
+//!    reports completion. A renderer that never reports is timed out so the
+//!    action can be used again.
+//!
+//! Diagnostics are aggregate-only: stage tokens, counts and durations. The
+//! handoff (room/thread ids, event-relative scroll anchors) lives only in
+//! process memory and is never logged.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
+use serde::{Deserialize, Serialize};
+
+/// The label shared by the main window and its webview.
+pub(crate) const MAIN_WEBVIEW_LABEL: &str = "main";
+const DIAGNOSTIC_SOURCE: &str = "desktop.webview_recreate";
+/// Upper bound for the renderer's UI-only handoff, in serialized bytes.
+pub(crate) const MAX_HANDOFF_BYTES: usize = 256 * 1024;
+/// How long the new renderer may take to report completion before the attempt
+/// is closed as `renderer_timeout` and the action becomes available again.
+pub(crate) const RENDERER_COMPLETION_TIMEOUT: Duration = Duration::from_secs(60);
+/// Immediate create attempts after teardown before the user is asked.
+const CREATE_ATTEMPTS_BEFORE_PROMPT: u32 = 2;
+
+/// UI-only state carried from the retiring renderer to its replacement.
+///
+/// Core already owns the account, the selected room/thread, composer drafts,
+/// staged uploads and the outbox; the renderer captures the selection only to
+/// verify it after restoration. `viewport` is the renderer's in-memory
+/// viewport memory (live edge or an event-relative anchor per timeline), which
+/// otherwise lives only in JavaScript. Rust never interprets it.
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RendererHandoff {
+    pub account_tab_id: Option<String>,
+    pub room_id: Option<String>,
+    pub thread_root_event_id: Option<String>,
+    #[serde(default)]
+    pub viewport: serde_json::Value,
+}
+
+/// Redacted: room ids and event-relative anchors never reach logs.
+impl std::fmt::Debug for RendererHandoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RendererHandoff")
+            .field("account_tab_id", &self.account_tab_id.is_some())
+            .field("room_id", &self.room_id.is_some())
+            .field("thread_root_event_id", &self.thread_root_event_id.is_some())
+            .field("viewport", &!self.viewport.is_null())
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecreatePhase {
+    Idle,
+    TearingDown,
+    Creating,
+    AwaitingRenderer,
+    FailedAfterTeardown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeginRejection {
+    Unsupported,
+    NotOptedIn,
+    AlreadyRunning,
+    HandoffTooLarge,
+}
+
+impl BeginRejection {
+    fn token(self) -> &'static str {
+        match self {
+            Self::Unsupported => "unsupported",
+            Self::NotOptedIn => "not_opted_in",
+            Self::AlreadyRunning => "already_running",
+            Self::HandoffTooLarge => "handoff_too_large",
+        }
+    }
+}
+
+/// Why the old renderer deferred the action before asking for a swap.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeferReason {
+    DraftPersistencePending,
+    SendInFlight,
+    AttachmentStaging,
+    NotReady,
+}
+
+impl DeferReason {
+    fn token(self) -> &'static str {
+        match self {
+            Self::DraftPersistencePending => "draft_persistence_pending",
+            Self::SendInFlight => "send_in_flight",
+            Self::AttachmentStaging => "attachment_staging",
+            Self::NotReady => "not_ready",
+        }
+    }
+}
+
+/// Aggregate restoration result the new renderer reports.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RendererCompletion {
+    /// Room/thread selection after catch-up equals the handoff's.
+    pub selection_matched: bool,
+    /// The viewport restore path the timeline took.
+    pub viewport_restore: ViewportRestore,
+    /// Viewport-memory entries carried into the new renderer.
+    pub viewport_entries: u32,
+    /// Milliseconds from renderer start until the timeline was revealed.
+    pub reveal_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewportRestore {
+    Anchor,
+    LiveEdge,
+    NoTimeline,
+    TimedOut,
+}
+
+impl ViewportRestore {
+    fn token(self) -> &'static str {
+        match self {
+            Self::Anchor => "anchor",
+            Self::LiveEdge => "live_edge",
+            Self::NoTimeline => "no_timeline",
+            Self::TimedOut => "timed_out",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecreateAvailability {
+    pub supported: bool,
+    pub opted_in: bool,
+    pub phase: RecreatePhase,
+    pub completed_attempts: u64,
+}
+
+/// Outcome of [`WebviewRecreateCoordinator::run_swap`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwapOutcome {
+    /// The replacement exists; the attempt waits for the renderer.
+    Created { attempt: u64 },
+    /// The old webview could not be closed and is still in use.
+    FailedBeforeTeardown,
+    /// The old webview is gone and no replacement could be created.
+    FailedAfterTeardown,
+    /// The attempt this swap belonged to is no longer current.
+    Stale,
+}
+
+/// The platform operations a swap needs. Implemented by Tauri in the app and by
+/// a fake in tests.
+pub trait SwapHost {
+    fn retire_main_webview(&self) -> Result<(), &'static str>;
+    fn create_main_webview(&self) -> Result<(), &'static str>;
+}
+
+struct Inner {
+    opted_in: bool,
+    phase: RecreatePhase,
+    attempt: u64,
+    completed_attempts: u64,
+    handoff: Option<RendererHandoff>,
+    handoff_taken: bool,
+    started_at: Option<Instant>,
+    stage_started_at: Option<Instant>,
+    teardown_ms: u64,
+    create_ms: u64,
+    create_attempts: u32,
+}
+
+pub struct WebviewRecreateCoordinator {
+    supported: bool,
+    inner: Mutex<Inner>,
+}
+
+/// Whether this build and platform can recreate the main webview at all.
+pub(crate) const fn platform_supported() -> bool {
+    cfg!(all(feature = "webview-recreate", target_os = "macos"))
+}
+
+fn elapsed_ms(since: Option<Instant>) -> u64 {
+    since
+        .map(|start| start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
+
+impl WebviewRecreateCoordinator {
+    pub fn new(supported: bool) -> Self {
+        Self {
+            supported,
+            inner: Mutex::new(Inner {
+                opted_in: false,
+                phase: RecreatePhase::Idle,
+                attempt: 0,
+                completed_attempts: 0,
+                handoff: None,
+                handoff_taken: false,
+                started_at: None,
+                stage_started_at: None,
+                teardown_ms: 0,
+                create_ms: 0,
+                create_attempts: 0,
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn availability(&self) -> RecreateAvailability {
+        let inner = self.lock();
+        RecreateAvailability {
+            supported: self.supported,
+            opted_in: self.supported && inner.opted_in,
+            phase: inner.phase,
+            completed_attempts: inner.completed_attempts,
+        }
+    }
+
+    pub fn set_opt_in(&self, opted_in: bool) -> RecreateAvailability {
+        {
+            let mut inner = self.lock();
+            inner.opted_in = self.supported && opted_in;
+        }
+        record(
+            DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "opt_in")
+                .field(DiagnosticField::boolean("opted_in", self.supported && opted_in)),
+        );
+        self.availability()
+    }
+
+    /// Record that the old renderer declined to start (aggregate only).
+    pub fn record_deferred(&self, reason: DeferReason) {
+        record(
+            DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "outcome")
+                .field(DiagnosticField::token("result", "deferred"))
+                .field(DiagnosticField::token("reason", reason.token())),
+        );
+    }
+
+    /// Admit one attempt. Exactly one caller wins while the phase is `Idle`.
+    pub fn begin(&self, handoff: RendererHandoff) -> Result<u64, BeginRejection> {
+        let rejection = {
+            let mut inner = self.lock();
+            if !self.supported {
+                Err(BeginRejection::Unsupported)
+            } else if !inner.opted_in {
+                Err(BeginRejection::NotOptedIn)
+            } else if inner.phase != RecreatePhase::Idle {
+                Err(BeginRejection::AlreadyRunning)
+            } else if serde_json::to_vec(&handoff)
+                .map(|bytes| bytes.len() > MAX_HANDOFF_BYTES)
+                .unwrap_or(true)
+            {
+                Err(BeginRejection::HandoffTooLarge)
+            } else {
+                inner.attempt += 1;
+                inner.phase = RecreatePhase::TearingDown;
+                inner.handoff = Some(handoff);
+                inner.handoff_taken = false;
+                let now = Instant::now();
+                inner.started_at = Some(now);
+                inner.stage_started_at = Some(now);
+                inner.teardown_ms = 0;
+                inner.create_ms = 0;
+                inner.create_attempts = 0;
+                Ok(inner.attempt)
+            }
+        };
+        if let Err(reason) = rejection {
+            record(
+                DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "rejected")
+                    .field(DiagnosticField::token("reason", reason.token())),
+            );
+        }
+        rejection
+    }
+
+    /// Run teardown and creation for `attempt`.
+    pub fn run_swap(&self, attempt: u64, host: &dyn SwapHost) -> SwapOutcome {
+        {
+            let inner = self.lock();
+            if inner.attempt != attempt || inner.phase != RecreatePhase::TearingDown {
+                return SwapOutcome::Stale;
+            }
+        }
+        if let Err(cause) = host.retire_main_webview() {
+            let mut inner = self.lock();
+            let teardown_ms = elapsed_ms(inner.stage_started_at);
+            let total_ms = elapsed_ms(inner.started_at);
+            inner.phase = RecreatePhase::Idle;
+            inner.handoff = None;
+            inner.started_at = None;
+            inner.stage_started_at = None;
+            drop(inner);
+            record(
+                DiagnosticEvent::new(DiagnosticLevel::Warn, DIAGNOSTIC_SOURCE, "outcome")
+                    .field(DiagnosticField::token("result", "failed_before_teardown"))
+                    .field(DiagnosticField::token("cause", cause))
+                    .field(DiagnosticField::milliseconds(
+                        "teardown_ms",
+                        u128::from(teardown_ms),
+                    ))
+                    .field(DiagnosticField::milliseconds("total_ms", u128::from(total_ms))),
+            );
+            return SwapOutcome::FailedBeforeTeardown;
+        }
+        {
+            let mut inner = self.lock();
+            inner.teardown_ms = elapsed_ms(inner.stage_started_at);
+            inner.phase = RecreatePhase::Creating;
+            inner.stage_started_at = Some(Instant::now());
+        }
+        record(
+            DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "stage")
+                .field(DiagnosticField::token("stage", "teardown"))
+                .field(DiagnosticField::token("result", "ok"))
+                .field(DiagnosticField::milliseconds(
+                    "elapsed_ms",
+                    u128::from(self.lock().teardown_ms),
+                )),
+        );
+        self.create(attempt, host, CREATE_ATTEMPTS_BEFORE_PROMPT)
+    }
+
+    /// Retry creation after a failed-after-teardown attempt (the user chose
+    /// Retry). Returns `Stale` when there is nothing to retry.
+    pub fn retry_after_teardown(&self, host: &dyn SwapHost) -> SwapOutcome {
+        let attempt = {
+            let mut inner = self.lock();
+            if inner.phase != RecreatePhase::FailedAfterTeardown {
+                return SwapOutcome::Stale;
+            }
+            inner.phase = RecreatePhase::Creating;
+            inner.stage_started_at = Some(Instant::now());
+            inner.attempt
+        };
+        self.create(attempt, host, 1)
+    }
+
+    fn create(&self, attempt: u64, host: &dyn SwapHost, tries: u32) -> SwapOutcome {
+        let mut last_cause = "not_attempted";
+        for _ in 0..tries {
+            {
+                let mut inner = self.lock();
+                if inner.attempt != attempt || inner.phase != RecreatePhase::Creating {
+                    return SwapOutcome::Stale;
+                }
+                inner.create_attempts += 1;
+            }
+            match host.create_main_webview() {
+                Ok(()) => {
+                    let (create_ms, create_attempts) = {
+                        let mut inner = self.lock();
+                        inner.create_ms = elapsed_ms(inner.stage_started_at);
+                        inner.phase = RecreatePhase::AwaitingRenderer;
+                        inner.stage_started_at = Some(Instant::now());
+                        (inner.create_ms, inner.create_attempts)
+                    };
+                    record(
+                        DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "stage")
+                            .field(DiagnosticField::token("stage", "create"))
+                            .field(DiagnosticField::token("result", "ok"))
+                            .field(DiagnosticField::count(
+                                "attempts",
+                                u64::from(create_attempts),
+                            ))
+                            .field(DiagnosticField::milliseconds(
+                                "elapsed_ms",
+                                u128::from(create_ms),
+                            )),
+                    );
+                    return SwapOutcome::Created { attempt };
+                }
+                Err(cause) => last_cause = cause,
+            }
+        }
+        let (create_attempts, total_ms) = {
+            let mut inner = self.lock();
+            inner.phase = RecreatePhase::FailedAfterTeardown;
+            (inner.create_attempts, elapsed_ms(inner.started_at))
+        };
+        record(
+            DiagnosticEvent::new(DiagnosticLevel::Error, DIAGNOSTIC_SOURCE, "outcome")
+                .field(DiagnosticField::token("result", "failed_after_teardown"))
+                .field(DiagnosticField::token("cause", last_cause))
+                .field(DiagnosticField::count("attempts", u64::from(create_attempts)))
+                .field(DiagnosticField::milliseconds("total_ms", u128::from(total_ms))),
+        );
+        SwapOutcome::FailedAfterTeardown
+    }
+
+    /// Hand the UI-only state to the new renderer. Exactly once per attempt:
+    /// a reloaded or second renderer gets `None` and boots normally.
+    pub fn take_handoff(&self) -> Option<RendererHandoff> {
+        let mut inner = self.lock();
+        if inner.phase != RecreatePhase::AwaitingRenderer || inner.handoff_taken {
+            return None;
+        }
+        inner.handoff_taken = true;
+        inner.handoff.take()
+    }
+
+    /// The new renderer finished restoring. Closes the attempt.
+    pub fn complete(&self, completion: RendererCompletion) -> bool {
+        let (teardown_ms, create_ms, renderer_ms, total_ms) = {
+            let mut inner = self.lock();
+            if inner.phase != RecreatePhase::AwaitingRenderer || !inner.handoff_taken {
+                return false;
+            }
+            let timings = (
+                inner.teardown_ms,
+                inner.create_ms,
+                elapsed_ms(inner.stage_started_at),
+                elapsed_ms(inner.started_at),
+            );
+            inner.phase = RecreatePhase::Idle;
+            inner.completed_attempts += 1;
+            inner.handoff = None;
+            inner.started_at = None;
+            inner.stage_started_at = None;
+            timings
+        };
+        record(
+            DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "outcome")
+                .field(DiagnosticField::token("result", "succeeded"))
+                .field(DiagnosticField::boolean(
+                    "selection_matched",
+                    completion.selection_matched,
+                ))
+                .field(DiagnosticField::token(
+                    "viewport_restore",
+                    completion.viewport_restore.token(),
+                ))
+                .field(DiagnosticField::count(
+                    "viewport_entries",
+                    u64::from(completion.viewport_entries),
+                ))
+                .field(DiagnosticField::milliseconds("teardown_ms", u128::from(teardown_ms)))
+                .field(DiagnosticField::milliseconds("create_ms", u128::from(create_ms)))
+                .field(DiagnosticField::milliseconds("renderer_ms", u128::from(renderer_ms)))
+                .field(DiagnosticField::milliseconds(
+                    "reveal_ms",
+                    u128::from(completion.reveal_ms),
+                ))
+                .field(DiagnosticField::milliseconds("total_ms", u128::from(total_ms))),
+        );
+        true
+    }
+
+    /// Close an attempt whose renderer never reported completion.
+    pub fn expire_renderer(&self, attempt: u64) -> bool {
+        let total_ms = {
+            let mut inner = self.lock();
+            if inner.attempt != attempt || inner.phase != RecreatePhase::AwaitingRenderer {
+                return false;
+            }
+            let total_ms = elapsed_ms(inner.started_at);
+            inner.phase = RecreatePhase::Idle;
+            inner.handoff = None;
+            inner.started_at = None;
+            inner.stage_started_at = None;
+            total_ms
+        };
+        record(
+            DiagnosticEvent::new(DiagnosticLevel::Warn, DIAGNOSTIC_SOURCE, "outcome")
+                .field(DiagnosticField::token("result", "renderer_timeout"))
+                .field(DiagnosticField::milliseconds("total_ms", u128::from(total_ms))),
+        );
+        true
+    }
+
+    #[cfg(test)]
+    fn phase(&self) -> RecreatePhase {
+        self.lock().phase
+    }
+}
+
+fn record(event: DiagnosticEvent) {
+    koushi_diagnostics::record(event);
+}
+
+#[cfg(feature = "webview-recreate")]
+pub(crate) use tauri_host::{TauriSwapHost, spawn_swap};
+
+#[cfg(feature = "webview-recreate")]
+mod tauri_host {
+    use super::{
+        MAIN_WEBVIEW_LABEL, RENDERER_COMPLETION_TIMEOUT, SwapHost, SwapOutcome,
+        WebviewRecreateCoordinator,
+    };
+    use std::sync::Arc;
+    use tauri::{AppHandle, LogicalPosition, Manager, Runtime};
+
+    pub(crate) struct TauriSwapHost<R: Runtime> {
+        pub(crate) app: AppHandle<R>,
+    }
+
+    impl<R: Runtime> SwapHost for TauriSwapHost<R> {
+        fn retire_main_webview(&self) -> Result<(), &'static str> {
+            let webview = self
+                .app
+                .get_webview(MAIN_WEBVIEW_LABEL)
+                .ok_or("webview_missing")?;
+            // Closing removes the label, its JS listeners and its IPC channel
+            // entries from the manager; wry removes the WKWebView from the
+            // window's view hierarchy and releases it. The native window and
+            // its `on_window_event` handler are untouched, so this is not a
+            // window destruction and Core shutdown is not entered.
+            webview.close().map_err(|_| "close_failed")
+        }
+
+        fn create_main_webview(&self) -> Result<(), &'static str> {
+            let window = self
+                .app
+                .get_window(MAIN_WEBVIEW_LABEL)
+                .ok_or("window_missing")?;
+            let config = self
+                .app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|config| config.label == MAIN_WEBVIEW_LABEL)
+                .ok_or("config_missing")?
+                .clone();
+            let scale = window.scale_factor().map_err(|_| "window_unavailable")?;
+            let size = window
+                .inner_size()
+                .map_err(|_| "window_unavailable")?
+                .to_logical::<f64>(scale);
+            // Same label as before: the `default` capability and every
+            // `get_webview_window("main")` caller resolve to the replacement.
+            // `on_page_load` runs for it, which releases the old renderer's
+            // media leases (#2605) and re-arms viewport sync.
+            let builder = tauri::webview::WebviewBuilder::from_config(&config).auto_resize();
+            window
+                .add_child(builder, LogicalPosition::new(0.0, 0.0), size)
+                .map(|_| ())
+                .map_err(|_| "create_failed")
+        }
+    }
+
+    /// Run the swap off the main thread (`add_child` blocks on the event loop)
+    /// after giving the old renderer time to receive the command reply.
+    pub(crate) fn spawn_swap<R: Runtime>(
+        app: AppHandle<R>,
+        coordinator: Arc<WebviewRecreateCoordinator>,
+        attempt: u64,
+    ) {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let host_app = app.clone();
+            let swap_coordinator = Arc::clone(&coordinator);
+            let outcome = tauri::async_runtime::spawn_blocking(move || {
+                swap_coordinator.run_swap(attempt, &TauriSwapHost { app: host_app })
+            })
+            .await
+            .unwrap_or(SwapOutcome::Stale);
+            after_swap(app, coordinator, outcome);
+        });
+    }
+
+    fn after_swap<R: Runtime>(
+        app: AppHandle<R>,
+        coordinator: Arc<WebviewRecreateCoordinator>,
+        outcome: SwapOutcome,
+    ) {
+        match outcome {
+            SwapOutcome::Created { attempt } => {
+                let coordinator = Arc::clone(&coordinator);
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(RENDERER_COMPLETION_TIMEOUT).await;
+                    coordinator.expire_renderer(attempt);
+                });
+            }
+            SwapOutcome::FailedAfterTeardown => offer_recovery(app, coordinator),
+            SwapOutcome::FailedBeforeTeardown | SwapOutcome::Stale => {}
+        }
+    }
+
+    /// The window has no webview: ask natively. Retry creates a webview again;
+    /// Quit takes the ordinary exit path, which persists geometry and drains
+    /// Core like any other quit.
+    fn offer_recovery<R: Runtime>(app: AppHandle<R>, coordinator: Arc<WebviewRecreateCoordinator>) {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let dialog_app = app.clone();
+        let mut builder = app
+            .dialog()
+            .message(
+                "Koushi could not create a new view for this window (experimental \
+                 Recreate WebView). Your account, rooms and drafts are saved. \
+                 Retry, or quit and open Koushi again.",
+            )
+            .title("Recreate WebView failed")
+            .kind(MessageDialogKind::Error)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Retry".to_string(),
+                "Quit".to_string(),
+            ));
+        if let Some(window) = app.get_window(MAIN_WEBVIEW_LABEL) {
+            builder = builder.parent(&window);
+        }
+        builder.show(move |retry| {
+            if retry {
+                let app = dialog_app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let host_app = app.clone();
+                    let swap_coordinator = Arc::clone(&coordinator);
+                    let outcome = tauri::async_runtime::spawn_blocking(move || {
+                        swap_coordinator.retry_after_teardown(&TauriSwapHost { app: host_app })
+                    })
+                    .await
+                    .unwrap_or(SwapOutcome::Stale);
+                    after_swap(app, coordinator, outcome);
+                });
+            } else {
+                crate::request_application_exit(&dialog_app);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+#[path = "webview_recreate_tests.rs"]
+mod tests;
