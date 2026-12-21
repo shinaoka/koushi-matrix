@@ -750,7 +750,7 @@ fn record_rejected(reason: BeginRejection) {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use tauri_host::{menu_picked, show_notice, spawn_swap, sync_menu};
+pub(crate) use tauri_host::{menu_picked, show_notice, spawn_swap};
 
 #[cfg(target_os = "macos")]
 mod tauri_host {
