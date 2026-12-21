@@ -430,6 +430,7 @@ impl TimelineManagerActor {
             live_tail_refreshes: LiveTailRefreshCoordinator::new(),
             sync_deliveries: Default::default(),
             focused_builds: Default::default(),
+            room_history: super::room_history_budget::AccountRoomHistory::new(Default::default()),
             #[cfg(any(test, feature = "test-hooks"))]
             test_session_available: true,
         }
@@ -800,6 +801,8 @@ impl TimelineManagerActor {
         }
         record_residency_intent("membership", "accepted", changed, 0);
         for room_id in &left_room_ids {
+            // #2614: a room left by sync leaves the history budget too.
+            self.room_history.forget_room(room_id.as_str());
             self.quiesce_left_room_timelines(room_id).await;
         }
         self.reconcile_subscriptions(SubscriptionReconcileTrigger::Membership)
@@ -817,6 +820,8 @@ impl TimelineManagerActor {
         self.room_leave_states
             .insert(room_id.clone(), RoomLeaveState::PendingLeftObservation);
         self.session_subscribed_rooms.remove(&room_id);
+        // #2614: a left or declined room leaves the history budget now.
+        self.room_history.forget_room(room_id.as_str());
         record_residency_intent("room_left", cause.token(), 0, 1);
         self.quiesce_left_room_timelines(&room_id).await;
         self.reconcile_subscriptions(SubscriptionReconcileTrigger::RoomLeft)

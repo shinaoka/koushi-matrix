@@ -1281,6 +1281,7 @@ fn coverage_pins_the_runner_sdk_skip_and_core_guards() {
         "timeline_stress",
         "history_key_recovery_window",
         "scroll_back_cached_history",
+        "inactive_room_history",
         "notification_delivery",
         "avatar_demand",
         "account_notifications",

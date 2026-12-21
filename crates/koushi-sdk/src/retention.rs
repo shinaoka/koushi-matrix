@@ -40,6 +40,25 @@ pub struct MatrixEventCacheDiagnostics {
     pub zero_subscriber_rooms: u64,
     /// Of those, rooms that also hold resident events.
     pub zero_subscriber_rooms_with_events: u64,
+    /// #2614: rooms whose resident history is an empty unloaded sentinel (counted in `rooms`, never in `events`).
+    pub unloaded_rooms: u64,
+    /// #2614: rooms the app-wide room-history budget retains.
+    pub retained_rooms: u64,
+    /// #2614: rooms not retained by the budget that still hold resident events.
+    pub unretained_rooms_with_events: u64,
+    /// #2614: of those, rooms with no subscriber (payload that should have been unloaded once work settled).
+    pub unretained_idle_rooms_with_events: u64,
+    /// #2614: resident events held by rooms not retained by the budget.
+    pub unretained_events: u64,
+    /// #2614: rooms whose resident history a background network crawl pins
+    /// (excluded from the unretained counts while pinned).
+    pub pinned_rooms: u64,
+    /// #2614: resident events held by pinned rooms.
+    pub pinned_events: u64,
+    /// #2614: lifetime count of history unloads.
+    pub history_unloads: u64,
+    /// #2614: lifetime count of rehydrations from the store after an unload.
+    pub history_rehydrations: u64,
 }
 
 /// Combined retention snapshot for one client.
@@ -77,6 +96,15 @@ pub async fn retention_diagnostics(session: &MatrixClientSession) -> MatrixReten
             events: event_cache.events,
             zero_subscriber_rooms: event_cache.zero_subscriber_rooms,
             zero_subscriber_rooms_with_events: event_cache.zero_subscriber_rooms_with_events,
+            unloaded_rooms: event_cache.unloaded_rooms,
+            retained_rooms: event_cache.retained_rooms,
+            unretained_rooms_with_events: event_cache.unretained_rooms_with_events,
+            unretained_idle_rooms_with_events: event_cache.unretained_idle_rooms_with_events,
+            unretained_events: event_cache.unretained_events,
+            pinned_rooms: event_cache.pinned_rooms,
+            pinned_events: event_cache.pinned_events,
+            history_unloads: event_cache.history_unloads,
+            history_rehydrations: event_cache.history_rehydrations,
         },
     }
 }

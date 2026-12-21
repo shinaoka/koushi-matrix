@@ -289,6 +289,7 @@ fn diagnostic_snapshot_exports_the_search_retention_summary() {
             events: 120,
             zero_subscriber_rooms: 3,
             zero_subscriber_rooms_with_events: 2,
+            ..Default::default()
         },
     };
     let rows: &[(

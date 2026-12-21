@@ -925,6 +925,14 @@ impl CoreRuntime {
         };
         let _ = reduce(&mut initial_state, settings_action);
         account_work.set_search_crawler_speed(initial_state.settings.values.search_crawler.speed);
+        // #2614: the app-wide inactive room-history budget follows the setting.
+        crate::timeline::RoomHistoryBudget::global().set_capacity(
+            initial_state
+                .settings
+                .values
+                .room_history
+                .inactive_room_capacity,
+        );
         let settings_updates = settings_store.subscribe();
         let (snapshot_tx, snapshot_rx) = watch::channel(VersionedAppStateSnapshot {
             generation: 0,
@@ -1946,6 +1954,9 @@ impl AppActor {
                         let prev_gif_picker = self.state.settings.values.gif_picker;
                         self.account_actor
                             .set_search_crawler_speed(values.search_crawler_speed);
+                        // #2614: a reduction evicts now; an increase loads nothing.
+                        crate::timeline::RoomHistoryBudget::global()
+                            .set_capacity(values.room_history.inactive_room_capacity);
                         let before_state = self.state.clone();
                         let effects = self
                             .reduce_app_action(AppAction::AppSettingsSynchronized { values })

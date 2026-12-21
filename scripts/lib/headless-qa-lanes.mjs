@@ -58,6 +58,7 @@ export const NIGHTLY_SCENARIOS = Object.freeze([
   "user_verification",
   "idle_sync_gap_inspection",
   "scroll_back_cached_history",
+  "inactive_room_history",
   "notification_delivery",
   "mcp_message_actions",
   "saved_messages",

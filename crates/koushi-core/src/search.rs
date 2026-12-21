@@ -540,6 +540,13 @@ pub struct EventCacheRetentionCounters {
     pub events: u64,
     pub zero_subscriber_rooms: u64,
     pub zero_subscriber_rooms_with_events: u64,
+    pub unloaded_rooms: u64,
+    pub retained_rooms: u64,
+    pub unretained_rooms_with_events: u64,
+    pub unretained_idle_rooms_with_events: u64,
+    pub unretained_events: u64,
+    pub history_unloads: u64,
+    pub history_rehydrations: u64,
 }
 
 /// Per-account retention snapshot sampled at diagnostic export time.
@@ -1257,6 +1264,15 @@ impl SearchActor {
                 zero_subscriber_rooms_with_events: sdk
                     .event_cache
                     .zero_subscriber_rooms_with_events,
+                unloaded_rooms: sdk.event_cache.unloaded_rooms,
+                retained_rooms: sdk.event_cache.retained_rooms,
+                unretained_rooms_with_events: sdk.event_cache.unretained_rooms_with_events,
+                unretained_idle_rooms_with_events: sdk
+                    .event_cache
+                    .unretained_idle_rooms_with_events,
+                unretained_events: sdk.event_cache.unretained_events,
+                history_unloads: sdk.event_cache.history_unloads,
+                history_rehydrations: sdk.event_cache.history_rehydrations,
             },
         }
     }
@@ -2038,7 +2054,15 @@ impl SearchActor {
                     let next_checkpoint = checkpoint;
                     self.queued_crawl_rooms
                         .insert(next_checkpoint.room_id.clone());
-                    self.crawl_queue.push_back(next_checkpoint);
+                    // #2614: a network crawl pins its room's resident
+                    // history until it ends, so it runs to completion before
+                    // other rooms instead of round-robin: one pinned room at a
+                    // time, not one per room with a partial network crawl.
+                    if next_checkpoint.network_pin.is_some() {
+                        self.crawl_queue.push_front(next_checkpoint);
+                    } else {
+                        self.crawl_queue.push_back(next_checkpoint);
+                    }
                 }
             }
             HistoryCrawlPageResult::Failed { checkpoint, kind } => {

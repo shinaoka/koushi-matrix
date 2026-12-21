@@ -688,6 +688,26 @@ pub(super) fn subscription_count_bucket(count: usize) -> u64 {
     }
 }
 
+/// #2614: one committed user open counted by the app-wide room-history
+/// budget. Content-free: counts and a hit flag only.
+pub(super) fn record_room_history_admission(
+    hit: bool,
+    budget: super::room_history_budget::RoomHistoryBudgetDiagnostics,
+) {
+    record(
+        DiagnosticEvent::new(DiagnosticLevel::Debug, "core.room_history", "admission")
+            .field(DiagnosticField::boolean("hit", hit))
+            .field(DiagnosticField::count("capacity", budget.capacity))
+            .field(DiagnosticField::count(
+                "inactive_retained",
+                budget.inactive_retained,
+            ))
+            .field(DiagnosticField::count("hits", budget.hits))
+            .field(DiagnosticField::count("misses", budget.misses))
+            .field(DiagnosticField::count("evictions", budget.evictions)),
+    );
+}
+
 pub(super) fn record_residency_intent(
     source: &'static str,
     outcome: &'static str,

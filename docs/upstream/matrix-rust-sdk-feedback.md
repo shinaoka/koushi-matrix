@@ -1972,3 +1972,93 @@ the change, since the complete encrypted mapping is still scanned.
 Reopening after edit returned 1,001,000 live documents, 1,000 original
 markers and one updated marker. The separate full merge preserved 1,000
 markers. These figures describe the SDK process, not total desktop memory.
+
+## 2026-12-21 (#2614): unloading room history the embedder does not retain
+
+Patch surface: `crates/matrix-sdk/src/event_cache/{mod.rs,tasks.rs,states/,caches/room/state.rs}`
+on the fork branch `koushi/2614-unload-unretained-room-history`.
+
+Gap in the public API. The event cache keeps the last chunk of every room that
+received sync resident for the life of the client. Auto-shrink runs only when a
+last subscriber drops, so a room that never had a subscriber keeps its tail,
+and later sync traffic repopulates it. The only public ways to drop a room's
+resident chunk (`forget_room`, `clear_all_rooms`, a cache reset) delete stored
+events. Removing the `by_room` entry while clones of the room cache live would
+create competing owners. A desktop client with hundreds of joined rooms
+therefore keeps history for rooms the user never opened.
+
+Change, opt-in and disabled by default (upstream behaviour unchanged):
+
+- `EventCache::set_unload_unretained_room_history(bool)` enables the policy and
+  unloads every eligible room at once.
+- `EventCache::set_room_history_retained(&RoomId, bool)` lets the embedder keep
+  a room's tail (its recently opened set); releasing a room unloads it now.
+- `EventCache::unload_unretained_room_histories()` is a sweep for embedder work
+  that settled without a subscriber drop or sync update.
+- `EventCache::pin_room_history(&RoomId)` / `unpin_room_history` hold a counted
+  pin on a room's resident history (background back-pagination whose position
+  lives in the resident chunk: a Koushi search crawl). A pinned room is never
+  unloaded and is excluded from the unretained counters; the last unpin
+  unloads it if it is otherwise eligible. Found in review: without it, an
+  unload between crawl pages restarted back-pagination at the stored tail and
+  re-requested the first `/messages` page forever.
+- `RoomEventCache::rfind_map_event_with_store_by(max_stored_chunks, predicate)`
+  exposes the bounded store-aware reverse scan for embedder lookups (a room
+  list's cached activity) on unloaded rooms.
+- Robustness: the unload hint is checked before any lock, a failed unload
+  after a sync update is logged and the sync response continues, and a
+  reload or reset of the room clears the unloaded flag.
+- Unloading replaces the in-memory linked chunk with an empty one (no store
+  update, no diff) when the room is unretained, has no subscriber, no running
+  pagination and no queued store-only updates; queued linked-chunk updates are
+  flushed first. A per-room flag records the unloaded state.
+- `CacheStateLock::write` reloads the last persisted chunk of an unloaded room
+  (exactly the auto-shrink reload, diffs discarded because no subscriber
+  exists) before handing out any write access, so sync, pagination, subscribe
+  and redecryption all start from the persisted tail.
+- Sync handling unloads each unretained room after its update, the auto-shrink
+  task unloads after shrinking, and `rfind_map_event_until_gap_by` walks the
+  persisted tail of an unloaded room so latest-event computation is unchanged.
+- `EventCacheMemoryDiagnostics` gains residency counters (unloaded, retained,
+  unretained rooms with events, lifetime unloads and rehydrations).
+- A room cache created while the policy is enabled (the room list and
+  latest-event lookups after a restart) starts as an unloaded sentinel when it
+  is unretained, unobserved and its load holds events (`RoomStateSelector`
+  insertion), instead of keeping that tail until its next sync update. Found
+  by the headless Tuwunel lane: an offline restart left 99 rooms with 307
+  resident events.
+- Unread counts. Without a resident read receipt, `compute_unread_counts`
+  resets and recounts the resident events. After an unload only the last
+  stored chunk is rehydrated, so a recount forgot the unread events of earlier
+  chunks and a room's count could fall when a message arrived (seen on the
+  Tuwunel lane: a room with three unread messages reported two). While a
+  room's counts may cover non-resident events (set on unload or an unloaded
+  start), a recount that finds no resident receipt keeps the previous counts
+  and adds only the live sync events of the batch
+  (`compute_unread_counts_with_carry_over`); a resident receipt makes the
+  counts exact again and clears the state. Upstream has the same lower-bound
+  behaviour after an auto-shrink or a limited sync; the patch only changes
+  rooms the policy unloaded.
+
+Tests: `event_cache::caches::room::history_residency_tests` (120 rooms that
+never had a subscriber hold zero resident events after sync and after fresh
+traffic; a later subscriber sees the persisted tail; latest-event scan of an
+unloaded room; retained rooms keep their tail; enabling the policy spares
+subscribed rooms; disabling it lets rooms load again; a redaction synced to an
+unloaded room persists; unread counts survive unloading across chunks and a
+resident receipt still resets them; room caches created after a restart start
+unloaded and still restore on subscription; a pinned room survives sync
+updates and the last unpin unloads it). The unread and restart tests fail without their
+fixes (unread 3 instead of 4; 18 resident events instead of 0). The full
+`matrix-sdk` lib suite passes (808 tests).
+
+Known limits: thread, pinned-event and event-focused caches and the
+pending-redaction side table are not unloaded. In-memory-only reads
+(`RoomEventCache::events()`, `rfind_map_event_in_memory_by`,
+`find_event_local_window`) return nothing for an unloaded room; callers that
+must see persisted history use `find_event`, the store-aware rfind, a
+subscriber or back-pagination. A sync update for a cold room
+reloads its last chunk and the full chunk metadata transiently, so cold-room
+sync costs one extra store read per update. Upstreaming intent: propose an
+embedder-controlled residency hook (retain/unload) next to auto-shrink; the
+policy belongs to the embedder, the mechanism to the event cache.

@@ -1,9 +1,10 @@
 use koushi_state::{
-    AppAction, AppEffect, AppState, AppearanceSettings, ComposerSendShortcut, ComposerSettings,
-    DisplaySettings, EmojiPreference, FontPreference, KeyboardSettings, LocaleSettings,
-    MediaSettings, NotificationSettings, RoomListSort, RoomSummary, SettingsPatch,
-    SettingsPersistenceState, SettingsValues, TextDirectionPreference, ThemePreference,
-    ThreadListOrder, UiEvent, WebViewSettings, WindowSettings, reduce,
+    AppAction, AppEffect, AppSettingsValues, AppState, AppearanceSettings, ComposerSendShortcut,
+    ComposerSettings, DisplaySettings, EmojiPreference, FontPreference, KeyboardSettings,
+    LocaleSettings, MediaSettings, NotificationSettings, RoomHistorySettings, RoomListSort,
+    RoomSummary, SettingsPatch, SettingsPatchScope, SettingsPersistenceState, SettingsValues,
+    TextDirectionPreference, ThemePreference, ThreadListOrder, UiEvent, WebViewSettings,
+    WindowSettings, reduce,
 };
 
 fn dark_theme_patch() -> SettingsPatch {
@@ -108,6 +109,7 @@ fn settings_loaded_replaces_values_without_requiring_a_session() {
         sidebar: koushi_state::SidebarSettings::default(),
         window: WindowSettings::default(),
         webview: WebViewSettings::default(),
+        room_history: RoomHistorySettings::default(),
         updates: Default::default(),
         mcp: Default::default(),
         agent_accounts: Default::default(),
@@ -1005,6 +1007,120 @@ fn clear_webkit_memory_cache_hourly_defaults_on_persists_and_backfills_for_legac
     let empty_section = serde_json::from_str::<WebViewSettings>(r#"{}"#)
         .expect("empty webview settings object should default on");
     assert!(empty_section.clear_memory_cache_hourly);
+}
+
+#[test]
+fn inactive_room_history_capacity_defaults_migrates_and_clamps() {
+    // #2614: Rust owns the setting, its default and its supported range.
+    let mut state = AppState::default();
+    assert_eq!(
+        state.settings.values.room_history.inactive_room_capacity,
+        20
+    );
+    assert_eq!(
+        state.settings.values.app_settings().room_history,
+        RoomHistorySettings::default()
+    );
+
+    let effects = reduce(
+        &mut state,
+        AppAction::SettingsUpdateRequested {
+            request_id: 2614,
+            patch: SettingsPatch {
+                scope: Some(SettingsPatchScope::App),
+                room_history: Some(RoomHistorySettings {
+                    inactive_room_capacity: 0,
+                }),
+                ..SettingsPatch::default()
+            },
+        },
+    );
+    assert_eq!(state.settings.values.room_history.inactive_room_capacity, 0);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        AppEffect::PersistSettings { request_id: 2614, values, .. }
+            if values.room_history.inactive_room_capacity == 0
+    )));
+
+    // A patch above the supported maximum is clamped in Rust.
+    let _ = reduce(
+        &mut state,
+        AppAction::SettingsUpdateRequested {
+            request_id: 2615,
+            patch: SettingsPatch {
+                scope: Some(SettingsPatchScope::App),
+                room_history: Some(RoomHistorySettings {
+                    inactive_room_capacity: 5_000,
+                }),
+                ..SettingsPatch::default()
+            },
+        },
+    );
+    assert_eq!(
+        state.settings.values.room_history.inactive_room_capacity,
+        RoomHistorySettings::MAX_INACTIVE_ROOM_CAPACITY
+    );
+
+    // An account-scoped patch never changes this app-scope setting.
+    let _ = reduce(
+        &mut state,
+        AppAction::SettingsUpdateRequested {
+            request_id: 2616,
+            patch: SettingsPatch {
+                scope: Some(SettingsPatchScope::Account),
+                room_history: Some(RoomHistorySettings {
+                    inactive_room_capacity: 3,
+                }),
+                ..SettingsPatch::default()
+            },
+        },
+    );
+    assert_eq!(
+        state.settings.values.room_history.inactive_room_capacity,
+        200
+    );
+
+    // Persistence round trip.
+    let json = serde_json::to_string(&state.settings.values.app_settings()).unwrap();
+    let restored = serde_json::from_str::<AppSettingsValues>(&json).unwrap();
+    assert_eq!(restored.room_history.inactive_room_capacity, 200);
+
+    // Missing, malformed and out-of-range stored values migrate.
+    let legacy = serde_json::from_str::<AppSettingsValues>(r#"{}"#).unwrap();
+    assert_eq!(legacy.room_history.inactive_room_capacity, 20);
+    for (stored, expected) in [
+        (r#"{"room_history": {}}"#, 20),
+        (r#"{"room_history": null}"#, 20),
+        (
+            r#"{"room_history": {"inactive_room_capacity": "many"}}"#,
+            20,
+        ),
+        (r#"{"room_history": {"inactive_room_capacity": -1}}"#, 20),
+        (r#"{"room_history": {"inactive_room_capacity": 7}}"#, 7),
+        (
+            r#"{"room_history": {"inactive_room_capacity": 99999999999}}"#,
+            200,
+        ),
+    ] {
+        let values = serde_json::from_str::<AppSettingsValues>(stored).unwrap();
+        assert_eq!(
+            values.room_history.inactive_room_capacity, expected,
+            "{stored}"
+        );
+        let values = serde_json::from_str::<SettingsValues>(&format!(
+            r#"{{"locale": {{"language_tag": null, "text_direction": "auto"}},
+                "appearance": {{"theme": "system"}},
+                "typography": {{"font": "system", "emoji": "system", "density": "comfortable"}},
+                "keyboard": {{"composer_send_shortcut": "enter"}},
+                {}"#,
+            &stored[1..]
+        ))
+        .unwrap();
+        assert_eq!(
+            values.room_history.inactive_room_capacity, expected,
+            "{stored}"
+        );
+    }
 }
 
 #[test]
