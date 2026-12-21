@@ -1,0 +1,9 @@
+[package]
+name = "gpui-adapter"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+compare-core = { path = "../core" }
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc12a8bdde3567e20a63c012c889ca9" }
