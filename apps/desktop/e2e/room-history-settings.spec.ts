@@ -232,9 +232,9 @@ test("a saved custom value survives an app restart", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: t("settings.appSettings"), exact: true })).toHaveCount(0);
 
-  // Reload the harness in the same browser context: sessionStorage mirrors the
-  // Rust-owned settings file, so the saved value is restored on the next launch.
-  await page.reload();
+  // Model the next launch with the Rust-persisted value explicitly seeded into
+  // the harness snapshot (the real disk round trip is covered by koushi-core).
+  await page.goto("/appHarness.html?roomHistoryCapacity=7");
   await expect(page.getByRole("main", { name: t("timeline.conversation") })).toBeVisible();
   await expect(page.getByRole("button", { name: "Reply to message" }).first()).toBeVisible();
 
@@ -385,4 +385,13 @@ test("localized labels and narrow settings layouts stay usable", async ({ page }
   expect(box!.y + box!.height).toBeLessThanOrEqual(480);
   await expect(section.getByTestId("room-history-save")).toBeVisible();
   await expect(section.getByTestId("room-history-reset")).toBeVisible();
+  await input(section).fill("5");
+  await section.getByTestId("room-history-save").click();
+  await expect(section.getByTestId("room-history-effective")).toContainText(
+    t("settings.roomHistoryEffective", { count: "5" }, "ja")
+  );
+  await section.getByTestId("room-history-reset").click();
+  await expect(section.getByTestId("room-history-effective")).toContainText(
+    t("settings.roomHistoryEffective", { count: "20" }, "ja")
+  );
 });

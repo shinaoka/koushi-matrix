@@ -160,9 +160,15 @@ describe("RoomHistorySection (#2615)", () => {
     }
   });
 
-  test("a failed save keeps the previous effective limit and offers retry", async () => {
-    const onUpdateSettings = vi.fn();
-    const { rerender } = render(
+  test("a failed save keeps the previous effective limit and clears retry when the draft changes", async () => {
+    let resolveSave: (() => void) | null = null;
+    const onUpdateSettings = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+    render(
       <RoomHistorySection
         settings={settingsFixture(20)}
         isSaving={false}
@@ -180,20 +186,47 @@ describe("RoomHistorySection (#2615)", () => {
     // Core rolls a failed write back to the committed value and records the error.
     await act(async () => {
       setAppStoreSnapshot(snapshotWithPersistFailure());
+      resolveSave?.();
     });
-    rerender(
-      <RoomHistorySection
-        settings={settingsFixture(20)}
-        isSaving={false}
-        onUpdateSettings={onUpdateSettings}
-      />
-    );
 
     expect(await screen.findByTestId("room-history-save-error")).toBeTruthy();
     expect(screen.getByTestId("room-history-effective").textContent).toContain(
       t("settings.roomHistoryEffective", { count: "20" })
     );
     expect((screen.getByTestId("room-history-input") as HTMLInputElement).value).toBe("5");
+    expect(screen.getByTestId("room-history-retry")).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "45" } });
+    expect(screen.queryByTestId("room-history-retry")).toBeNull();
+    expect(screen.queryByTestId("room-history-save-error")).toBeNull();
+  });
+
+  test("retry resubmits the failed target", async () => {
+    let resolveFirst: (() => void) | null = null;
+    const onUpdateSettings = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValue(undefined);
+    render(
+      <RoomHistorySection
+        settings={settingsFixture(20)}
+        isSaving={false}
+        onUpdateSettings={onUpdateSettings}
+      />
+    );
+    const input = screen.getByTestId("room-history-input");
+    fireEvent.change(input, { target: { value: "5" } });
+    fireEvent.click(screen.getByTestId("room-history-save"));
+    await act(async () => {
+      setAppStoreSnapshot(snapshotWithPersistFailure());
+      resolveFirst?.();
+    });
+    expect(await screen.findByTestId("room-history-retry")).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("room-history-retry"));
     expect(onUpdateSettings).toHaveBeenLastCalledWith({

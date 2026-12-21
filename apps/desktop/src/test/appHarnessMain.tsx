@@ -181,19 +181,13 @@ function harnessLegacySettingsAlreadyImported(): boolean {
   return new URLSearchParams(window.location.search).get("legacySettingsImported") === "1";
 }
 
-const HARNESS_ROOM_HISTORY_STORAGE_KEY = "koushi-harness-room-history.v1";
-
 function harnessPersistedRoomHistoryCapacity(): number {
-  try {
-    const raw = window.sessionStorage.getItem(HARNESS_ROOM_HISTORY_STORAGE_KEY);
-    if (raw === null) {
-      return 20;
-    }
-    const stored = Number(raw);
-    return Number.isInteger(stored) && stored >= 0 && stored <= 200 ? stored : 20;
-  } catch {
+  const raw = new URLSearchParams(window.location.search).get("roomHistoryCapacity");
+  if (raw === null) {
     return 20;
   }
+  const stored = Number(raw);
+  return Number.isInteger(stored) && stored >= 0 && stored <= 200 ? stored : 20;
 }
 
 function readySnapshot(
@@ -2158,16 +2152,6 @@ mock.setCommandResponse("import_legacy_settings", ({ patch }: { patch: SettingsP
 });
 mock.setCommandResponse("update_settings", ({ patch }: { patch: SettingsPatch }) => {
   const values = applySettingsPatch(currentSnapshot.state.domain.settings.values, patch);
-  if (patch.room_history) {
-    try {
-      window.sessionStorage.setItem(
-        HARNESS_ROOM_HISTORY_STORAGE_KEY,
-        String(values.room_history.inactive_room_capacity)
-      );
-    } catch {
-      // The harness still mirrors the Rust-shaped response without browser storage.
-    }
-  }
   // Rust drops a binding that no longer names the sink's own server and account, and with it
   // the credential the store held; the harness applies the same rule to what it hands back.
   const droppedSinkIds = values.delivery.sinks

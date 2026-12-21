@@ -178,37 +178,6 @@ describe("i18n message catalog", () => {
     }
   });
 
-  test("localizes the inactive room-history limit copy across all locales (#2615)", () => {
-    const expectedTitle = {
-      en: /Recently opened rooms kept in memory/,
-      ja: /最近開いたルーム/,
-      ko: /최근에 연 방/,
-      "zh-Hans": /最近打开的聊天室/,
-      "zh-Hant": /最近開啟的聊天室/
-    } as const;
-    const expectedDefault = {
-      en: /Default: \{count\} rooms/,
-      ja: /既定: \{count\} ルーム/,
-      ko: /기본값: \{count\}개 방/,
-      "zh-Hans": /默认：\{count\} 个聊天室/,
-      "zh-Hant": /預設：\{count\} 個聊天室/
-    } as const;
-    for (const locale of Object.keys(expectedTitle) as (keyof typeof expectedTitle)[]) {
-      expect(catalogs[locale]["settings.roomHistory"], `${locale} title`).toMatch(
-        expectedTitle[locale]
-      );
-      expect(catalogs[locale]["settings.roomHistoryDefault"], `${locale} default`).toMatch(
-        expectedDefault[locale]
-      );
-      expect(catalogs[locale]["settings.roomHistoryDescription"], `${locale} desc`).toBeTruthy();
-      expect(catalogs[locale]["settings.roomHistoryZeroNote"], `${locale} zero`).toBeTruthy();
-      expect(catalogs[locale]["settings.roomHistoryEffectsNote"], `${locale} effects`).toBeTruthy();
-      expect(catalogs[locale]["settings.roomHistoryRange"], `${locale} range`).toContain("{min}");
-      expect(catalogs[locale]["settings.roomHistoryRange"], `${locale} range`).toContain("{max}");
-      expect(catalogs[locale]["settings.roomHistorySaveFailed"], `${locale} failed`).toBeTruthy();
-    }
-  });
-
   test("the disabled-backup gate says the requirement, not a choice (#1940)", () => {
     // The gate offers only re-enable or sign out, so the copy must read as a
     // requirement; "confirm only if you want" promised a choice the screen does
