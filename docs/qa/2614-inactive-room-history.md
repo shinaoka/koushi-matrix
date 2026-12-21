@@ -48,6 +48,13 @@ Proof: `koushi-state` test
 | Disposable local homeserver QA via the headless Core lane | new registered scenario `inactive_room_history` (see *Headless Core lane*) plus the existing `scroll_back_cached_history` and `timeline_stress` runs | proven on Tuwunel; Synapse not run |
 | Before/after with many unvisited rooms, > 20 visits, revisits, deep history, idle sync | see *Measurements* | measured (mock homeserver) |
 
+The remaining end-to-end cases are tracked here in the acceptance map. The
+unloaded-room mutation cases need a fixture that can redact, edit, or decrypt
+while the payload is verifiably unloaded; the rapid-switch and stale-completion
+cases need deterministic control of the unload and selection completion order.
+Phase A relies on the existing SDK mutation and manager lifecycle coverage for
+these paths, not on timing-based end-to-end checks.
+
 ## Measurements
 
 Harness: `search_crawler::tests::inactive_room_history::inactive_room_history_before_after_measurement`

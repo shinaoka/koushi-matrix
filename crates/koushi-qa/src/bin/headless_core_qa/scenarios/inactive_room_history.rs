@@ -44,7 +44,7 @@ use matrix_sdk::ruma::api::client::room::create_room::v3::{
     Request as CreateRoomRequest, RoomPreset,
 };
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
-use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId};
+use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, OwnedUserId};
 
 use super::cleanup::cleanup_logged_in_runtime;
 use super::diagnostics::QaTcpProxy;
@@ -58,7 +58,7 @@ use super::participants::{complete_new_identity_gate_for_qa, qa_data_dir};
 use super::registry::{EVENT_TIMEOUT, QaConfig};
 use super::{
     AccountCommand, AccountKey, AppCommand, AuthSecret, CoreCommand, CoreConnection, CoreRuntime,
-    Duration, RoomCommand, SyncCommand, TimelineCommand, TimelineItem, TimelineKey,
+    Duration, RoomCommand, SyncCommand, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey,
 };
 
 const LABEL: &str = "inactive_room_history";
@@ -84,6 +84,7 @@ struct Seed {
     peer: matrix_sdk::Client,
     joiner: matrix_sdk::Client,
     rooms: Vec<OwnedRoomId>,
+    sent: Vec<Vec<OwnedEventId>>,
 }
 
 async fn plain_client(
@@ -141,34 +142,37 @@ impl Seed {
                 .map_err(|_| format!("{LABEL}: seed room {index} join failed"))?;
             room_ids.push(room.room_id().to_owned());
         }
-        let seed = Self {
+        let mut seed = Self {
             peer,
             joiner,
             rooms: room_ids,
+            sent: vec![Vec::new(); rooms],
         };
-        seed.send_all(0, SEED_MESSAGES).await?;
+        for room in 0..rooms {
+            seed.send(room, 0, SEED_MESSAGES).await?;
+        }
         Ok(seed)
     }
 
-    async fn send(&self, room: usize, first: usize, count: usize) -> Result<(), String> {
+    async fn send(&mut self, room: usize, first: usize, count: usize) -> Result<(), String> {
         let handle = self
             .peer
             .get_room(&self.rooms[room])
             .ok_or_else(|| format!("{LABEL}: peer lost seed room {room}"))?;
         for n in first..first + count {
-            handle
+            let response = handle
                 .send(RoomMessageEventContent::text_plain(body(room, n)))
                 .await
                 .map_err(|_| format!("{LABEL}: peer send to room {room} failed"))?;
+            self.sent[room].push(response.event_id);
         }
         Ok(())
     }
 
-    async fn send_all(&self, first: usize, count: usize) -> Result<(), String> {
-        for room in 0..self.rooms.len() {
-            self.send(room, first, count).await?;
-        }
-        Ok(())
+    fn expected_window(&self, room: usize) -> &[OwnedEventId] {
+        // First sync carries only the latest seed event; the two fresh rounds
+        // then deliver the rest of the required window.
+        &self.sent[room][SEED_MESSAGES - 1..SEED_MESSAGES + FRESH_MESSAGES]
     }
 
     async fn logout(self) {
@@ -430,27 +434,17 @@ fn counters_line(counters: &koushi_core::search::EventCacheRetentionCounters) ->
     )
 }
 
-/// The messages synced live after the first sync (the room list's first sync
-/// carries only the latest seed event) are all in the window, in order.
-fn window_has_history(items: &[TimelineItem], room: usize) -> bool {
-    let bodies: Vec<&str> = items
+/// Preserve order and multiplicity while ignoring unrelated timeline items.
+fn window_has_history(items: &[TimelineItem], expected: &[OwnedEventId]) -> bool {
+    let expected: Vec<_> = expected.iter().map(|id| id.as_str()).collect();
+    items
         .iter()
-        .filter_map(|item| item.body.as_deref())
-        .collect();
-    let expected: Vec<String> = (SEED_MESSAGES - 1..SEED_MESSAGES + FRESH_MESSAGES)
-        .map(|n| body(room, n))
-        .collect();
-    let mut position = 0usize;
-    for wanted in &expected {
-        match bodies[position..]
-            .iter()
-            .position(|candidate| candidate == wanted)
-        {
-            Some(found) => position += found + 1,
-            None => return false,
-        }
-    }
-    true
+        .filter_map(|item| match &item.id {
+            TimelineItemId::Event { event_id } => Some(event_id.as_str()),
+            _ => None,
+        })
+        .filter(|id| expected.contains(id))
+        .eq(expected.iter().copied())
 }
 
 fn percentile(mut values: Vec<u64>, pct: usize) -> u64 {
@@ -508,7 +502,7 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
         .clamp(MIN_ROOMS, MAX_ROOMS);
 
     let seed_started = std::time::Instant::now();
-    let seed = Seed::create(config, rooms).await?;
+    let mut seed = Seed::create(config, rooms).await?;
     eprintln!(
         "{LABEL}: seeded rooms={rooms} messages_per_room={SEED_MESSAGES} seed_ms={}",
         seed_started.elapsed().as_millis()
@@ -737,14 +731,14 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
     eprintln!(
         "{LABEL}: evicted_reopen first_window_complete={} first_room_messages_requests={first_requests} \
          second_window_complete={} second_room_messages_requests={second_requests} items={}",
-        window_has_history(&first_items, evicted_index),
-        window_has_history(&items, evicted_index),
+        window_has_history(&first_items, seed.expected_window(evicted_index)),
+        window_has_history(&items, seed.expected_window(evicted_index)),
         items.len()
     );
-    if !window_has_history(&items, evicted_index) || second_requests != 0 {
+    if !window_has_history(&items, seed.expected_window(evicted_index)) || second_requests != 0 {
         return Err(format!(
             "{LABEL}: evicted room reopen: complete_window={} room_messages_requests={second_requests}",
-            window_has_history(&items, evicted_index),
+            window_has_history(&items, seed.expected_window(evicted_index)),
         ));
     }
     session.checkpoint("local_restore").await?;
@@ -834,7 +828,7 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
     restored.checkpoint("restart_settled").await?;
     restored.open(&offline_room).await?;
     let items = restored.initial_window(&offline_room).await?;
-    if !window_has_history(&items, offline_index) {
+    if !window_has_history(&items, seed.expected_window(offline_index)) {
         return Err(format!(
             "{LABEL}: offline reopen after restart missed stored history (items={})",
             items.len()
