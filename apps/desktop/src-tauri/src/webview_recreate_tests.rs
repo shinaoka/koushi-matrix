@@ -223,6 +223,14 @@ fn stale_attempt_handoff_is_rejected_without_disturbing_active_claim() {
 fn menu_action_payload_encodes_the_claimed_attempt() {
     assert_eq!(menu_action_payload(1), "recreateWebview:1");
     assert_eq!(menu_action_payload(42), "recreateWebview:42");
+    assert_eq!(
+        failed_before_teardown_payload(1),
+        "recreateWebviewFailedBeforeTeardown:1"
+    );
+    assert_eq!(
+        failed_before_teardown_payload(42),
+        "recreateWebviewFailedBeforeTeardown:42"
+    );
 }
 
 #[test]
@@ -259,14 +267,23 @@ fn failure_before_teardown_keeps_the_old_webview_and_frees_the_action() {
     let attempt = pick_and_hand_over(&coordinator);
     assert_eq!(
         coordinator.run_swap(attempt, &host),
-        SwapOutcome::FailedBeforeTeardown
+        SwapOutcome::FailedBeforeTeardown { attempt }
     );
     assert_eq!(host.live_webviews.get(), 1, "old UI is still in place");
     assert_eq!(host.created.get(), 0);
     assert_eq!(coordinator.phase(), RecreatePhase::Idle);
     assert!(coordinator.menu_enabled());
     assert_eq!(coordinator.take_handoff(), None, "the handoff is discarded");
-    assert!(coordinator.claim().is_ok(), "the user may try again");
+    // The next attempt claims, hands over, and succeeds after the failure.
+    let next = coordinator.claim().expect("the user may try again");
+    assert_eq!(next, attempt + 1);
+    assert_eq!(coordinator.begin(next, handoff()), Ok(next));
+    assert_eq!(
+        coordinator.run_swap(next, &host),
+        SwapOutcome::Created { attempt: next }
+    );
+    assert_eq!(coordinator.take_handoff(), Some(handoff()));
+    assert!(coordinator.complete(completion()));
 }
 
 #[test]

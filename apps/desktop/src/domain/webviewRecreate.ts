@@ -116,14 +116,24 @@ const REJECTIONS: readonly WebviewRecreateRejection[] = [
 ];
 
 const RECREATE_MENU_ACTION_PREFIX = "recreateWebview:";
+const RECREATE_FAILED_BEFORE_TEARDOWN_PREFIX = "recreateWebviewFailedBeforeTeardown:";
 
-/** Parse a `"recreateWebview:<attempt>"` menu action payload, or null. */
-export function parseWebviewRecreateMenuAction(payload: string): number | null {
-  if (!payload.startsWith(RECREATE_MENU_ACTION_PREFIX)) return null;
-  const raw = payload.slice(RECREATE_MENU_ACTION_PREFIX.length);
+function parseAttemptPayload(payload: string, prefix: string): number | null {
+  if (!payload.startsWith(prefix)) return null;
+  const raw = payload.slice(prefix.length);
   if (!/^[1-9]\d*$/.test(raw)) return null;
   const attempt = Number(raw);
   return Number.isSafeInteger(attempt) ? attempt : null;
+}
+
+/** Parse a `"recreateWebview:<attempt>"` menu action payload, or null. */
+export function parseWebviewRecreateMenuAction(payload: string): number | null {
+  return parseAttemptPayload(payload, RECREATE_MENU_ACTION_PREFIX);
+}
+
+/** Parse a `"recreateWebviewFailedBeforeTeardown:<attempt>"` payload, or null. */
+export function parseWebviewRecreateFailedBeforeTeardownAction(payload: string): number | null {
+  return parseAttemptPayload(payload, RECREATE_FAILED_BEFORE_TEARDOWN_PREFIX);
 }
 
 export interface WebviewRecreateMenuPick {
@@ -136,14 +146,18 @@ export interface WebviewRecreateMenuPick {
 
 /**
  * Answer one menu pick. Rust already refuses a second pick while an attempt
- * runs; `inFlight` additionally keeps this renderer from answering twice.
+ * runs; the latch here additionally keeps this renderer from answering twice
+ * while it is retiring, and is cleared if Rust reports `failed_before_teardown`.
  */
 export function createWebviewRecreateRequester(port: WebviewRecreatePort) {
-  let inFlight = false;
-  return async function answerMenuPick(
+  let pendingAttempt: number | null = null;
+  let acceptedAttempt: number | null = null;
+  let releasedBeforeResolve: number | null = null;
+
+  async function answerMenuPick(
     pick: WebviewRecreateMenuPick
   ): Promise<WebviewRecreateRequestResult> {
-    if (inFlight) return { kind: "busy" };
+    if (pendingAttempt !== null || acceptedAttempt !== null) return { kind: "busy" };
     const deferral = webviewRecreateDeferReason(pick.readiness);
     if (deferral !== null) {
       await port
@@ -151,21 +165,43 @@ export function createWebviewRecreateRequester(port: WebviewRecreatePort) {
         .catch(() => undefined);
       return { kind: "deferred", reason: deferral };
     }
-    inFlight = true;
+    pendingAttempt = pick.attempt;
+    releasedBeforeResolve = null;
     try {
       const attempt = await port.request(
         pick.attempt,
         pick.captureHandoff(),
         pick.recovery()
       );
-      // Stay "in flight": this renderer is about to be retired.
+      if (releasedBeforeResolve !== attempt) {
+        // Stay busy while this renderer is retiring; Rust clears this if
+        // teardown fails before closing the webview.
+        acceptedAttempt = attempt;
+      }
       return { kind: "accepted", attempt };
     } catch (error) {
-      inFlight = false;
       const reason = REJECTIONS.find((candidate) => candidate === error) ?? "failed";
       return { kind: "rejected", reason };
+    } finally {
+      pendingAttempt = null;
+      releasedBeforeResolve = null;
     }
-  };
+  }
+
+  /** Clear the retiring latch when Rust reports `failed_before_teardown` for `attempt`. */
+  function releaseFailedBeforeTeardown(attempt: number): boolean {
+    if (acceptedAttempt === attempt) {
+      acceptedAttempt = null;
+      return true;
+    }
+    if (pendingAttempt === attempt) {
+      releasedBeforeResolve = attempt;
+      return true;
+    }
+    return false;
+  }
+
+  return Object.assign(answerMenuPick, { releaseFailedBeforeTeardown });
 }
 
 export function serializeViewportMemory(
@@ -309,6 +345,11 @@ export function createWebviewRecreateBoot(options: {
           options.revealTimeoutMs ?? WEBVIEW_RECREATE_REVEAL_TIMEOUT_MS
         );
       }
+    },
+    /** The initial resync snapshot failed; reveal immediately so the UI is not stuck hidden. */
+    snapshotFailed(): void {
+      if (!state || state.finished) return;
+      finish("timed_out");
     },
     /** The timeline decided its first viewport (anchor or live edge). */
     timelineRestored(path: ViewportRestorePath): void {

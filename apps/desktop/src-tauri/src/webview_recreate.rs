@@ -202,7 +202,7 @@ pub enum SwapOutcome {
     /// The replacement exists; the attempt waits for the renderer.
     Created { attempt: u64 },
     /// The old webview could not be closed and is still in use.
-    FailedBeforeTeardown,
+    FailedBeforeTeardown { attempt: u64 },
     /// The old webview is gone and no replacement could be created.
     FailedAfterTeardown,
     /// The attempt this swap belonged to is no longer current.
@@ -216,9 +216,11 @@ pub trait SwapHost {
     fn create_main_webview(&self) -> Result<(), &'static str>;
 }
 
-/// Platform-free menu target for [`sync_menu_state`].
+/// Platform-free UI bridge for the swap coordinator: toggles the menu item and
+/// notifies a surviving renderer when teardown failed before closing it.
 pub(crate) trait RecreateMenuSink {
     fn set_recreate_webview_enabled(&self, enabled: bool);
+    fn notify_failed_before_teardown(&self, _attempt: u64) {}
 }
 
 /// Apply the coordinator's current menu enabled/disabled state to `sink`.
@@ -229,9 +231,28 @@ pub(crate) fn sync_menu_state(
     sink.set_recreate_webview_enabled(coordinator.menu_enabled());
 }
 
+/// Apply post-swap UI updates in order: if teardown failed before closing the
+/// old webview, notify the surviving renderer before re-enabling the menu item
+/// so the next pick cannot race ahead of resetting the renderer's busy latch.
+pub(crate) fn apply_swap_outcome(
+    sink: &dyn RecreateMenuSink,
+    coordinator: &WebviewRecreateCoordinator,
+    outcome: SwapOutcome,
+) {
+    if let SwapOutcome::FailedBeforeTeardown { attempt } = outcome {
+        sink.notify_failed_before_teardown(attempt);
+    }
+    sync_menu_state(sink, coordinator);
+}
+
 /// Menu action payload sent to the renderer for a claimed attempt.
 pub(crate) fn menu_action_payload(attempt: u64) -> String {
     format!("recreateWebview:{attempt}")
+}
+
+/// Menu action payload sent to a surviving renderer after `FailedBeforeTeardown`.
+pub(crate) fn failed_before_teardown_payload(attempt: u64) -> String {
+    format!("recreateWebviewFailedBeforeTeardown:{attempt}")
 }
 
 struct Inner {
@@ -445,7 +466,7 @@ impl WebviewRecreateCoordinator {
                         u128::from(total_ms),
                     )),
             );
-            return SwapOutcome::FailedBeforeTeardown;
+            return SwapOutcome::FailedBeforeTeardown { attempt };
         }
         {
             let mut inner = self.lock();
@@ -540,6 +561,8 @@ impl WebviewRecreateCoordinator {
 
     /// Hand the UI-only state to the new renderer. Exactly once per attempt:
     /// a reloaded or second renderer gets `None` and boots normally.
+    /// Restricted to `AwaitingRenderer` so the retiring renderer (still alive
+    /// during `TearingDown`/`Creating`) or a timed-out attempt cannot consume it.
     pub fn take_handoff(&self) -> Option<RendererHandoff> {
         let mut inner = self.lock();
         if inner.phase != RecreatePhase::AwaitingRenderer || inner.handoff_taken {
@@ -725,6 +748,13 @@ mod tauri_host {
         fn set_recreate_webview_enabled(&self, enabled: bool) {
             crate::desktop_menu::set_recreate_webview_enabled(self, enabled);
         }
+
+        fn notify_failed_before_teardown(&self, attempt: u64) {
+            let _ = self.emit(
+                crate::desktop_menu::MENU_EVENT_NAME,
+                super::failed_before_teardown_payload(attempt),
+            );
+        }
     }
 
     /// Disable the menu item for the whole attempt; enable it when idle.
@@ -767,6 +797,9 @@ mod tauri_host {
 
     /// Run the swap off the main thread (`add_child` blocks on the event loop)
     /// after giving the old renderer time to receive the command reply.
+    /// Readiness is intentionally not re-checked after the 150 ms delay: Core
+    /// already owns persisted drafts and the outbox, and the old renderer stays
+    /// fenced off until teardown succeeds or reports `FailedBeforeTeardown`.
     pub(crate) fn spawn_swap<R: Runtime>(
         app: AppHandle<R>,
         coordinator: Arc<WebviewRecreateCoordinator>,
@@ -790,7 +823,7 @@ mod tauri_host {
         coordinator: Arc<WebviewRecreateCoordinator>,
         outcome: SwapOutcome,
     ) {
-        sync_menu(&app, &coordinator);
+        super::apply_swap_outcome(&app, &coordinator, outcome);
         match outcome {
             SwapOutcome::Created { attempt } => {
                 tauri::async_runtime::spawn(async move {
@@ -801,7 +834,7 @@ mod tauri_host {
                 });
             }
             SwapOutcome::FailedAfterTeardown => offer_recovery(app, coordinator),
-            SwapOutcome::FailedBeforeTeardown | SwapOutcome::Stale => {}
+            SwapOutcome::FailedBeforeTeardown { .. } | SwapOutcome::Stale => {}
         }
     }
 

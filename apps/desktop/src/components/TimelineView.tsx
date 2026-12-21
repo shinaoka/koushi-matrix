@@ -3724,6 +3724,11 @@ export const TimelineView = memo(function TimelineView({
         return;
       }
       lastFocusedTargetRestoreDiagnosticRef.current = signature;
+      if (path === "dom" || path === "virtual_fallback") {
+        // #2626: a recreated renderer on a focused timeline stays hidden until
+        // the focused target has been placed.
+        webviewRecreateBoot.timelineRestored("anchor");
+      }
       emitDiagnosticLog(
         "timeline.scroll",
         `stage=focused_target_restore path=${path} target_present=${String(targetPresent)}`
@@ -3823,6 +3828,14 @@ export const TimelineView = memo(function TimelineView({
             emitFocusedTargetRestoreDecision("pending", targetIndex >= 0);
           }
         }
+      } else if (
+        timelineInitialized &&
+        items.length === 0 &&
+        initialLiveEdgeScrollKey !== null &&
+        roomReentryDiagnosticKeyRef.current !== initialLiveEdgeScrollKey
+      ) {
+        roomReentryDiagnosticKeyRef.current = initialLiveEdgeScrollKey;
+        webviewRecreateBoot.timelineRestored("live_edge");
       }
     } else if (
       timelineInitialized &&
@@ -3951,6 +3964,16 @@ export const TimelineView = memo(function TimelineView({
           stickToBottomAfterMeasurementRef.current = windowReachesLiveEndRef.current;
         }
       }
+    } else if (
+      timelineInitialized &&
+      items.length === 0 &&
+      initialLiveEdgeScrollKey !== null &&
+      roomReentryDiagnosticKeyRef.current !== initialLiveEdgeScrollKey
+    ) {
+      // #2626: an initialized empty room has no rows to scroll; reveal it
+      // immediately instead of waiting for the 4 s timeout.
+      roomReentryDiagnosticKeyRef.current = initialLiveEdgeScrollKey;
+      webviewRecreateBoot.timelineRestored("live_edge");
     }
     if (stickToBottomAfterMeasurementRef.current) {
       if (container) {

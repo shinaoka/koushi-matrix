@@ -45,6 +45,7 @@ import {
 } from "./domain/composerDraftLifecycle";
 import {
   createWebviewRecreateRequester,
+  parseWebviewRecreateFailedBeforeTeardownAction,
   parseWebviewRecreateMenuAction,
   serializeViewportMemory,
   type WebviewRecreateDeferReason,
@@ -2947,7 +2948,10 @@ function AccountContent({
         });
       })
       .catch(() => {
-        if (!disposed) stateUpdates.recoverInitial();
+        if (!disposed) {
+          stateUpdates.recoverInitial();
+          webviewRecreateBoot.snapshotFailed();
+        }
       })
       .finally(() => {
         if (!disposed) setIsBusy(false);
@@ -3253,6 +3257,12 @@ function AccountContent({
     runInBackground(
       desktopEventPort
         .listenMenuActions((payload) => {
+          const failedBeforeTeardownAttempt =
+            parseWebviewRecreateFailedBeforeTeardownAction(payload);
+          if (failedBeforeTeardownAttempt !== null) {
+            requestWebviewRecreate.releaseFailedBeforeTeardown(failedBeforeTeardownAttempt);
+            return;
+          }
           const recreateAttempt = parseWebviewRecreateMenuAction(payload);
           if (recreateAttempt !== null) {
             answerWebviewRecreateMenuPickRef.current(recreateAttempt);
@@ -3282,7 +3292,7 @@ function AccountContent({
       stopHistoryBridge?.();
       unlisten?.();
     };
-  }, [shortcutHandler]);
+  }, [requestWebviewRecreate, shortcutHandler]);
 
   // App-level timeline store: apply CoreEvent::Timeline diffs once, then feed
   // the resulting store into every TimelineView. This keeps Matrix timeline

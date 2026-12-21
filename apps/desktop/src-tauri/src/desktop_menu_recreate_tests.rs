@@ -1,6 +1,6 @@
 //! #2626: placement of the experimental Recreate WebView menu item.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::{
@@ -10,7 +10,7 @@ use super::{
 use crate::webview_recreate::{
     BeginRejection, DeferReason, MAX_HANDOFF_BYTES, RecreateMenuSink, RendererCompletion,
     RendererHandoff, SwapHost, SwapOutcome, ViewportRestore, WebviewRecreateCoordinator,
-    sync_menu_state,
+    apply_swap_outcome, sync_menu_state,
 };
 
 #[cfg(target_os = "macos")]
@@ -111,9 +111,16 @@ impl MenuEntry for FakeMenuEntry {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum MenuBridgeEvent {
+    MenuEnabled(bool),
+    NotifyFailedBeforeTeardown(u64),
+}
+
 struct FakeMenuBar {
     recreate_enabled: Rc<Cell<bool>>,
     entries: Vec<FakeMenuEntry>,
+    events: RefCell<Vec<MenuBridgeEvent>>,
 }
 
 impl FakeMenuBar {
@@ -133,11 +140,16 @@ impl FakeMenuBar {
         Self {
             recreate_enabled,
             entries,
+            events: RefCell::new(Vec::new()),
         }
     }
 
     fn is_enabled(&self) -> bool {
         self.recreate_enabled.get()
+    }
+
+    fn take_events(&self) -> Vec<MenuBridgeEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
     }
 }
 
@@ -147,6 +159,15 @@ impl RecreateMenuSink for FakeMenuBar {
             self.entries.clone(),
             enabled
         ));
+        self.events
+            .borrow_mut()
+            .push(MenuBridgeEvent::MenuEnabled(enabled));
+    }
+
+    fn notify_failed_before_teardown(&self, attempt: u64) {
+        self.events
+            .borrow_mut()
+            .push(MenuBridgeEvent::NotifyFailedBeforeTeardown(attempt));
     }
 }
 
@@ -260,4 +281,67 @@ fn sync_menu_disables_recreate_item_during_attempts_and_reenables_when_idle() {
         Vec::<FakeMenuEntry>::new(),
         true
     ));
+}
+
+#[test]
+fn retire_failure_notifies_surviving_renderer_before_reenabling_and_admits_retry() {
+    let coordinator = WebviewRecreateCoordinator::new(true);
+    let menu = FakeMenuBar::with_recreate_item();
+    let host = ScriptedHost {
+        retire_err: Cell::new(Some("close_failed")),
+        create_err: Cell::new(None),
+    };
+    let completion = RendererCompletion {
+        selection_matched: true,
+        viewport_restore: ViewportRestore::LiveEdge,
+        viewport_entries: 0,
+        reveal_ms: 1,
+    };
+
+    // First attempt is claimed and admitted, then retire_main_webview() fails.
+    let first = coordinator.claim().unwrap();
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    assert_eq!(
+        coordinator.begin(first, RendererHandoff::default()),
+        Ok(first)
+    );
+    menu.take_events();
+
+    let outcome = coordinator.run_swap(first, &host);
+    assert_eq!(
+        outcome,
+        SwapOutcome::FailedBeforeTeardown { attempt: first }
+    );
+    apply_swap_outcome(&menu, &coordinator, outcome);
+
+    // Surviving renderer is notified BEFORE the menu item is re-enabled.
+    assert_eq!(
+        menu.take_events(),
+        vec![
+            MenuBridgeEvent::NotifyFailedBeforeTeardown(first),
+            MenuBridgeEvent::MenuEnabled(true),
+        ]
+    );
+    assert!(menu.is_enabled());
+
+    // Claim is immediately free: a subsequent menu pick is admitted and completes.
+    let second = coordinator
+        .claim()
+        .expect("next attempt claims immediately");
+    assert_eq!(second, first + 1);
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    assert_eq!(
+        coordinator.begin(second, RendererHandoff::default()),
+        Ok(second)
+    );
+    let second_outcome = coordinator.run_swap(second, &host);
+    assert_eq!(second_outcome, SwapOutcome::Created { attempt: second });
+    apply_swap_outcome(&menu, &coordinator, second_outcome);
+    assert!(!menu.is_enabled());
+    assert!(coordinator.take_handoff().is_some());
+    assert!(coordinator.complete(completion));
+    sync_menu_state(&menu, &coordinator);
+    assert!(menu.is_enabled());
 }
