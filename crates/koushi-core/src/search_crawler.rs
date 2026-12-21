@@ -76,6 +76,47 @@ pub(crate) struct HistoryCrawlCheckpoint {
     /// not hold the whole history between the newest event and the oldest chunk
     /// walked so far.
     pub crossed_store_gap: bool,
+    /// #2614: while the crawl fetches from the network, the room's resident
+    /// history holds the back-pagination position between pages, so the
+    /// crawl pins it in the SDK. Released when the last copy of the
+    /// checkpoint is dropped: completion, failure, or abandonment.
+    pub network_pin: Option<Arc<CrawlHistoryPin>>,
+}
+
+/// #2614: one SDK pin on a room's resident history, held for a network crawl.
+pub(crate) struct CrawlHistoryPin {
+    client: matrix_sdk::Client,
+    room_id: matrix_sdk::ruma::OwnedRoomId,
+}
+
+impl Drop for CrawlHistoryPin {
+    fn drop(&mut self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let client = self.client.clone();
+        let room_id = self.room_id.clone();
+        runtime.spawn(async move {
+            if let Some(event_cache) = client.event_cache() {
+                let _ = event_cache.unpin_room_history(&room_id).await;
+            }
+        });
+    }
+}
+
+/// Pin `room`'s resident history for a network crawl (#2614). `None` when the
+/// SDK has no cache for it (nothing resident to protect).
+async fn pin_for_network_crawl(room: &matrix_sdk::Room) -> Option<Arc<CrawlHistoryPin>> {
+    let client = room.client();
+    let event_cache = client.event_cache()?;
+    let (_cache, _drop_handles) = event_cache.room(room.room_id()).await.ok()?;
+    if !event_cache.pin_room_history(room.room_id()).await.ok()? {
+        return None;
+    }
+    Some(Arc::new(CrawlHistoryPin {
+        client: client.clone(),
+        room_id: room.room_id().to_owned(),
+    }))
 }
 
 impl HistoryCrawlCheckpoint {
@@ -99,6 +140,7 @@ impl HistoryCrawlCheckpoint {
             history_source: CrawlHistorySource::Store,
             persisted_cursor: None,
             crossed_store_gap: false,
+            network_pin: None,
         }
     }
 
@@ -244,6 +286,12 @@ async fn run_history_crawl_page(
     // still fetched through SDK back-pagination, which is what reaches
     // `/messages`.
     let work_permit = account_work.acquire(AccountWorkKind::SearchCrawl).await;
+    // #2614: a network crawl continues from the resident back-pagination
+    // position; an unload between pages (a sync update, a budget release)
+    // would restart it at the stored tail and re-read the same page forever.
+    if history_source == CrawlHistorySource::Network && checkpoint.network_pin.is_none() {
+        checkpoint.network_pin = pin_for_network_crawl(&room).await;
+    }
     let page = {
         let page_started = Some(startup_trace::now());
         let page_result = tokio::select! {
@@ -292,11 +340,6 @@ async fn run_history_crawl_page(
                             .run_backwards_once(batch_size as u16)
                             .await
                             .map_err(|_| ())?;
-                        // #2614: the page is persisted; an unretained room
-                        // must not keep it resident after the crawl settles.
-                        if let Some(cache) = room.client().event_cache() {
-                            let _ = cache.unload_unretained_room_histories().await;
-                        }
                         Ok::<_, ()>(CrawlPage {
                             cached,
                             events: page.events,
