@@ -4,8 +4,8 @@ import {
   createWebviewRecreateBoot,
   type WebviewRecreateAvailability,
   type WebviewRecreatePort
-} from "../domain/webviewRecreate";
-import { isTauriRuntime } from "./runtimeEnvironment";
+} from "../../domain/webviewRecreate";
+import { isTauriRuntime } from "../runtimeEnvironment";
 
 const UNSUPPORTED: WebviewRecreateAvailability = {
   supported: false,

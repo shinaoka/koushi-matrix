@@ -49,7 +49,7 @@ import {
   type WebviewRecreateHandoff,
   type WebviewRecreateReadiness
 } from "./domain/webviewRecreate";
-import { webviewRecreateBoot, webviewRecreatePort } from "./backend/webviewRecreatePort";
+import { webviewRecreateBoot, webviewRecreatePort } from "./backend/tauri/webviewRecreatePort";
 import { WebviewRecreateSection } from "./components/WebviewRecreateSection";
 import { timelineViewportSessionMemory } from "./components/timeline/TimelineViewportAnchors";
 import type {

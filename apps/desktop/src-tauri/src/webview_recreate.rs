@@ -40,19 +40,14 @@
 //! process memory and is never logged.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
 use serde::{Deserialize, Serialize};
 
-/// The label shared by the main window and its webview.
-pub(crate) const MAIN_WEBVIEW_LABEL: &str = "main";
 const DIAGNOSTIC_SOURCE: &str = "desktop.webview_recreate";
 /// Upper bound for the renderer's UI-only handoff, in serialized bytes.
 pub(crate) const MAX_HANDOFF_BYTES: usize = 256 * 1024;
-/// How long the new renderer may take to report completion before the attempt
-/// is closed as `renderer_timeout` and the action becomes available again.
-pub(crate) const RENDERER_COMPLETION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Immediate create attempts after teardown before the user is asked.
 const CREATE_ATTEMPTS_BEFORE_PROMPT: u32 = 2;
 
@@ -527,16 +522,20 @@ fn record(event: DiagnosticEvent) {
 }
 
 #[cfg(feature = "webview-recreate")]
-pub(crate) use tauri_host::{TauriSwapHost, spawn_swap};
+pub(crate) use tauri_host::spawn_swap;
 
 #[cfg(feature = "webview-recreate")]
 mod tauri_host {
-    use super::{
-        MAIN_WEBVIEW_LABEL, RENDERER_COMPLETION_TIMEOUT, SwapHost, SwapOutcome,
-        WebviewRecreateCoordinator,
-    };
+    use super::{SwapHost, SwapOutcome, WebviewRecreateCoordinator};
     use std::sync::Arc;
+    use std::time::Duration;
     use tauri::{AppHandle, LogicalPosition, Manager, Runtime};
+
+    /// The label shared by the main window and its webview.
+    const MAIN_WEBVIEW_LABEL: &str = "main";
+    /// How long the new renderer may take to report completion before the
+    /// attempt is closed as `renderer_timeout` and the action is free again.
+    const RENDERER_COMPLETION_TIMEOUT: Duration = Duration::from_secs(60);
 
     pub(crate) struct TauriSwapHost<R: Runtime> {
         pub(crate) app: AppHandle<R>,
@@ -582,7 +581,11 @@ mod tauri_host {
             let builder = tauri::webview::WebviewBuilder::from_config(&config).auto_resize();
             window
                 .add_child(builder, LogicalPosition::new(0.0, 0.0), size)
-                .map(|_| ())
+                .map(|webview| {
+                    // A child webview is not made first responder on creation;
+                    // give it keyboard focus so shortcuts and typing resume.
+                    let _ = webview.set_focus();
+                })
                 .map_err(|_| "create_failed")
         }
     }
@@ -595,7 +598,7 @@ mod tauri_host {
         attempt: u64,
     ) {
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
             let host_app = app.clone();
             let swap_coordinator = Arc::clone(&coordinator);
             let outcome = tauri::async_runtime::spawn_blocking(move || {

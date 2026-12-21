@@ -1,5 +1,5 @@
 import { trackScroller } from "../domain/scrollerDiagnostics";
-import { webviewRecreateBoot } from "../backend/webviewRecreatePort";
+import { webviewRecreateBoot } from "../backend/tauri/webviewRecreatePort";
 import { viewportRestorePathFromReentry } from "../domain/webviewRecreate";
 import { observeSettledReplyEnds } from "./timeline/settledReplyVisibility";
 import { useAppStore } from "../domain/appStore";

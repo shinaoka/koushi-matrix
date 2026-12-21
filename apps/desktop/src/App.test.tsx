@@ -386,6 +386,7 @@ describe("ContextualRightPanel", () => {
       "backend/tauri/nativeEditorHistory.ts",
       "backend/tauri/nativeFileDropPort.ts",
       "backend/tauri/nativeMenuLabels.ts",
+      "backend/tauri/webviewRecreatePort.ts",
       "backend/tauri/windowDialogPort.ts",
       "backend/tauriTimelineTransport.ts"
     ]);
@@ -1611,11 +1612,16 @@ describe("ContextualRightPanel", () => {
 
     const listenerIndex = source.indexOf("desktopEventPort.listenStateUpdates");
     const initialSnapshotIndex = source.indexOf(
-      ".then(() => api.getSnapshot(accountTabId ?? undefined))",
+      "listenerReady.then(loadInitialSnapshot)",
       listenerIndex
     );
     expect(listenerIndex).toBeGreaterThanOrEqual(0);
     expect(initialSnapshotIndex).toBeGreaterThan(listenerIndex);
+    // #2626: a recreated renderer catches up through resync; any other boot
+    // reads the plain snapshot.
+    expect(source).toContain(`webviewRecreateBoot.pending()
+        ? api.resyncSnapshot(accountTabId ?? undefined)
+        : api.getSnapshot(accountTabId ?? undefined)`);
     expect(source).toContain("api.resyncSnapshot");
     expect(source).toContain("applyGlobalResync");
     expect(source).toContain("pruneTimelineStore");

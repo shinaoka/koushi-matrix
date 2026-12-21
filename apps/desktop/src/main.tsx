@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import "./bootErrorCapture";
 import { App } from "./App";
 import { probeAvifDecodeSupport } from "./backend/imageDecodeSupport";
-import { webviewRecreateBoot } from "./backend/webviewRecreatePort";
+import { webviewRecreateBoot } from "./backend/tauri/webviewRecreatePort";
 import { timelineViewportSessionMemory } from "./components/timeline/TimelineViewportAnchors";
 import { installJsErrorCapture } from "./domain/jsErrorLog";
 import "katex/dist/katex.min.css";
