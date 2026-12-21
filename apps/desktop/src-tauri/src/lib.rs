@@ -22,6 +22,7 @@ mod tray;
 mod viewport_sync;
 #[cfg(target_os = "macos")]
 mod webkit_memory_cache;
+mod webview_recreate;
 mod window_state;
 
 use std::{
@@ -1630,6 +1631,11 @@ pub fn run() {
             mcp::install(app.handle(), std::sync::Arc::clone(&runtime), mcp_data_dir);
             app.manage(app_updates::DesktopUpdateManager::new());
             app.manage(commands::dropped_files::DroppedFileLedger::default());
+            app.manage::<commands::webview_recreate::WebviewRecreateState>(std::sync::Arc::new(
+                webview_recreate::WebviewRecreateCoordinator::new(
+                    webview_recreate::platform_supported(),
+                ),
+            ));
             app_updates::spawn_auto_update_loop(app.handle().clone(), update_settings);
             #[cfg(target_os = "macos")]
             {
@@ -1676,6 +1682,16 @@ pub fn run() {
                 #[cfg(target_os = "macos")]
                 if event.id().as_ref() == MENU_ID_TOGGLE_FULLSCREEN {
                     toggle_main_window_fullscreen(app);
+                    return;
+                }
+                // #2626: one pick claims one attempt; the renderer prepares it.
+                #[cfg(target_os = "macos")]
+                if event.id().as_ref() == desktop_menu::MENU_ID_RECREATE_WEBVIEW {
+                    if let Some(state) =
+                        app.try_state::<commands::webview_recreate::WebviewRecreateState>()
+                    {
+                        webview_recreate::menu_picked(app, std::sync::Arc::clone(state.inner()));
+                    }
                     return;
                 }
                 if let Some(action_id) = desktop_menu_action_id(event.id().as_ref()) {
@@ -1872,6 +1888,10 @@ pub fn run() {
             commands::diagnostics::get_diagnostic_snapshot,
             commands::diagnostics::save_diagnostics_report,
             commands::diagnostics::observe_viewport_sync,
+            commands::webview_recreate::record_webview_recreate_deferred,
+            commands::webview_recreate::request_webview_recreate,
+            commands::webview_recreate::take_webview_recreate_handoff,
+            commands::webview_recreate::complete_webview_recreate,
             commands::account_tabs::list_account_tabs,
             commands::account_tabs::select_account_tab,
             commands::account_tabs::add_account_tab,

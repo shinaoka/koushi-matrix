@@ -132,6 +132,15 @@ export type MessageId =
   | "menu.selectAll"
   | "menu.closeWindow"
   | "menu.quit"
+  | "menu.recreateWebview"
+  | "webviewRecreate.deferredAttachment"
+  | "webviewRecreate.deferredDraft"
+  | "webviewRecreate.deferredNotReady"
+  | "webviewRecreate.deferredSend"
+  | "webviewRecreate.quit"
+  | "webviewRecreate.recoveryMessage"
+  | "webviewRecreate.recoveryTitle"
+  | "webviewRecreate.retry"
   | "menu.showKoushi"
   | "auth.failureForbidden"
   | "auth.failureInvalidCredentials"
@@ -2766,6 +2775,15 @@ const en: Catalog = {
   "menu.selectAll": "Select All",
   "menu.closeWindow": "Close Window",
   "menu.quit": "Quit Koushi",
+  "menu.recreateWebview": "Recreate WebView (Experimental)",
+  "webviewRecreate.deferredAttachment": "Recreate WebView (Experimental) was not started: send or remove the staged attachments first.",
+  "webviewRecreate.deferredDraft": "Recreate WebView (Experimental) was not started: your draft is still being saved. Try again in a moment.",
+  "webviewRecreate.deferredNotReady": "Recreate WebView (Experimental) was not started: Koushi is not ready yet. Try again in a moment.",
+  "webviewRecreate.deferredSend": "Recreate WebView (Experimental) was not started: a message is still sending. Try again when it finishes.",
+  "webviewRecreate.quit": "Quit",
+  "webviewRecreate.recoveryMessage": "Koushi could not create a new view for this window. Your account, rooms and drafts are saved. Retry, or quit and open Koushi again.",
+  "webviewRecreate.recoveryTitle": "Recreate WebView (Experimental) failed",
+  "webviewRecreate.retry": "Retry",
   "menu.showKoushi": "Show Koushi",
   "auth.failureForbidden": "Login methods are not available for this account",
   "auth.failureInvalidCredentials": "Incorrect Matrix ID or password",
@@ -5479,6 +5497,15 @@ const ja: Catalog = {
   "menu.selectAll": "すべてを選択",
   "menu.closeWindow": "ウインドウを閉じる",
   "menu.quit": "Koushi を終了",
+  "menu.recreateWebview": "WebView を作り直す（実験機能）",
+  "webviewRecreate.deferredAttachment": "WebView の作り直し（実験機能）は行いませんでした。先に添付待ちのファイルを送信するか取り除いてください。",
+  "webviewRecreate.deferredDraft": "WebView の作り直し（実験機能）は行いませんでした。下書きを保存中です。少し待ってからもう一度お試しください。",
+  "webviewRecreate.deferredNotReady": "WebView の作り直し（実験機能）は行いませんでした。Koushi の準備がまだできていません。少し待ってからもう一度お試しください。",
+  "webviewRecreate.deferredSend": "WebView の作り直し（実験機能）は行いませんでした。メッセージを送信中です。送信が終わってからもう一度お試しください。",
+  "webviewRecreate.quit": "終了",
+  "webviewRecreate.recoveryMessage": "このウィンドウの新しい表示を作れませんでした。アカウント、ルーム、下書きは保存されています。再試行するか、終了して Koushi を開き直してください。",
+  "webviewRecreate.recoveryTitle": "WebView の作り直し（実験機能）に失敗しました",
+  "webviewRecreate.retry": "再試行",
   "menu.showKoushi": "Koushi を表示",
   "auth.matrixAccount": "Matrixアカウント",
   "auth.matrixDesktop": "Koushi（光子・格子）",
