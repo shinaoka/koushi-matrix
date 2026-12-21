@@ -177,13 +177,13 @@ describe("RoomHistorySection (#2615)", () => {
       room_history: { inactive_room_capacity: 5 }
     });
 
-    // The optimistic snapshot carries the new value, then persistence fails.
+    // Core rolls a failed write back to the committed value and records the error.
     await act(async () => {
       setAppStoreSnapshot(snapshotWithPersistFailure());
     });
     rerender(
       <RoomHistorySection
-        settings={settingsFixture(5)}
+        settings={settingsFixture(20)}
         isSaving={false}
         onUpdateSettings={onUpdateSettings}
       />
@@ -200,5 +200,27 @@ describe("RoomHistorySection (#2615)", () => {
       scope: "app",
       room_history: { inactive_room_capacity: 5 }
     });
+  });
+
+  test("a rejected command clears the pending guard and offers retry", async () => {
+    const onUpdateSettings = vi.fn(() => Promise.reject(new Error("ipc failed")));
+    render(
+      <RoomHistorySection
+        settings={settingsFixture(20)}
+        isSaving={false}
+        onUpdateSettings={onUpdateSettings}
+      />
+    );
+    fireEvent.change(screen.getByTestId("room-history-input"), { target: { value: "5" } });
+    fireEvent.click(screen.getByTestId("room-history-save"));
+
+    expect(await screen.findByTestId("room-history-save-error")).toBeTruthy();
+    expect(screen.getByTestId("room-history-effective").textContent).toContain(
+      t("settings.roomHistoryEffective", { count: "20" })
+    );
+    expect((screen.getByTestId("room-history-input") as HTMLInputElement).value).toBe("5");
+    expect((screen.getByTestId("room-history-save") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("room-history-retry"));
+    expect(onUpdateSettings).toHaveBeenCalledTimes(2);
   });
 });

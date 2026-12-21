@@ -28,14 +28,15 @@ function parseCapacity(raw: string): number | null {
 export interface RoomHistorySectionProps {
   settings: SettingsState;
   isSaving: boolean;
-  onUpdateSettings: (patch: SettingsPatch) => void;
+  onUpdateSettings: (patch: SettingsPatch) => void | Promise<void>;
 }
 
 /**
  * App Settings -> Preferences control for the app-wide inactive room-history
  * limit (#2615). The persisted value and its range are Rust-owned; this form
- * only validates input before sending the typed app-scoped patch and keeps an
- * uncommitted value distinguishable from the confirmed effective limit.
+ * validates input before sending the typed app-scoped patch. Rust rolls a
+ * failed write back to the committed value, so the snapshot always carries the
+ * effective limit and an uncommitted value is only ever the draft.
  */
 export function RoomHistorySection({
   settings,
@@ -49,78 +50,97 @@ export function RoomHistorySection({
         (error) => error.code === "settings_persist_failed"
       ).length ?? 0
   );
-  const [effectiveCapacity, setEffectiveCapacity] = useState(savedCapacity);
   const [draft, setDraft] = useState(String(savedCapacity));
   const [validationError, setValidationError] = useState(false);
-  const [pendingTarget, setPendingTarget] = useState<number | null>(null);
-  const [failedTarget, setFailedTarget] = useState<number | null>(null);
-  const pendingRef = useRef<{
+  const [pending, setPending] = useState<{
     target: number;
     previous: number;
     errorBaseline: number;
   } | null>(null);
+  const [failedTarget, setFailedTarget] = useState<number | null>(null);
+  const lastSavedRef = useRef(savedCapacity);
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
-    const pending = pendingRef.current;
     if (pending) {
-      if (persistFailureCount > pending.errorBaseline) {
-        pendingRef.current = null;
-        setPendingTarget(null);
-        setFailedTarget(pending.target);
-        setEffectiveCapacity(pending.previous);
-        setDraft(String(pending.target));
-        return;
-      }
       if (settings.persistence.kind === "idle" && savedCapacity === pending.target) {
-        pendingRef.current = null;
-        setPendingTarget(null);
+        requestSeqRef.current += 1;
+        lastSavedRef.current = savedCapacity;
+        setPending(null);
         setFailedTarget(null);
-        setEffectiveCapacity(pending.target);
         setDraft(String(pending.target));
         return;
       }
-      return;
-    }
-    if (failedTarget !== null) {
-      // The failed snapshot may still carry the optimistic target (or the
-      // previous value if the command never applied). Only a distinct
-      // external value replaces the failed state.
-      if (savedCapacity !== failedTarget && savedCapacity !== effectiveCapacity) {
-        setFailedTarget(null);
-        setEffectiveCapacity(savedCapacity);
-        setDraft(String(savedCapacity));
+      if (
+        settings.persistence.kind === "idle" &&
+        persistFailureCount > pending.errorBaseline &&
+        savedCapacity !== pending.target
+      ) {
+        requestSeqRef.current += 1;
+        lastSavedRef.current = savedCapacity;
+        setPending(null);
+        setFailedTarget(pending.target);
+        setDraft(String(pending.target));
       }
       return;
     }
-    if (savedCapacity !== effectiveCapacity) {
-      setEffectiveCapacity(savedCapacity);
-      setDraft((current) =>
-        current.trim() === String(effectiveCapacity) ? String(savedCapacity) : current
-      );
+    if (savedCapacity === lastSavedRef.current) {
+      return;
     }
-  }, [savedCapacity, settings.persistence.kind, persistFailureCount, effectiveCapacity, failedTarget]);
+    const previous = lastSavedRef.current;
+    lastSavedRef.current = savedCapacity;
+    if (failedTarget !== null) {
+      if (savedCapacity === failedTarget) {
+        // A late confirmation that the value actually committed.
+        setFailedTarget(null);
+        setDraft(String(savedCapacity));
+        return;
+      }
+      if (savedCapacity !== previous) {
+        setFailedTarget(null);
+        setDraft(String(savedCapacity));
+        return;
+      }
+    }
+    setDraft((current) =>
+      current.trim() === String(previous) ? String(savedCapacity) : current
+    );
+  }, [savedCapacity, settings.persistence.kind, persistFailureCount, pending, failedTarget]);
 
   const commit = (target: number) => {
-    if (pendingRef.current) {
+    if (pending) {
       return;
     }
-    if (target === effectiveCapacity && failedTarget === null) {
-      setDraft(String(target));
+    if (target === savedCapacity) {
       setValidationError(false);
+      setFailedTarget(null);
+      setDraft(String(target));
       return;
     }
     setValidationError(false);
     setFailedTarget(null);
-    setPendingTarget(target);
-    pendingRef.current = {
+    setPending({
       target,
-      previous: effectiveCapacity,
+      previous: savedCapacity,
       errorBaseline: persistFailureCount
-    };
-    onUpdateSettings({
+    });
+    const requestSeq = ++requestSeqRef.current;
+    const result = onUpdateSettings({
       scope: "app",
       room_history: { inactive_room_capacity: target }
     });
+    if (result && typeof (result as Promise<void>).then === "function") {
+      void Promise.resolve(result).catch(() => {
+        if (requestSeqRef.current !== requestSeq) {
+          return;
+        }
+        requestSeqRef.current += 1;
+        lastSavedRef.current = savedCapacity;
+        setPending(null);
+        setFailedTarget(target);
+        setDraft(String(target));
+      });
+    }
   };
 
   const submitDraft = () => {
@@ -132,7 +152,8 @@ export function RoomHistorySection({
     commit(parsed);
   };
 
-  const saving = pendingTarget !== null || isSaving;
+  const effectiveCapacity = pending ? pending.previous : savedCapacity;
+  const saving = pending !== null || isSaving;
   const resetDisabled =
     saving ||
     (effectiveCapacity === ROOM_HISTORY_DEFAULT_CAPACITY && failedTarget === null);
@@ -178,11 +199,10 @@ export function RoomHistorySection({
             <ImeTextField
               type="text"
               inputMode="numeric"
-              maxLength={3}
               autoComplete="off"
               syncKey="room-history-capacity"
               value={draft}
-              disabled={pendingTarget !== null}
+              disabled={pending !== null}
               aria-invalid={validationError}
               aria-describedby="settings-room-history-range"
               data-testid="room-history-input"
@@ -219,16 +239,16 @@ export function RoomHistorySection({
           <button
             type="submit"
             className="profile-settings-action"
-            disabled={pendingTarget !== null}
+            disabled={pending !== null}
             data-testid="room-history-save"
           >
-            {t("settings.roomHistorySave")}
+            {t("settings.propertySave")}
           </button>
           {failedTarget !== null ? (
             <button
               type="button"
               className="profile-settings-action"
-              disabled={pendingTarget !== null}
+              disabled={pending !== null}
               data-testid="room-history-retry"
               onClick={() => commit(failedTarget)}
             >
@@ -245,7 +265,7 @@ export function RoomHistorySection({
               commit(ROOM_HISTORY_DEFAULT_CAPACITY);
             }}
           >
-            {t("settings.roomHistoryReset")}
+            {t("settings.quickReactionsReset")}
           </button>
         </div>
       </ImeSafeForm>

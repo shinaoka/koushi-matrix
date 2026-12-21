@@ -962,8 +962,6 @@ export const zhHant: Catalog = {
   "settings.roomHistoryRange": "請輸入 {min} 到 {max} 之間的整數。",
   "settings.roomHistoryZeroNote": "設為 0 時，不會在記憶體中保留非使用中聊天室的歷史記錄；目前檢視中的聊天室仍可正常使用。",
   "settings.roomHistoryEffectsNote": "此設定不會刪除已儲存的訊息、限制聊天室成員資格或關閉通知。",
-  "settings.roomHistorySave": "儲存",
-  "settings.roomHistoryReset": "還原預設",
   "settings.roomHistorySaveFailed": "無法儲存此上限。目前上限未變更。",
   "settings.roomHistoryRetry": "重試",
   "settings.autoUpdate": "自動檢查更新",

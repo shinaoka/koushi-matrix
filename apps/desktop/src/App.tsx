@@ -1277,9 +1277,7 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
             onOpenAccountSettings={(tabId) => {
               void selectAccountTabFromUser(tabId).then(() => setSettingsScope("account"));
             }}
-            onUpdateSettings={(patch) => {
-              void appSettingsUpdateRef.current(patch).catch(() => undefined);
-            }}
+            onUpdateSettings={(patch) => appSettingsUpdateRef.current(patch)}
             onClose={() => setSettingsScope(null)}
           />
         ) : null}
@@ -9109,9 +9107,7 @@ function AccountContent({
           onSetDisplayName={(displayName) => {
             runInBackground(setDisplayName(displayName));
           }}
-          onUpdateSettings={(patch) => {
-            runInBackground(updateSettings(patch));
-          }}
+          onUpdateSettings={(patch) => updateSettings(patch)}
           notificationPermission={notificationPermission}
           onSetRoomUrlPreviewOverride={(roomId, enabled) => {
             runInBackground(setRoomUrlPreviewOverride(roomId, enabled));

@@ -130,7 +130,6 @@ fn lowering_evicts_now_and_raising_never_restores() {
 #[test]
 fn reducing_capacity_keeps_the_displayed_room_and_evicts_only_inactive_rooms() {
     let budget = RoomHistoryBudget::new(5);
-    let account = AccountKey("@alice:example.invalid".to_owned());
     for room in ["a", "b", "c", "d", "e"] {
         budget.admit_foreground(&key("alice", room));
     }
@@ -148,7 +147,6 @@ fn reducing_capacity_keeps_the_displayed_room_and_evicts_only_inactive_rooms() {
         ["e"],
         "only the displayed room stays retained"
     );
-    assert_eq!(budget.retained_rooms(&account).len(), 1);
     assert_eq!(budget.diagnostics().evictions, 4);
 }
 

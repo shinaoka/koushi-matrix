@@ -629,14 +629,7 @@ function applySettingsPatch(
     display: patch.display ?? values.display,
     window: patch.window ?? values.window,
     webview: patch.webview ?? values.webview,
-    room_history: patch.room_history
-      ? {
-          inactive_room_capacity: Math.min(
-            200,
-            Math.max(0, Math.trunc(patch.room_history.inactive_room_capacity))
-          )
-        }
-      : values.room_history,
+    room_history: patch.room_history ?? values.room_history,
     updates: patch.updates ?? values.updates,
     // `mcp` in a patch carries only the switch; the allow-list has its own field (#2110).
     mcp: {

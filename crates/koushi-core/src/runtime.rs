@@ -6498,7 +6498,7 @@ impl AppActor {
                         .is_some_and(|key| self.account_settings_loaded_for.as_ref() == Some(key));
                     let account_store = self.composer_draft_store_actor.clone();
                     let settings_store = self.settings_store.clone();
-                    let action = match Box::pin(executor::spawn_blocking(move || {
+                    let saved = Box::pin(executor::spawn_blocking(move || {
                         if persist_account_settings {
                             if !account_settings_ready {
                                 return Err(());
@@ -6513,17 +6513,45 @@ impl AppActor {
                         settings_store.save_patch(&patch).map_err(|_| ())?;
                         Ok::<_, ()>(())
                     }))
-                    .await
-                    {
-                        Ok(Ok(())) => AppAction::SettingsPersisted {
-                            request_id: effect_request_id,
-                        },
-                        Ok(Err(_)) | Err(_) => AppAction::SettingsPersistFailed {
-                            request_id: effect_request_id,
-                            message: "settings could not be saved".to_owned(),
-                        },
-                    };
-                    let _ = Box::pin(self.reduce_app_action(action)).await;
+                    .await;
+                    match saved {
+                        Ok(Ok(())) => {
+                            let _ = Box::pin(self.reduce_app_action(
+                                AppAction::SettingsPersisted {
+                                    request_id: effect_request_id,
+                                },
+                            ))
+                            .await;
+                        }
+                        Ok(Err(_)) | Err(_) => {
+                            let _ = Box::pin(self.reduce_app_action(
+                                AppAction::SettingsPersistFailed {
+                                    request_id: effect_request_id,
+                                    message: "settings could not be saved".to_owned(),
+                                },
+                            ))
+                            .await;
+                            // #2615: a failed write must not leave an uncommitted
+                            // app-scoped value (such as the room-history limit) in
+                            // the snapshot, where another account or a reopened
+                            // settings dialog would read it as effective.
+                            let committed = self
+                                .settings_store
+                                .load()
+                                .map(|values| values.app_settings())
+                                .unwrap_or_default();
+                            self.account_actor
+                                .set_search_crawler_speed(committed.search_crawler_speed);
+                            crate::timeline::RoomHistoryBudget::global().set_capacity(
+                                committed.room_history.inactive_room_capacity,
+                            );
+                            let effects = Box::pin(self.reduce_app_action(
+                                AppAction::AppSettingsSynchronized { values: committed },
+                            ))
+                            .await;
+                            self.handle_ui_event_effects(&effects).await;
+                        }
+                    }
                 }
                 AppEffect::PersistRoomPreferences {
                     request_id: effect_request_id,

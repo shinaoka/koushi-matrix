@@ -181,3 +181,46 @@ fn the_agent_role_survives_a_restart_and_a_sign_out_of_the_same_user() {
             .is_empty()
     );
 }
+
+/// #2615: the room-history limit is app-wide persisted state; a later launch
+/// reads the saved value back and an out-of-range patch is clamped by Rust.
+#[test]
+fn room_history_capacity_survives_a_restart_and_clamps() {
+    use crate::settings::SettingsStore;
+    use koushi_state::{RoomHistorySettings, SettingsPatch, SettingsPatchScope};
+
+    let data_dir = tempdir().expect("data dir");
+    let settings = SettingsStore::new(data_dir.path());
+    settings
+        .save_patch(&SettingsPatch {
+            scope: Some(SettingsPatchScope::App),
+            room_history: Some(RoomHistorySettings {
+                inactive_room_capacity: 7,
+            }),
+            ..SettingsPatch::default()
+        })
+        .expect("save the room-history limit");
+
+    let restarted = SettingsStore::new(data_dir.path())
+        .load()
+        .expect("load after a restart");
+    assert_eq!(restarted.room_history.inactive_room_capacity, 7);
+
+    settings
+        .save_patch(&SettingsPatch {
+            scope: Some(SettingsPatchScope::App),
+            room_history: Some(RoomHistorySettings {
+                inactive_room_capacity: 5_000,
+            }),
+            ..SettingsPatch::default()
+        })
+        .expect("save an out-of-range limit");
+    assert_eq!(
+        SettingsStore::new(data_dir.path())
+            .load()
+            .expect("load after clamping")
+            .room_history
+            .inactive_room_capacity,
+        200
+    );
+}

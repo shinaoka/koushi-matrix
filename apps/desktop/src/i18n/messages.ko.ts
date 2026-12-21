@@ -962,8 +962,6 @@ export const ko: Catalog = {
   "settings.roomHistoryRange": "{min}에서 {max} 사이의 정수를 입력하세요.",
   "settings.roomHistoryZeroNote": "0으로 설정하면 비활성 방의 기록을 메모리에 유지하지 않습니다. 현재 보고 있는 방은 계속 사용할 수 있습니다.",
   "settings.roomHistoryEffectsNote": "이 설정은 저장된 메시지를 삭제하거나, 방 멤버십을 제한하거나, 알림을 끄지 않습니다.",
-  "settings.roomHistorySave": "저장",
-  "settings.roomHistoryReset": "기본값으로 되돌리기",
   "settings.roomHistorySaveFailed": "이 한도를 저장하지 못했습니다. 현재 한도는 변경되지 않았습니다.",
   "settings.roomHistoryRetry": "다시 시도",
   "settings.autoUpdate": "자동으로 업데이트 확인",

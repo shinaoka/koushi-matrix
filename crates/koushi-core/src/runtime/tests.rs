@@ -1119,6 +1119,77 @@ async fn actor_profile_changes_emit_timeline_display_label_updates() {
 }
 
 #[tokio::test]
+async fn failed_room_history_save_restores_the_committed_limit() {
+    let data_dir = tempfile::tempdir().expect("runtime data directory");
+    std::fs::create_dir_all(data_dir.path().join("settings")).expect("settings directory");
+    std::fs::write(
+        data_dir.path().join("settings/settings.json"),
+        b"corrupt settings",
+    )
+    .expect("corrupt settings file");
+    let state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".to_owned(),
+            user_id: "@settings:example.invalid".to_owned(),
+            device_id: "SYNTHETIC".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        }),
+        ..AppState::default()
+    };
+    let (mut actor, ..) = app_actor_event_navigation_fixture(data_dir.path(), state);
+    let request_id = RequestId {
+        connection_id: koushi_protocol::ids::RuntimeConnectionId(1),
+        sequence: 2615,
+    };
+    let patch = SettingsPatch {
+        scope: Some(koushi_state::SettingsPatchScope::App),
+        room_history: Some(koushi_state::RoomHistorySettings {
+            inactive_room_capacity: 5,
+        }),
+        ..SettingsPatch::default()
+    };
+    let effects = actor
+        .reduce_app_action(AppAction::SettingsUpdateRequested {
+            request_id: request_id.sequence,
+            patch,
+        })
+        .await;
+    assert_eq!(
+        actor
+            .state
+            .settings
+            .values
+            .room_history
+            .inactive_room_capacity,
+        5
+    );
+
+    actor.handle_app_effects(request_id, effects).await;
+
+    assert_eq!(
+        actor
+            .state
+            .settings
+            .values
+            .room_history
+            .inactive_room_capacity,
+        20,
+        "a failed save must not leave the uncommitted limit effective"
+    );
+    assert_eq!(
+        actor.state.settings.persistence,
+        koushi_state::SettingsPersistenceState::Idle
+    );
+    assert!(
+        actor
+            .state
+            .errors
+            .iter()
+            .any(|error| error.code == "settings_persist_failed")
+    );
+}
+
+#[tokio::test]
 async fn settings_update_emits_timeline_display_policy_update() {
     let (runtime, _stores) = CoreRuntime::start_isolated_with_event_capacity(16);
     let mut connection = runtime.attach();

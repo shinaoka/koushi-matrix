@@ -964,8 +964,6 @@ export type MessageId =
   | "settings.roomHistoryRange"
   | "settings.roomHistoryZeroNote"
   | "settings.roomHistoryEffectsNote"
-  | "settings.roomHistorySave"
-  | "settings.roomHistoryReset"
   | "settings.roomHistorySaveFailed"
   | "settings.roomHistoryRetry"
   | "settings.autoUpdate"
@@ -3616,15 +3614,13 @@ const en: Catalog = {
     "Keep history for up to this many recently opened rooms so they reopen faster. Older rooms load from the local database. This setting applies across accounts.",
   "settings.roomHistoryInputLabel": "Rooms kept in memory",
   "settings.roomHistoryUnit": "rooms",
-  "settings.roomHistoryEffective": "Effective limit: {count} rooms",
+  "settings.roomHistoryEffective": "Effective room limit: {count}",
   "settings.roomHistoryDefault": "Default: {count} rooms",
   "settings.roomHistoryRange": "Enter a whole number from {min} to {max}.",
   "settings.roomHistoryZeroNote":
     "At 0, inactive room history is not kept in memory; the room you are viewing stays usable.",
   "settings.roomHistoryEffectsNote":
     "This setting does not delete saved messages, limit room membership or silence notifications.",
-  "settings.roomHistorySave": "Save",
-  "settings.roomHistoryReset": "Reset to default",
   "settings.roomHistorySaveFailed":
     "Could not save this limit. The effective limit is unchanged.",
   "settings.roomHistoryRetry": "Retry",
@@ -6323,8 +6319,6 @@ const ja: Catalog = {
     "0 にすると、非アクティブなルームの履歴はメモリに保持されません。表示中のルームはそのまま使用できます。",
   "settings.roomHistoryEffectsNote":
     "この設定は保存済みメッセージを削除したり、ルームのメンバーシップを制限したり、通知を消したりしません。",
-  "settings.roomHistorySave": "保存",
-  "settings.roomHistoryReset": "既定に戻す",
   "settings.roomHistorySaveFailed":
     "この上限を保存できませんでした。現在の上限は変わっていません。",
   "settings.roomHistoryRetry": "再試行",

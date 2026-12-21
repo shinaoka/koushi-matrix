@@ -173,12 +173,10 @@ test("a failed save keeps the previous effective limit and retry succeeds", asyn
     harness.setCommandResponse("update_settings", ({ patch }: { patch?: { room_history?: { inactive_room_capacity?: number } } }) => {
       const snapshot = structuredClone(harness.currentSnapshot());
       const capacity = patch?.room_history?.inactive_room_capacity;
-      if (typeof capacity === "number") {
-        snapshot.state.domain.settings.values.room_history = { inactive_room_capacity: capacity };
-      }
       snapshot.state.domain.settings.persistence = { kind: "idle" };
       attempt += 1;
       if (attempt === 1) {
+        // Rust rolls a failed write back to the committed value.
         snapshot.state.ui.errors = [
           ...snapshot.state.ui.errors,
           {
@@ -188,6 +186,11 @@ test("a failed save keeps the previous effective limit and retry succeeds", asyn
           }
         ];
       } else {
+        if (typeof capacity === "number") {
+          snapshot.state.domain.settings.values.room_history = {
+            inactive_room_capacity: capacity
+          };
+        }
         snapshot.state.ui.errors = snapshot.state.ui.errors.filter(
           (error) => error.code !== "settings_persist_failed"
         );
