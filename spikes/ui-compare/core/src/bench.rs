@@ -52,7 +52,10 @@ impl Bench {
             last_frame: None,
             dts: vec![],
             mark: None,
-            res: Results { framework: framework.into(), ..Default::default() },
+            res: Results {
+                framework: framework.into(),
+                ..Default::default()
+            },
             scroll_origin: 0.0,
             last_seen: 0,
         }
@@ -67,7 +70,8 @@ impl Bench {
     }
 
     pub fn since_mark_ms(&self) -> f64 {
-        self.mark.map_or(0.0, |m| m.elapsed().as_secs_f64() * 1000.0)
+        self.mark
+            .map_or(0.0, |m| m.elapsed().as_secs_f64() * 1000.0)
     }
 
     pub fn tick_frame(&mut self) -> Option<Duration> {
@@ -80,7 +84,11 @@ impl Bench {
     pub fn finish_scroll(&mut self) {
         let mut v = std::mem::take(&mut self.dts);
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let q = |p: f64| v.get(((v.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(0.0);
+        let q = |p: f64| {
+            v.get(((v.len() as f64 - 1.0) * p) as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
         self.res.frames = v.len();
         self.res.frame_p50_ms = q(0.5);
         self.res.frame_p95_ms = q(0.95);

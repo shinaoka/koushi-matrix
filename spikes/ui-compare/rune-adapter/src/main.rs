@@ -8,7 +8,10 @@ static START: OnceLock<Instant> = OnceLock::new();
 fn init() -> State {
     let mut s = State::new(840.0, 760.0);
     if std::env::args().any(|a| a == "--bench") {
-        s.bench = Some(compare_core::bench::Bench::new("rune", *START.get().unwrap()));
+        s.bench = Some(compare_core::bench::Bench::new(
+            "rune",
+            *START.get().unwrap(),
+        ));
     }
     s
 }

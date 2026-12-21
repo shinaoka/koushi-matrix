@@ -22,11 +22,20 @@ impl Rng {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Body {
     Text(String),
-    Code { lang: String, source: String },
+    Code {
+        lang: String,
+        source: String,
+    },
     /// `size` is `None` until the delayed sizing event arrives; the view
     /// reserves `PLACEHOLDER_IMAGE_H` meanwhile.
-    Image { size: Option<(u32, u32)> },
-    Attachment { name: String, bytes: u64, pdf_pages: Option<u32> },
+    Image {
+        size: Option<(u32, u32)>,
+    },
+    Attachment {
+        name: String,
+        bytes: u64,
+        pdf_pages: Option<u32>,
+    },
     /// Undecryptable placeholder, later replaced by `ReplaceDecrypted`.
     Encrypted,
 }
@@ -84,7 +93,8 @@ const EN: &[&str] = &[
     "Can you attach the benchmark log?",
     "I could not reproduce this on the second machine.",
 ];
-const CODE: &str = "fn main() {\n    let xs: Vec<u32> = (0..10).collect();\n    println!(\"{xs:?}\");\n}";
+const CODE: &str =
+    "fn main() {\n    let xs: Vec<u32> = (0..10).collect();\n    println!(\"{xs:?}\");\n}";
 
 pub fn message(seed: u64, id: u64) -> Message {
     let mut r = Rng::new(seed ^ id.wrapping_mul(0x2545_F491_4F6C_DD1D));
@@ -104,10 +114,17 @@ pub fn message(seed: u64, id: u64) -> Message {
             }
             Body::Text(s)
         }
-        5 | 6 => Body::Code { lang: "rust".into(), source: CODE.into() },
+        5 | 6 => Body::Code {
+            lang: "rust".into(),
+            source: CODE.into(),
+        },
         7 => Body::Image { size: None },
         8 => Body::Attachment {
-            name: if id % 50 == 8 { "review.pdf".into() } else { format!("log-{id}.txt") },
+            name: if id % 50 == 8 {
+                "review.pdf".into()
+            } else {
+                format!("log-{id}.txt")
+            },
             bytes: 1024 * (1 + r.below(900)),
             pdf_pages: (id % 50 == 8).then_some(12),
         },

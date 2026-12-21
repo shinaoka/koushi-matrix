@@ -35,7 +35,10 @@ pub fn run_all(d: &mut dyn Driver) -> Vec<Report> {
         ("draft_isolation_delayed_and_switch", draft_isolation),
         ("pdf_anchor_roundtrip", pdf_roundtrip),
     ];
-    cases.into_iter().map(|(name, f)| Report { name, result: f(d) }).collect()
+    cases
+        .into_iter()
+        .map(|(name, f)| Report { name, result: f(d) })
+        .collect()
 }
 
 fn fresh(d: &mut dyn Driver) {
@@ -49,8 +52,17 @@ fn anchor_prepend(d: &mut dyn Driver) -> Result<(), String> {
     let old = crate::dataset::messages(SEED + 1, 20_000, 50);
     d.send(Command::Timeline(TimelineEvent::PrependHistory(old)));
     let after = d.engine().snapshot().anchor.ok_or("no anchor")?;
-    ensure!(before.id == after.id, "anchor id {} -> {}", before.id, after.id);
-    ensure!((before.offset - after.offset).abs() < 0.01, "offset drift {}", after.offset - before.offset);
+    ensure!(
+        before.id == after.id,
+        "anchor id {} -> {}",
+        before.id,
+        after.id
+    );
+    ensure!(
+        (before.offset - after.offset).abs() < 0.01,
+        "offset drift {}",
+        after.offset - before.offset
+    );
     Ok(())
 }
 
@@ -59,11 +71,23 @@ fn anchor_image_decrypt(d: &mut dyn Driver) -> Result<(), String> {
     d.send(Command::Scroll { y: 100_000.0 });
     let before = d.engine().snapshot().anchor.ok_or("no anchor")?;
     // Update messages above the reading position.
-    let above: Vec<u64> = d.engine().timeline.items.iter().map(|m| m.id).take(2000).collect();
+    let above: Vec<u64> = d
+        .engine()
+        .timeline
+        .items
+        .iter()
+        .map(|m| m.id)
+        .take(2000)
+        .collect();
     for id in above {
         let ev = match d.engine().timeline.items[id as usize].body {
-            crate::dataset::Body::Image { size: None } => Some(crate::timeline::Timeline::image_event(SEED, id)),
-            crate::dataset::Body::Encrypted => Some(TimelineEvent::ReplaceDecrypted { id, text: crate::dataset::decrypted_text(id) }),
+            crate::dataset::Body::Image { size: None } => {
+                Some(crate::timeline::Timeline::image_event(SEED, id))
+            }
+            crate::dataset::Body::Encrypted => Some(TimelineEvent::ReplaceDecrypted {
+                id,
+                text: crate::dataset::decrypted_text(id),
+            }),
             _ => None,
         };
         if let Some(ev) = ev {
@@ -71,53 +95,106 @@ fn anchor_image_decrypt(d: &mut dyn Driver) -> Result<(), String> {
         }
     }
     let after = d.engine().snapshot().anchor.ok_or("no anchor")?;
-    ensure!(before.id == after.id && (before.offset - after.offset).abs() < 0.01, "anchor moved {before:?} -> {after:?}");
-    ensure!(d.engine().max_drift < 0.01, "max drift {}", d.engine().max_drift);
+    ensure!(
+        before.id == after.id && (before.offset - after.offset).abs() < 0.01,
+        "anchor moved {before:?} -> {after:?}"
+    );
+    ensure!(
+        d.engine().max_drift < 0.01,
+        "max drift {}",
+        d.engine().max_drift
+    );
     Ok(())
 }
 
 fn bottom_follow(d: &mut dyn Driver) -> Result<(), String> {
     fresh(d);
     let n = d.engine().timeline.items.len() as u64;
-    d.send(Command::Timeline(TimelineEvent::Append(crate::dataset::message(SEED, n))));
+    d.send(Command::Timeline(TimelineEvent::Append(
+        crate::dataset::message(SEED, n),
+    )));
     ensure!(d.engine().snapshot().follow_bottom, "follow lost at bottom");
-    ensure!(d.engine().snapshot().visible.last() == Some(&n), "new message not visible");
+    ensure!(
+        d.engine().snapshot().visible.last() == Some(&n),
+        "new message not visible"
+    );
     d.send(Command::Scroll { y: 50_000.0 });
-    ensure!(!d.engine().snapshot().follow_bottom, "follow kept after scrolling up");
+    ensure!(
+        !d.engine().snapshot().follow_bottom,
+        "follow kept after scrolling up"
+    );
     let a = d.engine().snapshot().anchor;
-    d.send(Command::Timeline(TimelineEvent::Append(crate::dataset::message(SEED, n + 1))));
-    ensure!(d.engine().snapshot().anchor == a, "append moved reading position");
+    d.send(Command::Timeline(TimelineEvent::Append(
+        crate::dataset::message(SEED, n + 1),
+    )));
+    ensure!(
+        d.engine().snapshot().anchor == a,
+        "append moved reading position"
+    );
     Ok(())
 }
 
 fn ime_confirm(d: &mut dyn Driver) -> Result<(), String> {
     fresh(d);
     let r = 0;
-    for i in [Input::Preedit("にほん".into()), Input::Enter { shift: false }] {
+    for i in [
+        Input::Preedit("にほん".into()),
+        Input::Enter { shift: false },
+    ] {
         d.send(Command::Input { room: r, input: i });
     }
     let s = d.engine().snapshot();
     ensure!(s.sent.is_empty(), "IME confirmation sent a message");
     ensure!(s.draft.text == "にほん", "draft {:?}", s.draft.text);
-    d.send(Command::Input { room: r, input: Input::Enter { shift: false } });
-    d.send(Command::Input { room: r, input: Input::Enter { shift: false } });
+    d.send(Command::Input {
+        room: r,
+        input: Input::Enter { shift: false },
+    });
+    d.send(Command::Input {
+        room: r,
+        input: Input::Enter { shift: false },
+    });
     let s = d.engine().snapshot();
-    ensure!(s.sent.len() == 1 && s.sent[0].text == "にほん", "send count {}", s.sent.len());
+    ensure!(
+        s.sent.len() == 1 && s.sent[0].text == "にほん",
+        "send count {}",
+        s.sent.len()
+    );
     Ok(())
 }
 
 fn draft_isolation(d: &mut dyn Driver) -> Result<(), String> {
     fresh(d);
-    d.send(Command::Input { room: 0, input: Input::Insert("draft A".into()) });
-    d.send(Command::Input { room: 0, input: Input::InsertMention { user: "山田".into() } });
+    d.send(Command::Input {
+        room: 0,
+        input: Input::Insert("draft A".into()),
+    });
+    d.send(Command::Input {
+        room: 0,
+        input: Input::InsertMention {
+            user: "山田".into(),
+        },
+    });
     d.send(Command::SwitchRoom(1));
     // A delayed commit from room 0's IME arrives after switching.
-    d.send(Command::Input { room: 0, input: Input::CommitPreedit("遅延".into()) });
-    d.send(Command::Input { room: 1, input: Input::Insert("draft B".into()) });
-    ensure!(d.engine().snapshot().draft.text == "draft B", "room 1 draft leaked");
+    d.send(Command::Input {
+        room: 0,
+        input: Input::CommitPreedit("遅延".into()),
+    });
+    d.send(Command::Input {
+        room: 1,
+        input: Input::Insert("draft B".into()),
+    });
+    ensure!(
+        d.engine().snapshot().draft.text == "draft B",
+        "room 1 draft leaked"
+    );
     d.send(Command::SwitchRoom(0));
     let t = d.engine().snapshot().draft;
-    ensure!(t.text == "draft A@山田 遅延" && t.mentions == ["山田"], "room 0 draft {t:?}");
+    ensure!(
+        t.text == "draft A@山田 遅延" && t.mentions == ["山田"],
+        "room 0 draft {t:?}"
+    );
     ensure!(d.engine().snapshot().sent.is_empty(), "unexpected send");
     Ok(())
 }
@@ -129,8 +206,15 @@ fn pdf_roundtrip(d: &mut dyn Driver) -> Result<(), String> {
         let r = &d.engine().review;
         (r.page_w(), r.page_h(), r.page_top(3))
     };
-    d.send(Command::PdfSelect { x0: pw * 0.2, y0: top + ph * 0.3, x1: pw * 0.6, y1: top + ph * 0.45 });
-    d.send(Command::PdfComment { text: "凡例の位置を修正".into() });
+    d.send(Command::PdfSelect {
+        x0: pw * 0.2,
+        y0: top + ph * 0.3,
+        x1: pw * 0.6,
+        y1: top + ph * 0.45,
+    });
+    d.send(Command::PdfComment {
+        text: "凡例の位置を修正".into(),
+    });
     let id = d.engine().review.comments.first().ok_or("no comment")?.id;
     let orig = d.engine().review.comments[0].rect;
     d.send(Command::PdfResize { w: 900.0, h: 600.0 });
@@ -139,10 +223,20 @@ fn pdf_roundtrip(d: &mut dyn Driver) -> Result<(), String> {
     d.send(Command::PdfGoto { id });
     let r = &d.engine().review;
     let v = r.view_rect(&r.comments[0]);
-    ensure!(r.comments[0].rect == orig && r.comments[0].page == 3, "anchor changed");
+    ensure!(
+        r.comments[0].rect == orig && r.comments[0].page == 3,
+        "anchor changed"
+    );
     let (cx, cy) = (v.x + v.w / 2.0, v.y + v.h / 2.0);
-    ensure!(cy > 0.0 && cy < r.viewport_h, "highlight off-screen: y={cy}");
-    ensure!((cx / r.page_w() - 0.4).abs() < 1e-3, "x centre drift {}", cx / r.page_w());
+    ensure!(
+        cy > 0.0 && cy < r.viewport_h,
+        "highlight off-screen: y={cy}"
+    );
+    ensure!(
+        (cx / r.page_w() - 0.4).abs() < 1e-3,
+        "x centre drift {}",
+        cx / r.page_w()
+    );
     ensure!(r.highlighted == Some(id), "not highlighted");
     Ok(())
 }

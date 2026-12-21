@@ -4,8 +4,8 @@
 //! commands, event replay and the headless conformance suite. Each UI adapter
 //! only renders [`Snapshot`]s and forwards input as [`Command`]s.
 
-pub mod composer;
 pub mod bench;
+pub mod composer;
 pub mod conformance;
 pub mod dataset;
 pub mod engine;

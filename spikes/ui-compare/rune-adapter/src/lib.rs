@@ -1,17 +1,17 @@
 //! Rune adapter: renders the shared [`compare_core::Engine`] and forwards
 //! input as typed commands. No product logic lives here.
 
+use compare_core::bench::{self, Bench, Phase};
 use compare_core::composer::Input;
 use compare_core::dataset::{Body, Message};
 use compare_core::engine::{Command, Engine};
 use compare_core::pdf::{PdfEngine, synthetic_pdf};
-use compare_core::bench::{self, Bench, Phase};
 use rune::Pixels;
-use std::cell::RefCell;
-use std::collections::HashMap;
 use rune::tok::{self, type_};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 pub struct PdfUi {
     pub pdf: PdfEngine,
@@ -39,8 +39,21 @@ pub struct State {
 impl State {
     pub fn new(w: f32, h: f32) -> Self {
         let engine = Engine::new(w, h);
-        let keys = engine.timeline.items.iter().map(|m| format!("m{}", m.id)).collect();
-        Self { keys, tick: 0, bench: None, pdf: None, engine, edit: TextEdit::new(""), pdf_open: false }
+        let keys = engine
+            .timeline
+            .items
+            .iter()
+            .map(|m| format!("m{}", m.id))
+            .collect();
+        Self {
+            keys,
+            tick: 0,
+            bench: None,
+            pdf: None,
+            engine,
+            edit: TextEdit::new(""),
+            pdf_open: false,
+        }
     }
 }
 
@@ -50,7 +63,13 @@ impl State {
         let relayout = matches!(c, Command::Timeline(_));
         self.engine.dispatch(c);
         if relayout {
-            self.keys = self.engine.timeline.items.iter().map(|m| format!("m{}", m.id)).collect();
+            self.keys = self
+                .engine
+                .timeline
+                .items
+                .iter()
+                .map(|m| format!("m{}", m.id))
+                .collect();
         }
     }
 }
@@ -62,24 +81,42 @@ fn key(s: &State, i: usize) -> Cow<'_, str> {
 }
 
 fn message_row(m: &Message, t: &tok::Theme) -> El {
-    let head = text(m.sender.clone()).font(type_::LABEL).color(t.text_secondary);
+    let head = text(m.sender.clone())
+        .font(type_::LABEL)
+        .color(t.text_secondary);
     let body = match &m.body {
         Body::Text(s) => text(s.clone()).font(type_::BODY).color(t.text).w_full(),
-        Body::Code { source, .. } => {
-            text(source.clone()).font(type_::BODY).color(t.text).w_full().padding(6.0).fill(t.control_track)
-        }
+        Body::Code { source, .. } => text(source.clone())
+            .font(type_::BODY)
+            .color(t.text)
+            .w_full()
+            .padding(6.0)
+            .fill(t.control_track),
         Body::Image { size } => {
             // Fixed-size surface standing in for a decoded image.
             let h = m.height(900.0) - 28.0;
             let _ = size;
-            el().w_full().h(h).fill(t.control_track).child(text("image").font(type_::LABEL).color(t.text_secondary))
+            el().w_full()
+                .h(h)
+                .fill(t.control_track)
+                .child(text("image").font(type_::LABEL).color(t.text_secondary))
         }
         Body::Attachment { name, .. } => text(format!("📎 {name}")).font(type_::BODY).color(t.text),
-        Body::Encrypted => text("🔒 Unable to decrypt").font(type_::BODY).color(t.text_secondary),
+        Body::Encrypted => text("🔒 Unable to decrypt")
+            .font(type_::BODY)
+            .color(t.text_secondary),
     };
     let r = col().w_full().px(12.0).py(4.0).child(head).child(body);
-    if matches!(&m.body, Body::Attachment { pdf_pages: Some(_), .. }) {
-        r.key(format!("m{}", m.id)).role("button").on_press(|s: &mut State| open_pdf(s))
+    if matches!(
+        &m.body,
+        Body::Attachment {
+            pdf_pages: Some(_),
+            ..
+        }
+    ) {
+        r.key(format!("m{}", m.id))
+            .role("button")
+            .on_press(|s: &mut State| open_pdf(s))
     } else {
         r.key(format!("m{}", m.id))
     }
@@ -89,9 +126,15 @@ fn enter(s: &mut State, _tx: &mut Tx) {
     // Rune reports Enter only after the IME has declined it; a confirming
     // Return during composition is consumed by TextEdit and never reaches here.
     let room = s.engine.composer.current;
-    s.engine.dispatch(Command::Input { room, input: Input::Insert(String::new()) });
+    s.engine.dispatch(Command::Input {
+        room,
+        input: Input::Insert(String::new()),
+    });
     sync_draft_from_edit(s);
-    s.engine.dispatch(Command::Input { room, input: Input::Enter { shift: false } });
+    s.engine.dispatch(Command::Input {
+        room,
+        input: Input::Enter { shift: false },
+    });
     s.edit = TextEdit::new(s.engine.composer.current_draft().text);
 }
 
@@ -109,27 +152,87 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let rooms = (0..compare_core::engine::ROOMS).fold(col().w_full().gap(2.0), |c, r| {
         let sel = r == s.engine.composer.current;
         c.child(
-            row().key(format!("room{r}")).w_full().h(32.0).px(10.0).center_y().radius(6.0)
+            row()
+                .key(format!("room{r}"))
+                .w_full()
+                .h(32.0)
+                .px(10.0)
+                .center_y()
+                .radius(6.0)
                 .fill(if sel { t.control_track } else { t.bg })
                 .child(text(format!("Room {r}")).font(type_::BODY).color(t.text))
                 .on_press(move |s: &mut State| switch_room(s, r)),
         )
     });
-    let timeline = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
-        s.engine.timeline.items.len(),
-        s.engine.timeline.items.first().map_or(48.0, |m| m.height(s.engine.timeline.width)),
-        |s: &State, i| key(s, i),
-        |s: &State, i| message_row(&s.engine.timeline.items[i], &tok::theme(true)),
-    );
-    let feed = col().key(TIMELINE).w_full().grow(1.0).shrink().scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(timeline);
-    let composer = text_input(&s.edit, type_::BODY).key("composer").label("Message")
-        .placeholder("Message", t.text_secondary).color(t.text).grow(1.0).h(56.0).padding(12.0).radius(12.0).fill(t.card)
-        .on_edit(|s: &mut State| &mut s.edit).on_submit(enter);
-    let thread = col().key("thread").w(260.0).h_full().padding(8.0).child(text("Thread").font(type_::TITLE).color(t.text))
-        .child(text(if s.bench.is_some() { format!("bench {}", s.tick) } else { String::new() }).font(type_::LABEL).color(t.text_secondary));
-    let mut main = row().w_full().h_full().fill(t.bg)
-        .child(col().w(180.0).h_full().padding(8.0).scroll(ScrollSpec::default()).child(rooms))
-        .child(col().grow(1.0).shrink().h_full().child(feed).child(row().w_full().h(56.0).child(composer)))
+    let timeline = col()
+        .key("rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            s.engine.timeline.items.len(),
+            s.engine
+                .timeline
+                .items
+                .first()
+                .map_or(48.0, |m| m.height(s.engine.timeline.width)),
+            |s: &State, i| key(s, i),
+            |s: &State, i| message_row(&s.engine.timeline.items[i], &tok::theme(true)),
+        );
+    let feed = col()
+        .key(TIMELINE)
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .scroll(ScrollSpec { stick_bottom: true })
+        .scroll_anchor()
+        .child(timeline);
+    let composer = text_input(&s.edit, type_::BODY)
+        .key("composer")
+        .label("Message")
+        .placeholder("Message", t.text_secondary)
+        .color(t.text)
+        .grow(1.0)
+        .h(56.0)
+        .padding(12.0)
+        .radius(12.0)
+        .fill(t.card)
+        .on_edit(|s: &mut State| &mut s.edit)
+        .on_submit(enter);
+    let thread = col()
+        .key("thread")
+        .w(260.0)
+        .h_full()
+        .padding(8.0)
+        .child(text("Thread").font(type_::TITLE).color(t.text))
+        .child(
+            text(if s.bench.is_some() {
+                format!("bench {}", s.tick)
+            } else {
+                String::new()
+            })
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+        );
+    let mut main = row()
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .child(
+            col()
+                .w(180.0)
+                .h_full()
+                .padding(8.0)
+                .scroll(ScrollSpec::default())
+                .child(rooms),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .h_full()
+                .child(feed)
+                .child(row().w_full().h(56.0).child(composer)),
+        )
         .child(thread);
     if let Some(p) = &s.pdf {
         main = main.child(pdf_panel(s, p, &t));
@@ -149,7 +252,10 @@ pub const PDF_VIEWPORT: (f32, f32) = (424.0, 706.0);
 pub fn open_pdf(s: &mut State) {
     s.pdf_open = true;
     if s.pdf.is_none() {
-        s.engine.dispatch(Command::PdfResize { w: PDF_VIEWPORT.0, h: PDF_VIEWPORT.1 });
+        s.engine.dispatch(Command::PdfResize {
+            w: PDF_VIEWPORT.0,
+            h: PDF_VIEWPORT.1,
+        });
         s.pdf = Some(PdfUi {
             pdf: PdfEngine::new(synthetic_pdf(12)).expect("synthetic pdf"),
             cache: RefCell::new(HashMap::new()),
@@ -175,7 +281,8 @@ fn pdf_panel(s: &State, p: &PdfUi, t: &tok::Theme) -> El {
     let r = &s.engine.review;
     let (pw, ph) = (r.page_w(), r.page_h());
     let first = (r.scroll_y / (ph + 12.0)).floor().max(0.0) as usize;
-    let last = (((r.scroll_y + r.viewport_h) / (ph + 12.0)).floor() as usize).min(r.pages as usize - 1);
+    let last =
+        (((r.scroll_y + r.viewport_h) / (ph + 12.0)).floor() as usize).min(r.pages as usize - 1);
     let mut pages = col().w(pw).gap(12.0).py(0.0);
     for page in 0..r.pages as usize {
         let mut pg = el().key(format!("pg{page}")).w(pw).h(ph).fill(t.card);
@@ -185,57 +292,141 @@ fn pdf_panel(s: &State, p: &PdfUi, t: &tok::Theme) -> El {
         for c in r.comments.iter().filter(|c| c.page as usize == page) {
             let hl = r.highlighted == Some(c.id);
             pg = pg.child(
-                el().key(format!("c{}", c.id)).absolute(c.rect.x * pw, c.rect.y * ph).size(c.rect.w * pw, c.rect.h * ph)
-                    .outline(if hl { 3.0 } else { 1.5 }, 0.0, if hl { tok::accent(4, true) } else { tok::accent(0, true) }),
+                el().key(format!("c{}", c.id))
+                    .absolute(c.rect.x * pw, c.rect.y * ph)
+                    .size(c.rect.w * pw, c.rect.h * ph)
+                    .outline(
+                        if hl { 3.0 } else { 1.5 },
+                        0.0,
+                        if hl {
+                            tok::accent(4, true)
+                        } else {
+                            tok::accent(0, true)
+                        },
+                    ),
             );
         }
-        if let Some((sp, sr)) = s.engine.pending_selection.filter(|(sp, _)| *sp as usize == page) {
+        if let Some((sp, sr)) = s
+            .engine
+            .pending_selection
+            .filter(|(sp, _)| *sp as usize == page)
+        {
             let _ = sp;
-            pg = pg.child(el().key("sel").absolute(sr.x * pw, sr.y * ph).size(sr.w * pw, sr.h * ph).outline(1.5, 0.0, tok::accent(2, true)));
+            pg = pg.child(
+                el().key("sel")
+                    .absolute(sr.x * pw, sr.y * ph)
+                    .size(sr.w * pw, sr.h * ph)
+                    .outline(1.5, 0.0, tok::accent(2, true)),
+            );
         }
         let top = page as f32 * (ph + 12.0);
         pg = pg.on_drag(move |s: &mut State, d: &mut rune::Drag, _tx: &mut Tx| {
             if d.phase == rune::Phase::Up {
-                s.engine.dispatch(Command::PdfSelect { x0: d.start_x, y0: top + d.start_y, x1: d.x, y1: top + d.y });
+                s.engine.dispatch(Command::PdfSelect {
+                    x0: d.start_x,
+                    y0: top + d.start_y,
+                    x1: d.x,
+                    y1: top + d.y,
+                });
             }
         });
         pages = pages.child(pg);
     }
-    let viewport = col().key("pdf-vp").w_full().grow(1.0).shrink().scroll(ScrollSpec::default())
+    let viewport = col()
+        .key("pdf-vp")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .scroll(ScrollSpec::default())
         .on_scroll_offset_state(|s: &mut State, pos: rune::ScrollPos, tx: &mut Tx| {
             tx.live_only();
             s.engine.review.scroll_y = pos.offset[1];
             s.engine.review.viewport_w = pos.viewport[0];
             s.engine.review.viewport_h = pos.viewport[1];
-        }).child(pages);
+        })
+        .child(pages);
     let btn = |key: &'static str, label: &'static str, f: fn(&mut State, &mut Tx)| {
-        row().key(key).h(28.0).px(10.0).center().radius(6.0).fill(t.control_track)
-            .child(text(label).font(type_::LABEL).color(t.text)).role("button").label(label).focusable(true)
+        row()
+            .key(key)
+            .h(28.0)
+            .px(10.0)
+            .center()
+            .radius(6.0)
+            .fill(t.control_track)
+            .child(text(label).font(type_::LABEL).color(t.text))
+            .role("button")
+            .label(label)
+            .focusable(true)
             .on_press(move |s: &mut State, tx: &mut Tx| f(s, tx))
     };
     let list = r.comments.iter().fold(col().w_full().gap(2.0), |c, cm| {
         let id = cm.id;
-        c.child(row().key(format!("cm{id}")).w_full().h(26.0).px(6.0).center_y()
-            .child(text(format!("p.{} {}", cm.page + 1, cm.text)).font(type_::LABEL).color(t.text))
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.engine.dispatch(Command::PdfGoto { id });
-                tx.scroll_to("pdf-vp", 0.0, s.engine.review.scroll_y);
-            }))
+        c.child(
+            row()
+                .key(format!("cm{id}"))
+                .w_full()
+                .h(26.0)
+                .px(6.0)
+                .center_y()
+                .child(
+                    text(format!("p.{} {}", cm.page + 1, cm.text))
+                        .font(type_::LABEL)
+                        .color(t.text),
+                )
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.engine.dispatch(Command::PdfGoto { id });
+                    tx.scroll_to("pdf-vp", 0.0, s.engine.review.scroll_y);
+                }),
+        )
     });
-    col().key("pdf").w(440.0).h_full().padding(8.0).gap(6.0)
-        .child(row().gap(6.0)
-            .child(btn("zoom-in", "+", |s, tx| { let z = s.engine.review.zoom * 1.25; s.engine.dispatch(Command::PdfZoom(z)); tx.scroll_to("pdf-vp", 0.0, s.engine.review.scroll_y) }))
-            .child(btn("zoom-out", "−", |s, tx| { let z = s.engine.review.zoom / 1.25; s.engine.dispatch(Command::PdfZoom(z)); tx.scroll_to("pdf-vp", 0.0, s.engine.review.scroll_y) }))
-            .child(btn("close", "Close", |s, _| s.pdf_open = false)))
+    col()
+        .key("pdf")
+        .w(440.0)
+        .h_full()
+        .padding(8.0)
+        .gap(6.0)
+        .child(
+            row()
+                .gap(6.0)
+                .child(btn("zoom-in", "+", |s, tx| {
+                    let z = s.engine.review.zoom * 1.25;
+                    s.engine.dispatch(Command::PdfZoom(z));
+                    tx.scroll_to("pdf-vp", 0.0, s.engine.review.scroll_y)
+                }))
+                .child(btn("zoom-out", "−", |s, tx| {
+                    let z = s.engine.review.zoom / 1.25;
+                    s.engine.dispatch(Command::PdfZoom(z));
+                    tx.scroll_to("pdf-vp", 0.0, s.engine.review.scroll_y)
+                }))
+                .child(btn("close", "Close", |s, _| s.pdf_open = false)),
+        )
         .child(viewport)
-        .child(row().gap(6.0)
-            .child(text_input(&p.comment, type_::BODY).key("comment").label("Comment").grow(1.0).h(32.0).padding(6.0).radius(6.0).fill(t.card)
-                .on_edit(|s: &mut State| &mut s.pdf.as_mut().unwrap().comment))
-            .child(btn("add-comment", "Add", |s, _| {
-                let txt = s.pdf.as_ref().map(|p| p.comment.text.clone()).unwrap_or_default();
-                s.engine.dispatch(Command::PdfComment { text: txt });
-                if let Some(p) = s.pdf.as_mut() { p.comment = TextEdit::new(""); }
-            })))
+        .child(
+            row()
+                .gap(6.0)
+                .child(
+                    text_input(&p.comment, type_::BODY)
+                        .key("comment")
+                        .label("Comment")
+                        .grow(1.0)
+                        .h(32.0)
+                        .padding(6.0)
+                        .radius(6.0)
+                        .fill(t.card)
+                        .on_edit(|s: &mut State| &mut s.pdf.as_mut().unwrap().comment),
+                )
+                .child(btn("add-comment", "Add", |s, _| {
+                    let txt = s
+                        .pdf
+                        .as_ref()
+                        .map(|p| p.comment.text.clone())
+                        .unwrap_or_default();
+                    s.engine.dispatch(Command::PdfComment { text: txt });
+                    if let Some(p) = s.pdf.as_mut() {
+                        p.comment = TextEdit::new("");
+                    }
+                })),
+        )
         .child(list)
 }
 
@@ -253,7 +444,9 @@ pub fn on_frame_drawn(_rt: &rune::Runtime<State>) {
 /// Frame-start driver for `--bench`: a fixed scripted trace, identical to the
 /// GPUI adapter's (see `compare_core::bench`).
 pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
-    let Some(mut b) = s.bench.take() else { return false };
+    let Some(mut b) = s.bench.take() else {
+        return false;
+    };
     let drawn = DRAWN.load(std::sync::atomic::Ordering::SeqCst);
     if drawn == b.last_seen {
         // No new frame since the last step: wait for the next one.
@@ -263,11 +456,15 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         return true;
     }
     b.last_seen = drawn;
-    let dt = LAST_DRAW.lock().unwrap().map(|now| {
-        let d = b.last_frame.map(|l| now - l);
-        b.last_frame = Some(now);
-        d
-    }).flatten();
+    let dt = LAST_DRAW
+        .lock()
+        .unwrap()
+        .map(|now| {
+            let d = b.last_frame.map(|l| now - l);
+            b.last_frame = Some(now);
+            d
+        })
+        .flatten();
     let mut changed = false;
     match b.phase {
         Phase::Boot => {
@@ -285,7 +482,11 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
                 b.dts.push(dt.as_secs_f64() * 1000.0);
             }
             tx.scroll_to(TIMELINE, 0.0, b.scroll_target(i));
-            b.phase = if i + 1 >= bench::SCROLL_FRAMES { Phase::PdfOpen } else { Phase::Scroll(i + 1) };
+            b.phase = if i + 1 >= bench::SCROLL_FRAMES {
+                Phase::PdfOpen
+            } else {
+                Phase::Scroll(i + 1)
+            };
             changed = true;
         }
         Phase::PdfOpen => {
@@ -309,7 +510,11 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
             } else {
                 b.res.zoom_ms.push(b.since_mark_ms());
                 b.mark = None;
-                b.phase = if k + 1 >= bench::ZOOM_STEPS { Phase::Done } else { Phase::Zoom(k + 1) };
+                b.phase = if k + 1 >= bench::ZOOM_STEPS {
+                    Phase::Done
+                } else {
+                    Phase::Zoom(k + 1)
+                };
             }
         }
         Phase::Done => {

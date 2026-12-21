@@ -28,7 +28,13 @@ pub struct Timeline {
 
 impl Timeline {
     pub fn new(items: Vec<Message>, width: f32, viewport_h: f32) -> Self {
-        let mut t = Self { items, width, viewport_h, scroll_top: 0.0, follow_bottom: true };
+        let mut t = Self {
+            items,
+            width,
+            viewport_h,
+            scroll_top: 0.0,
+            follow_bottom: true,
+        };
         t.scroll_to_bottom();
         t
     }
@@ -71,7 +77,10 @@ impl Timeline {
         for m in &self.items {
             let h = m.height(self.width);
             if y + h > self.scroll_top {
-                return Some(Anchor { id: m.id, offset: self.scroll_top - y });
+                return Some(Anchor {
+                    id: m.id,
+                    offset: self.scroll_top - y,
+                });
             }
             y += h;
         }
@@ -126,7 +135,11 @@ impl Timeline {
         match (before, self.anchor()) {
             (Some(b), Some(a)) if !self.follow_bottom => {
                 // Same message id and offset means zero drift.
-                if a.id == b.id { (a.offset - b.offset).abs() } else { f32::INFINITY }
+                if a.id == b.id {
+                    (a.offset - b.offset).abs()
+                } else {
+                    f32::INFINITY
+                }
             }
             _ => 0.0,
         }

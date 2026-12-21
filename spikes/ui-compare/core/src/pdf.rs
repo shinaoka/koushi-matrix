@@ -37,7 +37,13 @@ pub fn synthetic_pdf(pages: u32) -> Vec<u8> {
     for o in offs {
         out.extend(format!("{o:010} 00000 n \n").bytes());
     }
-    out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes());
+    out.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .bytes(),
+    );
     out
 }
 
@@ -76,7 +82,11 @@ impl PdfEngine {
                 bg_color: hayro::vello_cpu::color::palette::css::WHITE,
             },
         );
-        Some(Rgba { w: pix.width() as u32, h: pix.height() as u32, data: pix.data_as_u8_slice().to_vec() })
+        Some(Rgba {
+            w: pix.width() as u32,
+            h: pix.height() as u32,
+            data: pix.data_as_u8_slice().to_vec(),
+        })
     }
 }
 

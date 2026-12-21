@@ -23,7 +23,9 @@ fn shared_engine_conformance_inside_gpui_entity(cx: &mut TestAppContext) {
     let (app, vcx) = open(cx);
     // The engine lives in the GPUI entity; run the suite on a detached copy
     // handed back in afterwards so the entity's engine is what is exercised.
-    let mut d = compare_core::HeadlessDriver(app.update(vcx, |a, _| std::mem::replace(&mut a.engine, Engine::new(900.0, 700.0))));
+    let mut d = compare_core::HeadlessDriver(app.update(vcx, |a, _| {
+        std::mem::replace(&mut a.engine, Engine::new(900.0, 700.0))
+    }));
     let fails: Vec<_> = conformance::run_all(&mut d)
         .into_iter()
         .filter_map(|r| r.result.err().map(|e| format!("{}: {e}", r.name)))
@@ -36,7 +38,11 @@ fn shared_engine_conformance_inside_gpui_entity(cx: &mut TestAppContext) {
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
-fn textarea_input<'a>(app: &gpui_kit::Entity<App>, window: &'a mut gpui_kit::Window, cx: &gpui_kit::App) -> TestInput<'a> {
+fn textarea_input<'a>(
+    app: &gpui_kit::Entity<App>,
+    window: &'a mut gpui_kit::Window,
+    cx: &gpui_kit::App,
+) -> TestInput<'a> {
     let ta = app.read(cx).textarea.clone();
     let bounds = window.find(("input", ta.entity_id())).bounds();
     TestInput::new(ElementInputHandler::new(bounds, ta), window)
@@ -49,11 +55,20 @@ fn enter_during_composition_never_sends_and_later_enter_sends_once(cx: &mut Test
         let ta = app.read(cx).textarea.clone();
         ta.update(cx, |s, cx| s.focus(window, cx));
     });
-    vcx.update(|window, cx| textarea_input(&app, window, cx).compose_text(None, "にほん", None, cx));
+    vcx.update(|window, cx| {
+        textarea_input(&app, window, cx).compose_text(None, "にほん", None, cx)
+    });
     vcx.update(|window, cx| window.press("enter", cx));
-    app.read_with(vcx, |a, _| assert!(a.engine.composer.sent.is_empty(), "Enter during composition sent"));
+    app.read_with(vcx, |a, _| {
+        assert!(
+            a.engine.composer.sent.is_empty(),
+            "Enter during composition sent"
+        )
+    });
     vcx.update(|window, cx| textarea_input(&app, window, cx).commit_text("日本", cx));
-    app.read_with(vcx, |a, _| assert!(a.engine.composer.sent.is_empty(), "commit alone sent"));
+    app.read_with(vcx, |a, _| {
+        assert!(a.engine.composer.sent.is_empty(), "commit alone sent")
+    });
     vcx.update(|window, cx| window.press("enter", cx));
     vcx.update(|window, cx| window.press("enter", cx));
     app.read_with(vcx, |a, _| {
@@ -62,7 +77,11 @@ fn enter_during_composition_never_sends_and_later_enter_sends_once(cx: &mut Test
     });
 }
 
-fn first_visible(app: &gpui_kit::Entity<App>, window: &mut gpui_kit::Window, cx: &gpui_kit::App) -> (u64, f32) {
+fn first_visible(
+    app: &gpui_kit::Entity<App>,
+    window: &mut gpui_kit::Window,
+    cx: &gpui_kit::App,
+) -> (u64, f32) {
     let top = window.find("timeline").bounds().origin.y;
     let items = app.read(cx).engine.timeline.visible_ids();
     let id = items[0];
@@ -84,7 +103,9 @@ fn framework_measured_anchor_drift_on_prepend(cx: &mut TestAppContext) {
     let before = vcx.update(|window, cx| first_visible(&app, window, cx));
     let older = compare_core::dataset::messages(1, 20_000, 50);
     vcx.update(|window, cx| {
-        app.update(cx, |a, cx| a.dispatch(Command::Timeline(TimelineEvent::PrependHistory(older)), cx));
+        app.update(cx, |a, cx| {
+            a.dispatch(Command::Timeline(TimelineEvent::PrependHistory(older)), cx)
+        });
         window.draw(cx).clear(cx);
     });
     let after = vcx.update(|window, _cx| {
@@ -92,7 +113,10 @@ fn framework_measured_anchor_drift_on_prepend(cx: &mut TestAppContext) {
         f32::from(window.find(("m", before.0 as usize)).bounds().origin.y - top)
     });
     let drift = (after - before.1).abs();
-    eprintln!("GPUI anchor drift after prepend: {drift:.2}px (id {})", before.0);
+    eprintln!(
+        "GPUI anchor drift after prepend: {drift:.2}px (id {})",
+        before.0
+    );
     assert!(drift < 1.0, "drift {drift}");
 }
 
@@ -115,9 +139,15 @@ fn pdf_review_flow_zoom_select_comment_goto(cx: &mut TestAppContext) {
         window.pointer_move(point(x1, y1), Some(MouseButton::Left), cx);
         window.pointer_up(point(x1, y1), MouseButton::Left, cx);
     });
-    let sel = app.read_with(vcx, |a, _| a.engine.pending_selection).expect("selection");
+    let sel = app
+        .read_with(vcx, |a, _| a.engine.pending_selection)
+        .expect("selection");
     assert_eq!(sel.0, 0);
-    assert!((sel.1.x - 0.2).abs() < 0.02 && (sel.1.y - 0.3).abs() < 0.02, "rect {:?}", sel.1);
+    assert!(
+        (sel.1.x - 0.2).abs() < 0.02 && (sel.1.y - 0.3).abs() < 0.02,
+        "rect {:?}",
+        sel.1
+    );
     // Japanese comment via the IME path of the comment field.
     let ci = app.read_with(vcx, |a, _| a.pdf.as_ref().unwrap().comment.clone());
     vcx.update(|window, cx| {
@@ -151,9 +181,18 @@ fn pdf_review_flow_zoom_select_comment_goto(cx: &mut TestAppContext) {
     let (cy, vp) = vcx.update(|window, _| {
         let c = window.find(("c", 1usize)).bounds();
         let v = window.find("pdf-vp").bounds();
-        (f32::from(c.origin.y + c.size.height / 2.0), (f32::from(v.origin.y), f32::from(v.origin.y + v.size.height)))
+        (
+            f32::from(c.origin.y + c.size.height / 2.0),
+            (f32::from(v.origin.y), f32::from(v.origin.y + v.size.height)),
+        )
     });
-    eprintln!("GPUI pdf highlight centre y={cy:.1} viewport=[{:.1},{:.1}]", vp.0, vp.1);
+    eprintln!(
+        "GPUI pdf highlight centre y={cy:.1} viewport=[{:.1},{:.1}]",
+        vp.0, vp.1
+    );
     assert!(cy > vp.0 && cy < vp.1, "highlight outside viewport");
-    eprintln!("GPUI pdf pages rasterised: {}", app.read_with(vcx, |a, _| a.pdf.as_ref().unwrap().rasterised));
+    eprintln!(
+        "GPUI pdf pages rasterised: {}",
+        app.read_with(vcx, |a, _| a.pdf.as_ref().unwrap().rasterised)
+    );
 }

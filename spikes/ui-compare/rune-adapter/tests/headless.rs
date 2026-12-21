@@ -5,7 +5,12 @@ use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 use rune_adapter::{State, view};
 
 fn runtime() -> Runtime<State> {
-    let mut rt = Runtime::new(State::new(840.0, 760.0), view, (1280.0, 800.0), Env::new(true, 2.0));
+    let mut rt = Runtime::new(
+        State::new(840.0, 760.0),
+        view,
+        (1280.0, 800.0),
+        Env::new(true, 2.0),
+    );
     for _ in 0..4 {
         rt.frame(1.0 / 60.0);
     }
@@ -37,8 +42,14 @@ fn shared_conformance_suite() {
 /// Pixel position of a message row relative to the timeline viewport top, as
 /// laid out by Rune itself (not the shared height model).
 fn row_top(rt: &Runtime<State>, id: u64) -> Option<f32> {
-    let vp = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("timeline"))?;
-    let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("m{id}")))?;
+    let vp = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("timeline"))?;
+    let row = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&format!("m{id}")))?;
     Some(row.rect[1] - vp.rect[1])
 }
 
@@ -71,12 +82,18 @@ fn framework_measured_anchor_drift_on_prepend() {
     }
     let after = row_top(&rt, before.0).expect("anchor row still mounted");
     let drift = (after - before.1).abs();
-    eprintln!("RUNE anchor drift after prepend: {drift:.2}px (id {})", before.0);
+    eprintln!(
+        "RUNE anchor drift after prepend: {drift:.2}px (id {})",
+        before.0
+    );
     assert!(drift < 1.0, "drift {drift}");
 }
 
 fn press(rt: &mut Runtime<State>, key: Key) {
-    rt.key(KeyEvent { key, mods: Mods::default() });
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
     rt.frame(1.0 / 60.0);
 }
 
@@ -94,10 +111,16 @@ fn enter_during_composition_never_sends_and_later_enter_sends_once() {
     rt.ime(Ime::Preedit("にほん".into(), Some((0, 9)), Vec::new()));
     rt.frame(1.0 / 60.0);
     press(&mut rt, Key::Enter);
-    assert!(rt.state.engine.composer.sent.is_empty(), "Enter during composition sent");
+    assert!(
+        rt.state.engine.composer.sent.is_empty(),
+        "Enter during composition sent"
+    );
     rt.ime(Ime::Commit("日本".into()));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.engine.composer.sent.is_empty(), "commit alone sent");
+    assert!(
+        rt.state.engine.composer.sent.is_empty(),
+        "commit alone sent"
+    );
     press(&mut rt, Key::Enter);
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.engine.composer.sent.len(), 1);
@@ -115,9 +138,16 @@ fn finding_commit_and_enter_in_same_batch_sends() {
     rt.ime(Ime::Preedit("にほん".into(), Some((0, 9)), Vec::new()));
     rt.frame(1.0 / 60.0);
     rt.ime(Ime::Commit("日本".into()));
-    rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.engine.composer.sent.len(), 1, "behaviour changed: re-evaluate finding");
+    assert_eq!(
+        rt.state.engine.composer.sent.len(),
+        1,
+        "behaviour changed: re-evaluate finding"
+    );
 }
 
 fn click_key(rt: &mut Runtime<State>, key: &str) {
@@ -139,7 +169,11 @@ fn pdf_review_flow_zoom_select_comment_goto() {
         rt.frame(1.0 / 60.0);
     }
     // Drag a rectangle on page 1 (pixel coordinates in window space).
-    let pg = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("pg0")).expect("page 0 mounted");
+    let pg = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("pg0"))
+        .expect("page 0 mounted");
     let [px, py, pw, ph] = pg.rect;
     let (x0, y0, x1, y1) = (px + pw * 0.2, py + ph * 0.3, px + pw * 0.6, py + ph * 0.45);
     rt.pointer_move(x0, y0);
@@ -151,7 +185,11 @@ fn pdf_review_flow_zoom_select_comment_goto() {
     rt.frame(1.0 / 60.0);
     let sel = rt.state.engine.pending_selection.expect("selection");
     assert_eq!(sel.0, 0);
-    assert!((sel.1.x - 0.2).abs() < 0.02 && (sel.1.y - 0.3).abs() < 0.02, "rect {:?}", sel.1);
+    assert!(
+        (sel.1.x - 0.2).abs() < 0.02 && (sel.1.y - 0.3).abs() < 0.02,
+        "rect {:?}",
+        sel.1
+    );
     // Japanese comment through the IME path.
     let (cx, cy) = rt.find("comment").expect("comment field");
     rt.pointer_down(cx, cy);
@@ -162,7 +200,11 @@ fn pdf_review_flow_zoom_select_comment_goto() {
     rt.frame(1.0 / 60.0);
     click_key(&mut rt, "add-comment");
     click_key(&mut rt, "zoom-in");
-    assert!(rt.state.engine.review.zoom > 1.2, "zoom {}", rt.state.engine.review.zoom);
+    assert!(
+        rt.state.engine.review.zoom > 1.2,
+        "zoom {}",
+        rt.state.engine.review.zoom
+    );
     assert_eq!(rt.state.engine.review.comments.len(), 1);
     assert_eq!(rt.state.engine.review.comments[0].text, "図表の凡例");
     // Resize, reopen, navigate back.
@@ -177,12 +219,26 @@ fn pdf_review_flow_zoom_select_comment_goto() {
     }
     let hl = rt.state.engine.review.highlighted.expect("highlighted");
     assert_eq!(hl, 1);
-    let c = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("c1")).expect("highlight mounted");
-    let vp = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("pdf-vp")).unwrap();
+    let c = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("c1"))
+        .expect("highlight mounted");
+    let vp = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("pdf-vp"))
+        .unwrap();
     let cy = c.rect[1] + c.rect[3] / 2.0;
-    eprintln!("RUNE pdf highlight centre y={cy:.1} viewport=[{:.1},{:.1}]", vp.rect[1], vp.rect[1] + vp.rect[3]);
-    assert!(cy > vp.rect[1] && cy < vp.rect[1] + vp.rect[3], "highlight outside viewport");
+    eprintln!(
+        "RUNE pdf highlight centre y={cy:.1} viewport=[{:.1},{:.1}]",
+        vp.rect[1],
+        vp.rect[1] + vp.rect[3]
+    );
+    assert!(
+        cy > vp.rect[1] && cy < vp.rect[1] + vp.rect[3],
+        "highlight outside viewport"
+    );
     let rast = rt.state.pdf.as_ref().unwrap().rasterised.get();
     eprintln!("RUNE pdf pages rasterised: {rast}");
 }
-

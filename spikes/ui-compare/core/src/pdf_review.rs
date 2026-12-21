@@ -99,7 +99,12 @@ impl Review {
     pub fn add_comment(&mut self, page: u32, rect: PageRect, text: &str) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        self.comments.push(Comment { id, page, rect, text: text.into() });
+        self.comments.push(Comment {
+            id,
+            page,
+            rect,
+            text: text.into(),
+        });
         id
     }
     pub fn view_rect(&self, c: &Comment) -> ViewRect {

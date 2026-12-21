@@ -98,7 +98,7 @@ Dependency and effort:
 | Source maturity | pre-release `0.0.1`, git-rev pin, ~90 internal crates, MIT | `gpui-kit 1.0.0` on top of `gpui =0.3.0`, Apache-2.0 (docs under a separate licence file) |
 | Toolchain | pins 1.99.1 | needs >= 1.100.0 for `gpui-macros` here |
 | Adapter size (lines, incl. PDF panel and bench driver) | 325 lib + 28 main | 369 lib + 27 main |
-| Idle / peak RSS (median) | 188 MiB / 305 MiB | 90 MiB / 219 MiB |
+| Idle / peak RSS (median) | 184 MiB / 298 MiB | 90 MiB / 219 MiB |
 | Workaround count | stale `key` cost per commit (cache row keys); layout needs explicit `shrink`/fixed heights | anchor and bottom-follow by hand; Enter guard; `test_support()` registration for headless queries |
 | Testability | built-in `Runtime` with `ime`, `key`, pointer, `elements()` rects | `TestAppContext`, `TestInput`, `TestWindowExt::find`; needs `test-support` feature |
 

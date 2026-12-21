@@ -14,9 +14,13 @@ pub enum Input {
     CommitPreedit(String),
     /// Return key. While a preedit is active this confirms the composition
     /// and must never send.
-    Enter { shift: bool },
+    Enter {
+        shift: bool,
+    },
     Backspace,
-    InsertMention { user: String },
+    InsertMention {
+        user: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -42,7 +46,10 @@ pub struct Composer {
 
 impl Composer {
     pub fn new(room: RoomId) -> Self {
-        Self { current: room, ..Default::default() }
+        Self {
+            current: room,
+            ..Default::default()
+        }
     }
     pub fn draft(&self, room: RoomId) -> Draft {
         self.drafts.get(&room).cloned().unwrap_or_default()
@@ -79,7 +86,11 @@ impl Composer {
                     d.text.push('\n');
                 } else if !d.text.trim().is_empty() {
                     let d = self.drafts.remove(&room).unwrap();
-                    self.sent.push(Sent { room, text: d.text, mentions: d.mentions });
+                    self.sent.push(Sent {
+                        room,
+                        text: d.text,
+                        mentions: d.mentions,
+                    });
                 }
             }
             Input::Backspace => {

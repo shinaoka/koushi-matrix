@@ -11,18 +11,38 @@ pub const MESSAGES: u64 = 10_000;
 /// Typed commands: the only way an adapter changes product state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
-    Scroll { y: f32 },
+    Scroll {
+        y: f32,
+    },
     ScrollToBottom,
-    Resize { w: f32, h: f32 },
+    Resize {
+        w: f32,
+        h: f32,
+    },
     Timeline(TimelineEvent),
     SwitchRoom(RoomId),
     /// Input addressed to the room it was started in (delayed delivery).
-    Input { room: RoomId, input: Input },
+    Input {
+        room: RoomId,
+        input: Input,
+    },
     PdfZoom(f32),
-    PdfResize { w: f32, h: f32 },
-    PdfSelect { x0: f32, y0: f32, x1: f32, y1: f32 },
-    PdfComment { text: String },
-    PdfGoto { id: u32 },
+    PdfResize {
+        w: f32,
+        h: f32,
+    },
+    PdfSelect {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    },
+    PdfComment {
+        text: String,
+    },
+    PdfGoto {
+        id: u32,
+    },
     PdfReopen,
 }
 
