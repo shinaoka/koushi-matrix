@@ -223,14 +223,8 @@ fn stale_attempt_handoff_is_rejected_without_disturbing_active_claim() {
 fn menu_action_payload_encodes_the_claimed_attempt() {
     assert_eq!(menu_action_payload(1), "recreateWebview:1");
     assert_eq!(menu_action_payload(42), "recreateWebview:42");
-    assert_eq!(
-        failed_before_teardown_payload(1),
-        "recreateWebviewFailedBeforeTeardown:1"
-    );
-    assert_eq!(
-        failed_before_teardown_payload(42),
-        "recreateWebviewFailedBeforeTeardown:42"
-    );
+    assert_eq!(attempt_ended_payload(1), "recreateWebviewEnded:1");
+    assert_eq!(attempt_ended_payload(42), "recreateWebviewEnded:42");
 }
 
 #[test]

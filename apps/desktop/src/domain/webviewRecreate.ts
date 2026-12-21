@@ -116,7 +116,7 @@ const REJECTIONS: readonly WebviewRecreateRejection[] = [
 ];
 
 const RECREATE_MENU_ACTION_PREFIX = "recreateWebview:";
-const RECREATE_FAILED_BEFORE_TEARDOWN_PREFIX = "recreateWebviewFailedBeforeTeardown:";
+const RECREATE_ENDED_PREFIX = "recreateWebviewEnded:";
 
 function parseAttemptPayload(payload: string, prefix: string): number | null {
   if (!payload.startsWith(prefix)) return null;
@@ -131,9 +131,9 @@ export function parseWebviewRecreateMenuAction(payload: string): number | null {
   return parseAttemptPayload(payload, RECREATE_MENU_ACTION_PREFIX);
 }
 
-/** Parse a `"recreateWebviewFailedBeforeTeardown:<attempt>"` payload, or null. */
-export function parseWebviewRecreateFailedBeforeTeardownAction(payload: string): number | null {
-  return parseAttemptPayload(payload, RECREATE_FAILED_BEFORE_TEARDOWN_PREFIX);
+/** Parse a `"recreateWebviewEnded:<attempt>"` payload, or null. */
+export function parseWebviewRecreateEnded(payload: string): number | null {
+  return parseAttemptPayload(payload, RECREATE_ENDED_PREFIX);
 }
 
 export interface WebviewRecreateMenuPick {
@@ -146,62 +146,47 @@ export interface WebviewRecreateMenuPick {
 
 /**
  * Answer one menu pick. Rust already refuses a second pick while an attempt
- * runs; the latch here additionally keeps this renderer from answering twice
- * while it is retiring, and is cleared if Rust reports `failed_before_teardown`.
+ * runs; `inFlight` additionally keeps this renderer from answering twice.
  */
 export function createWebviewRecreateRequester(port: WebviewRecreatePort) {
-  let pendingAttempt: number | null = null;
-  let acceptedAttempt: number | null = null;
-  let releasedBeforeResolve: number | null = null;
+  let inFlight: number | null = null;
+  function attemptEnded(attempt: number): boolean {
+    if (inFlight !== attempt) return false;
+    inFlight = null;
+    return true;
+  }
 
   async function answerMenuPick(
     pick: WebviewRecreateMenuPick
   ): Promise<WebviewRecreateRequestResult> {
-    if (pendingAttempt !== null || acceptedAttempt !== null) return { kind: "busy" };
+    if (inFlight !== null) return { kind: "busy" };
+    inFlight = pick.attempt;
     const deferral = webviewRecreateDeferReason(pick.readiness);
     if (deferral !== null) {
-      await port
-        .recordDeferred(pick.attempt, deferral, pick.notice(deferral))
-        .catch(() => undefined);
+      try {
+        await port.recordDeferred(pick.attempt, deferral, pick.notice(deferral));
+      } catch {
+        // Rust can also expire an unanswered prepare claim.
+      } finally {
+        attemptEnded(pick.attempt);
+      }
       return { kind: "deferred", reason: deferral };
     }
-    pendingAttempt = pick.attempt;
-    releasedBeforeResolve = null;
     try {
       const attempt = await port.request(
         pick.attempt,
         pick.captureHandoff(),
         pick.recovery()
       );
-      if (releasedBeforeResolve !== attempt) {
-        // Stay busy while this renderer is retiring; Rust clears this if
-        // teardown fails before closing the webview.
-        acceptedAttempt = attempt;
-      }
+      // Acceptance schedules the swap; only a terminal notice releases it.
       return { kind: "accepted", attempt };
     } catch (error) {
+      attemptEnded(pick.attempt);
       const reason = REJECTIONS.find((candidate) => candidate === error) ?? "failed";
       return { kind: "rejected", reason };
-    } finally {
-      pendingAttempt = null;
-      releasedBeforeResolve = null;
     }
   }
-
-  /** Clear the retiring latch when Rust reports `failed_before_teardown` for `attempt`. */
-  function releaseFailedBeforeTeardown(attempt: number): boolean {
-    if (acceptedAttempt === attempt) {
-      acceptedAttempt = null;
-      return true;
-    }
-    if (pendingAttempt === attempt) {
-      releasedBeforeResolve = attempt;
-      return true;
-    }
-    return false;
-  }
-
-  return Object.assign(answerMenuPick, { releaseFailedBeforeTeardown });
+  return Object.assign(answerMenuPick, { attemptEnded });
 }
 
 export function serializeViewportMemory(

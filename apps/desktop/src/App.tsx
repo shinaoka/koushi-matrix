@@ -45,7 +45,7 @@ import {
 } from "./domain/composerDraftLifecycle";
 import {
   createWebviewRecreateRequester,
-  parseWebviewRecreateFailedBeforeTeardownAction,
+  parseWebviewRecreateEnded,
   parseWebviewRecreateMenuAction,
   serializeViewportMemory,
   type WebviewRecreateDeferReason,
@@ -2949,8 +2949,8 @@ function AccountContent({
       })
       .catch(() => {
         if (!disposed) {
-          stateUpdates.recoverInitial();
           webviewRecreateBoot.snapshotFailed();
+          stateUpdates.recoverInitial();
         }
       })
       .finally(() => {
@@ -3257,10 +3257,9 @@ function AccountContent({
     runInBackground(
       desktopEventPort
         .listenMenuActions((payload) => {
-          const failedBeforeTeardownAttempt =
-            parseWebviewRecreateFailedBeforeTeardownAction(payload);
-          if (failedBeforeTeardownAttempt !== null) {
-            requestWebviewRecreate.releaseFailedBeforeTeardown(failedBeforeTeardownAttempt);
+          const endedAttempt = parseWebviewRecreateEnded(payload);
+          if (endedAttempt !== null) {
+            requestWebviewRecreate.attemptEnded(endedAttempt);
             return;
           }
           const recreateAttempt = parseWebviewRecreateMenuAction(payload);

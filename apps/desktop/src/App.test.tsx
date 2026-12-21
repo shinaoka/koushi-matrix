@@ -1634,6 +1634,14 @@ describe("ContextualRightPanel", () => {
     expect(source).not.toContain('Extract<CoreEventPayload, { kind: "StateDelta" }>');
   });
 
+  test("App reveals a recreated renderer when the initial snapshot rejects", () => {
+    const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+    const initialSnapshot = source.split("void initialSnapshot")[1]?.split(".finally(")[0];
+    expect(initialSnapshot).toMatch(
+      /\.catch\(\(\) => \{\s*if \(!disposed\) \{\s*webviewRecreateBoot\.snapshotFailed\(\);\s*stateUpdates\.recoverInitial\(\);/
+    );
+  });
+
   test("renderer timeline acknowledgement routes are absent", () => {
     const source = readFileSync(new URL("./components/TimelineView.tsx", import.meta.url), "utf8");
     const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");

@@ -217,10 +217,10 @@ pub trait SwapHost {
 }
 
 /// Platform-free UI bridge for the swap coordinator: toggles the menu item and
-/// notifies a surviving renderer when teardown failed before closing it.
+/// notifies a surviving renderer when its attempt ends.
 pub(crate) trait RecreateMenuSink {
     fn set_recreate_webview_enabled(&self, enabled: bool);
-    fn notify_failed_before_teardown(&self, _attempt: u64) {}
+    fn notify_attempt_ended(&self, _attempt: u64) {}
 }
 
 /// Apply the coordinator's current menu enabled/disabled state to `sink`.
@@ -240,7 +240,7 @@ pub(crate) fn apply_swap_outcome(
     outcome: SwapOutcome,
 ) {
     if let SwapOutcome::FailedBeforeTeardown { attempt } = outcome {
-        sink.notify_failed_before_teardown(attempt);
+        sink.notify_attempt_ended(attempt);
     }
     sync_menu_state(sink, coordinator);
 }
@@ -250,9 +250,9 @@ pub(crate) fn menu_action_payload(attempt: u64) -> String {
     format!("recreateWebview:{attempt}")
 }
 
-/// Menu action payload sent to a surviving renderer after `FailedBeforeTeardown`.
-pub(crate) fn failed_before_teardown_payload(attempt: u64) -> String {
-    format!("recreateWebviewFailedBeforeTeardown:{attempt}")
+/// Menu action payload sent to a surviving renderer after an unsuccessful attempt.
+pub(crate) fn attempt_ended_payload(attempt: u64) -> String {
+    format!("recreateWebviewEnded:{attempt}")
 }
 
 struct Inner {
@@ -749,10 +749,10 @@ mod tauri_host {
             crate::desktop_menu::set_recreate_webview_enabled(self, enabled);
         }
 
-        fn notify_failed_before_teardown(&self, attempt: u64) {
+        fn notify_attempt_ended(&self, attempt: u64) {
             let _ = self.emit(
                 crate::desktop_menu::MENU_EVENT_NAME,
-                super::failed_before_teardown_payload(attempt),
+                super::attempt_ended_payload(attempt),
             );
         }
     }
@@ -790,6 +790,7 @@ mod tauri_host {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(PREPARE_TIMEOUT).await;
             if coordinator.expire_prepare(attempt) {
+                super::RecreateMenuSink::notify_attempt_ended(&app, attempt);
                 sync_menu(&app, &coordinator);
             }
         });

@@ -36,6 +36,8 @@ pub fn record_webview_recreate_deferred(
 ) -> bool {
     let released = state.record_deferred(attempt, reason);
     if released {
+        #[cfg(target_os = "macos")]
+        crate::webview_recreate::RecreateMenuSink::notify_attempt_ended(&app, attempt);
         sync_menu(&app, state.inner());
         #[cfg(target_os = "macos")]
         crate::webview_recreate::show_notice(&app, notice);

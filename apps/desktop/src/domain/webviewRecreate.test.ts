@@ -4,7 +4,7 @@ import {
   WEBVIEW_RECREATE_RESTORING_CLASS,
   createWebviewRecreateBoot,
   createWebviewRecreateRequester,
-  parseWebviewRecreateFailedBeforeTeardownAction,
+  parseWebviewRecreateEnded,
   parseWebviewRecreateMenuAction,
   restoreViewportMemory,
   serializeViewportMemory,
@@ -121,12 +121,12 @@ describe("webview recreate preparation (#2626)", () => {
     expect(parseWebviewRecreateMenuAction("checkForUpdates")).toBeNull();
 
     expect(
-      parseWebviewRecreateFailedBeforeTeardownAction("recreateWebviewFailedBeforeTeardown:3")
+      parseWebviewRecreateEnded("recreateWebviewEnded:3")
     ).toBe(3);
     expect(
-      parseWebviewRecreateFailedBeforeTeardownAction("recreateWebviewFailedBeforeTeardown:0")
+      parseWebviewRecreateEnded("recreateWebviewEnded:0")
     ).toBeNull();
-    expect(parseWebviewRecreateFailedBeforeTeardownAction("recreateWebview:3")).toBeNull();
+    expect(parseWebviewRecreateEnded("recreateWebview:3")).toBeNull();
   });
 
   test("a deferral never asks Rust for a swap and is recorded once with the attempt", async () => {
@@ -193,21 +193,21 @@ describe("webview recreate preparation (#2626)", () => {
     expect(await request(pick(READY, undefined, 2))).toEqual({ kind: "busy" });
 
     // Stale/wrong attempt resets are ignored.
-    expect(request.releaseFailedBeforeTeardown(99)).toBe(false);
+    expect(request.attemptEnded(99)).toBe(false);
     expect(await request(pick(READY, undefined, 2))).toEqual({ kind: "busy" });
 
     // Rust reports retire_main_webview() failed for attempt 1: the surviving old
     // renderer clears its busy latch and admits the next menu pick.
-    const parsed = parseWebviewRecreateFailedBeforeTeardownAction(
-      "recreateWebviewFailedBeforeTeardown:1"
+    const parsed = parseWebviewRecreateEnded(
+      "recreateWebviewEnded:1"
     );
     expect(parsed).toBe(1);
-    expect(request.releaseFailedBeforeTeardown(parsed!)).toBe(true);
+    expect(request.attemptEnded(parsed!)).toBe(true);
 
     expect(await request(pick(READY, undefined, 2))).toEqual({ kind: "accepted", attempt: 2 });
     expect(calls.requests.map((entry) => entry.attempt)).toEqual([1, 2]);
     // A late stale reset for attempt 1 does not unlock attempt 2.
-    expect(request.releaseFailedBeforeTeardown(1)).toBe(false);
+    expect(request.attemptEnded(1)).toBe(false);
     expect(await request(pick(READY, undefined, 3))).toEqual({ kind: "busy" });
   });
 
@@ -228,10 +228,11 @@ describe("webview recreate preparation (#2626)", () => {
     });
     const request = createWebviewRecreateRequester(port);
     const first = request(pick(READY, undefined, 1));
-    expect(request.releaseFailedBeforeTeardown(1)).toBe(true);
+    expect(request.attemptEnded(1)).toBe(true);
+    expect(await request(pick(READY, undefined, 2))).toEqual({ kind: "accepted", attempt: 2 });
     resolveRequest(1);
     expect(await first).toEqual({ kind: "accepted", attempt: 1 });
-    expect(await request(pick(READY, undefined, 2))).toEqual({ kind: "accepted", attempt: 2 });
+    expect(await request(pick(READY, undefined, 3))).toEqual({ kind: "busy" });
     expect(calls.requests.map((entry) => entry.attempt)).toEqual([1, 2]);
   });
 });

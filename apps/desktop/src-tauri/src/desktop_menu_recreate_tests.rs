@@ -164,7 +164,7 @@ impl RecreateMenuSink for FakeMenuBar {
             .push(MenuBridgeEvent::MenuEnabled(enabled));
     }
 
-    fn notify_failed_before_teardown(&self, attempt: u64) {
+    fn notify_attempt_ended(&self, attempt: u64) {
         self.events
             .borrow_mut()
             .push(MenuBridgeEvent::NotifyFailedBeforeTeardown(attempt));
