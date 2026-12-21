@@ -97,3 +97,11 @@ impl Composer {
         self.input_for(self.current, input)
     }
 }
+
+impl Composer {
+    /// For adapters whose text widget owns the buffer: mirrors the widget's
+    /// committed text into the draft of record.
+    pub fn set_text(&mut self, room: RoomId, text: &str) {
+        self.drafts.entry(room).or_default().text = text.to_owned();
+    }
+}
