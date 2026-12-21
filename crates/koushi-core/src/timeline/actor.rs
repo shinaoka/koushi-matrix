@@ -513,6 +513,7 @@ pub(super) enum TimelineActorMessage {
     #[cfg(test)]
     TestGallerySourceProbe {
         event_id: String,
+        revision: u64,
         response: oneshot::Sender<super::media::GallerySourceProbe>,
     },
     #[cfg(test)]
@@ -3872,7 +3873,19 @@ impl TimelineActor {
                 let _ = response.send(self.reply_quote_probe(&quoted_event_id));
             }
             #[cfg(test)]
-            TimelineActorMessage::TestGallerySourceProbe { event_id, response } => {
+            TimelineActorMessage::TestGallerySourceProbe {
+                event_id,
+                revision,
+                response,
+            } => {
+                let gallery_work = crate::display_demand::WorkKey {
+                    source: crate::display_demand::SourceVersion::new(event_id.clone(), revision),
+                    rendition: crate::display_demand::Rendition::Thumbnail,
+                };
+                let inline_work = crate::display_demand::WorkKey {
+                    source: crate::display_demand::SourceVersion::new(event_id.clone(), revision),
+                    rendition: crate::display_demand::Rendition::InlineThumbnail,
+                };
                 let _ = response.send(super::media::GallerySourceProbe {
                     in_resident_media_sources: self.media_sources.contains_key(&event_id),
                     in_media_browser: self.media_browser_source(&event_id).is_some(),
@@ -3880,6 +3893,8 @@ impl TimelineActor {
                         .media_gallery_items
                         .iter()
                         .any(|item| item.event_id == event_id),
+                    gallery_job_resolves: self.display_job_source(&gallery_work).is_some(),
+                    inline_job_resolves: self.display_job_source(&inline_work).is_some(),
                 });
             }
             #[cfg(test)]

@@ -1678,10 +1678,7 @@ async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publis
 
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    let user_id = client
-        .user_id()
-        .expect("mock client user id")
-        .to_string();
+    let user_id = client.user_id().expect("mock client user id").to_string();
     let room_id = room_id!("!gallery-off-window:example.invalid");
     let factory = EventFactory::new().room(room_id).sender(User::Alice);
     let room = server
@@ -1787,21 +1784,23 @@ async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publis
         while manager_rx.recv().await.is_some() {}
     });
 
-    let mut state = AppState::default();
-    state.session = koushi_state::SessionState::Ready(session_info);
-    state.rooms = vec![
-        serde_json::from_value(serde_json::json!({
-            "room_id": room_id.as_str(),
-            "display_name": "Gallery Room",
-            "display_label": "Gallery Room",
-            "is_dm": false,
-            "unread_count": 0,
-            "notification_count": 0,
-            "highlight_count": 0,
-            "parent_space_ids": [],
-        }))
-        .expect("room summary"),
-    ];
+    let mut state = AppState {
+        session: koushi_state::SessionState::Ready(session_info),
+        rooms: vec![
+            serde_json::from_value(serde_json::json!({
+                "room_id": room_id.as_str(),
+                "display_name": "Gallery Room",
+                "display_label": "Gallery Room",
+                "is_dm": false,
+                "unread_count": 0,
+                "notification_count": 0,
+                "highlight_count": 0,
+                "parent_space_ids": [],
+            }))
+            .expect("room summary"),
+        ],
+        ..Default::default()
+    };
     state.timeline.room_id = Some(room_id.to_string());
     let (snapshots_tx, snapshots_rx) = watch::channel(VersionedAppStateSnapshot {
         generation: 0,
@@ -1824,12 +1823,14 @@ async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publis
         }
     };
 
+    let rev = display_source_revision(OLDER_MXC);
     let probe_gallery_source = |tx: &mpsc::Sender<TimelineActorMessage>| {
         let tx = tx.clone();
         async move {
             let (response, wait) = oneshot::channel();
             tx.send(TimelineActorMessage::TestGallerySourceProbe {
                 event_id: OLDER_IMG.to_owned(),
+                revision: rev,
                 response,
             })
             .await
@@ -1948,6 +1949,14 @@ async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publis
         probe.in_media_gallery,
         "precondition: older gallery image must be projected in media_gallery"
     );
+    assert!(
+        probe.gallery_job_resolves,
+        "GalleryPreview display job must resolve off-window source from media_browser"
+    );
+    assert!(
+        !probe.inline_job_resolves,
+        "non-gallery inline display job must NOT resolve off-window source from media_browser"
+    );
 
     // Open a Gallery display view (no timeline generation check, per
     // `docs/architecture/state-machine.md:3865-3899`) and demand the visible
@@ -1966,19 +1975,74 @@ async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publis
         )
         .expect("gallery display view opens");
 
-    let rev = display_source_revision(OLDER_MXC);
-    let (ack, commands) = core.replace(
+    // Non-visible / empty gallery view and stale or unknown gallery entries
+    // must issue zero fetches before I/O (#2605 AC5).
+    let (empty_ack, empty_commands) = core.replace(
         wire::ReplaceDisplayDemand {
             view,
             actor_generation: 0,
             timeline_generation: 0,
             revision: 1,
+            entries: Vec::new(),
+        },
+        T0,
+    );
+    assert!(
+        empty_ack
+            .expect("empty gallery demand accepted")
+            .refused
+            .is_empty()
+    );
+    assert!(
+        empty_commands
+            .iter()
+            .all(|cmd| !matches!(cmd, DisplayExecutorCommand::Fetch { .. })),
+        "zero fetches when no gallery tile is visible"
+    );
+
+    let (stale_ack, stale_commands) = core.replace(
+        wire::ReplaceDisplayDemand {
+            view,
+            actor_generation: 0,
+            timeline_generation: 0,
+            revision: 2,
             entries: vec![wire::DemandEntry {
                 slot: wire::SlotKey {
                     row: OLDER_IMG.to_owned(),
                     slot: "gallery".to_owned(),
                 },
                 attachment: wire::DisplayAttachmentId(1),
+                source_event_id: OLDER_IMG.to_owned(),
+                source_revision: rev.wrapping_add(1),
+                purpose: wire::DisplayPurpose::GalleryPreview,
+            }],
+        },
+        T0,
+    );
+    assert_eq!(
+        stale_ack.expect("stale replace ack").refused.len(),
+        1,
+        "stale gallery preview revision must be refused before I/O"
+    );
+    assert!(
+        stale_commands
+            .iter()
+            .all(|cmd| !matches!(cmd, DisplayExecutorCommand::Fetch { .. })),
+        "zero fetches for stale gallery preview revision"
+    );
+
+    let (ack, commands) = core.replace(
+        wire::ReplaceDisplayDemand {
+            view,
+            actor_generation: 0,
+            timeline_generation: 0,
+            revision: 3,
+            entries: vec![wire::DemandEntry {
+                slot: wire::SlotKey {
+                    row: OLDER_IMG.to_owned(),
+                    slot: "gallery".to_owned(),
+                },
+                attachment: wire::DisplayAttachmentId(2),
                 source_event_id: OLDER_IMG.to_owned(),
                 source_revision: rev,
                 purpose: wire::DisplayPurpose::GalleryPreview,
@@ -1987,7 +2051,10 @@ async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publis
         T0,
     );
     let ack = ack.expect("gallery replace demand accepted");
-    assert!(ack.refused.is_empty(), "gallery demand must not be refused: {ack:?}");
+    assert!(
+        ack.refused.is_empty(),
+        "gallery demand must not be refused: {ack:?}"
+    );
     assert!(
         commands
             .iter()
@@ -2097,7 +2164,7 @@ async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publis
             view,
             actor_generation: 0,
             timeline_generation: 0,
-            revision: 2,
+            revision: 4,
             entries: Vec::new(),
         },
         T0,
@@ -2107,7 +2174,10 @@ async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publis
     for command in clear_commands {
         match command {
             DisplayExecutorCommand::ReplaceMedia { entries, .. } => {
-                assert!(entries.is_empty(), "empty demand must clear published media");
+                assert!(
+                    entries.is_empty(),
+                    "empty demand must clear published media"
+                );
                 cleared_media = true;
             }
             other => {
@@ -2126,7 +2196,11 @@ async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publis
     );
     let counts = core.ledger().counts();
     assert_eq!(
-        (counts.live_grants, counts.active_tasks, counts.retiring_tasks),
+        (
+            counts.live_grants,
+            counts.active_tasks,
+            counts.retiring_tasks
+        ),
         (0, 0, 0),
         "{counts:?}"
     );

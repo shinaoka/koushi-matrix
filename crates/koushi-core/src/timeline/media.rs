@@ -2070,6 +2070,8 @@ pub(super) struct GallerySourceProbe {
     pub(super) in_resident_media_sources: bool,
     pub(super) in_media_browser: bool,
     pub(super) in_media_gallery: bool,
+    pub(super) gallery_job_resolves: bool,
+    pub(super) inline_job_resolves: bool,
 }
 
 #[cfg(test)]
