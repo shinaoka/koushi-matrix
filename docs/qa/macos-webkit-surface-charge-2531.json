@@ -1,0 +1,3069 @@
+{
+  "schema_version": 1,
+  "regression_schema_version": 1,
+  "metadata": {
+    "captured_utc": "2026-12-21T00:09:41.229Z",
+    "git_sha": "6014a05a4bee",
+    "os": "darwin",
+    "arch": "arm64",
+    "os_version": "26.7.2",
+    "fixture": "synthetic-3000-row-timeline",
+    "server": "local-http-disposable",
+    "window_size": "1280x820",
+    "display_scale": 2,
+    "cycles": 3,
+    "width_sequence": [
+      1440,
+      960,
+      1120,
+      1280
+    ],
+    "room_sequence": [
+      "Room A",
+      "Room B",
+      "Room A"
+    ]
+  },
+  "webkit_frame_pacing": {
+    "status": "unavailable"
+  },
+  "static_control": {
+    "sample_count": 4,
+    "generations": [
+      {
+        "generation_index": 0,
+        "identity_key": "66346@2026-12-21 09:06:46.395 +0900",
+        "pid": 66346,
+        "start_time": "2026-12-21 09:06:46.395 +0900",
+        "sample_count": 4,
+        "checkpoints": [
+          "before",
+          "after_immediate",
+          "after_idle_10s",
+          "after_idle_60s"
+        ]
+      }
+    ],
+    "process_replacements": [],
+    "had_process_replacement": false,
+    "annotations": {
+      "counts": {
+        "total": 0,
+        "cache_clear": 0,
+        "process_restart": 0,
+        "process_restart_by_role": {
+          "native": 0,
+          "webcontent": 0,
+          "gpu": 0,
+          "networking": 0
+        }
+      },
+      "items": []
+    },
+    "peaks": {
+      "graphics_charge_bytes": 17137664,
+      "physical_footprint_bytes": 28164768,
+      "iosurface_bytes": 34275328,
+      "iosurface_count": 12,
+      "active_layer_count": 13
+    },
+    "endpoint_delta_same_generation_only": {
+      "comparable": true,
+      "graphics_charge_delta_bytes": 0
+    },
+    "checkpoints": {
+      "before": {
+        "timestamp_utc": "2026-12-21T00:06:48Z",
+        "elapsed_s": 2,
+        "checkpoint": "before",
+        "scenario": "static_control",
+        "process_identity": {
+          "status": "available",
+          "pid": 66346,
+          "start_time": "2026-12-21 09:06:46.395 +0900",
+          "identity_key": "66346@2026-12-21 09:06:46.395 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 28131976,
+          "physical_footprint_peak_bytes": 45990536,
+          "dirty_bytes": 28131976,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 20578304,
+          "graphics_charge_bytes": 17137664,
+          "graphics_purgeable_bytes": 17137664,
+          "non_graphics_footprint_bytes": 10994312,
+          "gpu_graphics_dirty_bytes": 5111808,
+          "gpu_graphics_purgeable_bytes": 149372928
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 12,
+          "bytes": 34275328,
+          "active_dirty_count": 6,
+          "active_dirty_bytes": 17137664,
+          "reusable_purgeable_count": 6,
+          "reusable_purgeable_bytes": 17137664,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 18,
+          "shared_overlap_deducted_bytes": 51412992,
+          "raw_sum_count": 30,
+          "raw_sum_bytes": 85688320
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 17,
+          "active_layer_count": 13,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 8396800,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 6,
+          "by_reason": {
+            "overflow_scroll": 0,
+            "position_sticky": 0,
+            "position_fixed": 0,
+            "backdrop_filter": 0,
+            "contain_layout_style": 0,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 0,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 0,
+            "scrolling_tree_sticky_nodes": 0
+          },
+          "dom_node_count": 9,
+          "mounted_timeline_rows": 0
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 17137664,
+          "unexplained_retention_bytes": 344064
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      "after_immediate": {
+        "timestamp_utc": "2026-12-21T00:06:51Z",
+        "elapsed_s": 5,
+        "checkpoint": "after_immediate",
+        "scenario": "static_control",
+        "process_identity": {
+          "status": "available",
+          "pid": 66346,
+          "start_time": "2026-12-21 09:06:46.395 +0900",
+          "identity_key": "66346@2026-12-21 09:06:46.395 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 28164768,
+          "physical_footprint_peak_bytes": 45990536,
+          "dirty_bytes": 28164768,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 20758528,
+          "graphics_charge_bytes": 17137664,
+          "graphics_purgeable_bytes": 17137664,
+          "non_graphics_footprint_bytes": 11027104,
+          "gpu_graphics_dirty_bytes": 5111808,
+          "gpu_graphics_purgeable_bytes": 65486848
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 12,
+          "bytes": 34275328,
+          "active_dirty_count": 6,
+          "active_dirty_bytes": 17137664,
+          "reusable_purgeable_count": 6,
+          "reusable_purgeable_bytes": 17137664,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 18,
+          "shared_overlap_deducted_bytes": 51412992,
+          "raw_sum_count": 30,
+          "raw_sum_bytes": 85688320
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 17,
+          "active_layer_count": 13,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 8396800,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 6,
+          "by_reason": {
+            "overflow_scroll": 0,
+            "position_sticky": 0,
+            "position_fixed": 0,
+            "backdrop_filter": 0,
+            "contain_layout_style": 0,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 0,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 0,
+            "scrolling_tree_sticky_nodes": 0
+          },
+          "dom_node_count": 9,
+          "mounted_timeline_rows": 0
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 17137664,
+          "unexplained_retention_bytes": 344064
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      "after_idle_10s": {
+        "timestamp_utc": "2026-12-21T00:07:03Z",
+        "elapsed_s": 17,
+        "checkpoint": "after_idle_10s",
+        "scenario": "static_control",
+        "process_identity": {
+          "status": "available",
+          "pid": 66346,
+          "start_time": "2026-12-21 09:06:46.395 +0900",
+          "identity_key": "66346@2026-12-21 09:06:46.395 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 27820680,
+          "physical_footprint_peak_bytes": 45990536,
+          "dirty_bytes": 27820680,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 20971520,
+          "graphics_charge_bytes": 17137664,
+          "graphics_purgeable_bytes": 17137664,
+          "non_graphics_footprint_bytes": 10683016,
+          "gpu_graphics_dirty_bytes": 5111808,
+          "gpu_graphics_purgeable_bytes": 6766592
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 12,
+          "bytes": 34275328,
+          "active_dirty_count": 6,
+          "active_dirty_bytes": 17137664,
+          "reusable_purgeable_count": 6,
+          "reusable_purgeable_bytes": 17137664,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 18,
+          "shared_overlap_deducted_bytes": 51412992,
+          "raw_sum_count": 30,
+          "raw_sum_bytes": 85688320
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 17,
+          "active_layer_count": 13,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 8396800,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 6,
+          "by_reason": {
+            "overflow_scroll": 0,
+            "position_sticky": 0,
+            "position_fixed": 0,
+            "backdrop_filter": 0,
+            "contain_layout_style": 0,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 0,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 0,
+            "scrolling_tree_sticky_nodes": 0
+          },
+          "dom_node_count": 9,
+          "mounted_timeline_rows": 0
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 17137664,
+          "unexplained_retention_bytes": 344064
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      "after_idle_60s": {
+        "timestamp_utc": "2026-12-21T00:07:59Z",
+        "elapsed_s": 73,
+        "checkpoint": "after_idle_60s",
+        "scenario": "static_control",
+        "process_identity": {
+          "status": "available",
+          "pid": 66346,
+          "start_time": "2026-12-21 09:06:46.395 +0900",
+          "identity_key": "66346@2026-12-21 09:06:46.395 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 27640480,
+          "physical_footprint_peak_bytes": 45990536,
+          "dirty_bytes": 27640480,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 21135360,
+          "graphics_charge_bytes": 17137664,
+          "graphics_purgeable_bytes": 17137664,
+          "non_graphics_footprint_bytes": 10502816,
+          "gpu_graphics_dirty_bytes": 5111808,
+          "gpu_graphics_purgeable_bytes": 6766592
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 12,
+          "bytes": 34275328,
+          "active_dirty_count": 6,
+          "active_dirty_bytes": 17137664,
+          "reusable_purgeable_count": 6,
+          "reusable_purgeable_bytes": 17137664,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 18,
+          "shared_overlap_deducted_bytes": 51412992,
+          "raw_sum_count": 30,
+          "raw_sum_bytes": 85688320
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 17,
+          "active_layer_count": 13,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 8396800,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 6,
+          "by_reason": {
+            "overflow_scroll": 0,
+            "position_sticky": 0,
+            "position_fixed": 0,
+            "backdrop_filter": 0,
+            "contain_layout_style": 0,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 0,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 0,
+            "scrolling_tree_sticky_nodes": 0
+          },
+          "dom_node_count": 9,
+          "mounted_timeline_rows": 0
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 17137664,
+          "unexplained_retention_bytes": 344064
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      }
+    },
+    "samples": [
+      {
+        "timestamp_utc": "2026-12-21T00:06:48Z",
+        "elapsed_s": 2,
+        "checkpoint": "before",
+        "scenario": "static_control",
+        "process_identity": {
+          "status": "available",
+          "pid": 66346,
+          "start_time": "2026-12-21 09:06:46.395 +0900",
+          "identity_key": "66346@2026-12-21 09:06:46.395 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 28131976,
+          "physical_footprint_peak_bytes": 45990536,
+          "dirty_bytes": 28131976,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 20578304,
+          "graphics_charge_bytes": 17137664,
+          "graphics_purgeable_bytes": 17137664,
+          "non_graphics_footprint_bytes": 10994312,
+          "gpu_graphics_dirty_bytes": 5111808,
+          "gpu_graphics_purgeable_bytes": 149372928
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 12,
+          "bytes": 34275328,
+          "active_dirty_count": 6,
+          "active_dirty_bytes": 17137664,
+          "reusable_purgeable_count": 6,
+          "reusable_purgeable_bytes": 17137664,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 18,
+          "shared_overlap_deducted_bytes": 51412992,
+          "raw_sum_count": 30,
+          "raw_sum_bytes": 85688320
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 17,
+          "active_layer_count": 13,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 8396800,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 6,
+          "by_reason": {
+            "overflow_scroll": 0,
+            "position_sticky": 0,
+            "position_fixed": 0,
+            "backdrop_filter": 0,
+            "contain_layout_style": 0,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 0,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 0,
+            "scrolling_tree_sticky_nodes": 0
+          },
+          "dom_node_count": 9,
+          "mounted_timeline_rows": 0
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 17137664,
+          "unexplained_retention_bytes": 344064
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:06:51Z",
+        "elapsed_s": 5,
+        "checkpoint": "after_immediate",
+        "scenario": "static_control",
+        "process_identity": {
+          "status": "available",
+          "pid": 66346,
+          "start_time": "2026-12-21 09:06:46.395 +0900",
+          "identity_key": "66346@2026-12-21 09:06:46.395 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 28164768,
+          "physical_footprint_peak_bytes": 45990536,
+          "dirty_bytes": 28164768,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 20758528,
+          "graphics_charge_bytes": 17137664,
+          "graphics_purgeable_bytes": 17137664,
+          "non_graphics_footprint_bytes": 11027104,
+          "gpu_graphics_dirty_bytes": 5111808,
+          "gpu_graphics_purgeable_bytes": 65486848
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 12,
+          "bytes": 34275328,
+          "active_dirty_count": 6,
+          "active_dirty_bytes": 17137664,
+          "reusable_purgeable_count": 6,
+          "reusable_purgeable_bytes": 17137664,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 18,
+          "shared_overlap_deducted_bytes": 51412992,
+          "raw_sum_count": 30,
+          "raw_sum_bytes": 85688320
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 17,
+          "active_layer_count": 13,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 8396800,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 6,
+          "by_reason": {
+            "overflow_scroll": 0,
+            "position_sticky": 0,
+            "position_fixed": 0,
+            "backdrop_filter": 0,
+            "contain_layout_style": 0,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 0,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 0,
+            "scrolling_tree_sticky_nodes": 0
+          },
+          "dom_node_count": 9,
+          "mounted_timeline_rows": 0
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 17137664,
+          "unexplained_retention_bytes": 344064
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:07:03Z",
+        "elapsed_s": 17,
+        "checkpoint": "after_idle_10s",
+        "scenario": "static_control",
+        "process_identity": {
+          "status": "available",
+          "pid": 66346,
+          "start_time": "2026-12-21 09:06:46.395 +0900",
+          "identity_key": "66346@2026-12-21 09:06:46.395 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 27820680,
+          "physical_footprint_peak_bytes": 45990536,
+          "dirty_bytes": 27820680,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 20971520,
+          "graphics_charge_bytes": 17137664,
+          "graphics_purgeable_bytes": 17137664,
+          "non_graphics_footprint_bytes": 10683016,
+          "gpu_graphics_dirty_bytes": 5111808,
+          "gpu_graphics_purgeable_bytes": 6766592
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 12,
+          "bytes": 34275328,
+          "active_dirty_count": 6,
+          "active_dirty_bytes": 17137664,
+          "reusable_purgeable_count": 6,
+          "reusable_purgeable_bytes": 17137664,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 18,
+          "shared_overlap_deducted_bytes": 51412992,
+          "raw_sum_count": 30,
+          "raw_sum_bytes": 85688320
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 17,
+          "active_layer_count": 13,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 8396800,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 6,
+          "by_reason": {
+            "overflow_scroll": 0,
+            "position_sticky": 0,
+            "position_fixed": 0,
+            "backdrop_filter": 0,
+            "contain_layout_style": 0,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 0,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 0,
+            "scrolling_tree_sticky_nodes": 0
+          },
+          "dom_node_count": 9,
+          "mounted_timeline_rows": 0
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 17137664,
+          "unexplained_retention_bytes": 344064
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:07:59Z",
+        "elapsed_s": 73,
+        "checkpoint": "after_idle_60s",
+        "scenario": "static_control",
+        "process_identity": {
+          "status": "available",
+          "pid": 66346,
+          "start_time": "2026-12-21 09:06:46.395 +0900",
+          "identity_key": "66346@2026-12-21 09:06:46.395 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 27640480,
+          "physical_footprint_peak_bytes": 45990536,
+          "dirty_bytes": 27640480,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 21135360,
+          "graphics_charge_bytes": 17137664,
+          "graphics_purgeable_bytes": 17137664,
+          "non_graphics_footprint_bytes": 10502816,
+          "gpu_graphics_dirty_bytes": 5111808,
+          "gpu_graphics_purgeable_bytes": 6766592
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 12,
+          "bytes": 34275328,
+          "active_dirty_count": 6,
+          "active_dirty_bytes": 17137664,
+          "reusable_purgeable_count": 6,
+          "reusable_purgeable_bytes": 17137664,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 18,
+          "shared_overlap_deducted_bytes": 51412992,
+          "raw_sum_count": 30,
+          "raw_sum_bytes": 85688320
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 17,
+          "active_layer_count": 13,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 8396800,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 6,
+          "by_reason": {
+            "overflow_scroll": 0,
+            "position_sticky": 0,
+            "position_fixed": 0,
+            "backdrop_filter": 0,
+            "contain_layout_style": 0,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 0,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 0,
+            "scrolling_tree_sticky_nodes": 0
+          },
+          "dom_node_count": 9,
+          "mounted_timeline_rows": 0
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 17137664,
+          "unexplained_retention_bytes": 344064
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      }
+    ]
+  },
+  "timeline": {
+    "sample_count": 11,
+    "generations": [
+      {
+        "generation_index": 0,
+        "identity_key": "67833@2026-12-21 09:08:02.254 +0900",
+        "pid": 67833,
+        "start_time": "2026-12-21 09:08:02.254 +0900",
+        "sample_count": 11,
+        "checkpoints": [
+          "before",
+          "after_scroll",
+          "cycle_1_width",
+          "cycle_1_room",
+          "cycle_2_width",
+          "cycle_2_room",
+          "cycle_3_width",
+          "cycle_3_room",
+          "after_leave_room_immediate",
+          "after_idle_10s",
+          "after_idle_60s"
+        ]
+      }
+    ],
+    "process_replacements": [],
+    "had_process_replacement": false,
+    "annotations": {
+      "counts": {
+        "total": 0,
+        "cache_clear": 0,
+        "process_restart": 0,
+        "process_restart_by_role": {
+          "native": 0,
+          "webcontent": 0,
+          "gpu": 0,
+          "networking": 0
+        }
+      },
+      "items": []
+    },
+    "peaks": {
+      "graphics_charge_bytes": 81510400,
+      "physical_footprint_bytes": 213206120,
+      "iosurface_bytes": 652935168,
+      "iosurface_count": 273,
+      "active_layer_count": 34
+    },
+    "endpoint_delta_same_generation_only": {
+      "comparable": true,
+      "graphics_charge_delta_bytes": 3342336
+    },
+    "checkpoints": {
+      "before": {
+        "timestamp_utc": "2026-12-21T00:08:06Z",
+        "elapsed_s": 4,
+        "checkpoint": "before",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 168903640,
+          "physical_footprint_peak_bytes": 221299648,
+          "dirty_bytes": 168903640,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 91275264,
+          "graphics_charge_bytes": 36339712,
+          "graphics_purgeable_bytes": 34308096,
+          "non_graphics_footprint_bytes": 132563928,
+          "gpu_graphics_dirty_bytes": 5636096,
+          "gpu_graphics_purgeable_bytes": 166412288
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 26,
+          "bytes": 69566464,
+          "active_dirty_count": 13,
+          "active_dirty_bytes": 35274752,
+          "reusable_purgeable_count": 13,
+          "reusable_purgeable_bytes": 34291712,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 45,
+          "shared_overlap_deducted_bytes": 121978880,
+          "raw_sum_count": 71,
+          "raw_sum_bytes": 191545344
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 43,
+          "active_layer_count": 34,
+          "backing_tile_layer_count": 12,
+          "summed_layer_area_px2": 414597492,
+          "summed_backing_tile_area_px2": 2140740,
+          "estimated_backing_bytes_at_scale": 34251840,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 27,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 12,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 34251840,
+          "reusable_buffers_bytes": 34308096,
+          "unexplained_retention_bytes": 2087872
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      "after_scroll": {
+        "timestamp_utc": "2026-12-21T00:08:15Z",
+        "elapsed_s": 13,
+        "checkpoint": "after_scroll",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 195003472,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 195003472,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 835551232,
+          "graphics_charge_bytes": 63438848,
+          "graphics_purgeable_bytes": 590577664,
+          "non_graphics_footprint_bytes": 131564624,
+          "gpu_graphics_dirty_bytes": 17563648,
+          "gpu_graphics_purgeable_bytes": 197115904
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 273,
+          "bytes": 652935168,
+          "active_dirty_count": 25,
+          "active_dirty_bytes": 62373888,
+          "reusable_purgeable_count": 248,
+          "reusable_purgeable_bytes": 590561280,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 464,
+          "shared_overlap_deducted_bytes": 1090224128,
+          "raw_sum_count": 737,
+          "raw_sum_bytes": 1743159296
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 43,
+          "active_layer_count": 34,
+          "backing_tile_layer_count": 12,
+          "summed_layer_area_px2": 390569272,
+          "summed_backing_tile_area_px2": 1974310,
+          "estimated_backing_bytes_at_scale": 31588960,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 27,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 12,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 31588960,
+          "reusable_buffers_bytes": 590577664,
+          "unexplained_retention_bytes": 31849888
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      "cycle_1_width": {
+        "timestamp_utc": "2026-12-21T00:08:18Z",
+        "elapsed_s": 16,
+        "checkpoint": "cycle_1_width",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 192201808,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 192201808,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 792887296,
+          "graphics_charge_bytes": 58195968,
+          "graphics_purgeable_bytes": 546881536,
+          "non_graphics_footprint_bytes": 134005840,
+          "gpu_graphics_dirty_bytes": 208207872,
+          "gpu_graphics_purgeable_bytes": 6471680
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 266,
+          "bytes": 603996160,
+          "active_dirty_count": 25,
+          "active_dirty_bytes": 57131008,
+          "reusable_purgeable_count": 241,
+          "reusable_purgeable_bytes": 546865152,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 388,
+          "shared_overlap_deducted_bytes": 938770432,
+          "raw_sum_count": 654,
+          "raw_sum_bytes": 1542766592
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 43,
+          "active_layer_count": 34,
+          "backing_tile_layer_count": 12,
+          "summed_layer_area_px2": 390569272,
+          "summed_backing_tile_area_px2": 1974310,
+          "estimated_backing_bytes_at_scale": 31588960,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 30,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 12,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 12,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 897,
+          "mounted_timeline_rows": 12
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 31588960,
+          "reusable_buffers_bytes": 546881536,
+          "unexplained_retention_bytes": 26607008
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 268,
+          "interval_count": 267,
+          "duration_ms": 2255.52,
+          "mean_ms": 8.43,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 9.61,
+          "max_ms": 21.26,
+          "long_interval_count": 2,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 118.67
+        }
+      },
+      "cycle_1_room": {
+        "timestamp_utc": "2026-12-21T00:08:20Z",
+        "elapsed_s": 18,
+        "checkpoint": "cycle_1_room",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 212239440,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 212239440,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 701136896,
+          "graphics_charge_bytes": 81510400,
+          "graphics_purgeable_bytes": 444317696,
+          "non_graphics_footprint_bytes": 130729040,
+          "gpu_graphics_dirty_bytes": 214450176,
+          "gpu_graphics_purgeable_bytes": 2867200
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 228,
+          "bytes": 524746752,
+          "active_dirty_count": 29,
+          "active_dirty_bytes": 80445440,
+          "reusable_purgeable_count": 199,
+          "reusable_purgeable_bytes": 444301312,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 303,
+          "shared_overlap_deducted_bytes": 779304960,
+          "raw_sum_count": 531,
+          "raw_sum_bytes": 1304051712
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 41,
+          "active_layer_count": 32,
+          "backing_tile_layer_count": 10,
+          "summed_layer_area_px2": 326414512,
+          "summed_backing_tile_area_px2": 1794530,
+          "estimated_backing_bytes_at_scale": 28712480,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 25,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 10,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 28712480,
+          "reusable_buffers_bytes": 444317696,
+          "unexplained_retention_bytes": 52797920
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 176,
+          "interval_count": 175,
+          "duration_ms": 1469.66,
+          "mean_ms": 8.33,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 8.33,
+          "long_interval_count": 0,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 120
+        }
+      },
+      "cycle_2_width": {
+        "timestamp_utc": "2026-12-21T00:08:23Z",
+        "elapsed_s": 21,
+        "checkpoint": "cycle_2_width",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 205767760,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 205767760,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 618627072,
+          "graphics_charge_bytes": 73891840,
+          "graphics_purgeable_bytes": 361775104,
+          "non_graphics_footprint_bytes": 131875920,
+          "gpu_graphics_dirty_bytes": 211845120,
+          "gpu_graphics_purgeable_bytes": 5472256
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 176,
+          "bytes": 432439296,
+          "active_dirty_count": 26,
+          "active_dirty_bytes": 70680576,
+          "reusable_purgeable_count": 150,
+          "reusable_purgeable_bytes": 361758720,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 237,
+          "shared_overlap_deducted_bytes": 617103360,
+          "raw_sum_count": 413,
+          "raw_sum_bytes": 1049542656
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 41,
+          "active_layer_count": 32,
+          "backing_tile_layer_count": 10,
+          "summed_layer_area_px2": 326414512,
+          "summed_backing_tile_area_px2": 1794530,
+          "estimated_backing_bytes_at_scale": 28712480,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 28,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 12,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 10,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 897,
+          "mounted_timeline_rows": 12
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 28712480,
+          "reusable_buffers_bytes": 361775104,
+          "unexplained_retention_bytes": 45179360
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 268,
+          "interval_count": 267,
+          "duration_ms": 2247.2,
+          "mean_ms": 8.36,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 16.67,
+          "long_interval_count": 1,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 119.55
+        }
+      },
+      "cycle_2_room": {
+        "timestamp_utc": "2026-12-21T00:08:25Z",
+        "elapsed_s": 23,
+        "checkpoint": "cycle_2_room",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 213206120,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 213206120,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 610811904,
+          "graphics_charge_bytes": 81510400,
+          "graphics_purgeable_bytes": 348274688,
+          "non_graphics_footprint_bytes": 131695720,
+          "gpu_graphics_dirty_bytes": 211845120,
+          "gpu_graphics_purgeable_bytes": 5472256
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 175,
+          "bytes": 428703744,
+          "active_dirty_count": 30,
+          "active_dirty_bytes": 80445440,
+          "reusable_purgeable_count": 145,
+          "reusable_purgeable_bytes": 348258304,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 235,
+          "shared_overlap_deducted_bytes": 605601792,
+          "raw_sum_count": 410,
+          "raw_sum_bytes": 1034305536
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 41,
+          "active_layer_count": 32,
+          "backing_tile_layer_count": 10,
+          "summed_layer_area_px2": 326414512,
+          "summed_backing_tile_area_px2": 1794530,
+          "estimated_backing_bytes_at_scale": 28712480,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 25,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 10,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 28712480,
+          "reusable_buffers_bytes": 348274688,
+          "unexplained_retention_bytes": 52797920
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 176,
+          "interval_count": 175,
+          "duration_ms": 1466.24,
+          "mean_ms": 8.33,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 8.33,
+          "long_interval_count": 0,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 120
+        }
+      },
+      "cycle_3_width": {
+        "timestamp_utc": "2026-12-21T00:08:28Z",
+        "elapsed_s": 26,
+        "checkpoint": "cycle_3_width",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 202343528,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 202343528,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 605913088,
+          "graphics_charge_bytes": 75300864,
+          "graphics_purgeable_bytes": 336510976,
+          "non_graphics_footprint_bytes": 127042664,
+          "gpu_graphics_dirty_bytes": 209502208,
+          "gpu_graphics_purgeable_bytes": 7815168
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 165,
+          "bytes": 410730496,
+          "active_dirty_count": 28,
+          "active_dirty_bytes": 74235904,
+          "reusable_purgeable_count": 137,
+          "reusable_purgeable_bytes": 336494592,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 226,
+          "shared_overlap_deducted_bytes": 581386240,
+          "raw_sum_count": 391,
+          "raw_sum_bytes": 992116736
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 41,
+          "active_layer_count": 32,
+          "backing_tile_layer_count": 10,
+          "summed_layer_area_px2": 326414512,
+          "summed_backing_tile_area_px2": 1794530,
+          "estimated_backing_bytes_at_scale": 28712480,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 28,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 12,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 10,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 897,
+          "mounted_timeline_rows": 12
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 28712480,
+          "reusable_buffers_bytes": 336510976,
+          "unexplained_retention_bytes": 46588384
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 260,
+          "interval_count": 259,
+          "duration_ms": 2259.03,
+          "mean_ms": 8.69,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 21.96,
+          "max_ms": 51.72,
+          "long_interval_count": 5,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 115.11
+        }
+      },
+      "cycle_3_room": {
+        "timestamp_utc": "2026-12-21T00:08:30Z",
+        "elapsed_s": 28,
+        "checkpoint": "cycle_3_room",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 208487528,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 208487528,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 601948160,
+          "graphics_charge_bytes": 81510400,
+          "graphics_purgeable_bytes": 332365824,
+          "non_graphics_footprint_bytes": 126977128,
+          "gpu_graphics_dirty_bytes": 214597632,
+          "gpu_graphics_purgeable_bytes": 2719744
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 166,
+          "bytes": 412794880,
+          "active_dirty_count": 31,
+          "active_dirty_bytes": 80445440,
+          "reusable_purgeable_count": 135,
+          "reusable_purgeable_bytes": 332349440,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 227,
+          "shared_overlap_deducted_bytes": 579928064,
+          "raw_sum_count": 393,
+          "raw_sum_bytes": 992722944
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 41,
+          "active_layer_count": 32,
+          "backing_tile_layer_count": 10,
+          "summed_layer_area_px2": 326414512,
+          "summed_backing_tile_area_px2": 1794530,
+          "estimated_backing_bytes_at_scale": 28712480,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 25,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 10,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 28712480,
+          "reusable_buffers_bytes": 332365824,
+          "unexplained_retention_bytes": 52797920
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 176,
+          "interval_count": 175,
+          "duration_ms": 1462.57,
+          "mean_ms": 8.33,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 8.33,
+          "long_interval_count": 0,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 120
+        }
+      },
+      "after_leave_room_immediate": {
+        "timestamp_utc": "2026-12-21T00:08:32Z",
+        "elapsed_s": 30,
+        "checkpoint": "after_leave_room_immediate",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 180896872,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 180896872,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 629571584,
+          "graphics_charge_bytes": 52133888,
+          "graphics_purgeable_bytes": 359612416,
+          "non_graphics_footprint_bytes": 128762984,
+          "gpu_graphics_dirty_bytes": 9158656,
+          "gpu_graphics_purgeable_bytes": 208158720
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 165,
+          "bytes": 410664960,
+          "active_dirty_count": 19,
+          "active_dirty_bytes": 51068928,
+          "reusable_purgeable_count": 146,
+          "reusable_purgeable_bytes": 359596032,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 215,
+          "shared_overlap_deducted_bytes": 563445760,
+          "raw_sum_count": 380,
+          "raw_sum_bytes": 974110720
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 36,
+          "active_layer_count": 28,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 14536262,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 21,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 359612416,
+          "unexplained_retention_bytes": 34996224
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      "after_idle_10s": {
+        "timestamp_utc": "2026-12-21T00:08:44Z",
+        "elapsed_s": 42,
+        "checkpoint": "after_idle_10s",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 168019048,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 168019048,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 642170880,
+          "graphics_charge_bytes": 39682048,
+          "graphics_purgeable_bytes": 372064256,
+          "non_graphics_footprint_bytes": 128337000,
+          "gpu_graphics_dirty_bytes": 8372224,
+          "gpu_graphics_purgeable_bytes": 16007168
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 165,
+          "bytes": 410664960,
+          "active_dirty_count": 13,
+          "active_dirty_bytes": 38617088,
+          "reusable_purgeable_count": 152,
+          "reusable_purgeable_bytes": 372047872,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 215,
+          "shared_overlap_deducted_bytes": 563445760,
+          "raw_sum_count": 380,
+          "raw_sum_bytes": 974110720
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 36,
+          "active_layer_count": 28,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 14536262,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 21,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 372064256,
+          "unexplained_retention_bytes": 22544384
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      "after_idle_60s": {
+        "timestamp_utc": "2026-12-21T00:09:40Z",
+        "elapsed_s": 98,
+        "checkpoint": "after_idle_60s",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 167642216,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 167642216,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 663797760,
+          "graphics_charge_bytes": 39682048,
+          "graphics_purgeable_bytes": 393330688,
+          "non_graphics_footprint_bytes": 127960168,
+          "gpu_graphics_dirty_bytes": 8372224,
+          "gpu_graphics_purgeable_bytes": 16007168
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 166,
+          "bytes": 431931392,
+          "active_dirty_count": 11,
+          "active_dirty_bytes": 38617088,
+          "reusable_purgeable_count": 155,
+          "reusable_purgeable_bytes": 393314304,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 217,
+          "shared_overlap_deducted_bytes": 605978624,
+          "raw_sum_count": 383,
+          "raw_sum_bytes": 1037910016
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 36,
+          "active_layer_count": 28,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 14536262,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 21,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 393330688,
+          "unexplained_retention_bytes": 22544384
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      }
+    },
+    "samples": [
+      {
+        "timestamp_utc": "2026-12-21T00:08:06Z",
+        "elapsed_s": 4,
+        "checkpoint": "before",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 168903640,
+          "physical_footprint_peak_bytes": 221299648,
+          "dirty_bytes": 168903640,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 91275264,
+          "graphics_charge_bytes": 36339712,
+          "graphics_purgeable_bytes": 34308096,
+          "non_graphics_footprint_bytes": 132563928,
+          "gpu_graphics_dirty_bytes": 5636096,
+          "gpu_graphics_purgeable_bytes": 166412288
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 26,
+          "bytes": 69566464,
+          "active_dirty_count": 13,
+          "active_dirty_bytes": 35274752,
+          "reusable_purgeable_count": 13,
+          "reusable_purgeable_bytes": 34291712,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 45,
+          "shared_overlap_deducted_bytes": 121978880,
+          "raw_sum_count": 71,
+          "raw_sum_bytes": 191545344
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 43,
+          "active_layer_count": 34,
+          "backing_tile_layer_count": 12,
+          "summed_layer_area_px2": 414597492,
+          "summed_backing_tile_area_px2": 2140740,
+          "estimated_backing_bytes_at_scale": 34251840,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 27,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 12,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 34251840,
+          "reusable_buffers_bytes": 34308096,
+          "unexplained_retention_bytes": 2087872
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:08:15Z",
+        "elapsed_s": 13,
+        "checkpoint": "after_scroll",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 195003472,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 195003472,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 835551232,
+          "graphics_charge_bytes": 63438848,
+          "graphics_purgeable_bytes": 590577664,
+          "non_graphics_footprint_bytes": 131564624,
+          "gpu_graphics_dirty_bytes": 17563648,
+          "gpu_graphics_purgeable_bytes": 197115904
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 273,
+          "bytes": 652935168,
+          "active_dirty_count": 25,
+          "active_dirty_bytes": 62373888,
+          "reusable_purgeable_count": 248,
+          "reusable_purgeable_bytes": 590561280,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 464,
+          "shared_overlap_deducted_bytes": 1090224128,
+          "raw_sum_count": 737,
+          "raw_sum_bytes": 1743159296
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 43,
+          "active_layer_count": 34,
+          "backing_tile_layer_count": 12,
+          "summed_layer_area_px2": 390569272,
+          "summed_backing_tile_area_px2": 1974310,
+          "estimated_backing_bytes_at_scale": 31588960,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 27,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 12,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 31588960,
+          "reusable_buffers_bytes": 590577664,
+          "unexplained_retention_bytes": 31849888
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:08:18Z",
+        "elapsed_s": 16,
+        "checkpoint": "cycle_1_width",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 192201808,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 192201808,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 792887296,
+          "graphics_charge_bytes": 58195968,
+          "graphics_purgeable_bytes": 546881536,
+          "non_graphics_footprint_bytes": 134005840,
+          "gpu_graphics_dirty_bytes": 208207872,
+          "gpu_graphics_purgeable_bytes": 6471680
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 266,
+          "bytes": 603996160,
+          "active_dirty_count": 25,
+          "active_dirty_bytes": 57131008,
+          "reusable_purgeable_count": 241,
+          "reusable_purgeable_bytes": 546865152,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 388,
+          "shared_overlap_deducted_bytes": 938770432,
+          "raw_sum_count": 654,
+          "raw_sum_bytes": 1542766592
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 43,
+          "active_layer_count": 34,
+          "backing_tile_layer_count": 12,
+          "summed_layer_area_px2": 390569272,
+          "summed_backing_tile_area_px2": 1974310,
+          "estimated_backing_bytes_at_scale": 31588960,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 30,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 12,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 12,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 897,
+          "mounted_timeline_rows": 12
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 31588960,
+          "reusable_buffers_bytes": 546881536,
+          "unexplained_retention_bytes": 26607008
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 268,
+          "interval_count": 267,
+          "duration_ms": 2255.52,
+          "mean_ms": 8.43,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 9.61,
+          "max_ms": 21.26,
+          "long_interval_count": 2,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 118.67
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:08:20Z",
+        "elapsed_s": 18,
+        "checkpoint": "cycle_1_room",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 212239440,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 212239440,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 701136896,
+          "graphics_charge_bytes": 81510400,
+          "graphics_purgeable_bytes": 444317696,
+          "non_graphics_footprint_bytes": 130729040,
+          "gpu_graphics_dirty_bytes": 214450176,
+          "gpu_graphics_purgeable_bytes": 2867200
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 228,
+          "bytes": 524746752,
+          "active_dirty_count": 29,
+          "active_dirty_bytes": 80445440,
+          "reusable_purgeable_count": 199,
+          "reusable_purgeable_bytes": 444301312,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 303,
+          "shared_overlap_deducted_bytes": 779304960,
+          "raw_sum_count": 531,
+          "raw_sum_bytes": 1304051712
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 41,
+          "active_layer_count": 32,
+          "backing_tile_layer_count": 10,
+          "summed_layer_area_px2": 326414512,
+          "summed_backing_tile_area_px2": 1794530,
+          "estimated_backing_bytes_at_scale": 28712480,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 25,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 10,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 28712480,
+          "reusable_buffers_bytes": 444317696,
+          "unexplained_retention_bytes": 52797920
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 176,
+          "interval_count": 175,
+          "duration_ms": 1469.66,
+          "mean_ms": 8.33,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 8.33,
+          "long_interval_count": 0,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 120
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:08:23Z",
+        "elapsed_s": 21,
+        "checkpoint": "cycle_2_width",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 205767760,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 205767760,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 618627072,
+          "graphics_charge_bytes": 73891840,
+          "graphics_purgeable_bytes": 361775104,
+          "non_graphics_footprint_bytes": 131875920,
+          "gpu_graphics_dirty_bytes": 211845120,
+          "gpu_graphics_purgeable_bytes": 5472256
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 176,
+          "bytes": 432439296,
+          "active_dirty_count": 26,
+          "active_dirty_bytes": 70680576,
+          "reusable_purgeable_count": 150,
+          "reusable_purgeable_bytes": 361758720,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 237,
+          "shared_overlap_deducted_bytes": 617103360,
+          "raw_sum_count": 413,
+          "raw_sum_bytes": 1049542656
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 41,
+          "active_layer_count": 32,
+          "backing_tile_layer_count": 10,
+          "summed_layer_area_px2": 326414512,
+          "summed_backing_tile_area_px2": 1794530,
+          "estimated_backing_bytes_at_scale": 28712480,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 28,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 12,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 10,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 897,
+          "mounted_timeline_rows": 12
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 28712480,
+          "reusable_buffers_bytes": 361775104,
+          "unexplained_retention_bytes": 45179360
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 268,
+          "interval_count": 267,
+          "duration_ms": 2247.2,
+          "mean_ms": 8.36,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 16.67,
+          "long_interval_count": 1,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 119.55
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:08:25Z",
+        "elapsed_s": 23,
+        "checkpoint": "cycle_2_room",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 213206120,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 213206120,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 610811904,
+          "graphics_charge_bytes": 81510400,
+          "graphics_purgeable_bytes": 348274688,
+          "non_graphics_footprint_bytes": 131695720,
+          "gpu_graphics_dirty_bytes": 211845120,
+          "gpu_graphics_purgeable_bytes": 5472256
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 175,
+          "bytes": 428703744,
+          "active_dirty_count": 30,
+          "active_dirty_bytes": 80445440,
+          "reusable_purgeable_count": 145,
+          "reusable_purgeable_bytes": 348258304,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 235,
+          "shared_overlap_deducted_bytes": 605601792,
+          "raw_sum_count": 410,
+          "raw_sum_bytes": 1034305536
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 41,
+          "active_layer_count": 32,
+          "backing_tile_layer_count": 10,
+          "summed_layer_area_px2": 326414512,
+          "summed_backing_tile_area_px2": 1794530,
+          "estimated_backing_bytes_at_scale": 28712480,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 25,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 10,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 28712480,
+          "reusable_buffers_bytes": 348274688,
+          "unexplained_retention_bytes": 52797920
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 176,
+          "interval_count": 175,
+          "duration_ms": 1466.24,
+          "mean_ms": 8.33,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 8.33,
+          "long_interval_count": 0,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 120
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:08:28Z",
+        "elapsed_s": 26,
+        "checkpoint": "cycle_3_width",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 202343528,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 202343528,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 605913088,
+          "graphics_charge_bytes": 75300864,
+          "graphics_purgeable_bytes": 336510976,
+          "non_graphics_footprint_bytes": 127042664,
+          "gpu_graphics_dirty_bytes": 209502208,
+          "gpu_graphics_purgeable_bytes": 7815168
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 165,
+          "bytes": 410730496,
+          "active_dirty_count": 28,
+          "active_dirty_bytes": 74235904,
+          "reusable_purgeable_count": 137,
+          "reusable_purgeable_bytes": 336494592,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 226,
+          "shared_overlap_deducted_bytes": 581386240,
+          "raw_sum_count": 391,
+          "raw_sum_bytes": 992116736
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 41,
+          "active_layer_count": 32,
+          "backing_tile_layer_count": 10,
+          "summed_layer_area_px2": 326414512,
+          "summed_backing_tile_area_px2": 1794530,
+          "estimated_backing_bytes_at_scale": 28712480,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 28,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 12,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 10,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 897,
+          "mounted_timeline_rows": 12
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 28712480,
+          "reusable_buffers_bytes": 336510976,
+          "unexplained_retention_bytes": 46588384
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 260,
+          "interval_count": 259,
+          "duration_ms": 2259.03,
+          "mean_ms": 8.69,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 21.96,
+          "max_ms": 51.72,
+          "long_interval_count": 5,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 115.11
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:08:30Z",
+        "elapsed_s": 28,
+        "checkpoint": "cycle_3_room",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 208487528,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 208487528,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 601948160,
+          "graphics_charge_bytes": 81510400,
+          "graphics_purgeable_bytes": 332365824,
+          "non_graphics_footprint_bytes": 126977128,
+          "gpu_graphics_dirty_bytes": 214597632,
+          "gpu_graphics_purgeable_bytes": 2719744
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 166,
+          "bytes": 412794880,
+          "active_dirty_count": 31,
+          "active_dirty_bytes": 80445440,
+          "reusable_purgeable_count": 135,
+          "reusable_purgeable_bytes": 332349440,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 227,
+          "shared_overlap_deducted_bytes": 579928064,
+          "raw_sum_count": 393,
+          "raw_sum_bytes": 992722944
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 41,
+          "active_layer_count": 32,
+          "backing_tile_layer_count": 10,
+          "summed_layer_area_px2": 326414512,
+          "summed_backing_tile_area_px2": 1794530,
+          "estimated_backing_bytes_at_scale": 28712480,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 25,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 10,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 28712480,
+          "reusable_buffers_bytes": 332365824,
+          "unexplained_retention_bytes": 52797920
+        },
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 176,
+          "interval_count": 175,
+          "duration_ms": 1462.57,
+          "mean_ms": 8.33,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 8.33,
+          "long_interval_count": 0,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 120
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:08:32Z",
+        "elapsed_s": 30,
+        "checkpoint": "after_leave_room_immediate",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 180896872,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 180896872,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 629571584,
+          "graphics_charge_bytes": 52133888,
+          "graphics_purgeable_bytes": 359612416,
+          "non_graphics_footprint_bytes": 128762984,
+          "gpu_graphics_dirty_bytes": 9158656,
+          "gpu_graphics_purgeable_bytes": 208158720
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 165,
+          "bytes": 410664960,
+          "active_dirty_count": 19,
+          "active_dirty_bytes": 51068928,
+          "reusable_purgeable_count": 146,
+          "reusable_purgeable_bytes": 359596032,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 215,
+          "shared_overlap_deducted_bytes": 563445760,
+          "raw_sum_count": 380,
+          "raw_sum_bytes": 974110720
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 36,
+          "active_layer_count": 28,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 14536262,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 21,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 359612416,
+          "unexplained_retention_bytes": 34996224
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:08:44Z",
+        "elapsed_s": 42,
+        "checkpoint": "after_idle_10s",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 168019048,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 168019048,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 642170880,
+          "graphics_charge_bytes": 39682048,
+          "graphics_purgeable_bytes": 372064256,
+          "non_graphics_footprint_bytes": 128337000,
+          "gpu_graphics_dirty_bytes": 8372224,
+          "gpu_graphics_purgeable_bytes": 16007168
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 165,
+          "bytes": 410664960,
+          "active_dirty_count": 13,
+          "active_dirty_bytes": 38617088,
+          "reusable_purgeable_count": 152,
+          "reusable_purgeable_bytes": 372047872,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 215,
+          "shared_overlap_deducted_bytes": 563445760,
+          "raw_sum_count": 380,
+          "raw_sum_bytes": 974110720
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 36,
+          "active_layer_count": 28,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 14536262,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 21,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 372064256,
+          "unexplained_retention_bytes": 22544384
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      },
+      {
+        "timestamp_utc": "2026-12-21T00:09:40Z",
+        "elapsed_s": 98,
+        "checkpoint": "after_idle_60s",
+        "scenario": "timeline_3000_rows",
+        "process_identity": {
+          "status": "available",
+          "pid": 67833,
+          "start_time": "2026-12-21 09:08:02.254 +0900",
+          "identity_key": "67833@2026-12-21 09:08:02.254 +0900"
+        },
+        "memory": {
+          "status": "available",
+          "physical_footprint_bytes": 167642216,
+          "physical_footprint_peak_bytes": 449184848,
+          "dirty_bytes": 167642216,
+          "swapped_bytes": 0,
+          "purgeable_bytes": 663797760,
+          "graphics_charge_bytes": 39682048,
+          "graphics_purgeable_bytes": 393330688,
+          "non_graphics_footprint_bytes": 127960168,
+          "gpu_graphics_dirty_bytes": 8372224,
+          "gpu_graphics_purgeable_bytes": 16007168
+        },
+        "iosurface": {
+          "status": "available",
+          "dedup_method": "footprint_shared_dedup",
+          "count": 166,
+          "bytes": 431931392,
+          "active_dirty_count": 11,
+          "active_dirty_bytes": 38617088,
+          "reusable_purgeable_count": 155,
+          "reusable_purgeable_bytes": 393314304,
+          "shared_mapping_groups": 2,
+          "shared_overlap_deducted_count": 217,
+          "shared_overlap_deducted_bytes": 605978624,
+          "raw_sum_count": 383,
+          "raw_sum_bytes": 1037910016
+        },
+        "layers": {
+          "status": "available",
+          "live_layer_count": 36,
+          "active_layer_count": 28,
+          "backing_tile_layer_count": 6,
+          "summed_layer_area_px2": 14536262,
+          "summed_backing_tile_area_px2": 1049600,
+          "estimated_backing_bytes_at_scale": 16793600,
+          "display_scale": 2
+        },
+        "compositing_reasons": {
+          "status": "available",
+          "total_triggers": 21,
+          "by_reason": {
+            "overflow_scroll": 1,
+            "position_sticky": 1,
+            "position_fixed": 0,
+            "backdrop_filter": 1,
+            "contain_layout_style": 9,
+            "3d_transform": 0,
+            "will_change": 0,
+            "filter_or_mask": 1,
+            "opacity_or_isolation": 0,
+            "media_or_canvas": 0,
+            "tiled_backing_layer": 6,
+            "scrolling_tree_overflow_nodes": 1,
+            "scrolling_tree_sticky_nodes": 1
+          },
+          "dom_node_count": 755,
+          "mounted_timeline_rows": 9
+        },
+        "retention_breakdown": {
+          "status": "available",
+          "active_layers_bytes": 16793600,
+          "reusable_buffers_bytes": 393330688,
+          "unexplained_retention_bytes": 22544384
+        },
+        "display_link_callback_cadence": {
+          "status": "unavailable",
+          "source": "none",
+          "callback_count": null,
+          "interval_count": null,
+          "duration_ms": null,
+          "mean_ms": null,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "long_interval_count": null,
+          "long_interval_threshold_ms": null,
+          "estimated_callbacks_per_second": null
+        }
+      }
+    ]
+  },
+  "cycles": {
+    "cycle_count": 3,
+    "steps": [
+      {
+        "cycle": 1,
+        "step": "width",
+        "checkpoint": "cycle_1_width",
+        "iosurface_resident_bytes": 603996160,
+        "iosurface_reusable_bytes": 546865152,
+        "webcontent_graphics_bytes": 58195968,
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 268,
+          "interval_count": 267,
+          "duration_ms": 2255.52,
+          "mean_ms": 8.43,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 9.61,
+          "max_ms": 21.26,
+          "long_interval_count": 2,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 118.67
+        }
+      },
+      {
+        "cycle": 1,
+        "step": "room",
+        "checkpoint": "cycle_1_room",
+        "iosurface_resident_bytes": 524746752,
+        "iosurface_reusable_bytes": 444301312,
+        "webcontent_graphics_bytes": 81510400,
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 176,
+          "interval_count": 175,
+          "duration_ms": 1469.66,
+          "mean_ms": 8.33,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 8.33,
+          "long_interval_count": 0,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 120
+        }
+      },
+      {
+        "cycle": 2,
+        "step": "width",
+        "checkpoint": "cycle_2_width",
+        "iosurface_resident_bytes": 432439296,
+        "iosurface_reusable_bytes": 361758720,
+        "webcontent_graphics_bytes": 73891840,
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 268,
+          "interval_count": 267,
+          "duration_ms": 2247.2,
+          "mean_ms": 8.36,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 16.67,
+          "long_interval_count": 1,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 119.55
+        }
+      },
+      {
+        "cycle": 2,
+        "step": "room",
+        "checkpoint": "cycle_2_room",
+        "iosurface_resident_bytes": 428703744,
+        "iosurface_reusable_bytes": 348258304,
+        "webcontent_graphics_bytes": 81510400,
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 176,
+          "interval_count": 175,
+          "duration_ms": 1466.24,
+          "mean_ms": 8.33,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 8.33,
+          "long_interval_count": 0,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 120
+        }
+      },
+      {
+        "cycle": 3,
+        "step": "width",
+        "checkpoint": "cycle_3_width",
+        "iosurface_resident_bytes": 410730496,
+        "iosurface_reusable_bytes": 336494592,
+        "webcontent_graphics_bytes": 75300864,
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 260,
+          "interval_count": 259,
+          "duration_ms": 2259.03,
+          "mean_ms": 8.69,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 21.96,
+          "max_ms": 51.72,
+          "long_interval_count": 5,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 115.11
+        }
+      },
+      {
+        "cycle": 3,
+        "step": "room",
+        "checkpoint": "cycle_3_room",
+        "iosurface_resident_bytes": 412794880,
+        "iosurface_reusable_bytes": 332349440,
+        "webcontent_graphics_bytes": 81510400,
+        "display_link_callback_cadence": {
+          "status": "available",
+          "source": "cadisplaylink",
+          "callback_count": 176,
+          "interval_count": 175,
+          "duration_ms": 1462.57,
+          "mean_ms": 8.33,
+          "p50_ms": 8.33,
+          "p95_ms": 8.33,
+          "p99_ms": 8.33,
+          "max_ms": 8.33,
+          "long_interval_count": 0,
+          "long_interval_threshold_ms": 12.5,
+          "estimated_callbacks_per_second": 120
+        }
+      }
+    ]
+  },
+  "surviving_surfaces_after_leave_room": {
+    "comparable": true,
+    "static_control_graphics_bytes": 17137664,
+    "static_control_iosurface_count": 12,
+    "timeline_peak_graphics_bytes": 81510400,
+    "timeline_after_leave_graphics_bytes": 52133888,
+    "timeline_after_leave_iosurface_count": 165,
+    "timeline_after_idle_graphics_bytes": 39682048,
+    "timeline_after_idle_iosurface_count": 166,
+    "timeline_after_idle_retention_breakdown": {
+      "status": "available",
+      "active_layers_bytes": 16793600,
+      "reusable_buffers_bytes": 393330688,
+      "unexplained_retention_bytes": 22544384
+    },
+    "excess_over_static_after_idle_bytes": 22544384
+  },
+  "limits_of_attribution": {
+    "cannot_separate": [
+      "Kernel memory counters (footprint -j, vmmap) aggregate by VM region category (IOSurface, Owned physical footprint (unmapped) (graphics), IOAccelerator (graphics), CoreAnimation) and do not expose per-IOSurface ID to DOM node or React component provenance.",
+      "Within WebContent's dirty IOSurface charge, OS counters cannot cleanly distinguish active CoreAnimation swap-chain front/back buffers from recently orphaned backing tiles awaiting WebKit's deferred TileController reclamation timer.",
+      "Inside com.apple.WebKit.GPU, Owned physical footprint (unmapped) (graphics) and IOAccelerator (graphics) blend reusable IOSurface backing pools, Metal/AGX texture heaps, and driver command/scratch buffers; these are reported separately from WebContent's charge and are not attributed to individual DOM elements.",
+      "DOM computed-style inspection identifies explicit CSS compositing triggers (sticky, backdrop-filter, overflow scroll, contain, 3D transforms, will-change) while _caLayerTreeAsText reports resulting CALayer geometry; WebKit's internal overlap-testing promotions and software-vs-GPU tile split heuristics are inferred from layer counts/areas rather than exposed as per-layer WebCore reason strings in shipping macOS WKWebView.",
+      "When sampling an uninstrumented external koushi-desktop process without in-process WKWebView layer introspection, OS-level graphics/IOSurface/footprint/purgeability/identity counters are measured directly while layer counts, layer area, and DOM compositing reasons are reported explicitly as unavailable rather than fabricated."
+    ],
+    "shared_iosurface_dedup_rules": [
+      "Primary (footprint_shared_dedup): multi-PID `footprint -j --swapped` reports each shared VM object group once per participating PID under `shared[]` with `specific_to_pid` ownership (the owning process carries `dirty` or `reclaimable`; co-mapping processes carry `clean` mirrors or zero-byte references). Grouping `shared[]` by canonical sorted `pids` tuple counts each shared IOSurface group's unique `regions` count and bytes exactly once, while recording `raw_sum_bytes`/`raw_sum_count` and deducted overlap for audit.",
+      "Fallback 1 (vmmap_shm_single_charge): when `footprint -j` is unavailable and full `vmmap <pid>` regions are captured, shared (`SM=SHM`/`S/A`/`ALI`) IOSurface regions are charged once across the attributed process group (`max` across processes) while private (`SM=PRV`/`COW`) regions stay per-process.",
+      "Fallback 2 (vmmap_summary_single_charge_bound): when only `vmmap --summary` is available, cross-process IOSurface is bounded to `max(p.iosurface_bytes)` across attributed processes rather than summing WebContent + GPU + Host."
+    ]
+  }
+}
