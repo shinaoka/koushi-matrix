@@ -174,3 +174,61 @@ fn a_replaced_binding_teardown_leaves_the_successor_entries() {
     assert!(rooms(&budget, "a").is_empty());
     assert!(!budget.is_foreground(&key("a", "two")));
 }
+
+/// An old binding and its successor on the same account; the successor has
+/// admitted `one`, `two` and then `three` (foreground), so `two` and `one`
+/// are retained inactive.
+fn replaced_binding_with_successor_rooms() -> (
+    RoomHistoryBudget,
+    super::AccountRoomHistory,
+    super::AccountRoomHistory,
+) {
+    let budget = RoomHistoryBudget::new(3);
+    let account = AccountKey("@a:example.invalid".to_owned());
+    let mut old = super::AccountRoomHistory::new(budget.clone());
+    old.bind_account_for_testing(account.clone());
+    let mut successor = super::AccountRoomHistory::new(budget.clone());
+    successor.bind_account_for_testing(account);
+    for room in ["one", "two", "three"] {
+        assert!(successor.admit_foreground(&key("a", room)).is_some());
+    }
+    (budget, old, successor)
+}
+
+fn assert_successor_untouched(budget: &RoomHistoryBudget) {
+    assert!(budget.is_foreground(&key("a", "three")));
+    assert_eq!(inactive(budget), ["two", "one"]);
+    assert_eq!(rooms(budget, "a"), ["one", "three", "two"]);
+    assert_eq!(budget.diagnostics().admissions, 3);
+}
+
+/// A replaced binding's late room selection must not admit a room into the
+/// account its successor owns.
+#[test]
+fn a_replaced_binding_cannot_admit_a_late_selection() {
+    let (budget, old, _successor) = replaced_binding_with_successor_rooms();
+    assert_eq!(old.admit_foreground(&key("a", "late")), None);
+    assert_eq!(old.admit_foreground(&key("a", "one")), None);
+    assert_successor_untouched(&budget);
+}
+
+/// A replaced binding must not clear its successor's foreground.
+#[test]
+fn a_replaced_binding_cannot_clear_the_successor_foreground() {
+    let (budget, old, _successor) = replaced_binding_with_successor_rooms();
+    assert!(!old.clear_foreground());
+    assert_successor_untouched(&budget);
+}
+
+/// A replaced binding's late leave must not remove the successor's retained
+/// or displayed room.
+#[test]
+fn a_replaced_binding_cannot_forget_a_successor_room_on_a_late_leave() {
+    let (budget, old, successor) = replaced_binding_with_successor_rooms();
+    assert!(!old.forget_room("!two:example.invalid"));
+    assert!(!old.forget_room("!three:example.invalid"));
+    assert_successor_untouched(&budget);
+    // The owning binding still can.
+    assert!(successor.forget_room("!two:example.invalid"));
+    assert_eq!(inactive(&budget), ["one"]);
+}

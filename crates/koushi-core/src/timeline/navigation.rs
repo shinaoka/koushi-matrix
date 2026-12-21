@@ -977,7 +977,9 @@ impl TimelineManagerActor {
 
     /// #2614: a committed, displayed, user-initiated room open.
     pub(super) fn admit_room_history(&mut self, key: &TimelineKey) {
-        let hit = self.room_history.budget().admit_foreground(key);
+        let Some(hit) = self.room_history.admit_foreground(key) else {
+            return;
+        };
         super::diagnostics::record_room_history_admission(
             hit,
             self.room_history.budget().diagnostics(),

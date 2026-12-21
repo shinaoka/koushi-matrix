@@ -164,61 +164,107 @@ impl RoomHistoryBudget {
         if !is_room(key) {
             return false;
         }
+        self.update(|state| Self::admit_locked(state, key))
+    }
+
+    /// [`Self::admit_foreground`] from the binding `owner`: refused (`None`)
+    /// unless that binding still owns `key`'s account, checked under the same
+    /// lock as the admission so a replaced binding's late selection cannot
+    /// touch its successor's entries.
+    pub(crate) fn admit_foreground_owned(&self, key: &TimelineKey, owner: u64) -> Option<bool> {
+        if !is_room(key) {
+            return Some(false);
+        }
         self.update(|state| {
-            if state.foreground.as_ref() == Some(key) {
-                return (false, false);
+            if state.owners.get(&key.account_key) != Some(&owner) {
+                return (None, false);
             }
-            let position = state.inactive.iter().position(|entry| entry == key);
-            let hit = position.is_some();
-            if let Some(position) = position {
-                state.inactive.remove(position);
-            }
-            state.admissions += 1;
-            if hit {
-                state.hits += 1;
-            } else {
-                state.misses += 1;
-            }
-            if let Some(previous) = state.foreground.replace(key.clone()) {
-                state.inactive.push_front(previous);
-            }
-            state.trim();
-            (hit, true)
+            let (hit, changed) = Self::admit_locked(state, key);
+            (Some(hit), changed)
         })
+    }
+
+    fn admit_locked(state: &mut BudgetState, key: &TimelineKey) -> (bool, bool) {
+        if state.foreground.as_ref() == Some(key) {
+            return (false, false);
+        }
+        let position = state.inactive.iter().position(|entry| entry == key);
+        let hit = position.is_some();
+        if let Some(position) = position {
+            state.inactive.remove(position);
+        }
+        state.admissions += 1;
+        if hit {
+            state.hits += 1;
+        } else {
+            state.misses += 1;
+        }
+        if let Some(previous) = state.foreground.replace(key.clone()) {
+            state.inactive.push_front(previous);
+        }
+        state.trim();
+        (hit, true)
     }
 
     /// The displayed room of `account` was closed without a new room open (no
     /// room displayed, account signed out of the foreground). Its room becomes
     /// the most recent inactive room.
     pub fn clear_foreground(&self, account: &AccountKey) {
+        self.update(|state| ((), Self::clear_foreground_locked(state, account)));
+    }
+
+    /// [`Self::clear_foreground`] from the binding `owner`; returns `false`
+    /// without touching anything unless that binding still owns `account`.
+    pub(crate) fn clear_foreground_owned(&self, account: &AccountKey, owner: u64) -> bool {
         self.update(|state| {
-            if state
-                .foreground
-                .as_ref()
-                .is_none_or(|key| &key.account_key != account)
-            {
-                return ((), false);
+            if state.owners.get(account) != Some(&owner) {
+                return (false, false);
             }
-            if let Some(previous) = state.foreground.take() {
-                state.inactive.push_front(previous);
-            }
-            state.trim();
-            ((), true)
-        });
+            (true, Self::clear_foreground_locked(state, account))
+        })
+    }
+
+    fn clear_foreground_locked(state: &mut BudgetState, account: &AccountKey) -> bool {
+        if state
+            .foreground
+            .as_ref()
+            .is_none_or(|key| &key.account_key != account)
+        {
+            return false;
+        }
+        if let Some(previous) = state.foreground.take() {
+            state.inactive.push_front(previous);
+        }
+        state.trim();
+        true
     }
 
     /// Room left, invite declined or room otherwise gone for this account.
     pub fn forget_room(&self, key: &TimelineKey) {
+        self.update(|state| ((), Self::forget_room_locked(state, key)));
+    }
+
+    /// [`Self::forget_room`] from the binding `owner`; returns `false`
+    /// without touching anything unless that binding still owns `key`'s
+    /// account.
+    pub(crate) fn forget_room_owned(&self, key: &TimelineKey, owner: u64) -> bool {
         self.update(|state| {
-            let before = state.inactive.len();
-            state.inactive.retain(|entry| entry != key);
-            let mut changed = before != state.inactive.len();
-            if state.foreground.as_ref() == Some(key) {
-                state.foreground = None;
-                changed = true;
+            if state.owners.get(&key.account_key) != Some(&owner) {
+                return (false, false);
             }
-            ((), changed)
-        });
+            (true, Self::forget_room_locked(state, key))
+        })
+    }
+
+    fn forget_room_locked(state: &mut BudgetState, key: &TimelineKey) -> bool {
+        let before = state.inactive.len();
+        state.inactive.retain(|entry| entry != key);
+        let mut changed = before != state.inactive.len();
+        if state.foreground.as_ref() == Some(key) {
+            state.foreground = None;
+            changed = true;
+        }
+        changed
     }
 
     /// A new account binding (session start or replacement) takes ownership
@@ -435,19 +481,32 @@ impl AccountRoomHistory {
         }
     }
 
-    /// No room of this account is displayed any more.
-    pub(crate) fn clear_foreground(&self) {
-        if let Some((account, _)) = &self.account {
-            self.budget.clear_foreground(account);
+    /// A committed, user-initiated open of `key` by this binding. Refused
+    /// (`None`) when `key` is not of the bound account or a newer binding
+    /// (a replacement session) owns that account now.
+    pub(crate) fn admit_foreground(&self, key: &TimelineKey) -> Option<bool> {
+        let (account, owner) = self.account.as_ref()?;
+        if &key.account_key != account {
+            return None;
         }
+        self.budget.admit_foreground_owned(key, *owner)
+    }
+
+    /// No room of this account is displayed any more. Refused when a newer
+    /// binding owns the account.
+    pub(crate) fn clear_foreground(&self) -> bool {
+        self.account
+            .as_ref()
+            .is_some_and(|(account, owner)| self.budget.clear_foreground_owned(account, *owner))
     }
 
     /// This account left or declined `room_id`: it leaves the budget now.
-    pub(crate) fn forget_room(&self, room_id: &str) {
-        if let Some((account, _)) = &self.account {
+    /// Refused when a newer binding owns the account.
+    pub(crate) fn forget_room(&self, room_id: &str) -> bool {
+        self.account.as_ref().is_some_and(|(account, owner)| {
             self.budget
-                .forget_room(&TimelineKey::room(account.clone(), room_id));
-        }
+                .forget_room_owned(&TimelineKey::room(account.clone(), room_id), *owner)
+        })
     }
 
     /// Test-only: own `account` in the budget without a client (no SDK
