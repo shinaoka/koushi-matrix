@@ -5,6 +5,7 @@ use compare_core::composer::Input;
 use compare_core::dataset::{Body, Message};
 use compare_core::engine::{Command, Engine};
 use compare_core::pdf::{PdfEngine, synthetic_pdf};
+use compare_core::bench::{self, Bench, Phase};
 use rune::Pixels;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,6 +21,7 @@ pub struct PdfUi {
 }
 
 pub struct State {
+    pub bench: Option<Bench>,
     pub pdf: Option<PdfUi>,
     pub engine: Engine,
     /// Rune's editable buffer for the current room; the draft of record is
@@ -30,7 +32,7 @@ pub struct State {
 
 impl State {
     pub fn new(w: f32, h: f32) -> Self {
-        Self { pdf: None, engine: Engine::new(w, h), edit: TextEdit::new(""), pdf_open: false }
+        Self { bench: None, pdf: None, engine: Engine::new(w, h), edit: TextEdit::new(""), pdf_open: false }
     }
 }
 
@@ -215,4 +217,63 @@ fn pdf_panel(s: &State, p: &PdfUi, t: &tok::Theme) -> El {
                 if let Some(p) = s.pdf.as_mut() { p.comment = TextEdit::new(""); }
             })))
         .child(list)
+}
+
+/// Frame-start driver for `--bench`: a fixed scripted trace, identical to the
+/// GPUI adapter's (see `compare_core::bench`).
+pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
+    let Some(mut b) = s.bench.take() else { return false };
+    let dt = b.tick_frame();
+    let mut changed = false;
+    match b.phase {
+        Phase::Boot => {
+            b.res.first_frame_ms = b.start.elapsed().as_secs_f64() * 1000.0;
+            b.phase = Phase::Settle(0);
+        }
+        Phase::Settle(n) if n + 1 >= bench::SETTLE_FRAMES => {
+            b.res.idle_rss_kb = bench::rss_kb();
+            b.scroll_origin = s.engine.timeline.max_scroll();
+            b.phase = Phase::Scroll(0);
+        }
+        Phase::Settle(n) => b.phase = Phase::Settle(n + 1),
+        Phase::Scroll(i) => {
+            if let Some(dt) = dt {
+                b.dts.push(dt.as_secs_f64() * 1000.0);
+            }
+            tx.scroll_to(TIMELINE, 0.0, b.scroll_target(i));
+            b.phase = if i + 1 >= bench::SCROLL_FRAMES { Phase::PdfOpen } else { Phase::Scroll(i + 1) };
+            changed = true;
+        }
+        Phase::PdfOpen => {
+            if b.mark.is_none() {
+                b.finish_scroll();
+                b.mark = Some(std::time::Instant::now());
+                open_pdf(s);
+                changed = true;
+            } else {
+                b.res.pdf_first_page_ms = b.since_mark_ms();
+                b.mark = None;
+                b.phase = Phase::Zoom(0);
+            }
+        }
+        Phase::Zoom(k) => {
+            if b.mark.is_none() {
+                b.mark = Some(std::time::Instant::now());
+                let z = s.engine.review.zoom * 1.25;
+                s.engine.dispatch(Command::PdfZoom(z));
+                changed = true;
+            } else {
+                b.res.zoom_ms.push(b.since_mark_ms());
+                b.mark = None;
+                b.phase = if k + 1 >= bench::ZOOM_STEPS { Phase::Done } else { Phase::Zoom(k + 1) };
+            }
+        }
+        Phase::Done => {
+            bench::emit(&b.res);
+            std::process::exit(0);
+        }
+    }
+    s.bench = Some(b);
+    tx.request_poll();
+    changed
 }

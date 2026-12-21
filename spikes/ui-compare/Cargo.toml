@@ -7,3 +7,10 @@ resolver = "2"
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"
+
+# Identical profile for both adapters so paired runs are comparable.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = false

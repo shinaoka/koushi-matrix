@@ -2,6 +2,7 @@
 //! input as typed commands. No product logic lives here.
 extern crate gpui_kit as gpui;
 
+use compare_core::bench::{self, Bench, Phase};
 use compare_core::composer::Input as ComposeInput;
 use compare_core::dataset::{Body, Message};
 use compare_core::engine::{Command, Engine, ROOMS};
@@ -28,6 +29,7 @@ pub struct PdfUi {
 }
 
 pub struct App {
+    pub bench: Option<Bench>,
     pub engine: Engine,
     pub textarea: Entity<TextareaState>,
     pub scroll: VirtualListScrollHandle,
@@ -45,7 +47,7 @@ impl App {
             _ => {}
         })];
         let engine = Engine::new(w, h);
-        let mut me = Self { engine, textarea, scroll: VirtualListScrollHandle::new(), sizes: Rc::new(vec![]), pdf: None, _subs: subs };
+        let mut me = Self { bench: None, engine, textarea, scroll: VirtualListScrollHandle::new(), sizes: Rc::new(vec![]), pdf: None, _subs: subs };
         me.rebuild_sizes();
         me
     }
@@ -145,7 +147,10 @@ fn row(m: &Message, cx: &App) -> AnyElement {
 }
 
 impl Render for App {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.bench.is_some() {
+            self.bench_step(window, cx);
+        }
         let this = cx.entity();
         let rooms = v_flex().w(px(180.0)).h_full().p_2().gap_0p5().children((0..ROOMS).map(|r| {
             let sel = r == self.engine.composer.current;
@@ -303,5 +308,62 @@ impl App {
                 }))))
             .child(list)
             .into_any_element()
+    }
+}
+
+impl App {
+    /// Frame-start driver for `--bench`: the same scripted trace as the Rune
+    /// adapter (see `compare_core::bench`).
+    fn bench_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut b) = self.bench.take() else { return };
+        let dt = b.tick_frame();
+        match b.phase {
+            Phase::Boot => {
+                b.res.first_frame_ms = b.start.elapsed().as_secs_f64() * 1000.0;
+                b.phase = Phase::Settle(0);
+            }
+            Phase::Settle(n) if n + 1 >= bench::SETTLE_FRAMES => {
+                b.res.idle_rss_kb = bench::rss_kb();
+                b.scroll_origin = self.engine.timeline.max_scroll();
+                b.phase = Phase::Scroll(0);
+            }
+            Phase::Settle(n) => b.phase = Phase::Settle(n + 1),
+            Phase::Scroll(i) => {
+                if let Some(dt) = dt {
+                    b.dts.push(dt.as_secs_f64() * 1000.0);
+                }
+                self.scroll.set_offset(point(px(0.0), px(-b.scroll_target(i))));
+                b.phase = if i + 1 >= bench::SCROLL_FRAMES { Phase::PdfOpen } else { Phase::Scroll(i + 1) };
+            }
+            Phase::PdfOpen => {
+                if b.mark.is_none() {
+                    b.finish_scroll();
+                    b.mark = Some(std::time::Instant::now());
+                    self.open_pdf(window, cx);
+                } else {
+                    b.res.pdf_first_page_ms = b.since_mark_ms();
+                    b.mark = None;
+                    b.phase = Phase::Zoom(0);
+                }
+            }
+            Phase::Zoom(k) => {
+                if b.mark.is_none() {
+                    b.mark = Some(std::time::Instant::now());
+                    let z = self.engine.review.zoom * 1.25;
+                    self.pdf_cmd(Command::PdfZoom(z), cx);
+                } else {
+                    b.res.zoom_ms.push(b.since_mark_ms());
+                    b.mark = None;
+                    b.phase = if k + 1 >= bench::ZOOM_STEPS { Phase::Done } else { Phase::Zoom(k + 1) };
+                }
+            }
+            Phase::Done => {
+                bench::emit(&b.res);
+                std::process::exit(0);
+            }
+        }
+        self.bench = Some(b);
+        window.request_animation_frame();
+        cx.notify();
     }
 }

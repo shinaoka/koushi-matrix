@@ -5,6 +5,7 @@
 //! only renders [`Snapshot`]s and forwards input as [`Command`]s.
 
 pub mod composer;
+pub mod bench;
 pub mod conformance;
 pub mod dataset;
 pub mod engine;
