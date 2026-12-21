@@ -8,6 +8,11 @@ pub const SEED: u64 = 2566;
 pub const ROOMS: u32 = 40;
 pub const MESSAGES: u64 = 10_000;
 
+/// Timeline length; `UI_COMPARE_N` overrides it for long-timeline runs.
+pub fn message_count() -> u64 {
+    std::env::var("UI_COMPARE_N").ok().and_then(|v| v.parse().ok()).unwrap_or(MESSAGES)
+}
+
 /// Typed commands: the only way an adapter changes product state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
@@ -73,7 +78,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(width: f32, height: f32) -> Self {
-        let mut tl = Timeline::new(dataset::messages(SEED, 0, MESSAGES), width, height);
+        let mut tl = Timeline::new(dataset::messages(SEED, 0, message_count()), width, height);
         tl.scroll_to_bottom();
         Self {
             timeline: tl,

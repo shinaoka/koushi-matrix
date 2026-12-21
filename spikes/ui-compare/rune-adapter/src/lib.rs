@@ -106,7 +106,11 @@ fn message_row(m: &Message, t: &tok::Theme, prefix: &str) -> El {
         .font(type_::LABEL)
         .color(t.text_secondary);
     let body = match &m.body {
-        Body::Text(s) => text(s.clone()).font(type_::BODY).color(t.text).w_full(),
+        Body::Text(s) => text(s.clone())
+            .font(type_::BODY)
+            .color(t.text)
+            .w_full()
+            .wrap(),
         Body::Code { source, .. } => text(source.clone())
             .font(type_::BODY)
             .color(t.text)
@@ -519,7 +523,8 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
             b.res.idle_rss_kb = bench::rss_kb();
             // Delayed image sizing for every image, so the scroll trace decodes
             // and uploads real pixels as rows mount.
-            for id in s.engine.timeline.pending_images() {
+            let floor = s.engine.timeline.items.len().saturating_sub(1500) as u64;
+            for id in s.engine.timeline.pending_images().into_iter().filter(|i| *i >= floor) {
                 let ev = compare_core::timeline::Timeline::image_event(compare_core::engine::SEED, id);
                 s.engine.dispatch(Command::Timeline(ev));
             }

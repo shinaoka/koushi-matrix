@@ -2,7 +2,7 @@
 """Reduces results/raw.jsonl to medians per framework (markdown table)."""
 import json, statistics as st, sys
 
-rows = [json.loads(l) for l in open("results/raw.jsonl") if l.strip()]
+rows = [json.loads(l) for l in open(sys.argv[1] if len(sys.argv) > 1 else "results/raw.jsonl") if l.strip()]
 fws = sorted({r["framework"] for r in rows})
 metrics = [
     ("first_frame_ms", "Time to first frame (ms)"),

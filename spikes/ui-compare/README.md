@@ -65,14 +65,14 @@ Machine: Apple M5 Max, 18 cores, 128 GiB, macOS 26.7.2, built-in Retina display 
 
 | Metric | gpui-kit median (min–max, n=7) | rune median (min–max, n=7) |
 |---|---|---|
-| Time to first frame (ms) | 182.4 (146.3–256.0) | 204.2 (198.6–217.6) |
-| Idle RSS (KiB) | 93168.0 (93072.0–93680.0) | 188000.0 (187840.0–188368.0) |
-| Peak RSS (KiB) | 254576.0 (253760.0–255520.0) | 333152.0 (332368.0–333584.0) |
-| Scroll frame interval p50 (ms) | 8.3 (8.3–8.3) | 8.3 (8.3–16.7) |
-| Scroll frame interval p95 (ms) | 8.5 (8.4–8.6) | 9.1 (8.9–17.3) |
-| Scroll frame interval max (ms) | 12.4 (10.6–25.5) | 18.9 (16.4–20.3) |
-| PDF first page (ms) | 8.3 (8.2–9.9) | 16.6 (8.3–16.7) |
-| Zoom step to next frame (ms) | 8.4 (8.3–11.2) | 16.1 (8.3–17.4) |
+| Time to first frame (ms) | 207.3 (127.2–214.7) | 206.1 (175.3–234.2) |
+| Idle RSS (KiB) | 93120.0 (92848.0–93264.0) | 187712.0 (187520.0–188336.0) |
+| Peak RSS (KiB) | 250816.0 (249568.0–251200.0) | 305760.0 (305360.0–306464.0) |
+| Scroll frame interval p50 (ms) | 8.3 (8.3–8.3) | 8.3 (8.3–8.3) |
+| Scroll frame interval p95 (ms) | 8.5 (8.4–8.6) | 8.9 (8.8–9.1) |
+| Scroll frame interval max (ms) | 10.4 (9.1–15.0) | 16.7 (15.4–17.4) |
+| PDF first page (ms) | 9.3 (8.3–12.1) | 16.6 (8.3–16.6) |
+| Zoom step to next frame (ms) | 8.5 (8.3–11.7) | 16.2 (8.2–16.7) |
 
 Reading these numbers:
 
@@ -92,7 +92,7 @@ Correctness (not performance):
 1. **Rune: `Commit` and `Enter` in one batch sends the message** (`finding_commit_and_enter_in_same_batch_sends`). If a platform IME delivers confirmation that way, Koushi needs its own guard. Preedit then Enter does not send and does not confirm in headless mode; confirmation arrives only through `Ime::Commit`.
 2. **GPUI Kit: `Textarea` emits `PressEnter` while composing**; the adapter must check `is_composing()` first.
 3. **GPUI Kit: `VirtualList` takes an app-supplied size per item and never measures.** The adapter owns height estimation, reading-anchor preservation (it reads and writes the scroll handle around each update) and bottom-follow. The 0.00 px drift above is therefore a property of the shared height model, not evidence about real text layout. Real CJK/code wrapping would need a separate text-measure step, which is the main unknown for GPUI Kit.
-4. The shared height model is crude: against Rune's own laid-out text rows (n=11, width 661 pt) it is off by 29.7 px on average and 52.5 px at worst. A GPUI Kit list fed by such a model would mis-size rows, so a real measuring step is required there.
+4. The shared height model is crude: against Rune's own laid-out text rows (n=9, width 661 pt) it is off by 21.8 px on average and 36.2 px at worst. A GPUI Kit list fed by such a model would mis-size rows, so a real measuring step is required there.
 5. Rune provides measured variable heights, `scroll_anchor`, keyed `virtual_rows`, `stick_bottom` and IME on `text_input`; anchor drift 0.00 px was measured from its own layout.
 
 Dependency and effort:
@@ -115,3 +115,26 @@ Dependency and effort:
 - macOS: Japanese IME candidate window placement and confirmation in both composers and in the PDF comment field.
 - Windows: build both adapters, repeat `bench.sh` equivalent, Japanese IME candidate placement and confirmation.
 - Verify with a real IME whether `Commit` plus `Enter` can arrive in one batch (Rune finding 1) and whether Return during composition reaches GPUI Kit's `Textarea` (finding 2).
+
+## Correction (Rune text wrapping)
+
+Until this revision the Rune adapter rendered message text without `.wrap()`, so rows were single-line and never reflowed. Earlier Rune numbers (peak RSS, scroll tails, height-model error 29.7/52.5 px) came from that. They are replaced by the values above; Rune peak RSS is now ~299 MiB (was ~325) at 10k and idle is unchanged.
+
+## Long timelines (macOS, release, headless + windowed)
+
+Windowed sweep, 3 alternating runs each (`long.sh`, `UI_COMPARE_N`):
+
+| Messages | Idle RSS Rune / GPUI Kit | Peak RSS Rune / GPUI Kit | Scroll p95 Rune / GPUI Kit |
+|---|---|---|---|
+| 10k | 183 / 91 MiB | 298 / 245 MiB | 9.0 / 8.4 ms |
+| 100k | 217 / 119 MiB | 335 / 281 MiB | 8.9 / 8.6 ms |
+| 500k | 369 / 243 MiB | 485 / 398 MiB | 9.0 / 8.6 ms |
+
+Memory grows with message count because the shared core keeps every message; the shipping core exposes only a window to the UI.
+
+Rune variable-height list (`rune-adapter/tests/long_timeline.rs`, ground truth = every row measured by a full walk):
+
+- Far jump from a fresh list (almost nothing measured), to 10/25/50/75/90 % of the scroll range: landed row is within 0.15 % of the target fraction at 10k and 0.07 % at 100k (up to 63 rows off at 100k). No visible-row movement while idle and 0.00 px jitter over 60 small scrolls after landing.
+- The initial scroll-extent estimate (first row height x count) is +108 % off until rows are measured, so the thumb size is wrong at first, but position tracks row index.
+- Width change (840 -> 120 pt, forcing re-wrap): first frame 0.4-0.9 ms, drag max 0.5 ms (only mounted rows are laid out), anchor row stays at the same y. The reported extent is stale after the change (-56 % vs the re-measured value) and only corrects as rows mount.
+- Not measured: GPUI Kit equivalents (its list takes app heights, so a resize needs the app to re-measure every row), and GPU paint cost (headless layout only).

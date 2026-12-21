@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")"
 N="${1:-7}"
 TARGET="${CARGO_TARGET_DIR:-$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')}"
-OUT=results/raw.jsonl
+OUT="${OUT:-results/raw.jsonl}"
 : > "$OUT"
 i=1
 while [ "$i" -le "$N" ]; do
@@ -21,4 +21,4 @@ while [ "$i" -le "$N" ]; do
   done
   i=$((i + 1))
 done
-python3 summarize.py
+python3 summarize.py "$OUT"

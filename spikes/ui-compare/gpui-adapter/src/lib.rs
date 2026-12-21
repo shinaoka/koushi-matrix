@@ -550,7 +550,8 @@ impl App {
             }
             Phase::Settle(n) if n + 1 >= bench::SETTLE_FRAMES => {
                 b.res.idle_rss_kb = bench::rss_kb();
-                for id in self.engine.timeline.pending_images() {
+                let floor = self.engine.timeline.items.len().saturating_sub(1500) as u64;
+                for id in self.engine.timeline.pending_images().into_iter().filter(|i| *i >= floor) {
                     let ev = compare_core::timeline::Timeline::image_event(compare_core::engine::SEED, id);
                     self.engine.dispatch(Command::Timeline(ev));
                 }
