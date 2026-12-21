@@ -356,11 +356,12 @@ export function diagnosticReport({
         ]
       : []),
     ...securityDiagnosticLog,
-    ...formatRendererContextDiagnostics(rendererContextDiagnostics),
     ...formatSlidingSyncDiagnostics(slidingSyncDiagnostics),
     ...(navigationDiagnostics ? [`Navigation ledger: ${JSON.stringify(navigationDiagnostics)}`] : []),
     `Diagnostic records dropped: ${normalizeDroppedLogEntries(droppedLogEntries)}`,
     ...diagnosticLog,
+    // The preview keeps the tail. Keep the bounded memory sample after the log.
+    ...formatRendererContextDiagnostics(rendererContextDiagnostics),
     `timeline_matches_active=${timelineMatchesActiveRoom(snapshot)}`,
     ...qaSearchCrawlerDiagnosticTokens(snapshot),
     ...qaTimelineDiagnosticTokens(timelineDiagnostics),
@@ -521,7 +522,16 @@ function formatRendererMemoryDetails(details: RendererMemoryDiagnostics | undefi
     "renderer.timeline_store_scope=renderer_store_only",
     "renderer.text_memory_scope=per_reference_utf16_representation_not_unique_heap",
     "renderer.webkit_process_footprint_bytes=unavailable",
-    "renderer.gpu_memory_bytes=unavailable"
+    "renderer.gpu_memory_bytes=unavailable",
+    "renderer.scroller_scope=recent_dom_lifetimes_not_native_buffers",
+    ...details.scrollers.map((s) => [
+      "renderer.scroller", `id=${normalizedCount(s.id)}`, `mounted_ms=${normalizedCount(s.mountedMs)}`,
+      `unmounted_ms=${s.unmountedMs === null ? "active" : normalizedCount(s.unmountedMs)}`,
+      `state=${safeLogToken(s.state)}`, `width=${normalizedCount(s.width)}`, `height=${normalizedCount(s.height)}`,
+      `max_scroll_height=${normalizedCount(s.maxScrollHeight)}`, `scroll_events=${normalizedCount(s.scrollEvents)}`,
+      `last_scroll_ms=${s.lastScrollMs === null ? "none" : normalizedCount(s.lastScrollMs)}`,
+      `resizes=${normalizedCount(s.resizes)}`, `hides=${normalizedCount(s.hides)}`
+    ].join(" "))
   ];
 }
 

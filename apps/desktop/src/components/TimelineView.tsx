@@ -1,3 +1,4 @@
+import { trackScroller } from "../domain/scrollerDiagnostics";
 import { observeSettledReplyEnds } from "./timeline/settledReplyVisibility";
 import { useAppStore } from "../domain/appStore";
 import { canRetrySend, isUnsentForDisplay } from "./timeline/sendStateNeeds";
@@ -732,6 +733,10 @@ export const TimelineView = memo(function TimelineView({
   const [measuredHeightVersion, setMeasuredHeightVersion] = useState(0);
   const [viewportTransactionRevision, setViewportTransactionRevision] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = containerRef.current;
+    return element ? trackScroller(element) : undefined;
+  }, []);
   const listRef = useRef<HTMLDivElement>(null);
   const rowHeightCacheRef = useRef<TimelineRowHeightCache | null>(null);
   if (rowHeightCacheRef.current === null) {
