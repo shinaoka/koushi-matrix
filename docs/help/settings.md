@@ -37,7 +37,7 @@ translated app.
 | Scope and category | Settings and actions |
 | --- | --- |
 | App Settings → Appearance (外観) | Language (English, 日本語, 简体中文, 繁體中文, or 한국어); theme; display density; UI font and emoji style. |
-| App Settings → Preferences (環境設定) | Code-block wrapping; hiding removed messages; showing room and member changes; close to tray where configurable; on macOS, clearing the WebKit in-memory website cache every 15 minutes (on by default); the saved emoji picker size with **Reset to default**; **Quick reactions** (reorder, remove, add emojis or custom text reactions, or **Reset to default** to follow frequently used emoji); **GIF picker** (opt-in, off by default: enable Giphy search and allowlisted remote GIF rendering, pick a content rating, and save or remove your own Giphy API key). |
+| App Settings → Preferences (環境設定) | Code-block wrapping; hiding removed messages; showing room and member changes; close to tray where configurable; on macOS, clearing the WebKit in-memory website cache every 15 minutes (on by default); **Recently opened rooms kept in memory** (app-wide, default 20 rooms, 0–200; see below); the saved emoji picker size with **Reset to default**; **Quick reactions** (reorder, remove, add emojis or custom text reactions, or **Reset to default** to follow frequently used emoji); **GIF picker** (opt-in, off by default: enable Giphy search and allowlisted remote GIF rendering, pick a content rating, and save or remove your own Giphy API key). |
 | App Settings → Keyboard (キーボード) | Send-message shortcut (Enter or the platform modifier+Enter); reference list of keyboard shortcuts and their availability. |
 | App Settings → Search history (検索履歴) | Shared background-work speed and pause/resume control. Search crawling and media prefetch use this budget across all accounts. **Off** pauses both. |
 | App Settings → AI assistants (AI アシスタント) | Switch that lets AI assistants on this computer connect; each assistant's five permissions (Read, Send, Attachments, Change messages, Write drafts) as separate per-account grants, with **Remove access**; **Agent accounts**, which marks an account as an agent account so it raises no notifications and adds nothing to the badge count, with an option to hide its tab while it is not selected; **Who an agent answers**, the sender allow-list for `wait_for_mentions`, which holds your signed-in accounts by default and can be narrowed or extended by Matrix user ID; **Register** buttons that run Claude Code's, Codex's, or pi's own registration command; **Create Claude Desktop extension** on macOS and Windows; registration text to copy for every client, including DeepSeek Harness and other MCP clients. See [Connect an AI assistant](ai-assistants.md). |
@@ -48,6 +48,16 @@ translated app.
 | Account Settings → Security & Privacy (セキュリティとプライバシー) | URL previews in unencrypted/encrypted rooms; sending read receipts and typing notifications. |
 | Account Settings → Encryption (暗号化) | Identity/session verification and trust; secure backup setup, passphrase changes, and replacing the recovery key; recovery; encrypted room-key import/export; local-encryption diagnostics and local-data reset. Actions appear according to the current encryption state. For the order to try when moving in from Element or Element X, see [Migrate from another app](security-and-recovery.md#migrate-from-another-app). |
 | Account Settings → Search history (検索履歴) | Indexing of media captions and file names; crawler activity, per-room progress and start/stop actions; rebuild search database. |
+
+**Recently opened rooms kept in memory** in **App Settings → Preferences**
+applies across every account on the device. The default is 20 rooms and the
+supported range is 0–200. Setting it to 0 disables inactive room history in
+memory while the room you are viewing stays usable; older rooms reopen from
+the local database. A successful reduction takes effect without a restart and
+does not close the open room or discard its timeline, reading position or
+draft. Raising the limit does not preload rooms. This setting is separate from
+the macOS WebKit memory-cache clearing option and does not delete saved
+messages, limit room membership or silence notifications.
 
 Use **Ctrl + -** / **Ctrl + +** (on macOS
 **Cmd + -** / **Cmd + +**) to shrink or enlarge the whole interface, and

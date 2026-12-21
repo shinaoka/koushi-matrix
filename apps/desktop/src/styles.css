@@ -10588,6 +10588,28 @@ kbd {
   cursor: default;
 }
 
+.room-history-form {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.room-history-field {
+  max-inline-size: 18rem;
+}
+
+.room-history-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.room-history-input-row input {
+  inline-size: 7rem;
+  min-inline-size: 0;
+}
+
 .room-management-grid {
   display: grid;
   gap: 12px;

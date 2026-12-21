@@ -415,6 +415,7 @@ export function defaultSnapshotResponse() {
           },
           window: { close_to_tray: true },
           webview: { clear_memory_cache_hourly: true },
+          room_history: { inactive_room_capacity: 20 },
           updates: { auto_check: true, include_prereleases: false },
           mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
           agent_accounts: { accounts: {} },

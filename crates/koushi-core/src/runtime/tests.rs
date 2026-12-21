@@ -1119,6 +1119,116 @@ async fn actor_profile_changes_emit_timeline_display_label_updates() {
 }
 
 #[tokio::test]
+async fn failed_room_history_save_restores_the_committed_limit() {
+    let data_dir = tempfile::tempdir().expect("runtime data directory");
+    let committed_display = DisplaySettings {
+        show_room_and_member_changes: false,
+        ..DisplaySettings::default()
+    };
+    let mut state = AppState {
+        session: SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".to_owned(),
+            user_id: "@settings:example.invalid".to_owned(),
+            device_id: "SYNTHETIC".to_owned(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        }),
+        ..AppState::default()
+    };
+    state.settings.values.room_history.inactive_room_capacity = 9;
+    state.settings.values.display.show_room_and_member_changes = false;
+    let (mut actor, ..) = app_actor_event_navigation_fixture(data_dir.path(), state);
+    actor
+        .settings_store
+        .save_patch(&SettingsPatch {
+            scope: Some(koushi_state::SettingsPatchScope::App),
+            display: Some(committed_display.clone()),
+            room_history: Some(koushi_state::RoomHistorySettings {
+                inactive_room_capacity: 9,
+            }),
+            ..SettingsPatch::default()
+        })
+        .expect("seed the committed app settings");
+
+    // Make the next settings write fail without disturbing the loaded store.
+    let settings_dir = data_dir.path().join("settings");
+    std::fs::remove_dir_all(&settings_dir).expect("remove settings directory");
+    std::fs::write(&settings_dir, b"not a directory").expect("block settings directory");
+
+    let request_id = RequestId {
+        connection_id: koushi_protocol::ids::RuntimeConnectionId(1),
+        sequence: 2615,
+    };
+    let patch = SettingsPatch {
+        scope: Some(koushi_state::SettingsPatchScope::App),
+        display: Some(DisplaySettings {
+            show_room_and_member_changes: true,
+            ..committed_display
+        }),
+        room_history: Some(koushi_state::RoomHistorySettings {
+            inactive_room_capacity: 5,
+        }),
+        ..SettingsPatch::default()
+    };
+    let effects = actor
+        .reduce_app_action(AppAction::SettingsUpdateRequested {
+            request_id: request_id.sequence,
+            patch,
+        })
+        .await;
+    assert_eq!(
+        actor
+            .state
+            .settings
+            .values
+            .room_history
+            .inactive_room_capacity,
+        9,
+        "the room-history limit is committed-only"
+    );
+    assert!(
+        actor
+            .state
+            .settings
+            .values
+            .display
+            .show_room_and_member_changes
+    );
+
+    actor.handle_app_effects(request_id, effects).await;
+
+    assert_eq!(
+        actor
+            .state
+            .settings
+            .values
+            .room_history
+            .inactive_room_capacity,
+        9,
+        "a failed save must not leave the uncommitted limit effective"
+    );
+    assert!(
+        actor
+            .state
+            .settings
+            .values
+            .display
+            .show_room_and_member_changes,
+        "unrelated settings keep their existing optimistic behavior"
+    );
+    assert_eq!(
+        actor.state.settings.persistence,
+        koushi_state::SettingsPersistenceState::Idle
+    );
+    assert!(
+        actor
+            .state
+            .errors
+            .iter()
+            .any(|error| error.code == "settings_persist_failed")
+    );
+}
+
+#[tokio::test]
 async fn settings_update_emits_timeline_display_policy_update() {
     let (runtime, _stores) = CoreRuntime::start_isolated_with_event_capacity(16);
     let mut connection = runtime.attach();

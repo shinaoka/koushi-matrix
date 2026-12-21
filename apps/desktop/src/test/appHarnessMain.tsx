@@ -181,6 +181,15 @@ function harnessLegacySettingsAlreadyImported(): boolean {
   return new URLSearchParams(window.location.search).get("legacySettingsImported") === "1";
 }
 
+function harnessPersistedRoomHistoryCapacity(): number {
+  const raw = new URLSearchParams(window.location.search).get("roomHistoryCapacity");
+  if (raw === null) {
+    return 20;
+  }
+  const stored = Number(raw);
+  return Number.isInteger(stored) && stored >= 0 && stored <= 200 ? stored : 20;
+}
+
 function readySnapshot(
   overrides: {
     composerMode?: ComposerMode;
@@ -453,6 +462,7 @@ function defaultSettingsState(): DesktopSnapshot["state"]["domain"]["settings"] 
       },
       window: { close_to_tray: true },
       webview: { clear_memory_cache_hourly: true },
+      room_history: { inactive_room_capacity: harnessPersistedRoomHistoryCapacity() },
           updates: { auto_check: true, include_prereleases: false },
           mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
           agent_accounts: { accounts: {} },
@@ -613,6 +623,7 @@ function applySettingsPatch(
     display: patch.display ?? values.display,
     window: patch.window ?? values.window,
     webview: patch.webview ?? values.webview,
+    room_history: patch.room_history ?? values.room_history,
     updates: patch.updates ?? values.updates,
     // `mcp` in a patch carries only the switch; the allow-list has its own field (#2110).
     mcp: {

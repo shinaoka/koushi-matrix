@@ -245,7 +245,7 @@ export function ContextualRightPanel({
   onSetDisplayName = () => undefined,
   onSubmitIdentityResetOAuth,
   onSubmitIdentityResetPassword,
-  onUpdateSettings = () => undefined,
+  onUpdateSettings = async () => undefined,
   onRebuildSearchIndex = () => undefined,
   onSetRoomUrlPreviewOverride = () => undefined,
   onRepairRoomTimeline = () => undefined,
@@ -464,7 +464,7 @@ export function ContextualRightPanel({
   onSetDisplayName?: (displayName: string | null) => void;
   onSubmitIdentityResetOAuth: (flowId: number) => void;
   onSubmitIdentityResetPassword: (flowId: number, password: string) => void;
-  onUpdateSettings?: (patch: SettingsPatch) => void;
+  onUpdateSettings?: (patch: SettingsPatch) => Promise<void>;
   onRebuildSearchIndex?: () => void;
   onSetRoomUrlPreviewOverride?: (roomId: string, enabled: boolean) => void;
   onRepairRoomTimeline?: (roomId: string) => void | Promise<void>;

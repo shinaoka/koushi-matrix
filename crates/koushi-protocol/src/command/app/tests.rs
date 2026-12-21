@@ -455,3 +455,17 @@ fn settings_patch_field_names_emits_webview_for_webview_patch() {
     assert!(debug.contains("UpdateSettings"), "{debug}");
     assert!(debug.contains("\"webview\""), "{debug}");
 }
+
+#[test]
+fn settings_patch_field_names_emits_room_history_for_room_history_patch() {
+    let room_history_patch = SettingsPatch {
+        room_history: Some(koushi_state::RoomHistorySettings {
+            inactive_room_capacity: 5,
+        }),
+        ..SettingsPatch::default()
+    };
+    assert_eq!(
+        settings_patch_field_names(&room_history_patch),
+        vec!["room_history"]
+    );
+}

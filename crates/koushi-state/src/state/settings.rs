@@ -343,6 +343,7 @@ impl SettingsValues {
         self.quick_reactions = app.quick_reactions.canonicalized();
         self.display.code_block_wrap = app.display.code_block_wrap;
         self.display.hide_redacted = app.display.hide_redacted;
+        self.display.show_room_and_member_changes = app.display.show_room_and_member_changes;
         self.media = app.media.clone();
         self.gif_picker = app.gif_picker;
         self.thread_list_order = app.thread_list_order;

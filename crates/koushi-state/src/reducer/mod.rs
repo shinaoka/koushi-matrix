@@ -827,6 +827,9 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             request_id,
             message,
         } => settings::handle_settings_persist_failed(state, request_id, message),
+        AppAction::RoomHistoryCommitted { room_history } => {
+            settings::handle_room_history_committed(state, room_history)
+        }
         AppAction::NotificationDeliveryObserved { delivery } => {
             notification_delivery::handle_observed(state, delivery)
         }

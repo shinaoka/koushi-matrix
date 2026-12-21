@@ -1,0 +1,256 @@
+import { useEffect, useRef, useState } from "react";
+
+import { getAppStoreSnapshot } from "../../domain/appStore";
+import type { SettingsPatch, SettingsState } from "../../domain/types";
+import { t } from "../../i18n/messages";
+import { ImeSafeForm, ImeTextField } from "../ImeTextControl";
+
+/** #2614/#2615: mirrors RoomHistorySettings in koushi-state for input checks. */
+export const ROOM_HISTORY_DEFAULT_CAPACITY = 20;
+export const ROOM_HISTORY_MIN_CAPACITY = 0;
+export const ROOM_HISTORY_MAX_CAPACITY = 200;
+
+function parseCapacity(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const value = Number(trimmed);
+  if (value < ROOM_HISTORY_MIN_CAPACITY || value > ROOM_HISTORY_MAX_CAPACITY) {
+    return null;
+  }
+  return value;
+}
+
+export interface RoomHistorySectionProps {
+  settings: SettingsState;
+  isSaving: boolean;
+  onUpdateSettings: (patch: SettingsPatch) => Promise<void>;
+}
+
+/**
+ * App Settings -> Preferences control for the app-wide inactive room-history
+ * limit (#2615). The persisted value and its range are Rust-owned; this form
+ * validates input before sending the typed app-scoped patch. Rust rolls a
+ * failed write back to the committed value, and the update promise settles
+ * after the final snapshot, so the effective limit is read from the store
+ * rather than from local error heuristics.
+ */
+export function RoomHistorySection({
+  settings,
+  isSaving,
+  onUpdateSettings
+}: RoomHistorySectionProps) {
+  const savedCapacity = settings.values.room_history.inactive_room_capacity;
+  const [draft, setDraft] = useState(String(savedCapacity));
+  const [validationError, setValidationError] = useState(false);
+  const [pending, setPending] = useState<{ previous: number } | null>(null);
+  const [failedTarget, setFailedTarget] = useState<number | null>(null);
+  const lastSavedRef = useRef(savedCapacity);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (pending || savedCapacity === lastSavedRef.current) {
+      return;
+    }
+    const previous = lastSavedRef.current;
+    lastSavedRef.current = savedCapacity;
+    if (failedTarget !== null) {
+      if (savedCapacity === failedTarget) {
+        setFailedTarget(null);
+        setDraft(String(savedCapacity));
+        return;
+      }
+      if (savedCapacity !== previous) {
+        setFailedTarget(null);
+        setDraft(String(savedCapacity));
+        return;
+      }
+    }
+    setDraft((current) =>
+      current.trim() === String(previous) ? String(savedCapacity) : current
+    );
+  }, [savedCapacity, pending, failedTarget]);
+
+  const settleFromStore = (target: number, fallback: number) => {
+    const committed =
+      getAppStoreSnapshot()?.state.domain.settings.values.room_history
+        .inactive_room_capacity ?? fallback;
+    lastSavedRef.current = committed;
+    setPending(null);
+    setDraft(String(target));
+    setFailedTarget(committed === target ? null : target);
+  };
+
+  const commit = (target: number) => {
+    if (pending) {
+      return;
+    }
+    if (target === savedCapacity) {
+      setValidationError(false);
+      setFailedTarget(null);
+      setDraft(String(target));
+      return;
+    }
+    setValidationError(false);
+    setFailedTarget(null);
+    setPending({ previous: savedCapacity });
+    const requestSeq = ++requestSeqRef.current;
+    void onUpdateSettings({
+      scope: "app",
+      room_history: { inactive_room_capacity: target }
+    })
+      .then(() => {
+        if (requestSeqRef.current !== requestSeq) {
+          return;
+        }
+        requestSeqRef.current += 1;
+        settleFromStore(target, savedCapacity);
+      })
+      .catch(() => {
+        if (requestSeqRef.current !== requestSeq) {
+          return;
+        }
+        requestSeqRef.current += 1;
+        lastSavedRef.current = savedCapacity;
+        setPending(null);
+        setFailedTarget(target);
+        setDraft(String(target));
+      });
+  };
+
+  const submitDraft = () => {
+    const parsed = parseCapacity(draft);
+    if (parsed === null) {
+      setValidationError(true);
+      return;
+    }
+    commit(parsed);
+  };
+
+  const effectiveCapacity = pending ? pending.previous : savedCapacity;
+  const saving = pending !== null || isSaving;
+  const resetDisabled =
+    saving ||
+    (effectiveCapacity === ROOM_HISTORY_DEFAULT_CAPACITY &&
+      draft.trim() === String(ROOM_HISTORY_DEFAULT_CAPACITY) &&
+      failedTarget === null);
+  const rangeCopy = t("settings.roomHistoryRange", {
+    min: String(ROOM_HISTORY_MIN_CAPACITY),
+    max: String(ROOM_HISTORY_MAX_CAPACITY)
+  });
+
+  return (
+    <section
+      id="settings-room-history"
+      className="settings-section"
+      aria-label={t("settings.roomHistory")}
+      data-testid="settings-room-history-section"
+    >
+      <div className="settings-section-heading">
+        <div>
+          <h3>{t("settings.roomHistory")}</h3>
+          <p className="profile-settings-hint">{t("settings.roomHistoryDescription")}</p>
+        </div>
+        {saving ? <span className="settings-save-state">{t("settings.saving")}</span> : null}
+      </div>
+      <div className="settings-control-row" data-testid="room-history-effective">
+        <span>
+          {t("settings.roomHistoryEffective", { count: String(effectiveCapacity) })}
+        </span>
+        <span className="settings-muted-note">
+          {t("settings.roomHistoryDefault", {
+            count: String(ROOM_HISTORY_DEFAULT_CAPACITY)
+          })}
+        </span>
+      </div>
+      <ImeSafeForm
+        className="room-history-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submitDraft();
+        }}
+      >
+        <label className="profile-settings-field room-history-field">
+          <span>{t("settings.roomHistoryInputLabel")}</span>
+          <span className="room-history-input-row">
+            <ImeTextField
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              syncKey="room-history-capacity"
+              value={draft}
+              disabled={pending !== null}
+              aria-invalid={validationError}
+              aria-describedby="settings-room-history-range"
+              data-testid="room-history-input"
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                setDraft(next);
+                if (validationError) {
+                  setValidationError(false);
+                }
+                if (failedTarget !== null && next.trim() !== String(failedTarget)) {
+                  setFailedTarget(null);
+                }
+              }}
+            />
+            <span className="settings-muted-note">{t("settings.roomHistoryUnit")}</span>
+          </span>
+        </label>
+        <p id="settings-room-history-range" className="profile-settings-hint">
+          {rangeCopy}
+        </p>
+        <p className="profile-settings-hint">{t("settings.roomHistoryZeroNote")}</p>
+        <p className="profile-settings-hint">{t("settings.roomHistoryEffectsNote")}</p>
+        {validationError ? (
+          <p
+            className="settings-error-note"
+            role="alert"
+            data-testid="room-history-validation-error"
+          >
+            {rangeCopy}
+          </p>
+        ) : null}
+        {failedTarget !== null ? (
+          <p className="settings-error-note" role="alert" data-testid="room-history-save-error">
+            {t("settings.roomHistorySaveFailed")}
+          </p>
+        ) : null}
+        <div className="settings-inline-actions">
+          <button
+            type="submit"
+            className="profile-settings-action"
+            disabled={pending !== null}
+            data-testid="room-history-save"
+          >
+            {t("settings.propertySave")}
+          </button>
+          {failedTarget !== null ? (
+            <button
+              type="button"
+              className="profile-settings-action"
+              disabled={pending !== null}
+              data-testid="room-history-retry"
+              onClick={() => commit(failedTarget)}
+            >
+              {t("settings.roomHistoryRetry")}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="profile-settings-action"
+            disabled={resetDisabled}
+            data-testid="room-history-reset"
+            onClick={() => {
+              setDraft(String(ROOM_HISTORY_DEFAULT_CAPACITY));
+              commit(ROOM_HISTORY_DEFAULT_CAPACITY);
+            }}
+          >
+            {t("settings.quickReactionsReset")}
+          </button>
+        </div>
+      </ImeSafeForm>
+    </section>
+  );
+}

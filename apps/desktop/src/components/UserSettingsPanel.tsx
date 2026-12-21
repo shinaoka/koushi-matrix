@@ -45,6 +45,7 @@ import { EmojiPickerSizeRow } from "./user-settings/EmojiPickerSizeRow";
 import { QuickReactionsSection } from "./user-settings/QuickReactionsSection";
 import { GifPickerSection } from "./user-settings/GifPickerSection";
 import { ImagePacksSection } from "./user-settings/ImagePacksSection";
+import { RoomHistorySection } from "./user-settings/RoomHistorySection";
 import { writeClipboardText } from "./timeline/TimelineMessageBody";
 import { useImagePacksRuntime } from "./CustomEmojiImage";
 import { useGifPickerRuntime } from "./GifPickerRuntimeContext";
@@ -211,7 +212,7 @@ export function UserSettingsPanel({
   accountManagement: AccountManagementState;
   accountManagementCapabilities: AccountManagementCapabilities;
   keyboardLabelProfile?: ShortcutLabelProfile;
-  onUpdateSettings: (patch: SettingsPatch) => void;
+  onUpdateSettings: (patch: SettingsPatch) => Promise<void>;
   onRebuildSearchIndex?: () => void;
   onSetDisplayName: (displayName: string | null) => void;
   onSetAvatar: (file: File) => void;
@@ -988,6 +989,11 @@ export function UserSettingsPanel({
               />
             </div>
           </section>
+          <RoomHistorySection
+            settings={settings}
+            isSaving={isSaving}
+            onUpdateSettings={onUpdateSettings}
+          />
           <QuickReactionsSection
             settings={settings}
             isSaving={isSaving}
@@ -1183,7 +1189,7 @@ export function AppSettingsDialog({
 }: {
   snapshot: DesktopSnapshot;
   initialCategory?: "appearance" | "preferences";
-  onUpdateSettings: (patch: SettingsPatch) => void;
+  onUpdateSettings: (patch: SettingsPatch) => Promise<void>;
   accountTabs?: readonly AccountTabSummary[];
   /** Same scope transition the account menu uses. */
   onSettingsScopeChange?: (scope: "account" | "app") => void;

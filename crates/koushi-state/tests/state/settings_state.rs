@@ -1035,12 +1035,26 @@ fn inactive_room_history_capacity_defaults_migrates_and_clamps() {
             },
         },
     );
-    assert_eq!(state.settings.values.room_history.inactive_room_capacity, 0);
+    // #2615: the limit is committed-only; the snapshot keeps the previous
+    // effective value until the write succeeds.
+    assert_eq!(
+        state.settings.values.room_history.inactive_room_capacity,
+        20
+    );
     assert!(effects.iter().any(|effect| matches!(
         effect,
         AppEffect::PersistSettings { request_id: 2614, values, .. }
             if values.room_history.inactive_room_capacity == 0
     )));
+    let _ = reduce(
+        &mut state,
+        AppAction::RoomHistoryCommitted {
+            room_history: RoomHistorySettings {
+                inactive_room_capacity: 0,
+            },
+        },
+    );
+    assert_eq!(state.settings.values.room_history.inactive_room_capacity, 0);
 
     // A patch above the supported maximum is clamped in Rust.
     let _ = reduce(
@@ -1053,6 +1067,15 @@ fn inactive_room_history_capacity_defaults_migrates_and_clamps() {
                     inactive_room_capacity: 5_000,
                 }),
                 ..SettingsPatch::default()
+            },
+        },
+    );
+    assert_eq!(state.settings.values.room_history.inactive_room_capacity, 0);
+    let _ = reduce(
+        &mut state,
+        AppAction::RoomHistoryCommitted {
+            room_history: RoomHistorySettings {
+                inactive_room_capacity: 5_000,
             },
         },
     );

@@ -1278,7 +1278,9 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
               void selectAccountTabFromUser(tabId).then(() => setSettingsScope("account"));
             }}
             onUpdateSettings={(patch) => {
-              void appSettingsUpdateRef.current(patch).catch(() => undefined);
+              const promise = appSettingsUpdateRef.current(patch);
+              void promise.catch(() => undefined);
+              return promise;
             }}
             onClose={() => setSettingsScope(null)}
           />
@@ -9110,7 +9112,9 @@ function AccountContent({
             runInBackground(setDisplayName(displayName));
           }}
           onUpdateSettings={(patch) => {
-            runInBackground(updateSettings(patch));
+            const promise = updateSettings(patch);
+            void promise.catch(() => undefined);
+            return promise;
           }}
           notificationPermission={notificationPermission}
           onSetRoomUrlPreviewOverride={(roomId, enabled) => {
