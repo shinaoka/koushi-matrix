@@ -16,9 +16,6 @@ function parseCapacity(raw: string): number | null {
     return null;
   }
   const value = Number(trimmed);
-  if (!Number.isSafeInteger(value)) {
-    return null;
-  }
   if (value < ROOM_HISTORY_MIN_CAPACITY || value > ROOM_HISTORY_MAX_CAPACITY) {
     return null;
   }
@@ -28,7 +25,7 @@ function parseCapacity(raw: string): number | null {
 export interface RoomHistorySectionProps {
   settings: SettingsState;
   isSaving: boolean;
-  onUpdateSettings: (patch: SettingsPatch) => void | Promise<void>;
+  onUpdateSettings: (patch: SettingsPatch) => Promise<void>;
 }
 
 /**
@@ -47,10 +44,7 @@ export function RoomHistorySection({
   const savedCapacity = settings.values.room_history.inactive_room_capacity;
   const [draft, setDraft] = useState(String(savedCapacity));
   const [validationError, setValidationError] = useState(false);
-  const [pending, setPending] = useState<{
-    target: number;
-    previous: number;
-  } | null>(null);
+  const [pending, setPending] = useState<{ previous: number } | null>(null);
   const [failedTarget, setFailedTarget] = useState<number | null>(null);
   const lastSavedRef = useRef(savedCapacity);
   const requestSeqRef = useRef(0);
@@ -78,7 +72,7 @@ export function RoomHistorySection({
     );
   }, [savedCapacity, pending, failedTarget]);
 
-  const settleFromStore = (target: number, fallback: number): number => {
+  const settleFromStore = (target: number, fallback: number) => {
     const committed =
       getAppStoreSnapshot()?.state.domain.settings.values.room_history
         .inactive_room_capacity ?? fallback;
@@ -86,7 +80,6 @@ export function RoomHistorySection({
     setPending(null);
     setDraft(String(target));
     setFailedTarget(committed === target ? null : target);
-    return committed;
   };
 
   const commit = (target: number) => {
@@ -101,32 +94,29 @@ export function RoomHistorySection({
     }
     setValidationError(false);
     setFailedTarget(null);
-    setPending({ target, previous: savedCapacity });
+    setPending({ previous: savedCapacity });
     const requestSeq = ++requestSeqRef.current;
-    const result = onUpdateSettings({
+    void onUpdateSettings({
       scope: "app",
       room_history: { inactive_room_capacity: target }
-    });
-    if (result && typeof (result as Promise<void>).then === "function") {
-      void Promise.resolve(result)
-        .then(() => {
-          if (requestSeqRef.current !== requestSeq) {
-            return;
-          }
-          requestSeqRef.current += 1;
-          settleFromStore(target, savedCapacity);
-        })
-        .catch(() => {
-          if (requestSeqRef.current !== requestSeq) {
-            return;
-          }
-          requestSeqRef.current += 1;
-          lastSavedRef.current = savedCapacity;
-          setPending(null);
-          setFailedTarget(target);
-          setDraft(String(target));
-        });
-    }
+    })
+      .then(() => {
+        if (requestSeqRef.current !== requestSeq) {
+          return;
+        }
+        requestSeqRef.current += 1;
+        settleFromStore(target, savedCapacity);
+      })
+      .catch(() => {
+        if (requestSeqRef.current !== requestSeq) {
+          return;
+        }
+        requestSeqRef.current += 1;
+        lastSavedRef.current = savedCapacity;
+        setPending(null);
+        setFailedTarget(target);
+        setDraft(String(target));
+      });
   };
 
   const submitDraft = () => {
@@ -142,7 +132,9 @@ export function RoomHistorySection({
   const saving = pending !== null || isSaving;
   const resetDisabled =
     saving ||
-    (effectiveCapacity === ROOM_HISTORY_DEFAULT_CAPACITY && failedTarget === null);
+    (effectiveCapacity === ROOM_HISTORY_DEFAULT_CAPACITY &&
+      draft.trim() === String(ROOM_HISTORY_DEFAULT_CAPACITY) &&
+      failedTarget === null);
   const rangeCopy = t("settings.roomHistoryRange", {
     min: String(ROOM_HISTORY_MIN_CAPACITY),
     max: String(ROOM_HISTORY_MAX_CAPACITY)

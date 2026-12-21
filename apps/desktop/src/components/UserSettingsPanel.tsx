@@ -212,7 +212,7 @@ export function UserSettingsPanel({
   accountManagement: AccountManagementState;
   accountManagementCapabilities: AccountManagementCapabilities;
   keyboardLabelProfile?: ShortcutLabelProfile;
-  onUpdateSettings: (patch: SettingsPatch) => void | Promise<void>;
+  onUpdateSettings: (patch: SettingsPatch) => Promise<void>;
   onRebuildSearchIndex?: () => void;
   onSetDisplayName: (displayName: string | null) => void;
   onSetAvatar: (file: File) => void;
@@ -1189,7 +1189,7 @@ export function AppSettingsDialog({
 }: {
   snapshot: DesktopSnapshot;
   initialCategory?: "appearance" | "preferences";
-  onUpdateSettings: (patch: SettingsPatch) => void | Promise<void>;
+  onUpdateSettings: (patch: SettingsPatch) => Promise<void>;
   accountTabs?: readonly AccountTabSummary[];
   /** Same scope transition the account menu uses. */
   onSettingsScopeChange?: (scope: "account" | "app") => void;

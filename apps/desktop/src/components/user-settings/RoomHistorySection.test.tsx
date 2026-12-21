@@ -8,6 +8,10 @@ import { t } from "../../i18n/messages";
 import { defaultSnapshotResponse } from "../../test/tauriIpcMock";
 import { RoomHistorySection } from "./RoomHistorySection";
 
+function pendingUpdate() {
+  return vi.fn(() => new Promise<void>(() => undefined));
+}
+
 function settingsFixture(capacity = 20, persistence: SettingsState["persistence"] = { kind: "idle" }): SettingsState {
   const snapshot = defaultSnapshotResponse() as unknown as DesktopSnapshot;
   return {
@@ -60,7 +64,7 @@ describe("RoomHistorySection (#2615)", () => {
     ["larger", "45"],
     ["zero", "0"]
   ])("submits a %s value as an app-scoped room_history patch", (_kind, value) => {
-    const onUpdateSettings = vi.fn();
+    const onUpdateSettings = pendingUpdate();
     render(
       <RoomHistorySection
         settings={settingsFixture(20)}
@@ -82,7 +86,7 @@ describe("RoomHistorySection (#2615)", () => {
   });
 
   test("reset returns to the Rust default with an app-scoped patch", () => {
-    const onUpdateSettings = vi.fn();
+    const onUpdateSettings = pendingUpdate();
     render(
       <RoomHistorySection
         settings={settingsFixture(7)}
@@ -100,7 +104,7 @@ describe("RoomHistorySection (#2615)", () => {
   test.each(["", "abc", "-1", "201", "1.5", "999", "+5"])(
     "rejects invalid input %j without dispatching or changing the effective limit",
     (value) => {
-      const onUpdateSettings = vi.fn();
+      const onUpdateSettings = pendingUpdate();
       render(
         <RoomHistorySection
           settings={settingsFixture(20)}
@@ -123,7 +127,7 @@ describe("RoomHistorySection (#2615)", () => {
   test("Enter submits a valid value and IME confirmation Enter does not", () => {
     vi.useFakeTimers();
     try {
-      const onUpdateSettings = vi.fn();
+      const onUpdateSettings = pendingUpdate();
       render(
         <RoomHistorySection
           settings={settingsFixture(20)}

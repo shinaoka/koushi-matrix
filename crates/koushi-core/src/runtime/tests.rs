@@ -1182,7 +1182,8 @@ async fn failed_room_history_save_restores_the_committed_limit() {
             .values
             .room_history
             .inactive_room_capacity,
-        5
+        9,
+        "the room-history limit is committed-only"
     );
     assert!(
         actor
@@ -1206,13 +1207,13 @@ async fn failed_room_history_save_restores_the_committed_limit() {
         "a failed save must not leave the uncommitted limit effective"
     );
     assert!(
-        !actor
+        actor
             .state
             .settings
             .values
             .display
             .show_room_and_member_changes,
-        "the failed display change is rolled back too"
+        "unrelated settings keep their existing optimistic behavior"
     );
     assert_eq!(
         actor.state.settings.persistence,

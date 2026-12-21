@@ -221,19 +221,9 @@ test("a failed save keeps the previous effective limit and retry succeeds", asyn
   });
 });
 
-test("a saved custom value survives an app restart", async ({ page }) => {
-  await gotoReadyShell(page);
-  const { section } = await openAppPreferences(page);
-  await input(section).fill("7");
-  await section.getByTestId("room-history-save").click();
-  await expect(section.getByTestId("room-history-effective")).toContainText(
-    t("settings.roomHistoryEffective", { count: "7" })
-  );
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: t("settings.appSettings"), exact: true })).toHaveCount(0);
-
-  // Model the next launch with the Rust-persisted value explicitly seeded into
-  // the harness snapshot (the real disk round trip is covered by koushi-core).
+test("renders a previously saved custom value on the next launch", async ({ page }) => {
+  // The real disk round trip lives in the Rust SettingsStore test; this launch
+  // seed proves the desktop surface renders the restored Rust-projected value.
   await page.goto("/appHarness.html?roomHistoryCapacity=7");
   await expect(page.getByRole("main", { name: t("timeline.conversation") })).toBeVisible();
   await expect(page.getByRole("button", { name: "Reply to message" }).first()).toBeVisible();

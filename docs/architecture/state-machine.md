@@ -7881,7 +7881,9 @@ stateDiagram-v2
   `UpdateSettings` and removes the key only after Rust confirms them.
 - Settings updates are optimistic: the reducer applies the typed patch before
   persistence completes, records the latest saving request id, and ignores stale
-  persist completions.
+  persist completions. The app-wide inactive room-history limit (#2615) is the
+  exception: it enters the snapshot only after its settings write succeeds, so a
+  failed write never displays an uncommitted limit as effective.
 - Composer send shortcut behavior is resolved by the pure Rust-owned
   `koushi-state` composer resolver for main, thread, and edit composer
   surfaces. GUI code may normalize DOM/native key input into the resolver's

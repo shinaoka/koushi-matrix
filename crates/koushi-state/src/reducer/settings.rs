@@ -174,8 +174,19 @@ pub(crate) fn handle_settings_update_requested(
     let prev_thread_list_order = state.settings.values.thread_list_order;
     let prev_sidebar = state.settings.values.sidebar.clone();
     let prev_reveal = state.navigation.revealed_sidebar_section.clone();
+    let previous_room_history = state.settings.values.room_history;
 
+    // #2615: the room-history limit is committed-only. Persist the patched
+    // value, but keep the previous effective limit in the snapshot until the
+    // write succeeds.
+    let mut persisted_values = state.settings.values.clone();
+    persisted_values.apply_patch(patch.clone());
     state.settings.values.apply_patch(patch.clone());
+    if patch.scope != Some(crate::state::SettingsPatchScope::Account)
+        && patch.room_history.is_some()
+    {
+        state.settings.values.room_history = previous_room_history;
+    }
     state.settings.persistence = SettingsPersistenceState::Saving { request_id };
 
     // #1366: the user's own collapse choice for a revealed section ends the
@@ -201,7 +212,7 @@ pub(crate) fn handle_settings_update_requested(
     let mut effects = vec![
         AppEffect::PersistSettings {
             request_id,
-            values: state.settings.values.clone(),
+            values: persisted_values,
             patch: Box::new(patch),
         },
         AppEffect::EmitUiEvent(UiEvent::SettingsChanged),
@@ -292,6 +303,18 @@ pub(crate) fn handle_settings_update_requested(
     }
 
     effects
+}
+
+pub(crate) fn handle_room_history_committed(
+    state: &mut AppState,
+    room_history: crate::state::RoomHistorySettings,
+) -> Vec<AppEffect> {
+    let canonical = room_history.canonicalized();
+    if state.settings.values.room_history == canonical {
+        return Vec::new();
+    }
+    state.settings.values.room_history = canonical;
+    vec![AppEffect::EmitUiEvent(UiEvent::SettingsChanged)]
 }
 
 pub(crate) fn handle_settings_persisted(state: &mut AppState, request_id: u64) -> Vec<AppEffect> {
