@@ -264,6 +264,18 @@ fn redacted_cached_latest_does_not_create_conversation_activity() {
 
 #[tokio::test]
 async fn remote_replacement_latest_keeps_original_identity_and_order() {
+    remote_replacement_latest_case(false).await;
+}
+
+/// #2614: a never-opened or evicted room has its history unloaded (nothing in
+/// memory). The edit-as-latest preview and the cached conversation activity
+/// still resolve the original from the persisted history.
+#[tokio::test]
+async fn remote_replacement_latest_resolves_on_an_unloaded_room() {
+    remote_replacement_latest_case(true).await;
+}
+
+async fn remote_replacement_latest_case(unload: bool) {
     use matrix_sdk::ruma::{event_id, room_id, user_id};
     use matrix_sdk::test_utils::mocks::MatrixMockServer;
     use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
@@ -317,6 +329,23 @@ async fn remote_replacement_latest_keeps_original_identity_and_order() {
     tokio::time::timeout(std::time::Duration::from_secs(1), latest_events.next())
         .await
         .expect("latest event update must be event-driven");
+
+    if unload {
+        let event_cache = client.event_cache().unwrap();
+        event_cache
+            .set_unload_unretained_room_history(true)
+            .await
+            .expect("enable the unload policy");
+        let (room_cache, _drop_handles) = event_cache.room(room_id).await.unwrap();
+        assert!(
+            room_cache
+                .rfind_map_event_in_memory_by(|event| event.event_id().map(|id| id.to_owned()))
+                .await
+                .unwrap()
+                .is_none(),
+            "the room's history is unloaded"
+        );
+    }
 
     let (latest, activity) = matrix_room_latest_event_projection(&room).await;
     let latest = latest.expect("latest replacement projection");

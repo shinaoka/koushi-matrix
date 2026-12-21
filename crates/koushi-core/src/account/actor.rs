@@ -2063,9 +2063,9 @@ impl AccountActor {
                     if changed.is_err() {
                         demand_channel_open = false;
                         self.avatar_demand = None;
-                        self.reconcile_avatar_demand(false, false).await;
+                        Box::pin(self.reconcile_avatar_demand(false, false)).await;
                     } else {
-                        self.accept_avatar_demand().await;
+                        Box::pin(self.accept_avatar_demand()).await;
                     }
                     continue;
                 }
@@ -2256,10 +2256,10 @@ impl AccountActor {
                     for command in commands {
                         match command {
                             crate::display_demand_service::DisplayExecutorCommand::ReplaceMedia { key, entries } => {
-                                self.send_actions(vec![AppAction::DisplayMediaReplaced {
+                                Box::pin(self.send_actions(vec![AppAction::DisplayMediaReplaced {
                                     room_id: key.room_id().to_owned(),
                                     entries,
-                                }]).await;
+                                }])).await;
                             }
                             job => jobs.push(job),
                         }
@@ -2354,15 +2354,17 @@ impl AccountActor {
                     .await;
                 }
                 AccountMessage::SyncImagePacks(packs) => {
-                    self.handle_sync_image_packs(packs).await;
+                    Box::pin(self.handle_sync_image_packs(packs)).await;
                 }
                 AccountMessage::ImagePackThumbnailFetched {
                     mxc_uri,
                     generation,
                     thumbnail,
                 } => {
-                    self.handle_image_pack_thumbnail_fetched(mxc_uri, generation, thumbnail)
-                        .await;
+                    Box::pin(
+                        self.handle_image_pack_thumbnail_fetched(mxc_uri, generation, thumbnail),
+                    )
+                    .await;
                 }
                 AccountMessage::ImagePacksListCompleted {
                     request_id,
@@ -2370,8 +2372,10 @@ impl AccountActor {
                     user_id,
                     result,
                 } => {
-                    self.handle_image_packs_list_completed(request_id, generation, user_id, result)
-                        .await;
+                    Box::pin(self.handle_image_packs_list_completed(
+                        request_id, generation, user_id, result,
+                    ))
+                    .await;
                 }
                 AccountMessage::ImagePacksRoomPacksCompleted {
                     request_id,
@@ -2380,9 +2384,9 @@ impl AccountActor {
                     room_id,
                     result,
                 } => {
-                    self.handle_image_packs_room_packs_completed(
+                    Box::pin(self.handle_image_packs_room_packs_completed(
                         request_id, generation, user_id, room_id, result,
-                    )
+                    ))
                     .await;
                 }
                 AccountMessage::TimelineCommandWithComposerFormatting {
@@ -2538,12 +2542,12 @@ impl AccountActor {
                     delay_id,
                     outcome,
                 } => {
-                    self.handle_server_scheduled_send_check_finished(
+                    Box::pin(self.handle_server_scheduled_send_check_finished(
                         origin_session_key,
                         scheduled_id,
                         delay_id,
                         outcome,
-                    )
+                    ))
                     .await;
                 }
                 AccountMessage::CancelServerDelayedSend {

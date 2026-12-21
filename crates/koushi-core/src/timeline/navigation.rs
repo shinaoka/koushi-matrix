@@ -21,7 +21,7 @@ use koushi_protocol::event::{
 };
 use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
 use koushi_protocol::ids::{
-    AccountKey, RequestId, TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind,
+    RequestId, TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind,
 };
 use koushi_sdk::MatrixLiveTailRefreshOutcome as LiveTailRefreshOutcome;
 
@@ -910,11 +910,7 @@ impl TimelineManagerActor {
         let Some(intent) = demand.room else {
             self.account_work.set_selected_room(None);
             // #2614: no room displayed for this account any more.
-            if let Some(session) = &self.session {
-                self.room_history
-                    .budget()
-                    .clear_foreground(&AccountKey(session.info.user_id.clone()));
-            }
+            self.room_history.clear_foreground();
             return;
         };
         if intent.generation < self.last_navigation_projection_generation {

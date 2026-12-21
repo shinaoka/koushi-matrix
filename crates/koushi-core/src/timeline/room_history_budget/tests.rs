@@ -157,3 +157,20 @@ fn leaving_a_room_forgets_it() {
     assert_eq!(inactive(&budget), ["b"]);
     assert!(!budget.diagnostics().foreground);
 }
+
+/// A replaced session's manager can drop after its successor bound the same
+/// account: that late teardown must not wipe the successor's entries.
+#[test]
+fn a_replaced_binding_teardown_leaves_the_successor_entries() {
+    let budget = RoomHistoryBudget::new(2);
+    let account = AccountKey("@a:example.invalid".to_owned());
+    let old = budget.claim_account(&account);
+    budget.admit_foreground(&key("a", "one"));
+    let new = budget.claim_account(&account);
+    budget.admit_foreground(&key("a", "two"));
+    assert!(!budget.forget_account_owned(&account, old));
+    assert_eq!(rooms(&budget, "a"), ["one", "two"]);
+    assert!(budget.forget_account_owned(&account, new));
+    assert!(rooms(&budget, "a").is_empty());
+    assert!(!budget.is_foreground(&key("a", "two")));
+}

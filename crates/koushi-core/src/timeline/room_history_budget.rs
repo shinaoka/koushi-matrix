@@ -20,7 +20,7 @@
 //!
 //! The budget is in-memory only: a restart starts with an empty set.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use koushi_protocol::ids::{AccountKey, TimelineKey, TimelineKind};
@@ -59,6 +59,11 @@ struct BudgetState {
     hits: u64,
     misses: u64,
     evictions: u64,
+    /// The binding generation that currently owns each account's entries. A
+    /// replaced session's manager may drop after its successor bound the same
+    /// account; its teardown must not wipe the successor's entries.
+    owners: HashMap<AccountKey, u64>,
+    next_owner: u64,
 }
 
 impl BudgetState {
@@ -103,6 +108,8 @@ impl RoomHistoryBudget {
                 hits: 0,
                 misses: 0,
                 evictions: 0,
+                owners: HashMap::new(),
+                next_owner: 0,
             })),
             revision: Arc::new(watch::channel(0).0),
         }
@@ -214,22 +221,51 @@ impl RoomHistoryBudget {
         });
     }
 
+    /// A new account binding (session start or replacement) takes ownership
+    /// of `account`'s entries. Returns its generation for
+    /// [`Self::forget_account_owned`].
+    pub(crate) fn claim_account(&self, account: &AccountKey) -> u64 {
+        let mut state = self.state.lock().expect("room history budget lock");
+        state.next_owner += 1;
+        let owner = state.next_owner;
+        state.owners.insert(account.clone(), owner);
+        owner
+    }
+
+    /// Teardown of the binding `owner`: forget `account` only while that
+    /// binding still owns it, so a replaced session's late teardown leaves its
+    /// successor's entries alone. Returns whether it forgot the account.
+    pub(crate) fn forget_account_owned(&self, account: &AccountKey, owner: u64) -> bool {
+        self.update(|state| {
+            if state.owners.get(account) != Some(&owner) {
+                return (false, false);
+            }
+            state.owners.remove(account);
+            (true, Self::forget_account_entries(state, account))
+        })
+    }
+
     /// Logout, account removal or session replacement.
     pub fn forget_account(&self, account: &AccountKey) {
         self.update(|state| {
-            let before = state.inactive.len();
-            state.inactive.retain(|entry| &entry.account_key != account);
-            let mut changed = before != state.inactive.len();
-            if state
-                .foreground
-                .as_ref()
-                .is_some_and(|key| &key.account_key == account)
-            {
-                state.foreground = None;
-                changed = true;
-            }
-            ((), changed)
+            state.owners.remove(account);
+            ((), Self::forget_account_entries(state, account))
         });
+    }
+
+    fn forget_account_entries(state: &mut BudgetState, account: &AccountKey) -> bool {
+        let before = state.inactive.len();
+        state.inactive.retain(|entry| &entry.account_key != account);
+        let mut changed = before != state.inactive.len();
+        if state
+            .foreground
+            .as_ref()
+            .is_some_and(|key| &key.account_key == account)
+        {
+            state.foreground = None;
+            changed = true;
+        }
+        changed
     }
 
     /// Room IDs of `account` whose history the SDK must keep: its foreground
@@ -287,7 +323,8 @@ type RetentionChange = (matrix_sdk::ruma::OwnedRoomId, bool);
 pub(crate) struct AccountRoomHistory {
     budget: RoomHistoryBudget,
     revision: watch::Receiver<u64>,
-    account: Option<AccountKey>,
+    /// The bound account and the budget generation that owns it.
+    account: Option<(AccountKey, u64)>,
     applied: BTreeSet<String>,
     worker: Option<(
         mpsc::UnboundedSender<RetentionChange>,
@@ -321,8 +358,22 @@ impl AccountRoomHistory {
 
     /// Bind the account's client: enable the SDK unload policy (which unloads
     /// every idle unretained room now) and start the serial worker.
+    ///
+    /// The manager binds once, at spawn. A rebind first releases every flag
+    /// the previous binding applied and lets its worker drain them before it
+    /// exits, so a previous client keeps no stale retain flag.
     pub(crate) fn bind(&mut self, account: AccountKey, client: matrix_sdk::Client) {
-        self.account = Some(account);
+        if let Some((tx, _previous)) = self.worker.take() {
+            for room in std::mem::take(&mut self.applied) {
+                if let Ok(room_id) = room.parse() {
+                    let _ = tx.send((room_id, false));
+                }
+            }
+            // Dropping the sender ends the previous worker after it drained
+            // the releases; it is not aborted.
+        }
+        let owner = self.budget.claim_account(&account);
+        self.account = Some((account, owner));
         self.applied.clear();
         let (tx, mut rx) = mpsc::unbounded_channel::<RetentionChange>();
         let task = executor::spawn(async move {
@@ -336,9 +387,7 @@ impl AccountRoomHistory {
                     .await;
             }
         });
-        if let Some((_, previous)) = self.worker.replace((tx, task)) {
-            previous.abort();
-        }
+        self.worker = Some((tx, task));
         self.reconcile();
     }
 
@@ -357,7 +406,7 @@ impl AccountRoomHistory {
         let (Some(account), Some((tx, _))) = (&self.account, &self.worker) else {
             return;
         };
-        let desired = self.budget.retained_rooms(account);
+        let desired = self.budget.retained_rooms(&account.0);
         let mut changes = Vec::new();
         for room in desired.difference(&self.applied) {
             if let Ok(room_id) = room.parse() {
@@ -386,10 +435,34 @@ impl AccountRoomHistory {
         }
     }
 
-    /// Forget this account in the shared budget (session teardown).
+    /// No room of this account is displayed any more.
+    pub(crate) fn clear_foreground(&self) {
+        if let Some((account, _)) = &self.account {
+            self.budget.clear_foreground(account);
+        }
+    }
+
+    /// This account left or declined `room_id`: it leaves the budget now.
+    pub(crate) fn forget_room(&self, room_id: &str) {
+        if let Some((account, _)) = &self.account {
+            self.budget
+                .forget_room(&TimelineKey::room(account.clone(), room_id));
+        }
+    }
+
+    /// Test-only: own `account` in the budget without a client (no SDK
+    /// worker; the budget wiring is observable through [`Self::budget`]).
+    #[cfg(test)]
+    pub(crate) fn bind_account_for_testing(&mut self, account: AccountKey) {
+        let owner = self.budget.claim_account(&account);
+        self.account = Some((account, owner));
+    }
+
+    /// Forget this account in the shared budget (session teardown), unless a
+    /// newer binding of the same account (a replacement session) owns it now.
     pub(crate) fn forget_account(&mut self) {
-        if let Some(account) = self.account.take() {
-            self.budget.forget_account(&account);
+        if let Some((account, owner)) = self.account.take() {
+            self.budget.forget_account_owned(&account, owner);
         }
         self.applied.clear();
     }

@@ -801,6 +801,8 @@ impl TimelineManagerActor {
         }
         record_residency_intent("membership", "accepted", changed, 0);
         for room_id in &left_room_ids {
+            // #2614: a room left by sync leaves the history budget too.
+            self.room_history.forget_room(room_id.as_str());
             self.quiesce_left_room_timelines(room_id).await;
         }
         self.reconcile_subscriptions(SubscriptionReconcileTrigger::Membership)
@@ -819,14 +821,7 @@ impl TimelineManagerActor {
             .insert(room_id.clone(), RoomLeaveState::PendingLeftObservation);
         self.session_subscribed_rooms.remove(&room_id);
         // #2614: a left or declined room leaves the history budget now.
-        if let Some(session) = &self.session {
-            self.room_history
-                .budget()
-                .forget_room(&koushi_protocol::ids::TimelineKey::room(
-                    koushi_protocol::ids::AccountKey(session.info.user_id.clone()),
-                    room_id.as_str(),
-                ));
-        }
+        self.room_history.forget_room(room_id.as_str());
         record_residency_intent("room_left", cause.token(), 0, 1);
         self.quiesce_left_room_timelines(&room_id).await;
         self.reconcile_subscriptions(SubscriptionReconcileTrigger::RoomLeft)

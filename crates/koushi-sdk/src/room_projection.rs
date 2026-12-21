@@ -3200,9 +3200,7 @@ async fn matrix_room_latest_remote_event_projection(
                 .await;
         (timeline_event, content.clone(), content)
     } else if let Some(relation_event_id) = replacement_target.flatten() {
-        let Some(original_event) =
-            matrix_room_event_in_memory_by_id(room, &relation_event_id).await
-        else {
+        let Some(original_event) = matrix_room_event_by_id(room, &relation_event_id).await else {
             return (None, cached_conversation_activity);
         };
         if matrix_timeline_event_is_redacted(&original_event) {
@@ -3355,7 +3353,7 @@ async fn matrix_room_latest_remote_event_projection(
     )
 }
 
-async fn matrix_room_event_in_memory_by_id(
+async fn matrix_room_event_by_id(
     room: &matrix_sdk::Room,
     event_id: &str,
 ) -> Option<matrix_sdk::deserialized_responses::TimelineEvent> {
@@ -3365,16 +3363,10 @@ async fn matrix_room_event_in_memory_by_id(
         .room(room.room_id())
         .await
         .ok()?;
-    event_cache
-        .rfind_map_event_in_memory_by(|event| {
-            event
-                .event_id()
-                .is_some_and(|candidate| candidate.as_str() == event_id)
-                .then(|| event.clone())
-        })
-        .await
-        .ok()
-        .flatten()
+    // #2614: store-aware, so an unloaded (never-opened or evicted) room
+    // still resolves the edited original from its persisted history.
+    let event_id = matrix_sdk::ruma::EventId::parse(event_id).ok()?;
+    event_cache.find_event(&event_id).await.ok().flatten()
 }
 
 fn matrix_local_latest_event_relation_type(
@@ -3522,6 +3514,9 @@ fn matrix_timeline_event_is_redacted(
     }
 }
 
+/// Stored chunks the cached-activity lookup may read on an unloaded room.
+const CACHED_ACTIVITY_MAX_STORED_CHUNKS: usize = 2;
+
 async fn matrix_room_cached_conversation_activity(
     room: &matrix_sdk::Room,
 ) -> Option<MatrixConversationActivity> {
@@ -3531,8 +3526,13 @@ async fn matrix_room_cached_conversation_activity(
         .room(room.room_id())
         .await
         .ok()?;
+    // #2614: an unloaded room keeps nothing in memory; read its persisted
+    // tail transiently (a bounded number of stored chunks, never resident).
     event_cache
-        .rfind_map_event_in_memory_by(matrix_conversation_activity_from_timeline_event)
+        .rfind_map_event_with_store_by(
+            CACHED_ACTIVITY_MAX_STORED_CHUNKS,
+            matrix_conversation_activity_from_timeline_event,
+        )
         .await
         .ok()
         .flatten()
