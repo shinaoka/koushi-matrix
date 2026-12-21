@@ -74,6 +74,7 @@ const buildCommand = [
   "build",
   "--bundles",
   "app,dmg",
+  ...(webviewRecreateEnabled() ? ["--features", "webview-recreate"] : []),
   "--config",
   JSON.stringify(buildConfig)
 ];
@@ -221,6 +222,18 @@ function listDmgArtifacts() {
     .filter((file) => file.endsWith(".dmg"))
     .sort()
     .map((file) => join(dmgDir, file));
+}
+
+/**
+ * #2626: the experimental Recreate WebView diagnostic (and the Tauri
+ * multiwebview embedding it needs) ships only in pre-release builds, where it
+ * is still off until the user opts in. A stable version never gets it.
+ * `KOUSHI_WEBVIEW_RECREATE=0` leaves it out of a pre-release build too.
+ */
+function webviewRecreateEnabled() {
+  if (process.env.KOUSHI_WEBVIEW_RECREATE === "0") return false;
+  const { version } = JSON.parse(readFileSync(join(desktopDir, "package.json"), "utf8"));
+  return /^\d+\.\d+\.\d+-/.test(version);
 }
 
 function macOSBundleVersion() {

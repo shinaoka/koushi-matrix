@@ -1,4 +1,6 @@
 import { trackScroller } from "../domain/scrollerDiagnostics";
+import { webviewRecreateBoot } from "../backend/webviewRecreatePort";
+import { viewportRestorePathFromReentry } from "../domain/webviewRecreate";
 import { observeSettledReplyEnds } from "./timeline/settledReplyVisibility";
 import { useAppStore } from "../domain/appStore";
 import { canRetrySend, isUnsentForDisplay } from "./timeline/sendStateNeeds";
@@ -3704,6 +3706,8 @@ export const TimelineView = memo(function TimelineView({
         return;
       }
       roomReentryDiagnosticKeyRef.current = initialLiveEdgeScrollKey;
+      // #2626: a recreated renderer stays hidden until this first decision.
+      webviewRecreateBoot.timelineRestored(viewportRestorePathFromReentry(path));
       emitDiagnosticLog(
         "timeline.scroll",
         `stage=room_reentry_restore session_mode=${roomReentrySessionModeRef.current} ` +

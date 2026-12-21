@@ -43,6 +43,15 @@ import {
   type ComposerDraftOperationCapture,
   type ComposerDraftScope
 } from "./domain/composerDraftLifecycle";
+import {
+  createWebviewRecreateRequester,
+  serializeViewportMemory,
+  type WebviewRecreateHandoff,
+  type WebviewRecreateReadiness
+} from "./domain/webviewRecreate";
+import { webviewRecreateBoot, webviewRecreatePort } from "./backend/webviewRecreatePort";
+import { WebviewRecreateSection } from "./components/WebviewRecreateSection";
+import { timelineViewportSessionMemory } from "./components/timeline/TimelineViewportAnchors";
 import type {
   AdvisoryDirectMessageSettlement,
   ComposerDocument,
@@ -1513,6 +1522,41 @@ function AccountContent({
   if (submissionRegistryRef.current === null) {
     submissionRegistryRef.current = createComposerSubmissionControllerRegistry();
   }
+  const requestWebviewRecreate = useMemo(
+    () => createWebviewRecreateRequester(webviewRecreatePort),
+    []
+  );
+  /** #2626: Core keeps drafts, uploads and the outbox; only unsettled work defers. */
+  function webviewRecreateReadiness(): WebviewRecreateReadiness {
+    const timeline = snapshot?.state.ui.timeline;
+    const thread = snapshot?.state.ui.thread;
+    return {
+      ready: snapshot !== null && snapshot !== undefined,
+      draftPersistencePending:
+        composerDraftLifecycleRegistryRef.current!.hasPendingPersistence(),
+      sendInFlight: submissionRegistryRef.current?.hasActive() ?? false,
+      attachmentStaging:
+        (timeline?.staged_uploads.length ?? 0) > 0 ||
+        (thread?.kind === "open" && (thread.staged_uploads?.length ?? 0) > 0)
+    };
+  }
+  function captureWebviewRecreateHandoff(): WebviewRecreateHandoff {
+    const thread = snapshot?.state.ui.thread;
+    return {
+      accountTabId,
+      roomId: snapshot?.state.ui.timeline.room_id ?? null,
+      threadRootEventId: thread?.kind === "open" ? thread.root_event_id : null,
+      viewport: serializeViewportMemory(timelineViewportSessionMemory)
+    };
+  }
+  const webviewRecreateSection = isTauriRuntime() ? (
+    <WebviewRecreateSection
+      port={webviewRecreatePort}
+      onRecreate={() =>
+        requestWebviewRecreate(webviewRecreateReadiness(), captureWebviewRecreateHandoff)
+      }
+    />
+  ) : undefined;
   function retireComposerRendererGeneration(): void {
     clearAllComposerDraftPersistTimers();
     composerDraftLifecycleRegistryRef.current!.revokeRendererGeneration();
@@ -2864,12 +2908,24 @@ function AccountContent({
       })
     );
     setIsBusy(true);
+    // #2626: a renderer that replaced a recreated WebView catches up through
+    // the snapshot + timeline replay path, like a detected gap.
+    const loadInitialSnapshot = () =>
+      webviewRecreateBoot.pending()
+        ? api.resyncSnapshot(accountTabId ?? undefined)
+        : api.getSnapshot(accountTabId ?? undefined);
     const initialSnapshot = isTauriRuntime()
-      ? listenerReady.then(() => api.getSnapshot(accountTabId ?? undefined))
-      : api.getSnapshot(accountTabId ?? undefined);
+      ? listenerReady.then(loadInitialSnapshot)
+      : loadInitialSnapshot();
     void initialSnapshot
       .then((snapshot) => {
-        if (!disposed) stateUpdates.initialize(snapshot);
+        if (disposed) return;
+        stateUpdates.initialize(snapshot);
+        const thread = snapshot.state.ui.thread;
+        webviewRecreateBoot.snapshotApplied({
+          roomId: snapshot.state.ui.timeline.room_id,
+          threadRootEventId: thread?.kind === "open" ? thread.root_event_id : null
+        });
       })
       .catch(() => {
         if (!disposed) stateUpdates.recoverInitial();
@@ -8128,6 +8184,7 @@ function AccountContent({
             report={diagnosticSample ? diagnosticReportFor(snapshot, diagnosticSample) : null}
             onClose={closeDiagnostics}
             onSaveReport={isTauriRuntime() ? saveDiagnosticsReport : undefined}
+            experimentalSection={webviewRecreateSection}
           />
         ) : null}
       </>
@@ -9490,6 +9547,7 @@ function AccountContent({
           report={diagnosticSample ? diagnosticReportFor(snapshot, diagnosticSample) : null}
           onClose={closeDiagnostics}
           onSaveReport={isTauriRuntime() ? saveDiagnosticsReport : undefined}
+          experimentalSection={webviewRecreateSection}
         />
       ) : null}
       </div>
