@@ -14,6 +14,13 @@ import type {
 } from "../domain/coreEvents";
 import type { ReplaceDisplayDemand } from "../domain/displayDemand";
 import { TimelineView, clearTimelineViewportSessionMemoryForTests } from "./TimelineView";
+import {
+  bodySpoilerRevealScope,
+  collectDisplaySlots,
+  pruneRevealedSpoilers,
+  quoteSpoilerRevealScope,
+  recordRevealedSpoiler
+} from "./timeline/displayDemandSlots";
 import { fakePort } from "./timeline/fakeDisplayDemandPort.testSupport";
 import { KEY, baseTransport, message, mockTimelineRects } from "./timelineViewTestSupport";
 
@@ -427,5 +434,73 @@ describe("#2617 stale timeline spoiler reveals after edit or row exit (#2605 AC5
     expect(view.latestEmojiSlots()).toEqual([
       { slot: "body:0", source: `emoji:${OLD_EMOJI_MXC}` }
     ]);
+  });
+});
+
+describe("#2617 scoped spoiler helpers (collectDisplaySlots / pruneRevealedSpoilers)", () => {
+  it("ignores stale bodyScope and quoteScope entries directly in collectDisplaySlots", () => {
+    const original = spoilerEmojiMessage(TARGET_EVENT, "v1", OLD_EMOJI_MXC, {
+      isEdited: false,
+      quoteHtml: `q1 <span data-mx-spoiler><img data-mx-emoticon src="${QUOTE_OLD_EMOJI_MXC}" alt=":q1:"></span>`
+    });
+    let revealed = recordRevealedSpoiler(
+      new Map(),
+      TARGET_EVENT,
+      "body",
+      "formatted:1",
+      bodySpoilerRevealScope(original)
+    );
+    revealed = recordRevealedSpoiler(
+      revealed,
+      TARGET_EVENT,
+      "quote",
+      "formatted:quote.1",
+      quoteSpoilerRevealScope(original)
+    );
+
+    expect(
+      collectDisplaySlots([{ item: original }], null, false, {}, null, {
+        revealedSpoilersByRow: revealed
+      }).map((slot) => `${slot.slot}:${slot.sourceEventId}`)
+    ).toEqual([
+      `body:0:emoji:${OLD_EMOJI_MXC}`,
+      `quote:emoji:0:emoji:${QUOTE_OLD_EMOJI_MXC}`
+    ]);
+
+    const editedBoth = spoilerEmojiMessage(TARGET_EVENT, "v2", NEW_EMOJI_MXC, {
+      isEdited: true,
+      quoteHtml: `q2 <span data-mx-spoiler><img data-mx-emoticon src="${QUOTE_NEW_EMOJI_MXC}" alt=":q2:"></span>`
+    });
+    expect(
+      collectDisplaySlots([{ item: editedBoth }], null, false, {}, null, {
+        revealedSpoilersByRow: revealed
+      })
+    ).toEqual([]);
+  });
+
+  it("prunes exited, redacted, and scope-changed rows while preserving unchanged references", () => {
+    const item = spoilerEmojiMessage(TARGET_EVENT, "v1", OLD_EMOJI_MXC);
+    const revealed = recordRevealedSpoiler(
+      new Map(),
+      TARGET_EVENT,
+      "body",
+      "formatted:1",
+      bodySpoilerRevealScope(item)
+    );
+
+    // Unchanged mounted row -> returns exact same Map reference.
+    expect(pruneRevealedSpoilers(revealed, [{ item }])).toBe(revealed);
+
+    // Edited row -> pruned.
+    const edited = spoilerEmojiMessage(TARGET_EVENT, "v2", NEW_EMOJI_MXC, { isEdited: true });
+    expect(pruneRevealedSpoilers(revealed, [{ item: edited }]).size).toBe(0);
+
+    // Redacted row -> pruned.
+    expect(
+      pruneRevealedSpoilers(revealed, [{ item: { ...item, is_redacted: true } }]).size
+    ).toBe(0);
+
+    // Exited row -> pruned.
+    expect(pruneRevealedSpoilers(revealed, []).size).toBe(0);
   });
 });

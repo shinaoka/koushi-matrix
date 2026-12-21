@@ -117,6 +117,12 @@ import { formatMessageTimestamp } from "./messageTimestamp";
 import { ReceiptReaders } from "./ReceiptReaders";
 import { ReactionSenders, type ReactionSenderProfile } from "./ReactionSenders";
 import { TimelineMediaAttachment } from "./TimelineMedia";
+import {
+  bodySpoilerRevealScope,
+  displayRowIdentity,
+  quoteSpoilerRevealScope,
+  type SpoilerRevealRegion
+} from "./displayDemandSlots";
 import { mediaViewerEntryFromMedia, type MediaViewerEntry } from "../mediaViewer";
 import {
   messageBodyAttributes,
@@ -448,7 +454,12 @@ function TimelineItemRowView({
   onForwardMessage?: TimelineRowActionHandlers["onForwardMessage"];
   displayActive?: boolean;
   displayMedia?: Record<string, TimelineMediaDownloadState>;
-  onSpoilerRevealed?: (rowIdentity: string, spoilerKey: string) => void;
+  onSpoilerRevealed?: (
+    rowIdentity: string,
+    region: SpoilerRevealRegion,
+    spoilerKey: string,
+    scope: string | undefined
+  ) => void;
   onLoadLinkPreviews?: TimelineRowActionHandlers["onLoadLinkPreviews"];
   onHideLinkPreview?: TimelineRowActionHandlers["onHideLinkPreview"];
   onCopyText?: TimelineRowActionHandlers["onCopyText"];
@@ -586,25 +597,29 @@ function TimelineItemRowView({
   const [isForwardMenuOpen, setForwardMenuOpen] = useState(false);
   const forwardMenuItemRef = useRef<HTMLDivElement>(null);
   const forwardMenuListRef = useRef<HTMLDivElement>(null);
-  const rawSpoilerState = useSpoilerReveal(item.is_edited
-    ? JSON.stringify([item.body, item.formatted?.html, item.spoiler_spans])
-    : undefined);
-  const spoilerState = useMemo(
+  const bodySpoilerScope = bodySpoilerRevealScope(item);
+  const quoteSpoilerScope = quoteSpoilerRevealScope(item);
+  const rawBodySpoilerState = useSpoilerReveal(bodySpoilerScope);
+  const rawQuoteSpoilerState = useSpoilerReveal(quoteSpoilerScope);
+  const bodySpoilerState = useMemo(
     () => ({
-      revealed: rawSpoilerState.revealed,
+      revealed: rawBodySpoilerState.revealed,
       reveal: (key: string) => {
-        rawSpoilerState.reveal(key);
-        if (onSpoilerRevealed) {
-          const identity = "Event" in item.id
-            ? item.id.Event.event_id
-            : "Transaction" in item.id
-              ? `txn:${item.id.Transaction.transaction_id}`
-              : `syn:${item.id.Synthetic.synthetic_id}`;
-          onSpoilerRevealed(identity, key);
-        }
+        rawBodySpoilerState.reveal(key);
+        onSpoilerRevealed?.(displayRowIdentity(item.id), "body", key, bodySpoilerScope);
       }
     }),
-    [item.id, onSpoilerRevealed, rawSpoilerState]
+    [bodySpoilerScope, item.id, onSpoilerRevealed, rawBodySpoilerState]
+  );
+  const quoteSpoilerState = useMemo(
+    () => ({
+      revealed: rawQuoteSpoilerState.revealed,
+      reveal: (key: string) => {
+        rawQuoteSpoilerState.reveal(key);
+        onSpoilerRevealed?.(displayRowIdentity(item.id), "quote", key, quoteSpoilerScope);
+      }
+    }),
+    [item.id, onSpoilerRevealed, quoteSpoilerScope, rawQuoteSpoilerState]
   );
   const reactionTriggerRef = useRef<HTMLButtonElement>(null);
   // #2111: the fixed list of everyone who reacted with one key. A tooltip
@@ -1131,7 +1146,7 @@ function TimelineItemRowView({
   const messageBodyContent = renderMessageBody(item, noticeBody, {
     codeBlockWrap,
     onCopyText,
-    spoilerState,
+    spoilerState: bodySpoilerState,
     highlightRanges: searchHighlights,
     profileUsers: mentionProfileUsers,
     onOpenMatrixTarget,
@@ -1231,7 +1246,7 @@ function TimelineItemRowView({
                   codeBlockWrap,
                   onCopyText,
                   [],
-                  spoilerState,
+                  quoteSpoilerState,
                   onOpenMatrixTarget,
                   // #1328: a quote previews the quoted message, so it pills that
                   // message's mentions instead of rendering bare matrix.to links.

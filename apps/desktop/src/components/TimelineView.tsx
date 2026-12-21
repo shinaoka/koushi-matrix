@@ -76,7 +76,14 @@ import {
   DisplayDemandViewClient
 } from "./timeline/displayDemandClient";
 import { VisibleRequests } from "./timeline/visibleRequests";
-import { collectDisplaySlots, displayRowIdentity } from "./timeline/displayDemandSlots";
+import {
+  collectDisplaySlots,
+  displayRowIdentity,
+  pruneRevealedSpoilers,
+  recordRevealedSpoiler,
+  type ScopedRevealedSpoilers,
+  type SpoilerRevealRegion
+} from "./timeline/displayDemandSlots";
 import {
   buildTimelineHeightModel, calculateTimelineVirtualRange,
   EMPTY_TIMELINE_RANGE, FOCUSED_TARGET_PLACEMENT_ATTEMPTS,
@@ -393,6 +400,7 @@ type TimelineBackfillMetrics = {
 const EMPTY_STRINGS: string[] = [];
 const NO_EXPANDED_NOTICE_GROUPS: ReadonlySet<string> = new Set();
 const EMPTY_TEXT_RANGES: TextRange[] = [];
+const EMPTY_REVEALED_SPOILERS: ReadonlyMap<string, ScopedRevealedSpoilers> = new Map();
 const EMPTY_RECEIPTS: LiveReadReceipt[] = [];
 const EMPTY_DISPLAY_IDS: ReadonlySet<string> = new Set();
 const EMPTY_PROFILE_USERS: Record<string, UserProfile> = {};
@@ -2872,20 +2880,40 @@ export const TimelineView = memo(function TimelineView({
   const gifPickerEnabled = useAppStore(
     (s) => s.snapshot?.state.domain.settings?.values.gif_picker?.enabled ?? true
   );
-  const [revealedSpoilersByRow, setRevealedSpoilersByRow] = useState<
-    ReadonlyMap<string, ReadonlySet<string>>
-  >(() => new Map());
-  const onRowSpoilerRevealed = useCallback((rowIdentity: string, spoilerKey: string) => {
-    setRevealedSpoilersByRow((prev) => {
-      const existing = prev.get(rowIdentity);
-      if (existing?.has(spoilerKey)) return prev;
-      const next = new Map(prev);
-      const nextSet = new Set(existing);
-      nextSet.add(spoilerKey);
-      next.set(rowIdentity, nextSet);
-      return next;
-    });
-  }, []);
+  const [revealedSpoilersState, setRevealedSpoilersState] = useState<{
+    timelineKeyHash: string;
+    rows: ReadonlyMap<string, ScopedRevealedSpoilers>;
+  }>(() => ({ timelineKeyHash, rows: EMPTY_REVEALED_SPOILERS }));
+  const activeRevealedSpoilers = useMemo(() => {
+    if (revealedSpoilersState.timelineKeyHash !== timelineKeyHash) {
+      return EMPTY_REVEALED_SPOILERS;
+    }
+    return pruneRevealedSpoilers(revealedSpoilersState.rows, virtualWindow.items);
+  }, [revealedSpoilersState, timelineKeyHash, virtualWindow.items]);
+  if (
+    revealedSpoilersState.timelineKeyHash !== timelineKeyHash ||
+    activeRevealedSpoilers !== revealedSpoilersState.rows
+  ) {
+    setRevealedSpoilersState({ timelineKeyHash, rows: activeRevealedSpoilers });
+  }
+  const onRowSpoilerRevealed = useCallback(
+    (
+      rowIdentity: string,
+      region: SpoilerRevealRegion,
+      spoilerKey: string,
+      scope: string | undefined
+    ) => {
+      const activeKeyHash = timelineKeyHashRef.current;
+      setRevealedSpoilersState((prev) => {
+        const base =
+          prev.timelineKeyHash === activeKeyHash ? prev.rows : EMPTY_REVEALED_SPOILERS;
+        const nextRows = recordRevealedSpoiler(base, rowIdentity, region, spoilerKey, scope);
+        if (prev.timelineKeyHash === activeKeyHash && nextRows === prev.rows) return prev;
+        return { timelineKeyHash: activeKeyHash, rows: nextRows };
+      });
+    },
+    []
+  );
   // Every automatic resource of a measured row leaves with that row.
   const displaySlots = useMemo(
     () =>
@@ -2895,16 +2923,16 @@ export const TimelineView = memo(function TimelineView({
         enableAvatarThumbnailDownloads,
         profileUsers,
         scopedReceiptsByEvent,
-        { gifPickerEnabled, revealedSpoilersByRow, editingRowIds }
+        { gifPickerEnabled, revealedSpoilersByRow: activeRevealedSpoilers, editingRowIds }
       ),
     [
+      activeRevealedSpoilers,
       composerQuote,
       displayRows,
       editingRowIds,
       enableAvatarThumbnailDownloads,
       gifPickerEnabled,
       profileUsers,
-      revealedSpoilersByRow,
       scopedReceiptsByEvent
     ]
   );
