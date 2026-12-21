@@ -8,9 +8,9 @@ use super::{
     desktop_menu_action_id, desktop_menu_items, set_recreate_webview_enabled_in,
 };
 use crate::webview_recreate::{
-    BeginRejection, DeferReason, MAX_HANDOFF_BYTES, RecreateMenuSink, RendererCompletion,
-    RendererHandoff, SwapHost, SwapOutcome, ViewportRestore, WebviewRecreateCoordinator,
-    apply_swap_outcome, sync_menu_state,
+    BeginRejection, DeferReason, MAX_HANDOFF_BYTES, NoopMenuSink, RecoveryLabels, RecreateMenuSink,
+    RendererCompletion, RendererHandoff, SwapHost, SwapOutcome, ViewportRestore,
+    WebviewRecreateCoordinator, apply_swap_outcome, request_handoff, sync_menu_state,
 };
 
 #[cfg(target_os = "macos")]
@@ -114,13 +114,16 @@ impl MenuEntry for FakeMenuEntry {
 #[derive(Debug, PartialEq, Eq)]
 enum MenuBridgeEvent {
     MenuEnabled(bool),
-    NotifyFailedBeforeTeardown(u64),
+    NotifyAttemptEnded(u64),
 }
 
 struct FakeMenuBar {
     recreate_enabled: Rc<Cell<bool>>,
     entries: Vec<FakeMenuEntry>,
     events: RefCell<Vec<MenuBridgeEvent>>,
+    /// Mirrors the surviving renderer's in-flight latch for the attempt it is
+    /// answering. Only `attemptEnded` clears it.
+    renderer_latch: Cell<Option<u64>>,
 }
 
 impl FakeMenuBar {
@@ -141,11 +144,20 @@ impl FakeMenuBar {
             recreate_enabled,
             entries,
             events: RefCell::new(Vec::new()),
+            renderer_latch: Cell::new(None),
         }
     }
 
     fn is_enabled(&self) -> bool {
         self.recreate_enabled.get()
+    }
+
+    fn set_renderer_latch(&self, attempt: u64) {
+        self.renderer_latch.set(Some(attempt));
+    }
+
+    fn renderer_latch(&self) -> Option<u64> {
+        self.renderer_latch.get()
     }
 
     fn take_events(&self) -> Vec<MenuBridgeEvent> {
@@ -155,6 +167,13 @@ impl FakeMenuBar {
 
 impl RecreateMenuSink for FakeMenuBar {
     fn set_recreate_webview_enabled(&self, enabled: bool) {
+        if enabled {
+            assert_eq!(
+                self.renderer_latch.get(),
+                None,
+                "menu re-enabled before the surviving renderer cleared its latch"
+            );
+        }
         assert!(set_recreate_webview_enabled_in(
             self.entries.clone(),
             enabled
@@ -165,9 +184,12 @@ impl RecreateMenuSink for FakeMenuBar {
     }
 
     fn notify_attempt_ended(&self, attempt: u64) {
+        if self.renderer_latch.get() == Some(attempt) {
+            self.renderer_latch.set(None);
+        }
         self.events
             .borrow_mut()
-            .push(MenuBridgeEvent::NotifyFailedBeforeTeardown(attempt));
+            .push(MenuBridgeEvent::NotifyAttemptEnded(attempt));
     }
 }
 
@@ -208,7 +230,11 @@ fn sync_menu_disables_recreate_item_during_attempts_and_reenables_when_idle() {
     let attempt = coordinator.claim().unwrap();
     sync_menu_state(&menu, &coordinator);
     assert!(!menu.is_enabled());
-    assert!(coordinator.record_deferred(attempt, DeferReason::DraftPersistencePending));
+    assert!(coordinator.record_deferred(
+        &NoopMenuSink,
+        attempt,
+        DeferReason::DraftPersistencePending
+    ));
     sync_menu_state(&menu, &coordinator);
     assert!(menu.is_enabled());
 
@@ -221,7 +247,7 @@ fn sync_menu_disables_recreate_item_during_attempts_and_reenables_when_idle() {
         ..RendererHandoff::default()
     };
     assert_eq!(
-        coordinator.begin(attempt, oversized),
+        coordinator.begin(&NoopMenuSink, attempt, oversized),
         Err(BeginRejection::HandoffTooLarge)
     );
     sync_menu_state(&menu, &coordinator);
@@ -232,13 +258,13 @@ fn sync_menu_disables_recreate_item_during_attempts_and_reenables_when_idle() {
     sync_menu_state(&menu, &coordinator);
     assert!(!menu.is_enabled());
     assert_eq!(
-        coordinator.begin(attempt, RendererHandoff::default()),
+        coordinator.begin(&NoopMenuSink, attempt, RendererHandoff::default()),
         Ok(attempt)
     );
     sync_menu_state(&menu, &coordinator);
     assert!(!menu.is_enabled());
     assert_eq!(
-        coordinator.run_swap(attempt, &host),
+        coordinator.run_swap(&NoopMenuSink, attempt, &host),
         SwapOutcome::Created { attempt }
     );
     sync_menu_state(&menu, &coordinator);
@@ -252,11 +278,11 @@ fn sync_menu_disables_recreate_item_during_attempts_and_reenables_when_idle() {
     host.create_err.set(Some("create_failed"));
     let attempt = coordinator.claim().unwrap();
     assert_eq!(
-        coordinator.begin(attempt, RendererHandoff::default()),
+        coordinator.begin(&NoopMenuSink, attempt, RendererHandoff::default()),
         Ok(attempt)
     );
     assert_eq!(
-        coordinator.run_swap(attempt, &host),
+        coordinator.run_swap(&NoopMenuSink, attempt, &host),
         SwapOutcome::FailedAfterTeardown
     );
     sync_menu_state(&menu, &coordinator);
@@ -303,23 +329,23 @@ fn retire_failure_notifies_surviving_renderer_before_reenabling_and_admits_retry
     sync_menu_state(&menu, &coordinator);
     assert!(!menu.is_enabled());
     assert_eq!(
-        coordinator.begin(first, RendererHandoff::default()),
+        coordinator.begin(&menu, first, RendererHandoff::default()),
         Ok(first)
     );
     menu.take_events();
 
-    let outcome = coordinator.run_swap(first, &host);
+    let outcome = coordinator.run_swap(&menu, first, &host);
     assert_eq!(
         outcome,
         SwapOutcome::FailedBeforeTeardown { attempt: first }
     );
-    apply_swap_outcome(&menu, &coordinator, outcome);
+    apply_swap_outcome(&menu, &coordinator);
 
     // Surviving renderer is notified BEFORE the menu item is re-enabled.
     assert_eq!(
         menu.take_events(),
         vec![
-            MenuBridgeEvent::NotifyFailedBeforeTeardown(first),
+            MenuBridgeEvent::NotifyAttemptEnded(first),
             MenuBridgeEvent::MenuEnabled(true),
         ]
     );
@@ -333,15 +359,89 @@ fn retire_failure_notifies_surviving_renderer_before_reenabling_and_admits_retry
     sync_menu_state(&menu, &coordinator);
     assert!(!menu.is_enabled());
     assert_eq!(
-        coordinator.begin(second, RendererHandoff::default()),
+        coordinator.begin(&menu, second, RendererHandoff::default()),
         Ok(second)
     );
-    let second_outcome = coordinator.run_swap(second, &host);
+    let second_outcome = coordinator.run_swap(&menu, second, &host);
     assert_eq!(second_outcome, SwapOutcome::Created { attempt: second });
-    apply_swap_outcome(&menu, &coordinator, second_outcome);
+    apply_swap_outcome(&menu, &coordinator);
     assert!(!menu.is_enabled());
     assert!(coordinator.take_handoff().is_some());
     assert!(coordinator.complete(completion));
     sync_menu_state(&menu, &coordinator);
+    assert!(menu.is_enabled());
+}
+
+#[test]
+fn oversized_handoff_rejection_clears_the_renderer_latch_before_reenabling() {
+    let coordinator = WebviewRecreateCoordinator::new(true);
+    let menu = FakeMenuBar::with_recreate_item();
+    let oversized = RendererHandoff {
+        viewport: serde_json::Value::String("x".repeat(MAX_HANDOFF_BYTES + 1)),
+        ..RendererHandoff::default()
+    };
+
+    // First pick is claimed and the menu is disabled while the renderer answers
+    // it. Its reply is still pending: the in-flight latch is held for attempt 1.
+    let first = coordinator.claim().unwrap();
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    menu.set_renderer_latch(first);
+    menu.take_events();
+
+    // Command rejection path (`request_webview_recreate` with an oversized
+    // handoff): the surviving renderer must receive attemptEnded and clear its
+    // latch before the menu item is re-enabled for the next pick.
+    assert_eq!(
+        request_handoff(
+            &menu,
+            &coordinator,
+            first,
+            oversized,
+            RecoveryLabels::default()
+        ),
+        Err(BeginRejection::HandoffTooLarge)
+    );
+    assert_eq!(
+        menu.take_events(),
+        vec![
+            MenuBridgeEvent::NotifyAttemptEnded(first),
+            MenuBridgeEvent::MenuEnabled(true),
+        ]
+    );
+    assert_eq!(menu.renderer_latch(), None);
+    assert!(menu.is_enabled());
+
+    // The next pick is answered immediately rather than as busy.
+    let second = coordinator
+        .claim()
+        .expect("next attempt claims immediately");
+    assert_eq!(second, first + 1);
+}
+
+#[test]
+fn prepare_timeout_clears_the_renderer_latch_before_reenabling() {
+    let coordinator = WebviewRecreateCoordinator::new(true);
+    let menu = FakeMenuBar::with_recreate_item();
+
+    let first = coordinator.claim().unwrap();
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    menu.set_renderer_latch(first);
+    menu.take_events();
+
+    // A menu sync from a late request right after the timeout releases the
+    // claim must not re-enable the item before the notification is emitted.
+    assert!(coordinator.expire_prepare(&menu, first));
+    sync_menu_state(&menu, &coordinator);
+
+    assert_eq!(
+        menu.take_events(),
+        vec![
+            MenuBridgeEvent::NotifyAttemptEnded(first),
+            MenuBridgeEvent::MenuEnabled(true),
+        ]
+    );
+    assert_eq!(menu.renderer_latch(), None);
     assert!(menu.is_enabled());
 }

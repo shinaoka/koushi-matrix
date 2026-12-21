@@ -75,7 +75,7 @@ fn coordinator() -> WebviewRecreateCoordinator {
 fn pick_and_hand_over(coordinator: &WebviewRecreateCoordinator) -> u64 {
     let claimed = coordinator.claim().expect("menu pick claims");
     let attempt = coordinator
-        .begin(claimed, handoff())
+        .begin(&NoopMenuSink, claimed, handoff())
         .expect("handoff admitted");
     assert_eq!(claimed, attempt);
     attempt
@@ -98,7 +98,7 @@ fn success_hands_off_once_and_returns_to_idle() {
     let attempt = pick_and_hand_over(&coordinator);
     assert!(!coordinator.menu_enabled());
     assert_eq!(
-        coordinator.run_swap(attempt, &host),
+        coordinator.run_swap(&NoopMenuSink, attempt, &host),
         SwapOutcome::Created { attempt }
     );
     assert_eq!(coordinator.phase(), RecreatePhase::AwaitingRenderer);
@@ -119,7 +119,7 @@ fn unsupported_platforms_never_claim_and_keep_the_item_off() {
     assert!(!unsupported.menu_enabled());
     assert_eq!(unsupported.claim(), Err(BeginRejection::Unsupported));
     assert_eq!(
-        unsupported.begin(1, handoff()),
+        unsupported.begin(&NoopMenuSink, 1, handoff()),
         Err(BeginRejection::Unsupported)
     );
 }
@@ -128,7 +128,7 @@ fn unsupported_platforms_never_claim_and_keep_the_item_off() {
 fn a_handoff_without_a_menu_pick_is_refused() {
     let coordinator = coordinator();
     assert_eq!(
-        coordinator.begin(1, handoff()),
+        coordinator.begin(&NoopMenuSink, 1, handoff()),
         Err(BeginRejection::NotRequested)
     );
     assert_eq!(coordinator.phase(), RecreatePhase::Idle);
@@ -144,16 +144,22 @@ fn repeated_menu_picks_start_exactly_one_attempt() {
         assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
         assert!(!coordinator.menu_enabled());
     }
-    assert_eq!(coordinator.begin(attempt, handoff()), Ok(attempt));
     assert_eq!(
-        coordinator.begin(attempt, handoff()),
+        coordinator.begin(&NoopMenuSink, attempt, handoff()),
+        Ok(attempt)
+    );
+    assert_eq!(
+        coordinator.begin(&NoopMenuSink, attempt, handoff()),
         Err(BeginRejection::AlreadyRunning)
     );
     assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
-    coordinator.run_swap(attempt, &host);
+    coordinator.run_swap(&NoopMenuSink, attempt, &host);
     assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
     // A second swap for the same attempt is stale and creates nothing.
-    assert_eq!(coordinator.run_swap(attempt, &host), SwapOutcome::Stale);
+    assert_eq!(
+        coordinator.run_swap(&NoopMenuSink, attempt, &host),
+        SwapOutcome::Stale
+    );
     assert_eq!(host.created.get(), 1);
     coordinator.take_handoff();
     assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
@@ -166,28 +172,32 @@ fn repeated_menu_picks_start_exactly_one_attempt() {
 fn a_deferral_or_silent_renderer_releases_the_pick_without_teardown() {
     let coordinator = coordinator();
     let first = coordinator.claim().unwrap();
-    assert!(coordinator.record_deferred(first, DeferReason::DraftPersistencePending));
+    assert!(coordinator.record_deferred(
+        &NoopMenuSink,
+        first,
+        DeferReason::DraftPersistencePending
+    ));
     assert!(coordinator.menu_enabled());
     assert!(
-        !coordinator.record_deferred(first, DeferReason::SendInFlight),
+        !coordinator.record_deferred(&NoopMenuSink, first, DeferReason::SendInFlight),
         "nothing to defer"
     );
 
     let second = coordinator.claim().unwrap();
     assert!(
-        !coordinator.record_deferred(first, DeferReason::DraftPersistencePending),
+        !coordinator.record_deferred(&NoopMenuSink, first, DeferReason::DraftPersistencePending),
         "a stale deferral is ignored"
     );
     assert!(!coordinator.menu_enabled());
     assert!(
-        !coordinator.expire_prepare(first),
+        !coordinator.expire_prepare(&NoopMenuSink, first),
         "a stale timer is ignored"
     );
     assert!(!coordinator.menu_enabled());
-    assert!(coordinator.expire_prepare(second));
+    assert!(coordinator.expire_prepare(&NoopMenuSink, second));
     assert!(coordinator.menu_enabled());
     assert_eq!(
-        coordinator.begin(second, handoff()),
+        coordinator.begin(&NoopMenuSink, second, handoff()),
         Err(BeginRejection::NotRequested)
     );
 }
@@ -196,26 +206,29 @@ fn a_deferral_or_silent_renderer_releases_the_pick_without_teardown() {
 fn stale_attempt_handoff_is_rejected_without_disturbing_active_claim() {
     let coordinator = coordinator();
     let first = coordinator.claim().unwrap();
-    assert!(coordinator.expire_prepare(first));
+    assert!(coordinator.expire_prepare(&NoopMenuSink, first));
     let second = coordinator.claim().unwrap();
     assert_ne!(first, second);
 
     // Late handoff (even oversized) for the expired attempt cannot hijack or
     // release the newly claimed attempt.
     assert_eq!(
-        coordinator.begin(first, handoff()),
+        coordinator.begin(&NoopMenuSink, first, handoff()),
         Err(BeginRejection::StaleAttempt)
     );
     let mut large = handoff();
     large.viewport = serde_json::Value::String("x".repeat(MAX_HANDOFF_BYTES + 1));
     assert_eq!(
-        coordinator.begin(first, large),
+        coordinator.begin(&NoopMenuSink, first, large),
         Err(BeginRejection::StaleAttempt)
     );
     assert_eq!(coordinator.phase(), RecreatePhase::Preparing);
     assert!(!coordinator.menu_enabled());
 
-    assert_eq!(coordinator.begin(second, handoff()), Ok(second));
+    assert_eq!(
+        coordinator.begin(&NoopMenuSink, second, handoff()),
+        Ok(second)
+    );
     assert_eq!(coordinator.phase(), RecreatePhase::TearingDown);
 }
 
@@ -231,7 +244,7 @@ fn menu_action_payload_encodes_the_claimed_attempt() {
 fn the_prepare_timeout_does_not_cut_a_started_swap_short() {
     let coordinator = coordinator();
     let attempt = pick_and_hand_over(&coordinator);
-    assert!(!coordinator.expire_prepare(attempt));
+    assert!(!coordinator.expire_prepare(&NoopMenuSink, attempt));
     assert_eq!(coordinator.phase(), RecreatePhase::TearingDown);
 }
 
@@ -241,7 +254,7 @@ fn completion_requires_the_handoff_to_have_been_taken() {
     let host = FakeHost::with_one_webview();
     let attempt = pick_and_hand_over(&coordinator);
     assert!(!coordinator.complete(completion()), "not created yet");
-    coordinator.run_swap(attempt, &host);
+    coordinator.run_swap(&NoopMenuSink, attempt, &host);
     assert!(
         !coordinator.complete(completion()),
         "renderer has not started"
@@ -260,7 +273,7 @@ fn failure_before_teardown_keeps_the_old_webview_and_frees_the_action() {
         .push_back(Err("close_failed"));
     let attempt = pick_and_hand_over(&coordinator);
     assert_eq!(
-        coordinator.run_swap(attempt, &host),
+        coordinator.run_swap(&NoopMenuSink, attempt, &host),
         SwapOutcome::FailedBeforeTeardown { attempt }
     );
     assert_eq!(host.live_webviews.get(), 1, "old UI is still in place");
@@ -271,9 +284,9 @@ fn failure_before_teardown_keeps_the_old_webview_and_frees_the_action() {
     // The next attempt claims, hands over, and succeeds after the failure.
     let next = coordinator.claim().expect("the user may try again");
     assert_eq!(next, attempt + 1);
-    assert_eq!(coordinator.begin(next, handoff()), Ok(next));
+    assert_eq!(coordinator.begin(&NoopMenuSink, next, handoff()), Ok(next));
     assert_eq!(
-        coordinator.run_swap(next, &host),
+        coordinator.run_swap(&NoopMenuSink, next, &host),
         SwapOutcome::Created { attempt: next }
     );
     assert_eq!(coordinator.take_handoff(), Some(handoff()));
@@ -289,7 +302,7 @@ fn a_transient_create_failure_is_retried_once_immediately() {
         .push_back(Err("create_failed"));
     let attempt = pick_and_hand_over(&coordinator);
     assert_eq!(
-        coordinator.run_swap(attempt, &host),
+        coordinator.run_swap(&NoopMenuSink, attempt, &host),
         SwapOutcome::Created { attempt }
     );
     assert_eq!(host.live_webviews.get(), 1);
@@ -306,7 +319,7 @@ fn failure_after_teardown_blocks_new_attempts_until_retry_succeeds() {
     ]);
     let attempt = pick_and_hand_over(&coordinator);
     assert_eq!(
-        coordinator.run_swap(attempt, &host),
+        coordinator.run_swap(&NoopMenuSink, attempt, &host),
         SwapOutcome::FailedAfterTeardown
     );
     assert_eq!(host.live_webviews.get(), 0);
@@ -339,7 +352,7 @@ fn a_renderer_that_never_reports_is_expired() {
     let coordinator = coordinator();
     let host = FakeHost::with_one_webview();
     let attempt = pick_and_hand_over(&coordinator);
-    coordinator.run_swap(attempt, &host);
+    coordinator.run_swap(&NoopMenuSink, attempt, &host);
     assert!(
         !coordinator.expire_renderer(attempt + 1),
         "other attempts are ignored"
@@ -349,7 +362,7 @@ fn a_renderer_that_never_reports_is_expired() {
     assert_eq!(coordinator.take_handoff(), None);
     // A stale timer from an old attempt does not cut a later one short.
     let next = pick_and_hand_over(&coordinator);
-    coordinator.run_swap(next, &host);
+    coordinator.run_swap(&NoopMenuSink, next, &host);
     assert!(!coordinator.expire_renderer(attempt));
     assert_eq!(coordinator.phase(), RecreatePhase::AwaitingRenderer);
 }
@@ -362,7 +375,7 @@ fn repeated_resets_never_duplicate_webviews_or_handoffs() {
         let attempt = pick_and_hand_over(&coordinator);
         assert_eq!(attempt, round);
         assert_eq!(
-            coordinator.run_swap(attempt, &host),
+            coordinator.run_swap(&NoopMenuSink, attempt, &host),
             SwapOutcome::Created { attempt }
         );
         assert!(coordinator.take_handoff().is_some());
@@ -382,7 +395,7 @@ fn an_oversized_handoff_is_rejected_before_teardown() {
     let mut large = handoff();
     large.viewport = serde_json::Value::String("x".repeat(MAX_HANDOFF_BYTES + 1));
     assert_eq!(
-        coordinator.begin(attempt, large),
+        coordinator.begin(&NoopMenuSink, attempt, large),
         Err(BeginRejection::HandoffTooLarge)
     );
     assert_eq!(coordinator.phase(), RecreatePhase::Idle);

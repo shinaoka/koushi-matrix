@@ -9,19 +9,25 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 use crate::webview_recreate::{
-    BeginRejection, DeferReason, RecoveryLabels, RendererCompletion, RendererHandoff,
-    WebviewRecreateCoordinator,
+    BeginRejection, DeferReason, RecoveryLabels, RecreateMenuSink, RendererCompletion,
+    RendererHandoff, WebviewRecreateCoordinator, request_handoff, sync_menu_state,
 };
 
 pub(crate) type WebviewRecreateState = Arc<WebviewRecreateCoordinator>;
 
 #[cfg(target_os = "macos")]
-fn sync_menu(app: &AppHandle, state: &WebviewRecreateState) {
-    crate::webview_recreate::sync_menu(app, state);
+fn menu_sink(app: &AppHandle) -> &dyn RecreateMenuSink {
+    app
 }
 
 #[cfg(not(target_os = "macos"))]
-fn sync_menu(_app: &AppHandle, _state: &WebviewRecreateState) {}
+static NOOP_MENU_SINK: crate::webview_recreate::NoopMenuSink =
+    crate::webview_recreate::NoopMenuSink;
+
+#[cfg(not(target_os = "macos"))]
+fn menu_sink(_app: &AppHandle) -> &'static dyn RecreateMenuSink {
+    &NOOP_MENU_SINK
+}
 
 /// The renderer that received the menu pick cannot hand over safely now.
 /// `notice` is the localized explanation shown natively. Stale attempts are
@@ -34,28 +40,15 @@ pub fn record_webview_recreate_deferred(
     reason: DeferReason,
     notice: String,
 ) -> bool {
-    let released = state.record_deferred(attempt, reason);
+    let released = state.record_deferred(menu_sink(&app), attempt, reason);
     if released {
-        #[cfg(target_os = "macos")]
-        crate::webview_recreate::RecreateMenuSink::notify_attempt_ended(&app, attempt);
-        sync_menu(&app, state.inner());
+        sync_menu_state(menu_sink(&app), state.inner());
         #[cfg(target_os = "macos")]
         crate::webview_recreate::show_notice(&app, notice);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = notice;
     released
-}
-
-fn admit_request(
-    coordinator: &WebviewRecreateCoordinator,
-    attempt: u64,
-    handoff: RendererHandoff,
-    recovery: RecoveryLabels,
-) -> Result<u64, BeginRejection> {
-    let attempt = coordinator.begin(attempt, handoff)?;
-    coordinator.set_recovery_labels(recovery);
-    Ok(attempt)
 }
 
 /// Hand over the prepared state and schedule the swap. The reply reaches the
@@ -68,9 +61,7 @@ pub fn request_webview_recreate(
     handoff: RendererHandoff,
     recovery: RecoveryLabels,
 ) -> Result<u64, BeginRejection> {
-    let admitted = admit_request(state.inner(), attempt, handoff, recovery);
-    sync_menu(&app, state.inner());
-    let attempt = admitted?;
+    let attempt = request_handoff(menu_sink(&app), state.inner(), attempt, handoff, recovery)?;
     #[cfg(target_os = "macos")]
     crate::webview_recreate::spawn_swap(app, Arc::clone(state.inner()), attempt);
     Ok(attempt)
@@ -91,14 +82,14 @@ pub fn complete_webview_recreate(
     completion: RendererCompletion,
 ) -> bool {
     let completed = state.complete(completion);
-    sync_menu(&app, state.inner());
+    sync_menu_state(menu_sink(&app), state.inner());
     completed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::webview_recreate::MAX_HANDOFF_BYTES;
+    use crate::webview_recreate::{MAX_HANDOFF_BYTES, NoopMenuSink};
 
     fn labels(tag: &str) -> RecoveryLabels {
         RecoveryLabels {
@@ -115,9 +106,12 @@ mod tests {
         let original = labels("original");
         coordinator.set_recovery_labels(original.clone());
 
+        let sink = NoopMenuSink;
+
         // NotRequested leaves recovery labels untouched.
         assert_eq!(
-            admit_request(
+            request_handoff(
+                &sink,
                 &coordinator,
                 1,
                 RendererHandoff::default(),
@@ -129,10 +123,11 @@ mod tests {
 
         // StaleAttempt leaves recovery labels untouched.
         let first = coordinator.claim().unwrap();
-        assert!(coordinator.expire_prepare(first));
+        assert!(coordinator.expire_prepare(&sink, first));
         let second = coordinator.claim().unwrap();
         assert_eq!(
-            admit_request(
+            request_handoff(
+                &sink,
                 &coordinator,
                 first,
                 RendererHandoff::default(),
@@ -148,7 +143,7 @@ mod tests {
             ..RendererHandoff::default()
         };
         assert_eq!(
-            admit_request(&coordinator, second, oversized, labels("oversized")),
+            request_handoff(&sink, &coordinator, second, oversized, labels("oversized")),
             Err(BeginRejection::HandoffTooLarge)
         );
         assert_eq!(coordinator.recovery_labels(), Some(original));
@@ -157,7 +152,8 @@ mod tests {
         let third = coordinator.claim().unwrap();
         let accepted = labels("accepted");
         assert_eq!(
-            admit_request(
+            request_handoff(
+                &sink,
                 &coordinator,
                 third,
                 RendererHandoff::default(),
@@ -169,7 +165,8 @@ mod tests {
 
         // AlreadyRunning leaves the active attempt's recovery labels untouched.
         assert_eq!(
-            admit_request(
+            request_handoff(
+                &sink,
                 &coordinator,
                 third,
                 RendererHandoff::default(),

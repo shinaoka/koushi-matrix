@@ -223,6 +223,15 @@ pub(crate) trait RecreateMenuSink {
     fn notify_attempt_ended(&self, _attempt: u64) {}
 }
 
+/// Sink for builds and tests that have no native menu item to update.
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) struct NoopMenuSink;
+
+#[cfg(any(not(target_os = "macos"), test))]
+impl RecreateMenuSink for NoopMenuSink {
+    fn set_recreate_webview_enabled(&self, _enabled: bool) {}
+}
+
 /// Apply the coordinator's current menu enabled/disabled state to `sink`.
 pub(crate) fn sync_menu_state(
     sink: &dyn RecreateMenuSink,
@@ -231,18 +240,33 @@ pub(crate) fn sync_menu_state(
     sink.set_recreate_webview_enabled(coordinator.menu_enabled());
 }
 
-/// Apply post-swap UI updates in order: if teardown failed before closing the
-/// old webview, notify the surviving renderer before re-enabling the menu item
-/// so the next pick cannot race ahead of resetting the renderer's busy latch.
+/// Apply the coordinator's current menu enabled/disabled state after a swap.
+/// Attempt-end notifications are emitted by the coordinator's release path
+/// before it returns to `Idle`, so this sync cannot re-enable the item early.
 pub(crate) fn apply_swap_outcome(
     sink: &dyn RecreateMenuSink,
     coordinator: &WebviewRecreateCoordinator,
-    outcome: SwapOutcome,
 ) {
-    if let SwapOutcome::FailedBeforeTeardown { attempt } = outcome {
-        sink.notify_attempt_ended(attempt);
+    sync_menu_state(sink, coordinator);
+}
+
+/// Admit a prepared handoff for `attempt`, record the recovery labels on
+/// success, and apply the coordinator's menu state. On rejection before
+/// teardown the coordinator notifies the surviving renderer before returning
+/// to `Idle`, so the sync cannot re-enable the item before that notification.
+pub(crate) fn request_handoff(
+    sink: &dyn RecreateMenuSink,
+    coordinator: &WebviewRecreateCoordinator,
+    attempt: u64,
+    handoff: RendererHandoff,
+    recovery: RecoveryLabels,
+) -> Result<u64, BeginRejection> {
+    let admitted = coordinator.begin(sink, attempt, handoff);
+    if admitted.is_ok() {
+        coordinator.set_recovery_labels(recovery);
     }
     sync_menu_state(sink, coordinator);
+    admitted
 }
 
 /// Menu action payload sent to the renderer for a claimed attempt.
@@ -267,6 +291,32 @@ struct Inner {
     create_ms: u64,
     create_attempts: u32,
     recovery_labels: Option<RecoveryLabels>,
+}
+
+impl Inner {
+    /// Release the active claim back to `Idle` and notify the surviving
+    /// renderer before the new state becomes observable. Holding the
+    /// coordinator lock across the notification keeps any concurrent menu sync
+    /// (e.g. from a late request) from re-enabling the item before the renderer
+    /// clears its latch.
+    fn release_to_idle(
+        &mut self,
+        sink: &dyn RecreateMenuSink,
+        attempt: u64,
+        expected_phase: RecreatePhase,
+    ) -> Option<(u64, u64)> {
+        if self.phase != expected_phase || self.attempt != attempt {
+            return None;
+        }
+        let total_ms = elapsed_ms(self.started_at);
+        let stage_ms = elapsed_ms(self.stage_started_at);
+        sink.notify_attempt_ended(attempt);
+        self.phase = RecreatePhase::Idle;
+        self.handoff = None;
+        self.started_at = None;
+        self.stage_started_at = None;
+        Some((total_ms, stage_ms))
+    }
 }
 
 pub struct WebviewRecreateCoordinator {
@@ -364,18 +414,18 @@ impl WebviewRecreateCoordinator {
     }
 
     /// Back to `Idle` before teardown for `attempt`; the old UI is untouched.
-    fn release_claim(&self, attempt: u64, result: &'static str, reason: &'static str) -> bool {
-        let total_ms = {
-            let mut inner = self.lock();
-            if inner.phase != RecreatePhase::Preparing || inner.attempt != attempt {
-                return false;
-            }
-            let total_ms = elapsed_ms(inner.started_at);
-            inner.phase = RecreatePhase::Idle;
-            inner.handoff = None;
-            inner.started_at = None;
-            inner.stage_started_at = None;
-            total_ms
+    fn release_claim(
+        &self,
+        sink: &dyn RecreateMenuSink,
+        attempt: u64,
+        result: &'static str,
+        reason: &'static str,
+    ) -> bool {
+        let Some((total_ms, _)) =
+            self.lock()
+                .release_to_idle(sink, attempt, RecreatePhase::Preparing)
+        else {
+            return false;
         };
         record(
             DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "outcome")
@@ -391,44 +441,67 @@ impl WebviewRecreateCoordinator {
 
     /// The old renderer declined to start (aggregate only). Stale attempts are
     /// ignored so a late reply cannot release a newer claim.
-    pub fn record_deferred(&self, attempt: u64, reason: DeferReason) -> bool {
-        self.release_claim(attempt, "deferred", reason.token())
+    pub fn record_deferred(
+        &self,
+        sink: &dyn RecreateMenuSink,
+        attempt: u64,
+        reason: DeferReason,
+    ) -> bool {
+        self.release_claim(sink, attempt, "deferred", reason.token())
     }
 
     /// The old renderer never answered the claim.
-    pub fn expire_prepare(&self, attempt: u64) -> bool {
-        self.release_claim(attempt, "deferred", "prepare_timeout")
+    pub fn expire_prepare(&self, sink: &dyn RecreateMenuSink, attempt: u64) -> bool {
+        self.release_claim(sink, attempt, "deferred", "prepare_timeout")
     }
 
     /// The prepared renderer hands over its state; the claimed attempt moves
     /// on to teardown. Stale attempts are rejected without touching the active
     /// claim.
-    pub fn begin(&self, attempt: u64, handoff: RendererHandoff) -> Result<u64, BeginRejection> {
-        let admitted = {
+    pub fn begin(
+        &self,
+        sink: &dyn RecreateMenuSink,
+        attempt: u64,
+        handoff: RendererHandoff,
+    ) -> Result<u64, BeginRejection> {
+        let (admitted, released_total_ms) = {
             let mut inner = self.lock();
             if !self.supported {
-                Err(BeginRejection::Unsupported)
+                (Err(BeginRejection::Unsupported), None)
             } else if inner.phase == RecreatePhase::Idle {
-                Err(BeginRejection::NotRequested)
+                (Err(BeginRejection::NotRequested), None)
             } else if inner.phase != RecreatePhase::Preparing {
-                Err(BeginRejection::AlreadyRunning)
+                (Err(BeginRejection::AlreadyRunning), None)
             } else if inner.attempt != attempt {
-                Err(BeginRejection::StaleAttempt)
+                (Err(BeginRejection::StaleAttempt), None)
             } else if serde_json::to_vec(&handoff)
                 .map(|bytes| bytes.len() > MAX_HANDOFF_BYTES)
                 .unwrap_or(true)
             {
-                Err(BeginRejection::HandoffTooLarge)
+                let total_ms = inner
+                    .release_to_idle(sink, attempt, RecreatePhase::Preparing)
+                    .map(|(total_ms, _)| total_ms);
+                (Err(BeginRejection::HandoffTooLarge), total_ms)
             } else {
                 inner.phase = RecreatePhase::TearingDown;
                 inner.handoff = Some(handoff);
                 inner.stage_started_at = Some(Instant::now());
-                Ok(inner.attempt)
+                (Ok(inner.attempt), None)
             }
         };
         match admitted {
             Err(BeginRejection::HandoffTooLarge) => {
-                self.release_claim(attempt, "failed_before_teardown", "handoff_too_large");
+                if let Some(total_ms) = released_total_ms {
+                    record(
+                        DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "outcome")
+                            .field(DiagnosticField::token("result", "failed_before_teardown"))
+                            .field(DiagnosticField::token("reason", "handoff_too_large"))
+                            .field(DiagnosticField::milliseconds(
+                                "total_ms",
+                                u128::from(total_ms),
+                            )),
+                    );
+                }
             }
             Err(reason) => record_rejected(reason),
             Ok(_) => {}
@@ -437,7 +510,12 @@ impl WebviewRecreateCoordinator {
     }
 
     /// Run teardown and creation for `attempt`.
-    pub fn run_swap(&self, attempt: u64, host: &dyn SwapHost) -> SwapOutcome {
+    pub fn run_swap(
+        &self,
+        sink: &dyn RecreateMenuSink,
+        attempt: u64,
+        host: &dyn SwapHost,
+    ) -> SwapOutcome {
         {
             let inner = self.lock();
             if inner.attempt != attempt || inner.phase != RecreatePhase::TearingDown {
@@ -445,14 +523,12 @@ impl WebviewRecreateCoordinator {
             }
         }
         if let Err(cause) = host.retire_main_webview() {
-            let mut inner = self.lock();
-            let teardown_ms = elapsed_ms(inner.stage_started_at);
-            let total_ms = elapsed_ms(inner.started_at);
-            inner.phase = RecreatePhase::Idle;
-            inner.handoff = None;
-            inner.started_at = None;
-            inner.stage_started_at = None;
-            drop(inner);
+            let Some((total_ms, teardown_ms)) =
+                self.lock()
+                    .release_to_idle(sink, attempt, RecreatePhase::TearingDown)
+            else {
+                return SwapOutcome::Stale;
+            };
             record(
                 DiagnosticEvent::new(DiagnosticLevel::Warn, DIAGNOSTIC_SOURCE, "outcome")
                     .field(DiagnosticField::token("result", "failed_before_teardown"))
@@ -782,15 +858,14 @@ mod tauri_host {
             )
             .is_err()
         {
-            coordinator.expire_prepare(attempt);
+            coordinator.expire_prepare(app, attempt);
             sync_menu(app, &coordinator);
             return;
         }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(PREPARE_TIMEOUT).await;
-            if coordinator.expire_prepare(attempt) {
-                super::RecreateMenuSink::notify_attempt_ended(&app, attempt);
+            if coordinator.expire_prepare(&app, attempt) {
                 sync_menu(&app, &coordinator);
             }
         });
@@ -811,7 +886,10 @@ mod tauri_host {
             let host_app = app.clone();
             let swap_coordinator = Arc::clone(&coordinator);
             let outcome = tauri::async_runtime::spawn_blocking(move || {
-                swap_coordinator.run_swap(attempt, &TauriSwapHost { app: host_app })
+                let host = TauriSwapHost {
+                    app: host_app.clone(),
+                };
+                swap_coordinator.run_swap(&host_app, attempt, &host)
             })
             .await
             .unwrap_or(SwapOutcome::Stale);
@@ -824,7 +902,7 @@ mod tauri_host {
         coordinator: Arc<WebviewRecreateCoordinator>,
         outcome: SwapOutcome,
     ) {
-        super::apply_swap_outcome(&app, &coordinator, outcome);
+        super::apply_swap_outcome(&app, &coordinator);
         match outcome {
             SwapOutcome::Created { attempt } => {
                 tauri::async_runtime::spawn(async move {
