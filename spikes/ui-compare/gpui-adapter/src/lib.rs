@@ -108,6 +108,16 @@ impl App {
         cx.notify();
     }
 
+    pub fn mention(&mut self, user: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ta = self.textarea.clone();
+        self.mirror_draft(&ta, cx);
+        let room = self.engine.composer.current;
+        self.engine.dispatch(Command::Input { room, input: ComposeInput::InsertMention { user: user.into() } });
+        let text = self.engine.composer.current_draft().text;
+        self.textarea.update(cx, |s, cx| s.set_value(text, window, cx));
+        cx.notify();
+    }
+
     pub fn switch_room(&mut self, r: u32, window: &mut Window, cx: &mut Context<Self>) {
         let ta = self.textarea.clone();
         self.mirror_draft(&ta, cx);
@@ -155,7 +165,7 @@ impl App {
     }
 }
 
-fn row(m: &Message, cx: &App) -> AnyElement {
+fn row(m: &Message, tag: &'static str, cx: &App, lcx: &mut Context<App>) -> AnyElement {
     let body: AnyElement = match &m.body {
         Body::Text(s) => div().child(s.clone()).into_any_element(),
         Body::Code { source, .. } => div()
@@ -180,9 +190,11 @@ fn row(m: &Message, cx: &App) -> AnyElement {
         }
         Body::Encrypted => div().child("🔒 Unable to decrypt").into_any_element(),
     };
-    div()
-        .id(("m", m.id as usize))
-        .test_support()
+    let mut d = div().id((tag, m.id as usize));
+    if let (Some(root), "m") = (m.thread_root, tag) {
+        d = d.on_click(lcx.listener(move |this, _, _w, cx| this.dispatch(Command::OpenThread(root), cx)));
+    }
+    d.test_support()
         .w_full()
         .h(px(m.height(cx.engine.timeline.width)))
         .px_3()
@@ -222,11 +234,26 @@ impl Render for App {
             self.sizes.clone(),
             |app, range, _w, cx| {
                 range
-                    .map(|i| row(&app.engine.timeline.items[i], app))
+                    .map(|i| row(&app.engine.timeline.items[i], "m", app, cx))
                     .collect::<Vec<_>>()
             },
         )
         .track_scroll(&self.scroll);
+        let thread_msgs: Vec<Message> = self.engine.thread_messages().into_iter().cloned().collect();
+        let thread = v_flex()
+            .id("thread")
+            .w(px(260.0))
+            .h_full()
+            .p_2()
+            .gap_1()
+            .overflow_y_scroll()
+            .child(if self.engine.thread_root.is_some() { "Thread" } else { "Thread (select a reply)" })
+            .children(thread_msgs.iter().map(|m| row(m, "t", self, cx)));
+        let mentions = h_flex().gap_1().children(["alice", "bob", "山田", "carol"].into_iter().enumerate().map(|(i, u)| {
+            Button::new(("mention", i)).label(format!("@{u}")).on_click(cx.listener(move |this, _, window, cx| {
+                this.mention(u, window, cx)
+            }))
+        }));
         let mut root = h_flex()
             .size_full()
             .child(rooms)
@@ -242,9 +269,10 @@ impl Render for App {
                             .min_h_0()
                             .child(list),
                     )
+                    .child(mentions)
                     .child(Textarea::new(&self.textarea)),
             )
-            .child(v_flex().w(px(260.0)).h_full().p_2().child("Thread"));
+            .child(thread);
         if self.pdf.is_some() {
             root = root.child(self.render_pdf(cx));
         }

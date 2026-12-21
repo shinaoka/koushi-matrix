@@ -36,10 +36,10 @@ cargo run --release -p gpui-adapter
 | Item | Rune | GPUI Kit |
 |---|---|---|
 | Room list, timeline with 10,000 variable-height messages (CJK, code, image placeholders, attachments), composer | yes | yes |
-| Thread pane | **placeholder only** | **placeholder only** |
+| Thread pane (reply row opens root + replies; late replies appear) | yes (click tested) | yes (click tested) |
 | Timeline replay: append, history prepend, delayed image sizing, decrypt replacement with anchor + bottom-follow | model + framework-measured prepend check | model + framework-measured prepend check |
 | Multiline composer, per-room drafts, IME-aware Enter | yes | yes |
-| Mention picker UI | **not built** (`InsertMention` is covered only by the shared headless suite) | **not built** |
+| Mention buttons insert `@user` into the per-room draft | yes (click tested) | yes (tested via the adapter method, not a click) |
 | PDF review: open attachment, zoom, rectangle select, Japanese comment, comment→region navigation after resize/reopen | yes | yes |
 | Real image decoding | **no** (fixed-size placeholders; delayed sizing is a model event) | **no** |
 
@@ -89,7 +89,8 @@ Correctness (not performance):
 1. **Rune: `Commit` and `Enter` in one batch sends the message** (`finding_commit_and_enter_in_same_batch_sends`). If a platform IME delivers confirmation that way, Koushi needs its own guard. Preedit then Enter does not send and does not confirm in headless mode; confirmation arrives only through `Ime::Commit`.
 2. **GPUI Kit: `Textarea` emits `PressEnter` while composing**; the adapter must check `is_composing()` first.
 3. **GPUI Kit: `VirtualList` takes an app-supplied size per item and never measures.** The adapter owns height estimation, reading-anchor preservation (it reads and writes the scroll handle around each update) and bottom-follow. The 0.00 px drift above is therefore a property of the shared height model, not evidence about real text layout. Real CJK/code wrapping would need a separate text-measure step, which is the main unknown for GPUI Kit.
-4. Rune provides measured variable heights, `scroll_anchor`, keyed `virtual_rows`, `stick_bottom` and IME on `text_input`; anchor drift 0.00 px was measured from its own layout.
+4. The shared height model is crude: against Rune's own laid-out text rows (n=11, width 661 pt) it is off by 29.7 px on average and 52.5 px at worst. A GPUI Kit list fed by such a model would mis-size rows, so a real measuring step is required there.
+5. Rune provides measured variable heights, `scroll_anchor`, keyed `virtual_rows`, `stick_bottom` and IME on `text_input`; anchor drift 0.00 px was measured from its own layout.
 
 Dependency and effort:
 
@@ -111,4 +112,4 @@ Dependency and effort:
 - macOS: Japanese IME candidate window placement and confirmation in both composers and in the PDF comment field.
 - Windows: build both adapters, repeat `bench.sh` equivalent, Japanese IME candidate placement and confirmation.
 - Verify with a real IME whether `Commit` plus `Enter` can arrive in one batch (Rune finding 1) and whether Return during composition reaches GPUI Kit's `Textarea` (finding 2).
-- Thread pane, mention picker and real image decoding are not implemented here.
+- Real image decoding is not implemented here (fixed-size placeholders).

@@ -242,3 +242,64 @@ fn pdf_review_flow_zoom_select_comment_goto() {
     let rast = rt.state.pdf.as_ref().unwrap().rasterised.get();
     eprintln!("RUNE pdf pages rasterised: {rast}");
 }
+
+#[test]
+fn thread_pane_opens_from_reply_and_mention_inserts() {
+    let mut rt = runtime();
+    let (x, y) = rt.find("timeline").expect("timeline");
+    let mut target = None;
+    for _ in 0..80 {
+        rt.pointer_move(x, y);
+        rt.wheel_xy(x, y, 0.0, 200.0);
+        rt.frame(1.0 / 60.0);
+        target = rt.elements().into_iter().find_map(|e| {
+            if e.rect[1] < 20.0 || e.rect[1] + e.rect[3] > 700.0 {
+                return None;
+            }
+            let id: u64 = e.key.as_deref()?.strip_prefix('m')?.parse().ok()?;
+            rt.state.engine.timeline.items.iter().find(|m| m.id == id)?.thread_root.map(|_| e.key.clone().unwrap())
+        });
+        if target.is_some() {
+            break;
+        }
+    }
+    let key = target.expect("a reply row became visible");
+    eprintln!("target {key} at {:?}, root={:?}", rt.find(&key), rt.state.engine.thread_root);
+    click_key(&mut rt, &key);
+    eprintln!("after click root={:?}", rt.state.engine.thread_root);
+    let thread = rt.state.engine.snapshot().thread;
+    assert!(thread.len() >= 2, "thread {thread:?}");
+    let has_thread_rows = rt.elements().into_iter().any(|e| e.key.as_deref() == Some(&format!("t{}", thread[0])));
+    assert!(has_thread_rows, "thread pane did not render the root");
+    click_key(&mut rt, "mention-山田");
+    assert_eq!(rt.state.engine.composer.current_draft().mentions, ["山田"]);
+    assert_eq!(rt.state.edit.text, "@山田 ");
+}
+
+/// Quantifies how far the shared height model is from Rune's real layout.
+/// GPUI Kit's virtual list consumes exactly such a model, so this bounds the
+/// per-row error an app-supplied height would carry.
+#[test]
+fn height_model_vs_rune_measured_layout() {
+    let mut rt = runtime();
+    let (x, y) = rt.find("timeline").unwrap();
+    for _ in 0..30 {
+        rt.pointer_move(x, y);
+        rt.wheel_xy(x, y, 0.0, 300.0);
+        rt.frame(1.0 / 60.0);
+    }
+    let vp = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("timeline")).unwrap();
+    let width = vp.rect[2];
+    let mut errs = vec![];
+    for e in rt.elements() {
+        let Some(id) = e.key.as_deref().and_then(|k| k.strip_prefix('m')).and_then(|k| k.parse::<u64>().ok()) else { continue };
+        let Some(m) = rt.state.engine.timeline.items.iter().find(|m| m.id == id) else { continue };
+        if matches!(m.body, compare_core::dataset::Body::Text(_)) {
+            errs.push((e.rect[3] - m.height(width)).abs());
+        }
+    }
+    assert!(!errs.is_empty());
+    errs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mean = errs.iter().sum::<f32>() / errs.len() as f32;
+    eprintln!("HEIGHT-MODEL text rows n={} mean_abs_err={mean:.1}px max={:.1}px", errs.len(), errs.last().unwrap());
+}

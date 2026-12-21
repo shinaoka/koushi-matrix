@@ -196,3 +196,44 @@ fn pdf_review_flow_zoom_select_comment_goto(cx: &mut TestAppContext) {
         app.read_with(vcx, |a, _| a.pdf.as_ref().unwrap().rasterised)
     );
 }
+
+#[gpui_kit::test]
+fn thread_pane_opens_from_reply_and_mention_inserts(cx: &mut TestAppContext) {
+    use gpui_kit::{MouseButton, point, px};
+    let (app, vcx) = open(cx);
+    // Scroll back through history until a reply row is on screen.
+    let mut target = None;
+    for step in 1..200 {
+        vcx.update(|window, cx| {
+            app.update(cx, |a, cx| a.scroll_to(step as f32 * 400.0, cx));
+            window.draw(cx).clear(cx);
+        });
+        target = vcx.update(|window, cx| {
+            let tl = window.find("timeline").bounds();
+            app.read(cx).engine.timeline.visible_ids().into_iter().find_map(|id| {
+                let m = app.read(cx).engine.timeline.items.iter().find(|m| m.id == id)?;
+                m.thread_root?;
+                let b = window.try_find(("m", id as usize))?.bounds();
+                (b.origin.y > tl.origin.y && b.bottom() < tl.bottom()).then_some(b)
+            })
+        });
+        if target.is_some() {
+            break;
+        }
+    }
+    let b = target.expect("a reply row became visible");
+    vcx.update(|window, cx| {
+        let p = point(b.origin.x + px(40.0), b.origin.y + b.size.height / 2.0);
+        window.pointer_down(p, MouseButton::Left, cx);
+        window.pointer_up(p, MouseButton::Left, cx);
+    });
+    let thread = app.read_with(vcx, |a, _| a.engine.snapshot().thread);
+    assert!(thread.len() >= 2, "thread {thread:?}");
+    vcx.update(|window, cx| {
+        let t = window.find(("t", thread[0] as usize)).bounds();
+        assert!(t.size.height > px(0.0));
+        let _ = cx;
+        app.update(cx, |a, cx| a.mention("山田", window, cx));
+    });
+    app.read_with(vcx, |a, _| assert_eq!(a.engine.composer.current_draft().mentions, ["山田"]));
+}

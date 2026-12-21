@@ -80,7 +80,7 @@ fn key(s: &State, i: usize) -> Cow<'_, str> {
     Cow::Borrowed(s.keys[i].as_str())
 }
 
-fn message_row(m: &Message, t: &tok::Theme) -> El {
+fn message_row(m: &Message, t: &tok::Theme, prefix: &str) -> El {
     let head = text(m.sender.clone())
         .font(type_::LABEL)
         .color(t.text_secondary);
@@ -107,6 +107,7 @@ fn message_row(m: &Message, t: &tok::Theme) -> El {
             .color(t.text_secondary),
     };
     let r = col().w_full().px(12.0).py(4.0).child(head).child(body);
+    let r = r.key(format!("{prefix}{}", m.id));
     if matches!(
         &m.body,
         Body::Attachment {
@@ -114,11 +115,12 @@ fn message_row(m: &Message, t: &tok::Theme) -> El {
             ..
         }
     ) {
-        r.key(format!("m{}", m.id))
-            .role("button")
-            .on_press(|s: &mut State| open_pdf(s))
+        r.role("button").on_press(|s: &mut State| open_pdf(s))
+    } else if let (Some(root), "m") = (m.thread_root, prefix) {
+        r.role("button")
+            .on_press(move |s: &mut State| s.dispatch(Command::OpenThread(root)))
     } else {
-        r.key(format!("m{}", m.id))
+        r
     }
 }
 
@@ -176,7 +178,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .first()
                 .map_or(48.0, |m| m.height(s.engine.timeline.width)),
             |s: &State, i| key(s, i),
-            |s: &State, i| message_row(&s.engine.timeline.items[i], &tok::theme(true)),
+            |s: &State, i| message_row(&s.engine.timeline.items[i], &tok::theme(true), "m"),
         );
     let feed = col()
         .key(TIMELINE)
@@ -198,12 +200,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.card)
         .on_edit(|s: &mut State| &mut s.edit)
         .on_submit(enter);
-    let thread = col()
+    let mut thread = col()
         .key("thread")
         .w(260.0)
         .h_full()
         .padding(8.0)
-        .child(text("Thread").font(type_::TITLE).color(t.text))
+        .gap(4.0)
+        .scroll(ScrollSpec::default())
+        .child(
+            text(if s.engine.thread_root.is_some() { "Thread" } else { "Thread (select a reply)" })
+                .font(type_::TITLE)
+                .color(t.text),
+        )
         .child(
             text(if s.bench.is_some() {
                 format!("bench {}", s.tick)
@@ -213,6 +221,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .font(type_::LABEL)
             .color(t.text_secondary),
         );
+    for m in s.engine.thread_messages() {
+        thread = thread.child(message_row(m, &t, "t"));
+    }
+    let mentions = ["alice", "bob", "山田", "carol"].into_iter().fold(row().w_full().gap(4.0), |r, u| {
+        r.child(row().key(format!("mention-{u}")).h(24.0).px(8.0).center().radius(6.0).fill(t.control_track)
+            .child(text(format!("@{u}")).font(type_::LABEL).color(t.text))
+            .on_press(move |s: &mut State| mention(s, u)))
+    });
     let mut main = row()
         .w_full()
         .h_full()
@@ -231,6 +247,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .shrink()
                 .h_full()
                 .child(feed)
+                .child(mentions)
                 .child(row().w_full().h(56.0).child(composer)),
         )
         .child(thread);
@@ -238,6 +255,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         main = main.child(pdf_panel(s, p, &t));
     }
     main
+}
+
+pub fn mention(s: &mut State, user: &str) {
+    sync_draft_from_edit(s);
+    let room = s.engine.composer.current;
+    s.engine.dispatch(Command::Input { room, input: Input::InsertMention { user: user.into() } });
+    s.edit = TextEdit::new(s.engine.composer.current_draft().text);
 }
 
 pub fn switch_room(s: &mut State, r: u32) {

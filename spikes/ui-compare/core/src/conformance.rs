@@ -27,13 +27,14 @@ macro_rules! ensure {
 }
 
 pub fn run_all(d: &mut dyn Driver) -> Vec<Report> {
-    let cases: [(&'static str, fn(&mut dyn Driver) -> Result<(), String>); 6] = [
+    let cases: [(&'static str, fn(&mut dyn Driver) -> Result<(), String>); 7] = [
         ("scroll_anchor_history_prepend", anchor_prepend),
         ("scroll_anchor_image_and_decrypt", anchor_image_decrypt),
         ("bottom_follow", bottom_follow),
         ("ime_confirm_never_sends", ime_confirm),
         ("draft_isolation_delayed_and_switch", draft_isolation),
         ("pdf_anchor_roundtrip", pdf_roundtrip),
+        ("thread_view_follows_updates", thread_view),
     ];
     cases
         .into_iter()
@@ -238,5 +239,29 @@ fn pdf_roundtrip(d: &mut dyn Driver) -> Result<(), String> {
         cx / r.page_w()
     );
     ensure!(r.highlighted == Some(id), "not highlighted");
+    Ok(())
+}
+
+fn thread_view(d: &mut dyn Driver) -> Result<(), String> {
+    fresh(d);
+    let root = d
+        .engine()
+        .timeline
+        .items
+        .iter()
+        .find_map(|m| m.thread_root)
+        .ok_or("dataset has no thread replies")?;
+    d.send(Command::OpenThread(root));
+    let t = d.engine().snapshot().thread;
+    ensure!(t.first() == Some(&root), "root not first: {t:?}");
+    ensure!(t.len() >= 2, "thread has no reply");
+    let n = d.engine().timeline.items.len() as u64;
+    let mut reply = crate::dataset::message(SEED, n);
+    reply.thread_root = Some(root);
+    d.send(Command::Timeline(TimelineEvent::Append(reply)));
+    let t2 = d.engine().snapshot().thread;
+    ensure!(t2.len() == t.len() + 1 && t2.last() == Some(&n), "late reply missing");
+    d.send(Command::CloseThread);
+    ensure!(d.engine().snapshot().thread.is_empty(), "thread not closed");
     Ok(())
 }

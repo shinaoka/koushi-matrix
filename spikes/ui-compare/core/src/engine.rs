@@ -44,6 +44,8 @@ pub enum Command {
         id: u32,
     },
     PdfReopen,
+    OpenThread(u64),
+    CloseThread,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +57,8 @@ pub struct Snapshot {
     pub draft: Draft,
     pub sent: Vec<Sent>,
     pub pdf_highlight: Option<ViewRect>,
+    /// Message ids shown in the thread pane (root first), empty when closed.
+    pub thread: Vec<u64>,
 }
 
 pub struct Engine {
@@ -64,6 +68,7 @@ pub struct Engine {
     pub pending_selection: Option<(u32, PageRect)>,
     pub last_goto: Option<ViewRect>,
     pub max_drift: f32,
+    pub thread_root: Option<u64>,
 }
 
 impl Engine {
@@ -77,6 +82,7 @@ impl Engine {
             pending_selection: None,
             last_goto: None,
             max_drift: 0.0,
+            thread_root: None,
         }
     }
 
@@ -103,7 +109,19 @@ impl Engine {
             }
             Command::PdfGoto { id } => self.last_goto = self.review.goto_comment(id),
             Command::PdfReopen => self.review = self.review.reopen(),
+            Command::OpenThread(id) => self.thread_root = Some(id),
+            Command::CloseThread => self.thread_root = None,
         }
+    }
+
+    /// Root first, then replies in timeline order.
+    pub fn thread_messages(&self) -> Vec<&crate::dataset::Message> {
+        let Some(root) = self.thread_root else { return vec![] };
+        self.timeline
+            .items
+            .iter()
+            .filter(|m| m.id == root || m.thread_root == Some(root))
+            .collect()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -115,6 +133,7 @@ impl Engine {
             draft: self.composer.current_draft(),
             sent: self.composer.sent.clone(),
             pdf_highlight: self.last_goto,
+            thread: self.thread_messages().iter().map(|m| m.id).collect(),
         }
     }
 }
