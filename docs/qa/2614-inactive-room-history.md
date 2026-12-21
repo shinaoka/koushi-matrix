@@ -154,15 +154,15 @@ created at restart kept their persisted tail until their next sync update.
 
 ### Existing scenarios
 
-Run with the first version of the policy (before the two SDK fixes above);
-they exercise the real Core runtime (`RoomCommand::SelectRoom`, cold-room
-retirement, restart on the same encrypted stores) end to end and do not assert
-the residency counters.
+Run with the first version of the policy and again after the two SDK fixes
+above (fork `009059030`), both times green. They exercise the real Core
+runtime (`RoomCommand::SelectRoom`, cold-room retirement, restart on the same
+encrypted stores) end to end and do not assert the residency counters.
 
 | Scenario | Workload | Result |
 | --- | --- | --- |
 | `scroll_back_cached_history` | 300 encrypted messages, restart on the same stores, walk back to the start one renderer page at a time | `scroll_back_seeded`, `scroll_back_restored`, `scroll_back_reached_start`, `scroll_back_store_served`, `scroll_back_no_runaway`, `scroll_back_cached_history` all `ok` |
-| `timeline_stress` | `KOUSHI_QA_STRESS_SPACES=10`, `ROOMS_PER_SPACE=10`, `MESSAGES_PER_ROOM=5` (100 rooms), plus the scenario's edit/redaction/second-account checks | `timeline_stress`, `stress_no_blank`, `stress_space_scope`, `restore_cleanup` and every sub-token `ok`; stage total 330 s |
+| `timeline_stress` | `KOUSHI_QA_STRESS_SPACES=10`, `ROOMS_PER_SPACE=10`, `MESSAGES_PER_ROOM=5` (100 rooms), plus the scenario's edit/redaction/second-account checks | `timeline_stress`, `stress_no_blank`, `stress_space_scope`, `restore_cleanup` and every sub-token `ok`; stage total 330 s (first version), `timeline_stress` stage 285 s (fixed version) |
 
 Missing samples, stated explicitly: the `--server=synapse` lane was not run
 for any scenario; `inactive_room_history` does not sample process heap; its
