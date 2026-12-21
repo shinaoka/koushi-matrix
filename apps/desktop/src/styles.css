@@ -7946,45 +7946,6 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   color: var(--brand);
 }
 
-/* #2626: opt-in experimental diagnostics actions (pre-release builds only). */
-.diagnostics-experimental {
-  display: grid;
-  gap: 6px;
-  padding: 10px 12px;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
-}
-
-.diagnostics-experimental-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-medium);
-}
-
-.diagnostics-experimental-description {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  line-height: 1.5;
-}
-
-.diagnostics-experimental-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.diagnostics-experimental-opt-in {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--font-size-xs);
-}
-
 /* #2626: a recreated renderer stays hidden until its timeline has restored
    content and scroll; bounded by WEBVIEW_RECREATE_REVEAL_TIMEOUT_MS. */
 html.webview-recreate-restoring #root {

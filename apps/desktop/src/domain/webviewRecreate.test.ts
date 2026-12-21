@@ -13,6 +13,7 @@ import {
   type WebviewRecreatePort,
   type WebviewRecreateReadiness
 } from "./webviewRecreate";
+import { catalogs } from "../i18n/messages";
 
 const READY: WebviewRecreateReadiness = {
   ready: true,
@@ -47,10 +48,8 @@ function fakePort(overrides: Partial<WebviewRecreatePort> = {}) {
   };
   let pendingHandoff: WebviewRecreateHandoff | null = null;
   const port: WebviewRecreatePort = {
-    availability: async () => ({ supported: true, optedIn: true, phase: "idle", completedAttempts: 0 }),
-    setOptIn: async (optedIn) => ({ supported: true, optedIn, phase: "idle", completedAttempts: 0 }),
-    recordDeferred: async (reason) => {
-      calls.deferred.push(reason);
+    recordDeferred: async (reason, notice) => {
+      calls.deferred.push(`${reason}:${notice}`);
     },
     request: async (value) => {
       calls.requests.push(value);
@@ -69,6 +68,12 @@ function fakePort(overrides: Partial<WebviewRecreatePort> = {}) {
     ...overrides
   };
   return { port, calls, seed: (value: WebviewRecreateHandoff) => (pendingHandoff = value) };
+}
+
+const RECOVERY = { title: "t", message: "m", retry: "r", quit: "q" };
+
+function pick(readiness: WebviewRecreateReadiness, capture: () => WebviewRecreateHandoff = () => handoff()) {
+  return { readiness, captureHandoff: capture, notice: (reason: string) => `notice(${reason})`, recovery: () => RECOVERY };
 }
 
 function fakeRoot() {
@@ -98,14 +103,17 @@ describe("webview recreate preparation (#2626)", () => {
     const { port, calls } = fakePort();
     const request = createWebviewRecreateRequester(port);
     const capture = vi.fn(() => handoff());
-    const result = await request({ ...READY, draftPersistencePending: true }, capture);
+    const result = await request(pick({ ...READY, draftPersistencePending: true }, capture));
     expect(result).toEqual({ kind: "deferred", reason: "draft_persistence_pending" });
     expect(capture).not.toHaveBeenCalled();
     expect(calls.requests).toHaveLength(0);
-    expect(calls.deferred).toEqual(["draft_persistence_pending"]);
+    // Rust releases the menu claim and shows the localized notice.
+    expect(calls.deferred).toEqual([
+      "draft_persistence_pending:notice(draft_persistence_pending)"
+    ]);
   });
 
-  test("overlapping requests from one renderer send exactly one swap request", async () => {
+  test("repeated menu picks answered by one renderer send exactly one swap request", async () => {
     let release: (attempt: number) => void = () => undefined;
     const { port, calls } = fakePort({
       request: (value) => {
@@ -116,13 +124,13 @@ describe("webview recreate preparation (#2626)", () => {
       }
     });
     const request = createWebviewRecreateRequester(port);
-    const first = request(READY, () => handoff());
-    const second = await request(READY, () => handoff());
+    const first = request(pick(READY));
+    const second = await request(pick(READY));
     expect(second).toEqual({ kind: "busy" });
     release(1);
     expect(await first).toEqual({ kind: "accepted", attempt: 1 });
     // The accepted renderer is being retired; it never sends again.
-    expect(await request(READY, () => handoff())).toEqual({ kind: "busy" });
+    expect(await request(pick(READY))).toEqual({ kind: "busy" });
     expect(calls.requests).toHaveLength(1);
   });
 
@@ -130,15 +138,43 @@ describe("webview recreate preparation (#2626)", () => {
     let fail = true;
     const { port, calls } = fakePort();
     const base = port.request;
-    port.request = async (value) => {
+    port.request = async (value, recovery) => {
       if (fail) throw "already_running";
-      return base(value);
+      return base(value, recovery);
     };
     const request = createWebviewRecreateRequester(port);
-    expect(await request(READY, () => handoff())).toEqual({ kind: "rejected", reason: "already_running" });
+    expect(await request(pick(READY))).toEqual({ kind: "rejected", reason: "already_running" });
     fail = false;
-    expect(await request(READY, () => handoff())).toEqual({ kind: "accepted", attempt: 1 });
+    expect(await request(pick(READY))).toEqual({ kind: "accepted", attempt: 1 });
     expect(calls.requests).toHaveLength(1);
+  });
+});
+
+describe("no send replay across the swap (#2626)", () => {
+  test("the handoff carries selection and viewport only, never composer or send state", async () => {
+    const { port, calls } = fakePort();
+    const request = createWebviewRecreateRequester(port);
+    await request(pick(READY));
+    expect(Object.keys(calls.requests[0]).sort()).toEqual([
+      "accountTabId",
+      "roomId",
+      "threadRootEventId",
+      "viewport"
+    ]);
+  });
+
+  test("the restored renderer never issues a swap request or a send on its own", async () => {
+    const { port, calls, seed } = fakePort();
+    const request = vi.spyOn(port, "request");
+    seed(handoff());
+    const { root } = fakeRoot();
+    const boot = createWebviewRecreateBoot({ port, root });
+    await boot.load(new Map());
+    boot.snapshotApplied({ roomId: "!room:example.test", threadRootEventId: null });
+    boot.timelineRestored("live_edge");
+    await Promise.resolve();
+    expect(request).not.toHaveBeenCalled();
+    expect(calls.completions).toHaveLength(1);
   });
 });
 
@@ -245,5 +281,16 @@ describe("recreated renderer boot (#2626)", () => {
     const boot = createWebviewRecreateBoot({ port, root });
     expect(await boot.load(new Map())).toBe(false);
     expect(classes.size).toBe(0);
+  });
+});
+
+describe("app menu label (#2626)", () => {
+  test("marks the item experimental in English and Japanese", () => {
+    expect(catalogs.en["menu.recreateWebview"]).toBe("Recreate WebView (Experimental)");
+    expect(catalogs.ja["menu.recreateWebview"]).toBe("WebView を作り直す（実験機能）");
+    // The running state is shown by disabling the item, not by relabelling it.
+    for (const catalog of Object.values(catalogs)) {
+      expect(catalog["menu.recreateWebview"]).not.toMatch(/running|実行中/i);
+    }
   });
 });

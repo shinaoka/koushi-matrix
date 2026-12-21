@@ -5,7 +5,6 @@ import { ModalDialog, NativeModal } from "./ModalDialog";
 
 import {
   type DragEvent,
-  type ReactNode,
   type RefObject,
   useEffect,
   useLayoutEffect,
@@ -972,15 +971,12 @@ function diagnosticsStatusMessage(status: DiagnosticsStatus): MessageId | null {
 export function DiagnosticDialog({
   report,
   onClose,
-  onSaveReport,
-  experimentalSection
+  onSaveReport
 }: {
   report: string | null;
   onClose: () => void;
   /** Adapter-owned native save dialog; resolves false when the user dismisses it. */
   onSaveReport?: () => Promise<boolean>;
-  /** #2626: opt-in experimental diagnostics actions (pre-release builds only). */
-  experimentalSection?: ReactNode;
 }) {
   const [status, setStatus] = useState<DiagnosticsStatus>({ kind: "idle" });
   const statusMessageId = report === null ? "diagnostics.collecting" : diagnosticsStatusMessage(status);
@@ -1047,7 +1043,6 @@ export function DiagnosticDialog({
         <p className="diagnostics-status" role="status">
           {statusMessageId ? t(statusMessageId) : null}
         </p>
-        {experimentalSection ?? null}
         <div className="dialog-actions">
           {onSaveReport ? (
             <button

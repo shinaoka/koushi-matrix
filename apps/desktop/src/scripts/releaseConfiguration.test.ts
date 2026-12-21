@@ -42,29 +42,6 @@ describe("desktop release scripts", () => {
     }
   );
 
-  test("only a pre-release macOS build carries the experimental Recreate WebView feature (#2626)", () => {
-    const version = JSON.parse(
-      readFileSync(new URL("../../../../apps/desktop/package.json", import.meta.url), "utf8")
-    ).version as string;
-    const prerelease = /^\d+\.\d+\.\d+-/.test(version);
-    const printed = (env: NodeJS.ProcessEnv) =>
-      spawnSync(process.execPath, ["scripts/desktop-build-dmg.mjs", "--print-command"], {
-        cwd: repoRoot,
-        encoding: "utf8",
-        env
-      }).stdout;
-    const environment = { ...process.env };
-    delete environment.KOUSHI_WEBVIEW_RECREATE;
-    const command = printed(environment);
-    expect(command.includes("--features webview-recreate")).toBe(prerelease);
-    // The feature flag sits before --config so the JSON stays the last argument.
-    if (prerelease) expect(command).toMatch(/--features webview-recreate --config \{/);
-    expect(printed({ ...environment, KOUSHI_WEBVIEW_RECREATE: "0" })).not.toContain("webview-recreate");
-    for (const script of ["scripts/desktop-build-windows.mjs", "scripts/desktop-build-linux.mjs"]) {
-      expect(runScript(script, ["--print-command"])).not.toContain("webview-recreate");
-    }
-  });
-
   test("Windows build entry point exposes the split signing stages", () => {
     const buildOnly = runScript("scripts/desktop-build-windows.mjs", ["--print-command", "--build-only"]);
     expect(buildOnly).toContain("tauri -- build --no-bundle");

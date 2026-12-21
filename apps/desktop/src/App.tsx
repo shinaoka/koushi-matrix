@@ -46,11 +46,11 @@ import {
 import {
   createWebviewRecreateRequester,
   serializeViewportMemory,
+  type WebviewRecreateDeferReason,
   type WebviewRecreateHandoff,
   type WebviewRecreateReadiness
 } from "./domain/webviewRecreate";
 import { webviewRecreateBoot, webviewRecreatePort } from "./backend/tauri/webviewRecreatePort";
-import { WebviewRecreateSection } from "./components/WebviewRecreateSection";
 import { timelineViewportSessionMemory } from "./components/timeline/TimelineViewportAnchors";
 import type {
   AdvisoryDirectMessageSettlement,
@@ -90,6 +90,13 @@ export function reconcileComposerSubmissionSnapshot(
 }
 
 type InviteActionFailureKind = "invalidInvite" | "forbidden" | "generic";
+
+const WEBVIEW_RECREATE_DEFER_NOTICES: Record<WebviewRecreateDeferReason, MessageId> = {
+  draft_persistence_pending: "webviewRecreate.deferredDraft",
+  send_in_flight: "webviewRecreate.deferredSend",
+  attachment_staging: "webviewRecreate.deferredAttachment",
+  not_ready: "webviewRecreate.deferredNotReady"
+};
 
 function inviteActionFailureKind(error: unknown): InviteActionFailureKind {
   const message = error instanceof Error ? error.message : String(error);
@@ -1549,14 +1556,24 @@ function AccountContent({
       viewport: serializeViewportMemory(timelineViewportSessionMemory)
     };
   }
-  const webviewRecreateSection = isTauriRuntime() ? (
-    <WebviewRecreateSection
-      port={webviewRecreatePort}
-      onRecreate={() =>
-        requestWebviewRecreate(webviewRecreateReadiness(), captureWebviewRecreateHandoff)
-      }
-    />
-  ) : undefined;
+  /** #2626: Rust claimed one attempt from the app-menu pick; prepare or defer it. */
+  function answerWebviewRecreateMenuPick(): void {
+    runInBackground(
+      requestWebviewRecreate({
+        readiness: webviewRecreateReadiness(),
+        captureHandoff: captureWebviewRecreateHandoff,
+        notice: (reason) => t(WEBVIEW_RECREATE_DEFER_NOTICES[reason]),
+        recovery: () => ({
+          title: t("webviewRecreate.recoveryTitle"),
+          message: t("webviewRecreate.recoveryMessage"),
+          retry: t("webviewRecreate.retry"),
+          quit: t("webviewRecreate.quit")
+        })
+      }).then(() => undefined)
+    );
+  }
+  const answerWebviewRecreateMenuPickRef = useRef(answerWebviewRecreateMenuPick);
+  answerWebviewRecreateMenuPickRef.current = answerWebviewRecreateMenuPick;
   function retireComposerRendererGeneration(): void {
     clearAllComposerDraftPersistTimers();
     composerDraftLifecycleRegistryRef.current!.revokeRendererGeneration();
@@ -3234,6 +3251,10 @@ function AccountContent({
     runInBackground(
       desktopEventPort
         .listenMenuActions((payload) => {
+          if (payload === "recreateWebview") {
+            answerWebviewRecreateMenuPickRef.current();
+            return;
+          }
           if (payload === "editorUndo" || payload === "editorRedo") {
             runFocusedEditorHistory(payload === "editorUndo" ? "undo" : "redo");
             return;
@@ -8184,7 +8205,6 @@ function AccountContent({
             report={diagnosticSample ? diagnosticReportFor(snapshot, diagnosticSample) : null}
             onClose={closeDiagnostics}
             onSaveReport={isTauriRuntime() ? saveDiagnosticsReport : undefined}
-            experimentalSection={webviewRecreateSection}
           />
         ) : null}
       </>
@@ -9547,7 +9567,6 @@ function AccountContent({
           report={diagnosticSample ? diagnosticReportFor(snapshot, diagnosticSample) : null}
           onClose={closeDiagnostics}
           onSaveReport={isTauriRuntime() ? saveDiagnosticsReport : undefined}
-          experimentalSection={webviewRecreateSection}
         />
       ) : null}
       </div>

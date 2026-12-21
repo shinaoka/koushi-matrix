@@ -1,28 +1,28 @@
-//! #2626: experimental, opt-in "Recreate WebView" diagnostic.
+//! #2626: experimental "Recreate WebView" action (macOS).
 //!
 //! Replaces the main window's WKWebView while the native window, its geometry
 //! and the Rust Core runtime (account sessions, sync, outbox) stay alive. It is
 //! a measurement aid for #2625, not a memory remedy.
 //!
-//! Availability has two gates:
-//!
-//! * build: the `webview-recreate` cargo feature, which turns on
-//!   `tauri/unstable` so a webview can be added to an existing window
-//!   (`Window::add_child`). `scripts/desktop-build-dmg.mjs` enables it only for
-//!   a pre-release version, so stable builds keep Tauri's default embedding;
-//! * runtime: the user opts in for the current process from the diagnostics
-//!   dialog. The opt-in is not persisted.
+//! On macOS it is always available and only ever runs when the user picks
+//! "Recreate WebView (Experimental)" in the app ("Koushi") menu: one pick, one
+//! attempt. The item is disabled from the pick until the attempt ends, so
+//! repeated picks cannot start a second one. Creating a webview in an existing
+//! window needs Tauri's multiwebview API (`Window::add_child`), which the macOS
+//! build enables with `tauri/unstable`.
 //!
 //! The lifecycle below is platform-free so it is tested headlessly with a fake
-//! [`SwapHost`]. Only [`TauriSwapHost`] touches Tauri, and only when the
-//! feature is compiled in.
+//! [`SwapHost`]. Only the macOS `TauriSwapHost` touches Tauri.
 //!
 //! Stages and their failure contract:
 //!
+//! 0. *claim* (menu): `Idle -> Preparing`; the menu item is disabled and the
+//!    renderer is asked to prepare. A renderer that does not answer in time
+//!    releases the claim (`prepare_timeout`).
 //! 1. *prepare* (renderer): the old renderer checks that drafts are persisted
 //!    and no send or attachment staging is in flight, then hands over its
-//!    UI-only state. A deferral never reaches Rust as a swap; it is recorded as
-//!    an aggregate `deferred` outcome and the old UI stays as it was.
+//!    UI-only state. A deferral returns to `Idle` as an aggregate `deferred`
+//!    outcome and the old UI stays as it was.
 //! 2. *teardown*: the old webview is closed. If closing fails the old webview
 //!    is still there, so the attempt ends as `failed_before_teardown`.
 //! 3. *create*: a new webview with the same label (`main`, so the capability
@@ -39,10 +39,9 @@
 //! handoff (room/thread ids, event-relative scroll anchors) lives only in
 //! process memory and is never logged.
 
-// Without the feature only the availability/opt-in/handoff surface is reachable
-// (it reports `supported: false`); the swap path is still compiled and tested
-// headlessly on every platform.
-#![cfg_attr(not(feature = "webview-recreate"), allow(dead_code))]
+// Off macOS only the (unsupported) command surface is reachable; the swap path
+// is still compiled and tested headlessly on every platform.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -63,8 +62,11 @@ const CREATE_ATTEMPTS_BEFORE_PROMPT: u32 = 2;
 /// verify it after restoration. `viewport` is the renderer's in-memory
 /// viewport memory (live edge or an event-relative anchor per timeline), which
 /// otherwise lives only in JavaScript. Rust never interprets it.
+///
+/// Unknown fields are rejected: nothing else (a composer payload, a pending
+/// send) can ride along into the new renderer.
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RendererHandoff {
     pub account_tab_id: Option<String>,
     pub room_id: Option<String>,
@@ -89,6 +91,7 @@ impl std::fmt::Debug for RendererHandoff {
 #[serde(rename_all = "snake_case")]
 pub enum RecreatePhase {
     Idle,
+    Preparing,
     TearingDown,
     Creating,
     AwaitingRenderer,
@@ -99,7 +102,7 @@ pub enum RecreatePhase {
 #[serde(rename_all = "snake_case")]
 pub enum BeginRejection {
     Unsupported,
-    NotOptedIn,
+    NotRequested,
     AlreadyRunning,
     HandoffTooLarge,
 }
@@ -108,7 +111,7 @@ impl BeginRejection {
     fn token(self) -> &'static str {
         match self {
             Self::Unsupported => "unsupported",
-            Self::NotOptedIn => "not_opted_in",
+            Self::NotRequested => "not_requested",
             Self::AlreadyRunning => "already_running",
             Self::HandoffTooLarge => "handoff_too_large",
         }
@@ -170,11 +173,21 @@ impl ViewportRestore {
     }
 }
 
+/// Localized text for the native recovery dialog shown after a failed
+/// teardown, supplied by the renderer before it is retired.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryLabels {
+    pub title: String,
+    pub message: String,
+    pub retry: String,
+    pub quit: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecreateAvailability {
     pub supported: bool,
-    pub opted_in: bool,
     pub phase: RecreatePhase,
     pub completed_attempts: u64,
 }
@@ -200,7 +213,6 @@ pub trait SwapHost {
 }
 
 struct Inner {
-    opted_in: bool,
     phase: RecreatePhase,
     attempt: u64,
     completed_attempts: u64,
@@ -211,6 +223,7 @@ struct Inner {
     teardown_ms: u64,
     create_ms: u64,
     create_attempts: u32,
+    recovery_labels: Option<RecoveryLabels>,
 }
 
 pub struct WebviewRecreateCoordinator {
@@ -218,9 +231,9 @@ pub struct WebviewRecreateCoordinator {
     inner: Mutex<Inner>,
 }
 
-/// Whether this build and platform can recreate the main webview at all.
+/// Whether this platform can recreate the main webview at all.
 pub(crate) const fn platform_supported() -> bool {
-    cfg!(all(feature = "webview-recreate", target_os = "macos"))
+    cfg!(target_os = "macos")
 }
 
 fn elapsed_ms(since: Option<Instant>) -> u64 {
@@ -234,7 +247,6 @@ impl WebviewRecreateCoordinator {
         Self {
             supported,
             inner: Mutex::new(Inner {
-                opted_in: false,
                 phase: RecreatePhase::Idle,
                 attempt: 0,
                 completed_attempts: 0,
@@ -245,6 +257,7 @@ impl WebviewRecreateCoordinator {
                 teardown_ms: 0,
                 create_ms: 0,
                 create_attempts: 0,
+                recovery_labels: None,
             }),
         }
     }
@@ -259,53 +272,37 @@ impl WebviewRecreateCoordinator {
         let inner = self.lock();
         RecreateAvailability {
             supported: self.supported,
-            opted_in: self.supported && inner.opted_in,
             phase: inner.phase,
             completed_attempts: inner.completed_attempts,
         }
     }
 
-    pub fn set_opt_in(&self, opted_in: bool) -> RecreateAvailability {
-        {
-            let mut inner = self.lock();
-            inner.opted_in = self.supported && opted_in;
-        }
-        record(
-            DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "opt_in").field(
-                DiagnosticField::boolean("opted_in", self.supported && opted_in),
-            ),
-        );
-        self.availability()
+    pub fn set_recovery_labels(&self, labels: RecoveryLabels) {
+        self.lock().recovery_labels = Some(labels);
     }
 
-    /// Record that the old renderer declined to start (aggregate only).
-    pub fn record_deferred(&self, reason: DeferReason) {
-        record(
-            DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "outcome")
-                .field(DiagnosticField::token("result", "deferred"))
-                .field(DiagnosticField::token("reason", reason.token())),
-        );
+    pub fn recovery_labels(&self) -> Option<RecoveryLabels> {
+        self.lock().recovery_labels.clone()
     }
 
-    /// Admit one attempt. Exactly one caller wins while the phase is `Idle`.
-    pub fn begin(&self, handoff: RendererHandoff) -> Result<u64, BeginRejection> {
-        let rejection = {
+    /// Whether the menu item may be picked now.
+    pub fn menu_enabled(&self) -> bool {
+        self.supported && self.lock().phase == RecreatePhase::Idle
+    }
+
+    /// The user picked the menu item. Exactly one pick wins while `Idle`;
+    /// every later pick is rejected until the attempt ends.
+    pub fn claim(&self) -> Result<u64, BeginRejection> {
+        let claimed = {
             let mut inner = self.lock();
             if !self.supported {
                 Err(BeginRejection::Unsupported)
-            } else if !inner.opted_in {
-                Err(BeginRejection::NotOptedIn)
             } else if inner.phase != RecreatePhase::Idle {
                 Err(BeginRejection::AlreadyRunning)
-            } else if serde_json::to_vec(&handoff)
-                .map(|bytes| bytes.len() > MAX_HANDOFF_BYTES)
-                .unwrap_or(true)
-            {
-                Err(BeginRejection::HandoffTooLarge)
             } else {
                 inner.attempt += 1;
-                inner.phase = RecreatePhase::TearingDown;
-                inner.handoff = Some(handoff);
+                inner.phase = RecreatePhase::Preparing;
+                inner.handoff = None;
                 inner.handoff_taken = false;
                 let now = Instant::now();
                 inner.started_at = Some(now);
@@ -316,13 +313,82 @@ impl WebviewRecreateCoordinator {
                 Ok(inner.attempt)
             }
         };
-        if let Err(reason) = rejection {
-            record(
-                DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "rejected")
-                    .field(DiagnosticField::token("reason", reason.token())),
-            );
+        if let Err(reason) = claimed {
+            record_rejected(reason);
         }
-        rejection
+        claimed
+    }
+
+    /// Back to `Idle` before teardown; the old UI is untouched.
+    fn release_claim(&self, result: &'static str, reason: &'static str) -> bool {
+        let total_ms = {
+            let mut inner = self.lock();
+            if inner.phase != RecreatePhase::Preparing {
+                return false;
+            }
+            let total_ms = elapsed_ms(inner.started_at);
+            inner.phase = RecreatePhase::Idle;
+            inner.handoff = None;
+            inner.started_at = None;
+            inner.stage_started_at = None;
+            total_ms
+        };
+        record(
+            DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "outcome")
+                .field(DiagnosticField::token("result", result))
+                .field(DiagnosticField::token("reason", reason))
+                .field(DiagnosticField::milliseconds(
+                    "total_ms",
+                    u128::from(total_ms),
+                )),
+        );
+        true
+    }
+
+    /// The old renderer declined to start (aggregate only).
+    pub fn record_deferred(&self, reason: DeferReason) -> bool {
+        self.release_claim("deferred", reason.token())
+    }
+
+    /// The old renderer never answered the claim.
+    pub fn expire_prepare(&self, attempt: u64) -> bool {
+        if self.lock().attempt != attempt {
+            return false;
+        }
+        self.release_claim("deferred", "prepare_timeout")
+    }
+
+    /// The prepared renderer hands over its state; the claimed attempt moves
+    /// on to teardown.
+    pub fn begin(&self, handoff: RendererHandoff) -> Result<u64, BeginRejection> {
+        let admitted = {
+            let mut inner = self.lock();
+            if !self.supported {
+                Err(BeginRejection::Unsupported)
+            } else if inner.phase == RecreatePhase::Idle {
+                Err(BeginRejection::NotRequested)
+            } else if inner.phase != RecreatePhase::Preparing {
+                Err(BeginRejection::AlreadyRunning)
+            } else if serde_json::to_vec(&handoff)
+                .map(|bytes| bytes.len() > MAX_HANDOFF_BYTES)
+                .unwrap_or(true)
+            {
+                Err(BeginRejection::HandoffTooLarge)
+            } else {
+                inner.phase = RecreatePhase::TearingDown;
+                inner.handoff = Some(handoff);
+                inner.stage_started_at = Some(Instant::now());
+                Ok(inner.attempt)
+            }
+        };
+        match admitted {
+            Err(BeginRejection::HandoffTooLarge) => {
+                self.release_claim("failed_before_teardown", "handoff_too_large");
+            }
+            Err(reason) => record_rejected(reason),
+            Ok(_) => {}
+        }
+        admitted
     }
 
     /// Run teardown and creation for `attempt`.
@@ -553,18 +619,27 @@ fn record(event: DiagnosticEvent) {
     koushi_diagnostics::record(event);
 }
 
-#[cfg(feature = "webview-recreate")]
-pub(crate) use tauri_host::spawn_swap;
+fn record_rejected(reason: BeginRejection) {
+    record(
+        DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "rejected")
+            .field(DiagnosticField::token("reason", reason.token())),
+    );
+}
 
-#[cfg(feature = "webview-recreate")]
+#[cfg(target_os = "macos")]
+pub(crate) use tauri_host::{menu_picked, show_notice, spawn_swap, sync_menu};
+
+#[cfg(target_os = "macos")]
 mod tauri_host {
-    use super::{SwapHost, SwapOutcome, WebviewRecreateCoordinator};
+    use super::{RecoveryLabels, SwapHost, SwapOutcome, WebviewRecreateCoordinator};
     use std::sync::Arc;
     use std::time::Duration;
-    use tauri::{AppHandle, LogicalPosition, Manager, Runtime};
+    use tauri::{AppHandle, Emitter, LogicalPosition, Manager, Runtime};
 
     /// The label shared by the main window and its webview.
     const MAIN_WEBVIEW_LABEL: &str = "main";
+    /// The renderer's answer to a menu pick (prepare or defer).
+    const PREPARE_TIMEOUT: Duration = Duration::from_secs(15);
     /// How long the new renderer may take to report completion before the
     /// attempt is closed as `renderer_timeout` and the action is free again.
     const RENDERER_COMPLETION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -622,6 +697,41 @@ mod tauri_host {
         }
     }
 
+    /// Disable the menu item for the whole attempt; enable it when idle.
+    pub(crate) fn sync_menu<R: Runtime>(
+        app: &AppHandle<R>,
+        coordinator: &WebviewRecreateCoordinator,
+    ) {
+        crate::desktop_menu::set_recreate_webview_enabled(app, coordinator.menu_enabled());
+    }
+
+    /// The user picked "Recreate WebView (Experimental)". One pick claims one
+    /// attempt; picks while it runs are ignored (the item is disabled too).
+    pub(crate) fn menu_picked<R: Runtime>(
+        app: &AppHandle<R>,
+        coordinator: Arc<WebviewRecreateCoordinator>,
+    ) {
+        let Ok(attempt) = coordinator.claim() else {
+            return;
+        };
+        sync_menu(app, &coordinator);
+        if app
+            .emit(crate::desktop_menu::MENU_EVENT_NAME, "recreateWebview")
+            .is_err()
+        {
+            coordinator.expire_prepare(attempt);
+            sync_menu(app, &coordinator);
+            return;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(PREPARE_TIMEOUT).await;
+            if coordinator.expire_prepare(attempt) {
+                sync_menu(&app, &coordinator);
+            }
+        });
+    }
+
     /// Run the swap off the main thread (`add_child` blocks on the event loop)
     /// after giving the old renderer time to receive the command reply.
     pub(crate) fn spawn_swap<R: Runtime>(
@@ -647,12 +757,14 @@ mod tauri_host {
         coordinator: Arc<WebviewRecreateCoordinator>,
         outcome: SwapOutcome,
     ) {
+        sync_menu(&app, &coordinator);
         match outcome {
             SwapOutcome::Created { attempt } => {
-                let coordinator = Arc::clone(&coordinator);
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(RENDERER_COMPLETION_TIMEOUT).await;
-                    coordinator.expire_renderer(attempt);
+                    if coordinator.expire_renderer(attempt) {
+                        sync_menu(&app, &coordinator);
+                    }
                 });
             }
             SwapOutcome::FailedAfterTeardown => offer_recovery(app, coordinator),
@@ -660,24 +772,43 @@ mod tauri_host {
         }
     }
 
+    /// A short native notice (deferral) with renderer-localized text.
+    pub(crate) fn show_notice<R: Runtime>(app: &AppHandle<R>, message: String) {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+        if message.trim().is_empty() {
+            return;
+        }
+        let mut builder = app.dialog().message(message).kind(MessageDialogKind::Info);
+        if let Some(window) = app.get_window(MAIN_WEBVIEW_LABEL) {
+            builder = builder.parent(&window);
+        }
+        builder.show(|_| {});
+    }
+
     /// The window has no webview: ask natively. Retry creates a webview again;
     /// Quit takes the ordinary exit path, which persists geometry and drains
     /// Core like any other quit.
     fn offer_recovery<R: Runtime>(app: AppHandle<R>, coordinator: Arc<WebviewRecreateCoordinator>) {
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let labels = coordinator
+            .recovery_labels()
+            .unwrap_or_else(|| RecoveryLabels {
+                title: "Recreate WebView (Experimental) failed".to_owned(),
+                message: "Koushi could not create a new view for this window. Your account, \
+                      rooms and drafts are saved. Retry, or quit and open Koushi again."
+                    .to_owned(),
+                retry: "Retry".to_owned(),
+                quit: "Quit".to_owned(),
+            });
         let dialog_app = app.clone();
         let mut builder = app
             .dialog()
-            .message(
-                "Koushi could not create a new view for this window (experimental \
-                 Recreate WebView). Your account, rooms and drafts are saved. \
-                 Retry, or quit and open Koushi again.",
-            )
-            .title("Recreate WebView failed")
+            .message(labels.message)
+            .title(labels.title)
             .kind(MessageDialogKind::Error)
             .buttons(MessageDialogButtons::OkCancelCustom(
-                "Retry".to_string(),
-                "Quit".to_string(),
+                labels.retry,
+                labels.quit,
             ));
         if let Some(window) = app.get_window(MAIN_WEBVIEW_LABEL) {
             builder = builder.parent(&window);

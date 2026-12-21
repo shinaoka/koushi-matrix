@@ -1684,6 +1684,16 @@ pub fn run() {
                     toggle_main_window_fullscreen(app);
                     return;
                 }
+                // #2626: one pick claims one attempt; the renderer prepares it.
+                #[cfg(target_os = "macos")]
+                if event.id().as_ref() == desktop_menu::MENU_ID_RECREATE_WEBVIEW {
+                    if let Some(state) =
+                        app.try_state::<commands::webview_recreate::WebviewRecreateState>()
+                    {
+                        webview_recreate::menu_picked(app, std::sync::Arc::clone(state.inner()));
+                    }
+                    return;
+                }
                 if let Some(action_id) = desktop_menu_action_id(event.id().as_ref()) {
                     let _ = app.emit(MENU_EVENT_NAME, action_id);
                 }
@@ -1879,7 +1889,6 @@ pub fn run() {
             commands::diagnostics::save_diagnostics_report,
             commands::diagnostics::observe_viewport_sync,
             commands::webview_recreate::get_webview_recreate_availability,
-            commands::webview_recreate::set_webview_recreate_opt_in,
             commands::webview_recreate::record_webview_recreate_deferred,
             commands::webview_recreate::request_webview_recreate,
             commands::webview_recreate::take_webview_recreate_handoff,

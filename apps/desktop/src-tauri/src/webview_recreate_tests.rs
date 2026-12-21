@@ -67,10 +67,16 @@ fn handoff() -> RendererHandoff {
     }
 }
 
-fn opted_in() -> WebviewRecreateCoordinator {
-    let coordinator = WebviewRecreateCoordinator::new(true);
-    coordinator.set_opt_in(true);
-    coordinator
+fn coordinator() -> WebviewRecreateCoordinator {
+    WebviewRecreateCoordinator::new(true)
+}
+
+/// One menu pick followed by a prepared handoff.
+fn pick_and_hand_over(coordinator: &WebviewRecreateCoordinator) -> u64 {
+    let claimed = coordinator.claim().expect("menu pick claims");
+    let attempt = coordinator.begin(handoff()).expect("handoff admitted");
+    assert_eq!(claimed, attempt);
+    attempt
 }
 
 fn completion() -> RendererCompletion {
@@ -84,77 +90,114 @@ fn completion() -> RendererCompletion {
 
 #[test]
 fn success_hands_off_once_and_returns_to_idle() {
-    let coordinator = opted_in();
+    let coordinator = coordinator();
     let host = FakeHost::with_one_webview();
-    let attempt = coordinator.begin(handoff()).expect("admitted");
+    assert!(coordinator.menu_enabled());
+    let attempt = pick_and_hand_over(&coordinator);
+    assert!(!coordinator.menu_enabled());
     assert_eq!(
         coordinator.run_swap(attempt, &host),
         SwapOutcome::Created { attempt }
     );
     assert_eq!(coordinator.phase(), RecreatePhase::AwaitingRenderer);
+    assert!(!coordinator.menu_enabled());
     assert_eq!(coordinator.take_handoff(), Some(handoff()));
     // A reload of the new renderer must not see the handoff again.
     assert_eq!(coordinator.take_handoff(), None);
     assert!(coordinator.complete(completion()));
     assert_eq!(coordinator.phase(), RecreatePhase::Idle);
+    assert!(coordinator.menu_enabled());
     assert_eq!(coordinator.availability().completed_attempts, 1);
     assert_eq!(host.live_webviews.get(), 1);
 }
 
 #[test]
-fn unsupported_or_not_opted_in_is_rejected_without_touching_the_webview() {
+fn unsupported_platforms_never_claim_and_keep_the_item_off() {
     let unsupported = WebviewRecreateCoordinator::new(false);
-    unsupported.set_opt_in(true);
-    assert!(!unsupported.availability().opted_in);
+    assert!(!unsupported.menu_enabled());
+    assert_eq!(unsupported.claim(), Err(BeginRejection::Unsupported));
     assert_eq!(
         unsupported.begin(handoff()),
         Err(BeginRejection::Unsupported)
     );
-
-    let not_opted_in = WebviewRecreateCoordinator::new(true);
-    assert_eq!(
-        not_opted_in.begin(handoff()),
-        Err(BeginRejection::NotOptedIn)
-    );
-    not_opted_in.set_opt_in(true);
-    not_opted_in.set_opt_in(false);
-    assert_eq!(
-        not_opted_in.begin(handoff()),
-        Err(BeginRejection::NotOptedIn)
-    );
 }
 
 #[test]
-fn re_entry_is_rejected_in_every_non_idle_phase() {
-    let coordinator = opted_in();
+fn a_handoff_without_a_menu_pick_is_refused() {
+    let coordinator = coordinator();
+    assert_eq!(
+        coordinator.begin(handoff()),
+        Err(BeginRejection::NotRequested)
+    );
+    assert_eq!(coordinator.phase(), RecreatePhase::Idle);
+}
+
+#[test]
+fn repeated_menu_picks_start_exactly_one_attempt() {
+    let coordinator = coordinator();
     let host = FakeHost::with_one_webview();
-    let attempt = coordinator.begin(handoff()).unwrap();
+    let attempt = coordinator.claim().unwrap();
+    // Rapid re-picks while preparing are refused and the item stays disabled.
+    for _ in 0..3 {
+        assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
+        assert!(!coordinator.menu_enabled());
+    }
+    assert_eq!(coordinator.begin(handoff()), Ok(attempt));
     assert_eq!(
         coordinator.begin(handoff()),
         Err(BeginRejection::AlreadyRunning)
     );
+    assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
     coordinator.run_swap(attempt, &host);
-    assert_eq!(
-        coordinator.begin(handoff()),
-        Err(BeginRejection::AlreadyRunning)
-    );
+    assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
     // A second swap for the same attempt is stale and creates nothing.
     assert_eq!(coordinator.run_swap(attempt, &host), SwapOutcome::Stale);
     assert_eq!(host.created.get(), 1);
     coordinator.take_handoff();
+    assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
+    coordinator.complete(completion());
+    assert!(coordinator.menu_enabled());
+    assert!(coordinator.claim().is_ok());
+}
+
+#[test]
+fn a_deferral_or_silent_renderer_releases_the_pick_without_teardown() {
+    let coordinator = coordinator();
+    let first = coordinator.claim().unwrap();
+    assert!(coordinator.record_deferred(DeferReason::DraftPersistencePending));
+    assert!(coordinator.menu_enabled());
+    assert!(
+        !coordinator.record_deferred(DeferReason::SendInFlight),
+        "nothing to defer"
+    );
+
+    let second = coordinator.claim().unwrap();
+    assert!(
+        !coordinator.expire_prepare(first),
+        "a stale timer is ignored"
+    );
+    assert!(!coordinator.menu_enabled());
+    assert!(coordinator.expire_prepare(second));
+    assert!(coordinator.menu_enabled());
     assert_eq!(
         coordinator.begin(handoff()),
-        Err(BeginRejection::AlreadyRunning)
+        Err(BeginRejection::NotRequested)
     );
-    coordinator.complete(completion());
-    assert!(coordinator.begin(handoff()).is_ok());
+}
+
+#[test]
+fn the_prepare_timeout_does_not_cut_a_started_swap_short() {
+    let coordinator = coordinator();
+    let attempt = pick_and_hand_over(&coordinator);
+    assert!(!coordinator.expire_prepare(attempt));
+    assert_eq!(coordinator.phase(), RecreatePhase::TearingDown);
 }
 
 #[test]
 fn completion_requires_the_handoff_to_have_been_taken() {
-    let coordinator = opted_in();
+    let coordinator = coordinator();
     let host = FakeHost::with_one_webview();
-    let attempt = coordinator.begin(handoff()).unwrap();
+    let attempt = pick_and_hand_over(&coordinator);
     assert!(!coordinator.complete(completion()), "not created yet");
     coordinator.run_swap(attempt, &host);
     assert!(
@@ -168,12 +211,12 @@ fn completion_requires_the_handoff_to_have_been_taken() {
 
 #[test]
 fn failure_before_teardown_keeps_the_old_webview_and_frees_the_action() {
-    let coordinator = opted_in();
+    let coordinator = coordinator();
     let host = FakeHost::with_one_webview();
     host.retire_results
         .borrow_mut()
         .push_back(Err("close_failed"));
-    let attempt = coordinator.begin(handoff()).unwrap();
+    let attempt = pick_and_hand_over(&coordinator);
     assert_eq!(
         coordinator.run_swap(attempt, &host),
         SwapOutcome::FailedBeforeTeardown
@@ -181,21 +224,19 @@ fn failure_before_teardown_keeps_the_old_webview_and_frees_the_action() {
     assert_eq!(host.live_webviews.get(), 1, "old UI is still in place");
     assert_eq!(host.created.get(), 0);
     assert_eq!(coordinator.phase(), RecreatePhase::Idle);
+    assert!(coordinator.menu_enabled());
     assert_eq!(coordinator.take_handoff(), None, "the handoff is discarded");
-    assert!(
-        coordinator.begin(handoff()).is_ok(),
-        "the user may try again"
-    );
+    assert!(coordinator.claim().is_ok(), "the user may try again");
 }
 
 #[test]
 fn a_transient_create_failure_is_retried_once_immediately() {
-    let coordinator = opted_in();
+    let coordinator = coordinator();
     let host = FakeHost::with_one_webview();
     host.create_results
         .borrow_mut()
         .push_back(Err("create_failed"));
-    let attempt = coordinator.begin(handoff()).unwrap();
+    let attempt = pick_and_hand_over(&coordinator);
     assert_eq!(
         coordinator.run_swap(attempt, &host),
         SwapOutcome::Created { attempt }
@@ -205,24 +246,22 @@ fn a_transient_create_failure_is_retried_once_immediately() {
 
 #[test]
 fn failure_after_teardown_blocks_new_attempts_until_retry_succeeds() {
-    let coordinator = opted_in();
+    let coordinator = coordinator();
     let host = FakeHost::with_one_webview();
     host.create_results.borrow_mut().extend([
         Err("create_failed"),
         Err("create_failed"),
         Err("create_failed"),
     ]);
-    let attempt = coordinator.begin(handoff()).unwrap();
+    let attempt = pick_and_hand_over(&coordinator);
     assert_eq!(
         coordinator.run_swap(attempt, &host),
         SwapOutcome::FailedAfterTeardown
     );
     assert_eq!(host.live_webviews.get(), 0);
     assert_eq!(coordinator.phase(), RecreatePhase::FailedAfterTeardown);
-    assert_eq!(
-        coordinator.begin(handoff()),
-        Err(BeginRejection::AlreadyRunning)
-    );
+    assert!(!coordinator.menu_enabled());
+    assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
     assert_eq!(
         coordinator.take_handoff(),
         None,
@@ -246,9 +285,9 @@ fn failure_after_teardown_blocks_new_attempts_until_retry_succeeds() {
 
 #[test]
 fn a_renderer_that_never_reports_is_expired() {
-    let coordinator = opted_in();
+    let coordinator = coordinator();
     let host = FakeHost::with_one_webview();
-    let attempt = coordinator.begin(handoff()).unwrap();
+    let attempt = pick_and_hand_over(&coordinator);
     coordinator.run_swap(attempt, &host);
     assert!(
         !coordinator.expire_renderer(attempt + 1),
@@ -258,7 +297,7 @@ fn a_renderer_that_never_reports_is_expired() {
     assert_eq!(coordinator.phase(), RecreatePhase::Idle);
     assert_eq!(coordinator.take_handoff(), None);
     // A stale timer from an old attempt does not cut a later one short.
-    let next = coordinator.begin(handoff()).unwrap();
+    let next = pick_and_hand_over(&coordinator);
     coordinator.run_swap(next, &host);
     assert!(!coordinator.expire_renderer(attempt));
     assert_eq!(coordinator.phase(), RecreatePhase::AwaitingRenderer);
@@ -266,10 +305,10 @@ fn a_renderer_that_never_reports_is_expired() {
 
 #[test]
 fn repeated_resets_never_duplicate_webviews_or_handoffs() {
-    let coordinator = opted_in();
+    let coordinator = coordinator();
     let host = FakeHost::with_one_webview();
     for round in 1..=5 {
-        let attempt = coordinator.begin(handoff()).unwrap();
+        let attempt = pick_and_hand_over(&coordinator);
         assert_eq!(attempt, round);
         assert_eq!(
             coordinator.run_swap(attempt, &host),
@@ -287,7 +326,8 @@ fn repeated_resets_never_duplicate_webviews_or_handoffs() {
 
 #[test]
 fn an_oversized_handoff_is_rejected_before_teardown() {
-    let coordinator = opted_in();
+    let coordinator = coordinator();
+    coordinator.claim().unwrap();
     let mut large = handoff();
     large.viewport = serde_json::Value::String("x".repeat(MAX_HANDOFF_BYTES + 1));
     assert_eq!(
@@ -295,6 +335,19 @@ fn an_oversized_handoff_is_rejected_before_teardown() {
         Err(BeginRejection::HandoffTooLarge)
     );
     assert_eq!(coordinator.phase(), RecreatePhase::Idle);
+    assert!(coordinator.menu_enabled());
+}
+
+#[test]
+fn the_handoff_cannot_carry_a_send_into_the_new_renderer() {
+    let smuggled = serde_json::json!({
+        "accountTabId": "tab-1",
+        "roomId": null,
+        "threadRootEventId": null,
+        "viewport": [],
+        "pendingSend": { "body": "synthetic" }
+    });
+    assert!(serde_json::from_value::<RendererHandoff>(smuggled).is_err());
 }
 
 #[test]
@@ -305,8 +358,6 @@ fn handoff_debug_output_is_redacted() {
 }
 
 #[test]
-fn the_default_build_does_not_offer_the_action() {
-    if !cfg!(feature = "webview-recreate") {
-        assert!(!platform_supported());
-    }
+fn only_macos_offers_the_action() {
+    assert_eq!(platform_supported(), cfg!(target_os = "macos"));
 }

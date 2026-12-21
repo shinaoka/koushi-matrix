@@ -496,16 +496,13 @@ jobs:
           grep -Eq '^test result: ok\. ([1-9][0-9]+) passed' "$RUNNER_TEMP/webkit-memory-cache-tests.log"
           cargo test --profile ci -p koushi-desktop --lib --locked -- commands::diagnostics::snapshot_tests:: 2>&1 | tee "$RUNNER_TEMP/diagnostics-snapshot-tests.log"
           grep -Eq '^test result: ok\. ([1-9][0-9]*) passed' "$RUNNER_TEMP/diagnostics-snapshot-tests.log"
-      # #2626: the Recreate WebView host compiles only with the `webview-recreate`
-      # feature (tauri/unstable), which only pre-release macOS builds enable
-      # (scripts/desktop-build-dmg.mjs). Lint that configuration and run the
-      # lifecycle tests on the platform that ships it.
-      - name: macOS Recreate WebView diagnostic (webview-recreate feature)
+      # #2626: the Recreate WebView menu item and its Tauri host exist only on
+      # macOS (tauri/unstable); run the item placement and lifecycle tests there.
+      - name: macOS Recreate WebView menu and lifecycle tests
         shell: bash
         run: |
-          cargo clippy --profile ci -p koushi-desktop --features webview-recreate --all-targets --locked -- -D warnings
-          cargo test --profile ci -p koushi-desktop --features webview-recreate --lib --locked -- webview_recreate:: 2>&1 | tee "$RUNNER_TEMP/webview-recreate-tests.log"
-          grep -Eq '^test result: ok\. ([1-9][0-9]*) passed' "$RUNNER_TEMP/webview-recreate-tests.log"
+          cargo test --profile ci -p koushi-desktop --lib --locked -- webview_recreate:: desktop_menu::recreate_tests:: 2>&1 | tee "$RUNNER_TEMP/webview-recreate-tests.log"
+          grep -Eq '^test result: ok\. ([1-9][0-9]+) passed' "$RUNNER_TEMP/webview-recreate-tests.log"
 
   core-invites:
     # Prove invitation projection through the sole Simplified Sliding Sync

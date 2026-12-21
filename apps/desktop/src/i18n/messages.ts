@@ -132,6 +132,15 @@ export type MessageId =
   | "menu.selectAll"
   | "menu.closeWindow"
   | "menu.quit"
+  | "menu.recreateWebview"
+  | "webviewRecreate.deferredAttachment"
+  | "webviewRecreate.deferredDraft"
+  | "webviewRecreate.deferredNotReady"
+  | "webviewRecreate.deferredSend"
+  | "webviewRecreate.quit"
+  | "webviewRecreate.recoveryMessage"
+  | "webviewRecreate.recoveryTitle"
+  | "webviewRecreate.retry"
   | "menu.showKoushi"
   | "auth.failureForbidden"
   | "auth.failureInvalidCredentials"
@@ -394,17 +403,6 @@ export type MessageId =
   | "diagnostics.saved"
   | "diagnostics.saving"
   | "diagnostics.title"
-  | "diagnostics.webviewRecreate.action"
-  | "diagnostics.webviewRecreate.busy"
-  | "diagnostics.webviewRecreate.deferredAttachment"
-  | "diagnostics.webviewRecreate.deferredDraft"
-  | "diagnostics.webviewRecreate.deferredNotReady"
-  | "diagnostics.webviewRecreate.deferredSend"
-  | "diagnostics.webviewRecreate.description"
-  | "diagnostics.webviewRecreate.optIn"
-  | "diagnostics.webviewRecreate.rejected"
-  | "diagnostics.webviewRecreate.running"
-  | "diagnostics.webviewRecreate.title"
   | "emoji.category.people"
   | "emoji.category.nature"
   | "emoji.category.foods"
@@ -2777,6 +2775,15 @@ const en: Catalog = {
   "menu.selectAll": "Select All",
   "menu.closeWindow": "Close Window",
   "menu.quit": "Quit Koushi",
+  "menu.recreateWebview": "Recreate WebView (Experimental)",
+  "webviewRecreate.deferredAttachment": "Recreate WebView (Experimental) was not started: send or remove the staged attachments first.",
+  "webviewRecreate.deferredDraft": "Recreate WebView (Experimental) was not started: your draft is still being saved. Try again in a moment.",
+  "webviewRecreate.deferredNotReady": "Recreate WebView (Experimental) was not started: Koushi is not ready yet. Try again in a moment.",
+  "webviewRecreate.deferredSend": "Recreate WebView (Experimental) was not started: a message is still sending. Try again when it finishes.",
+  "webviewRecreate.quit": "Quit",
+  "webviewRecreate.recoveryMessage": "Koushi could not create a new view for this window. Your account, rooms and drafts are saved. Retry, or quit and open Koushi again.",
+  "webviewRecreate.recoveryTitle": "Recreate WebView (Experimental) failed",
+  "webviewRecreate.retry": "Retry",
   "menu.showKoushi": "Show Koushi",
   "auth.failureForbidden": "Login methods are not available for this account",
   "auth.failureInvalidCredentials": "Incorrect Matrix ID or password",
@@ -3045,17 +3052,6 @@ const en: Catalog = {
   "diagnostics.saved": "Diagnostics saved.",
   "diagnostics.saving": "Saving diagnostics…",
   "diagnostics.title": "Diagnostics",
-  "diagnostics.webviewRecreate.action": "Recreate WebView",
-  "diagnostics.webviewRecreate.busy": "A recreate is already in progress.",
-  "diagnostics.webviewRecreate.deferredAttachment": "Send or remove staged attachments first.",
-  "diagnostics.webviewRecreate.deferredDraft": "Your draft is still being saved. Try again in a moment.",
-  "diagnostics.webviewRecreate.deferredNotReady": "Koushi is not ready yet. Try again in a moment.",
-  "diagnostics.webviewRecreate.deferredSend": "A message is still sending. Try again when it finishes.",
-  "diagnostics.webviewRecreate.description": "Diagnostic only. Replaces this window’s web view to measure memory recovery. Your account, room, scroll position and drafts are kept.",
-  "diagnostics.webviewRecreate.optIn": "Enable for this session",
-  "diagnostics.webviewRecreate.rejected": "Could not start. The current view is unchanged.",
-  "diagnostics.webviewRecreate.running": "Recreating the web view…",
-  "diagnostics.webviewRecreate.title": "Experimental: Recreate WebView",
   "emoji.category.people": "Smileys & People",
   "emoji.category.nature": "Animals & Nature",
   "emoji.category.foods": "Food & Drink",
@@ -5501,6 +5497,15 @@ const ja: Catalog = {
   "menu.selectAll": "すべてを選択",
   "menu.closeWindow": "ウインドウを閉じる",
   "menu.quit": "Koushi を終了",
+  "menu.recreateWebview": "WebView を作り直す（実験機能）",
+  "webviewRecreate.deferredAttachment": "WebView の作り直し（実験機能）は行いませんでした。先に添付待ちのファイルを送信するか取り除いてください。",
+  "webviewRecreate.deferredDraft": "WebView の作り直し（実験機能）は行いませんでした。下書きを保存中です。少し待ってからもう一度お試しください。",
+  "webviewRecreate.deferredNotReady": "WebView の作り直し（実験機能）は行いませんでした。Koushi の準備がまだできていません。少し待ってからもう一度お試しください。",
+  "webviewRecreate.deferredSend": "WebView の作り直し（実験機能）は行いませんでした。メッセージを送信中です。送信が終わってからもう一度お試しください。",
+  "webviewRecreate.quit": "終了",
+  "webviewRecreate.recoveryMessage": "このウィンドウの新しい表示を作れませんでした。アカウント、ルーム、下書きは保存されています。再試行するか、終了して Koushi を開き直してください。",
+  "webviewRecreate.recoveryTitle": "WebView の作り直し（実験機能）に失敗しました",
+  "webviewRecreate.retry": "再試行",
   "menu.showKoushi": "Koushi を表示",
   "auth.matrixAccount": "Matrixアカウント",
   "auth.matrixDesktop": "Koushi（光子・格子）",
@@ -5755,17 +5760,6 @@ const ja: Catalog = {
   "diagnostics.saved": "診断情報を保存しました。",
   "diagnostics.saving": "診断情報を保存中…",
   "diagnostics.title": "診断情報",
-  "diagnostics.webviewRecreate.action": "WebView を再作成",
-  "diagnostics.webviewRecreate.busy": "再作成はすでに実行中です。",
-  "diagnostics.webviewRecreate.deferredAttachment": "先に添付待ちのファイルを送信するか取り除いてください。",
-  "diagnostics.webviewRecreate.deferredDraft": "下書きを保存中です。少し待ってからもう一度お試しください。",
-  "diagnostics.webviewRecreate.deferredNotReady": "Koushi の準備がまだできていません。少し待ってからもう一度お試しください。",
-  "diagnostics.webviewRecreate.deferredSend": "メッセージを送信中です。送信が終わってからもう一度お試しください。",
-  "diagnostics.webviewRecreate.description": "診断専用です。メモリの回復を測るため、このウィンドウの Web ビューを作り直します。アカウント、ルーム、スクロール位置、下書きは保たれます。",
-  "diagnostics.webviewRecreate.optIn": "このセッションで有効にする",
-  "diagnostics.webviewRecreate.rejected": "開始できませんでした。現在の表示はそのままです。",
-  "diagnostics.webviewRecreate.running": "Web ビューを再作成中…",
-  "diagnostics.webviewRecreate.title": "実験的機能: WebView の再作成",
   "emoji.category.people": "顔と人",
   "emoji.category.nature": "動物と自然",
   "emoji.category.foods": "食べ物と飲み物",

@@ -1,6 +1,7 @@
 /**
- * #2626: renderer side of the experimental, opt-in Recreate WebView
- * diagnostic (macOS pre-release builds only).
+ * #2626: renderer side of the experimental Recreate WebView action (macOS).
+ * Rust claims one attempt when the user picks the app-menu item and disables
+ * the item until the attempt ends; this renderer then prepares or defers it.
  *
  * Core keeps the account, selected room/thread, composer drafts, staged uploads
  * and the outbox across the swap. The renderer only has to:
@@ -19,17 +20,11 @@
 
 export type WebviewRecreatePhase =
   | "idle"
+  | "preparing"
   | "tearing_down"
   | "creating"
   | "awaiting_renderer"
   | "failed_after_teardown";
-
-export interface WebviewRecreateAvailability {
-  supported: boolean;
-  optedIn: boolean;
-  phase: WebviewRecreatePhase;
-  completedAttempts: number;
-}
 
 export type WebviewRecreateDeferReason =
   | "draft_persistence_pending"
@@ -39,7 +34,7 @@ export type WebviewRecreateDeferReason =
 
 export type WebviewRecreateRejection =
   | "unsupported"
-  | "not_opted_in"
+  | "not_requested"
   | "already_running"
   | "handoff_too_large";
 
@@ -62,11 +57,21 @@ export interface WebviewRecreateCompletion {
   revealMs: number;
 }
 
+/** Localized text for the native dialog shown if no new view can be created. */
+export interface WebviewRecreateRecoveryLabels {
+  title: string;
+  message: string;
+  retry: string;
+  quit: string;
+}
+
 export interface WebviewRecreatePort {
-  availability(): Promise<WebviewRecreateAvailability>;
-  setOptIn(optedIn: boolean): Promise<WebviewRecreateAvailability>;
-  recordDeferred(reason: WebviewRecreateDeferReason): Promise<void>;
-  request(handoff: WebviewRecreateHandoff): Promise<number>;
+  /** Release the menu claim; Rust shows `notice` natively. */
+  recordDeferred(reason: WebviewRecreateDeferReason, notice: string): Promise<void>;
+  request(
+    handoff: WebviewRecreateHandoff,
+    recovery: WebviewRecreateRecoveryLabels
+  ): Promise<number>;
   takeHandoff(): Promise<WebviewRecreateHandoff | null>;
   complete(completion: WebviewRecreateCompletion): Promise<boolean>;
 }
@@ -98,30 +103,36 @@ export type WebviewRecreateRequestResult =
 
 const REJECTIONS: readonly WebviewRecreateRejection[] = [
   "unsupported",
-  "not_opted_in",
+  "not_requested",
   "already_running",
   "handoff_too_large"
 ];
 
+export interface WebviewRecreateMenuPick {
+  readiness: WebviewRecreateReadiness;
+  captureHandoff: () => WebviewRecreateHandoff;
+  notice: (reason: WebviewRecreateDeferReason) => string;
+  recovery: () => WebviewRecreateRecoveryLabels;
+}
+
 /**
- * One explicit request. `inFlight` keeps a double click from sending two;
- * Rust admits at most one attempt at a time on top of this.
+ * Answer one menu pick. Rust already refuses a second pick while an attempt
+ * runs; `inFlight` additionally keeps this renderer from answering twice.
  */
 export function createWebviewRecreateRequester(port: WebviewRecreatePort) {
   let inFlight = false;
-  return async function requestRecreate(
-    readiness: WebviewRecreateReadiness,
-    captureHandoff: () => WebviewRecreateHandoff
+  return async function answerMenuPick(
+    pick: WebviewRecreateMenuPick
   ): Promise<WebviewRecreateRequestResult> {
     if (inFlight) return { kind: "busy" };
-    const deferral = webviewRecreateDeferReason(readiness);
+    const deferral = webviewRecreateDeferReason(pick.readiness);
     if (deferral !== null) {
-      await port.recordDeferred(deferral).catch(() => undefined);
+      await port.recordDeferred(deferral, pick.notice(deferral)).catch(() => undefined);
       return { kind: "deferred", reason: deferral };
     }
     inFlight = true;
     try {
-      const attempt = await port.request(captureHandoff());
+      const attempt = await port.request(pick.captureHandoff(), pick.recovery());
       // Stay "in flight": this renderer is about to be retired.
       return { kind: "accepted", attempt };
     } catch (error) {

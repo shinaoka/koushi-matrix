@@ -2,35 +2,19 @@ import { invoke } from "@tauri-apps/api/core";
 
 import {
   createWebviewRecreateBoot,
-  type WebviewRecreateAvailability,
   type WebviewRecreatePort
 } from "../../domain/webviewRecreate";
 import { isTauriRuntime } from "../runtimeEnvironment";
 
-const UNSUPPORTED: WebviewRecreateAvailability = {
-  supported: false,
-  optedIn: false,
-  phase: "idle",
-  completedAttempts: 0
-};
-
-/** #2626: Tauri transport for the experimental Recreate WebView diagnostic. */
+/** #2626: Tauri transport for the experimental Recreate WebView action. */
 export const webviewRecreatePort: WebviewRecreatePort = {
-  async availability() {
-    if (!isTauriRuntime()) return UNSUPPORTED;
-    return invoke<WebviewRecreateAvailability>("get_webview_recreate_availability");
-  },
-  async setOptIn(optedIn) {
-    if (!isTauriRuntime()) return UNSUPPORTED;
-    return invoke<WebviewRecreateAvailability>("set_webview_recreate_opt_in", { optedIn });
-  },
-  async recordDeferred(reason) {
+  async recordDeferred(reason, notice) {
     if (!isTauriRuntime()) return;
-    await invoke("record_webview_recreate_deferred", { reason });
+    await invoke("record_webview_recreate_deferred", { reason, notice });
   },
-  async request(handoff) {
+  async request(handoff, recovery) {
     if (!isTauriRuntime()) throw "unsupported";
-    return invoke<number>("request_webview_recreate", { handoff });
+    return invoke<number>("request_webview_recreate", { handoff, recovery });
   },
   async takeHandoff() {
     if (!isTauriRuntime()) return null;

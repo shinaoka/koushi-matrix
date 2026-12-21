@@ -22,6 +22,8 @@ const MENU_ID_ZOOM_IN: &str = "zoom_in";
 const MENU_ID_ZOOM_OUT: &str = "zoom_out";
 const MENU_ID_RESET_ZOOM: &str = "reset_zoom";
 pub(super) const MENU_ID_TOGGLE_FULLSCREEN: &str = "toggle_fullscreen";
+/// #2626: experimental Recreate WebView, in the app ("Koushi") menu on macOS.
+pub(super) const MENU_ID_RECREATE_WEBVIEW: &str = "recreate_webview";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DesktopMenuItem {
@@ -130,6 +132,14 @@ pub(crate) fn desktop_menu_items() -> Vec<DesktopMenuItem> {
             label: "Actual Size",
             menu: "view",
             accelerator: "CmdOrCtrl+0",
+        },
+        #[cfg(target_os = "macos")]
+        DesktopMenuItem {
+            id: MENU_ID_RECREATE_WEBVIEW,
+            label_key: "menu.recreateWebview",
+            label: "Recreate WebView (Experimental)",
+            menu: "app",
+            accelerator: "",
         },
         #[cfg(target_os = "macos")]
         DesktopMenuItem {
@@ -253,6 +263,14 @@ pub(crate) fn set_native_menu_labels(
     let menu = build_desktop_menu(&app, &labels).map_err(|error| error.to_string())?;
     let _ = set_history_availability(&menu, history_enabled[0], history_enabled[1])
         .map_err(|error| error.to_string())?;
+    // #2626: a relabel during an attempt keeps the item disabled.
+    if let Some(item) = find_menu_item(&menu, MENU_ID_RECREATE_WEBVIEW)
+        && let Some(state) =
+            app.try_state::<crate::commands::webview_recreate::WebviewRecreateState>()
+    {
+        item.set_enabled(state.menu_enabled())
+            .map_err(|error| error.to_string())?;
+    }
     app.set_menu(menu).map_err(|error| error.to_string())?;
     // #1638: the tray menu is native product UI too and follows the same labels.
     crate::tray::apply_tray_menu_labels(&app, &labels).map_err(|error| error.to_string())?;
@@ -289,6 +307,46 @@ fn set_history_availability<R: tauri::Runtime>(
         }
     }
     Ok(applied)
+}
+
+/// #2626: the Recreate WebView item is disabled for the whole attempt.
+#[cfg(target_os = "macos")]
+pub(crate) fn set_recreate_webview_enabled<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    enabled: bool,
+) {
+    if let Some(menu) = app.menu()
+        && let Some(item) = find_menu_item(&menu, MENU_ID_RECREATE_WEBVIEW)
+    {
+        let _ = item.set_enabled(enabled);
+    }
+}
+
+/// One row of the app ("Koushi") menu, in order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AppMenuEntry {
+    About,
+    Item(&'static str),
+    Separator,
+    Quit,
+}
+
+/// The app menu, top to bottom. `build_desktop_menu` builds exactly this.
+pub(crate) fn app_menu_layout() -> Vec<AppMenuEntry> {
+    vec![
+        AppMenuEntry::About,
+        AppMenuEntry::Item(MENU_ID_CHECK_FOR_UPDATES),
+        AppMenuEntry::Separator,
+        AppMenuEntry::Item(MENU_ID_OPEN_ACCOUNT_SETTINGS),
+        AppMenuEntry::Item(MENU_ID_OPEN_APP_SETTINGS),
+        AppMenuEntry::Item(MENU_ID_SIGN_OUT),
+        AppMenuEntry::Separator,
+        #[cfg(target_os = "macos")]
+        AppMenuEntry::Item(MENU_ID_RECREATE_WEBVIEW),
+        #[cfg(target_os = "macos")]
+        AppMenuEntry::Separator,
+        AppMenuEntry::Quit,
+    ]
 }
 
 /// What the history lookup needs from one entry of the menu tree.
@@ -353,12 +411,8 @@ pub(super) fn build_desktop_menu<R: tauri::Runtime, M: Manager<R>>(
     manager: &M,
     labels: &MenuLabels,
 ) -> tauri::Result<tauri::menu::Menu<R>> {
-    let open_account_settings = menu_item(manager, MENU_ID_OPEN_ACCOUNT_SETTINGS, labels)?;
-    let open_app_settings = menu_item(manager, MENU_ID_OPEN_APP_SETTINGS, labels)?;
-    let sign_out = menu_item(manager, MENU_ID_SIGN_OUT, labels)?;
     let toggle_right_panel = menu_item(manager, MENU_ID_TOGGLE_RIGHT_PANEL, labels)?;
     let show_help = menu_item(manager, MENU_ID_SHOW_HELP, labels)?;
-    let check_for_updates = menu_item(manager, MENU_ID_CHECK_FOR_UPDATES, labels)?;
     let zoom_in = menu_item(manager, MENU_ID_ZOOM_IN, labels)?;
     let zoom_out = menu_item(manager, MENU_ID_ZOOM_OUT, labels)?;
     let reset_zoom = menu_item(manager, MENU_ID_RESET_ZOOM, labels)?;
@@ -393,16 +447,18 @@ pub(super) fn build_desktop_menu<R: tauri::Runtime, M: Manager<R>>(
         icon: manager.app_handle().default_window_icon().cloned(),
         ..Default::default()
     };
-    let app_menu = SubmenuBuilder::new(manager, "Koushi")
-        .about_with_text(localized(labels, "menu.aboutKoushi"), Some(about_metadata))
-        .item(&check_for_updates)
-        .separator()
-        .item(&open_account_settings)
-        .item(&open_app_settings)
-        .item(&sign_out)
-        .separator()
-        .item(&quit)
-        .build()?;
+    let mut app_menu = SubmenuBuilder::new(manager, "Koushi");
+    let mut about_metadata = Some(about_metadata);
+    for entry in app_menu_layout() {
+        app_menu = match entry {
+            AppMenuEntry::About => app_menu
+                .about_with_text(localized(labels, "menu.aboutKoushi"), about_metadata.take()),
+            AppMenuEntry::Item(id) => app_menu.item(&menu_item(manager, id, labels)?),
+            AppMenuEntry::Separator => app_menu.separator(),
+            AppMenuEntry::Quit => app_menu.item(&quit),
+        };
+    }
+    let app_menu = app_menu.build()?;
     let file_menu = SubmenuBuilder::new(manager, localized(labels, "menu.file"))
         .item(&close_window)
         .build()?;
@@ -671,3 +727,7 @@ mod tests {
 #[cfg(test)]
 #[path = "desktop_menu_history_tests.rs"]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "desktop_menu_recreate_tests.rs"]
+mod recreate_tests;
