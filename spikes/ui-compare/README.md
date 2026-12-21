@@ -41,7 +41,7 @@ cargo run --release -p gpui-adapter
 | Multiline composer, per-room drafts, IME-aware Enter | yes | yes |
 | Mention buttons insert `@user` into the per-room draft | yes (click tested) | yes (tested via the adapter method, not a click) |
 | PDF review: open attachment, zoom, rectangle select, Japanese comment, comment→region navigation after resize/reopen | yes | yes |
-| Real image decoding | **no** (fixed-size placeholders; delayed sizing is a model event) | **no** |
+| Real image decoding (shared synthetic PNG, decoded once when a sized row mounts) | yes | yes |
 
 ## Headless results (shared suite, both adapters green)
 
@@ -52,6 +52,7 @@ Framework-measured checks (not just the shared model):
 | Check | Rune | GPUI Kit |
 |---|---|---|
 | Anchor drift after a 50-message history prepend, measured from laid-out row rects | 0.00 px | 0.00 px (**by construction**, see below) |
+| Anchor drift after bulk delayed image sizing (real PNG decode), measured from laid-out row rects | 0.01 px | 0.50 px |
 | PDF flow through real pointer events, Japanese comment via IME commit, goto highlight inside viewport | pass | pass |
 | Enter while composing does not send | pass | pass **only with an adapter guard** (`is_composing`); without it `Textarea` emits `PressEnter` during composition and the message is sent |
 | `Commit` and `Enter` in one event batch | **sends** (finding) | not expressible in the GPUI test bridge |
@@ -60,18 +61,18 @@ Input-simulation gaps: Rune is driven through `Runtime::ime`/`key`/pointer calls
 
 ## Windowed results (macOS, release, paired alternating runs)
 
-Machine: Apple M5 Max, 18 cores, 128 GiB, macOS 26.7.2, built-in Retina display (3456x2234), window 1280x800 points, same synthetic data, same scripted trace (60 settle frames, 900 scroll frames of 36 px going back and forth through history, then PDF open, then three 1.25x zoom steps). 7 runs per framework, alternating, warm file cache, both processes foregrounded (`cx.activate`). Time to first frame is measured from `main` to the first drawn frame. Idle RSS is sampled via `ps` after settle; peak RSS is `/usr/bin/time -l`.
+Machine: Apple M5 Max, 18 cores, 128 GiB, macOS 26.7.2, built-in Retina display (3456x2234), window 1280x800 points, same synthetic data, same scripted trace (60 settle frames, bulk delayed image sizing for every image, 900 scroll frames of 36 px going back and forth through history, then PDF open, then three 1.25x zoom steps). 7 runs per framework, alternating, warm file cache, both processes foregrounded (`cx.activate`). Time to first frame is measured from `main` to the first drawn frame. Idle RSS is sampled via `ps` after settle; peak RSS is `/usr/bin/time -l`.
 
 | Metric | gpui-kit median (min–max, n=7) | rune median (min–max, n=7) |
 |---|---|---|
-| Time to first frame (ms) | 186.8 (175.5–190.4) | 194.6 (167.4–281.3) |
-| Idle RSS (KiB) | 92608.0 (92432.0–92976.0) | 188176.0 (187520.0–188528.0) |
-| Peak RSS (KiB) | 223952.0 (223584.0–224400.0) | 304992.0 (304256.0–305584.0) |
-| Scroll frame interval p50 (ms) | 8.3 (8.3–8.3) | 8.3 (8.3–8.3) |
-| Scroll frame interval p95 (ms) | 8.4 (8.3–8.4) | 8.9 (8.8–9.0) |
-| Scroll frame interval max (ms) | 9.6 (8.4–28.4) | 17.3 (13.9–23.5) |
-| PDF first page (ms) | 8.3 (8.3–9.8) | 16.7 (8.3–16.7) |
-| Zoom step to next frame (ms) | 8.3 (8.3–11.7) | 16.0 (8.3–16.7) |
+| Time to first frame (ms) | 182.4 (146.3–256.0) | 204.2 (198.6–217.6) |
+| Idle RSS (KiB) | 93168.0 (93072.0–93680.0) | 188000.0 (187840.0–188368.0) |
+| Peak RSS (KiB) | 254576.0 (253760.0–255520.0) | 333152.0 (332368.0–333584.0) |
+| Scroll frame interval p50 (ms) | 8.3 (8.3–8.3) | 8.3 (8.3–16.7) |
+| Scroll frame interval p95 (ms) | 8.5 (8.4–8.6) | 9.1 (8.9–17.3) |
+| Scroll frame interval max (ms) | 12.4 (10.6–25.5) | 18.9 (16.4–20.3) |
+| PDF first page (ms) | 8.3 (8.2–9.9) | 16.6 (8.3–16.7) |
+| Zoom step to next frame (ms) | 8.4 (8.3–11.2) | 16.1 (8.3–17.4) |
 
 Reading these numbers:
 
@@ -79,6 +80,8 @@ Reading these numbers:
 - GPUI Kit's frame work is cheap in this trace partly because the adapter supplies row heights. Rune measures real text heights.
 - "PDF first page" and "zoom" are measured as time to the next drawn frame, so they are quantised to 8.3 ms steps. Page rasterisation (`hayro`) happens on the UI thread in both adapters and lands inside that frame; both are therefore dominated by one or two frame periods here. Rune's `PdfPreview` (CoreGraphics, off-thread) was **not** used so the engine is identical.
 - The trace is programmatic (scroll offsets and commands from the frame hook), not OS input events.
+
+Scroll frame 0 (which absorbs the bulk image sizing) is excluded from the interval statistics. Rune p50/p95 maxima of 16.7/17.3 ms come from single runs with a slower cadence; medians are at the 120 Hz floor.
 
 Not run: Windows (no machine available), headless-vs-windowed GPU/CPU split, display scale variants, cold-cache runs, battery/low-power cases.
 
@@ -99,7 +102,7 @@ Dependency and effort:
 | Source maturity | pre-release `0.0.1`, git-rev pin, ~90 internal crates, MIT | `gpui-kit 1.0.0` on top of `gpui =0.3.0`, Apache-2.0 (docs under a separate licence file) |
 | Toolchain | pins 1.99.1 | needs >= 1.100.0 for `gpui-macros` here |
 | Adapter size (lines, incl. PDF panel and bench driver) | 325 lib + 28 main | 369 lib + 27 main |
-| Idle / peak RSS (median) | 184 MiB / 298 MiB | 90 MiB / 219 MiB |
+| Idle / peak RSS (median) | 184 MiB / 325 MiB | 91 MiB / 249 MiB |
 | Workaround count | stale `key` cost per commit (cache row keys); layout needs explicit `shrink`/fixed heights | anchor and bottom-follow by hand; Enter guard; `test_support()` registration for headless queries |
 | Testability | built-in `Runtime` with `ime`, `key`, pointer, `elements()` rects | `TestAppContext`, `TestInput`, `TestWindowExt::find`; needs `test-support` feature |
 
@@ -112,4 +115,3 @@ Dependency and effort:
 - macOS: Japanese IME candidate window placement and confirmation in both composers and in the PDF comment field.
 - Windows: build both adapters, repeat `bench.sh` equivalent, Japanese IME candidate placement and confirmation.
 - Verify with a real IME whether `Commit` plus `Enter` can arrive in one batch (Rune finding 1) and whether Return during composition reaches GPUI Kit's `Textarea` (finding 2).
-- Real image decoding is not implemented here (fixed-size placeholders).

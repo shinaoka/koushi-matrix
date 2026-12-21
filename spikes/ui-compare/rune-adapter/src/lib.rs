@@ -529,7 +529,10 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         Phase::Settle(n) => b.phase = Phase::Settle(n + 1),
         Phase::Scroll(i) => {
             if let Some(dt) = dt {
-                b.dts.push(dt.as_secs_f64() * 1000.0);
+                if i > 0 {
+                        // Frame 0 absorbs the one-off bulk image sizing; excluded.
+                        b.dts.push(dt.as_secs_f64() * 1000.0);
+                    }
             }
             tx.scroll_to(TIMELINE, 0.0, b.scroll_target(i));
             b.phase = if i + 1 >= bench::SCROLL_FRAMES {
