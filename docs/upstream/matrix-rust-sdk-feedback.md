@@ -2050,7 +2050,7 @@ resident receipt still resets them; room caches created after a restart start
 unloaded and still restore on subscription; a pinned room survives sync
 updates and the last unpin unloads it). The unread and restart tests fail without their
 fixes (unread 3 instead of 4; 18 resident events instead of 0). The full
-`matrix-sdk` lib suite passes (807 tests).
+`matrix-sdk` lib suite passes (808 tests).
 
 Known limits: thread, pinned-event and event-focused caches and the
 pending-redaction side table are not unloaded. In-memory-only reads
