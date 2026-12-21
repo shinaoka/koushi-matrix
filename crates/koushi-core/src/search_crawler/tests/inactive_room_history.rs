@@ -318,13 +318,17 @@ async fn inactive_room_history_before_after_measurement() {
     const DEPTH: usize = 60;
     const VISITS: usize = 30;
     // One mode per process so process RSS is comparable:
-    // KOUSHI_2614_POLICY=off|on (default: both, RSS then not comparable).
-    let modes: Vec<bool> = match std::env::var("KOUSHI_2614_POLICY").as_deref() {
-        Ok("off") => vec![false],
-        Ok("on") => vec![true],
-        _ => vec![false, true],
+    // KOUSHI_2614_POLICY=off|on|inert (default: off and on, RSS then not
+    // comparable). `inert` enables the policy but retains every room, so no
+    // unload or rehydration ever runs: it separates the cost of the policy's
+    // bookkeeping and lock traffic from the unload path itself.
+    let modes: Vec<(bool, bool)> = match std::env::var("KOUSHI_2614_POLICY").as_deref() {
+        Ok("off") => vec![(false, false)],
+        Ok("on") => vec![(true, false)],
+        Ok("inert") => vec![(true, true)],
+        _ => vec![(false, false), (true, false)],
     };
-    for enabled in modes {
+    for (enabled, inert) in modes {
         let sdk = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
         let server = MatrixMockServer::new().await;
@@ -344,12 +348,22 @@ async fn inactive_room_history_before_after_measurement() {
             )
             .await;
         }
-        let budget = RoomHistoryBudget::new(20);
+        let rss_synced = process_rss_bytes();
+        let budget = RoomHistoryBudget::new(if inert { 200 } else { 20 });
         let mut history = AccountRoomHistory::new(budget.clone());
+        let event_cache = client.event_cache().unwrap();
+        if inert {
+            for index in 0..MEASURED_ROOMS {
+                let _ = event_cache.room(&room(index)).await.unwrap();
+                event_cache
+                    .set_room_history_retained(&room(index), true)
+                    .await
+                    .unwrap();
+            }
+        }
         if enabled {
             history.bind(account.clone(), client.clone());
         }
-        let event_cache = client.event_cache().unwrap();
         let mut warm = Vec::new();
         let mut evicted = Vec::new();
         for cycle in 0..3 {
@@ -382,7 +396,7 @@ async fn inactive_room_history_before_after_measurement() {
             sync_rooms(&server, &client, 0..MEASURED_ROOMS, DEPTH + cycle, 1, None).await;
         }
         let sample = settle(&session, |sample| {
-            !enabled || sample.unretained_idle_rooms_with_events == 0
+            !enabled || inert || sample.unretained_idle_rooms_with_events == 0
         })
         .await;
         let rss_end = process_rss_bytes();
@@ -411,8 +425,13 @@ async fn inactive_room_history_before_after_measurement() {
             "issue2614 policy={} rooms={} resident_rooms={} resident_events={} unloaded_rooms={} \
              retained_rooms={} unretained_rooms_with_events={} unretained_events={} \
              unloads={} rehydrations={} budget={:?} history_requests={} \
-             rss_start_bytes={} rss_end_bytes={} warm_revisit[{}] evicted_revisit[{}]",
-            if enabled { "on" } else { "off" },
+             rss_start_bytes={} rss_synced_bytes={} rss_end_bytes={} warm_revisit[{}] \
+             evicted_revisit[{}]",
+            match (enabled, inert) {
+                (false, _) => "off",
+                (true, false) => "on",
+                (true, true) => "inert",
+            },
             MEASURED_ROOMS,
             sample.rooms,
             sample.events,
@@ -425,11 +444,12 @@ async fn inactive_room_history_before_after_measurement() {
             budget.diagnostics(),
             history_requests,
             rss_start,
+            rss_synced,
             rss_end,
             fmt(&mut warm),
             fmt(&mut evicted),
         );
-        if enabled {
+        if enabled && !inert {
             assert_eq!(sample.unretained_idle_rooms_with_events, 0, "{sample:?}");
             assert!(sample.retained_rooms <= 21, "{sample:?}");
         }
