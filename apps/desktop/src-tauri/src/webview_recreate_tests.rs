@@ -74,7 +74,9 @@ fn coordinator() -> WebviewRecreateCoordinator {
 /// One menu pick followed by a prepared handoff.
 fn pick_and_hand_over(coordinator: &WebviewRecreateCoordinator) -> u64 {
     let claimed = coordinator.claim().expect("menu pick claims");
-    let attempt = coordinator.begin(handoff()).expect("handoff admitted");
+    let attempt = coordinator
+        .begin(claimed, handoff())
+        .expect("handoff admitted");
     assert_eq!(claimed, attempt);
     attempt
 }
@@ -117,7 +119,7 @@ fn unsupported_platforms_never_claim_and_keep_the_item_off() {
     assert!(!unsupported.menu_enabled());
     assert_eq!(unsupported.claim(), Err(BeginRejection::Unsupported));
     assert_eq!(
-        unsupported.begin(handoff()),
+        unsupported.begin(1, handoff()),
         Err(BeginRejection::Unsupported)
     );
 }
@@ -126,7 +128,7 @@ fn unsupported_platforms_never_claim_and_keep_the_item_off() {
 fn a_handoff_without_a_menu_pick_is_refused() {
     let coordinator = coordinator();
     assert_eq!(
-        coordinator.begin(handoff()),
+        coordinator.begin(1, handoff()),
         Err(BeginRejection::NotRequested)
     );
     assert_eq!(coordinator.phase(), RecreatePhase::Idle);
@@ -142,9 +144,9 @@ fn repeated_menu_picks_start_exactly_one_attempt() {
         assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
         assert!(!coordinator.menu_enabled());
     }
-    assert_eq!(coordinator.begin(handoff()), Ok(attempt));
+    assert_eq!(coordinator.begin(attempt, handoff()), Ok(attempt));
     assert_eq!(
-        coordinator.begin(handoff()),
+        coordinator.begin(attempt, handoff()),
         Err(BeginRejection::AlreadyRunning)
     );
     assert_eq!(coordinator.claim(), Err(BeginRejection::AlreadyRunning));
@@ -164,14 +166,19 @@ fn repeated_menu_picks_start_exactly_one_attempt() {
 fn a_deferral_or_silent_renderer_releases_the_pick_without_teardown() {
     let coordinator = coordinator();
     let first = coordinator.claim().unwrap();
-    assert!(coordinator.record_deferred(DeferReason::DraftPersistencePending));
+    assert!(coordinator.record_deferred(first, DeferReason::DraftPersistencePending));
     assert!(coordinator.menu_enabled());
     assert!(
-        !coordinator.record_deferred(DeferReason::SendInFlight),
+        !coordinator.record_deferred(first, DeferReason::SendInFlight),
         "nothing to defer"
     );
 
     let second = coordinator.claim().unwrap();
+    assert!(
+        !coordinator.record_deferred(first, DeferReason::DraftPersistencePending),
+        "a stale deferral is ignored"
+    );
+    assert!(!coordinator.menu_enabled());
     assert!(
         !coordinator.expire_prepare(first),
         "a stale timer is ignored"
@@ -180,9 +187,42 @@ fn a_deferral_or_silent_renderer_releases_the_pick_without_teardown() {
     assert!(coordinator.expire_prepare(second));
     assert!(coordinator.menu_enabled());
     assert_eq!(
-        coordinator.begin(handoff()),
+        coordinator.begin(second, handoff()),
         Err(BeginRejection::NotRequested)
     );
+}
+
+#[test]
+fn stale_attempt_handoff_is_rejected_without_disturbing_active_claim() {
+    let coordinator = coordinator();
+    let first = coordinator.claim().unwrap();
+    assert!(coordinator.expire_prepare(first));
+    let second = coordinator.claim().unwrap();
+    assert_ne!(first, second);
+
+    // Late handoff (even oversized) for the expired attempt cannot hijack or
+    // release the newly claimed attempt.
+    assert_eq!(
+        coordinator.begin(first, handoff()),
+        Err(BeginRejection::StaleAttempt)
+    );
+    let mut large = handoff();
+    large.viewport = serde_json::Value::String("x".repeat(MAX_HANDOFF_BYTES + 1));
+    assert_eq!(
+        coordinator.begin(first, large),
+        Err(BeginRejection::StaleAttempt)
+    );
+    assert_eq!(coordinator.phase(), RecreatePhase::Preparing);
+    assert!(!coordinator.menu_enabled());
+
+    assert_eq!(coordinator.begin(second, handoff()), Ok(second));
+    assert_eq!(coordinator.phase(), RecreatePhase::TearingDown);
+}
+
+#[test]
+fn menu_action_payload_encodes_the_claimed_attempt() {
+    assert_eq!(menu_action_payload(1), "recreateWebview:1");
+    assert_eq!(menu_action_payload(42), "recreateWebview:42");
 }
 
 #[test]
@@ -327,11 +367,11 @@ fn repeated_resets_never_duplicate_webviews_or_handoffs() {
 #[test]
 fn an_oversized_handoff_is_rejected_before_teardown() {
     let coordinator = coordinator();
-    coordinator.claim().unwrap();
+    let attempt = coordinator.claim().unwrap();
     let mut large = handoff();
     large.viewport = serde_json::Value::String("x".repeat(MAX_HANDOFF_BYTES + 1));
     assert_eq!(
-        coordinator.begin(large),
+        coordinator.begin(attempt, large),
         Err(BeginRejection::HandoffTooLarge)
     );
     assert_eq!(coordinator.phase(), RecreatePhase::Idle);

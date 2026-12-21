@@ -316,10 +316,35 @@ pub(crate) fn set_recreate_webview_enabled<R: tauri::Runtime>(
     enabled: bool,
 ) {
     if let Some(menu) = app.menu()
-        && let Some(item) = find_menu_item(&menu, MENU_ID_RECREATE_WEBVIEW)
+        && let Ok(entries) = menu.items()
     {
-        let _ = item.set_enabled(enabled);
+        set_recreate_webview_enabled_in(entries, enabled);
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+trait MenuToggleItem {
+    fn set_enabled_state(&self, enabled: bool);
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<R: tauri::Runtime> MenuToggleItem for MenuItem<R> {
+    fn set_enabled_state(&self, enabled: bool) {
+        let _ = self.set_enabled(enabled);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn set_recreate_webview_enabled_in<E>(entries: Vec<E>, enabled: bool) -> bool
+where
+    E: MenuEntry,
+    E::Item: MenuToggleItem,
+{
+    let Some(item) = find_menu_entry(entries, MENU_ID_RECREATE_WEBVIEW) else {
+        return false;
+    };
+    item.set_enabled_state(enabled);
+    true
 }
 
 /// One row of the app ("Koushi") menu, in order.

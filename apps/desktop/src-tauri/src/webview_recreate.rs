@@ -104,6 +104,7 @@ pub enum BeginRejection {
     Unsupported,
     NotRequested,
     AlreadyRunning,
+    StaleAttempt,
     HandoffTooLarge,
 }
 
@@ -113,6 +114,7 @@ impl BeginRejection {
             Self::Unsupported => "unsupported",
             Self::NotRequested => "not_requested",
             Self::AlreadyRunning => "already_running",
+            Self::StaleAttempt => "stale_attempt",
             Self::HandoffTooLarge => "handoff_too_large",
         }
     }
@@ -210,6 +212,24 @@ pub enum SwapOutcome {
 pub trait SwapHost {
     fn retire_main_webview(&self) -> Result<(), &'static str>;
     fn create_main_webview(&self) -> Result<(), &'static str>;
+}
+
+/// Platform-free menu target for [`sync_menu_state`].
+pub(crate) trait RecreateMenuSink {
+    fn set_recreate_webview_enabled(&self, enabled: bool);
+}
+
+/// Apply the coordinator's current menu enabled/disabled state to `sink`.
+pub(crate) fn sync_menu_state(
+    sink: &dyn RecreateMenuSink,
+    coordinator: &WebviewRecreateCoordinator,
+) {
+    sink.set_recreate_webview_enabled(coordinator.menu_enabled());
+}
+
+/// Menu action payload sent to the renderer for a claimed attempt.
+pub(crate) fn menu_action_payload(attempt: u64) -> String {
+    format!("recreateWebview:{attempt}")
 }
 
 struct Inner {
@@ -319,11 +339,11 @@ impl WebviewRecreateCoordinator {
         claimed
     }
 
-    /// Back to `Idle` before teardown; the old UI is untouched.
-    fn release_claim(&self, result: &'static str, reason: &'static str) -> bool {
+    /// Back to `Idle` before teardown for `attempt`; the old UI is untouched.
+    fn release_claim(&self, attempt: u64, result: &'static str, reason: &'static str) -> bool {
         let total_ms = {
             let mut inner = self.lock();
-            if inner.phase != RecreatePhase::Preparing {
+            if inner.phase != RecreatePhase::Preparing || inner.attempt != attempt {
                 return false;
             }
             let total_ms = elapsed_ms(inner.started_at);
@@ -345,22 +365,21 @@ impl WebviewRecreateCoordinator {
         true
     }
 
-    /// The old renderer declined to start (aggregate only).
-    pub fn record_deferred(&self, reason: DeferReason) -> bool {
-        self.release_claim("deferred", reason.token())
+    /// The old renderer declined to start (aggregate only). Stale attempts are
+    /// ignored so a late reply cannot release a newer claim.
+    pub fn record_deferred(&self, attempt: u64, reason: DeferReason) -> bool {
+        self.release_claim(attempt, "deferred", reason.token())
     }
 
     /// The old renderer never answered the claim.
     pub fn expire_prepare(&self, attempt: u64) -> bool {
-        if self.lock().attempt != attempt {
-            return false;
-        }
-        self.release_claim("deferred", "prepare_timeout")
+        self.release_claim(attempt, "deferred", "prepare_timeout")
     }
 
     /// The prepared renderer hands over its state; the claimed attempt moves
-    /// on to teardown.
-    pub fn begin(&self, handoff: RendererHandoff) -> Result<u64, BeginRejection> {
+    /// on to teardown. Stale attempts are rejected without touching the active
+    /// claim.
+    pub fn begin(&self, attempt: u64, handoff: RendererHandoff) -> Result<u64, BeginRejection> {
         let admitted = {
             let mut inner = self.lock();
             if !self.supported {
@@ -369,6 +388,8 @@ impl WebviewRecreateCoordinator {
                 Err(BeginRejection::NotRequested)
             } else if inner.phase != RecreatePhase::Preparing {
                 Err(BeginRejection::AlreadyRunning)
+            } else if inner.attempt != attempt {
+                Err(BeginRejection::StaleAttempt)
             } else if serde_json::to_vec(&handoff)
                 .map(|bytes| bytes.len() > MAX_HANDOFF_BYTES)
                 .unwrap_or(true)
@@ -383,7 +404,7 @@ impl WebviewRecreateCoordinator {
         };
         match admitted {
             Err(BeginRejection::HandoffTooLarge) => {
-                self.release_claim("failed_before_teardown", "handoff_too_large");
+                self.release_claim(attempt, "failed_before_teardown", "handoff_too_large");
             }
             Err(reason) => record_rejected(reason),
             Ok(_) => {}
@@ -697,12 +718,18 @@ mod tauri_host {
         }
     }
 
+    impl<R: Runtime> super::RecreateMenuSink for AppHandle<R> {
+        fn set_recreate_webview_enabled(&self, enabled: bool) {
+            crate::desktop_menu::set_recreate_webview_enabled(self, enabled);
+        }
+    }
+
     /// Disable the menu item for the whole attempt; enable it when idle.
     pub(crate) fn sync_menu<R: Runtime>(
         app: &AppHandle<R>,
         coordinator: &WebviewRecreateCoordinator,
     ) {
-        crate::desktop_menu::set_recreate_webview_enabled(app, coordinator.menu_enabled());
+        super::sync_menu_state(app, coordinator);
     }
 
     /// The user picked "Recreate WebView (Experimental)". One pick claims one
@@ -716,7 +743,10 @@ mod tauri_host {
         };
         sync_menu(app, &coordinator);
         if app
-            .emit(crate::desktop_menu::MENU_EVENT_NAME, "recreateWebview")
+            .emit(
+                crate::desktop_menu::MENU_EVENT_NAME,
+                super::menu_action_payload(attempt),
+            )
             .is_err()
         {
             coordinator.expire_prepare(attempt);

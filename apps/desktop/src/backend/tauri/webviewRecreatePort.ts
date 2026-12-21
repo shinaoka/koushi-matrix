@@ -8,13 +8,13 @@ import { isTauriRuntime } from "../runtimeEnvironment";
 
 /** #2626: Tauri transport for the experimental Recreate WebView action. */
 export const webviewRecreatePort: WebviewRecreatePort = {
-  async recordDeferred(reason, notice) {
+  async recordDeferred(attempt, reason, notice) {
     if (!isTauriRuntime()) return;
-    await invoke("record_webview_recreate_deferred", { reason, notice });
+    await invoke("record_webview_recreate_deferred", { attempt, reason, notice });
   },
-  async request(handoff, recovery) {
+  async request(attempt, handoff, recovery) {
     if (!isTauriRuntime()) throw "unsupported";
-    return invoke<number>("request_webview_recreate", { handoff, recovery });
+    return invoke<number>("request_webview_recreate", { attempt, handoff, recovery });
   },
   async takeHandoff() {
     if (!isTauriRuntime()) return null;

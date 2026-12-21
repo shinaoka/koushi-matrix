@@ -45,6 +45,7 @@ import {
 } from "./domain/composerDraftLifecycle";
 import {
   createWebviewRecreateRequester,
+  parseWebviewRecreateMenuAction,
   serializeViewportMemory,
   type WebviewRecreateDeferReason,
   type WebviewRecreateHandoff,
@@ -1557,9 +1558,10 @@ function AccountContent({
     };
   }
   /** #2626: Rust claimed one attempt from the app-menu pick; prepare or defer it. */
-  function answerWebviewRecreateMenuPick(): void {
+  function answerWebviewRecreateMenuPick(attempt: number): void {
     runInBackground(
       requestWebviewRecreate({
+        attempt,
         readiness: webviewRecreateReadiness(),
         captureHandoff: captureWebviewRecreateHandoff,
         notice: (reason) => t(WEBVIEW_RECREATE_DEFER_NOTICES[reason]),
@@ -3251,8 +3253,9 @@ function AccountContent({
     runInBackground(
       desktopEventPort
         .listenMenuActions((payload) => {
-          if (payload === "recreateWebview") {
-            answerWebviewRecreateMenuPickRef.current();
+          const recreateAttempt = parseWebviewRecreateMenuAction(payload);
+          if (recreateAttempt !== null) {
+            answerWebviewRecreateMenuPickRef.current(recreateAttempt);
             return;
           }
           if (payload === "editorUndo" || payload === "editorRedo") {

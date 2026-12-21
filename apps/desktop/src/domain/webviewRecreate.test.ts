@@ -4,6 +4,7 @@ import {
   WEBVIEW_RECREATE_RESTORING_CLASS,
   createWebviewRecreateBoot,
   createWebviewRecreateRequester,
+  parseWebviewRecreateMenuAction,
   restoreViewportMemory,
   serializeViewportMemory,
   viewportRestorePathFromReentry,
@@ -42,19 +43,19 @@ function handoff(overrides: Partial<WebviewRecreateHandoff> = {}): WebviewRecrea
 
 function fakePort(overrides: Partial<WebviewRecreatePort> = {}) {
   const calls = {
-    requests: [] as WebviewRecreateHandoff[],
+    requests: [] as Array<{ attempt: number; handoff: WebviewRecreateHandoff }>,
     deferred: [] as string[],
     completions: [] as WebviewRecreateCompletion[]
   };
   let pendingHandoff: WebviewRecreateHandoff | null = null;
   const port: WebviewRecreatePort = {
-    recordDeferred: async (reason, notice) => {
-      calls.deferred.push(`${reason}:${notice}`);
+    recordDeferred: async (attempt, reason, notice) => {
+      calls.deferred.push(`${attempt}:${reason}:${notice}`);
     },
-    request: async (value) => {
-      calls.requests.push(value);
+    request: async (attempt, value) => {
+      calls.requests.push({ attempt, handoff: value });
       pendingHandoff = value;
-      return calls.requests.length;
+      return attempt;
     },
     takeHandoff: async () => {
       const value = pendingHandoff;
@@ -72,8 +73,18 @@ function fakePort(overrides: Partial<WebviewRecreatePort> = {}) {
 
 const RECOVERY = { title: "t", message: "m", retry: "r", quit: "q" };
 
-function pick(readiness: WebviewRecreateReadiness, capture: () => WebviewRecreateHandoff = () => handoff()) {
-  return { readiness, captureHandoff: capture, notice: (reason: string) => `notice(${reason})`, recovery: () => RECOVERY };
+function pick(
+  readiness: WebviewRecreateReadiness,
+  capture: () => WebviewRecreateHandoff = () => handoff(),
+  attempt = 1
+) {
+  return {
+    attempt,
+    readiness,
+    captureHandoff: capture,
+    notice: (reason: string) => `notice(${reason})`,
+    recovery: () => RECOVERY
+  };
 }
 
 function fakeRoot() {
@@ -99,54 +110,69 @@ describe("webview recreate preparation (#2626)", () => {
     expect(webviewRecreateDeferReason(readiness)).toBe(reason);
   });
 
-  test("a deferral never asks Rust for a swap and is recorded once", async () => {
+  test("parses claimed attempt numbers from menu action payloads", () => {
+    expect(parseWebviewRecreateMenuAction("recreateWebview:1")).toBe(1);
+    expect(parseWebviewRecreateMenuAction("recreateWebview:42")).toBe(42);
+    expect(parseWebviewRecreateMenuAction("recreateWebview")).toBeNull();
+    expect(parseWebviewRecreateMenuAction("recreateWebview:0")).toBeNull();
+    expect(parseWebviewRecreateMenuAction("recreateWebview:-1")).toBeNull();
+    expect(parseWebviewRecreateMenuAction("recreateWebview:1a")).toBeNull();
+    expect(parseWebviewRecreateMenuAction("checkForUpdates")).toBeNull();
+  });
+
+  test("a deferral never asks Rust for a swap and is recorded once with the attempt", async () => {
     const { port, calls } = fakePort();
     const request = createWebviewRecreateRequester(port);
     const capture = vi.fn(() => handoff());
-    const result = await request(pick({ ...READY, draftPersistencePending: true }, capture));
+    const result = await request(pick({ ...READY, draftPersistencePending: true }, capture, 7));
     expect(result).toEqual({ kind: "deferred", reason: "draft_persistence_pending" });
     expect(capture).not.toHaveBeenCalled();
     expect(calls.requests).toHaveLength(0);
     // Rust releases the menu claim and shows the localized notice.
     expect(calls.deferred).toEqual([
-      "draft_persistence_pending:notice(draft_persistence_pending)"
+      "7:draft_persistence_pending:notice(draft_persistence_pending)"
     ]);
   });
 
   test("repeated menu picks answered by one renderer send exactly one swap request", async () => {
     let release: (attempt: number) => void = () => undefined;
     const { port, calls } = fakePort({
-      request: (value) => {
-        calls.requests.push(value);
+      request: (attempt, value) => {
+        calls.requests.push({ attempt, handoff: value });
         return new Promise<number>((resolve) => {
           release = resolve;
         });
       }
     });
     const request = createWebviewRecreateRequester(port);
-    const first = request(pick(READY));
-    const second = await request(pick(READY));
+    const first = request(pick(READY, undefined, 3));
+    const second = await request(pick(READY, undefined, 4));
     expect(second).toEqual({ kind: "busy" });
-    release(1);
-    expect(await first).toEqual({ kind: "accepted", attempt: 1 });
+    release(3);
+    expect(await first).toEqual({ kind: "accepted", attempt: 3 });
     // The accepted renderer is being retired; it never sends again.
-    expect(await request(pick(READY))).toEqual({ kind: "busy" });
+    expect(await request(pick(READY, undefined, 5))).toEqual({ kind: "busy" });
     expect(calls.requests).toHaveLength(1);
+    expect(calls.requests[0].attempt).toBe(3);
   });
 
   test("a Rust rejection leaves the old renderer usable and retryable", async () => {
     let fail = true;
     const { port, calls } = fakePort();
     const base = port.request;
-    port.request = async (value, recovery) => {
-      if (fail) throw "already_running";
-      return base(value, recovery);
+    port.request = async (attempt, value, recovery) => {
+      if (fail) throw "stale_attempt";
+      return base(attempt, value, recovery);
     };
     const request = createWebviewRecreateRequester(port);
-    expect(await request(pick(READY))).toEqual({ kind: "rejected", reason: "already_running" });
+    expect(await request(pick(READY, undefined, 1))).toEqual({
+      kind: "rejected",
+      reason: "stale_attempt"
+    });
     fail = false;
-    expect(await request(pick(READY))).toEqual({ kind: "accepted", attempt: 1 });
+    expect(await request(pick(READY, undefined, 2))).toEqual({ kind: "accepted", attempt: 2 });
     expect(calls.requests).toHaveLength(1);
+    expect(calls.requests[0].attempt).toBe(2);
   });
 });
 
@@ -155,7 +181,7 @@ describe("no send replay across the swap (#2626)", () => {
     const { port, calls } = fakePort();
     const request = createWebviewRecreateRequester(port);
     await request(pick(READY));
-    expect(Object.keys(calls.requests[0]).sort()).toEqual([
+    expect(Object.keys(calls.requests[0].handoff).sort()).toEqual([
       "accountTabId",
       "roomId",
       "threadRootEventId",
@@ -260,19 +286,36 @@ describe("recreated renderer boot (#2626)", () => {
     expect(calls.completions[0]).toMatchObject({ selectionMatched: true, viewportRestore: "no_timeline" });
   });
 
-  test("a timeline that never settles is revealed by the bounded timeout", async () => {
+  test("no reveal timeout fires while resyncSnapshot is pending; it starts on snapshotApplied", async () => {
     vi.useFakeTimers();
     const { port, calls, seed } = fakePort();
     seed(handoff({ threadRootEventId: "$root" }));
     const { root, classes } = fakeRoot();
     const boot = createWebviewRecreateBoot({ port, root, revealTimeoutMs: 100 });
     await boot.load(new Map());
+
+    // Waiting on resyncSnapshot longer than the reveal bound must not time out.
+    vi.advanceTimersByTime(1_000);
+    expect(boot.pending()).toBe(true);
+    expect(classes.has(WEBVIEW_RECREATE_RESTORING_CLASS)).toBe(true);
+    expect(calls.completions).toHaveLength(0);
+
+    // Once the first snapshot is applied, a timeline that never reports times out.
     boot.snapshotApplied({ roomId: "!room:example.test", threadRootEventId: null });
+    vi.advanceTimersByTime(99);
+    expect(boot.pending()).toBe(true);
     expect(classes.size).toBe(1);
-    vi.advanceTimersByTime(100);
+    expect(calls.completions).toHaveLength(0);
+
+    vi.advanceTimersByTime(1);
+    expect(boot.pending()).toBe(false);
     expect(classes.size).toBe(0);
     await Promise.resolve();
-    expect(calls.completions[0]).toMatchObject({ selectionMatched: false, viewportRestore: "timed_out" });
+    expect(calls.completions).toHaveLength(1);
+    expect(calls.completions[0]).toMatchObject({
+      selectionMatched: false,
+      viewportRestore: "timed_out"
+    });
   });
 
   test("a failing handoff read boots normally", async () => {

@@ -36,6 +36,7 @@ export type WebviewRecreateRejection =
   | "unsupported"
   | "not_requested"
   | "already_running"
+  | "stale_attempt"
   | "handoff_too_large";
 
 export type ViewportRestorePath = "anchor" | "live_edge" | "no_timeline" | "timed_out";
@@ -67,8 +68,13 @@ export interface WebviewRecreateRecoveryLabels {
 
 export interface WebviewRecreatePort {
   /** Release the menu claim; Rust shows `notice` natively. */
-  recordDeferred(reason: WebviewRecreateDeferReason, notice: string): Promise<void>;
+  recordDeferred(
+    attempt: number,
+    reason: WebviewRecreateDeferReason,
+    notice: string
+  ): Promise<void>;
   request(
+    attempt: number,
     handoff: WebviewRecreateHandoff,
     recovery: WebviewRecreateRecoveryLabels
   ): Promise<number>;
@@ -105,10 +111,23 @@ const REJECTIONS: readonly WebviewRecreateRejection[] = [
   "unsupported",
   "not_requested",
   "already_running",
+  "stale_attempt",
   "handoff_too_large"
 ];
 
+const RECREATE_MENU_ACTION_PREFIX = "recreateWebview:";
+
+/** Parse a `"recreateWebview:<attempt>"` menu action payload, or null. */
+export function parseWebviewRecreateMenuAction(payload: string): number | null {
+  if (!payload.startsWith(RECREATE_MENU_ACTION_PREFIX)) return null;
+  const raw = payload.slice(RECREATE_MENU_ACTION_PREFIX.length);
+  if (!/^[1-9]\d*$/.test(raw)) return null;
+  const attempt = Number(raw);
+  return Number.isSafeInteger(attempt) ? attempt : null;
+}
+
 export interface WebviewRecreateMenuPick {
+  attempt: number;
   readiness: WebviewRecreateReadiness;
   captureHandoff: () => WebviewRecreateHandoff;
   notice: (reason: WebviewRecreateDeferReason) => string;
@@ -127,12 +146,18 @@ export function createWebviewRecreateRequester(port: WebviewRecreatePort) {
     if (inFlight) return { kind: "busy" };
     const deferral = webviewRecreateDeferReason(pick.readiness);
     if (deferral !== null) {
-      await port.recordDeferred(deferral, pick.notice(deferral)).catch(() => undefined);
+      await port
+        .recordDeferred(pick.attempt, deferral, pick.notice(deferral))
+        .catch(() => undefined);
       return { kind: "deferred", reason: deferral };
     }
     inFlight = true;
     try {
-      const attempt = await port.request(pick.captureHandoff(), pick.recovery());
+      const attempt = await port.request(
+        pick.attempt,
+        pick.captureHandoff(),
+        pick.recovery()
+      );
       // Stay "in flight": this renderer is about to be retired.
       return { kind: "accepted", attempt };
     } catch (error) {
@@ -218,7 +243,10 @@ export function createWebviewRecreateBoot(options: {
   function finish(viewportRestore: ViewportRestorePath): void {
     if (!state || state.finished) return;
     state.finished = true;
-    if (state.timer !== null) clearTimeout(state.timer);
+    if (state.timer !== null) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
     options.root.classList.remove(WEBVIEW_RECREATE_RESTORING_CLASS);
     const handoff = state.handoff;
     const selection = state.selection;
@@ -262,10 +290,7 @@ export function createWebviewRecreateBoot(options: {
         selection: null,
         reentry: null,
         finished: false,
-        timer: setTimeout(
-          () => finish("timed_out"),
-          options.revealTimeoutMs ?? WEBVIEW_RECREATE_REVEAL_TIMEOUT_MS
-        )
+        timer: null
       };
       return true;
     },
@@ -278,6 +303,12 @@ export function createWebviewRecreateBoot(options: {
       if (!state || state.finished || state.selection !== null) return;
       state.selection = selection;
       maybeFinish();
+      if (!state.finished && state.timer === null) {
+        state.timer = setTimeout(
+          () => finish("timed_out"),
+          options.revealTimeoutMs ?? WEBVIEW_RECREATE_REVEAL_TIMEOUT_MS
+        );
+      }
     },
     /** The timeline decided its first viewport (anchor or live edge). */
     timelineRestored(path: ViewportRestorePath): void {

@@ -1,8 +1,16 @@
 //! #2626: placement of the experimental Recreate WebView menu item.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use super::{
-    AppMenuEntry, MENU_ID_RECREATE_WEBVIEW, app_menu_layout, desktop_menu_action_id,
-    desktop_menu_items,
+    AppMenuEntry, MENU_ID_RECREATE_WEBVIEW, MenuEntry, MenuToggleItem, app_menu_layout,
+    desktop_menu_action_id, desktop_menu_items, set_recreate_webview_enabled_in,
+};
+use crate::webview_recreate::{
+    BeginRejection, DeferReason, MAX_HANDOFF_BYTES, RecreateMenuSink, RendererCompletion,
+    RendererHandoff, SwapHost, SwapOutcome, ViewportRestore, WebviewRecreateCoordinator,
+    sync_menu_state,
 };
 
 #[cfg(target_os = "macos")]
@@ -67,4 +75,189 @@ fn every_app_menu_item_is_declared_in_the_app_menu() {
             assert_eq!(declared.menu, "app", "{id}");
         }
     }
+}
+
+#[derive(Clone)]
+struct FakeToggleItem {
+    enabled: Rc<Cell<bool>>,
+}
+
+impl MenuToggleItem for FakeToggleItem {
+    fn set_enabled_state(&self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+}
+
+#[derive(Clone)]
+struct FakeMenuEntry {
+    id: &'static str,
+    item: Option<FakeToggleItem>,
+    children: Vec<FakeMenuEntry>,
+}
+
+impl MenuEntry for FakeMenuEntry {
+    type Item = FakeToggleItem;
+
+    fn entry_id(&self) -> &str {
+        self.id
+    }
+
+    fn take_item(self) -> Option<Self::Item> {
+        self.item
+    }
+
+    fn into_children(self) -> Option<Vec<Self>> {
+        (!self.children.is_empty()).then_some(self.children)
+    }
+}
+
+struct FakeMenuBar {
+    recreate_enabled: Rc<Cell<bool>>,
+    entries: Vec<FakeMenuEntry>,
+}
+
+impl FakeMenuBar {
+    fn with_recreate_item() -> Self {
+        let recreate_enabled = Rc::new(Cell::new(true));
+        let entries = vec![FakeMenuEntry {
+            id: "app",
+            item: None,
+            children: vec![FakeMenuEntry {
+                id: MENU_ID_RECREATE_WEBVIEW,
+                item: Some(FakeToggleItem {
+                    enabled: Rc::clone(&recreate_enabled),
+                }),
+                children: Vec::new(),
+            }],
+        }];
+        Self {
+            recreate_enabled,
+            entries,
+        }
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.recreate_enabled.get()
+    }
+}
+
+impl RecreateMenuSink for FakeMenuBar {
+    fn set_recreate_webview_enabled(&self, enabled: bool) {
+        assert!(set_recreate_webview_enabled_in(
+            self.entries.clone(),
+            enabled
+        ));
+    }
+}
+
+struct ScriptedHost {
+    retire_err: Cell<Option<&'static str>>,
+    create_err: Cell<Option<&'static str>>,
+}
+
+impl SwapHost for ScriptedHost {
+    fn retire_main_webview(&self) -> Result<(), &'static str> {
+        self.retire_err.take().map_or(Ok(()), Err)
+    }
+
+    fn create_main_webview(&self) -> Result<(), &'static str> {
+        self.create_err.get().map_or(Ok(()), Err)
+    }
+}
+
+#[test]
+fn sync_menu_disables_recreate_item_during_attempts_and_reenables_when_idle() {
+    let coordinator = WebviewRecreateCoordinator::new(true);
+    let menu = FakeMenuBar::with_recreate_item();
+    let host = ScriptedHost {
+        retire_err: Cell::new(None),
+        create_err: Cell::new(None),
+    };
+    let completion = RendererCompletion {
+        selection_matched: true,
+        viewport_restore: ViewportRestore::LiveEdge,
+        viewport_entries: 0,
+        reveal_ms: 1,
+    };
+
+    sync_menu_state(&menu, &coordinator);
+    assert!(menu.is_enabled());
+
+    // Claim -> disabled; defer -> re-enabled.
+    let attempt = coordinator.claim().unwrap();
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    assert!(coordinator.record_deferred(attempt, DeferReason::DraftPersistencePending));
+    sync_menu_state(&menu, &coordinator);
+    assert!(menu.is_enabled());
+
+    // Oversized handoff rejects before teardown and returns to idle -> re-enabled.
+    let attempt = coordinator.claim().unwrap();
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    let oversized = RendererHandoff {
+        viewport: serde_json::Value::String("x".repeat(MAX_HANDOFF_BYTES + 1)),
+        ..RendererHandoff::default()
+    };
+    assert_eq!(
+        coordinator.begin(attempt, oversized),
+        Err(BeginRejection::HandoffTooLarge)
+    );
+    sync_menu_state(&menu, &coordinator);
+    assert!(menu.is_enabled());
+
+    // Normal swap stays disabled across preparing, tearing down, creating, and awaiting renderer.
+    let attempt = coordinator.claim().unwrap();
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    assert_eq!(
+        coordinator.begin(attempt, RendererHandoff::default()),
+        Ok(attempt)
+    );
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    assert_eq!(
+        coordinator.run_swap(attempt, &host),
+        SwapOutcome::Created { attempt }
+    );
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    assert!(coordinator.take_handoff().is_some());
+    assert!(coordinator.complete(completion));
+    sync_menu_state(&menu, &coordinator);
+    assert!(menu.is_enabled());
+
+    // Failure after teardown keeps the item disabled until retry succeeds and completes.
+    host.create_err.set(Some("create_failed"));
+    let attempt = coordinator.claim().unwrap();
+    assert_eq!(
+        coordinator.begin(attempt, RendererHandoff::default()),
+        Ok(attempt)
+    );
+    assert_eq!(
+        coordinator.run_swap(attempt, &host),
+        SwapOutcome::FailedAfterTeardown
+    );
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    host.create_err.set(None);
+    assert_eq!(
+        coordinator.retry_after_teardown(&host),
+        SwapOutcome::Created { attempt }
+    );
+    sync_menu_state(&menu, &coordinator);
+    assert!(!menu.is_enabled());
+    assert!(coordinator.take_handoff().is_some());
+    assert!(coordinator.complete(completion));
+    sync_menu_state(&menu, &coordinator);
+    assert!(menu.is_enabled());
+
+    // Unsupported platform keeps the item disabled; a menu without the item is a no-op.
+    let unsupported = WebviewRecreateCoordinator::new(false);
+    sync_menu_state(&menu, &unsupported);
+    assert!(!menu.is_enabled());
+    assert!(!set_recreate_webview_enabled_in(
+        Vec::<FakeMenuEntry>::new(),
+        true
+    ));
 }
