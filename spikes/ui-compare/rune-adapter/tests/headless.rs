@@ -303,3 +303,32 @@ fn height_model_vs_rune_measured_layout() {
     let mean = errs.iter().sum::<f32>() / errs.len() as f32;
     eprintln!("HEIGHT-MODEL text rows n={} mean_abs_err={mean:.1}px max={:.1}px", errs.len(), errs.last().unwrap());
 }
+
+#[test]
+fn delayed_image_sizing_decodes_visible_rows_without_anchor_drift() {
+    use std::sync::atomic::Ordering;
+    let mut rt = runtime();
+    let (x, y) = rt.find("timeline").unwrap();
+    for _ in 0..40 {
+        rt.pointer_move(x, y);
+        rt.wheel_xy(x, y, 0.0, 300.0);
+        rt.frame(1.0 / 60.0);
+    }
+    let before = first_visible(&rt).expect("visible");
+    let pending: Vec<u64> = rt.state.engine.timeline.pending_images();
+    let d0 = rune_adapter::DECODES.load(Ordering::SeqCst);
+    // Size every pending image (above and below the reading position).
+    for id in pending {
+        let ev = compare_core::timeline::Timeline::image_event(compare_core::engine::SEED, id);
+        rt.update(|s, _| s.dispatch(Command::Timeline(ev)));
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    let after = row_top(&rt, before.0).expect("anchor row mounted");
+    let decodes = rune_adapter::DECODES.load(Ordering::SeqCst) - d0;
+    eprintln!("RUNE image sizing: decodes={decodes} drift={:.2}px", (after - before.1).abs());
+    assert!((after - before.1).abs() < 1.0);
+    assert!(decodes < 40, "decoded off-screen rows: {decodes}");
+}

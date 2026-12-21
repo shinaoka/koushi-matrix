@@ -9,6 +9,7 @@ pub mod composer;
 pub mod conformance;
 pub mod dataset;
 pub mod engine;
+pub mod images;
 pub mod pdf;
 pub mod pdf_review;
 pub mod timeline;

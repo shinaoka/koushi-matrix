@@ -74,6 +74,27 @@ impl State {
     }
 }
 
+thread_local! {
+    static IMAGES: RefCell<HashMap<u64, Pixels>> = RefCell::new(HashMap::new());
+}
+/// Number of PNG decodes performed (a row is decoded once, when first mounted
+/// after its size event).
+pub static DECODES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn image_pixels(id: u64, w: u32, h: u32) -> Pixels {
+    IMAGES.with(|c| {
+        c.borrow_mut()
+            .entry(id)
+            .or_insert_with(|| {
+                DECODES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let r = compare_core::images::decode(&compare_core::images::synthetic_png(id, w.min(640), h.min(480)))
+                    .expect("decode");
+                Pixels::from_rgba(r.w, r.h, r.data)
+            })
+            .clone()
+    })
+}
+
 pub const TIMELINE: &str = "timeline";
 
 fn key(s: &State, i: usize) -> Cow<'_, str> {
@@ -93,13 +114,12 @@ fn message_row(m: &Message, t: &tok::Theme, prefix: &str) -> El {
             .padding(6.0)
             .fill(t.control_track),
         Body::Image { size } => {
-            // Fixed-size surface standing in for a decoded image.
             let h = m.height(900.0) - 28.0;
-            let _ = size;
-            el().w_full()
-                .h(h)
-                .fill(t.control_track)
-                .child(text("image").font(type_::LABEL).color(t.text_secondary))
+            let base = el().w_full().h(h).fill(t.control_track);
+            match size {
+                Some((w, ih)) => base.pixels_fit(&image_pixels(m.id, *w, *ih), rune::SurfaceFit::Fit),
+                None => base.child(text("loading").font(type_::LABEL).color(t.text_secondary)),
+            }
         }
         Body::Attachment { name, .. } => text(format!("📎 {name}")).font(type_::BODY).color(t.text),
         Body::Encrypted => text("🔒 Unable to decrypt")
@@ -497,6 +517,12 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         }
         Phase::Settle(n) if n + 1 >= bench::SETTLE_FRAMES => {
             b.res.idle_rss_kb = bench::rss_kb();
+            // Delayed image sizing for every image, so the scroll trace decodes
+            // and uploads real pixels as rows mount.
+            for id in s.engine.timeline.pending_images() {
+                let ev = compare_core::timeline::Timeline::image_event(compare_core::engine::SEED, id);
+                s.engine.dispatch(Command::Timeline(ev));
+            }
             b.scroll_origin = s.engine.timeline.max_scroll();
             b.phase = Phase::Scroll(0);
         }

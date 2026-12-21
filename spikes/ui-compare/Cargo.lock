@@ -1162,6 +1162,7 @@ name = "compare-core"
 version = "0.1.0"
 dependencies = [
  "hayro",
+ "image",
  "serde",
  "serde_json",
 ]

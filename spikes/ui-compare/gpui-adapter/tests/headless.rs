@@ -237,3 +237,30 @@ fn thread_pane_opens_from_reply_and_mention_inserts(cx: &mut TestAppContext) {
     });
     app.read_with(vcx, |a, _| assert_eq!(a.engine.composer.current_draft().mentions, ["山田"]));
 }
+
+#[gpui_kit::test]
+fn delayed_image_sizing_decodes_visible_rows_without_anchor_drift(cx: &mut TestAppContext) {
+    use compare_core::engine::Command;
+    let (app, vcx) = open(cx);
+    vcx.update(|window, cx| {
+        app.update(cx, |a, cx| a.scroll_to(100_000.0, cx));
+        window.draw(cx).clear(cx);
+    });
+    let before = vcx.update(|window, cx| first_visible(&app, window, cx));
+    let pending = app.read_with(vcx, |a, _| a.engine.timeline.pending_images());
+    for id in pending {
+        let ev = compare_core::timeline::Timeline::image_event(compare_core::engine::SEED, id);
+        vcx.update(|window, cx| {
+            app.update(cx, |a, cx| a.dispatch(Command::Timeline(ev), cx));
+            window.draw(cx).clear(cx);
+        });
+    }
+    let after = vcx.update(|window, _| {
+        let top = window.find("timeline").bounds().origin.y;
+        f32::from(window.find(("m", before.0 as usize)).bounds().origin.y - top)
+    });
+    let decodes = app.read_with(vcx, |a, _| a.decodes.get());
+    eprintln!("GPUI image sizing: decodes={decodes} drift={:.2}px", (after - before.1).abs());
+    assert!((after - before.1).abs() < 1.0);
+    assert!(decodes < 40, "decoded off-screen rows: {decodes}");
+}

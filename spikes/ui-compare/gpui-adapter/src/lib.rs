@@ -35,6 +35,8 @@ pub struct App {
     pub scroll: VirtualListScrollHandle,
     pub sizes: Rc<Vec<gpui_kit::Size<Pixels>>>,
     pub pdf: Option<PdfUi>,
+    images: std::cell::RefCell<HashMap<u64, Arc<RenderImage>>>,
+    pub decodes: std::cell::Cell<u32>,
     _subs: Vec<Subscription>,
 }
 
@@ -62,6 +64,8 @@ impl App {
             scroll: VirtualListScrollHandle::new(),
             sizes: Rc::new(vec![]),
             pdf: None,
+            images: Default::default(),
+            decodes: Default::default(),
             _subs: subs,
         };
         me.rebuild_sizes();
@@ -172,12 +176,16 @@ fn row(m: &Message, tag: &'static str, cx: &App, lcx: &mut Context<App>) -> AnyE
             .font_family("Menlo")
             .child(source.clone())
             .into_any_element(),
-        Body::Image { .. } => div()
-            .w_full()
-            .h(px(m.height(cx.engine.timeline.width) - 28.0))
-            .bg(rgb(0x334155))
-            .child("image")
-            .into_any_element(),
+        Body::Image { size } => {
+            let d = div()
+                .w_full()
+                .h(px(m.height(cx.engine.timeline.width) - 28.0))
+                .bg(rgb(0x334155));
+            match size {
+                Some((w, h)) => d.child(gpui_kit::img(cx.image(m.id, *w, *h)).h_full().object_fit(ObjectFit::Contain)).into_any_element(),
+                None => d.child("loading").into_any_element(),
+            }
+        }
         Body::Attachment {
             name, pdf_pages, ..
         } => {
@@ -294,6 +302,24 @@ fn cx_listener_open() -> impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) +
 }
 
 impl App {
+    /// Decodes (once) the synthetic PNG for a timeline image.
+    pub fn image(&self, id: u64, w: u32, h: u32) -> Arc<RenderImage> {
+        self.images
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| {
+                self.decodes.set(self.decodes.get() + 1);
+                let r = compare_core::images::decode(&compare_core::images::synthetic_png(id, w.min(640), h.min(480))).expect("decode");
+                let mut data = r.data;
+                for px in data.chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                }
+                let buf = image::RgbaImage::from_raw(r.w, r.h, data).expect("buffer");
+                Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]))
+            })
+            .clone()
+    }
+
     pub fn open_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pdf.is_none() {
             self.engine.dispatch(Command::PdfResize {
@@ -524,6 +550,11 @@ impl App {
             }
             Phase::Settle(n) if n + 1 >= bench::SETTLE_FRAMES => {
                 b.res.idle_rss_kb = bench::rss_kb();
+                for id in self.engine.timeline.pending_images() {
+                    let ev = compare_core::timeline::Timeline::image_event(compare_core::engine::SEED, id);
+                    self.engine.dispatch(Command::Timeline(ev));
+                }
+                self.rebuild_sizes();
                 b.scroll_origin = self.engine.timeline.max_scroll();
                 b.phase = Phase::Scroll(0);
             }
