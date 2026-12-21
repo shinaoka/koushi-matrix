@@ -249,6 +249,7 @@ export interface SettingsValues {
   display: DisplaySettings;
   window: WindowSettings;
   webview: WebViewSettings;
+  room_history: RoomHistorySettings;
   updates: UpdatesSettings;
   mcp: McpSettings;
   /** Accounts the owner marked as agent accounts, by user id (#2110). */
@@ -275,6 +276,7 @@ export interface SettingsPatch {
   display?: DisplaySettings;
   window?: WindowSettings;
   webview?: WebViewSettings;
+  room_history?: RoomHistorySettings;
   updates?: UpdatesSettings;
   /** The bridge switch only; the allow-list is edited through `mcp_allowed_senders`. */
   mcp?: Pick<McpSettings, "enabled">;
@@ -599,6 +601,11 @@ export interface WindowSettings {
 
 export interface WebViewSettings {
   clear_memory_cache_hourly: boolean;
+}
+
+/** #2614/#2615: app-wide bound on inactive room history kept in memory. */
+export interface RoomHistorySettings {
+  inactive_room_capacity: number;
 }
 
 export interface UpdatesSettings {

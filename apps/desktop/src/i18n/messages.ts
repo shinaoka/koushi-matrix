@@ -955,6 +955,19 @@ export type MessageId =
   | "settings.closeToTrayDescription"
   | "settings.clearWebKitMemoryCache"
   | "settings.clearWebKitMemoryCacheDescription"
+  | "settings.roomHistory"
+  | "settings.roomHistoryDescription"
+  | "settings.roomHistoryInputLabel"
+  | "settings.roomHistoryUnit"
+  | "settings.roomHistoryEffective"
+  | "settings.roomHistoryDefault"
+  | "settings.roomHistoryRange"
+  | "settings.roomHistoryZeroNote"
+  | "settings.roomHistoryEffectsNote"
+  | "settings.roomHistorySave"
+  | "settings.roomHistoryReset"
+  | "settings.roomHistorySaveFailed"
+  | "settings.roomHistoryRetry"
   | "settings.autoUpdate"
   | "settings.autoUpdateDescription"
   | "settings.includePrereleases"
@@ -3598,6 +3611,23 @@ const en: Catalog = {
   "settings.clearWebKitMemoryCache": "Clear WebKit memory cache every 15 minutes",
   "settings.clearWebKitMemoryCacheDescription":
     "Clears WebKit's in-memory website cache every 15 minutes while Koushi is running. Keeps cookies, disk caches, website storage, sign-in sessions, and Matrix media.",
+  "settings.roomHistory": "Recently opened rooms kept in memory",
+  "settings.roomHistoryDescription":
+    "Keep history for up to this many recently opened rooms so they reopen faster. Older rooms load from the local database. This setting applies across accounts.",
+  "settings.roomHistoryInputLabel": "Rooms kept in memory",
+  "settings.roomHistoryUnit": "rooms",
+  "settings.roomHistoryEffective": "Effective limit: {count} rooms",
+  "settings.roomHistoryDefault": "Default: {count} rooms",
+  "settings.roomHistoryRange": "Enter a whole number from {min} to {max}.",
+  "settings.roomHistoryZeroNote":
+    "At 0, inactive room history is not kept in memory; the room you are viewing stays usable.",
+  "settings.roomHistoryEffectsNote":
+    "This setting does not delete saved messages, limit room membership or silence notifications.",
+  "settings.roomHistorySave": "Save",
+  "settings.roomHistoryReset": "Reset to default",
+  "settings.roomHistorySaveFailed":
+    "Could not save this limit. The effective limit is unchanged.",
+  "settings.roomHistoryRetry": "Retry",
   "settings.autoUpdate": "Automatically check for updates",
   "settings.autoUpdateDescription":
     "Notify you when a newer Koushi release is available.",
@@ -6281,6 +6311,23 @@ const ja: Catalog = {
   "settings.clearWebKitMemoryCache": "WebKit のメモリキャッシュを 15 分ごとに消去",
   "settings.clearWebKitMemoryCacheDescription":
     "Koushi の実行中、WebKit のメモリ内ウェブサイトキャッシュを 15 分ごとに消去します。Cookie、ディスクキャッシュ、ウェブサイトストレージ、ログインセッション、Matrix メディアは保持されます。",
+  "settings.roomHistory": "最近開いたルームをメモリに保持",
+  "settings.roomHistoryDescription":
+    "最近開いたルームをこの数まで履歴ごとメモリに保持し、開き直すときの読み込みを速くします。古いルームはローカルデータベースから読み込みます。この設定はすべてのアカウントに適用されます。",
+  "settings.roomHistoryInputLabel": "メモリに保持するルーム数",
+  "settings.roomHistoryUnit": "ルーム",
+  "settings.roomHistoryEffective": "現在の上限: {count} ルーム",
+  "settings.roomHistoryDefault": "既定: {count} ルーム",
+  "settings.roomHistoryRange": "{min}〜{max} の整数を入力してください。",
+  "settings.roomHistoryZeroNote":
+    "0 にすると、非アクティブなルームの履歴はメモリに保持されません。表示中のルームはそのまま使用できます。",
+  "settings.roomHistoryEffectsNote":
+    "この設定は保存済みメッセージを削除したり、ルームのメンバーシップを制限したり、通知を消したりしません。",
+  "settings.roomHistorySave": "保存",
+  "settings.roomHistoryReset": "既定に戻す",
+  "settings.roomHistorySaveFailed":
+    "この上限を保存できませんでした。現在の上限は変わっていません。",
+  "settings.roomHistoryRetry": "再試行",
   "settings.autoUpdate": "アップデートを自動確認",
   "settings.autoUpdateDescription":
     "Koushiの新しいリリースを通知します。",

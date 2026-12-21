@@ -45,6 +45,7 @@ import { EmojiPickerSizeRow } from "./user-settings/EmojiPickerSizeRow";
 import { QuickReactionsSection } from "./user-settings/QuickReactionsSection";
 import { GifPickerSection } from "./user-settings/GifPickerSection";
 import { ImagePacksSection } from "./user-settings/ImagePacksSection";
+import { RoomHistorySection } from "./user-settings/RoomHistorySection";
 import { writeClipboardText } from "./timeline/TimelineMessageBody";
 import { useImagePacksRuntime } from "./CustomEmojiImage";
 import { useGifPickerRuntime } from "./GifPickerRuntimeContext";
@@ -988,6 +989,11 @@ export function UserSettingsPanel({
               />
             </div>
           </section>
+          <RoomHistorySection
+            settings={settings}
+            isSaving={isSaving}
+            onUpdateSettings={onUpdateSettings}
+          />
           <QuickReactionsSection
             settings={settings}
             isSaving={isSaving}

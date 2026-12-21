@@ -128,6 +128,31 @@ fn lowering_evicts_now_and_raising_never_restores() {
 }
 
 #[test]
+fn reducing_capacity_keeps_the_displayed_room_and_evicts_only_inactive_rooms() {
+    let budget = RoomHistoryBudget::new(5);
+    let account = AccountKey("@alice:example.invalid".to_owned());
+    for room in ["a", "b", "c", "d", "e"] {
+        budget.admit_foreground(&key("alice", room));
+    }
+    assert_eq!(inactive(&budget), ["d", "c", "b", "a"]);
+    assert!(budget.is_foreground(&key("alice", "e")));
+
+    budget.set_capacity(0);
+
+    // The displayed room is outside the inactive budget, so a reduction to
+    // zero evicts only the inactive rooms and keeps the open room retained.
+    assert!(budget.is_foreground(&key("alice", "e")));
+    assert!(inactive(&budget).is_empty());
+    assert_eq!(
+        rooms(&budget, "alice"),
+        ["e"],
+        "only the displayed room stays retained"
+    );
+    assert_eq!(budget.retained_rooms(&account).len(), 1);
+    assert_eq!(budget.diagnostics().evictions, 4);
+}
+
+#[test]
 fn accounts_share_one_budget_without_mixing_overlapping_room_ids() {
     let budget = RoomHistoryBudget::new(2);
     budget.admit_foreground(&key("alice", "shared"));

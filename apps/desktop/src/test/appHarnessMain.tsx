@@ -181,6 +181,17 @@ function harnessLegacySettingsAlreadyImported(): boolean {
   return new URLSearchParams(window.location.search).get("legacySettingsImported") === "1";
 }
 
+const HARNESS_ROOM_HISTORY_STORAGE_KEY = "koushi-harness-room-history.v1";
+
+function harnessPersistedRoomHistoryCapacity(): number {
+  try {
+    const stored = Number(window.sessionStorage.getItem(HARNESS_ROOM_HISTORY_STORAGE_KEY));
+    return Number.isInteger(stored) && stored >= 0 && stored <= 200 ? stored : 20;
+  } catch {
+    return 20;
+  }
+}
+
 function readySnapshot(
   overrides: {
     composerMode?: ComposerMode;
@@ -453,6 +464,7 @@ function defaultSettingsState(): DesktopSnapshot["state"]["domain"]["settings"] 
       },
       window: { close_to_tray: true },
       webview: { clear_memory_cache_hourly: true },
+      room_history: { inactive_room_capacity: harnessPersistedRoomHistoryCapacity() },
           updates: { auto_check: true, include_prereleases: false },
           mcp: { enabled: true, allowed_senders: { added: [], removed: [] } },
           agent_accounts: { accounts: {} },
@@ -613,6 +625,14 @@ function applySettingsPatch(
     display: patch.display ?? values.display,
     window: patch.window ?? values.window,
     webview: patch.webview ?? values.webview,
+    room_history: patch.room_history
+      ? {
+          inactive_room_capacity: Math.min(
+            200,
+            Math.max(0, Math.trunc(patch.room_history.inactive_room_capacity))
+          )
+        }
+      : values.room_history,
     updates: patch.updates ?? values.updates,
     // `mcp` in a patch carries only the switch; the allow-list has its own field (#2110).
     mcp: {
@@ -2141,6 +2161,16 @@ mock.setCommandResponse("import_legacy_settings", ({ patch }: { patch: SettingsP
 });
 mock.setCommandResponse("update_settings", ({ patch }: { patch: SettingsPatch }) => {
   const values = applySettingsPatch(currentSnapshot.state.domain.settings.values, patch);
+  if (patch.room_history) {
+    try {
+      window.sessionStorage.setItem(
+        HARNESS_ROOM_HISTORY_STORAGE_KEY,
+        String(values.room_history.inactive_room_capacity)
+      );
+    } catch {
+      // The harness still mirrors the Rust-shaped response without browser storage.
+    }
+  }
   // Rust drops a binding that no longer names the sink's own server and account, and with it
   // the credential the store held; the harness applies the same rule to what it hands back.
   const droppedSinkIds = values.delivery.sinks
