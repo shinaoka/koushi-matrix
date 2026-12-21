@@ -1994,7 +1994,20 @@ Change, opt-in and disabled by default (upstream behaviour unchanged):
 - `EventCache::set_room_history_retained(&RoomId, bool)` lets the embedder keep
   a room's tail (its recently opened set); releasing a room unloads it now.
 - `EventCache::unload_unretained_room_histories()` is a sweep for embedder work
-  that settled without a subscriber drop or sync update (a crawl page).
+  that settled without a subscriber drop or sync update.
+- `EventCache::pin_room_history(&RoomId)` / `unpin_room_history` hold a counted
+  pin on a room's resident history (background back-pagination whose position
+  lives in the resident chunk: a Koushi search crawl). A pinned room is never
+  unloaded and is excluded from the unretained counters; the last unpin
+  unloads it if it is otherwise eligible. Found in review: without it, an
+  unload between crawl pages restarted back-pagination at the stored tail and
+  re-requested the first `/messages` page forever.
+- `RoomEventCache::rfind_map_event_with_store_by(max_stored_chunks, predicate)`
+  exposes the bounded store-aware reverse scan for embedder lookups (a room
+  list's cached activity) on unloaded rooms.
+- Robustness: the unload hint is checked before any lock, a failed unload
+  after a sync update is logged and the sync response continues, and a
+  reload or reset of the room clears the unloaded flag.
 - Unloading replaces the in-memory linked chunk with an empty one (no store
   update, no diff) when the room is unretained, has no subscriber, no running
   pagination and no queued store-only updates; queued linked-chunk updates are
@@ -2034,12 +2047,17 @@ unloaded room; retained rooms keep their tail; enabling the policy spares
 subscribed rooms; disabling it lets rooms load again; a redaction synced to an
 unloaded room persists; unread counts survive unloading across chunks and a
 resident receipt still resets them; room caches created after a restart start
-unloaded and still restore on subscription). The last two fail without their
+unloaded and still restore on subscription; a pinned room survives sync
+updates and the last unpin unloads it). The unread and restart tests fail without their
 fixes (unread 3 instead of 4; 18 resident events instead of 0). The full
 `matrix-sdk` lib suite passes (807 tests).
 
 Known limits: thread, pinned-event and event-focused caches and the
-pending-redaction side table are not unloaded. A sync update for a cold room
+pending-redaction side table are not unloaded. In-memory-only reads
+(`RoomEventCache::events()`, `rfind_map_event_in_memory_by`,
+`find_event_local_window`) return nothing for an unloaded room; callers that
+must see persisted history use `find_event`, the store-aware rfind, a
+subscriber or back-pagination. A sync update for a cold room
 reloads its last chunk and the full chunk metadata transiently, so cold-room
 sync costs one extra store read per update. Upstreaming intent: propose an
 embedder-controlled residency hook (retain/unload) next to auto-shrink; the

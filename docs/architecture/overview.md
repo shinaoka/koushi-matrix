@@ -2555,8 +2555,11 @@ is unchanged: an inactive room still has no timeline actor.
   a room or refreshes its recency: the navigation projection's cause is a
   user command (not the internal runtime connection) and the room's timeline
   actor was installed. Search results, notifications and deep links that
-  select the room through `SelectRoom` count. Startup restore, automatic
-  account or tab restoration, sync, room-list observation, unread/mention
+  select the room through `SelectRoom` count. Startup restore and account
+  switching select through the internal connection, so the room they restore
+  is displayed but never admitted (it is not the foreground, is not counted
+  and is unloaded like any other idle room once its subscriber drops) until
+  the user opens a room. Automatic tab restoration, sync, room-list observation, unread/mention
   work, receipts, crawls, pagination, previews and incidental SDK lookups
   never admit. Re-opening the displayed room coalesces; cancelled, failed and
   superseded selections never reach admission.
@@ -2575,17 +2578,24 @@ is unchanged: an inactive room still has no timeline actor.
   no pagination runs and nothing is queued for the store. Triggers: the end
   of every sync update for that room (so a room that never had a subscriber
   is covered), the last subscriber drop, a release by the budget, enabling the
-  policy, and a sweep after a network crawl page. A room cache the SDK
+  policy. A room cache the SDK
   creates while the policy is enabled (room list and latest-event lookups
   after a restart, for instance) starts unloaded instead of keeping the
   persisted tail it just read. An unloaded room keeps an empty sentinel;
   `rooms` still counts it, `events` does not.
 - **Working set and pins.** The displayed timeline holds an SDK subscriber;
-  in-flight pagination, decryption, sends and crawls hold the cache's write
-  path or a subscriber. That work pins the payload in the SDK until it ends,
-  never the budget; an idle actor, a sync subscription or an inactive account
-  does not pin anything. The re-evaluation when work ends is the subscriber
-  drop, the next sync update for the room, or the crawl sweep.
+  in-flight pagination, decryption and sends hold the cache's write path or a
+  subscriber. A search crawl that reached the network holds an explicit SDK
+  history pin (`pin_room_history`) for the whole network crawl: its
+  back-pagination position lives in the resident chunk, so an unload between
+  pages (a sync update for that room, for instance) would restart it at the
+  stored tail and re-read the same page forever. The crawler keeps such a
+  room at the front of its queue, so one pinned room per account crawls to
+  completion; the pin ends with the crawl checkpoint (completion, failure or
+  abandonment) and the room unloads then. That work pins the payload in the
+  SDK, never the budget; an idle actor, a sync subscription or an inactive
+  account does not pin anything. The re-evaluation when work ends is the
+  subscriber drop, the next sync update for the room, or the unpin.
 - **Background updates.** Sync for a cold room rehydrates the persisted last
   chunk transiently, appends, persists, computes unread and notification
   counts, then unloads again. Without a resident read receipt the SDK counts
@@ -2601,15 +2611,21 @@ is unchanged: an inactive room still has no timeline actor.
   existing encrypted SQLite event-cache store, as after an auto-shrink; older
   history comes from the existing local pagination path and genuine gaps from
   the existing gap handling. A fully local window reopens offline with no
-  history request. Latest-event scans of an unloaded room read the persisted
-  tail transiently. There is no second disk cache and no `forget_room`, cache
+  history request. Latest-event scans, the edit-as-latest original lookup
+  and the cached conversation activity of an unloaded room read the
+  persisted tail transiently (`find_event`, a bounded store `rfind`). Other
+  in-memory reads (`RoomEventCache::events()`, `find_event_local_window`)
+  return nothing for an unloaded room by design; their callers either fall
+  back to the store or the network, or only run for a displayed room. There is no second disk cache and no `forget_room`, cache
   reset, logout or database deletion is used for eviction.
 - **Scrollback.** Within a retained room the existing limits stay: on the last
   subscriber drop the SDK shrinks to the last chunk, so a long scroll never
   makes an inactive room keep its whole visited history.
-- **Lifecycle.** Room leave and invite decline forget the room; manager
-  teardown (logout, account removal, session replacement) forgets the
-  account. The SDK flags live with the event cache, so a new session starts
+- **Lifecycle.** Room leave, invite decline and a leave observed by sync
+  forget the room; manager teardown (logout, account removal, session
+  replacement) forgets the account, but only while its binding still owns it:
+  each binding claims its account with a generation, so a replaced session's
+  late teardown leaves its successor's entries alone. The SDK flags live with the event cache, so a new session starts
   unretained. A stale retain for a room the budget no longer holds is
   corrected by the next reconciliation of that account, which runs on every
   budget revision.
