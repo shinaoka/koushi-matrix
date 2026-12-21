@@ -82,7 +82,10 @@ export function RoomHistorySection({
       return;
     }
     if (failedTarget !== null) {
-      if (savedCapacity !== failedTarget) {
+      // The failed snapshot may still carry the optimistic target (or the
+      // previous value if the command never applied). Only a distinct
+      // external value replaces the failed state.
+      if (savedCapacity !== failedTarget && savedCapacity !== effectiveCapacity) {
         setFailedTarget(null);
         setEffectiveCapacity(savedCapacity);
         setDraft(String(savedCapacity));
@@ -175,7 +178,6 @@ export function RoomHistorySection({
             <ImeTextField
               type="text"
               inputMode="numeric"
-              pattern="[0-9]*"
               maxLength={3}
               autoComplete="off"
               syncKey="room-history-capacity"

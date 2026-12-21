@@ -185,7 +185,11 @@ const HARNESS_ROOM_HISTORY_STORAGE_KEY = "koushi-harness-room-history.v1";
 
 function harnessPersistedRoomHistoryCapacity(): number {
   try {
-    const stored = Number(window.sessionStorage.getItem(HARNESS_ROOM_HISTORY_STORAGE_KEY));
+    const raw = window.sessionStorage.getItem(HARNESS_ROOM_HISTORY_STORAGE_KEY);
+    if (raw === null) {
+      return 20;
+    }
+    const stored = Number(raw);
     return Number.isInteger(stored) && stored >= 0 && stored <= 200 ? stored : 20;
   } catch {
     return 20;
