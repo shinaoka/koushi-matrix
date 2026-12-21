@@ -32,10 +32,8 @@ let cachedForwardRooms: DesktopSnapshot["state"]["domain"]["rooms"] | null = nul
 let cachedForwardLocale: Locale | null = null;
 let cachedForwardSpaces: DesktopSnapshot["state"]["domain"]["spaces"] | null = null;
 let cachedForwardDestinations: TimelineForwardDestination[] = EMPTY_FORWARD_DESTINATIONS;
-const cachedMentionCandidatesByKey = new Map<
-  string,
-  { target: MentionCandidatesTarget; candidates: MentionCandidate[] }
->();
+// Preserve selector identity without keeping evicted room/surface targets alive.
+const cachedMentionCandidates = new WeakMap<MentionCandidatesTarget, MentionCandidate[]>();
 
 export const useAppStore = create<AppStoreState>()(
   subscribeWithSelector((): AppStoreState => ({
@@ -572,19 +570,17 @@ export function selectMentionCandidates(
   roomId: string | null,
   surface: MentionSurface
 ): MentionCandidate[] {
-  const cacheKey = `${roomId ?? ""}\u0000${surface}`;
   const target =
     state.snapshot?.state.domain.mention_candidates.targets.find(
       (candidateTarget) =>
         candidateTarget.room_id === roomId && candidateTarget.surface === surface
     ) ?? null;
   if (target === null) {
-    cachedMentionCandidatesByKey.delete(cacheKey);
     return EMPTY_MENTION_CANDIDATES;
   }
-  const cached = cachedMentionCandidatesByKey.get(cacheKey);
-  if (cached?.target === target) {
-    return cached.candidates;
+  const cached = cachedMentionCandidates.get(target);
+  if (cached) {
+    return cached;
   }
   const candidates = [
     ...target.candidates.map((candidate) => ({
@@ -600,7 +596,7 @@ export function selectMentionCandidates(
     })),
     ...(target.room_mention_allowed === "allowed" ? [ROOM_MENTION_CANDIDATE] : [])
   ];
-  cachedMentionCandidatesByKey.set(cacheKey, { target, candidates });
+  cachedMentionCandidates.set(target, candidates);
   return candidates;
 }
 
