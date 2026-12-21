@@ -39,6 +39,11 @@
 //! handoff (room/thread ids, event-relative scroll anchors) lives only in
 //! process memory and is never logged.
 
+// Without the feature only the availability/opt-in/handoff surface is reachable
+// (it reports `supported: false`); the swap path is still compiled and tested
+// headlessly on every platform.
+#![cfg_attr(not(feature = "webview-recreate"), allow(dead_code))]
+
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -245,7 +250,9 @@ impl WebviewRecreateCoordinator {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn availability(&self) -> RecreateAvailability {
@@ -264,8 +271,9 @@ impl WebviewRecreateCoordinator {
             inner.opted_in = self.supported && opted_in;
         }
         record(
-            DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "opt_in")
-                .field(DiagnosticField::boolean("opted_in", self.supported && opted_in)),
+            DiagnosticEvent::new(DiagnosticLevel::Info, DIAGNOSTIC_SOURCE, "opt_in").field(
+                DiagnosticField::boolean("opted_in", self.supported && opted_in),
+            ),
         );
         self.availability()
     }
@@ -342,7 +350,10 @@ impl WebviewRecreateCoordinator {
                         "teardown_ms",
                         u128::from(teardown_ms),
                     ))
-                    .field(DiagnosticField::milliseconds("total_ms", u128::from(total_ms))),
+                    .field(DiagnosticField::milliseconds(
+                        "total_ms",
+                        u128::from(total_ms),
+                    )),
             );
             return SwapOutcome::FailedBeforeTeardown;
         }
@@ -425,8 +436,14 @@ impl WebviewRecreateCoordinator {
             DiagnosticEvent::new(DiagnosticLevel::Error, DIAGNOSTIC_SOURCE, "outcome")
                 .field(DiagnosticField::token("result", "failed_after_teardown"))
                 .field(DiagnosticField::token("cause", last_cause))
-                .field(DiagnosticField::count("attempts", u64::from(create_attempts)))
-                .field(DiagnosticField::milliseconds("total_ms", u128::from(total_ms))),
+                .field(DiagnosticField::count(
+                    "attempts",
+                    u64::from(create_attempts),
+                ))
+                .field(DiagnosticField::milliseconds(
+                    "total_ms",
+                    u128::from(total_ms),
+                )),
         );
         SwapOutcome::FailedAfterTeardown
     }
@@ -477,14 +494,26 @@ impl WebviewRecreateCoordinator {
                     "viewport_entries",
                     u64::from(completion.viewport_entries),
                 ))
-                .field(DiagnosticField::milliseconds("teardown_ms", u128::from(teardown_ms)))
-                .field(DiagnosticField::milliseconds("create_ms", u128::from(create_ms)))
-                .field(DiagnosticField::milliseconds("renderer_ms", u128::from(renderer_ms)))
+                .field(DiagnosticField::milliseconds(
+                    "teardown_ms",
+                    u128::from(teardown_ms),
+                ))
+                .field(DiagnosticField::milliseconds(
+                    "create_ms",
+                    u128::from(create_ms),
+                ))
+                .field(DiagnosticField::milliseconds(
+                    "renderer_ms",
+                    u128::from(renderer_ms),
+                ))
                 .field(DiagnosticField::milliseconds(
                     "reveal_ms",
                     u128::from(completion.reveal_ms),
                 ))
-                .field(DiagnosticField::milliseconds("total_ms", u128::from(total_ms))),
+                .field(DiagnosticField::milliseconds(
+                    "total_ms",
+                    u128::from(total_ms),
+                )),
         );
         true
     }
@@ -506,7 +535,10 @@ impl WebviewRecreateCoordinator {
         record(
             DiagnosticEvent::new(DiagnosticLevel::Warn, DIAGNOSTIC_SOURCE, "outcome")
                 .field(DiagnosticField::token("result", "renderer_timeout"))
-                .field(DiagnosticField::milliseconds("total_ms", u128::from(total_ms))),
+                .field(DiagnosticField::milliseconds(
+                    "total_ms",
+                    u128::from(total_ms),
+                )),
         );
         true
     }
