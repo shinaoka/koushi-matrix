@@ -50,6 +50,11 @@ pub struct MatrixEventCacheDiagnostics {
     pub unretained_idle_rooms_with_events: u64,
     /// #2614: resident events held by rooms not retained by the budget.
     pub unretained_events: u64,
+    /// #2614: rooms whose resident history a background network crawl pins
+    /// (excluded from the unretained counts while pinned).
+    pub pinned_rooms: u64,
+    /// #2614: resident events held by pinned rooms.
+    pub pinned_events: u64,
     /// #2614: lifetime count of history unloads.
     pub history_unloads: u64,
     /// #2614: lifetime count of rehydrations from the store after an unload.
@@ -96,6 +101,8 @@ pub async fn retention_diagnostics(session: &MatrixClientSession) -> MatrixReten
             unretained_rooms_with_events: event_cache.unretained_rooms_with_events,
             unretained_idle_rooms_with_events: event_cache.unretained_idle_rooms_with_events,
             unretained_events: event_cache.unretained_events,
+            pinned_rooms: event_cache.pinned_rooms,
+            pinned_events: event_cache.pinned_events,
             history_unloads: event_cache.history_unloads,
             history_rehydrations: event_cache.history_rehydrations,
         },

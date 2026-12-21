@@ -435,3 +435,127 @@ async fn inactive_room_history_before_after_measurement() {
         }
     }
 }
+
+/// #2614 blocker: with the policy on, a network crawl of a never-opened room
+/// must keep its back-pagination position across pages, even when a sync
+/// update for that room lands between pages (the sync path unloads
+/// unretained rooms). Before the pin, every page after the first restarted at
+/// the stored tail and re-read the same events: only one `/messages` request
+/// was ever made and the crawl never completed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn network_crawl_drains_every_page_of_an_unretained_room_with_the_policy_on() {
+    let sdk = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let server = MatrixMockServer::new().await;
+    let client = sqlite_client(&server, sdk.path(), cache.path()).await;
+    let session = session_for(&client, &server);
+    sync_rooms(&server, &client, 0..1, 0, 3, Some("prev")).await;
+
+    let budget = RoomHistoryBudget::new(20);
+    let mut history = AccountRoomHistory::new(budget.clone());
+    history.bind(
+        AccountKey(client.user_id().unwrap().to_string()),
+        client.clone(),
+    );
+    let settled = settle(&session, |sample| sample.events == 0).await;
+    assert_eq!(settled.events, 0, "the room starts unloaded: {settled:?}");
+
+    // Three network pages: prev-0 -> p2 -> p3 -> start of the room.
+    let crawled = room(0);
+    let f = EventFactory::new()
+        .room(&crawled)
+        .sender(user_id!("@peer:example.invalid"));
+    for (from, page, end) in [
+        ("prev-0", 0usize, Some("p2")),
+        ("p2", 1, Some("p3")),
+        ("p3", 2, None),
+    ] {
+        let mut template = RoomMessagesResponseTemplate::default().events(vec![
+            f.text_msg(format!("network page {page} a"))
+                .event_id(event(0, 200 + page * 2)),
+            f.text_msg(format!("network page {page} b"))
+                .event_id(event(0, 201 + page * 2)),
+        ]);
+        if let Some(end) = end {
+            template = template.end_token(end);
+        }
+        server
+            .mock_room_messages()
+            .match_from(from)
+            .ok(template)
+            .mock_once()
+            .mount()
+            .await;
+    }
+
+    let scheduler = AccountWorkScheduler::default();
+    let mut current = HistoryCrawlCheckpoint::new(
+        crawled.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    let mut indexed = Vec::new();
+    let mut completed = false;
+    for step in 0..20 {
+        match run_history_crawl_page(session.clone(), scheduler.clone(), current).await {
+            HistoryCrawlPageResult::Success {
+                checkpoint,
+                messages,
+                completed: done,
+                ..
+            } => {
+                indexed.extend(upserted_ids(&messages).into_iter().map(str::to_owned));
+                current = checkpoint;
+                if done {
+                    completed = true;
+                    break;
+                }
+            }
+            HistoryCrawlPageResult::Failed { kind, .. } => {
+                panic!("crawl page {step} failed: {kind:?}")
+            }
+            HistoryCrawlPageResult::Preempted { .. } => panic!("crawl page {step} preempted"),
+        }
+        // A sync update for the crawled room between pages: the sync path
+        // unloads unretained rooms unless something holds them.
+        sync_rooms(&server, &client, 0..1, 10 + step, 1, None).await;
+    }
+    let requests = server
+        .server()
+        .received_requests()
+        .await
+        .unwrap_or_default();
+    let froms: Vec<String> = requests
+        .iter()
+        .filter(|request| request.url.path().ends_with("/messages"))
+        .filter_map(|request| {
+            request
+                .url
+                .query_pairs()
+                .find(|(key, _)| key == "from")
+                .map(|(_, value)| value.into_owned())
+        })
+        .collect();
+    assert_eq!(
+        froms,
+        ["prev-0", "p2", "p3"],
+        "the second and later network pages are fetched in order"
+    );
+    assert!(completed, "the crawl reaches the start of the room");
+    for n in 200..206 {
+        assert!(
+            indexed.contains(&event(0, n).to_string()),
+            "network event {n} indexed: {indexed:?}"
+        );
+    }
+
+    // Completion drops the crawl's pin: nothing stays resident.
+    drop(current);
+    let after = settle(&session, |sample| {
+        sample.events == 0 && sample.pinned_rooms == 0
+    })
+    .await;
+    assert_eq!(after.pinned_rooms, 0, "{after:?}");
+    assert_eq!(after.events, 0, "{after:?}");
+}
