@@ -164,7 +164,7 @@ impl Seed {
                 .send(RoomMessageEventContent::text_plain(body(room, n)))
                 .await
                 .map_err(|_| format!("{LABEL}: peer send to room {room} failed"))?;
-            self.sent[room].push(response.event_id);
+            self.sent[room].push(response.response.event_id);
         }
         Ok(())
     }
