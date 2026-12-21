@@ -825,6 +825,14 @@ impl DisplayDemandCore {
         &self.ledger
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_snapshots(
+        &mut self,
+        snapshots: watch::Receiver<koushi_protocol::state_update::VersionedAppStateSnapshot>,
+    ) {
+        self.mirror.snapshots = Some(snapshots);
+    }
+
     fn wire_id(&self, id: u64) -> u64 {
         (self.session_epoch << SESSION_EPOCH_SHIFT) | (id & LEDGER_ID_MASK)
     }
