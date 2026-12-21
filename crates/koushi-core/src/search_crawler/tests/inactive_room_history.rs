@@ -300,6 +300,26 @@ fn process_rss_bytes() -> u64 {
         .map_or(0, |pages| pages * 4096)
 }
 
+/// Return freed heap to the system (glibc), then sample RSS: separates live
+/// memory from allocator retention. 0 off Linux/glibc.
+fn process_rss_after_trim_bytes() -> u64 {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's malloc_trim has no preconditions.
+        unsafe {
+            malloc_trim(0);
+        }
+        process_rss_bytes()
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        0
+    }
+}
+
 fn percentile(samples: &mut [Duration], fraction: f64) -> Duration {
     samples.sort_unstable();
     let index = ((samples.len() as f64 - 1.0) * fraction).round() as usize;
@@ -400,6 +420,7 @@ async fn inactive_room_history_before_after_measurement() {
         })
         .await;
         let rss_end = process_rss_bytes();
+        let rss_end_trimmed = process_rss_after_trim_bytes();
         let requests = server
             .server()
             .received_requests()
@@ -425,7 +446,7 @@ async fn inactive_room_history_before_after_measurement() {
             "issue2614 policy={} rooms={} resident_rooms={} resident_events={} unloaded_rooms={} \
              retained_rooms={} unretained_rooms_with_events={} unretained_events={} \
              unloads={} rehydrations={} budget={:?} history_requests={} \
-             rss_start_bytes={} rss_synced_bytes={} rss_end_bytes={} warm_revisit[{}] \
+             rss_start_bytes={} rss_synced_bytes={} rss_end_bytes={} rss_end_trimmed_bytes={} warm_revisit[{}] \
              evicted_revisit[{}]",
             match (enabled, inert) {
                 (false, _) => "off",
@@ -446,6 +467,7 @@ async fn inactive_room_history_before_after_measurement() {
             rss_start,
             rss_synced,
             rss_end,
+            rss_end_trimmed,
             fmt(&mut warm),
             fmt(&mut evicted),
         );

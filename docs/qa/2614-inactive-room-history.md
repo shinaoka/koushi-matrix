@@ -114,6 +114,36 @@ What these numbers show and do not show:
   search index readers; timeline actors and projections (already retired by the
   cold-room path); diagnostic rings and event queues.
 
+### Release re-measurement (cost investigation)
+
+`--release` test binary, one run at a time, host otherwise idle (load 2.0–2.7
+on 8 CPUs, the harness's own threads), modes interleaved, 2 runs each.
+`inert` = policy on but every room retained (capacity 200 plus an explicit
+retain of all 200 rooms): no unload or rehydration ever runs. RSS in MB;
+"trimmed" is RSS right after glibc `malloc_trim(0)` at the end.
+
+| Mode | resident events | unloads / rehydrations | RSS end | RSS end trimmed | warm revisit p50 / p95 (ms) | evicted revisit p50 / p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| off (run 1 / 2) | 12,600 / 12,600 | 0 / 0 | 178.2 / 266.4 | 144.1 / 154.1 | 10.0 / 13.0, 10.0 / 10.2 | 10.0 / 13.0, 10.0 / 13.0 |
+| on | 1,323 / 1,323 | 804 / 625 | 180.8 / 312.1 | 149.5 / 165.3 | 16.9 / 21.0, 15.0 / 17.1 | 17.8 / 25.7, 15.0 / 18.1 |
+| inert | 12,600 / 12,600 | 0 / 0 | 187.0 / 180.4 | 146.4 / 147.1 | 12.0 / 19.7, 12.1 / 19.6 (n=76) | n/a |
+
+- Untrimmed RSS is dominated by allocator retention: `malloc_trim` returns
+  34–147 MB, and off varies 178–266 MB between identical runs. The earlier
+  "+36–83 MB" debug numbers are within that noise.
+- After trim the policy is still **not** a memory win in this harness: on is
+  +5.4 / +11.2 MB over off, although it holds 11,277 fewer resident events.
+  The freed event payload is small (the harness's events are short text) and
+  the extra retained heap of the store-read path (625 rehydrations, chunk
+  metadata loads, SQLite page caches of 500 KB per connection) is larger.
+  Which owner holds it is not established without a heap profiler.
+- Latency: in `off` an "evicted" revisit is the same work as a warm one. A
+  retained (warm) room in `on` is +5–7 ms p50; `inert` (same bookkeeping, no
+  unloads) is +2 ms. So most of the warm-reopen cost comes from unload and
+  rehydration activity on other rooms (shared state lock / concurrent unload
+  work), not from the warm room's own path; the evicted reopen adds its own
+  store read on top.
+
 ## Headless Core lane
 
 Disposable local Tuwunel (`tuwunel 2.0.0`, `--server=tuwunel --core`, `dev`
