@@ -511,6 +511,11 @@ pub(super) enum TimelineActorMessage {
         response: oneshot::Sender<super::media::ReplyQuoteProbe>,
     },
     #[cfg(test)]
+    TestGallerySourceProbe {
+        event_id: String,
+        response: oneshot::Sender<super::media::GallerySourceProbe>,
+    },
+    #[cfg(test)]
     Barrier(oneshot::Sender<()>),
 }
 
@@ -3865,6 +3870,17 @@ impl TimelineActor {
                 response,
             } => {
                 let _ = response.send(self.reply_quote_probe(&quoted_event_id));
+            }
+            #[cfg(test)]
+            TimelineActorMessage::TestGallerySourceProbe { event_id, response } => {
+                let _ = response.send(super::media::GallerySourceProbe {
+                    in_resident_media_sources: self.media_sources.contains_key(&event_id),
+                    in_media_browser: self.media_browser_source(&event_id).is_some(),
+                    in_media_gallery: self
+                        .media_gallery_items
+                        .iter()
+                        .any(|item| item.event_id == event_id),
+                });
             }
             #[cfg(test)]
             TimelineActorMessage::Barrier(response) => {

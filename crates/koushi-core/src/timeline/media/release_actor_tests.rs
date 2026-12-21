@@ -1653,3 +1653,483 @@ fn ac7_thousand_selection_walk_retains_only_current_reader_and_active_save() {
             .is_thumbnail_only()
     );
 }
+
+/// #2616: A room media image older than the loaded timeline window is present
+/// in `media_gallery` and in the actor's media browser rows, not in resident
+/// `media_sources`. Its visible `GalleryPreview` demand must resolve the
+/// private source from the media browser, download the bounded gallery
+/// thumbnail under its own gallery cache identity, and publish `Ready` (rather
+/// than settling `TaskOutcome::Failed`), then release its publication and pin
+/// when the gallery slot leaves the visible set.
+#[tokio::test]
+async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publishes_ready() {
+    use std::collections::BTreeMap;
+
+    use koushi_protocol::state_update::VersionedAppStateSnapshot;
+    use koushi_state::{AppState, MediaGalleryPagination};
+    use matrix_sdk::test_utils::mocks::RoomMessagesResponseTemplate;
+    use tokio::sync::watch;
+
+    use super::MediaDownloadSelection;
+    use crate::display_demand::{INLINE_THUMBNAIL_SIZE, display_source_revision};
+
+    const OLDER_IMG: &str = "$older-gallery-image:example.invalid";
+    const OLDER_MXC: &str = "mxc://example.invalid/oldergallery";
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let user_id = client
+        .user_id()
+        .expect("mock client user id")
+        .to_string();
+    let room_id = room_id!("!gallery-off-window:example.invalid");
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(
+                    factory
+                        .text_msg("newest filler")
+                        .event_id(event_id!("$newest-filler:example.invalid")),
+                )
+                .set_timeline_limited()
+                .set_timeline_prev_batch("older-gallery-page"),
+        )
+        .await;
+
+    server
+        .mock_room_messages()
+        .match_from("older-gallery-page")
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            factory
+                .text_msg("older filler")
+                .event_id(event_id!("$older-filler:example.invalid")),
+            factory
+                .image("older-gallery.png".to_owned(), OwnedMxcUri::from(OLDER_MXC))
+                .event_id(event_id!("$older-gallery-image:example.invalid")),
+        ]))
+        .mount()
+        .await;
+
+    // Only mount the bounded thumbnail endpoint (not `/download/`), proving
+    // `GalleryPreview` fetches a bounded gallery thumbnail rather than the original.
+    Mock::given(method("GET"))
+        .and(path_regex(r"/thumbnail/example\.invalid/oldergallery"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(bytes_of("oldergallery"), "image/png"),
+        )
+        .mount(server.server())
+        .await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("live timeline"),
+    );
+    let session_info = SessionInfo {
+        homeserver: server.uri(),
+        user_id: user_id.clone(),
+        device_id: "SYNTHETIC".into(),
+        authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+    };
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        session_info.clone(),
+    ));
+    let key = TimelineKey::room(AccountKey(user_id), room_id.to_string());
+    let data_dir = tempfile::tempdir().expect("temporary data dir");
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, mut actions) = mpsc::channel(256);
+    manager.action_tx = action_tx;
+    manager.event_tx = broadcast::channel(1024).0;
+    let mut events = manager.event_tx.subscribe();
+    let actor_generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        key.clone(),
+        Arc::clone(&timeline),
+        session,
+        fake_rid(1),
+        false,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        Some(data_dir.path().to_path_buf()),
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        actor_generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+    let mut manager_rx = std::mem::replace(&mut manager.msg_rx, mpsc::channel(1).1);
+    let drain = crate::executor::spawn(async move {
+        let _manager = manager;
+        while manager_rx.recv().await.is_some() {}
+    });
+
+    let mut state = AppState::default();
+    state.session = koushi_state::SessionState::Ready(session_info);
+    state.rooms = vec![
+        serde_json::from_value(serde_json::json!({
+            "room_id": room_id.as_str(),
+            "display_name": "Gallery Room",
+            "display_label": "Gallery Room",
+            "is_dm": false,
+            "unread_count": 0,
+            "notification_count": 0,
+            "highlight_count": 0,
+            "parent_space_ids": [],
+        }))
+        .expect("room summary"),
+    ];
+    state.timeline.room_id = Some(room_id.to_string());
+    let (snapshots_tx, snapshots_rx) = watch::channel(VersionedAppStateSnapshot {
+        generation: 0,
+        state: state.clone(),
+    });
+    let mut snapshot_version = 0_u64;
+    let (report_tx, mut reports) = mpsc::unbounded_channel();
+    let mut core = DisplayDemandCore::new(report_tx);
+    core.set_snapshots(snapshots_rx);
+    let (connection, _) = core.begin_connection();
+
+    let barrier = |tx: &mpsc::Sender<TimelineActorMessage>| {
+        let tx = tx.clone();
+        async move {
+            let (done, wait) = oneshot::channel();
+            tx.send(TimelineActorMessage::Barrier(done))
+                .await
+                .expect("actor mailbox");
+            wait.await.expect("actor barrier");
+        }
+    };
+
+    let probe_gallery_source = |tx: &mpsc::Sender<TimelineActorMessage>| {
+        let tx = tx.clone();
+        async move {
+            let (response, wait) = oneshot::channel();
+            tx.send(TimelineActorMessage::TestGallerySourceProbe {
+                event_id: OLDER_IMG.to_owned(),
+                response,
+            })
+            .await
+            .expect("actor mailbox");
+            wait.await.expect("gallery source probe")
+        }
+    };
+
+    // Page the room media gallery so the older image is loaded into the media
+    // browser rows and projected into `state.media_gallery`.
+    actor
+        .tx
+        .send(TimelineActorMessage::PaginateMediaGallery)
+        .await
+        .expect("paginate media gallery");
+
+    let mut paginate_requests = 1_usize;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        barrier(&actor.tx).await;
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::Timeline(event) = &event {
+                let _ = core.observe_event(event);
+            }
+        }
+        let mut state_changed = false;
+        while let Ok(batch) = actions.try_recv() {
+            for action in batch {
+                let _ = koushi_state::reduce(&mut state, action);
+                state_changed = true;
+            }
+        }
+        if state_changed {
+            snapshot_version += 1;
+            snapshots_tx.send_replace(VersionedAppStateSnapshot {
+                generation: snapshot_version,
+                state: state.clone(),
+            });
+        }
+        let has_older = state
+            .media_gallery
+            .rooms
+            .get(room_id.as_str())
+            .is_some_and(|items| items.iter().any(|item| item.event_id == OLDER_IMG));
+        if has_older
+            && state.timeline.media_gallery_pagination == MediaGalleryPagination::ReachedStart
+        {
+            break;
+        }
+        if state_changed
+            && state.timeline.media_gallery_pagination == MediaGalleryPagination::Idle
+            && paginate_requests < 10
+        {
+            paginate_requests += 1;
+            actor
+                .tx
+                .send(TimelineActorMessage::PaginateMediaGallery)
+                .await
+                .expect("next paginate media gallery");
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for off-window gallery item; gallery={:?}, pagination={:?}",
+            state.media_gallery.rooms.get(room_id.as_str()),
+            state.timeline.media_gallery_pagination
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Ensure the older image is outside the loaded timeline window's resident
+    // `media_sources` while remaining in `media_browser` and `media_gallery`.
+    // If the shared SDK event cache propagated the back-paginated event into
+    // the live timeline, clear the live timeline window to reproduce the exact
+    // off-window resident state while keeping the media browser rows intact.
+    let mut probe = probe_gallery_source(&actor.tx).await;
+    if probe.in_resident_media_sources {
+        timeline.clear().await;
+        let clear_deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            barrier(&actor.tx).await;
+            while let Ok(event) = events.try_recv() {
+                if let CoreEvent::Timeline(event) = &event {
+                    let _ = core.observe_event(event);
+                }
+            }
+            while let Ok(batch) = actions.try_recv() {
+                for action in batch {
+                    let _ = koushi_state::reduce(&mut state, action);
+                }
+            }
+            snapshot_version += 1;
+            snapshots_tx.send_replace(VersionedAppStateSnapshot {
+                generation: snapshot_version,
+                state: state.clone(),
+            });
+            probe = probe_gallery_source(&actor.tx).await;
+            if !probe.in_resident_media_sources {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < clear_deadline,
+                "timed out evicting resident media_sources"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    assert!(
+        !probe.in_resident_media_sources,
+        "precondition: older gallery image must NOT be in resident media_sources"
+    );
+    assert!(
+        probe.in_media_browser,
+        "precondition: older gallery image must be in media_browser rows"
+    );
+    assert!(
+        probe.in_media_gallery,
+        "precondition: older gallery image must be projected in media_gallery"
+    );
+
+    // Open a Gallery display view (no timeline generation check, per
+    // `docs/architecture/state-machine.md:3865-3899`) and demand the visible
+    // off-window `GalleryPreview` tile.
+    let view = core
+        .open_view(
+            wire::OpenDisplayView {
+                connection,
+                pane: wire::DisplayPaneId(1),
+                surface: wire::DisplaySurface::Gallery,
+                timeline: key.clone(),
+                actor_generation: 0,
+                timeline_generation: 0,
+            },
+            T0,
+        )
+        .expect("gallery display view opens");
+
+    let rev = display_source_revision(OLDER_MXC);
+    let (ack, commands) = core.replace(
+        wire::ReplaceDisplayDemand {
+            view,
+            actor_generation: 0,
+            timeline_generation: 0,
+            revision: 1,
+            entries: vec![wire::DemandEntry {
+                slot: wire::SlotKey {
+                    row: OLDER_IMG.to_owned(),
+                    slot: "gallery".to_owned(),
+                },
+                attachment: wire::DisplayAttachmentId(1),
+                source_event_id: OLDER_IMG.to_owned(),
+                source_revision: rev,
+                purpose: wire::DisplayPurpose::GalleryPreview,
+            }],
+        },
+        T0,
+    );
+    let ack = ack.expect("gallery replace demand accepted");
+    assert!(ack.refused.is_empty(), "gallery demand must not be refused: {ack:?}");
+    assert!(
+        commands
+            .iter()
+            .any(|cmd| matches!(cmd, DisplayExecutorCommand::Fetch { .. })),
+        "visible GalleryPreview demand must start a Fetch command"
+    );
+
+    let mut published_media: Option<BTreeMap<String, TimelineMediaDownloadState>> = None;
+    let mut settled_outcomes: Vec<TaskOutcome> = Vec::new();
+    let mut pending_commands = commands;
+    let fetch_deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        for command in pending_commands.drain(..) {
+            match command {
+                DisplayExecutorCommand::ReplaceMedia { entries, .. } => {
+                    published_media = Some(entries);
+                }
+                other => {
+                    actor
+                        .tx
+                        .send(TimelineActorMessage::DisplayExecutor(other))
+                        .await
+                        .expect("deliver display executor command");
+                }
+            }
+        }
+        barrier(&actor.tx).await;
+        while let Ok(report) = reports.try_recv() {
+            settled_outcomes.push(report.outcome().clone());
+            pending_commands.extend(core.task_reported(report));
+        }
+        if !settled_outcomes.is_empty() && pending_commands.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < fetch_deadline,
+            "timed out waiting for GalleryPreview job to settle"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    assert!(
+        matches!(
+            settled_outcomes.as_slice(),
+            [TaskOutcome::Published { bytes, .. }] if *bytes == bytes_of("oldergallery").len() as u64
+        ),
+        "off-window GalleryPreview must publish Ready rather than settle Failed; got {settled_outcomes:?}"
+    );
+
+    let display_key = format!("{OLDER_IMG}:{rev}");
+    let ready_entry = published_media
+        .as_ref()
+        .and_then(|entries| entries.get(&display_key))
+        .expect("ReplaceMedia must publish the gallery preview entry");
+    let TimelineMediaDownloadState::Ready {
+        source_ref,
+        mime_type,
+        ..
+    } = ready_entry
+    else {
+        panic!("expected Ready publication for off-window gallery preview, got {ready_entry:?}");
+    };
+    assert_eq!(mime_type.as_deref(), Some("image/png"));
+
+    // Verify the bounded gallery thumbnail is cached under its own gallery
+    // cache identity, pinned while visible, and does not write the explicit
+    // original download path.
+    let room_hash = sanitize_matrix_id_for_path(room_id.as_str());
+    let gallery_identity = format!("gallery:{OLDER_IMG}:{rev}");
+    let gallery_hash = sanitize_matrix_id_for_path(&gallery_identity);
+    let gallery_selection = MediaDownloadSelection::Thumbnail {
+        width: INLINE_THUMBNAIL_SIZE.0.into(),
+        height: INLINE_THUMBNAIL_SIZE.1.into(),
+    };
+    let (expected_ref, gallery_path) = managed_media_download_entry(
+        data_dir.path(),
+        &room_hash,
+        &gallery_hash,
+        &gallery_selection,
+    )
+    .expect("gallery cache entry path");
+    assert_eq!(source_ref, &expected_ref);
+    assert_eq!(
+        std::fs::read(&gallery_path).expect("gallery thumbnail written"),
+        bytes_of("oldergallery")
+    );
+    assert!(
+        media_cache_budget::is_pinned(&gallery_path),
+        "published gallery preview must be pinned while its tile is visible"
+    );
+    let explicit_hash = sanitize_matrix_id_for_path(OLDER_IMG);
+    let (_, explicit_path) = managed_media_download_entry(
+        data_dir.path(),
+        &room_hash,
+        &explicit_hash,
+        &MediaDownloadSelection::File,
+    )
+    .expect("explicit file cache entry path");
+    assert!(
+        !explicit_path.exists(),
+        "gallery preview must not write or collide with the explicit original cache path"
+    );
+
+    // Visible exit: clearing the gallery demand releases publication and pin.
+    let (clear_ack, clear_commands) = core.replace(
+        wire::ReplaceDisplayDemand {
+            view,
+            actor_generation: 0,
+            timeline_generation: 0,
+            revision: 2,
+            entries: Vec::new(),
+        },
+        T0,
+    );
+    assert!(clear_ack.expect("clear ack").refused.is_empty());
+    let mut cleared_media = false;
+    for command in clear_commands {
+        match command {
+            DisplayExecutorCommand::ReplaceMedia { entries, .. } => {
+                assert!(entries.is_empty(), "empty demand must clear published media");
+                cleared_media = true;
+            }
+            other => {
+                actor
+                    .tx
+                    .send(TimelineActorMessage::DisplayExecutor(other))
+                    .await
+                    .expect("deliver cleanup command");
+            }
+        }
+    }
+    assert!(cleared_media, "visible exit must emit empty ReplaceMedia");
+    assert!(
+        !media_cache_budget::is_pinned(&gallery_path),
+        "visible exit must release the gallery thumbnail pin"
+    );
+    let counts = core.ledger().counts();
+    assert_eq!(
+        (counts.live_grants, counts.active_tasks, counts.retiring_tasks),
+        (0, 0, 0),
+        "{counts:?}"
+    );
+
+    drain.abort();
+}
