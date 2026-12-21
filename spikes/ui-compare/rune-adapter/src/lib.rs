@@ -21,6 +21,12 @@ pub struct PdfUi {
 }
 
 pub struct State {
+    /// Row keys, rebuilt only when the timeline changes: Rune calls `key` for
+    /// every row on each commit, so allocating per call is O(n) per frame.
+    pub keys: Vec<String>,
+    /// Bumped by the bench driver so every poll produces a visible change and
+    /// therefore a drawn frame (the GPUI adapter calls `notify()` per frame).
+    pub tick: u64,
     pub bench: Option<Bench>,
     pub pdf: Option<PdfUi>,
     pub engine: Engine,
@@ -32,14 +38,27 @@ pub struct State {
 
 impl State {
     pub fn new(w: f32, h: f32) -> Self {
-        Self { bench: None, pdf: None, engine: Engine::new(w, h), edit: TextEdit::new(""), pdf_open: false }
+        let engine = Engine::new(w, h);
+        let keys = engine.timeline.items.iter().map(|m| format!("m{}", m.id)).collect();
+        Self { keys, tick: 0, bench: None, pdf: None, engine, edit: TextEdit::new(""), pdf_open: false }
+    }
+}
+
+impl State {
+    /// All product mutations go through here so the key cache stays in step.
+    pub fn dispatch(&mut self, c: Command) {
+        let relayout = matches!(c, Command::Timeline(_));
+        self.engine.dispatch(c);
+        if relayout {
+            self.keys = self.engine.timeline.items.iter().map(|m| format!("m{}", m.id)).collect();
+        }
     }
 }
 
 pub const TIMELINE: &str = "timeline";
 
 fn key(s: &State, i: usize) -> Cow<'_, str> {
-    Cow::Owned(format!("m{}", s.engine.timeline.items[i].id))
+    Cow::Borrowed(s.keys[i].as_str())
 }
 
 fn message_row(m: &Message, t: &tok::Theme) -> El {
@@ -106,7 +125,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let composer = text_input(&s.edit, type_::BODY).key("composer").label("Message")
         .placeholder("Message", t.text_secondary).color(t.text).grow(1.0).h(56.0).padding(12.0).radius(12.0).fill(t.card)
         .on_edit(|s: &mut State| &mut s.edit).on_submit(enter);
-    let thread = col().key("thread").w(260.0).h_full().padding(8.0).child(text("Thread").font(type_::TITLE).color(t.text));
+    let thread = col().key("thread").w(260.0).h_full().padding(8.0).child(text("Thread").font(type_::TITLE).color(t.text))
+        .child(text(if s.bench.is_some() { format!("bench {}", s.tick) } else { String::new() }).font(type_::LABEL).color(t.text_secondary));
     let mut main = row().w_full().h_full().fill(t.bg)
         .child(col().w(180.0).h_full().padding(8.0).scroll(ScrollSpec::default()).child(rooms))
         .child(col().grow(1.0).shrink().h_full().child(feed).child(row().w_full().h(56.0).child(composer)))
@@ -219,11 +239,35 @@ fn pdf_panel(s: &State, p: &PdfUi, t: &tok::Theme) -> El {
         .child(list)
 }
 
+/// Wall-clock time of the most recent drawn frame and a running count, written
+/// by `on_frame_drawn` so frame intervals are measured between *drawn* frames,
+/// not between `poll` rounds (which can run several times per frame).
+pub static DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static LAST_DRAW: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+pub fn on_frame_drawn(_rt: &rune::Runtime<State>) {
+    *LAST_DRAW.lock().unwrap() = Some(std::time::Instant::now());
+    DRAWN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Frame-start driver for `--bench`: a fixed scripted trace, identical to the
 /// GPUI adapter's (see `compare_core::bench`).
 pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     let Some(mut b) = s.bench.take() else { return false };
-    let dt = b.tick_frame();
+    let drawn = DRAWN.load(std::sync::atomic::Ordering::SeqCst);
+    if drawn == b.last_seen {
+        // No new frame since the last step: wait for the next one.
+        s.tick += 1;
+        s.bench = Some(b);
+        tx.request_poll();
+        return true;
+    }
+    b.last_seen = drawn;
+    let dt = LAST_DRAW.lock().unwrap().map(|now| {
+        let d = b.last_frame.map(|l| now - l);
+        b.last_frame = Some(now);
+        d
+    }).flatten();
     let mut changed = false;
     match b.phase {
         Phase::Boot => {
@@ -273,7 +317,9 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
             std::process::exit(0);
         }
     }
+    s.tick += 1;
     s.bench = Some(b);
     tx.request_poll();
-    changed
+    let _ = changed;
+    true
 }

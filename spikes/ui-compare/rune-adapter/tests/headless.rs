@@ -17,7 +17,9 @@ impl Driver for RuneDriver {
     fn engine(&mut self) -> &mut Engine {
         &mut self.0.state.engine
     }
-    fn settle(&mut self) {
+    fn send(&mut self, c: Command) {
+        // Through the adapter so the row-key cache and the UI see the change.
+        self.0.update(|s, _| s.dispatch(c));
         self.0.frame(1.0 / 60.0);
     }
 }
@@ -63,7 +65,7 @@ fn framework_measured_anchor_drift_on_prepend() {
     }
     let before = first_visible(&rt).expect("visible row");
     let older = compare_core::dataset::messages(1, 20_000, 50);
-    rt.update(|s, _| s.engine.dispatch(Command::Timeline(TimelineEvent::PrependHistory(older))));
+    rt.update(|s, _| s.dispatch(Command::Timeline(TimelineEvent::PrependHistory(older))));
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }

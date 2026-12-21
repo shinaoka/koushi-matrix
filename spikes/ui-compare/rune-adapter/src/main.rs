@@ -19,5 +19,10 @@ fn main() {
     if std::env::args().any(|a| a == "--bench") {
         spec.poll = Some(poll);
     }
-    rune::run(spec);
+    let app = rune::App::new(spec);
+    if std::env::args().any(|a| a == "--bench") {
+        app.on_frame_drawn(rune_adapter::on_frame_drawn).run();
+    } else {
+        app.run();
+    }
 }

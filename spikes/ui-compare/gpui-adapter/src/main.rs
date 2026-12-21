@@ -8,6 +8,7 @@ fn main() {
     let bench = std::env::args().any(|a| a == "--bench");
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
+        cx.activate(true);
         gpui_kit::open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, gpui_kit::size(px(1280.0), px(800.0)), cx))), ..Default::default() },
             cx,

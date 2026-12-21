@@ -40,6 +40,8 @@ pub struct Bench {
     pub mark: Option<Instant>,
     pub res: Results,
     pub scroll_origin: f32,
+    /// Adapter-side count of frames already stepped (drawn-frame gating).
+    pub last_seen: u64,
 }
 
 impl Bench {
@@ -52,6 +54,7 @@ impl Bench {
             mark: None,
             res: Results { framework: framework.into(), ..Default::default() },
             scroll_origin: 0.0,
+            last_seen: 0,
         }
     }
 
