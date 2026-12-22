@@ -320,7 +320,7 @@ async fn backward_pagination_publishes_paginating_before_scheduler_admission() {
     let admission = tokio::spawn(acquire_pagination_permit_and_emit_paginating(
         fake_rid(91),
         key.clone(),
-        event_tx,
+        event_tx.clone(),
         Arc::clone(&generations),
         actor_generation,
         scheduler,
@@ -500,7 +500,7 @@ async fn forward_pagination_waits_for_permit_before_publishing_paginating() {
 async fn backward_actor_pagination_broadcasts_paginating_before_permit_and_preserves_sdk_order() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
     use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
 
     let server = MatrixMockServer::new().await;
@@ -523,15 +523,19 @@ async fn backward_actor_pagination_broadcasts_paginating_before_permit_and_prese
 
     let messages_hits = Arc::new(AtomicUsize::new(0));
     let hits_for_mock = Arc::clone(&messages_hits);
-    let older_event = factory.text_msg("older").event_id(older).into_raw_timeline();
+    let older_event = factory
+        .text_msg("older")
+        .event_id(older)
+        .into_raw_timeline();
     server
         .mock_room_messages()
         .match_from("before-loaded")
         .respond_with(move |_req: &wiremock::Request| {
             hits_for_mock.fetch_add(1, Ordering::SeqCst);
-            RoomMessagesResponseTemplate::default()
-                .events(vec![older_event.clone()])
-                .into_response()
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "start": "before-loaded",
+                "chunk": [older_event],
+            }))
         })
         .expect(1)
         .mount()
@@ -611,7 +615,10 @@ async fn backward_actor_pagination_broadcasts_paginating_before_permit_and_prese
 
     // Hold the account work scheduler with background crawl work before requesting
     // a backward page at the oldest loaded boundary.
-    let background = manager.account_work.acquire(AccountWorkKind::SearchCrawl).await;
+    let background = manager
+        .account_work
+        .acquire(AccountWorkKind::SearchCrawl)
+        .await;
     actor
         .send(TimelineActorMessage::Paginate {
             request_id: fake_rid(2611),
