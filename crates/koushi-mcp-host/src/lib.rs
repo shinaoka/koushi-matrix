@@ -10,6 +10,7 @@
 //! consent surface and fails closed when it does not.
 
 pub mod consent;
+pub mod desktop;
 mod endpoint;
 mod events;
 mod grants;

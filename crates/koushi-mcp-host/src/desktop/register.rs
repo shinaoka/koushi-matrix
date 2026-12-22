@@ -1,7 +1,7 @@
 //! Runs an MCP client's own registration CLI on the user's request.
 //!
-//! The webview names only a client; the argument vector comes from
-//! `koushi_mcp_host::registration::command_argv` and the launcher path the app
+//! The view names only a client; the argument vector comes from
+//! `crate::registration::command_argv` and the launcher path the app
 //! resolved itself. Koushi writes no file of the client: the client's CLI
 //! does. A GUI app does not inherit the shell's `PATH`, and these CLIs are
 //! often Node scripts that need `node` on `PATH` too, so the program is looked
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use koushi_mcp_host::registration::{RegistrationClient, command_argv};
+use crate::registration::{RegistrationClient, command_argv};
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
 
@@ -50,7 +50,7 @@ pub enum RegisterOutcome {
 
 impl RegisterOutcome {
     /// The closed outcome code, for diagnostics.
-    pub(crate) fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Registered { .. } => "registered",
             Self::NotFound { .. } => "not_found",
@@ -72,7 +72,7 @@ impl std::fmt::Debug for RegisterOutcome {
 }
 
 /// Runs the registration command of `client` for `launcher`.
-pub(crate) async fn register(client: RegistrationClient, launcher: &str) -> RegisterOutcome {
+pub async fn register(client: RegistrationClient, launcher: &str) -> RegisterOutcome {
     let Some((program, args)) = command_argv(client, launcher) else {
         return RegisterOutcome::Unsupported;
     };

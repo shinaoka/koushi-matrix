@@ -34,6 +34,8 @@ fn available(ignored: bool) -> State {
 #[gpui::test]
 fn a_new_version_is_offered_once_and_each_state_has_its_action(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-updates-{}", std::process::id()));
     let (accounts, events) = Accounts::start(dir, Credentials::Files).unwrap();
     let (updates, _) = Updates::start(&accounts, None, "1.0.0");

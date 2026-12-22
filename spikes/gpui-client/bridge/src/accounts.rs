@@ -70,7 +70,7 @@ pub struct Banner {
 }
 
 pub(crate) struct Inner {
-    pub(crate) manager: AccountRuntimeManager,
+    pub(crate) manager: Arc<AccountRuntimeManager>,
     pub(crate) runtime: tokio::runtime::Handle,
     local_only: bool,
     tx: mpsc::UnboundedSender<AccountsMsg>,
@@ -167,11 +167,11 @@ impl Accounts {
         remove_plaintext(&data_dir);
         let (tx, rx) = mpsc::unbounded();
         let guard = tokio.enter();
-        let manager = AccountRuntimeManager::new(
+        let manager = Arc::new(AccountRuntimeManager::new(
             store,
             SettingsStore::new(&data_dir),
             Arc::new(|| Arc::new(NativeArtifactRegistry::new()) as Arc<dyn NativeArtifactPort>),
-        );
+        ));
         drop(guard);
         let inner = Arc::new(Inner {
             manager,

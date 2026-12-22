@@ -570,7 +570,7 @@ impl MediaCache {
 
 #[cfg(test)]
 mod tests {
-    use super::{Path, may_open, named_copy};
+    use super::{may_open, named_copy};
 
     #[test]
     fn only_files_that_run_nothing_are_opened() {
@@ -618,7 +618,9 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            let mode = |path: &std::path::Path| {
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+            };
             assert_eq!(mode(&copy), 0o400);
             assert_eq!(mode(copy.parent().unwrap()), 0o700);
         }

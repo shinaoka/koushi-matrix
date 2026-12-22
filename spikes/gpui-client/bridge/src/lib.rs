@@ -4,6 +4,7 @@
 //! product semantics: every decision stays in `koushi-state`/`koushi-core`.
 
 pub mod accounts;
+pub mod assistants;
 pub mod delivery;
 pub mod diagnostics;
 pub mod documents;

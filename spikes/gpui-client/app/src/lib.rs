@@ -13,6 +13,7 @@ compile_error!("a build for checks must never open real accounts");
 pub mod access;
 pub mod accounts;
 pub mod app;
+pub mod assistants;
 pub mod avatar;
 pub mod composer;
 pub mod data_dir;

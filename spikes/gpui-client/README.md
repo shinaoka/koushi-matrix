@@ -100,7 +100,7 @@ macOS shows notification banners only for an application bundle:
   (`scripts/bundle-macos.sh`), and the bundle is signed for one machine only.
 - Automatic checks never touch the real keychain or another server; both have
   to be tried by a person.
-- No calls, voice messages, spell checking or MCP server. Only the official
+- No calls, voice messages or spell checking. Only the official
   build updates itself, and only on Macs with Apple silicon.
 - Join, leave and invite lines are English in every language: Core gives them
   no message id yet.

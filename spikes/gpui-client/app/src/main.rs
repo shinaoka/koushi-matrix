@@ -5,11 +5,13 @@ use std::path::PathBuf;
 use gpui_kit::*;
 use koushi_gpui_bridge::{
     accounts::{Accounts, Credentials},
+    assistants::Assistants,
     updates::Updates,
 };
 use koushi_gpui_client::{
     Login, OFFICIAL,
     accounts::AccountTabs,
+    assistants::AssistantCenter,
     data_dir, instance, predecessor, resident,
     updates::{self, UpdateCenter},
 };
@@ -73,6 +75,7 @@ fn main() {
 
     koushi_gpui_bridge::migration::sweep_at_startup();
 
+    let folder = data.path.clone();
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     let browser = accounts.browser_return();
     application.on_open_urls(move |urls| {
@@ -93,13 +96,16 @@ fn main() {
         // The build for checks shows the dialog, without a key to update with.
         let shows_updates = OFFICIAL || cfg!(feature = "driver");
         let updates = shows_updates.then(|| UpdateCenter::start(updates, messages, cx));
+        let (assistants, states) = Assistants::start(&accounts, folder);
         let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
+        let assistants = AssistantCenter::start(assistants, states, tabs.clone(), cx);
         cx.on_app_quit({
             let tabs = tabs.clone();
             move |cx| {
                 if let Some(updates) = &updates {
                     updates.read(cx).stop();
                 }
+                assistants.read(cx).assistants().stop();
                 tabs.update(cx, |tabs, _| tabs.shutdown());
                 async {}
             }

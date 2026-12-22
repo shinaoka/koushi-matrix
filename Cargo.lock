@@ -3413,7 +3413,6 @@ dependencies = [
  "webkit2gtk",
  "windows-sys 0.61.2",
  "zbus",
- "zip",
 ]
 
 [[package]]
@@ -3456,6 +3455,7 @@ dependencies = [
 name = "koushi-mcp-host"
 version = "0.1.0"
 dependencies = [
+ "dirs 6.0.0",
  "koushi-core",
  "koushi-diagnostics",
  "koushi-key",
@@ -3463,12 +3463,14 @@ dependencies = [
  "koushi-protocol",
  "koushi-sdk",
  "koushi-state",
+ "libc",
  "matrix-sdk",
  "matrix-sdk-test",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "zip",
 ]
 
 [[package]]

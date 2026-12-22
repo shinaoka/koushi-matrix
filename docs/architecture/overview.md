@@ -2943,15 +2943,16 @@ Ownership:
   grant store, and the consent broker. It is toolkit-independent, so the
   desktop app and the headless QA host run the same bridge. It resolves every
   request to a `CoreConnection` for the requested account and calls Core.
-- `apps/desktop/src-tauri` is transport only: it starts and stops the bridge
-  from the `mcp.enabled` setting, forwards the broker's process-wide state to
-  the WebView, forwards the user's answers, and resolves the bundled launcher
-  path. It holds no grant logic. On the user's request it also runs a client's
-  own registration CLI (Claude Code, Codex, pi) and builds the Claude Desktop
-  extension (`.mcpb`). Koushi writes no other tool's files: the client's CLI,
-  or Claude Desktop's own install review, does. The webview names only a
-  client; the command is rebuilt in Rust from that closed set and the launcher
-  path the app resolved.
+  Its `desktop` module is what every desktop client shares: it starts and stops
+  the bridge from the `mcp.enabled` setting, resolves the bundled launcher path,
+  runs a client's own registration CLI (Claude Code, Codex, pi) on the user's
+  request, and builds the Claude Desktop extension (`.mcpb`). Koushi writes no
+  other tool's files: the client's CLI, or Claude Desktop's own install review,
+  does. The UI names only a client; the command is rebuilt from that closed set
+  and the launcher path the app resolved.
+- `apps/desktop/src-tauri` and the native client are transport and presentation
+  only: they show the broker's process-wide state and forward the user's
+  answers. They hold no grant logic.
 - `koushi-core` remains the only production runtime owner. Search, send,
   attachment preparation, encryption, and projection stay in the existing
   actors; the bridge adds no alternate runtime and opens no crypto store.

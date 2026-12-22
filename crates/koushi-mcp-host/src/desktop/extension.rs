@@ -8,13 +8,12 @@
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
-use koushi_mcp_host::registration::{Platform, claude_desktop_manifest};
+use crate::registration::{Platform, claude_desktop_manifest};
 use serde::Serialize;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, System};
 
-pub(crate) const FILE_NAME: &str = "Koushi.mcpb";
-const ICON: &[u8] = include_bytes!("../../icons/icon.png");
+pub const FILE_NAME: &str = "Koushi.mcpb";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -36,9 +35,10 @@ pub enum ExtensionOutcome {
 }
 
 /// The `.mcpb` archive for `launcher`.
-pub(crate) fn build_bundle(
+pub fn build_bundle(
     launcher: &Path,
     version: &str,
+    icon: &[u8],
     platform: Platform,
 ) -> std::io::Result<Vec<u8>> {
     let manifest = claude_desktop_manifest(version, platform);
@@ -58,7 +58,7 @@ pub(crate) fn build_bundle(
         .system(System::Unix);
     let entries: [(&str, &[u8], u32); 3] = [
         ("manifest.json", &manifest_bytes, 0o644),
-        ("icon.png", ICON, 0o644),
+        ("icon.png", icon, 0o644),
         (&entry_point, &launcher_bytes, 0o755),
     ];
     for (name, bytes, mode) in entries {
@@ -73,7 +73,7 @@ pub(crate) fn build_bundle(
 /// Writes `bytes` as `directory/Koushi.mcpb` through a temporary file and a
 /// rename, so an existing file, or a planted symlink, is replaced rather than
 /// written through.
-pub(crate) fn write_bundle(directory: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+pub fn write_bundle(directory: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(directory)?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
     temporary.write_all(bytes)?;
@@ -88,6 +88,8 @@ mod tests {
     use super::*;
     use std::io::Read;
 
+    const ICON: &[u8] = b"synthetic icon";
+
     fn launcher(dir: &Path) -> PathBuf {
         let path = dir.join("koushi-mcp");
         std::fs::write(&path, b"synthetic launcher").expect("write");
@@ -97,7 +99,8 @@ mod tests {
     #[test]
     fn the_bundle_holds_the_manifest_icon_and_an_executable_launcher() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let bytes = build_bundle(&launcher(dir.path()), "0.28.0", Platform::MacOs).expect("bundle");
+        let bytes =
+            build_bundle(&launcher(dir.path()), "0.28.0", ICON, Platform::MacOs).expect("bundle");
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
 
         let mut manifest = String::new();
@@ -122,7 +125,7 @@ mod tests {
     fn the_windows_bundle_names_the_exe() {
         let dir = tempfile::tempdir().expect("tempdir");
         let bytes =
-            build_bundle(&launcher(dir.path()), "0.28.0", Platform::Windows).expect("bundle");
+            build_bundle(&launcher(dir.path()), "0.28.0", ICON, Platform::Windows).expect("bundle");
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
         assert!(archive.by_name("server/koushi-mcp.exe").is_ok());
     }
