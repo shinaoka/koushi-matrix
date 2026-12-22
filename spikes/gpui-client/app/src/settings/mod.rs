@@ -279,6 +279,11 @@ impl SettingsDialog {
         Self::open_page(store, Page::Account, window, cx)
     }
 
+    /// The settings of the app, which every account shares.
+    pub fn open_app(store: Entity<Store>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        Self::open_page(store, Page::Appearance, window, cx)
+    }
+
     pub fn open_page(
         store: Entity<Store>,
         page: Page,
@@ -326,7 +331,7 @@ impl SettingsDialog {
             appearance: cx.new(|cx| appearance::AppearancePage::new(store.clone(), window, cx)),
             preferences: cx.new(|cx| preferences::PreferencesPage::new(store.clone(), window, cx)),
             keyboard: cx.new(|cx| keyboard::KeyboardPage::new(store.clone(), cx)),
-            help: cx.new(|_| help::HelpPage),
+            help: cx.new(|_| help::HelpPage::default()),
             privacy: cx.new(|cx| privacy::PrivacyPage::new(store.clone(), cx)),
             search_account: cx.new(|cx| search::SearchPage::new(store.clone(), Scope::Account, cx)),
             search_app: cx.new(|cx| search::SearchPage::new(store, Scope::App, cx)),
@@ -433,6 +438,11 @@ impl Render for SettingsDialog {
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
+            // The scroll area clips what sticks out of it, and a focus ring is
+            // drawn outside its control: leave room on every side.
+            .pl(px(4.))
+            .pt(px(4.))
+            .pb(px(4.))
             .pr_2()
             .child(page);
         div()

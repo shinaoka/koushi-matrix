@@ -163,6 +163,42 @@ pub async fn set_avatar(
     matrix_own_profile_from_session(session).await
 }
 
+pub async fn remove_avatar(
+    session: &MatrixClientSession,
+) -> Result<MatrixOwnProfile, MatrixProfileError> {
+    let removed = session.client().account().set_avatar_url(None).await;
+    // A server can announce the endpoint that deletes a profile field and
+    // still answer 404 or 405 to it. The older request does the same.
+    let missing = removed.as_ref().is_err_and(|error| {
+        error
+            .as_client_api_error()
+            .is_some_and(|error| matches!(error.status_code.as_u16(), 404 | 405))
+    });
+    if missing {
+        clear_avatar_url(session).await?;
+    } else {
+        removed.map_err(MatrixProfileError::from_sdk_error)?;
+    }
+    matrix_own_profile_from_session(session).await
+}
+
+#[allow(deprecated)]
+async fn clear_avatar_url(session: &MatrixClientSession) -> Result<(), MatrixProfileError> {
+    use matrix_sdk::ruma::api::client::profile::set_avatar_url::v3::Request;
+    let client = session.client();
+    let user_id = client
+        .user_id()
+        .ok_or_else(|| {
+            MatrixProfileError::from_sdk_error(matrix_sdk::Error::AuthenticationRequired)
+        })?
+        .to_owned();
+    client
+        .send(Request::new(user_id, None))
+        .await
+        .map_err(|error| MatrixProfileError::from_sdk_error(error.into()))?;
+    Ok(())
+}
+
 pub async fn get_local_user_aliases(
     session: &MatrixClientSession,
 ) -> Result<MatrixLocalUserAliases, MatrixProfileError> {

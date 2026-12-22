@@ -1127,16 +1127,6 @@ pub(crate) fn count_pill(
         })
 }
 
-pub(crate) fn attention_dot(cx: &App) -> impl IntoElement {
-    div()
-        .absolute()
-        .top(px(2.))
-        .right(px(2.))
-        .size(rems(0.5))
-        .rounded_full()
-        .bg(cx.theme().danger)
-}
-
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focused = self.focus.contains_focused(window, cx);

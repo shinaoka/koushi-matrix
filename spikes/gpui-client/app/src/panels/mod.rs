@@ -16,6 +16,7 @@ mod people;
 mod room_info;
 pub mod saved;
 mod scheduled;
+pub mod space_info;
 pub(crate) mod ui;
 
 use crate::{
@@ -106,8 +107,25 @@ impl Panel {
         }
     }
 
+    /// The title with Core's state at hand: the info panel of a space is not
+    /// the one of a room.
+    pub fn title_in(&self, state: &koushi_gpui_bridge::state::AppState) -> SharedString {
+        match self {
+            Panel::RoomInfo { room_id } if space_info::space_of(state, room_id).is_some() => {
+                t("panel.spaceInfo")
+            }
+            _ => self.title(),
+        }
+    }
+
     pub fn build(&self, store: Entity<Store>, window: &mut Window, cx: &mut App) -> AnyView {
         match self {
+            Panel::RoomInfo { room_id }
+                if space_info::space_of(store.read(cx).state(), room_id).is_some() =>
+            {
+                cx.new(|cx| space_info::SpaceInfoPanel::new(store, room_id.clone(), window, cx))
+                    .into()
+            }
             Panel::RoomInfo { room_id } => cx
                 .new(|cx| room_info::RoomInfoPanel::new(store, room_id.clone(), window, cx))
                 .into(),

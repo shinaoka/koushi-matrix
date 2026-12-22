@@ -35,6 +35,7 @@ pub fn render(
     item: &TimelineItem,
     id: &str,
     in_thread: bool,
+    notice: bool,
     ui: &Entity<RowUi>,
     env: &Env,
     cx: &App,
@@ -49,17 +50,22 @@ pub fn render(
             .xsmall()
     };
     // The shipped bar: top right of the row, half above it.
-    let mut bar = h_flex()
-        .absolute()
-        .top(px(-10.))
-        .right(px(8.))
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .shadow_sm();
+    // A notice line has no bar: its few controls sit after the sentence.
+    let mut bar = if notice {
+        h_flex().gap(px(2.)).ml(px(8.)).self_center()
+    } else {
+        h_flex()
+            .absolute()
+            .top(px(-10.))
+            .right(px(8.))
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_sm()
+    };
     let full = actions::plan(item, &env.room_id(), env.store.read(cx).state());
 
     if item.can_react {
@@ -132,7 +138,7 @@ pub fn render(
                 .content(picks),
         );
     }
-    if item.actions.can_reply {
+    if item.actions.can_reply && !notice {
         let (view, item) = (env.view.clone(), item.clone());
         bar = bar.child(
             button("reply")
@@ -144,7 +150,7 @@ pub fn render(
                 }),
         );
     }
-    if !in_thread {
+    if !in_thread && !notice {
         let (view, root) = (
             env.view.clone(),
             item.thread_root.clone().unwrap_or_else(|| event_id.clone()),
@@ -159,7 +165,7 @@ pub fn render(
                 }),
         );
     }
-    if full.edit {
+    if full.edit && !notice {
         let (view, item) = (env.view.clone(), item.clone());
         bar = bar.child(
             button("edit")
@@ -206,7 +212,7 @@ pub fn render(
                 }),
         );
     }
-    if full.delete {
+    if full.delete && !notice {
         let (env, event_id) = (env.clone(), event_id.clone());
         bar = bar.child(
             button("delete")

@@ -3,7 +3,7 @@
 use gpui_kit::{
     component::{
         Disableable as _, h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
         switch::Switch,
         v_flex,
     },
@@ -83,6 +83,19 @@ pub fn labelled(label: impl Into<SharedString>, input: &Entity<InputState>, disa
                 .child(label.into()),
         )
         .child(Input::new(input).disabled(disabled))
+}
+
+/// A label over a several-line input.
+pub fn labelled_area(label: impl Into<SharedString>, input: &Entity<TextareaState>) -> Div {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child(label.into()),
+        )
+        .child(Textarea::new(input))
 }
 
 /// A password-style input: masked, and Enter that confirms an IME candidate

@@ -747,7 +747,7 @@ impl KoushiApp {
                                 .min_w_0()
                                 .truncate()
                                 .font_semibold()
-                                .child(panel.title()),
+                                .child(panel.title_in(self.store.read(cx).state())),
                         )
                         .child(
                             Button::new("close-panel")
@@ -966,7 +966,7 @@ impl KoushiApp {
             Command::OpenSettings => {
                 if ready {
                     window.close_all_dialogs(cx);
-                    SettingsDialog::open(self.store.clone(), window, cx);
+                    SettingsDialog::open_app(self.store.clone(), window, cx);
                 }
             }
             Command::ZoomIn => zoom_in(cx),
@@ -1115,12 +1115,29 @@ impl KoushiApp {
         }
     }
 
-    /// What the title bar offers for this account, once it is signed in.
+    /// What the title bar offers for this account.
     pub fn title_tools(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.store.read(cx).state().session, SessionState::Ready(_)) {
-            return None;
-        }
         let store = self.store.clone();
+        let report_store = store.clone();
+        let diagnostics = Button::new("title-diagnostics")
+            .ghost()
+            .small()
+            .icon(Icon::empty().path("icons/bug.svg"))
+            .tooltip(i18n::t("diagnostics.open"))
+            .on_click(move |_, window, cx| {
+                crate::diagnostics::open(report_store.clone(), window, cx);
+            });
+        // A sign-in that fails needs its report too.
+        if !matches!(self.store.read(cx).state().session, SessionState::Ready(_)) {
+            return Some(
+                h_flex()
+                    .flex_1()
+                    .justify_end()
+                    .px(px(8.))
+                    .child(diagnostics)
+                    .into_any_element(),
+            );
+        }
         let tokens = theme::tokens(cx);
         let state = self.store.read(cx).state().clone();
         let room_name = self.active_room(cx).map(|room| room.display_label.clone());
@@ -1226,9 +1243,10 @@ impl KoushiApp {
                         .icon(IconName::Settings)
                         .tooltip(i18n::t("settings.appSettings"))
                         .on_click(move |_, window, cx| {
-                            SettingsDialog::open(store.clone(), window, cx);
+                            SettingsDialog::open_app(store.clone(), window, cx);
                         }),
                 )
+                .child(diagnostics)
                 .into_any_element(),
         )
     }
@@ -1284,7 +1302,9 @@ impl KoushiApp {
             .unwrap_or_default();
         let scale = window.rem_size() / px(16.);
         // The pills keep their icons when the window is too narrow for their words.
-        let narrow = window.viewport_size().width < px(1100.) * scale;
+        // A side panel or thread takes its part of the width too.
+        let beside = self.panel.is_some() || self.thread.is_some();
+        let narrow = window.viewport_size().width < px(if beside { 1470. } else { 1100. }) * scale;
         let compact = window.viewport_size().width < px(760.) * scale;
         let access = self
             .active_item(cx)
@@ -1535,8 +1555,19 @@ impl KoushiApp {
                             .font_weight(FontWeight::BOLD)
                             .child(title),
                     )
-                    .children(encryption)
-                    .children(access_pill),
+                    // A pill that does not fit moves to a second line, which is cut
+                    // off whole; the encryption one always has its place.
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(px(38.))
+                            .h(px(26.))
+                            .overflow_hidden()
+                            .flex_wrap()
+                            .gap(px(10.))
+                            .children(encryption)
+                            .children(access_pill),
+                    ),
             )
             .child(
                 h_flex()

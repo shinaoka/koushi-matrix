@@ -100,7 +100,7 @@ impl TargetDialog {
     ) -> Self {
         let target = input(
             match kind {
-                TargetKind::DirectMessage => "@user:example.org",
+                TargetKind::DirectMessage => t("dialog.matrixUserId"),
             },
             window,
             cx,
@@ -136,7 +136,7 @@ impl TargetDialog {
         match self.kind {
             TargetKind::DirectMessage => {
                 if !valid_user_id(&text) {
-                    self.error = Some("Enter a user ID such as @name:example.org".into());
+                    self.error = Some(t("dialog.inviteInvalidMatrixId"));
                     cx.notify();
                     return;
                 }

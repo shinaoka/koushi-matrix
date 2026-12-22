@@ -152,8 +152,8 @@ pub use profile::{
     MatrixIgnoredUserListError, MatrixIgnoredUserListFailureKind, MatrixLocalUserAliases,
     MatrixOwnProfile, MatrixProfileError, MatrixProfileFailureKind, MatrixReportError,
     MatrixReportFailureKind, get_ignored_user_list, get_local_user_aliases, get_own_profile,
-    ignore_user, report_content, report_room, report_user, set_avatar, set_display_name,
-    set_local_user_aliases, unignore_user, update_local_user_alias,
+    ignore_user, remove_avatar, report_content, report_room, report_user, set_avatar,
+    set_display_name, set_local_user_aliases, unignore_user, update_local_user_alias,
 };
 
 pub use qa_reports::{

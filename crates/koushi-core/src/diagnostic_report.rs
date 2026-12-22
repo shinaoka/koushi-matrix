@@ -1,0 +1,610 @@
+//! The diagnostics report a person attaches to a bug report.
+//!
+//! Private data stays out by construction: records hold fixed tokens, counts
+//! and ordinals only, and the state summary prints variant names and counts,
+//! never a value that came from a homeserver.
+
+use koushi_diagnostics::{
+    DiagnosticEvent, DiagnosticField, DiagnosticLevel, DiagnosticSnapshot, format_event,
+};
+use koushi_state::{AppState, SearchCrawlerRoomState, ThreadPaneState, ThreadsListState};
+
+use crate::{SlidingSyncDiagnosticsSnapshot, account_runtime_manager::AccountRuntimeManager};
+
+/// Counts of what the search index and the event cache hold per account tab.
+pub fn record_search_retention_summaries(
+    rows: &[(usize, Option<crate::search::AccountRetentionDiagnostics>)],
+) {
+    koushi_diagnostics::record(
+        DiagnosticEvent::new(DiagnosticLevel::Info, "core.search_retention", "summary")
+            .field(DiagnosticField::count("account_total", rows.len() as u64))
+            .field(DiagnosticField::count(
+                "account_available",
+                rows.iter()
+                    .filter(|(_, diagnostics)| diagnostics.is_some())
+                    .count() as u64,
+            )),
+    );
+    for (account_index, diagnostics) in rows {
+        let Some(diagnostics) = diagnostics else {
+            continue;
+        };
+        // Export-time sample; the record timestamp is the recording time, which
+        // can lag an early account's sample behind later timeout-bound waits.
+        koushi_diagnostics::record(
+            DiagnosticEvent::new(DiagnosticLevel::Info, "core.search_retention", "summary")
+                .field(DiagnosticField::count(
+                    "account_index",
+                    *account_index as u64,
+                ))
+                .field(DiagnosticField::token("status", "available"))
+                .field(DiagnosticField::token(
+                    "search_scope",
+                    "decrypted_index_allocations",
+                ))
+                .field(DiagnosticField::count(
+                    "search_rooms_total",
+                    diagnostics.search.rooms_total,
+                ))
+                .field(DiagnosticField::count(
+                    "search_opened_files_total",
+                    diagnostics.search.opened_files_total,
+                ))
+                .field(DiagnosticField::count(
+                    "search_decrypted_bytes_total",
+                    diagnostics.search.decrypted_bytes_total,
+                ))
+                .field(DiagnosticField::count(
+                    "search_live_decrypted_len_bytes",
+                    diagnostics.search.live_decrypted_len_bytes,
+                ))
+                .field(DiagnosticField::count(
+                    "search_live_decrypted_capacity_bytes",
+                    diagnostics.search.live_decrypted_capacity_bytes,
+                ))
+                .field(DiagnosticField::token(
+                    "event_cache_scope",
+                    "room_timeline_linked_chunk_only",
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_rooms",
+                    diagnostics.event_cache.rooms,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_chunks",
+                    diagnostics.event_cache.chunks,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_gap_chunks",
+                    diagnostics.event_cache.gap_chunks,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_events",
+                    diagnostics.event_cache.events,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_zero_subscriber_rooms",
+                    diagnostics.event_cache.zero_subscriber_rooms,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_zero_subscriber_rooms_with_events",
+                    diagnostics.event_cache.zero_subscriber_rooms_with_events,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_unloaded_rooms",
+                    diagnostics.event_cache.unloaded_rooms,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_retained_rooms",
+                    diagnostics.event_cache.retained_rooms,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_unretained_rooms_with_events",
+                    diagnostics.event_cache.unretained_rooms_with_events,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_unretained_idle_rooms_with_events",
+                    diagnostics.event_cache.unretained_idle_rooms_with_events,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_unretained_events",
+                    diagnostics.event_cache.unretained_events,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_history_unloads",
+                    diagnostics.event_cache.history_unloads,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_history_rehydrations",
+                    diagnostics.event_cache.history_rehydrations,
+                )),
+        );
+    }
+}
+
+/// #1394: export the resident timeline set of every live account tab. Counts
+/// only; the same per-account rows as the search-retention sample, so the
+/// resident Room/actor set can be read from one export instead of inferred
+/// from allocator samples.
+pub fn record_timeline_residency_summaries(
+    rows: &[(usize, Option<crate::timeline::TimelineResidencyDiagnostics>)],
+) {
+    koushi_diagnostics::record(
+        DiagnosticEvent::new(DiagnosticLevel::Info, "core.timeline_residency", "summary")
+            .field(DiagnosticField::count("account_total", rows.len() as u64))
+            .field(DiagnosticField::count(
+                "account_available",
+                rows.iter()
+                    .filter(|(_, diagnostics)| diagnostics.is_some())
+                    .count() as u64,
+            )),
+    );
+    for (account_index, diagnostics) in rows {
+        let Some(diagnostics) = diagnostics else {
+            continue;
+        };
+        koushi_diagnostics::record(
+            DiagnosticEvent::new(DiagnosticLevel::Info, "core.timeline_residency", "summary")
+                .field(DiagnosticField::count(
+                    "account_index",
+                    *account_index as u64,
+                ))
+                .field(DiagnosticField::token("status", "available"))
+                .field(DiagnosticField::count(
+                    "session_resident_rooms",
+                    diagnostics.session_resident_rooms,
+                ))
+                .field(DiagnosticField::count(
+                    "actual_room_subscriptions",
+                    diagnostics.actual_room_subscriptions,
+                ))
+                .field(DiagnosticField::count(
+                    "resident_actors",
+                    diagnostics.resident_actors,
+                ))
+                .field(DiagnosticField::count(
+                    "resident_room_actors",
+                    diagnostics.resident_room_actors,
+                ))
+                .field(DiagnosticField::count(
+                    "resident_thread_actors",
+                    diagnostics.resident_thread_actors,
+                ))
+                .field(DiagnosticField::count(
+                    "resident_focused_actors",
+                    diagnostics.resident_focused_actors,
+                ))
+                .field(DiagnosticField::count(
+                    "resident_event_items",
+                    diagnostics.resident_event_items,
+                ))
+                .field(DiagnosticField::count(
+                    "deepest_actor_event_items",
+                    diagnostics.deepest_actor_event_items,
+                ))
+                .field(DiagnosticField::count(
+                    "resident_item_struct_bytes",
+                    diagnostics.resident_item_struct_bytes,
+                ))
+                .field(DiagnosticField::count(
+                    "resident_item_text_bytes",
+                    diagnostics.resident_item_text_bytes,
+                )),
+        );
+    }
+}
+
+/// How full the event buses are, and how far behind a cached reader is.
+pub fn record_event_queue_summaries(
+    queues: &[(usize, crate::runtime::EventQueueDiagnostics)],
+    receivers: &[(usize, Option<crate::runtime::EventReceiverDiagnostics>)],
+) {
+    for (account_index, queue) in queues {
+        let mut event = DiagnosticEvent::new(DiagnosticLevel::Info, "core.event_queue", "summary")
+            .field(DiagnosticField::count(
+                "account_index",
+                *account_index as u64,
+            ))
+            .field(DiagnosticField::token(
+                "sample_scope",
+                "non_atomic_observation",
+            ))
+            .field(DiagnosticField::count(
+                "capacity_events",
+                queue.capacity_events as u64,
+            ))
+            .field(DiagnosticField::count(
+                "retained_events",
+                queue.retained_events as u64,
+            ))
+            .field(DiagnosticField::count(
+                "receiver_count",
+                queue.receiver_count as u64,
+            ))
+            .field(DiagnosticField::count(
+                "inline_slot_bytes_lower_bound",
+                queue.inline_slot_bytes_lower_bound,
+            ))
+            .field(DiagnosticField::token(
+                "slot_scope",
+                "inline_event_values_excludes_nested_heap_and_slot_overhead",
+            ))
+            .field(DiagnosticField::token("payload_heap_bytes", "unavailable"));
+        let receiver = receivers
+            .iter()
+            .find(|(index, _)| index == account_index)
+            .and_then(|(_, sample)| *sample);
+        if let Some(receiver) = receiver {
+            let distance = receiver.unread_position_distance_events;
+            event = event
+                .field(DiagnosticField::token(
+                    "cached_command_receiver_status",
+                    if receiver.subscribed {
+                        "available"
+                    } else {
+                        "not_subscribed"
+                    },
+                ))
+                .field(DiagnosticField::count(
+                    "cached_command_unread_position_distance_events",
+                    distance as u64,
+                ))
+                .field(DiagnosticField::count(
+                    "cached_command_pending_events",
+                    distance.min(queue.capacity_events) as u64,
+                ))
+                .field(DiagnosticField::count(
+                    "cached_command_overwritten_positions",
+                    distance.saturating_sub(queue.capacity_events) as u64,
+                ));
+        } else {
+            event = event.field(DiagnosticField::token(
+                "cached_command_receiver_status",
+                "not_cached_or_busy",
+            ));
+        }
+        koushi_diagnostics::record(event);
+    }
+}
+
+/// Adds a summary after the bounded ring was read, so that a full ring cannot
+/// have dropped it.
+pub fn append_export_summary_event(
+    snapshot: &mut koushi_diagnostics::DiagnosticSnapshot,
+    event: koushi_diagnostics::DiagnosticEvent,
+) {
+    let timestamp_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0);
+    snapshot.records.push(koushi_diagnostics::DiagnosticRecord {
+        timestamp_ms,
+        event,
+    });
+}
+
+/// Samples every account of the process into the record ring, then reads it.
+/// `extra` are summaries of the client itself.
+pub async fn collect(
+    manager: &AccountRuntimeManager,
+    extra: Vec<DiagnosticEvent>,
+) -> (DiagnosticSnapshot, SlidingSyncDiagnosticsSnapshot) {
+    for (index, (_, connection)) in manager.tab_connections_without_events().iter().enumerate() {
+        connection.record_own_avatar_diagnostics(index as u64);
+    }
+    record_event_queue_summaries(&manager.event_queue_diagnostics(), &[]);
+    record_search_retention_summaries(&manager.search_retention_diagnostics().await);
+    record_timeline_residency_summaries(&manager.timeline_residency_diagnostics().await);
+    crate::renderable_thumbnail::record_renderable_thumbnail_summary(
+        crate::renderable_thumbnail::renderable_thumbnail_cache_stats(),
+    );
+    crate::media_preparation::record_media_preparation_summary(
+        manager.media_preparation().stats().await,
+    );
+    crate::session_check_diagnostics::record_session_check_summary();
+    let mut snapshot = koushi_diagnostics::snapshot();
+    for event in extra {
+        append_export_summary_event(&mut snapshot, event);
+    }
+    (snapshot, manager.sliding_sync_diagnostics())
+}
+
+/// Report names of the sync facts, beside the names they serialize under.
+const SYNC_FACTS: &[(&str, &str)] = &[
+    ("sliding_sync.discovery_state", "discoveryState"),
+    ("sliding_sync.advertised", "advertised"),
+    ("sliding_sync.discovery_source", "discoverySource"),
+    ("sliding_sync.last_probe_age_bucket", "lastProbeAgeBucket"),
+    ("sliding_sync.last_http_status_class", "lastHttpStatusClass"),
+    ("sliding_sync.request_schema", "requestSchema"),
+    ("sync.engine", "engine"),
+    ("sync.sdk_sliding_sync_version", "sdkSlidingSyncVersion"),
+    ("sync.room_list_share_pos", "roomListSharePos"),
+    ("sync.encryption_share_pos", "encryptionSharePos"),
+    (
+        "sync.encryption_connection_profile",
+        "encryptionConnectionProfile",
+    ),
+    (
+        "sync.encryption_extension_profile",
+        "encryptionExtensionProfile",
+    ),
+    (
+        "sync.provisional_encryption_started",
+        "provisionalEncryptionStarted",
+    ),
+    (
+        "sync.provisional_first_response_seen",
+        "provisionalFirstResponseSeen",
+    ),
+    (
+        "sync.provisional_stopped_before_first_response",
+        "provisionalStoppedBeforeFirstResponse",
+    ),
+    (
+        "sync.provisional_to_normal_handoff_bucket",
+        "provisionalToNormalHandoffBucket",
+    ),
+    ("sync.lifecycle", "lifecycle"),
+    ("sync.connectivity_proven", "connectivityProven"),
+    ("sync.committed_generation", "committedGeneration"),
+    ("sync.last_success_age_bucket", "lastSuccessAgeBucket"),
+    ("sync.consecutive_failure_count", "consecutiveFailureCount"),
+    ("sync.last_failure_origin", "lastFailureOrigin"),
+    ("sync.last_failure_kind", "lastFailureKind"),
+    ("sync.last_failure_stage", "lastFailureStage"),
+    ("sync.last_http_error_source", "lastHttpErrorSource"),
+    ("sync.last_http_status", "lastHttpStatus"),
+    ("sync.last_matrix_error_kind", "lastMatrixErrorKind"),
+    ("sync.last_failure_retryability", "lastFailureRetryability"),
+    ("sync.room_list_task_running", "roomListTaskRunning"),
+    ("sync.encryption_task_running", "encryptionTaskRunning"),
+    ("sync.pos_present", "posPresent"),
+    ("direct_classification.source", "directAccountDataSource"),
+    (
+        "direct_classification.mapped_room_count",
+        "directMappedRoomCount",
+    ),
+    ("direct_classification.target_count", "directTargetCount"),
+    (
+        "direct_classification.projected_dm_count",
+        "projectedDmCount",
+    ),
+    ("direct_classification.explicit_dm_count", "explicitDmCount"),
+    ("direct_classification.fallback_dm_count", "fallbackDmCount"),
+    ("direct_classification.non_dm_count", "directNonDmCount"),
+    (
+        "direct_classification.invalid_entry_count",
+        "directInvalidEntryCount",
+    ),
+    (
+        "direct_classification.event_wake_count",
+        "directEventWakeCount",
+    ),
+    (
+        "direct_classification.event_applied_count",
+        "directEventAppliedCount",
+    ),
+    (
+        "direct_classification.event_stream_running",
+        "directEventStreamRunning",
+    ),
+];
+
+/// The report as text, with the line names the shipped client's report uses.
+/// `client` names the client and its version.
+pub fn report_text(
+    client: &str,
+    generated_at_ms: u64,
+    state: &AppState,
+    snapshot: &DiagnosticSnapshot,
+    sync: &SlidingSyncDiagnosticsSnapshot,
+) -> String {
+    let mut lines = vec![
+        "Koushi diagnostics".to_owned(),
+        format!("Koushi version: {client}"),
+        format!("Generated at: {}", iso_utc(generated_at_ms)),
+    ];
+    lines.extend(state_lines(state));
+    lines.push("Sliding Sync:".to_owned());
+    let facts = serde_json::to_value(sync).unwrap_or_default();
+    lines.extend(SYNC_FACTS.iter().map(|(name, key)| match &facts[*key] {
+        serde_json::Value::String(token) => format!("{name}={token}"),
+        value => format!("{name}={value}"),
+    }));
+    lines.push(format!(
+        "Navigation ledger: {}",
+        serde_json::to_string(&snapshot.navigation).unwrap_or_default()
+    ));
+    lines.push(format!(
+        "Diagnostic records dropped: {}",
+        snapshot.dropped_records
+    ));
+    lines.push("Diagnostic log:".to_owned());
+    let mut records: Vec<_> = snapshot.records.iter().collect();
+    records.sort_by_key(|record| record.timestamp_ms);
+    lines.extend(records.into_iter().map(|record| {
+        format!(
+            "[{}] {} {}",
+            iso_utc(record.timestamp_ms),
+            record.event.source,
+            format_event(&record.event)
+        )
+    }));
+    lines.join("\n")
+}
+
+fn state_lines(state: &AppState) -> Vec<String> {
+    let mut crawler = [0u64; 6];
+    let [running, queued, completed, failed, processed, indexed] = &mut crawler;
+    for room in state.search_crawler.rooms.values() {
+        match room {
+            SearchCrawlerRoomState::Idle => {}
+            SearchCrawlerRoomState::Queued => *queued += 1,
+            SearchCrawlerRoomState::Running {
+                processed: seen,
+                indexed: kept,
+            } => {
+                *running += 1;
+                *processed += seen;
+                *indexed += kept;
+            }
+            SearchCrawlerRoomState::Completed { indexed: kept } => {
+                *completed += 1;
+                *indexed += kept;
+            }
+            SearchCrawlerRoomState::Failed { .. } => *failed += 1,
+        }
+    }
+    let [running, queued, completed, failed, processed, indexed] = crawler;
+    let thread = match &state.thread {
+        ThreadPaneState::Closed => "closed".to_owned(),
+        ThreadPaneState::Opening { .. } => "opening".to_owned(),
+        ThreadPaneState::Open { is_subscribed, .. } => format!("open subscribed={is_subscribed}"),
+        ThreadPaneState::Failed { failure_kind, .. } => {
+            format!("failed kind={}", variant(failure_kind))
+        }
+    };
+    let threads = match &state.threads_list {
+        ThreadsListState::Closed => "closed".to_owned(),
+        ThreadsListState::Loading { .. } => "loading".to_owned(),
+        ThreadsListState::Open {
+            items,
+            is_paginating,
+            end_reached,
+            ..
+        } => format!(
+            "open items={} paginating={is_paginating} end={end_reached}",
+            items.len()
+        ),
+        ThreadsListState::Failed { .. } => "failed".to_owned(),
+    };
+    let own = state.profile.own.avatar.as_ref();
+    vec![
+        format!("Session: {}", variant(&state.session)),
+        format!("Sync: {}", variant(&state.sync)),
+        format!(
+            "Own avatar: avatar_present={} thumbnail={}",
+            own.is_some(),
+            own.map_or("absent".to_owned(), |avatar| variant(&avatar.thumbnail))
+        ),
+        format!("Rooms: {}", state.rooms.len()),
+        format!("Spaces: {}", state.spaces.len()),
+        format!(
+            "Room classification: domain_dms={}",
+            state.rooms.iter().filter(|room| room.is_dm).count()
+        ),
+        format!(
+            "Active room selected: {}",
+            state.navigation.active_room_id.is_some()
+        ),
+        format!("Timeline room open: {}", state.timeline.room_id.is_some()),
+        format!("Timeline subscribed: {}", state.timeline.is_subscribed),
+        format!(
+            "Search crawler running={running} queued={queued}: processed={processed} indexed={indexed}"
+        ),
+        format!("Search crawler completed={completed} failed={failed}"),
+        format!("Thread panel: {thread}"),
+        format!("Threads list: {threads}"),
+        format!("Errors: {}", state.errors.len()),
+        // Error codes are fixed tokens; the messages beside them are not.
+        format!(
+            "Latest error code: {}",
+            state
+                .errors
+                .last()
+                .map_or("none", |error| error.code.as_str())
+        ),
+    ]
+}
+
+/// The name of an enum variant without its fields.
+fn variant(value: &impl std::fmt::Debug) -> String {
+    let text = format!("{value:?}");
+    let name = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_ascii_lowercase().to_string() + chars.as_str()
+    })
+}
+
+/// `2026-01-31T12:00:00.000Z`.
+fn iso_utc(ms: u64) -> String {
+    let (days, rest) = (ms / 86_400_000, ms % 86_400_000);
+    // Days to a civil date, counting years from 1 March.
+    let z = days + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3_600_000,
+        rest / 60_000 % 60,
+        rest / 1_000 % 60,
+        rest % 1_000
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_written_in_utc() {
+        assert_eq!(iso_utc(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_utc(951_782_400_000), "2000-02-29T00:00:00.000Z");
+        assert_eq!(iso_utc(1_735_689_599_999), "2024-12-31T23:59:59.999Z");
+    }
+
+    #[test]
+    fn every_sync_fact_is_present() {
+        let facts = serde_json::to_value(SlidingSyncDiagnosticsSnapshot::default()).unwrap();
+        for (name, key) in SYNC_FACTS {
+            assert!(!facts[*key].is_null(), "{name} reads a missing {key}");
+        }
+    }
+
+    #[test]
+    fn the_report_names_states_and_never_what_is_in_them() {
+        let secret = "private.example.invalid";
+        let state = AppState {
+            session: koushi_state::SessionState::Authenticating {
+                homeserver: secret.to_owned(),
+                attempt_id: koushi_state::LoginAttemptId::new(1, 1),
+            },
+            sync: koushi_state::SyncState::Failed {
+                reason: secret.to_owned(),
+            },
+            errors: vec![koushi_state::AppError {
+                code: "sync_failed".to_owned(),
+                message: secret.to_owned(),
+                recoverable: true,
+                reason: None,
+            }],
+            ..Default::default()
+        };
+        let mut snapshot = koushi_diagnostics::snapshot();
+        append_export_summary_event(
+            &mut snapshot,
+            DiagnosticEvent::new(DiagnosticLevel::Info, "test.source", "summary")
+                .field(DiagnosticField::count("things", 3)),
+        );
+        let text = report_text("0.0.0 test", 0, &state, &snapshot, &Default::default());
+        assert!(!text.contains(secret));
+        for line in [
+            "Session: authenticating",
+            "Sync: failed",
+            "Latest error code: sync_failed",
+            "test.source stage=summary things=3",
+        ] {
+            assert!(text.contains(line), "{line} is missing");
+        }
+    }
+}

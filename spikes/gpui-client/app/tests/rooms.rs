@@ -16,6 +16,7 @@ use koushi_gpui_bridge::{
 };
 use koushi_gpui_client::{
     explore::{Explore, Target, parse_target},
+    panels::{Panel, space_info},
     room_manage::can_report,
     space_members::{SpaceMembers, busy, failure_id, matching},
     store::Store,
@@ -28,6 +29,14 @@ struct Pane<V: 'static + Render>(Entity<V>, f32);
 impl<V: 'static + Render> Render for Pane<V> {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().w(px(self.1)).h(px(600.)).child(self.0.clone())
+    }
+}
+
+struct Blank;
+
+impl Render for Blank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
     }
 }
 
@@ -250,4 +259,110 @@ fn a_failed_invite_and_a_failed_load_say_different_things() {
     }))
     .unwrap();
     assert_eq!(failure_id(&state), Some("spaceMembers.loadFailed"));
+}
+
+const SPACE: &str = "!space:example.invalid";
+
+fn space_state(can_edit: bool) -> AppState {
+    let mut state = AppState::default();
+    state.spaces = serde_json::from_value(serde_json::json!([{
+        "space_id": SPACE, "display_name": LONG, "child_room_ids": [],
+    }]))
+    .unwrap();
+    state.space_children = serde_json::from_value(serde_json::json!({
+        "selected_space_id": SPACE,
+        "generation": 1,
+        "children": [{
+            "room_id": "!out:example.invalid", "display_name": LONG,
+            "membership": "not_joined", "can_join": true, "is_space": false,
+            "joined_members": 3, "suggested": false,
+        }],
+        "can_edit_suggested": can_edit,
+    }))
+    .unwrap();
+    state
+}
+
+#[gpui::test]
+fn a_space_id_opens_the_space_panel_and_a_room_id_does_not(cx: &mut TestAppContext) {
+    let store = store(space_state(true), cx);
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let blank = cx.new(|_| Blank);
+        let pane = cx.new(|_| Pane(blank, 360.));
+        Root::new(pane, window, cx)
+    });
+    let (space, room) = cx.update(|window, cx| {
+        let space = Panel::RoomInfo {
+            room_id: SPACE.into(),
+        }
+        .build(store.clone(), window, cx);
+        let room = Panel::RoomInfo {
+            room_id: "!room:example.invalid".into(),
+        }
+        .build(store.clone(), window, cx);
+        (space.entity_type(), room.entity_type())
+    });
+    assert_eq!(space, std::any::TypeId::of::<space_info::SpaceInfoPanel>());
+    assert_ne!(room, std::any::TypeId::of::<space_info::SpaceInfoPanel>());
+    let state = store.read_with(cx, |store, _| store.state().clone());
+    let title = |id: &str| Panel::RoomInfo { room_id: id.into() }.title_in(&state);
+    assert_ne!(title(SPACE), title("!room:example.invalid"));
+}
+
+#[gpui::test]
+fn the_suggested_toggle_shows_only_where_core_allows_it(cx: &mut TestAppContext) {
+    for (can_edit, shown) in [(true, true), (false, false)] {
+        let store = store(space_state(can_edit), cx);
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let view = cx
+                .new(|cx| space_info::SpaceInfoPanel::new(store.clone(), SPACE.into(), window, cx));
+            let pane = cx.new(|_| Pane(view, 360.));
+            Root::new(pane, window, cx)
+        });
+        settle(cx);
+        let found = cx.update(|window, _| {
+            window
+                .find_all(gpui_kit::SharedString::from("suggest-!out:example.invalid"))
+                .len()
+        });
+        assert_eq!(found > 0, shown, "can_edit {can_edit}");
+        let join = cx.update(|window, _| {
+            window
+                .find_all(gpui_kit::SharedString::from(
+                    "space-join-!out:example.invalid",
+                ))
+                .len()
+        });
+        assert!(join > 0, "Core says it can be joined");
+    }
+}
+
+#[gpui::test]
+fn the_suggested_toggle_sends_cores_command(cx: &mut TestAppContext) {
+    let store = store(space_state(true), cx);
+    let mut matched = false;
+    store.read_with(cx, |store, _| {
+        store.bridge().send(|id| {
+            let command = space_info::suggested_command(id, SPACE.into(), "!c:x".into(), true);
+            matched = matches!(
+                command,
+                koushi_gpui_bridge::protocol::CoreCommand::Room(
+                    koushi_gpui_bridge::protocol::RoomCommand::SetSpaceChildSuggested {
+                        suggested: true,
+                        ..
+                    }
+                )
+            );
+            command
+        });
+    });
+    assert!(matched);
+}
+
+#[test]
+fn a_local_change_is_saved_only_when_core_holds_it() {
+    use space_info::{Status, local_status};
+    assert_eq!(local_status(false, "old", "new"), Status::Saving);
+    assert_eq!(local_status(false, " new ", "new"), Status::Saved);
+    assert_eq!(local_status(true, "old", "new"), Status::Failed);
 }

@@ -152,6 +152,7 @@ impl CoreCommand {
                 | AccountCommand::SetDisplayName { request_id, .. }
                 | AccountCommand::SetLocalUserAlias { request_id, .. }
                 | AccountCommand::SetAvatar { request_id, .. }
+                | AccountCommand::RemoveAvatar { request_id }
                 | AccountCommand::DownloadAvatarThumbnail { request_id, .. }
                 | AccountCommand::CancelAvatarThumbnail { request_id, .. }
                 | AccountCommand::IgnoreUser { request_id, .. }

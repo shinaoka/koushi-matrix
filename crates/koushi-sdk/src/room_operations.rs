@@ -340,11 +340,16 @@ pub struct MatrixRoomPermissionFacts {
     pub can_unban: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum MatrixRoomSettingChange {
     Name(Option<String>),
     Topic(Option<String>),
     AvatarUrl(Option<String>),
+    /// A picture that is uploaded first; its URI then becomes the avatar.
+    AvatarImage {
+        mime_type: String,
+        bytes: Vec<u8>,
+    },
     JoinRule(MatrixRoomJoinRule),
     /// Set a restricted rule with its canonical membership allow list, or a
     /// non-restricted rule that carries none (#1177).
@@ -353,6 +358,20 @@ pub enum MatrixRoomSettingChange {
         allow: Vec<String>,
     },
     HistoryVisibility(MatrixRoomHistoryVisibility),
+}
+
+impl std::fmt::Debug for MatrixRoomSettingChange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Name(_) => "Name(..)",
+            Self::Topic(_) => "Topic(..)",
+            Self::AvatarUrl(_) => "AvatarUrl(..)",
+            Self::AvatarImage { .. } => "AvatarImage(..)",
+            Self::JoinRule(_) => "JoinRule(..)",
+            Self::AccessPolicy { .. } => "AccessPolicy(..)",
+            Self::HistoryVisibility(_) => "HistoryVisibility(..)",
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -432,12 +451,37 @@ pub async fn get_room_directory_visibility(
     })
 }
 
+async fn upload_room_avatar(
+    session: &MatrixClientSession,
+    mime_type: &str,
+    bytes: Vec<u8>,
+) -> Result<String, MatrixRoomOperationError> {
+    let mime = mime_type
+        .parse::<mime::Mime>()
+        .map_err(|_| MatrixRoomOperationError::InvalidRoomSetting)?;
+    let uploaded = session
+        .client()
+        .media()
+        .upload(&mime, bytes, None)
+        .await
+        .map_err(|error| MatrixRoomOperationError::from_sdk_error(error.into()))?;
+    Ok(uploaded.content_uri.to_string())
+}
+
 pub async fn update_room_setting(
     session: &MatrixClientSession,
     room_id: &str,
     change: MatrixRoomSettingChange,
 ) -> Result<MatrixRoomSettingsSnapshot, MatrixRoomOperationError> {
     let room = matrix_room(session, room_id)?;
+    let change = match change {
+        MatrixRoomSettingChange::AvatarImage { mime_type, bytes } => {
+            MatrixRoomSettingChange::AvatarUrl(Some(
+                upload_room_avatar(session, &mime_type, bytes).await?,
+            ))
+        }
+        change => change,
+    };
     if let MatrixRoomSettingChange::Topic(topic) = &change {
         return topic_commit::update_topic(&room, topic.as_deref().unwrap_or_default()).await;
     }
@@ -456,6 +500,9 @@ pub async fn update_room_setting(
             room.set_avatar_url(avatar_url.as_ref(), None)
                 .await
                 .map_err(MatrixRoomOperationError::from_sdk_error)?;
+        }
+        MatrixRoomSettingChange::AvatarImage { .. } => {
+            unreachable!("an uploaded picture is set by its URI")
         }
         MatrixRoomSettingChange::AvatarUrl(None) => {
             room.remove_avatar()

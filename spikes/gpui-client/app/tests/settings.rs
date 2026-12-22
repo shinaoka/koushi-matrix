@@ -165,3 +165,15 @@ fn a_sink_secret_never_shows_in_the_command_text(_cx: &mut TestAppContext) {
     let shown = format!("{command:?}");
     assert!(!shown.contains("hunter2"), "{shown}");
 }
+
+#[gpui::test]
+fn the_help_copy_button_writes_only_the_repository_address(cx: &mut TestAppContext) {
+    let (_store, cx) = open(cx, "help", AppState::default(), Page::Help);
+    cx.update(|window, cx| window.click("help-copy-url", cx));
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some("https://github.com/shinaoka/koushi-matrix")
+    );
+}

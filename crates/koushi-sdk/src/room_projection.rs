@@ -2085,6 +2085,8 @@ pub(super) fn room_settings_snapshot_with_change(
         MatrixRoomSettingChange::AvatarUrl(avatar_url) => {
             snapshot.avatar_url = avatar_url.clone();
         }
+        // Known only once it is uploaded.
+        MatrixRoomSettingChange::AvatarImage { .. } => {}
         MatrixRoomSettingChange::JoinRule(join_rule) => {
             snapshot.join_rule = *join_rule;
         }

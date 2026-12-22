@@ -26,6 +26,7 @@ use crate::ui::{fact, note, problem, section};
 use crate::{
     avatar,
     i18n::{t, tf},
+    picture::PictureEditor,
     settings::{HistoryExportTarget, open_history_export},
     sidebar::{confirm_leave, dispatch},
     store::Store,
@@ -88,6 +89,7 @@ pub struct RoomInfoPanel {
     name: Synced,
     topic: Synced,
     invitee: Entity<InputState>,
+    picture: Entity<PictureEditor>,
     invite_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -121,6 +123,7 @@ impl RoomInfoPanel {
         let name = text_input(t("dialog.roomName"), false, window, cx);
         let topic = text_input(t("room.topicLabel"), true, window, cx);
         let invitee = text_input("@user:example.org".into(), false, window, cx);
+        let picture = cx.new(|cx| PictureEditor::new(store.clone(), room_id.clone(), cx));
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe_in(
             &invitee,
@@ -153,6 +156,7 @@ impl RoomInfoPanel {
                 server: None,
             },
             invitee,
+            picture,
             invite_error: None,
             _subscriptions: [observe, typing].into_iter().chain(edits).collect(),
         }
@@ -316,8 +320,6 @@ impl Render for RoomInfoPanel {
             }
             _ => (false, false),
         };
-        let has_avatar =
-            settings.is_some_and(|s| s.avatar_url.as_deref().is_some_and(|u| !u.is_empty()));
         let muted = cx.theme().muted_foreground;
         let alias = settings.and_then(|s| s.canonical_alias.clone());
         let (can_name, can_topic, can_join, can_invite) = (
@@ -453,20 +455,7 @@ impl Render for RoomInfoPanel {
                         cx,
                     )))
                 })
-                .when(can_name && has_avatar, |this| {
-                    this.child(
-                        section(t("room.avatar"), cx).child(
-                            h_flex().justify_start().child(
-                                Button::new("remove-avatar")
-                                    .label("Remove picture")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.change(RoomSettingChange::AvatarUrl(None), cx)
-                                    })),
-                            ),
-                        ),
-                    )
-                })
+                .child(self.picture.clone())
                 .when(
                     can_join
                         && settings.is_some_and(|s| {
@@ -556,24 +545,12 @@ impl Render for RoomInfoPanel {
                 );
         }
 
-        let is_space = state.spaces.iter().any(|s| s.space_id == self.room_id);
-        let target = if is_space {
-            HistoryExportTarget::Space {
-                space_id: self.room_id.clone(),
-                name: name.clone(),
-            }
-        } else {
-            HistoryExportTarget::Room {
-                room_id: self.room_id.clone(),
-                name: name.clone(),
-                encrypted,
-            }
+        let target = HistoryExportTarget::Room {
+            room_id: self.room_id.clone(),
+            name: name.clone(),
+            encrypted,
         };
-        let (title, hint) = if is_space {
-            ("historyExport.spaceSection", "historyExport.spaceHint")
-        } else {
-            ("historyExport.section", "historyExport.hint")
-        };
+        let (title, hint) = ("historyExport.section", "historyExport.hint");
         let export_store = self.store.clone();
         view = view.child(
             section(t(title), cx)

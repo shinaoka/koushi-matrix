@@ -240,3 +240,52 @@ fn a_formula_in_a_message_becomes_a_picture_in_the_line(cx: &mut TestAppContext)
     );
     assert!(typeset.contains("align=\"middle\""), "on the baseline");
 }
+
+#[gpui_kit::test]
+fn a_code_block_copies_its_code_to_the_clipboard(cx: &mut TestAppContext) {
+    let code = message(
+        1,
+        serde_json::json!({
+            "body": "x",
+            "formatted": {
+                "html": "<pre><code class=\"language-rust\">fn main() {}</code></pre>",
+                "plain_text": "x",
+                "code_blocks": [],
+            },
+        }),
+    );
+    let (_room, vcx) = open(cx, "copy", vec![code]);
+    click(vcx, "code-copy");
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref().map(str::trim), Some("fn main() {}"));
+}
+
+fn failed(n: u32, reason: &str) -> TimelineItem {
+    serde_json::from_value(serde_json::json!({
+        "id": TimelineItemId::Transaction { transaction_id: format!("txn-{n}") },
+        "sender": "@me:example.invalid",
+        "sender_label": "Me",
+        "body": "This one failed",
+        "timestamp_ms": 1_700_000_000_000u64,
+        "in_reply_to_event_id": null,
+        "send_state": { "kind": "notSent", "reason": reason },
+    }))
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_failed_message_offers_retry_and_remove_when_retrying_can_help(cx: &mut TestAppContext) {
+    let (_room, vcx) = open(cx, "failed", vec![failed(1, "recoverable")]);
+    assert!(vcx.debug_bounds("send-retry").is_some());
+    assert!(vcx.debug_bounds("send-remove").is_some());
+    // Both only ask Core; neither may touch the row itself.
+    click(vcx, "send-retry");
+    click(vcx, "send-remove");
+}
+
+#[gpui_kit::test]
+fn a_message_that_can_never_be_sent_can_only_be_removed(cx: &mut TestAppContext) {
+    let (_room, vcx) = open(cx, "unrecoverable", vec![failed(2, "unrecoverable")]);
+    assert!(vcx.debug_bounds("send-retry").is_none());
+    assert!(vcx.debug_bounds("send-remove").is_some());
+}

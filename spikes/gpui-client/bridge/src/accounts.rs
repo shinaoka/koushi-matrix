@@ -67,8 +67,8 @@ pub struct Banner {
     pub payload: NativeNotificationPayload,
 }
 
-struct Inner {
-    manager: AccountRuntimeManager,
+pub(crate) struct Inner {
+    pub(crate) manager: AccountRuntimeManager,
     runtime: tokio::runtime::Handle,
     tx: mpsc::UnboundedSender<AccountsMsg>,
     /// Tab changes happen one after another.
@@ -268,6 +268,7 @@ impl Inner {
             events,
             attach,
             open_elsewhere,
+            Arc::downgrade(self),
             self.paste_dir.clone(),
         )
     }

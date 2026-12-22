@@ -2919,6 +2919,7 @@ fn reply_quote_from_embedded_event(
     event: &EmbeddedEvent,
 ) -> ReplyQuote {
     let sender = Some(event.sender.to_string());
+    let sender_label = timeline_sender_label_from_profile(&event.sender_profile);
     if event.content.is_redacted() {
         let event_id = details.event_id.as_str();
         let (permalink, can_open) =
@@ -2926,7 +2927,7 @@ fn reply_quote_from_embedded_event(
         return ReplyQuote {
             event_id: event_id.to_owned(),
             sender,
-            sender_label: None,
+            sender_label,
             body_preview: None,
             formatted: None,
             mentioned_user_ids: Vec::new(),
@@ -2960,7 +2961,7 @@ fn reply_quote_from_embedded_event(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    match media {
+    let quote = match media {
         Some(media) => reply_quote_from_message_projection_with_media(
             room_id,
             details.event_id.as_ref(),
@@ -2976,6 +2977,10 @@ fn reply_quote_from_embedded_event(
             projection,
             mentioned_user_ids,
         ),
+    };
+    ReplyQuote {
+        sender_label,
+        ..quote
     }
 }
 

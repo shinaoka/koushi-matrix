@@ -1,7 +1,5 @@
 //! Profile, ignored users, password, deactivation and signing out.
 
-use std::path::Path;
-
 use gpui_kit::{
     component::{
         Disableable as _, Sizable as _, WindowExt as _,
@@ -22,25 +20,12 @@ use koushi_gpui_bridge::{
 };
 
 use super::{confirm_sign_out, ui, uia};
+use crate::picture::Picture;
 use crate::{
     avatar,
     i18n::{t, tf},
     store::Store,
 };
-
-/// Avatars bigger than this are refused before they are read.
-const MAX_AVATAR_BYTES: u64 = 20 * 1024 * 1024;
-
-/// The media type of an avatar file by its extension, if it is one Core takes.
-pub(crate) fn avatar_mime(path: &Path) -> Option<&'static str> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        _ => None,
-    }
-}
 
 /// Whether the two new-password fields allow a submit; the error id if not.
 pub(crate) fn password_problem(new: &str, confirm: &str) -> Option<&'static str> {
@@ -137,40 +122,27 @@ impl AccountPage {
 
     fn choose_avatar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.avatar_error = false;
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
+        crate::picture::choose(window, cx, |this, picture, cx| match picture {
+            Some(Picture { mime_type, bytes }) => {
+                ui::send(&this.store, cx, t("settings.profileAvatar"), |request_id| {
+                    CoreCommand::Account(AccountCommand::SetAvatar {
+                        request_id,
+                        request: SetAvatarRequest { mime_type, bytes },
+                    })
+                });
+            }
+            None => {
+                this.avatar_error = true;
+                cx.notify();
+            }
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let loaded = cx.background_spawn(async move { read_avatar(&path) }).await;
-            this.update(cx, |this, cx| match loaded {
-                Some((mime_type, bytes)) => {
-                    ui::send(&this.store, cx, t("settings.profileAvatar"), |request_id| {
-                        CoreCommand::Account(AccountCommand::SetAvatar {
-                            request_id,
-                            request: SetAvatarRequest {
-                                mime_type: mime_type.to_owned(),
-                                bytes,
-                            },
-                        })
-                    });
-                }
-                None => {
-                    this.avatar_error = true;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
+    }
+
+    fn remove_avatar(&mut self, cx: &mut Context<Self>) {
+        self.avatar_error = false;
+        ui::send(&self.store, cx, t("imagePacks.removeImage"), |request_id| {
+            CoreCommand::Account(AccountCommand::RemoveAvatar { request_id })
+        });
     }
 
     fn change_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -223,14 +195,6 @@ impl AccountPage {
     }
 }
 
-fn read_avatar(path: &Path) -> Option<(&'static str, Vec<u8>)> {
-    let mime = avatar_mime(path)?;
-    if std::fs::metadata(path).ok()?.len() > MAX_AVATAR_BYTES {
-        return None;
-    }
-    Some((mime, std::fs::read(path).ok()?))
-}
-
 impl Render for AccountPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.store.read(cx).state().clone();
@@ -250,6 +214,8 @@ impl Render for AccountPage {
             state.profile.update,
             ProfileUpdateState::SettingAvatar { .. }
         );
+        let profile_busy = !matches!(state.profile.update, ProfileUpdateState::Idle);
+        let has_avatar = state.profile.own.avatar.is_some();
         let unchanged = self.name.read(cx).value().trim() == self.initial_name;
         let shown_name = state
             .profile
@@ -303,17 +269,33 @@ impl Render for AccountPage {
                 crate::ui::section(t("settings.profile"), cx)
                     .gap_3()
                     .child(
-                        h_flex().gap_3().items_center().child(picture).child(
-                            Button::new("avatar-upload")
-                                .outline()
-                                .small()
-                                .label(t("settings.profileUploadAvatar"))
-                                .loading(saving_avatar)
-                                .disabled(saving_avatar)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.choose_avatar(window, cx)
-                                })),
-                        ),
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(picture)
+                            .child(
+                                Button::new("avatar-upload")
+                                    .outline()
+                                    .small()
+                                    .label(t("settings.profileUploadAvatar"))
+                                    .loading(saving_avatar)
+                                    .disabled(profile_busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.choose_avatar(window, cx)
+                                    })),
+                            )
+                            .when(has_avatar, |this| {
+                                this.child(
+                                    Button::new("avatar-remove")
+                                        .outline()
+                                        .small()
+                                        .label(t("imagePacks.removeImage"))
+                                        .disabled(profile_busy)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.remove_avatar(cx)),
+                                        ),
+                                )
+                            }),
                     )
                     .when(self.avatar_error, |this| {
                         this.child(crate::ui::problem(
@@ -341,10 +323,13 @@ impl Render for AccountPage {
                     .child(crate::ui::fact(t("settings.device"), device, cx)),
             )
             .child(
-                crate::ui::section("Ignored users", cx)
-                    .when(ignored.is_empty(), |this| {
-                        this.child(crate::ui::muted("No ignored users", cx))
-                    })
+                // The shipped settings have no ignored-users list and the
+                // catalogue no text for one, so it only shows when there is
+                // somebody to unignore, as plain rows with the shipped
+                // "Unignore" action.
+                v_flex()
+                    .w_full()
+                    .gap_2()
                     .children(ignored.into_iter().enumerate().map(|(index, id)| {
                         let target = id.clone();
                         h_flex()
@@ -579,14 +564,6 @@ impl Render for DeactivateDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[core::prelude::v1::test]
-    fn avatar_types_are_told_by_extension() {
-        assert_eq!(avatar_mime(Path::new("/a/b.PNG")), Some("image/png"));
-        assert_eq!(avatar_mime(Path::new("x.jpeg")), Some("image/jpeg"));
-        assert_eq!(avatar_mime(Path::new("x.txt")), None);
-        assert_eq!(avatar_mime(Path::new("noext")), None);
-    }
 
     #[core::prelude::v1::test]
     fn a_new_password_needs_two_equal_entries() {

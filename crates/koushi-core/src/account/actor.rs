@@ -4325,7 +4325,10 @@ impl AccountActor {
                 request_id,
                 request,
             } => {
-                Box::pin(self.handle_set_avatar(request_id, request)).await;
+                Box::pin(self.handle_set_avatar(request_id, Some(request))).await;
+            }
+            AccountCommand::RemoveAvatar { request_id } => {
+                Box::pin(self.handle_set_avatar(request_id, None)).await;
             }
             AccountCommand::DownloadAvatarThumbnail {
                 request_id,

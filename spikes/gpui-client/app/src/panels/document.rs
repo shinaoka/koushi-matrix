@@ -17,8 +17,8 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::documents::{
-    Document, DocumentFailure, MarkdownDiffLineKind, MarkdownDocumentBlock, MarkdownDocumentDiff,
-    TextPreviewError, format_markdown_block_quote,
+    Document, MarkdownDiffLineKind, MarkdownDocumentBlock, MarkdownDocumentDiff,
+    format_markdown_block_quote,
 };
 
 use crate::{
@@ -179,11 +179,28 @@ pub(crate) fn selected_block<'a>(
     hits.next().is_none().then_some(first)
 }
 
+/// Markdown by name, as the timeline row decides it; any other text is plain.
+fn is_markdown_name(filename: &str) -> bool {
+    let name = filename.to_ascii_lowercase();
+    [".md", ".markdown", ".mdown"]
+        .iter()
+        .any(|e| name.ends_with(e))
+}
+
+/// Plain text keeps its own line breaks inside a code block whose fence is
+/// longer than any backtick run in the text.
+fn fenced(text: &str) -> String {
+    let run = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat((run + 1).max(3));
+    format!("{fence}\n{}\n{fence}", text.trim_end())
+}
+
 // ── The document ───────────────────────────────────────────────────────────
 
 enum Load {
     Loading,
-    Failed(DocumentFailure),
+    /// Core's own message is the same whatever the reason, as in the shipped client.
+    Failed,
     Ready(Loaded),
 }
 
@@ -225,8 +242,7 @@ impl DocumentPanel {
             let _ = this.update(cx, |this, cx| {
                 this.load = match result {
                     Ok(Ok(document)) => Load::Ready(this.loaded(document, cx)),
-                    Ok(Err(failure)) => Load::Failed(failure),
-                    Err(_) => Load::Failed(DocumentFailure::Preview(TextPreviewError::Unavailable)),
+                    Ok(Err(_)) | Err(_) => Load::Failed,
                 };
                 cx.notify();
             });
@@ -243,6 +259,16 @@ impl DocumentPanel {
     }
 
     fn loaded(&self, document: Document, cx: &mut Context<Self>) -> Loaded {
+        if !is_markdown_name(&self.filename) {
+            let source = fenced(&document.source);
+            let text = cx.new(|cx| TextViewState::markdown(&source, cx));
+            return Loaded {
+                toc: Vec::new(),
+                blocks: Vec::new(),
+                _observe: cx.observe(&text, |_, _, cx| cx.notify()),
+                text,
+            };
+        }
         let text = cx.new(|cx| TextViewState::markdown(&document.source, cx));
         Loaded {
             toc: headings(&document.rendered.formatted.html, &document.source),
@@ -314,7 +340,7 @@ impl Render for DocumentPanel {
             }));
         let loaded = match &self.load {
             Load::Loading => return root.child(note(t("activity.loading"), cx)),
-            Load::Failed(_) => {
+            Load::Failed => {
                 return root.child(note(t("timeline.mediaTextPreviewFailed"), cx));
             }
             Load::Ready(loaded) => loaded,
@@ -589,6 +615,20 @@ impl Render for DocumentDiffPanel {
 
 #[cfg(test)]
 mod tests {
+    #[core::prelude::v1::test]
+    fn plain_text_is_fenced_beyond_its_own_backticks() {
+        assert_eq!(super::fenced("a\nb\n"), "```\na\nb\n```");
+        assert_eq!(super::fenced("x ```` y"), "`````\nx ```` y\n`````");
+    }
+
+    #[core::prelude::v1::test]
+    fn only_markdown_names_are_documents() {
+        assert!(super::is_markdown_name("Plan.MD"));
+        assert!(super::is_markdown_name("a.markdown"));
+        assert!(!super::is_markdown_name("notes.txt"));
+        assert!(!super::is_markdown_name("md"));
+    }
+
     use super::*;
 
     #[core::prelude::v1::test]

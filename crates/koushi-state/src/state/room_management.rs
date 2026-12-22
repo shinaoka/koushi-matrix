@@ -1403,6 +1403,7 @@ impl RoomPermissionFacts {
             RoomSettingChange::Topic(_) => self.can_change_topic,
             RoomSettingChange::Name(_)
             | RoomSettingChange::AvatarUrl(_)
+            | RoomSettingChange::AvatarImage { .. }
             | RoomSettingChange::HistoryVisibility(_) => self.can_edit_settings,
         }
     }
@@ -1466,6 +1467,11 @@ pub enum RoomSettingChange {
     Name(Option<String>),
     Topic(Option<String>),
     AvatarUrl(Option<String>),
+    /// A picture to upload and use as the avatar.
+    AvatarImage {
+        mime_type: String,
+        bytes: Vec<u8>,
+    },
     JoinRule(RoomJoinRule),
     /// Set a restricted rule together with its membership allow list, or move
     /// to a rule that carries none (#1177). The allow list is canonical.
@@ -1487,6 +1493,11 @@ impl fmt::Debug for RoomSettingChange {
             Self::AvatarUrl(value) => formatter
                 .debug_tuple("AvatarUrl")
                 .field(&value.as_ref().map(|_| "MxcUri(..)"))
+                .finish(),
+            Self::AvatarImage { mime_type, bytes } => formatter
+                .debug_struct("AvatarImage")
+                .field("mime_type", mime_type)
+                .field("bytes_len", &bytes.len())
                 .finish(),
             Self::JoinRule(rule) => formatter.debug_tuple("JoinRule").field(rule).finish(),
             Self::AccessPolicy(policy) => formatter

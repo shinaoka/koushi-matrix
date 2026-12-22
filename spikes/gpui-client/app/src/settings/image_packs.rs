@@ -1,8 +1,9 @@
 //! Custom emoji and sticker packs: the personal pack and the packs of a room.
 //! Core owns the packs and validates every change; this page lists what Core
 //! holds, sends the add, rename, remove, create and delete commands, and shows
-//! Core's verdict. Import and export of pack JSON are not offered here (export
-//! would need the clipboard).
+//! Core's verdict. Each image shows its thumbnail, asked of Core only while the
+//! row is drawn. A pack exports as MSC2545 JSON (shown, with a copy button) and
+//! JSON pasted into the import box becomes a pack or replaces its entries.
 
 use std::path::Path;
 
@@ -11,7 +12,7 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::InputState,
+        input::{InputState, TextareaState},
         radio::RadioGroup,
         v_flex,
     },
@@ -19,7 +20,10 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{AccountCommand, CoreCommand, ImagePackImageSource, ImagePacksRequest},
+    protocol::{
+        AccountCommand, AccountEvent, CoreCommand, CoreEvent, ImagePackImageSource,
+        ImagePacksRequest,
+    },
     state::{
         ImagePack, ImagePackScope, ImagePackUsage, ImagePacksFailureKind, ImagePacksLoadState,
         ImagePacksOperationState, normalize_shortcode, validate_mxc_uri,
@@ -27,7 +31,10 @@ use koushi_gpui_bridge::{
 };
 
 use super::ui;
-use crate::{i18n::t, store::Store};
+use crate::{
+    i18n::t,
+    store::{Store, StoreEvent},
+};
 
 /// Larger files are refused before reading them into memory.
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
@@ -47,6 +54,10 @@ pub struct ImagePacksSection {
     file: Option<(String, &'static str, Vec<u8>)>,
     problem: Option<ImagePacksFailureKind>,
     file_problem: bool,
+    /// The last pack Core exported, as canonical JSON.
+    exported: Option<(ImagePackScope, String)>,
+    import_json: Entity<TextareaState>,
+    import_replace: bool,
     loaded: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -92,7 +103,27 @@ impl ImagePacksSection {
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let filter = ui::text_input(t("imagePacks.roomSelectLabel"), window, cx);
         let filter_typing = cx.observe(&filter, |_, _, cx| cx.notify());
+        let events = cx.subscribe(&store, |this, _, event, cx| {
+            if let StoreEvent::Core(CoreEvent::Account(AccountEvent::ImagePackExported {
+                scope,
+                json,
+                ..
+            })) = event
+            {
+                this.exported = Some((scope.clone(), json.clone()));
+                cx.notify();
+            }
+        });
+        let import_json = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 8)
+                .placeholder(t("imagePacks.importJsonPlaceholder"))
+        });
+        let import_typing = cx.observe(&import_json, |_, _, cx| cx.notify());
         Self {
+            import_json,
+            import_replace: false,
+            exported: None,
             room_filter: filter,
             pack_name: ui::text_input(t("imagePacks.displayNamePlaceholder"), window, cx),
             shortcode: ui::text_input(t("imagePacks.shortcodePlaceholder"), window, cx),
@@ -108,7 +139,7 @@ impl ImagePacksSection {
             problem: None,
             file_problem: false,
             loaded: false,
-            _subscriptions: vec![observe, filter_typing],
+            _subscriptions: vec![observe, filter_typing, events, import_typing],
         }
     }
 
@@ -257,6 +288,26 @@ impl ImagePacksSection {
         );
     }
 
+    fn import_pack(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(scope) = self.scope() else { return };
+        let json = self.import_json.read(cx).value().to_string();
+        if json.trim().is_empty() {
+            return;
+        }
+        let replace = self.import_replace;
+        self.import_json
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.request(
+            ImagePacksRequest::ImportPack {
+                scope,
+                json,
+                replace,
+            },
+            "imagePacks.importButton",
+            cx,
+        );
+    }
+
     fn rename_image(
         &mut self,
         scope: ImagePackScope,
@@ -396,6 +447,7 @@ impl ImagePacksSection {
             .map(SharedString::from)
             .unwrap_or_else(|| t("emoji.customPackPersonal"));
         let delete_scope = scope.clone();
+        let export_scope = scope.clone();
         let add_scope = scope.clone();
         let muted = cx.theme().muted_foreground;
         v_flex()
@@ -414,6 +466,20 @@ impl ImagePacksSection {
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .child(title),
+                    )
+                    .child(
+                        Button::new(("image-pack-export", index))
+                            .small()
+                            .label(t("imagePacks.exportPack"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.request(
+                                    ImagePacksRequest::ExportPack {
+                                        scope: export_scope.clone(),
+                                    },
+                                    "imagePacks.exportPack",
+                                    cx,
+                                )
+                            })),
                     )
                     .child(
                         Button::new(("image-pack-delete", index))
@@ -461,12 +527,27 @@ impl ImagePacksSection {
                     .clone()
                     .filter(|b| !b.is_empty())
                     .unwrap_or_default();
+                // Core makes the thumbnail; it is asked for only while this
+                // row is drawn.
+                let thumbnail = crate::avatar::emoji_image(&self.store, &image.url, cx);
                 h_flex()
                     .w_full()
                     .min_w_0()
                     .flex_wrap()
                     .gap_2()
                     .items_center()
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .flex_none()
+                            .when_some(thumbnail, |this, picture| {
+                                this.child(
+                                    img(ImageSource::Render(picture))
+                                        .size_full()
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                            }),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
@@ -638,6 +719,72 @@ impl Render for ImagePacksSection {
                                 ),
                         )
                 },
+            )
+            .when_some(self.exported.clone(), |this, (_, json)| {
+                let copy = json.clone();
+                this.child(
+                    crate::ui::section(t("imagePacks.exportedTitle"), cx)
+                        .child(
+                            div()
+                                .id("image-pack-exported")
+                                .w_full()
+                                .max_h(px(160.))
+                                .overflow_y_scroll()
+                                .text_xs()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(json),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("image-pack-copy-exported")
+                                    .small()
+                                    .label(t("imagePacks.copyExported"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy.clone(),
+                                        ));
+                                    })),
+                            ),
+                        ),
+                )
+            })
+            .child(
+                crate::ui::section(t("imagePacks.importTitle"), cx)
+                    .child(ui::labelled_area(
+                        t("imagePacks.importJsonLabel"),
+                        &self.import_json,
+                    ))
+                    .child(ui::switch_row_when(
+                        "image-pack-import-replace",
+                        t("imagePacks.importReplace"),
+                        None,
+                        self.import_replace,
+                        false,
+                        {
+                            let this = cx.entity();
+                            move |on, _, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.import_replace = on;
+                                    cx.notify();
+                                })
+                            }
+                        },
+                        cx,
+                    ))
+                    .child(
+                        h_flex().justify_end().child(
+                            Button::new("image-pack-import")
+                                .primary()
+                                .label(t("imagePacks.importButton"))
+                                .disabled(
+                                    busy || !scope_ready
+                                        || self.import_json.read(cx).value().trim().is_empty(),
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.import_pack(window, cx)),
+                                ),
+                        ),
+                    ),
             )
             .child(
                 h_flex().justify_end().child(

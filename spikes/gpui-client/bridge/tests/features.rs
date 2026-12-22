@@ -14,12 +14,14 @@ use std::{
 use common::{Client, Draft, TempDir, fresh_viewer, member_ids, png};
 use koushi_gpui_bridge::{
     protocol::{
-        AppCommand, CoreCommand, DirectMessageMissingPolicy, PaginationDirection, PaginationState,
-        RoomCommand, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
-        TimelineMediaKind, TimelineMessageKind, TimelineSendState,
+        AccountCommand, AppCommand, CoreCommand, DirectMessageMissingPolicy, PaginationDirection,
+        PaginationState, RoomCommand, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey,
+        TimelineKind, TimelineMediaKind, TimelineMessageKind, TimelineSendState,
+        command::SetAvatarRequest,
     },
     state::{
-        AppState, ComposerDocument, SessionState, StagedUploadKind, StagedUploadPreparation,
+        AppState, ComposerDocument, ProfileUpdateState, RoomManagementOperationState,
+        RoomSettingChange, SessionState, StagedUploadKind, StagedUploadPreparation,
         ThreadOpenIntent, ThreadPaneState,
     },
 };
@@ -866,4 +868,86 @@ fn files_without_captions_are_sent_beside_a_half_written_message() {
         state.timeline.staged_uploads.is_empty()
     });
     client.bridge.shutdown();
+}
+
+#[test]
+#[ignore = "needs scripts/sandbox.mjs"]
+fn pictures_of_a_room_and_of_the_account_are_set_and_removed() {
+    let dir = TempDir::new("pictures");
+    let mut me = Client::start(&dir.0);
+    me.sign_in_new(&fresh_viewer("pictures"));
+    let peer_dir = TempDir::new("pictures-peer");
+    let mut peer = Client::start(&peer_dir.0);
+    peer.sign_in_new(&fresh_viewer("pictures-peer"));
+    let (key, _) = conversation(&mut me, &mut peer);
+    let TimelineKind::Room { room_id } = &key.kind else {
+        panic!("not a room");
+    };
+    let room = room_id.clone();
+    let of = |state: &AppState| {
+        let mut rooms = state.rooms.iter();
+        rooms
+            .find(|r| r.room_id == room)
+            .and_then(|r| r.avatar.as_ref())
+            .map(|avatar| avatar.mxc_uri.clone())
+    };
+    let change = |client: &Client, change: RoomSettingChange| {
+        let room_id = room.clone();
+        client.bridge.send(|request_id| {
+            CoreCommand::Room(RoomCommand::UpdateRoomSetting {
+                request_id,
+                room_id,
+                change,
+            })
+        });
+    };
+    let load = room.clone();
+    me.bridge.send(|request_id| {
+        CoreCommand::Room(RoomCommand::LoadRoomSettings {
+            request_id,
+            room_id: load,
+        })
+    });
+    me.until("room settings", |_, state| {
+        let settings = state.room_management.settings.as_ref();
+        settings.is_some_and(|s| s.room_id == room && s.permissions.can_edit_settings)
+    });
+    change(
+        &me,
+        RoomSettingChange::AvatarImage {
+            mime_type: "image/png".into(),
+            bytes: png(32, 32),
+        },
+    );
+    peer.until("the peer sees the picture", |_, state| {
+        of(state).is_some_and(|uri| uri.starts_with("mxc://"))
+    });
+    me.until("the setting settled", |_, state| {
+        of(state).is_some()
+            && matches!(
+                state.room_management.operation,
+                RoomManagementOperationState::Idle
+            )
+    });
+    change(&me, RoomSettingChange::AvatarUrl(None));
+    peer.until("the peer sees it gone", |_, state| of(state).is_none());
+
+    let own = |state: &AppState| state.profile.own.avatar.is_some();
+    me.bridge.send(|request_id| {
+        CoreCommand::Account(AccountCommand::SetAvatar {
+            request_id,
+            request: SetAvatarRequest {
+                mime_type: "image/png".into(),
+                bytes: png(32, 32),
+            },
+        })
+    });
+    me.until("own picture", |_, state| own(state));
+    me.bridge
+        .send(|request_id| CoreCommand::Account(AccountCommand::RemoveAvatar { request_id }));
+    me.until("own picture gone", |_, state| {
+        !own(state) && matches!(state.profile.update, ProfileUpdateState::Idle)
+    });
+    me.bridge.shutdown();
+    peer.bridge.shutdown();
 }

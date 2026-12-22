@@ -784,6 +784,10 @@ pub enum AccountCommand {
         request_id: RequestId,
         request: SetAvatarRequest,
     },
+    /// Take the own avatar off the account.
+    RemoveAvatar {
+        request_id: RequestId,
+    },
     DownloadAvatarThumbnail {
         request_id: RequestId,
         mxc_uri: String,
@@ -1234,6 +1238,10 @@ impl fmt::Debug for AccountCommand {
                 .field("request_id", request_id)
                 .field("user_id", &"UserId(..)")
                 .field("alias", &"LocalUserAlias(..)")
+                .finish(),
+            Self::RemoveAvatar { request_id } => formatter
+                .debug_struct("RemoveAvatar")
+                .field("request_id", request_id)
                 .finish(),
             Self::SetAvatar {
                 request_id,

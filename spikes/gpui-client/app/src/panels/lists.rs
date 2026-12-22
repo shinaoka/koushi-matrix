@@ -5,23 +5,22 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        v_flex,
     },
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{AccountCommand, AppCommand, CoreCommand, RoomCommand, SavedMessagesRequest},
+    protocol::{AppCommand, CoreCommand, RoomCommand},
     state::{
-        EventNavigationSource, PinOperationState, PinnedEvent, PinnedEventState,
-        SavedMessagesLoadState, SavedMessagesOperationState, ThreadOpenIntent, ThreadsListItem,
-        ThreadsListScope, ThreadsListState,
+        EventNavigationSource, PinOperationState, PinnedEvent, PinnedEventState, ThreadOpenIntent,
+        ThreadsListItem, ThreadsListScope, ThreadsListState,
     },
 };
 
 use super::ui::{body, jump};
 use crate::ui::{list_row, note, problem};
 use crate::{
-    i18n::{t, tf, tn},
+    i18n::{t, tn},
     sidebar::dispatch,
     store::Store,
 };
@@ -113,6 +112,12 @@ fn thread_row(item: &ThreadsListItem, store: &Entity<Store>, cx: &App) -> Statef
         cx,
     )
     .flex_none()
+    .px_4()
+    .py(px(10.))
+    .gap(px(10.))
+    .rounded_none()
+    .border_b_1()
+    .border_color(cx.theme().border)
     .on_click(move |_, _, cx| {
         let (room_id, root_event_id) = (room_id.clone(), root.clone());
         dispatch(&store, cx, "open the thread", |request_id| {
@@ -133,7 +138,13 @@ fn thread_row(item: &ThreadsListItem, store: &Entity<Store>, cx: &App) -> Statef
         v_flex()
             .flex_1()
             .min_w_0()
-            .child(div().text_sm().line_clamp(2).child(preview))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .truncate()
+                    .child(preview),
+            )
             .when(!meta.is_empty(), |this| {
                 this.child(div().text_xs().text_color(muted).truncate().child(meta))
             }),
@@ -329,160 +340,6 @@ impl Render for PinnedPanel {
         }
         for event in events {
             view = view.child(pinned_row(event, &self.room_id, &self.store, busy, cx));
-        }
-        view
-    }
-}
-
-// ── Saved messages ─────────────────────────────────────────────────────────
-
-pub struct SavedPanel {
-    store: Entity<Store>,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl SavedPanel {
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
-        let this = Self {
-            store: store.clone(),
-            _subscriptions: vec![cx.observe(&store, |_, _, cx| cx.notify())],
-        };
-        this.refresh(cx);
-        this
-    }
-
-    fn refresh(&self, cx: &mut Context<Self>) {
-        dispatch(&self.store, cx, "load the saved messages", |request_id| {
-            CoreCommand::Account(AccountCommand::SavedMessages {
-                request_id,
-                request: SavedMessagesRequest::List,
-            })
-        });
-    }
-}
-
-impl Render for SavedPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.store.read(cx).state().clone();
-        let saved = &state.saved_messages;
-        let loading = matches!(saved.load, SavedMessagesLoadState::Loading { .. });
-        let muted = cx.theme().muted_foreground;
-        let mut view = body("saved-panel").p_0().gap_0().child(
-            h_flex().p_3().justify_end().child(
-                Button::new("saved-refresh")
-                    .label(t("savedMessages.refresh"))
-                    .disabled(loading)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            ),
-        );
-        if loading && saved.items.is_empty() {
-            return view.child(note(t("savedMessages.loading"), cx));
-        }
-        if loading {
-            view = view.child(note(t("savedMessages.refreshing"), cx));
-        }
-        if let SavedMessagesOperationState::Working { operation, .. } = &saved.operation {
-            use koushi_gpui_bridge::state::SavedMessagesOperation as Op;
-            view = view.child(note(
-                t(match operation {
-                    Op::Save => "savedMessages.saving",
-                    Op::Unsave => "savedMessages.unsaving",
-                }),
-                cx,
-            ));
-        }
-        if matches!(saved.load, SavedMessagesLoadState::Failed { .. }) {
-            view = view.child(
-                v_flex()
-                    .p_3()
-                    .gap_2()
-                    .child(problem(t("savedMessages.loadFailed"), cx))
-                    .child(
-                        Button::new("saved-retry")
-                            .label(t("savedMessages.retry"))
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    ),
-            );
-        }
-        if matches!(saved.operation, SavedMessagesOperationState::Failed { .. }) {
-            view = view.child(problem(t("savedMessages.operationFailed"), cx).p_3());
-        }
-        if saved.items.is_empty() && !loading {
-            return view.child(
-                v_flex()
-                    .p_4()
-                    .gap_1()
-                    .items_center()
-                    .child(div().text_sm().child(t("savedMessages.empty")))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .text_center()
-                            .child(t("savedMessages.emptyHint")),
-                    ),
-            );
-        }
-        for item in &saved.items {
-            let label = state
-                .rooms
-                .iter()
-                .find(|room| room.room_id == item.room_id)
-                .map(|room| room.display_label.clone())
-                .unwrap_or_else(|| item.room_id.clone());
-            let (room, event) = (item.room_id.clone(), item.event_id.clone());
-            let (unsave_room, unsave_event) = (room.clone(), event.clone());
-            let (jump_store, unsave_store) = (self.store.clone(), self.store.clone());
-            view = view.child(
-                list_row(
-                    SharedString::from(format!("saved-{}", item.event_id)),
-                    false,
-                    cx,
-                )
-                .flex_none()
-                .on_click(move |_, window, cx| {
-                    jump(
-                        &jump_store,
-                        room.clone(),
-                        event.clone(),
-                        EventNavigationSource::Activity,
-                        window,
-                        cx,
-                    )
-                })
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_sm().truncate().child(label))
-                        .child(div().text_xs().text_color(muted).child(tf(
-                            "savedMessages.savedAt",
-                            &[("time", &crate::format::moment(item.ts))],
-                        ))),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("unsave-{}", item.event_id)))
-                        .ghost()
-                        .small()
-                        .icon(IconName::Close)
-                        .tooltip(t("savedMessages.unsaveAction"))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            let (room_id, event_id) = (unsave_room.clone(), unsave_event.clone());
-                            dispatch(
-                                &unsave_store,
-                                cx,
-                                "remove the saved message",
-                                |request_id| {
-                                    CoreCommand::Account(AccountCommand::SavedMessages {
-                                        request_id,
-                                        request: SavedMessagesRequest::Unsave { room_id, event_id },
-                                    })
-                                },
-                            );
-                        }),
-                ),
-            );
         }
         view
     }

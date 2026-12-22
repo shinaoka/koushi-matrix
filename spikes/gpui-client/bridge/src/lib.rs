@@ -4,6 +4,8 @@
 //! product semantics: every decision stays in `koushi-state`/`koushi-core`.
 
 pub mod accounts;
+pub mod delivery;
+pub mod diagnostics;
 pub mod documents;
 pub mod drafts;
 pub mod keys;
@@ -63,6 +65,7 @@ pub struct Bridge {
     drafts: Option<drafts::Drafts>,
     pump: tokio::task::JoinHandle<()>,
     open_elsewhere: OpenElsewhere,
+    accounts: std::sync::Weak<accounts::Inner>,
     /// Set when this bridge is the whole client.
     owner: Option<accounts::Accounts>,
 }
@@ -86,6 +89,7 @@ impl Bridge {
         events: CoreConnection,
         attach: Attach,
         open_elsewhere: OpenElsewhere,
+        accounts: std::sync::Weak<accounts::Inner>,
         paste_dir: PathBuf,
     ) -> (Self, mpsc::UnboundedReceiver<BridgeMsg>) {
         let conn = Arc::new(conn);
@@ -114,6 +118,7 @@ impl Bridge {
                 drafts,
                 pump,
                 open_elsewhere,
+                accounts,
                 owner: None,
             },
             rx,

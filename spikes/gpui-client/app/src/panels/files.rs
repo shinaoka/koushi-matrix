@@ -34,7 +34,7 @@ use crate::{
 
 /// Rows shown at first, and added by each "Load more".
 const PAGE: usize = 40;
-const ROW_HEIGHT: f32 = 4.5;
+const ROW_HEIGHT: f32 = 4.;
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
 const KINDS: [(AttachmentKind, &str); 5] = [
@@ -177,6 +177,7 @@ impl FilesPanel {
                 .clone()
                 .unwrap_or_else(|| item.sender.clone()),
             item.size.map(crate::format::size).unwrap_or_default(),
+            crate::format::moment(item.timestamp_ms).to_string(),
         ]
         .into_iter()
         .filter(|part| !part.is_empty())
@@ -199,9 +200,14 @@ impl FilesPanel {
             false,
             cx,
         )
+        // The shipped row: 10px 16px, a hairline under it, no rounding.
         .h(rems(ROW_HEIGHT))
-        .px_3()
-        .gap_3()
+        .px_4()
+        .py(px(10.))
+        .gap(px(10.))
+        .rounded_none()
+        .border_b_1()
+        .border_color(theme.border)
         .on_click(move |_, window, cx| {
             jump(
                 &store,
@@ -228,15 +234,14 @@ impl FilesPanel {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_sm().truncate().child(item.filename.clone()))
-                .child(div().text_xs().text_color(muted).truncate().child(meta))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(muted)
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
                         .truncate()
-                        .child(crate::format::moment(item.timestamp_ms)),
-                ),
+                        .child(item.filename.clone()),
+                )
+                .child(div().text_xs().text_color(muted).truncate().child(meta)),
         )
         .child(
             Button::new(SharedString::from(format!("file-save-{}", item.event_id)))

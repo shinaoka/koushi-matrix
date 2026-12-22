@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _,
+        ActiveTheme as _, h_flex,
         text::{TextView, TextViewStyle},
+        tooltip::Tooltip,
     },
     *,
 };
 
-use super::body;
-use crate::{math, store::Store};
+use super::{actions, body};
+use crate::{i18n::t, math, store::Store};
 
 fn hex(colour: Hsla) -> u32 {
     let rgba: Rgba = colour.into();
@@ -78,6 +79,36 @@ pub(crate) fn typeset(
         .selectable(true)
         .style(TextViewStyle::default().code_block(code))
         .blockquote_style(quote)
+        .code_block_actions(|block, _, cx| {
+            let code = block.code();
+            let language = block.lang();
+            let (muted, hover) = (cx.theme().muted_foreground, cx.theme().accent);
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .text_color(muted)
+                .children(language.map(|l| div().text_size(px(11.)).child(l)))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("code-copy:{}", code.len())))
+                        .debug_selector(|| "code-copy".to_owned())
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(t("timeline.copyCode"))
+                        .tooltip(|window, cx| {
+                            Tooltip::new(t("timeline.copyCode")).build(window, cx)
+                        })
+                        .cursor_pointer()
+                        .p(px(4.))
+                        .rounded(px(6.))
+                        .hover(move |s| s.bg(hover))
+                        .child(actions::icon("copy").size(px(14.)))
+                        // Writes the reader's clipboard: only a click does that.
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()))
+                        }),
+                )
+        })
         .image_source({
             let store = store.clone();
             move |uri| {

@@ -111,7 +111,9 @@ pub fn tab_strip(label: SharedString, cx: &App) -> Stateful<Div> {
         .flex_none()
         .min_h(px(44.))
         .px(px(20.))
-        .gap(px(18.))
+        .gap_x(px(18.))
+        // Long translations wrap onto a second line instead of leaving the pane.
+        .flex_wrap()
         .items_end()
         .border_b_1()
         .border_color(cx.theme().border)

@@ -376,7 +376,11 @@ pub fn rail(
                         let (settings_store, sign_out_store) = (store.clone(), store.clone());
                         menu.item(PopupMenuItem::new(t("menu.appSettings")).on_click(
                             move |_, window, cx| {
-                                settings::SettingsDialog::open(settings_store.clone(), window, cx);
+                                settings::SettingsDialog::open_app(
+                                    settings_store.clone(),
+                                    window,
+                                    cx,
+                                );
                             },
                         ))
                         .item(

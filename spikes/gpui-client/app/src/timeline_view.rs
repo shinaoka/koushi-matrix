@@ -29,6 +29,24 @@ use crate::{
 const PREFETCH_ROWS: usize = 15;
 const VIEWPORT_REPORT_DELAY: Duration = Duration::from_millis(100);
 
+/// Names and pictures of everyone Core has a profile for, as one number: rows
+/// repaint only when it changes.
+fn profile_fingerprint(state: &koushi_gpui_bridge::state::AppState) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (id, profile) in &state.profile.users {
+        id.hash(&mut hasher);
+        profile.display_label.hash(&mut hasher);
+        profile.display_name.hash(&mut hasher);
+        profile
+            .avatar
+            .as_ref()
+            .map(|a| &a.mxc_uri)
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 pub struct TimelineView {
     store: Entity<Store>,
     media: Entity<MediaCache>,
@@ -51,6 +69,9 @@ pub struct TimelineView {
     open_groups: HashSet<String>,
     /// Events whose link previews were asked for and are still pending.
     previews_requested: HashSet<String>,
+    /// What Core's profile cache held at the last paint: a quote names its sender
+    /// from that cache, so a new or changed profile repaints the rows.
+    profiles_seen: u64,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -89,6 +110,13 @@ impl TimelineView {
                     this.mirror(ops, cx);
                 }
                 StoreEvent::Lagged => this.replay(cx),
+                StoreEvent::Core(_) => {
+                    let known = profile_fingerprint(this.store.read(cx).state());
+                    if known != this.profiles_seen {
+                        this.profiles_seen = known;
+                        cx.notify();
+                    }
+                }
                 _ => {}
             }),
             // Media arriving can only change what a row draws, not its height.
@@ -110,6 +138,7 @@ impl TimelineView {
             follows_tail: true,
             open_groups: HashSet::new(),
             previews_requested: HashSet::new(),
+            profiles_seen: 0,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };

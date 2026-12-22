@@ -325,7 +325,15 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
             .id(SharedString::from(format!("{id}:unread")))
     });
     let row = if is_notice_row(item) {
-        notice_row(item, &id, props.highlighted, props.group_open, &env, cx)
+        notice_row(
+            item,
+            &id,
+            props.highlighted,
+            props.group_open,
+            &env,
+            window,
+            cx,
+        )
     } else {
         message_row(&props, &env, &id, unread.is_some(), window, cx)
     };
@@ -376,10 +384,21 @@ fn notice_row(
     highlighted: bool,
     group_open: bool,
     env: &Env,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let m = metrics::Metrics::current(&env.store, cx);
+    let ui = window.use_keyed_state(SharedString::from(format!("{id}:ui")), cx, |_, _| {
+        RowUi::default()
+    });
+    let (hovered, popup_open) = {
+        let ui = ui.read(cx);
+        (ui.hovered, ui.popup_open())
+    };
+    let controls = ((hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. }))
+        .then(|| toolbar::render(item, id, false, true, &ui, env, cx));
+    let hover_ui = ui.clone();
     let (name, rest) = notice_parts(item).unwrap_or_else(|| {
         // A bot's notice keeps what it wrote.
         let name = sender_name(item);
@@ -432,10 +451,19 @@ fn notice_row(
         .line_height(px(17.4))
         .text_color(theme.muted_foreground)
         .when(highlighted, |this| this.bg(theme.primary.opacity(0.18)))
+        .on_hover(move |hovered, _, cx| {
+            hover_ui.update(cx, |ui, cx| {
+                if ui.hovered != *hovered {
+                    ui.hovered = *hovered;
+                    cx.notify();
+                }
+            })
+        })
         .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
         .children(time)
         .child(div().min_w_0().child(rest.trim_start().to_owned()))
         .children(toggle)
+        .children(controls)
         .into_any_element()
 }
 
@@ -468,11 +496,6 @@ fn body_view(
             .formatted
             .as_ref()
             .is_some_and(|f| f.html.contains("data-mx-spoiler"));
-    let edited = if item.is_edited {
-        format!(" <em>({})</em>", body::escape(&t("timeline.editedMessage")))
-    } else {
-        String::new()
-    };
     let name = escape_name(item);
     let emote = item.message_kind == TimelineMessageKind::Emote;
     let prefix = if emote {
@@ -490,13 +513,13 @@ fn body_view(
     let text = caption.and_then(|_| {
         if let Some(formatted) = &item.formatted {
             Some(format!(
-                "{prefix}{}{edited}",
+                "{prefix}{}",
                 body::sanitize_html(&formatted.html, reveal)
             ))
         } else {
             item.body.as_ref().map(|text| {
                 format!(
-                    "{prefix}{}{edited}",
+                    "{prefix}{}",
                     body::plain_html(text, &item.link_ranges, &item.spoiler_spans, reveal)
                 )
             })
@@ -646,6 +669,7 @@ fn send_actions(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<An
                                 false,
                                 cx,
                             )
+                            .debug_selector(|| "send-retry".to_owned())
                             .on_click(move |_, _, cx| {
                                 let key = retry_env.key.clone();
                                 let transaction_id = retry_txn.clone();
@@ -667,6 +691,7 @@ fn send_actions(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<An
                             true,
                             cx,
                         )
+                        .debug_selector(|| "send-remove".to_owned())
                         .on_click(move |_, _, cx| cancel_send(&cancel_env, &cancel_txn, cx)),
                     )
                     .into_any_element(),
@@ -822,7 +847,15 @@ fn message_row(
                 .child(column),
         )
         .when(show_toolbar, |this| {
-            this.child(toolbar::render(item, id, props.in_thread, &ui, env, cx))
+            this.child(toolbar::render(
+                item,
+                id,
+                props.in_thread,
+                false,
+                &ui,
+                env,
+                cx,
+            ))
         })
         .into_any_element()
 }

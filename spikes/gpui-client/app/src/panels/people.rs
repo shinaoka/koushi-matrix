@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -285,27 +285,24 @@ impl Render for PeoplePanel {
                 v_flex()
                     .p_3()
                     .gap_2()
+                    .when(can_invite, |this| {
+                        this.child(
+                            Button::new("people-invite")
+                                .w_full()
+                                .icon(Icon::empty().path("icons/user-plus.svg"))
+                                .label(t("room.invitePeople"))
+                                .on_click(move |_, window, cx| {
+                                    open_invite(store.clone(), room_id.clone(), window, cx)
+                                }),
+                        )
+                    })
+                    .child(Input::new(&self.search))
                     .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(tn("people.memberCount", joined as u64)),
-                            )
-                            .when(can_invite, |this| {
-                                this.child(
-                                    Button::new("people-invite")
-                                        .label(t("room.invitePeople"))
-                                        .on_click(move |_, window, cx| {
-                                            open_invite(store.clone(), room_id.clone(), window, cx)
-                                        }),
-                                )
-                            }),
-                    )
-                    .child(Input::new(&self.search)),
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(tn("people.memberCount", joined as u64)),
+                    ),
             )
             .when(!knocks.is_empty(), |this| {
                 this.child(

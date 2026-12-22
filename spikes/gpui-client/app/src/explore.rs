@@ -121,7 +121,7 @@ pub fn parse_target(text: &str) -> Target {
 }
 
 /// The text of a directory failure.
-fn failure_text(kind: OperationFailureKind) -> SharedString {
+pub(crate) fn failure_text(kind: OperationFailureKind) -> SharedString {
     t(match kind {
         OperationFailureKind::Forbidden => "directory.failureForbidden",
         OperationFailureKind::NotFound => "directory.failureNotFound",
@@ -518,7 +518,6 @@ impl Render for Explore {
         let state = self.store.read(cx).state().clone();
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
-        let narrow = window.viewport_size().width < px(720.);
         let querying = matches!(state.directory.query, DirectoryQueryState::Querying { .. });
         let next = match &state.directory.query {
             DirectoryQueryState::Results {
@@ -559,7 +558,8 @@ impl Render for Explore {
                 v_flex()
                     .id("explore-forms")
                     .flex_none()
-                    .max_h(relative(0.6))
+                    // The results take the rest of the height once there are any.
+                    .max_h(relative(if querying || has_rooms { 0.6 } else { 1. }))
                     .overflow_y_scroll()
                     .child(
                         v_flex()
@@ -609,19 +609,14 @@ impl Render for Explore {
                                     .gap(px(10.))
                                     .items_end()
                                     .flex_wrap()
-                                    .child(Self::field(
-                                        t("directory.searchTermLabel"),
-                                        &self.term,
-                                        cx,
-                                    ))
+                                    .child(
+                                        Self::field(t("directory.searchTermLabel"), &self.term, cx)
+                                            .min_w(px(180.)),
+                                    )
                                     .child(
                                         Self::field(t("directory.searchServer"), &self.server, cx)
                                             .flex_none()
-                                            .w(if narrow {
-                                                relative(1.)
-                                            } else {
-                                                px(200.).into()
-                                            }),
+                                            .w(px(200.)),
                                     )
                                     .child(
                                         Button::new("directory-search")

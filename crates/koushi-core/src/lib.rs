@@ -22,6 +22,7 @@ mod activity_resolution;
 mod causal_projection;
 mod command_policy;
 pub mod composer_draft_lifecycle;
+pub mod diagnostic_report;
 mod direct_message_classification;
 pub mod direct_operations;
 pub mod display_demand;

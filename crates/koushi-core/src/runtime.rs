@@ -7714,6 +7714,14 @@ fn account_command_projected_action(command: &AccountCommand) -> Option<AppActio
             user_id: user_id.clone(),
             alias: alias.clone(),
         }),
+        // An empty picture stands for none.
+        AccountCommand::RemoveAvatar { request_id } => Some(AppAction::ProfileUpdateRequested {
+            request_id: request_id.sequence,
+            request: ProfileUpdateRequest::SetAvatar {
+                mime_type: String::new(),
+                byte_count: 0,
+            },
+        }),
         AccountCommand::SetAvatar {
             request_id,
             request,
