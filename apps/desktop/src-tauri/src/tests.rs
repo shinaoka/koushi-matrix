@@ -290,32 +290,6 @@ fn oidc_callback_url_accepts_only_expected_auth_callback_shape() {
     ));
 }
 
-#[test]
-fn oidc_callback_state_requires_one_nonempty_state_value() {
-    assert_eq!(
-        super::oidc_callback_state(
-            "com.github.shinaoka.koushi-matrix:/auth/callback?code=synthetic&state=attempt%2Fone"
-        ),
-        Some("attempt/one".to_owned())
-    );
-    assert_eq!(
-        super::oidc_callback_state(
-            "com.github.shinaoka.koushi-matrix:/auth/callback?code=synthetic"
-        ),
-        None
-    );
-    assert_eq!(
-        super::oidc_callback_state("com.github.shinaoka.koushi-matrix:/auth/callback?state="),
-        None
-    );
-    assert_eq!(
-        super::oidc_callback_state(
-            "com.github.shinaoka.koushi-matrix:/auth/callback?state=one&state=two"
-        ),
-        None
-    );
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_deep_link_desktop_entry_uses_xdg_open_compatible_exec() {

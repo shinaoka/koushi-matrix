@@ -33,6 +33,11 @@ pub const OAUTH_USER_ID: &str = "@fixture-oauth-user:example.invalid";
 /// The desktop's production OAuth redirect URI (`OIDC_REDIRECT_URI`).
 pub const OAUTH_REDIRECT_URI: &str = "com.github.shinaoka.koushi-matrix:/auth/callback";
 
+/// Each desktop app has a scheme of its own.
+fn is_koushi_redirect(uri: &str) -> bool {
+    uri.starts_with("com.github.shinaoka.koushi-") && uri.ends_with(":/auth/callback")
+}
+
 /// How the fixture answers the token endpoint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TokenExchangeMode {
@@ -458,7 +463,7 @@ fn register_client(body: &str, state: &ServerState) -> Option<Response> {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    if !registered.iter().any(|uri| uri == OAUTH_REDIRECT_URI) {
+    if !registered.iter().any(|uri| is_koushi_redirect(uri)) {
         return Some(Response {
             status: "400 Bad Request",
             location: None,
@@ -492,7 +497,7 @@ fn authorize(target: &str, state: &ServerState) -> Option<Response> {
         return refuse(state, "unsupported_response_type");
     }
     let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
-    if redirect_uri != OAUTH_REDIRECT_URI {
+    if !is_koushi_redirect(&redirect_uri) {
         return refuse(state, "unregistered_redirect_uri");
     }
     let registered_redirect = state

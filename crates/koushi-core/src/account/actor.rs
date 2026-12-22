@@ -4022,12 +4022,14 @@ impl AccountActor {
                 request_id,
                 homeserver,
                 method,
+                redirect_uri,
                 device_display_name,
             } => {
                 Box::pin(self.handle_start_oidc_login(
                     request_id,
                     homeserver,
                     method,
+                    redirect_uri,
                     device_display_name,
                 ))
                 .await;

@@ -525,6 +525,10 @@ pub enum AccountCommand {
         /// The user's bounded chosen delegated method (#1267). Core maps this
         /// choice plus validated discovery onto the SDK start selection.
         method: koushi_state::DelegatedAuthMethod,
+        /// Where the browser returns to. Each desktop app registers a scheme of
+        /// its own, so that two of them on one computer never receive each
+        /// other's callback.
+        redirect_uri: String,
         /// Optional device display name chosen by the person signing in (#2158).
         /// When `None` (or blank), Core keeps the platform default.
         device_display_name: Option<String>,

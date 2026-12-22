@@ -476,6 +476,7 @@ async fn submit_oauth_start(
             request_id,
             homeserver: homeserver.to_owned(),
             method: DelegatedAuthMethod::OAuth,
+            redirect_uri: "com.github.shinaoka.koushi-matrix:/auth/callback".to_owned(),
             device_display_name: None,
         }))
         .await
@@ -515,6 +516,38 @@ async fn submit_oauth_callback(
         .await
         .expect("submit OAuth callback");
     request_id
+}
+
+/// An attempt that ends in the browser leaves a store without an identity
+/// behind. The next one starts from it and must be able to finish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_abandoned_attempt_does_not_spoil_the_next_one() {
+    let fixture = OauthFixture::start();
+    let data_dir = tempfile::tempdir().expect("runtime data dir");
+    let credential_dir = tempfile::tempdir().expect("runtime credential dir");
+    let runtime = CoreRuntime::start_with_data_dir_and_file_credentials(
+        data_dir.path().to_path_buf(),
+        credential_dir.path().to_path_buf(),
+    );
+    assert!(
+        runtime
+            .configure_trust_observation_for_testing(koushi_sdk::CurrentDeviceTrustObservation {
+                current: koushi_state::CurrentDeviceTrustState::Verified,
+                updates: Box::pin(futures_util::stream::pending()),
+            })
+            .await
+    );
+    let mut connection = runtime.attach();
+    submit_oauth_start(&mut connection, &fixture.homeserver).await;
+
+    let (_, authorization_url, _) = submit_oauth_start(&mut connection, &fixture.homeserver).await;
+    let callback_url = fixture
+        .authorize(&authorization_url)
+        .expect("authorization should redirect");
+    submit_oauth_callback(&connection, &callback_url).await;
+    wait_for_ready_account(&mut connection, OAUTH_USER_ID).await;
+    drop(connection);
+    runtime.shutdown().await;
 }
 
 /// The end-to-end proof: real authorization creation, real callback, real code

@@ -6322,7 +6322,11 @@ stateDiagram-v2
   does not carry access tokens, refresh tokens, or OAuth authorization artifacts.
 - `StartOidcLogin` carries the user's bounded `DelegatedAuthMethod` (`OAuth` or
   `Sso`) plus an optional chosen `device_display_name` (#2158) and creates the
-  selected delegated flow through the SDK: an
+  selected delegated flow through the SDK. It leaves the discovered login
+  methods as they are, so the sign-in screen keeps them, and the way to cancel,
+  while the browser is open; a failed start is a failed request. It also carries
+  the redirect URI: each desktop app registers a scheme of its own, so that two
+  apps on one computer never receive each other's callback. The flow is an
   authorization-code flow with PKCE, or the legacy SSO redirect. The internal
   Tauri waiter receives the full authorization event and opens its exact HTTP(S),
   userinfo-free URL with the native opener; the WebView event projection

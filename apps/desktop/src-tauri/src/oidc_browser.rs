@@ -1,5 +1,3 @@
-use url::Url;
-
 #[cfg(target_os = "linux")]
 use std::env;
 
@@ -13,18 +11,7 @@ pub(crate) fn launch_oidc_authorization_url<E>(
     authorization_url: &str,
     launch: impl FnOnce(&str) -> Result<(), E>,
 ) -> Result<(), OidcBrowserLaunchFailure> {
-    let parsed = Url::parse(authorization_url)
-        .map_err(|_| OidcBrowserLaunchFailure::InvalidAuthorizationUrl)?;
-    let has_userinfo = authorization_url
-        .split_once("://")
-        .and_then(|(_, remainder)| remainder.split(['/', '?', '#']).next())
-        .is_some_and(|authority| authority.contains('@'));
-    if !matches!(parsed.scheme(), "http" | "https")
-        || authorization_url.contains('\\')
-        || has_userinfo
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
+    if !koushi_core::account_runtime_manager::is_browser_authorization_url(authorization_url) {
         return Err(OidcBrowserLaunchFailure::InvalidAuthorizationUrl);
     }
     launch(authorization_url).map_err(|_| OidcBrowserLaunchFailure::BrowserLaunchFailed)

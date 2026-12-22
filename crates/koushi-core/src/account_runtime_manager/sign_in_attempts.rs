@@ -22,6 +22,67 @@ pub enum OidcCallbackCorrelation {
     LegacySso,
 }
 
+impl OidcCallbackCorrelation {
+    /// Classifies the shape of a sign-in callback.
+    ///
+    /// This only reads the URL; it never decides account state. An OAuth/MAS
+    /// callback must repeat exactly one nonempty CSRF `state` and no
+    /// `loginToken`. A legacy `m.login.sso` callback carries exactly one
+    /// nonempty `loginToken` and no `state` at all (#1266); anything else (a
+    /// missing, empty or duplicated parameter, or a hybrid of both shapes) is
+    /// malformed and rejected before correlation.
+    pub fn from_callback(callback_url: &str) -> Option<Self> {
+        let url = url::Url::parse(callback_url).ok()?;
+        let values = |name: &str| -> Vec<String> {
+            url.query_pairs()
+                .filter(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+                .collect()
+        };
+        match (values("loginToken").as_slice(), values("state").as_slice()) {
+            ([token], []) if !token.is_empty() => Some(Self::LegacySso),
+            ([], [state]) if !state.is_empty() => Some(Self::OAuthState(state.clone())),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `url` is the app's own sign-in callback.
+///
+/// The registered redirect URI is hostless (`scheme:/path`), but URL
+/// normalization between the browser and the OS opener may add authority
+/// slashes; any number of leading slashes is accepted.
+pub fn is_oidc_callback(url: &str, redirect_uri: &str) -> bool {
+    let Some((scheme, path)) = redirect_uri.split_once(':') else {
+        return false;
+    };
+    let tail = url
+        .strip_prefix(scheme)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .and_then(|rest| {
+            rest.trim_start_matches('/')
+                .strip_prefix(path.trim_start_matches('/'))
+        });
+    tail.is_some_and(|tail| tail.is_empty() || tail.starts_with(['?', '#']))
+}
+
+/// Whether an authorization URL may be handed to the browser: a web address
+/// without credentials in it.
+pub fn is_browser_authorization_url(authorization_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(authorization_url) else {
+        return false;
+    };
+    let has_userinfo = authorization_url
+        .split_once("://")
+        .and_then(|(_, remainder)| remainder.split(['/', '?', '#']).next())
+        .is_some_and(|authority| authority.contains('@'));
+    matches!(parsed.scheme(), "http" | "https")
+        && !authorization_url.contains('\\')
+        && !has_userinfo
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
+
 impl std::fmt::Debug for OidcCallbackCorrelation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The OAuth state is a CSRF secret; only the correlation kind is
@@ -103,7 +164,52 @@ impl PendingSignInAttempts {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountTabId, OidcCallbackCorrelation, PendingSignInAttempts};
+    use super::{AccountTabId, OidcCallbackCorrelation, PendingSignInAttempts, is_oidc_callback};
+
+    #[test]
+    fn an_oauth_callback_repeats_exactly_one_state() {
+        let of = |query: &str| {
+            OidcCallbackCorrelation::from_callback(&format!(
+                "com.example.one:/auth/callback{query}"
+            ))
+        };
+        assert!(
+            of("?code=c&state=attempt%2Fone")
+                == Some(OidcCallbackCorrelation::OAuthState(
+                    "attempt/one".to_owned()
+                ))
+        );
+        for malformed in [
+            "",
+            "?code=c",
+            "?state=",
+            "?state=one&state=two",
+            "?state=one&state=",
+        ] {
+            assert!(of(malformed).is_none(), "{malformed}");
+        }
+    }
+
+    #[test]
+    fn a_callback_belongs_to_the_app_whose_scheme_it_has() {
+        let ours = "com.example.one:/auth/callback";
+        assert!(is_oidc_callback(
+            "com.example.one:/auth/callback?state=s",
+            ours
+        ));
+        assert!(is_oidc_callback(
+            "com.example.one:///auth/callback?state=s",
+            ours
+        ));
+        for other in [
+            "com.example.two:/auth/callback?state=s",
+            "com.example.one.more:/auth/callback?state=s",
+            "com.example.one:/auth/callbacks?state=s",
+            "com.example.one:/other",
+        ] {
+            assert!(!is_oidc_callback(other, ours), "{other}");
+        }
+    }
 
     fn tab(name: &str) -> AccountTabId {
         AccountTabId::from_string(name.to_owned())

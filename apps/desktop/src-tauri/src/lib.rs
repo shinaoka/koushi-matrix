@@ -68,10 +68,8 @@ use koushi_core::{
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
 use koushi_protocol::view::ViewScopeId;
 
-// Must stay in sync with `OIDC_REDIRECT_URI` in koushi-core. The scheme is
-// reverse-DNS per RFC 8252 §7.1 because MAS deployments reject bare schemes.
-const OIDC_CALLBACK_SCHEME_PREFIX: &str = "com.github.shinaoka.koushi-matrix:";
-const OIDC_CALLBACK_PATH: &str = "auth/callback";
+// Where the browser returns to. The scheme is registered in tauri.conf.json.
+pub(crate) const OIDC_REDIRECT_URI: &str = "com.github.shinaoka.koushi-matrix:/auth/callback";
 #[cfg(any(debug_assertions, test))]
 const QA_LOGIN_PIPE_ENV: &str = "KOUSHI_QA_LOGIN_PIPE";
 #[cfg(any(debug_assertions, test))]
@@ -1097,20 +1095,7 @@ fn begin_graceful_shutdown(app: tauri::AppHandle) {
 }
 
 fn is_oidc_callback_url(url: &str) -> bool {
-    // The registered redirect URI is hostless (`scheme:/auth/callback`), but
-    // URL normalization between the browser, the OS opener, and the deep-link
-    // plugin may add authority slashes; accept any number of leading slashes.
-    let Some(rest) = url.strip_prefix(OIDC_CALLBACK_SCHEME_PREFIX) else {
-        return false;
-    };
-    match rest
-        .trim_start_matches('/')
-        .strip_prefix(OIDC_CALLBACK_PATH)
-    {
-        Some("") => true,
-        Some(tail) => tail.starts_with('?') || tail.starts_with('#'),
-        None => false,
-    }
+    koushi_core::account_runtime_manager::is_oidc_callback(url, OIDC_REDIRECT_URI)
 }
 
 #[cfg(target_os = "linux")]
@@ -1168,47 +1153,9 @@ fn repair_linux_deep_link_desktop_entry(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-pub(crate) fn oidc_callback_state(callback_url: &str) -> Option<String> {
-    let url = url::Url::parse(callback_url).ok()?;
-    let states: Vec<_> = url
-        .query_pairs()
-        .filter(|(key, _)| key == "state")
-        .map(|(_, value)| value.into_owned())
-        .collect();
-    match states.as_slice() {
-        [state] if !state.is_empty() => Some(state.clone()),
-        _ => None,
-    }
-}
-
-/// Classify the shape of a sign-in callback so the account-tab manager can
-/// correlate it with a pending attempt.
-///
-/// This only reads the URL; it never decides account state. An OAuth/MAS
-/// callback must repeat exactly one nonempty CSRF `state` and no `loginToken`.
-/// A legacy `m.login.sso` callback carries exactly one nonempty `loginToken`
-/// and no `state` at all (#1266); anything else — a missing, empty, or
-/// duplicated parameter, or a hybrid of both shapes — is malformed and
-/// rejected before correlation.
+/// The shape of a sign-in callback; see [`OidcCallbackCorrelation::from_callback`].
 pub fn oidc_callback_correlation(callback_url: &str) -> Option<OidcCallbackCorrelation> {
-    let url = url::Url::parse(callback_url).ok()?;
-    let login_tokens: Vec<String> = url
-        .query_pairs()
-        .filter(|(key, _)| key == "loginToken")
-        .map(|(_, value)| value.into_owned())
-        .collect();
-    if !login_tokens.is_empty() {
-        // A legacy callback carries exactly one nonempty loginToken and none of
-        // the OAuth parameters; a hybrid shape matches neither provider flow.
-        let [token] = login_tokens.as_slice() else {
-            return None;
-        };
-        if token.is_empty() || url.query_pairs().any(|(key, _)| key == "state") {
-            return None;
-        }
-        return Some(OidcCallbackCorrelation::LegacySso);
-    }
-    oidc_callback_state(callback_url).map(OidcCallbackCorrelation::OAuthState)
+    OidcCallbackCorrelation::from_callback(callback_url)
 }
 
 fn submit_oidc_callback_url(app: tauri::AppHandle, callback_url: String) {
