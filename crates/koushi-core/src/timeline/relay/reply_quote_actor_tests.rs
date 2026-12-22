@@ -417,6 +417,7 @@ async fn a_fetched_thread_root_does_not_replace_the_visible_reply() {
         // This fixture holds the manager's receiver without driving its loop.
         // Supply the observation that normally precedes its hydration completion.
         let activity = crate::threads_list::ThreadRootProjectionActivity {
+            activity_preview_formulas: Vec::new(),
             room_id: room_id.to_string(),
             root_event_id: ROOT.to_owned(),
             activity_event_id: "$thread-reply:example.invalid".to_owned(),

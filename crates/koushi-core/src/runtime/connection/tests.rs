@@ -974,6 +974,7 @@ async fn timeline_sender_label_and_reaction_sender_preview_follow_people_facing_
             }),
             thread_root: None,
             thread_summary: Some(ThreadSummaryDto {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 unread_count: 0,
                 latest_event_id: Some("$latest:example.invalid".to_owned()),

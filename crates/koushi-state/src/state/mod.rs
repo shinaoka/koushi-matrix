@@ -35,6 +35,7 @@ mod native_attention;
 mod navigation;
 mod notification_delivery;
 mod poll;
+mod preview_formula;
 mod profile;
 mod room;
 mod room_activity;
@@ -202,6 +203,7 @@ pub use notification_delivery::{
 };
 
 // ── Re-exports: profile ─────────────────────────────────────────────────────
+pub use preview_formula::PreviewFormula;
 pub use profile::{
     AvatarImage, AvatarThumbnailFailureKind, AvatarThumbnailState, IgnoredUserUpdateState,
     LocalUserAliasUpdateState, OwnProfile, ProfileResolution, ProfileResolutionInput,

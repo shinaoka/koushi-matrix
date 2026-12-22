@@ -1107,6 +1107,7 @@ async fn root_thread_unread_observes_reset_diff() {
         None,
         None,
         Some(koushi_protocol::event::ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 1,
             unread_count: 1,
             latest_event_id: Some("$reply:test".to_owned()),
@@ -1180,6 +1181,7 @@ async fn root_thread_unread_observes_settled_batch_value_not_transient_diff() {
             None,
             None,
             Some(koushi_protocol::event::ThreadSummaryDto {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 unread_count,
                 latest_event_id: Some("$reply:test".to_owned()),

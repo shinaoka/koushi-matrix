@@ -18,6 +18,7 @@ pub mod failure;
 pub mod format;
 pub mod i18n;
 pub mod image_viewer;
+pub mod instance;
 pub mod invites_view;
 pub mod key_question;
 #[cfg(not(feature = "local-qa"))]
@@ -29,8 +30,10 @@ pub mod panels;
 pub mod pdf;
 pub mod pdf_viewer;
 pub mod picture;
+pub mod preview;
 pub mod rail;
 pub mod recovery_key;
+pub mod resident;
 pub mod room_dialogs;
 pub mod room_manage;
 pub mod row;
@@ -45,6 +48,7 @@ pub mod spaces;
 pub mod store;
 pub mod theme;
 pub mod timeline_view;
+pub mod tray;
 pub mod ui;
 pub mod verification;
 

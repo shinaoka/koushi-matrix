@@ -110,7 +110,29 @@ pub(super) fn normalize_rooms_with_previous(
                     }
                 }),
                 latest_event: room.latest_event.as_ref().map(|event| {
+                    let preview = event.preview.as_deref().map(|body| {
+                        crate::timeline::spoiler_masked_preview(
+                            body,
+                            event.formatted_body.as_deref(),
+                        )
+                        .unwrap_or_else(|| {
+                            crate::timeline::message_preview_from_mention_facts(
+                                body,
+                                event.formatted_mentions.as_ref(),
+                            )
+                        })
+                    });
+                    let preview_formulas = preview
+                        .as_deref()
+                        .map(|preview| {
+                            crate::timeline::preview_formulas(
+                                preview,
+                                event.formatted_body.as_deref(),
+                            )
+                        })
+                        .unwrap_or_default();
                     koushi_state::RoomLatestEventSummary {
+                        preview_formulas,
                         event_id: event.event_id.clone(),
                         relation_type: event.relation_type.clone(),
                         relation_event_id: event.relation_event_id.clone(),
@@ -118,18 +140,7 @@ pub(super) fn normalize_rooms_with_previous(
                         sender_id: event.sender_id.clone(),
                         sender_label: event.sender_label.clone(),
                         sender_avatar: avatar_from_mxc_uri(event.sender_avatar_mxc_uri.as_deref()),
-                        preview: event.preview.as_deref().map(|body| {
-                            crate::timeline::spoiler_masked_preview(
-                                body,
-                                event.formatted_body.as_deref(),
-                            )
-                            .unwrap_or_else(|| {
-                                crate::timeline::message_preview_from_mention_facts(
-                                    body,
-                                    event.formatted_mentions.as_ref(),
-                                )
-                            })
-                        }),
+                        preview,
                         // #1427: the delivery prefix source, in memory only. The
                         // room-list `preview` above is the sidebar's row and is
                         // serialized; this field is skipped by serde. It feeds

@@ -547,6 +547,7 @@ async fn stale_generation_recovery_does_not_commit_candidate_or_publish() {
     // A canonical thread root is the only shape the shared thread-root service keeps,
     // so it is the one seed a rejected recovery could leave behind (#1851).
     candidate.thread_summary = Some(koushi_protocol::event::ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         unread_count: 0,
         latest_event_id: Some("$reply:test".to_owned()),

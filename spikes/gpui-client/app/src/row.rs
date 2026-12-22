@@ -11,7 +11,7 @@ mod metrics;
 mod poll;
 mod quote;
 mod status;
-mod text;
+pub(crate) mod text;
 mod toolbar;
 
 #[allow(unused_imports)] // for the composer's preview and the document viewer

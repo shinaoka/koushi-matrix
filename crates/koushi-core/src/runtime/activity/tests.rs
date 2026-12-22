@@ -187,6 +187,7 @@ fn activity_projection_ignores_plain_unread_count_for_activity_unread() {
                 source: ConversationActivitySource::Message,
             }),
             latest_event: Some(RoomLatestEventSummary {
+                preview_formulas: Vec::new(),
                 event_id: "$latest:example.invalid".to_owned(),
                 relation_type: None,
                 relation_event_id: None,
@@ -299,6 +300,7 @@ fn releasing_room_history_drops_the_activity_window_but_keeps_redaction_evidence
     let removed = "$redacted:example.invalid";
     let mut room = unread_diagnostic_room(room_id);
     room.latest_event = Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: latest.to_owned(),
         relation_type: None,
         relation_event_id: None,
@@ -623,6 +625,7 @@ fn activity_projection_skips_recent_rows_for_mentions_mode_without_highlight() {
                 source: ConversationActivitySource::Message,
             }),
             latest_event: Some(RoomLatestEventSummary {
+                preview_formulas: Vec::new(),
                 event_id: "$latest:example.invalid".to_owned(),
                 relation_type: None,
                 relation_event_id: None,
@@ -706,6 +709,7 @@ fn activity_projection_context_label_uses_space_and_room_names() {
                 source: ConversationActivitySource::Message,
             }),
             latest_event: Some(RoomLatestEventSummary {
+                preview_formulas: Vec::new(),
                 event_id: "$latest:example.invalid".to_owned(),
                 relation_type: None,
                 relation_event_id: None,
@@ -745,6 +749,7 @@ fn activity_projection_ignores_latest_profile_event_after_message() {
         source: ConversationActivitySource::Message,
     });
     room.latest_event = Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$profile-update:example.invalid".to_owned(),
         relation_type: None,
         relation_event_id: None,
@@ -811,6 +816,7 @@ fn activity_projection_reconciles_replacement_latest_with_original_timeline_row(
         recency_stamp: Some(42),
         conversation_activity: None,
         latest_event: Some(RoomLatestEventSummary {
+            preview_formulas: Vec::new(),
             event_id: "$edit:example.invalid".to_owned(),
             relation_type: Some("m.replace".to_owned()),
             relation_event_id: Some(original_event_id.to_owned()),
@@ -875,6 +881,7 @@ fn activity_projection_reconciles_replacement_latest_with_original_timeline_row(
 #[test]
 fn room_unread_placeholder_guards_latest_identity_and_timestamp() {
     let latest = |relation_type: Option<&str>, is_redacted: bool| RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$latest:example.invalid".to_owned(),
         relation_type: relation_type.map(ToOwned::to_owned),
         relation_event_id: Some("$target:example.invalid".to_owned()),
@@ -941,6 +948,7 @@ fn activity_projection_does_not_append_annotation_latest_event() {
             recency_stamp: Some(42),
             conversation_activity: None,
             latest_event: Some(RoomLatestEventSummary {
+                preview_formulas: Vec::new(),
                 event_id: "$reaction:example.invalid".to_owned(),
                 relation_type: Some("m.annotation".to_owned()),
                 relation_event_id: Some("$target:example.invalid".to_owned()),
@@ -1028,6 +1036,7 @@ fn old_row_without_observed_read_boundary_is_not_claimed_unread() {
 #[test]
 fn latest_row_without_observed_read_boundary_is_not_claimed_unread() {
     let state = stale_unread_dm_state(Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$new:example.invalid".to_owned(),
         relation_type: None,
         relation_event_id: None,
@@ -1106,6 +1115,7 @@ fn activity_sender_avatar_falls_back_to_the_own_profile_for_both_row_paths() {
 
     let mut canonical_room = unread_diagnostic_room(canonical_room_id);
     canonical_room.latest_event = Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$canonical:example.invalid".to_owned(),
         relation_type: None,
         relation_event_id: None,
@@ -1120,6 +1130,7 @@ fn activity_sender_avatar_falls_back_to_the_own_profile_for_both_row_paths() {
     });
     let mut latest_room = unread_diagnostic_room(latest_room_id);
     latest_room.latest_event = Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$latest:example.invalid".to_owned(),
         relation_type: None,
         relation_event_id: None,
@@ -1167,6 +1178,7 @@ fn activity_sender_without_display_name_is_named_by_account_name_on_both_row_pat
 
     let mut canonical_room = unread_diagnostic_room(canonical_room_id);
     canonical_room.latest_event = Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$canonical:example.invalid".to_owned(),
         relation_type: None,
         relation_event_id: None,
@@ -1181,6 +1193,7 @@ fn activity_sender_without_display_name_is_named_by_account_name_on_both_row_pat
     });
     let mut latest_room = unread_diagnostic_room(latest_room_id);
     latest_room.latest_event = Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$latest:example.invalid".to_owned(),
         relation_type: None,
         relation_event_id: None,

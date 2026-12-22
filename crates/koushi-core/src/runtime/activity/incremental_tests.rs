@@ -441,6 +441,7 @@ fn a_new_message_on_a_read_room_adds_its_recent_row_once() {
     // In step with the fixture's conversation activity (1_000 ms), so the only
     // input this case moves is `latest_event` itself.
     room.latest_event = Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$synthetic-new-message:example.invalid".to_owned(),
         relation_type: None,
         relation_event_id: None,

@@ -318,12 +318,16 @@ fn initial(name: &str) -> SharedString {
 /// What the colour of a room's circle comes from. A conversation with one
 /// person stands for that person (#2199).
 pub fn room_seed(state: &AppState, room_id: &str) -> String {
-    let peer = state
-        .rooms
-        .iter()
-        .find(|room| room.room_id == room_id && room.is_dm && room.dm_user_ids.len() == 1)
-        .map(|room| room.dm_user_ids[0].clone());
-    peer.unwrap_or_else(|| room_id.to_owned())
+    dm_peer(state, room_id).unwrap_or(room_id).to_owned()
+}
+
+/// The other person of a direct chat with exactly one person.
+pub fn dm_peer<'a>(state: &'a AppState, room_id: &str) -> Option<&'a str> {
+    let room = state.rooms.iter().find(|room| room.room_id == room_id)?;
+    match room.dm_user_ids.as_slice() {
+        [peer] if room.is_dm => Some(peer),
+        _ => None,
+    }
 }
 
 /// The circle of a person or room, `size` points wide. `image` is the avatar

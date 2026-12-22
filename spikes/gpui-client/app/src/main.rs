@@ -4,12 +4,7 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 use koushi_gpui_bridge::accounts::{Accounts, Credentials};
-use koushi_gpui_client::{
-    Login,
-    accounts::AccountTabs,
-    data_dir,
-    shell::{self, Shell},
-};
+use koushi_gpui_client::{Login, accounts::AccountTabs, data_dir, instance, resident};
 
 const USAGE: &str = if LOCAL_QA {
     "usage: koushi-gpui-client [--data-dir DIR] [--login FILE]"
@@ -39,7 +34,18 @@ fn main() {
         }
     }
     // Held until the process ends.
-    let data = data_dir::claim(data_dir).unwrap_or_else(|refusal| fail(refusal.message()));
+    let data = data_dir::claim(data_dir.clone()).unwrap_or_else(|refusal| {
+        // The window of the running one may have been put away.
+        if refusal == data_dir::Refusal::InUse
+            && data_dir::folder(data_dir).is_some_and(|folder| instance::call(&folder))
+        {
+            std::process::exit(0)
+        }
+        fail(refusal.message())
+    });
+    let asks = futures::channel::mpsc::unbounded();
+    // Without it a second start only says that the app is running.
+    let _ = instance::listen(&data.path, asks.0.clone());
     let login: Option<Login> = login.map(|path| {
         std::fs::read(path)
             .ok()
@@ -58,12 +64,12 @@ fn main() {
             browser.open(&url);
         }
     });
+    // The Dock icon, while no window is in sight.
+    application.on_reopen(resident::show);
     application.run(move |cx| {
         gpui_kit::init(cx);
         koushi_gpui_client::theme::init(cx);
         koushi_gpui_client::shortcuts::init(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
 
         accounts.restore();
         let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
@@ -75,17 +81,7 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, gpui_kit::size(px(1200.), px(800.)), cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(gpui_kit::size(px(640.), px(420.))),
-                ..shell::window_options()
-            },
-            cx,
-            move |window, cx| cx.new(|cx| Shell::new(tabs, login, window, cx)),
-        )
-        .detach_and_log_err(cx);
+        resident::start(tabs, login, asks, cx);
     });
 }
 

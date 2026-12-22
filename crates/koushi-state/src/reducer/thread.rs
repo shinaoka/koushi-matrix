@@ -935,6 +935,8 @@ fn append_observed_unread_roots(
         })
         .map(
             |((room_id, root_id), attention)| crate::state::ThreadsListItem {
+                root_preview_formulas: Vec::new(),
+                latest_preview_formulas: Vec::new(),
                 room_id: room_id.clone(),
                 root_event_id: root_id.clone(),
                 root_sender: String::new(),

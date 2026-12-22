@@ -32,6 +32,7 @@ fn visibility_toggle_preserves_replies_and_the_hidden_terminal_cursor() {
             unread: 0,
 
             aggregate: AuthoritativeThreadAggregate {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 9,
                 latest_event_id: Some("$event288:example.invalid".to_owned()),
                 latest_sender: None,

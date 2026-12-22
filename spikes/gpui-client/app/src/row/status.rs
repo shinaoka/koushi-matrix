@@ -438,6 +438,13 @@ pub(crate) fn thread_summary(
     };
     let theme = cx.theme();
     let text = summary_text(summary);
+    // The latest reply stands somewhere in the translated line.
+    let formulas = summary
+        .latest_body_preview
+        .as_deref()
+        .and_then(|latest| text.rfind(latest))
+        .map(|at| crate::preview::shifted(&summary.latest_preview_formulas, at))
+        .unwrap_or_default();
     let (view, root) = (env.view.clone(), event_id.clone());
     let unread = summary.unread_count;
     let chip = h_flex()
@@ -471,7 +478,11 @@ pub(crate) fn thread_summary(
                 .border_color(theme.primary.opacity(0.38))
         })
         .child(actions::icon("message-circle").size(px(13.)).flex_none())
-        .child(div().min_w_0().truncate().child(text))
+        .child(
+            crate::preview::line(&text, &formulas, 12., theme.muted_foreground)
+                .flex_1()
+                .min_w_0(),
+        )
         .when(unread > 0, |this| {
             this.child(
                 div()

@@ -2925,12 +2925,8 @@ impl AccountActor {
                     room_id,
                     timestamp_ms,
                 } => {
-                    Box::pin(self.handle_open_timeline_at_timestamp(
-                        request_id,
-                        room_id,
-                        timestamp_ms,
-                    ))
-                    .await;
+                    self.box_open_timeline_at_timestamp(request_id, room_id, timestamp_ms)
+                        .await;
                 }
                 #[cfg(test)]
                 AccountMessage::ConfigureTimelineShownEventsForTesting { event_ids } => {

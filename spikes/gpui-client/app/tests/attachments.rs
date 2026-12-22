@@ -7,9 +7,10 @@ use gpui_kit::{
     VisualTestContext, component::Root, test::TestWindowExt as _,
 };
 use koushi_gpui_bridge::{
-    Bridge,
+    Bridge, BridgeMsg,
     drafts::{MAX_LOCAL_UPLOAD_FILE_BYTES, MAX_LOCAL_UPLOAD_FILES, MAX_LOCAL_UPLOAD_TOTAL_BYTES},
     protocol::{AccountKey, TimelineKey},
+    state::{AppState, StagedUploadItem},
 };
 use koushi_gpui_client::{composer::Composer, store::Store};
 
@@ -201,4 +202,122 @@ fn files_over_the_limits_are_refused_before_staging(cx: &mut TestAppContext) {
     let refs: Vec<&Path> = many.iter().map(PathBuf::as_path).collect();
     drop_files(vcx, &refs);
     assert_eq!(handed(&composer, vcx), 4 + MAX_LOCAL_UPLOAD_FILES as u64);
+}
+
+const ROOM: &str = "!room:example.invalid";
+
+/// The window's state with these files staged in the open room.
+fn staged(files: &[(&str, bool)]) -> BridgeMsg {
+    let mut state = AppState::default();
+    state.timeline.room_id = Some(ROOM.into());
+    state.timeline.staged_uploads = files
+        .iter()
+        .enumerate()
+        .map(|(n, (name, picture))| {
+            let kind = if *picture {
+                serde_json::json!({"kind": "image", "width": 1600, "height": 900})
+            } else {
+                serde_json::json!({"kind": "file"})
+            };
+            serde_json::from_value::<StagedUploadItem>(serde_json::json!({
+                "staged_id": format!("file-{n}"),
+                "room_id": ROOM,
+                "position": n,
+                "filename": name,
+                "mime_type": if *picture { "image/png" } else { "text/plain" },
+                "byte_count": 2048,
+                "kind": kind,
+                "caption": null,
+                "compression_choice": {"kind": "notApplicable"},
+                "preparation": {
+                    "kind": "ready",
+                    "variants": [],
+                    "selected": {"resize": "original", "format": "keep"},
+                },
+            }))
+            .unwrap()
+        })
+        .collect();
+    BridgeMsg::State(std::sync::Arc::new(state))
+}
+
+fn settle(vcx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+}
+
+#[gpui_kit::test]
+fn staged_files_open_a_dialog_that_fills_the_window(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("attach-dialog");
+    cx.update(gpui_kit::init);
+    let (bridge, rx) = Bridge::start(scratch.0.join("data")).unwrap();
+    drop(rx);
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let key = TimelineKey::room(AccountKey("@me:example.invalid".into()), ROOM);
+    let mut composer = None;
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Composer::new(store, key, "Message".into(), window, cx));
+        composer = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let composer = composer.unwrap();
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.type_text("a draft", window, cx)));
+    settle(vcx);
+    let shown = |vcx: &mut VisualTestContext, id: &'static str| {
+        vcx.update(|window, _| window.try_find(id).is_some())
+    };
+    let open = |vcx: &mut VisualTestContext| shown(vcx, "upload-dialog");
+    assert!(!open(vcx));
+
+    // One picture gets nearly the whole window, and everything stays inside.
+    tx.unbounded_send(staged(&[("photo.png", true)])).unwrap();
+    settle(vcx);
+    assert!(open(vcx));
+    let (window_size, surface, picture, send) = vcx.update(|window, _| {
+        (
+            window.viewport_size(),
+            window.find("surface").bounds(),
+            window.find(("staged-picture", 0usize)).bounds(),
+            window.find("upload-send").bounds(),
+        )
+    });
+    assert!(surface.size.width >= window_size.width - gpui_kit::px(40.));
+    assert!(surface.size.height >= window_size.height - gpui_kit::px(70.));
+    assert!(
+        picture.size.height >= window_size.height / 2.5,
+        "the picture is small: {picture:?} in {window_size:?}"
+    );
+    assert!(send.bottom() <= surface.bottom() && picture.bottom() < send.top());
+
+    // Letters go to the caption; the message under the dialog keeps its text.
+    vcx.simulate_input("a caption");
+    settle(vcx);
+    let draft = |vcx: &mut VisualTestContext| {
+        vcx.update(|_, cx| composer.read(cx).input_state().read(cx).value().to_string())
+    };
+    assert_eq!(draft(vcx), "a draft");
+
+    // The files went out: the dialog goes by itself.
+    tx.unbounded_send(staged(&[])).unwrap();
+    settle(vcx);
+    assert!(!open(vcx));
+
+    // Files that are no pictures need no large dialog.
+    tx.unbounded_send(staged(&[("a.txt", false), ("b.txt", false)]))
+        .unwrap();
+    settle(vcx);
+    let surface = vcx.update(|window, _| window.find("surface").bounds());
+    assert!(surface.size.width <= gpui_kit::px(560.));
+
+    // Escape drops the files, and the dialog does not come back for them.
+    vcx.update(|window, cx| window.press("escape", cx));
+    settle(vcx);
+    assert!(!open(vcx));
+    tx.unbounded_send(staged(&[("a.txt", false)])).unwrap();
+    settle(vcx);
+    assert!(!open(vcx));
+    assert_eq!(draft(vcx), "a draft");
 }

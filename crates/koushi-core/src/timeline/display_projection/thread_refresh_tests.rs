@@ -9,6 +9,7 @@ use koushi_state::OperationFailureKind;
 
 fn activity() -> ThreadRootProjectionActivity {
     ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".into(),
         root_event_id: "$root:example.invalid".into(),
         activity_event_id: "$reply:example.invalid".into(),
@@ -31,6 +32,7 @@ fn thread_refresh_keeps_loaded_root_visible_while_pending_and_after_failure() {
             false,
         );
         item.thread_summary = Some(ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 1,
             unread_count: 0,
             latest_event_id: Some(activity.activity_event_id.clone()),

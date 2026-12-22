@@ -114,6 +114,9 @@ pub struct KoushiApp {
     panel: Option<(Panel, AnyView)>,
     /// The thread the panel replaced is still closing in Core.
     panel_pending: bool,
+    /// The room and the space on show when the panel was opened. A menu can
+    /// open the panel of another room; it stays until the user goes elsewhere.
+    panel_beside: (Option<String>, Option<String>),
     /// Composer hints of the room and the thread.
     placeholders: [SharedString; 2],
     main_view: MainView,
@@ -126,6 +129,18 @@ pub struct KoushiApp {
     /// The pointer's x and the width when the sidebar's edge was grabbed.
     resizing: Option<(Pixels, f32)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The mark a formatting shortcut sets.
+fn format_of(command: Command) -> Option<Format> {
+    Some(match command {
+        Command::FormatBold => Format::Bold,
+        Command::FormatItalic => Format::Italic,
+        Command::FormatLink => Format::Link,
+        Command::FormatCode => Format::Code,
+        Command::FormatQuote => Format::Quote,
+        _ => return None,
+    })
 }
 
 impl KoushiApp {
@@ -216,6 +231,7 @@ impl KoushiApp {
             last_thread: None,
             panel: None,
             panel_pending: false,
+            panel_beside: (None, None),
             placeholders: Default::default(),
             main_view: MainView::Room,
             pending_quote: None,
@@ -258,9 +274,14 @@ impl KoushiApp {
             Some((panel, _)) => {
                 !(closed || self.panel_pending)
                     || panel.room_id().is_some_and(|room| {
+                        let (beside_room, beside_space) = &self.panel_beside;
+                        let shown = &state.navigation;
+                        let moved = shown.active_room_id != *beside_room
+                            || shown.active_space_id != *beside_space;
                         // A space's own panels stand beside any of its rooms.
-                        state.navigation.active_room_id.as_deref() != Some(room)
-                            && state.navigation.active_space_id.as_deref() != Some(room)
+                        moved
+                            && shown.active_room_id.as_deref() != Some(room)
+                            && shown.active_space_id.as_deref() != Some(room)
                     })
             }
             None => false,
@@ -739,6 +760,8 @@ impl KoushiApp {
         }
         let view = panel.build(self.store.clone(), window, cx);
         self.panel_pending = self.thread_shown(cx);
+        let shown = &self.store.read(cx).state().navigation;
+        self.panel_beside = (shown.active_room_id.clone(), shown.active_space_id.clone());
         self.panel = Some((panel, view));
         // The panel may cover the composer that has the keyboard.
         window.blur(cx);
@@ -982,13 +1005,24 @@ impl KoushiApp {
                 | Command::ResetZoom
                 | Command::ToggleFullscreen
                 | Command::Quit
+                | Command::CloseWindow
         );
         let ready = self.usable(cx);
+        // A caption in the upload dialog is written with the same marks.
+        if let Some(format) = format_of(command) {
+            for pane in [&self.room, &self.thread].into_iter().flatten() {
+                let composer = pane.composer.clone();
+                if composer.update(cx, |c, cx| c.format_caption(format, window, cx)) {
+                    return;
+                }
+            }
+        }
         if !app_level && (!ready || self.dialog_open(window, cx) || self.composing(cx)) {
             return;
         }
         match command {
             Command::Quit => cx.quit(),
+            Command::CloseWindow => crate::resident::close(cx),
             Command::OpenSettings => {
                 if ready {
                     window.close_all_dialogs(cx);
@@ -1107,14 +1141,9 @@ impl KoushiApp {
             | Command::FormatLink
             | Command::FormatCode
             | Command::FormatQuote => {
-                let format = match command {
-                    Command::FormatBold => Format::Bold,
-                    Command::FormatItalic => Format::Italic,
-                    Command::FormatLink => Format::Link,
-                    Command::FormatCode => Format::Code,
-                    _ => Format::Quote,
-                };
-                if let Some(composer) = self.focused_composer(window, cx) {
+                if let Some(format) = format_of(command)
+                    && let Some(composer) = self.focused_composer(window, cx)
+                {
                     composer.update(cx, |c, cx| c.format(format, window, cx));
                 }
             }

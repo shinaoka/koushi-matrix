@@ -162,6 +162,7 @@ async fn room_reply_admission_requires_latest_sdk_evidence_and_writes_only_the_t
         false,
     );
     root.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         latest_event_id: Some("$latest".to_owned()),
         latest_timestamp_ms: Some(3),
         reply_count: 2,
@@ -227,6 +228,7 @@ fn provisional_thread_activity_alone_cannot_acknowledge_the_latest_reply() {
     let root = "$root";
     let reply_id = "$historical";
     service.observe(ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: room.into(),
         root_event_id: root.into(),
         activity_event_id: reply_id.into(),
@@ -288,6 +290,7 @@ async fn room_and_pane_preserve_newer_pending_receipt_across_different_rank_doma
     let mut root = reply("$root", "$unused");
     root.thread_root = None;
     root.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         latest_event_id: Some("$a".into()),
         latest_timestamp_ms: Some(1),
         reply_count: 1,
@@ -398,6 +401,7 @@ async fn an_acknowledged_reply_outside_every_open_window_does_not_wedge_a_newer_
     let mut root = reply("$root", "$unused");
     root.thread_root = None;
     root.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         latest_event_id: Some("$r2".into()),
         latest_timestamp_ms: Some(2),
         reply_count: 2,

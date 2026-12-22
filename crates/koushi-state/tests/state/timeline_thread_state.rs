@@ -2715,6 +2715,8 @@ fn send_text_failed_preserves_reply_mode_for_retry() {
 
 fn thread_item(root_event_id: &str, root_ts: u64, latest_ts: Option<u64>) -> ThreadsListItem {
     ThreadsListItem {
+        root_preview_formulas: Vec::new(),
+        latest_preview_formulas: Vec::new(),
         room_id: "room-a".to_owned(),
         root_event_id: root_event_id.to_owned(),
         root_sender: "@sender:example.invalid".to_owned(),

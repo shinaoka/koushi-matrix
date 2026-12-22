@@ -64,6 +64,8 @@ fn selected_room_state(room_id: &str) -> AppState {
 
 fn thread_item(root_event_id: &str) -> ThreadsListItem {
     ThreadsListItem {
+        root_preview_formulas: Vec::new(),
+        latest_preview_formulas: Vec::new(),
         room_id: "room-a".to_owned(),
         root_event_id: root_event_id.to_owned(),
         root_sender: "@user-a:example.invalid".to_owned(),

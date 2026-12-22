@@ -86,6 +86,7 @@ macro_rules! commands {
 
 commands!(
     Quit,
+    CloseWindow,
     OpenSettings,
     ImportElementKeys,
     SearchInRoom,
@@ -590,6 +591,12 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
             }
         }
     }
+    // The system's own key, so it is not among the shortcuts of the app.
+    let close = if is_mac() { "cmd-w" } else { "ctrl-w" };
+    for context in [None, input_context] {
+        let action = Command::CloseWindow.action();
+        out.extend(KeyBinding::load(close, action, context, false, None, cx));
+    }
     out
 }
 
@@ -639,6 +646,13 @@ pub fn menus(signed_in: bool) -> Vec<Menu> {
     );
     vec![
         Menu::new("Koushi GPUI").items(app),
+        Menu::new(t("menu.file")).items([MenuItem::Action {
+            name: t("menu.closeWindow"),
+            action: Command::CloseWindow.action(),
+            os_action: None,
+            checked: false,
+            disabled: false,
+        }]),
         Menu::new(t("menu.edit")).items([
             os("menu.undo", Box::new(input::Undo), OsAction::Undo),
             os("menu.redo", Box::new(input::Redo), OsAction::Redo),
@@ -672,6 +686,10 @@ fn dispatch(cx: &mut App, command: Command) {
         cx.quit();
         return;
     }
+    if command == Command::CloseWindow {
+        crate::resident::close(cx);
+        return;
+    }
     let Some(target) = cx.try_global::<Target>().cloned() else {
         return;
     };
@@ -691,6 +709,7 @@ fn dispatch(cx: &mut App, command: Command) {
 /// Builds the menu bar again, for when the language or the session changes.
 pub fn refresh_menus(signed_in: bool, cx: &mut App) {
     cx.set_menus(menus(signed_in));
+    crate::resident::relabel(cx);
 }
 
 /// Binds the keys, installs the action handlers and the menu bar. Call it once,

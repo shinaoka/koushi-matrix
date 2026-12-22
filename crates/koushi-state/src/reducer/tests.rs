@@ -491,6 +491,7 @@ fn an_authoritative_room_list_reaches_the_crawler_while_paused_and_when_empty() 
 
 fn latest_event(event_id: &str, timestamp_ms: u64) -> RoomLatestEventSummary {
     RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: event_id.to_owned(),
         relation_type: None,
         relation_event_id: None,
@@ -1714,6 +1715,8 @@ fn media_download_updated_ignored_without_ready_session() {
 fn thread_unread_observation_stamps_the_threads_list_row() {
     fn row() -> crate::state::ThreadsListItem {
         crate::state::ThreadsListItem {
+            root_preview_formulas: Vec::new(),
+            latest_preview_formulas: Vec::new(),
             room_id: "!r:example.invalid".to_owned(),
             root_event_id: "$root:example.invalid".to_owned(),
             root_sender: "@alice:example.invalid".to_owned(),

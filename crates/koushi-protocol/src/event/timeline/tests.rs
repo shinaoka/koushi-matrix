@@ -130,6 +130,8 @@ fn timeline_event_debug_redacts_the_nested_item() {
 // root event id, senders, and body previews.
 fn private_thread_item() -> ThreadsListItem {
     ThreadsListItem {
+        root_preview_formulas: Vec::new(),
+        latest_preview_formulas: Vec::new(),
         room_id: PRIVATE_ROOM_ID.to_owned(),
         root_event_id: PRIVATE_THREAD_ROOT.to_owned(),
         root_sender: PRIVATE_SENDER.to_owned(),
@@ -194,6 +196,7 @@ fn threads_list_event_debug_counts_items_instead_of_printing_them() {
 #[test]
 fn thread_summary_dto_debug_redacts_latest_event_sender_and_preview() {
     let summary = ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 4,
         latest_event_id: Some(PRIVATE_EVENT_ID.to_owned()),
         latest_sender: Some(PRIVATE_SENDER.to_owned()),

@@ -689,6 +689,8 @@ fn settings_loaded_recomputes_room_list_projection_and_sorts_open_threads() {
             request_id: 1,
             items: vec![
                 koushi_state::ThreadsListItem {
+                    root_preview_formulas: Vec::new(),
+                    latest_preview_formulas: Vec::new(),
                     room_id: "room-a".to_owned(),
                     root_event_id: "$latest:example.invalid".to_owned(),
                     root_sender: "@bob:example.invalid".to_owned(),
@@ -704,6 +706,8 @@ fn settings_loaded_recomputes_room_list_projection_and_sorts_open_threads() {
                     unread_count: 0,
                 },
                 koushi_state::ThreadsListItem {
+                    root_preview_formulas: Vec::new(),
+                    latest_preview_formulas: Vec::new(),
                     room_id: "room-a".to_owned(),
                     root_event_id: "$older:example.invalid".to_owned(),
                     root_sender: "@bob:example.invalid".to_owned(),
@@ -778,6 +782,8 @@ fn settings_update_recomputes_room_list_projection_and_resorts_open_threads() {
             request_id: 1,
             items: vec![
                 koushi_state::ThreadsListItem {
+                    root_preview_formulas: Vec::new(),
+                    latest_preview_formulas: Vec::new(),
                     room_id: "room-a".to_owned(),
                     root_event_id: "$latest:example.invalid".to_owned(),
                     root_sender: "@bob:example.invalid".to_owned(),
@@ -793,6 +799,8 @@ fn settings_update_recomputes_room_list_projection_and_resorts_open_threads() {
                     unread_count: 0,
                 },
                 koushi_state::ThreadsListItem {
+                    root_preview_formulas: Vec::new(),
+                    latest_preview_formulas: Vec::new(),
                     room_id: "room-a".to_owned(),
                     root_event_id: "$older:example.invalid".to_owned(),
                     root_sender: "@bob:example.invalid".to_owned(),

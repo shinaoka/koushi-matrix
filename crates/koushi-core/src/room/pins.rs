@@ -222,6 +222,7 @@ fn replacement_body_from_raw(edit_raw_json: &str) -> Option<String> {
 
 fn pinned_event_unavailable(event_id: String) -> PinnedEvent {
     PinnedEvent {
+        preview_formulas: Vec::new(),
         event_id,
         sender: None,
         sender_label: None,
@@ -278,14 +279,23 @@ fn pinned_event_from_raw(
                 .and_then(serde_json::Value::as_str)
                 .is_some()
         });
+    let shown = replacement_content.as_ref().unwrap_or(content);
     let body_preview = if redacted {
         None
     } else {
-        crate::timeline::raw_content_spoiler_preview(
-            replacement_content.as_ref().unwrap_or(content),
-        )
+        crate::timeline::raw_content_spoiler_preview(shown)
     };
+    let preview_formulas = body_preview
+        .as_deref()
+        .map(|preview| {
+            crate::timeline::preview_formulas(
+                preview,
+                crate::timeline::raw_content_formatted_body(shown),
+            )
+        })
+        .unwrap_or_default();
     PinnedEvent {
+        preview_formulas,
         event_id,
         sender,
         sender_label: None,

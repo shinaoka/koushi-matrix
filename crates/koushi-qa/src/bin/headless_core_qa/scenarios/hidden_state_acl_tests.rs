@@ -32,6 +32,7 @@ fn room_snapshot(latest_event_id: &str, unread_count: u64) -> VersionedAppStateS
         recency_stamp: Some(100),
         conversation_activity: None,
         latest_event: Some(RoomLatestEventSummary {
+            preview_formulas: Vec::new(),
             event_id: latest_event_id.to_owned(),
             relation_type: None,
             relation_event_id: None,

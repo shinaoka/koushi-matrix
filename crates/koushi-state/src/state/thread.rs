@@ -4,6 +4,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::errors::OperationFailureKind;
+use super::preview_formula::PreviewFormula;
 use super::settings::ThreadListOrder;
 use super::timeline::{ComposerState, StagedUploadItem};
 
@@ -224,11 +225,17 @@ pub struct ThreadsListItem {
     pub root_sender: String,
     pub root_sender_label: Option<String>,
     pub root_body_preview: Option<String>,
+    /// The formulas `root_body_preview` shows as text; never serialized.
+    #[serde(skip)]
+    pub root_preview_formulas: Vec<PreviewFormula>,
     pub root_timestamp_ms: Option<u64>,
     pub latest_event_id: Option<String>,
     pub latest_sender: Option<String>,
     pub latest_sender_label: Option<String>,
     pub latest_body_preview: Option<String>,
+    /// The formulas `latest_body_preview` shows as text; never serialized.
+    #[serde(skip)]
+    pub latest_preview_formulas: Vec<PreviewFormula>,
     pub latest_timestamp_ms: Option<u64>,
     pub reply_count: u32,
     /// #1259: unread replies reported by the SDK thread cache for this root, the same

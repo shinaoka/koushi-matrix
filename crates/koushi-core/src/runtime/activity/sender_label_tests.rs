@@ -231,6 +231,7 @@ fn a_latest_event_only_row_publishes_the_resolved_sender_name() {
     let mut state = state_with_dm_rooms(2);
     set_room_member_name(&mut state, &dm_room_id(0), Some("Synthetic Peer"));
     let latest = |event_id: &str, sender_label: Option<&str>| RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: event_id.to_owned(),
         relation_type: None,
         relation_event_id: None,

@@ -13,6 +13,8 @@ const REPLY: &str = "$reply:example.invalid";
 
 fn thread_row() -> crate::state::ThreadsListItem {
     crate::state::ThreadsListItem {
+        root_preview_formulas: Vec::new(),
+        latest_preview_formulas: Vec::new(),
         room_id: READ_ROOM.to_owned(),
         root_event_id: ROOT.to_owned(),
         root_sender: "@alice:example.invalid".to_owned(),

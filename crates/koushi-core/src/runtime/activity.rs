@@ -1068,6 +1068,7 @@ impl ActivityProjection {
                 row.sender_id.as_deref(),
                 latest_event.sender_avatar.as_ref(),
             );
+            row.preview_formulas = latest_event.preview_formulas.clone();
             row.thread_root_event_id = latest_event.thread_root_event_id.clone();
             row.context_label = profile.context_label.clone();
             recent.push(row);

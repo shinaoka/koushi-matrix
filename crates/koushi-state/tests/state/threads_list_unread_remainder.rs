@@ -32,6 +32,8 @@ fn room() -> RoomSummary {
 
 fn item(root: &str) -> ThreadsListItem {
     ThreadsListItem {
+        root_preview_formulas: Vec::new(),
+        latest_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".into(),
         root_event_id: root.into(),
         root_sender: "@sender:example.invalid".into(),

@@ -15,7 +15,7 @@ use gpui_kit::{
 use super::{actions, body};
 use crate::{i18n::t, math, store::Store};
 
-fn hex(colour: Hsla) -> u32 {
+pub(crate) fn hex(colour: Hsla) -> u32 {
     let rgba: Rgba = colour.into();
     let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
     byte(rgba.r) << 16 | byte(rgba.g) << 8 | byte(rgba.b)

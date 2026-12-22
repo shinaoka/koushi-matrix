@@ -115,6 +115,7 @@ fn timeline_item_serializes_thread_fields_reactions_and_redaction_affordances() 
         reply_quote: None,
         thread_root: Some("$root:test".to_owned()),
         thread_summary: Some(ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 2,
             unread_count: 0,
             latest_event_id: Some("$latest-reply:test".to_owned()),
@@ -1055,6 +1056,7 @@ fn timeline_sender_label_falls_back_to_the_matrix_account_name() {
         state: ReplyQuoteState::Ready,
     });
     item.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         latest_event_id: Some("$reply:example.invalid".to_owned()),
         latest_sender: Some("@alice:example.invalid".to_owned()),

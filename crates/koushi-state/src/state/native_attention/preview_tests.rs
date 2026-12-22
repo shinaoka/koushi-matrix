@@ -27,6 +27,7 @@ fn room(text: Option<&str>) -> RoomSummary {
         recency_stamp: Some(42),
         conversation_activity: None,
         latest_event: Some(RoomLatestEventSummary {
+            preview_formulas: Vec::new(),
             event_id: "$observed:example.invalid".to_owned(),
             relation_type: None,
             relation_event_id: None,

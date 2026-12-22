@@ -428,6 +428,10 @@ impl Sidebar {
         if let (Some(kind), Some(bound)) = (core_kind(section), rows::bound(model, section)) {
             let expanded = !bound.expanded;
             self.patch_section(kind, model, cx, |patch| patch.expanded = Some(expanded));
+            // The row that was activated goes away; its section stays.
+            if self.cursor == Some(Key::More(section)) {
+                self.cursor = Some(Key::Header(section));
+            }
         }
     }
 
@@ -485,6 +489,18 @@ impl Sidebar {
         let weak = cx.entity().downgrade();
         let sort_model = model.clone();
         let add = self.section_add(section, model, cx);
+        let filtering = !self.filter_text.trim().is_empty();
+        let fold = (!collapsed && !filtering && rows::can_fold(model, section)).then(|| {
+            let model = model.clone();
+            Button::new(SharedString::from(format!("fold-{}", section.id())))
+                .ghost()
+                .xsmall()
+                .icon(Icon::empty().path("icons/chevrons-down-up.svg"))
+                .tooltip(t("roomList.showFewer"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_expanded(section, &model, cx);
+                }))
+        });
         h_flex()
             .id(SharedString::from(format!("section-{}", section.id())))
             .flex_none()
@@ -503,7 +519,6 @@ impl Sidebar {
                     .test_support()
                     .role(Role::Button)
                     .aria_label(title.clone())
-                    .flex_1()
                     .min_w_0()
                     .h_full()
                     .gap(r(5.))
@@ -538,6 +553,7 @@ impl Sidebar {
                         this.toggle_section(section, &model_for_click, cx)
                     })),
             )
+            .children(fold)
             .child(div().flex_1())
             .children(add)
             .when_some(sort, move |this, selected| {
@@ -655,14 +671,13 @@ impl Sidebar {
     ) -> impl IntoElement {
         let model = frame.model.clone();
         let cursor = self.cursor_on(&Key::More(section), cx);
-        let label = if bound.expanded {
-            t("roomList.showFewer")
-        } else {
-            tf(
-                "roomList.showMore",
-                &[("count", &bound.hidden_count.to_string())],
-            )
-        };
+        let count = bound.hidden_count.to_string();
+        let label = tf("roomList.showMore", &[("count", &count)]);
+        let title = t(section.title_id());
+        let accessible = tf(
+            "roomList.showMoreInSection",
+            &[("count", &count), ("section", &title)],
+        );
         ui::list_row(
             SharedString::from(format!("more-{}", section.id())),
             false,
@@ -670,7 +685,7 @@ impl Sidebar {
         )
         .test_support()
         .role(Role::Button)
-        .aria_label(label.clone())
+        .aria_label(accessible)
         .h(rems(1.5))
         .min_h(rems(1.5))
         .px_3()
@@ -819,6 +834,7 @@ impl Sidebar {
             room_id: room.room_id.clone(),
             name: room.display_name.clone(),
             dm: section == Section::People,
+            person: crate::avatar::dm_peer(state, &room.room_id).map(str::to_owned),
             main_unread: room.main_unread_count > 0
                 || summary.is_some_and(|summary| summary.marked_unread),
             latest_event_id: summary

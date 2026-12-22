@@ -1028,6 +1028,7 @@ fn room_projection_emits_the_root_and_reply_once() {
                 unread: 0,
 
                 aggregate: crate::threads_list::AuthoritativeThreadAggregate {
+                    latest_preview_formulas: Vec::new(),
                     reply_count: 1,
                     latest_event_id: Some("$reply:test".to_owned()),
                     latest_sender: Some("@b:test".to_owned()),
@@ -1075,6 +1076,7 @@ fn reset_push_and_reordered_batches_converge_without_root_disappearance() {
         unread: 0,
 
         aggregate: crate::threads_list::AuthoritativeThreadAggregate {
+            latest_preview_formulas: Vec::new(),
             reply_count: 1,
             latest_event_id: Some("$reply:test".to_owned()),
             latest_sender: None,
@@ -1150,6 +1152,7 @@ fn reply_stays_in_its_own_row_after_root_leaves_window() {
                 unread: 0,
 
                 aggregate: crate::threads_list::AuthoritativeThreadAggregate {
+                    latest_preview_formulas: Vec::new(),
                     reply_count: 1,
                     latest_event_id: Some("$reply:test".to_owned()),
                     latest_sender: Some("@b:test".to_owned()),
@@ -1229,6 +1232,7 @@ fn metadata_only_thread_activity_change_emits_one_stable_set() {
         unread: 0,
 
         aggregate: crate::threads_list::AuthoritativeThreadAggregate {
+            latest_preview_formulas: Vec::new(),
             reply_count: 1,
             latest_event_id: Some("$reply:test".to_owned()),
             latest_sender: None,
@@ -1466,6 +1470,7 @@ fn edited_thread_root_keeps_latest_document_through_service_and_display() {
         false,
     );
     root.thread_summary = Some(koushi_protocol::event::ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         unread_count: 0,
         latest_event_id: Some("$reply:example.test".into()),
@@ -1517,6 +1522,7 @@ fn room_receipts_are_keyed_separately_by_root_and_reply() {
                 unread: 0,
 
                 aggregate: crate::threads_list::AuthoritativeThreadAggregate {
+                    latest_preview_formulas: Vec::new(),
                     reply_count: 1,
                     latest_event_id: Some("$reply:test".to_owned()),
                     latest_sender: Some("@b:test".to_owned()),

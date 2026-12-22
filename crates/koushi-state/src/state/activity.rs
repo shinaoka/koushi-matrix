@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::errors::OperationFailureKind;
+use super::preview_formula::PreviewFormula;
 use super::profile::AvatarImage;
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -139,6 +140,9 @@ pub struct ActivityRow {
     #[serde(default)]
     pub sender_avatar: Option<AvatarImage>,
     pub preview: Option<String>,
+    /// The formulas `preview` shows as text; never serialized.
+    #[serde(skip)]
+    pub preview_formulas: Vec<PreviewFormula>,
     pub timestamp_ms: u64,
     pub unread: bool,
     pub highlight: bool,
@@ -172,6 +176,7 @@ impl ActivityRow {
             sender_label,
             sender_avatar: None,
             preview,
+            preview_formulas: Vec::new(),
             timestamp_ms,
             unread,
             highlight,
@@ -195,6 +200,7 @@ impl ActivityRow {
             sender_label: None,
             sender_avatar: None,
             preview: None,
+            preview_formulas: Vec::new(),
             timestamp_ms,
             unread: true,
             highlight,

@@ -1080,6 +1080,7 @@ fn crawler_state_debug_output_does_not_contain_room_ids_or_sdk_errors() {
 fn rooms_available_carries_latest_event_ids_for_catch_up() {
     let mut state = ready_state_with_rooms(&["room-a", "room-b"]);
     state.rooms[0].latest_event = Some(koushi_state::RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$latest-a".to_owned(),
         relation_type: None,
         relation_event_id: None,

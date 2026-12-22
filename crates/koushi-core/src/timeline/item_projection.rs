@@ -2752,6 +2752,7 @@ pub(super) fn thread_summary_from_sdk(
     summary: matrix_sdk_ui::timeline::ThreadSummary,
 ) -> ThreadSummaryDto {
     let mut dto = ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: summary.num_replies,
         unread_count: 0,
         latest_event_id: None,
@@ -2771,6 +2772,16 @@ pub(super) fn thread_summary_from_sdk(
         dto.latest_body_preview = latest_event.content.as_message().map(|message| {
             mention_marked_message_preview(message.msgtype(), message.body(), message.mentions())
         });
+        dto.latest_preview_formulas = latest_event
+            .content
+            .as_message()
+            .map(|message| {
+                super::preview_formulas(
+                    dto.latest_body_preview.as_deref().unwrap_or_default(),
+                    koushi_sdk::formatted_message_html(message.msgtype()),
+                )
+            })
+            .unwrap_or_default();
         dto.latest_timestamp_ms = Some(latest_event.timestamp.0.into());
     }
 
@@ -3873,15 +3884,19 @@ pub(crate) fn spoiler_masked_preview(body: &str, formatted_body: Option<&str>) -
 /// rows and hydrated thread roots). `None` when the content carries no body.
 pub(crate) fn raw_content_spoiler_preview(content: &serde_json::Value) -> Option<String> {
     let body = content.get("body").and_then(serde_json::Value::as_str)?;
-    let formatted_body = (content.get("format").and_then(serde_json::Value::as_str)
-        == Some("org.matrix.custom.html"))
-    .then(|| {
-        content
-            .get("formatted_body")
-            .and_then(serde_json::Value::as_str)
-    })
-    .flatten();
-    spoiler_masked_preview(body, formatted_body).or_else(|| Some(body.to_owned()))
+    spoiler_masked_preview(body, raw_content_formatted_body(content))
+        .or_else(|| Some(body.to_owned()))
+}
+
+/// The formatted body of a raw event `content` object, when it is Matrix HTML.
+pub(crate) fn raw_content_formatted_body(content: &serde_json::Value) -> Option<&str> {
+    (content.get("format").and_then(serde_json::Value::as_str) == Some("org.matrix.custom.html"))
+        .then(|| {
+            content
+                .get("formatted_body")
+                .and_then(serde_json::Value::as_str)
+        })
+        .flatten()
 }
 
 fn mask_spoiler_spans(text: &str, spans: &[TimelineSpoilerSpan]) -> Option<String> {

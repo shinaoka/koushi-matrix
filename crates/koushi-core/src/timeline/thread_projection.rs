@@ -1071,6 +1071,7 @@ pub(super) fn thread_root_item_with_authoritative_aggregate(
 ) -> TimelineItem {
     let mut item = item.clone();
     let summary = item.thread_summary.get_or_insert(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 0,
         unread_count: 0,
         latest_event_id: None,
@@ -1084,6 +1085,7 @@ pub(super) fn thread_root_item_with_authoritative_aggregate(
     summary.latest_sender = aggregate.latest_sender.clone();
     summary.latest_sender_label = aggregate.latest_sender_label.clone();
     summary.latest_body_preview = aggregate.latest_body_preview.clone();
+    summary.latest_preview_formulas = aggregate.latest_preview_formulas.clone();
     summary.latest_timestamp_ms = aggregate.latest_timestamp_ms;
     item
 }
@@ -1120,6 +1122,7 @@ pub(super) async fn load_exact_timeline_event_projection_with_media(
     event_id: &str,
 ) -> Result<(TimelineItem, Option<HydratedRootQuoteMedia>), OperationFailureKind> {
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: key.room_id().to_owned(),
         root_event_id: event_id.to_owned(),
         activity_event_id: event_id.to_owned(),
@@ -1365,6 +1368,12 @@ fn thread_root_projection_activity_from_item(
     };
     let root_event_id = item.thread_root.as_ref()?.trim();
     (!root_event_id.is_empty()).then(|| ThreadRootProjectionActivity {
+        activity_preview_formulas: super::preview_formulas(
+            thread_root_activity_preview(item)
+                .as_deref()
+                .unwrap_or_default(),
+            item.formatted.as_ref().map(|body| body.html.as_str()),
+        ),
         room_id: room_id.to_owned(),
         root_event_id: root_event_id.to_owned(),
         activity_event_id: event_id.clone(),
@@ -1831,6 +1840,15 @@ fn thread_summary_from_loaded_root_raw(raw: &serde_json::Value) -> Option<Thread
     let summary = raw.get("unsigned")?.get("m.relations")?.get("m.thread")?;
     let latest = summary.get("latest_event");
     Some(ThreadSummaryDto {
+        latest_preview_formulas: latest
+            .and_then(|event| event.get("content"))
+            .map(|content| {
+                super::preview_formulas(
+                    &crate::timeline::raw_content_spoiler_preview(content).unwrap_or_default(),
+                    crate::timeline::raw_content_formatted_body(content),
+                )
+            })
+            .unwrap_or_default(),
         reply_count: summary
             .get("count")
             .and_then(serde_json::Value::as_u64)

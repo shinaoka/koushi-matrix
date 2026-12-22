@@ -6,6 +6,7 @@ pub mod poll;
 pub mod schedule;
 pub mod shortcode;
 pub mod sticker;
+mod upload_dialog;
 
 use std::{
     collections::HashMap,
@@ -16,12 +17,10 @@ use std::{
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{
-            InlineToken, Input, InputContent, InputEvent, InputState, Textarea, TextareaState,
-        },
+        input::{InlineToken, InputContent, InputEvent, Textarea, TextareaState},
         menu::{DropdownMenu as _, PopupMenuItem},
         popover::Popover,
         tooltip::Tooltip,
@@ -93,8 +92,11 @@ pub enum Format {
 /// What the composer keeps for one file Core has staged: the caption the user
 /// is typing and the thumbnail it decoded. Everything else is Core's state.
 struct StagedView {
-    caption: Entity<InputState>,
+    caption: Entity<TextareaState>,
     thumb: Thumb,
+    /// The picture is shown in its own size instead of fitted.
+    actual_size: bool,
+    _enter: Subscription,
 }
 
 enum Thumb {
@@ -159,6 +161,9 @@ pub struct Composer {
     staging_pending: usize,
     /// The staged files are on their way out.
     sending_staged: bool,
+    upload_dialog: Option<Entity<upload_dialog::UploadDialog>>,
+    /// The user closed the dialog; Core has yet to let go of the files.
+    upload_dismissed: bool,
     /// The completion list under the caret: mentions, or `:shortcode` emoji
     /// when `completing_emoji`.
     mention: Option<MentionState>,
@@ -264,6 +269,8 @@ impl Composer {
             staged_seq: 0,
             staging_pending: 0,
             sending_staged: false,
+            upload_dialog: None,
+            upload_dismissed: false,
             mention: None,
             completing_emoji: false,
             preview: None,
@@ -789,158 +796,41 @@ impl Composer {
     /// already surround it. Only the marks are inserted, so mentions inside
     /// the selection stay tokens, and every step is an undoable edit.
     pub fn format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_composing(cx) || self.preview.is_some() {
+        if self.preview.is_none() {
+            let input = self.input.clone();
+            self.format_in(&input, format, window, cx);
+        }
+    }
+
+    fn format_in(
+        &mut self,
+        input: &Entity<TextareaState>,
+        format: Format,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if input.read(cx).is_composing() {
             return;
         }
         // One command is one undo step, however many edits it makes.
-        self.input.update(cx, |input, _| input.begin_undo_group());
-        self.apply_format(format, window, cx);
-        self.input.update(cx, |input, _| input.end_undo_group());
+        input.update(cx, |input, _| input.begin_undo_group());
+        apply_format(input, format, window, cx);
+        input.update(cx, |input, _| input.end_undo_group());
+        self.edited(input, window, cx);
     }
 
-    fn apply_format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
-        let (range, text) = {
-            let input = self.input.read(cx);
-            (input.selected_range(), input.value().to_string())
-        };
-        let (start, end) = (range.start.min(range.end), range.start.max(range.end));
-        let selected = &text[start..end];
-        let edit = |this: &mut Self,
-                    at: usize,
-                    text: &str,
-                    window: &mut Window,
-                    cx: &mut Context<Self>| {
-            this.input.update(cx, |input, cx| {
-                input.set_selected_range(at..at, cx);
-                input.insert(text.to_owned(), window, cx);
-            });
-        };
-        let remove = |this: &mut Self,
-                      range: std::ops::Range<usize>,
-                      window: &mut Window,
-                      cx: &mut Context<Self>| {
-            this.input.update(cx, |input, cx| {
-                input.set_selected_range(range, cx);
-                input.replace("", window, cx);
-            });
-        };
-        let select = |this: &mut Self, range: std::ops::Range<usize>, cx: &mut Context<Self>| {
-            this.input
-                .update(cx, |input, cx| input.set_selected_range(range, cx));
-        };
-        match format {
-            Format::Bold | Format::Italic => {
-                let (mark, placeholder) = if format == Format::Bold {
-                    ("**", "bold")
-                } else {
-                    ("_", "italic")
-                };
-                let marks = mark.len();
-                if start == end {
-                    edit(
-                        self,
-                        start,
-                        &format!("{mark}{placeholder}{mark}"),
-                        window,
-                        cx,
-                    );
-                    select(self, start + marks..start + marks + placeholder.len(), cx);
-                } else if start >= marks
-                    && text[..start].ends_with(mark)
-                    && text[end..].starts_with(mark)
-                {
-                    remove(self, end..end + marks, window, cx);
-                    remove(self, start - marks..start, window, cx);
-                    select(self, start - marks..end - marks, cx);
-                } else {
-                    edit(self, end, mark, window, cx);
-                    edit(self, start, mark, window, cx);
-                    select(self, start + marks..end + marks, cx);
-                }
-            }
-            Format::Code if !selected.contains('\n') => {
-                if start == end {
-                    edit(self, start, "`code`", window, cx);
-                    select(self, start + 1..start + 5, cx);
-                } else if start >= 1 && text[..start].ends_with('`') && text[end..].starts_with('`')
-                {
-                    remove(self, end..end + 1, window, cx);
-                    remove(self, start - 1..start, window, cx);
-                    select(self, start - 1..end - 1, cx);
-                } else {
-                    edit(self, end, "`", window, cx);
-                    edit(self, start, "`", window, cx);
-                    select(self, start + 1..end + 1, cx);
-                }
-            }
-            Format::Code => {
-                let longest = selected
-                    .split(|c| c != '`')
-                    .map(str::len)
-                    .max()
-                    .unwrap_or(0);
-                let fence = "`".repeat(3.max(longest + 1));
-                let before = text[..start].chars().next_back();
-                let after = text[end..].chars().next();
-                let lead = if before.is_some_and(|c| c != '\n') {
-                    "\n"
-                } else {
-                    ""
-                };
-                let close = if after.is_some_and(|c| c != '\n') {
-                    "\n"
-                } else {
-                    ""
-                };
-                edit(self, end, &format!("\n{fence}{close}"), window, cx);
-                let opening = format!("{lead}{fence}\n");
-                edit(self, start, &opening, window, cx);
-                select(self, start + opening.len()..end + opening.len(), cx);
-            }
-            Format::Link => {
-                if start == end {
-                    edit(self, start, "[link](https://)", window, cx);
-                    select(self, start + 1..start + 5, cx);
-                } else {
-                    edit(self, end, "](https://)", window, cx);
-                    edit(self, start, "[", window, cx);
-                    let caret = end + 1 + "](https://".len();
-                    select(self, caret..caret, cx);
-                }
-            }
-            Format::Quote | Format::List => {
-                // What the formatter already reads as marked: a bare `>`
-                // is a quote, `- ` and `* ` are list items; spaces only
-                // are skipped (the shipped client's rule).
-                let prefix = if format == Format::Quote { "> " } else { "- " };
-                let marked = |line: &str| {
-                    let line = line.trim_start_matches(' ');
-                    if format == Format::Quote {
-                        line.starts_with('>')
-                    } else {
-                        line.starts_with("- ") || line.starts_with("* ")
-                    }
-                };
-                let mut at = Vec::new();
-                let mut offset = start;
-                for line in selected.split('\n') {
-                    if !marked(line) {
-                        at.push(offset);
-                    }
-                    offset += line.len() + 1;
-                }
-                if start == end {
-                    at = vec![start];
-                }
-                let added = at.len() * prefix.len();
-                for position in at.into_iter().rev() {
-                    edit(self, position, prefix, window, cx);
-                }
-                select(self, start + added.min(prefix.len())..end + added, cx);
-            }
+    /// After a button changed `input`: the message draft is saved, a caption
+    /// is only read when it is sent.
+    fn edited(
+        &mut self,
+        input: &Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if *input == self.input {
+            self.changed(cx);
         }
-        self.changed(cx);
-        self.focus(window, cx);
+        input.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// The HTML Core made for the preview, as the preview pane hands it on.
@@ -1038,17 +928,25 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.preview.is_some() {
-            return;
+        if self.preview.is_none() {
+            let input = self.input.clone();
+            self.insert_emoji_in(&input, pick, window, cx);
         }
+    }
+
+    fn insert_emoji_in(
+        &mut self,
+        input: &Entity<TextareaState>,
+        pick: &PickedEmoji,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = match pick {
             PickedEmoji::Unicode(text) => text.clone(),
             PickedEmoji::Custom { shortcode, .. } => format!(":{shortcode}:"),
         };
-        self.input
-            .update(cx, |input, cx| input.insert(text, window, cx));
-        self.changed(cx);
-        self.focus(window, cx);
+        input.update(cx, |input, cx| input.insert(text, window, cx));
+        self.edited(input, window, cx);
     }
 
     fn mode_is_active(&self) -> bool {
@@ -1065,13 +963,7 @@ impl Composer {
 
     fn can_send(&self, cx: &App) -> bool {
         let has_content = !document::to_document(&self.input.read(cx).content()).is_empty();
-        let staged = self.staged_items(cx);
-        self.send_admitted(cx)
-            && if staged.is_empty() {
-                has_content
-            } else {
-                self.staging_pending == 0 && staged_uploads_are_sendable(&staged)
-            }
+        self.send_admitted(cx) && has_content
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1082,17 +974,13 @@ impl Composer {
             return;
         }
         let document = document::to_document(&self.input.read(cx).content());
-        let staged = !self.staged_items(cx).is_empty();
-        if document.is_empty() && !staged {
+        if document.is_empty() {
             return;
         }
         self.mention = None;
         self.mention_asked = None;
         self.notice = None;
         if let ComposerMode::Edit(item) = &self.mode {
-            if document.is_empty() {
-                return;
-            }
             let TimelineItemId::Event { event_id } = &item.id else {
                 return;
             };
@@ -1113,13 +1001,6 @@ impl Composer {
             let content = self.stashed.take().unwrap_or_else(|| InputContent::new(""));
             self.set_content(content, window, cx);
             cx.notify();
-            return;
-        }
-        if staged && !matches!(self.mode, ComposerMode::Edit(_)) {
-            // Enter again while the files go out must not send them twice.
-            if !self.sending_staged {
-                self.submit_staged(document, window, cx);
-            }
             return;
         }
         let in_reply_to = match &self.mode {
@@ -1224,25 +1105,44 @@ impl Composer {
     /// for each new file, a thumbnail asked for once a picture is prepared, and
     /// nothing for files that are gone.
     fn sync_staged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_staged_views(window, cx);
+        self.sync_upload_dialog(window, cx);
+    }
+
+    fn sync_staged_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.staged_items(cx);
         self.staged
             .retain(|id, _| items.iter().any(|item| &item.staged_id == id));
         for item in &items {
             if !self.staged.contains_key(&item.staged_id) {
                 let caption = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder(tf(
-                        "upload.captionForFile",
-                        &[("filename", item.filename.as_str())],
-                    ))
+                    TextareaState::new(window, cx)
+                        .auto_grow(2, 5)
+                        .submit_on_enter(true)
+                        .placeholder(tf(
+                            "upload.captionForFile",
+                            &[("filename", item.filename.as_str())],
+                        ))
                 });
-                if let Some(text) = item.caption.as_ref().map(|c| c.plain_body()) {
-                    caption.update(cx, |input, cx| input.set_value(text, window, cx));
+                if let Some(document) = &item.caption {
+                    let content = document::to_content(document);
+                    caption.update(cx, |input, cx| input.set_value(content, window, cx));
                 }
+                let enter = cx.subscribe_in(&caption, window, |this, input, event, window, cx| {
+                    // Enter that confirms an IME candidate must never send.
+                    if let InputEvent::PressEnter { shift: false, .. } = event
+                        && !input.update(cx, |input, _| input.is_composing())
+                    {
+                        this.send_attachments(window, cx);
+                    }
+                });
                 self.staged.insert(
                     item.staged_id.clone(),
                     StagedView {
                         caption,
                         thumb: Thumb::None,
+                        actual_size: false,
+                        _enter: enter,
                     },
                 );
             }
@@ -1305,67 +1205,45 @@ impl Composer {
         }
     }
 
-    /// Sends the staged files. The text in the input stays where it is, unless
-    /// Core used it as the caption of a single file.
-    fn submit_staged(
-        &mut self,
-        document: ComposerDocument,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Sends the staged files with their captions. The text in the message
+    /// input is a message of its own and stays where it is.
+    fn submit_staged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ensure_lease() {
             self.notice = Some(t("timeline.notSent"));
             cx.notify();
             return;
         }
-        let items = self.staged_items(cx);
-        let captions: Vec<(String, Option<ComposerDocument>)> = items
+        let captions: Vec<(String, Option<ComposerDocument>)> = self
+            .staged_items(cx)
             .iter()
             .map(|item| {
-                let text = self
+                let caption = self
                     .staged
                     .get(&item.staged_id)
-                    .map(|view| view.caption.read(cx).value().to_string())
-                    .unwrap_or_default();
-                let caption =
-                    (!text.trim().is_empty()).then(|| ComposerDocument::from_plain_text(&text));
+                    .map(|view| document::to_document(&view.caption.read(cx).content()))
+                    .filter(|caption| !caption.is_empty());
                 (item.staged_id.clone(), caption)
             })
             .collect();
-        let draft = (!document.is_empty()).then_some(document);
         let Some(lease) = self.lease.as_ref() else {
             return;
         };
-        let sent_text = self.input.read(cx).value().to_string();
-        let done = lease.send_staged(draft, captions);
+        let done = lease.send_staged(None, captions);
         self.sending_staged = true;
-        self.stop_typing(cx);
         self.notice = None;
         cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 this.sending_staged = false;
-                match result {
-                    Ok(Ok(true)) => {
-                        // Core used the text as the caption. What was typed
-                        // while the files went out stays in the box.
-                        let now = this.input.read(cx).value().to_string();
-                        let rest = after_sent(&now, &sent_text).to_owned();
-                        this.unsaved = Some(ComposerDocument::from_plain_text(&rest));
-                        this.flush_draft(cx);
-                        this.set_content(InputContent::new(rest), window, cx);
-                    }
-                    Ok(Ok(false)) => this.flush_draft(cx),
-                    _ => {
-                        this.flush_draft(cx);
-                        // The files are still staged: nothing is lost, the
-                        // user can try again.
-                        this.notice = Some(t("timeline.notSent"));
-                    }
+                this.flush_draft(cx);
+                if !matches!(result, Ok(Ok(_))) {
+                    // The files are still staged: nothing is lost, the user
+                    // can try again.
+                    this.notice = Some(t("timeline.notSent"));
                 }
+                cx.notify();
             })
             .ok();
-            this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
         cx.notify();
@@ -1441,6 +1319,9 @@ impl Composer {
             total += size;
             self.staged_seq += 1;
             accepted.push((format!("gpui-{}", self.staged_seq), path));
+        }
+        if !accepted.is_empty() {
+            self.upload_dismissed = false;
         }
         if !accepted.is_empty() && !self.target_open(cx) {
             // Core would refuse: its staging works on the room that is open.
@@ -1619,10 +1500,15 @@ impl Composer {
             .next()
             .unwrap_or_default()
             .to_owned();
+        let formulas = koushi_gpui_bridge::preview_formulas(
+            &first_line,
+            item.formatted.as_ref().map(|body| body.html.as_str()),
+        );
         let snippet = match who {
             Some(who) if !who.is_empty() => format!("{who}: {first_line}"),
-            _ => first_line,
+            _ => first_line.clone(),
         };
+        let formulas = crate::preview::shifted(&formulas, snippet.len() - first_line.len());
         let cancel_label = if matches!(self.mode, ComposerMode::Edit(_)) {
             t("action.cancel")
         } else {
@@ -1656,13 +1542,12 @@ impl Composer {
                                 .truncate()
                                 .child(title),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .truncate()
-                                .child(snippet),
-                        ),
+                        .child(crate::preview::line(
+                            &snippet,
+                            &formulas,
+                            12.,
+                            theme.muted_foreground,
+                        )),
                 )
                 .child(
                     Button::new("cancel-mode")
@@ -1676,318 +1561,12 @@ impl Composer {
         )
     }
 
-    /// The files staged for sending: a card for each, with its thumbnail,
-    /// caption, size choice and a way to take it out, then a way to drop all.
-    fn attachment_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let items = self.staged_items(cx);
-        if items.is_empty() && self.staging_pending == 0 {
-            return None;
-        }
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let cards: Vec<AnyElement> = items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| self.staged_card(index, item, cx))
-            .collect();
-        let preparing = self.staging_pending > 0;
-        Some(
-            v_flex()
-                .id("staged-uploads")
-                .w_full()
-                .gap_1()
-                .child(
-                    v_flex()
-                        .id("staged-list")
-                        .w_full()
-                        .max_h(rems(14.))
-                        .overflow_y_scroll()
-                        .gap_1()
-                        .children(cards),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            crate::ui::label(if preparing {
-                                t("upload.preparing")
-                            } else {
-                                SharedString::default()
-                            })
-                            .text_xs()
-                            .text_color(muted),
-                        )
-                        .child(
-                            Button::new("staged-clear")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Delete)
-                                .label(t("upload.clear"))
-                                .on_click(cx.listener(|this, _, _, cx| this.clear_staged(cx))),
-                        ),
-                )
-                .px(px(10.))
-                .mt_2()
-                .into_any_element(),
-        )
-    }
-
-    fn staged_card(
-        &self,
-        index: usize,
-        item: &StagedUploadItem,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, danger) = (theme.border, theme.muted_foreground, theme.danger);
-        let id = item.staged_id.clone();
-        let view = self.staged.get(&id);
-        let thumb: AnyElement = match view.map(|v| &v.thumb) {
-            Some(Thumb::Ready(image)) => img(ImageSource::Render(image.clone()))
-                .size(px(40.))
-                .flex_none()
-                .rounded_md()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            _ => div()
-                .size(px(40.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(IconName::File).size_5().text_color(muted))
-                .into_any_element(),
-        };
-        let remove_id = id.clone();
-        let top = crate::ui::list_row(("staged-row", index), false, cx)
-            .child(thumb)
-            .child(crate::ui::label(item.filename.clone()))
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(crate::format::size(item.byte_count)),
-            )
-            .child(
-                Button::new(("remove-attachment", index))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Close)
-                    .tooltip(t("composer.removeAttachment"))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.remove_staged(&remove_id, cx)),
-                    ),
-            );
-        let status: Option<AnyElement> = match &item.preparation {
-            StagedUploadPreparation::Preparing => Some(
-                crate::ui::label(t("upload.preparing"))
-                    .text_xs()
-                    .text_color(muted)
-                    .into_any_element(),
-            ),
-            StagedUploadPreparation::Ready {
-                pending: Some(_), ..
-            } => Some(
-                crate::ui::label(t("upload.recompressing"))
-                    .text_xs()
-                    .text_color(muted)
-                    .into_any_element(),
-            ),
-            StagedUploadPreparation::Failed {
-                failure_kind,
-                can_use_original,
-            } => {
-                let reason = match failure_kind {
-                    MediaPreparationFailureKind::Empty => "upload.preparationFailure.empty",
-                    MediaPreparationFailureKind::Unsupported => {
-                        "upload.preparationFailure.unsupported"
-                    }
-                    MediaPreparationFailureKind::Decode => "upload.preparationFailure.decode",
-                    MediaPreparationFailureKind::Encode => "upload.preparationFailure.encode",
-                    MediaPreparationFailureKind::MissingPreparedBytes => {
-                        "upload.preparationFailure.missingPreparedBytes"
-                    }
-                };
-                let (retry_id, original_id, can_use_original) =
-                    (id.clone(), id.clone(), *can_use_original);
-                Some(
-                    h_flex()
-                        .w_full()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            crate::ui::label(format!(
-                                "{} {}",
-                                t("upload.preparationFailed"),
-                                t(reason)
-                            ))
-                            .text_xs()
-                            .text_color(danger),
-                        )
-                        .child(
-                            Button::new(("staged-retry", index))
-                                .ghost()
-                                .xsmall()
-                                .label(t("upload.retryPreparation"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.with_staging(cx, |drafts, target| {
-                                        drafts.retry_staged(target, retry_id.clone())
-                                    })
-                                })),
-                        )
-                        .when(can_use_original, |row| {
-                            row.child(
-                                Button::new(("staged-original", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(t("upload.useOriginal"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.with_staging(cx, |drafts, target| {
-                                            drafts.use_original_staged(target, original_id.clone())
-                                        })
-                                    })),
-                            )
-                        })
-                        .into_any_element(),
-                )
-            }
-            _ => None,
-        };
-        let caption = view.map(|v| Input::new(&v.caption).into_any_element());
-        let choice = self.compression_choice_row(index, item, cx);
-        v_flex()
-            .id(("staged", index))
-            .w_full()
-            .flex_none()
-            .gap_1()
-            .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(border)
-            .child(top)
-            .children(status)
-            .children(caption)
-            .children(choice)
-            .into_any_element()
-    }
-
     /// Runs `call` with the bridge's draft handle and this composer's target.
     fn with_staging(&mut self, cx: &mut Context<Self>, call: impl FnOnce(&Drafts, ComposerTarget)) {
         if let (Some(drafts), Some(target)) = (&self.drafts, &self.target) {
             call(drafts, target.clone());
         }
         cx.notify();
-    }
-
-    /// Size and format an image is uploaded in, and what comes out of it. Core
-    /// owns the selection and prepares each pair when it is first asked for.
-    fn compression_choice_row(
-        &self,
-        index: usize,
-        item: &StagedUploadItem,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let StagedUploadPreparation::Ready {
-            variants, selected, ..
-        } = &item.preparation
-        else {
-            return None;
-        };
-        if !matches!(item.kind, StagedUploadKind::Image { .. }) {
-            return None;
-        }
-        let selected = *selected;
-        let group = |name: &'static str| {
-            h_flex()
-                .flex_none()
-                .gap_0p5()
-                .items_center()
-                .child(crate::ui::muted(t(name), cx).pr_1())
-        };
-        let option = |id: &'static str,
-                      n: usize,
-                      label: &'static str,
-                      chosen: bool,
-                      selection: StagedUploadOutputSelection| {
-            let staged_id = item.staged_id.clone();
-            Button::new((id, index * 8 + n))
-                .ghost()
-                .xsmall()
-                .selected(chosen)
-                .label(t(label))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if chosen {
-                        return;
-                    }
-                    this.with_staging(cx, |drafts, target| {
-                        drafts.select_staged_output(target, staged_id.clone(), selection)
-                    })
-                }))
-        };
-        let row = h_flex()
-            .id(("staged-choice", index))
-            .w_full()
-            .flex_none()
-            .flex_wrap()
-            .gap_x_3()
-            .gap_y_1()
-            .items_center();
-        let row = if item.mime_type == "image/gif" {
-            row.child(crate::ui::muted(t("upload.gifAnimationPreserved"), cx))
-        } else {
-            type F = StagedUploadFormatChoice;
-            type R = StagedUploadResizeChoice;
-            let sizes = [
-                (R::Original, "upload.resizeOriginal"),
-                (R::Half, "upload.resizeHalf"),
-                (R::Quarter, "upload.resizeQuarter"),
-                (R::Eighth, "upload.resizeEighth"),
-            ];
-            let formats = [
-                (F::Keep, "upload.formatKeep"),
-                (F::Webp, "upload.formatWebp"),
-                (F::Jpeg, "upload.formatJpeg"),
-                (F::Png, "upload.formatPng"),
-            ];
-            row.child(
-                group("upload.resizeChoice").children(sizes.into_iter().enumerate().map(
-                    |(n, (resize, label))| {
-                        let chosen = selected.resize == resize;
-                        let to = StagedUploadOutputSelection { resize, ..selected };
-                        option("staged-resize", n, label, chosen, to)
-                    },
-                )),
-            )
-            .child(group("upload.formatChoice").children(
-                formats.into_iter().enumerate().map(|(n, (format, label))| {
-                    let chosen = selected.format == format;
-                    let to = StagedUploadOutputSelection { format, ..selected };
-                    option("staged-format", n, label, chosen, to)
-                }),
-            ))
-        };
-        let result = variants
-            .iter()
-            .find(|v| v.resize == selected.resize && v.format_choice == selected.format)
-            .map(|v| {
-                let mut parts = Vec::new();
-                if let (Some(w), Some(h)) = (v.width, v.height) {
-                    parts.push(format!("{w} × {h}"));
-                }
-                parts.push(crate::format::size(v.byte_count));
-                if v.savings_percent > 0 {
-                    let percent = v.savings_percent.to_string();
-                    parts.push(tf("upload.savings", &[("percent", percent.as_str())]).to_string());
-                }
-                parts.join(" · ")
-            });
-        Some(
-            row.children(result.map(|text| crate::ui::muted(text, cx)))
-                .into_any_element(),
-        )
     }
 
     fn suggestion_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2032,9 +1611,189 @@ impl Composer {
     }
 }
 
-/// What of `now` was typed after `sent` went out.
-fn after_sent<'a>(now: &'a str, sent: &str) -> &'a str {
-    now.strip_prefix(sent).unwrap_or(now)
+/// The id of a control that every input has: the message's is 0.
+fn numbered(id: &'static str, n: usize) -> ElementId {
+    if n == 0 { id.into() } else { (id, n).into() }
+}
+
+/// One labelled button of the tool bar.
+fn tool_chip(
+    id: impl Into<ElementId>,
+    role: Role,
+    label: SharedString,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let brand_weak: Hsla = rgb(crate::theme::tokens(cx).brand_weak).into();
+    let on_colour = cx.theme().primary;
+    let (fg, border) = if on {
+        (on_colour, on_colour)
+    } else {
+        (cx.theme().muted_foreground, cx.theme().border)
+    };
+    let back = if on {
+        brand_weak
+    } else {
+        cx.theme().background
+    };
+    h_flex()
+        .id(id)
+        .role(role)
+        .aria_label(label)
+        .focusable()
+        .flex_none()
+        .h(px(28.))
+        .px_2()
+        .gap(px(6.))
+        .items_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border)
+        .bg(back)
+        .text_color(fg)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .cursor_pointer()
+        .hover(move |d| d.border_color(on_colour))
+}
+
+/// The edits of one formatting command.
+fn apply_format(input: &Entity<TextareaState>, format: Format, window: &mut Window, cx: &mut App) {
+    let (range, text) = {
+        let input = input.read(cx);
+        (input.selected_range(), input.value().to_string())
+    };
+    let (start, end) = (range.start.min(range.end), range.start.max(range.end));
+    let selected = &text[start..end];
+    let edit =
+        |this: &Entity<TextareaState>, at: usize, text: &str, window: &mut Window, cx: &mut App| {
+            this.update(cx, |input, cx| {
+                input.set_selected_range(at..at, cx);
+                input.insert(text.to_owned(), window, cx);
+            });
+        };
+    let remove = |this: &Entity<TextareaState>,
+                  range: std::ops::Range<usize>,
+                  window: &mut Window,
+                  cx: &mut App| {
+        this.update(cx, |input, cx| {
+            input.set_selected_range(range, cx);
+            input.replace("", window, cx);
+        });
+    };
+    let select = |this: &Entity<TextareaState>, range: std::ops::Range<usize>, cx: &mut App| {
+        this.update(cx, |input, cx| input.set_selected_range(range, cx));
+    };
+    match format {
+        Format::Bold | Format::Italic => {
+            let (mark, placeholder) = if format == Format::Bold {
+                ("**", "bold")
+            } else {
+                ("_", "italic")
+            };
+            let marks = mark.len();
+            if start == end {
+                edit(
+                    input,
+                    start,
+                    &format!("{mark}{placeholder}{mark}"),
+                    window,
+                    cx,
+                );
+                select(input, start + marks..start + marks + placeholder.len(), cx);
+            } else if start >= marks
+                && text[..start].ends_with(mark)
+                && text[end..].starts_with(mark)
+            {
+                remove(input, end..end + marks, window, cx);
+                remove(input, start - marks..start, window, cx);
+                select(input, start - marks..end - marks, cx);
+            } else {
+                edit(input, end, mark, window, cx);
+                edit(input, start, mark, window, cx);
+                select(input, start + marks..end + marks, cx);
+            }
+        }
+        Format::Code if !selected.contains('\n') => {
+            if start == end {
+                edit(input, start, "`code`", window, cx);
+                select(input, start + 1..start + 5, cx);
+            } else if start >= 1 && text[..start].ends_with('`') && text[end..].starts_with('`') {
+                remove(input, end..end + 1, window, cx);
+                remove(input, start - 1..start, window, cx);
+                select(input, start - 1..end - 1, cx);
+            } else {
+                edit(input, end, "`", window, cx);
+                edit(input, start, "`", window, cx);
+                select(input, start + 1..end + 1, cx);
+            }
+        }
+        Format::Code => {
+            let longest = selected
+                .split(|c| c != '`')
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            let fence = "`".repeat(3.max(longest + 1));
+            let before = text[..start].chars().next_back();
+            let after = text[end..].chars().next();
+            let lead = if before.is_some_and(|c| c != '\n') {
+                "\n"
+            } else {
+                ""
+            };
+            let close = if after.is_some_and(|c| c != '\n') {
+                "\n"
+            } else {
+                ""
+            };
+            edit(input, end, &format!("\n{fence}{close}"), window, cx);
+            let opening = format!("{lead}{fence}\n");
+            edit(input, start, &opening, window, cx);
+            select(input, start + opening.len()..end + opening.len(), cx);
+        }
+        Format::Link => {
+            if start == end {
+                edit(input, start, "[link](https://)", window, cx);
+                select(input, start + 1..start + 5, cx);
+            } else {
+                edit(input, end, "](https://)", window, cx);
+                edit(input, start, "[", window, cx);
+                let caret = end + 1 + "](https://".len();
+                select(input, caret..caret, cx);
+            }
+        }
+        Format::Quote | Format::List => {
+            // What the formatter already reads as marked: a bare `>`
+            // is a quote, `- ` and `* ` are list items; spaces only
+            // are skipped (the shipped client's rule).
+            let prefix = if format == Format::Quote { "> " } else { "- " };
+            let marked = |line: &str| {
+                let line = line.trim_start_matches(' ');
+                if format == Format::Quote {
+                    line.starts_with('>')
+                } else {
+                    line.starts_with("- ") || line.starts_with("* ")
+                }
+            };
+            let mut at = Vec::new();
+            let mut offset = start;
+            for line in selected.split('\n') {
+                if !marked(line) {
+                    at.push(offset);
+                }
+                offset += line.len() + 1;
+            }
+            if start == end {
+                at = vec![start];
+            }
+            let added = at.len() * prefix.len();
+            for position in at.into_iter().rev() {
+                edit(input, position, prefix, window, cx);
+            }
+            select(input, start + added.min(prefix.len())..end + added, cx);
+        }
+    }
 }
 
 impl Drop for Composer {
@@ -2259,25 +2018,125 @@ impl Composer {
             .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
     }
 
-    /// Bold, italic, link, list, quote, code; the sender; Math; Preview.
-    fn tools_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let previewing = self.preview.is_some();
-        let math = self.math_on(cx);
-        let theme = cx.theme().clone();
-        let faint = crate::theme::tokens(cx).faint;
-        let brand_weak: Hsla = rgb(crate::theme::tokens(cx).brand_weak).into();
-        let format_button = |id: &'static str,
-                             path: &'static str,
-                             label: &'static str,
-                             format: Format,
-                             cx: &mut Context<Self>| {
-            Button::new(id)
+    /// Bold, italic, link, list, quote, code, for the `n`th input.
+    fn format_buttons(
+        &self,
+        n: usize,
+        input: &Entity<TextareaState>,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<Button> {
+        [
+            (
+                "format-bold",
+                "icons/bold.svg",
+                "composer.bold",
+                Format::Bold,
+            ),
+            (
+                "format-italic",
+                "icons/italic.svg",
+                "composer.italic",
+                Format::Italic,
+            ),
+            (
+                "format-link",
+                "icons/link-2.svg",
+                "composer.link",
+                Format::Link,
+            ),
+            (
+                "format-list",
+                "icons/list.svg",
+                "composer.list",
+                Format::List,
+            ),
+            (
+                "format-quote",
+                "icons/text-quote.svg",
+                "composer.quote",
+                Format::Quote,
+            ),
+            (
+                "format-code",
+                "icons/code-xml.svg",
+                "composer.code",
+                Format::Code,
+            ),
+        ]
+        .map(|(id, path, label, format)| {
+            let input = input.clone();
+            Button::new(numbered(id, n))
                 .ghost()
                 .icon(Icon::empty().path(path))
                 .tooltip(t(label))
-                .disabled(previewing)
-                .on_click(cx.listener(move |this, _, window, cx| this.format(format, window, cx)))
+                .disabled(disabled)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.format_in(&input, format, window, cx)
+                }))
+        })
+        .into()
+    }
+
+    fn math_chip(&self, id: impl Into<ElementId>, cx: &mut Context<Self>) -> AnyElement {
+        let math = self.math_on(cx);
+        let theme = cx.theme().clone();
+        let brand_weak: Hsla = rgb(crate::theme::tokens(cx).brand_weak).into();
+        // The switch: a 26x15 track with a 9pt thumb that moves 11pt.
+        let track = {
+            let on_colour = theme.primary;
+            div()
+                .relative()
+                .flex_none()
+                .w(px(26.))
+                .h(px(15.))
+                .rounded_full()
+                .border_1()
+                .border_color(if math { on_colour } else { theme.border })
+                .bg(if math { brand_weak } else { theme.muted })
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .left(px(if math { 13. } else { 2. }))
+                        .size(px(9.))
+                        .rounded_full()
+                        .bg(if math {
+                            on_colour
+                        } else {
+                            theme.muted_foreground
+                        }),
+                )
         };
+        let math_label = if math {
+            t("composer.mathModeOn")
+        } else {
+            t("composer.mathModeOff")
+        };
+        tool_chip(id, Role::Switch, math_label.clone(), math, cx)
+            .ml_auto()
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.set_math(!math, cx);
+                }
+            }))
+            .tooltip({
+                let label = math_label.clone();
+                move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+            })
+            .child(Icon::empty().path("icons/sigma.svg").size_4())
+            .child(t("composer.mathMode"))
+            .child(track)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_math(!math, cx)))
+            .test_support()
+            .into_any_element()
+    }
+
+    /// Bold, italic, link, list, quote, code; the sender; Math; Preview.
+    fn tools_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let previewing = self.preview.is_some();
+        let theme = cx.theme().clone();
+        let faint = crate::theme::tokens(cx).faint;
         let sender = (crate::accounts::signed_in(cx) > 1)
             .then(|| {
                 let state = self.store.read(cx).state();
@@ -2305,86 +2164,7 @@ impl Composer {
                     .child(div().size(px(8.)).flex_none().rounded_full().bg(dot))
                     .child(div().min_w_0().truncate().child(user_id))
             });
-        // The switch: a 26x15 track with a 9pt thumb that moves 11pt.
-        let track = {
-            let on_colour = theme.primary;
-            div()
-                .relative()
-                .flex_none()
-                .w(px(26.))
-                .h(px(15.))
-                .rounded_full()
-                .border_1()
-                .border_color(if math { on_colour } else { theme.border })
-                .bg(if math { brand_weak } else { theme.muted })
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(2.))
-                        .left(px(if math { 13. } else { 2. }))
-                        .size(px(9.))
-                        .rounded_full()
-                        .bg(if math {
-                            on_colour
-                        } else {
-                            theme.muted_foreground
-                        }),
-                )
-        };
-        let chip = |id: &'static str, role: Role, label: SharedString, on: bool, cx: &App| {
-            let on_colour = cx.theme().primary;
-            let (fg, border) = if on {
-                (on_colour, on_colour)
-            } else {
-                (cx.theme().muted_foreground, cx.theme().border)
-            };
-            let back = if on {
-                brand_weak
-            } else {
-                cx.theme().background
-            };
-            h_flex()
-                .id(id)
-                .test_support()
-                .role(role)
-                .aria_label(label)
-                .focusable()
-                .flex_none()
-                .h(px(28.))
-                .px_2()
-                .gap(px(6.))
-                .items_center()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .bg(back)
-                .text_color(fg)
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .cursor_pointer()
-                .hover(move |d| d.border_color(on_colour))
-        };
-        let math_label = if math {
-            t("composer.mathModeOn")
-        } else {
-            t("composer.mathModeOff")
-        };
-        let math_chip = chip("composer-math", Role::Switch, math_label.clone(), math, cx)
-            .ml_auto()
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.set_math(!math, cx);
-                }
-            }))
-            .tooltip({
-                let label = math_label.clone();
-                move |window, cx| Tooltip::new(label.clone()).build(window, cx)
-            })
-            .child(Icon::empty().path("icons/sigma.svg").size_4())
-            .child(t("composer.mathMode"))
-            .child(track)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_math(!math, cx)));
-        let preview_chip = chip(
+        let preview_chip = tool_chip(
             "composer-preview-toggle",
             Role::Button,
             t("composer.preview"),
@@ -2398,7 +2178,8 @@ impl Composer {
         }))
         .child(Icon::new(IconName::Eye).size_4())
         .child(t("composer.preview"))
-        .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
+        .test_support();
         h_flex()
             .id("composer-tools")
             .w_full()
@@ -2411,50 +2192,9 @@ impl Composer {
             .border_color(theme.border)
             .bg(theme.muted)
             .text_color(rgb(faint))
-            .child(format_button(
-                "format-bold",
-                "icons/bold.svg",
-                "composer.bold",
-                Format::Bold,
-                cx,
-            ))
-            .child(format_button(
-                "format-italic",
-                "icons/italic.svg",
-                "composer.italic",
-                Format::Italic,
-                cx,
-            ))
-            .child(format_button(
-                "format-link",
-                "icons/link-2.svg",
-                "composer.link",
-                Format::Link,
-                cx,
-            ))
-            .child(format_button(
-                "format-list",
-                "icons/list.svg",
-                "composer.list",
-                Format::List,
-                cx,
-            ))
-            .child(format_button(
-                "format-quote",
-                "icons/text-quote.svg",
-                "composer.quote",
-                Format::Quote,
-                cx,
-            ))
-            .child(format_button(
-                "format-code",
-                "icons/code-xml.svg",
-                "composer.code",
-                Format::Code,
-                cx,
-            ))
+            .children(self.format_buttons(0, &self.input, previewing, cx))
             .children(sender)
-            .child(math_chip)
+            .child(self.math_chip("composer-math", cx))
             .child(preview_chip)
             .into_any_element()
     }
@@ -2502,24 +2242,33 @@ impl Composer {
             .into_any_element()
     }
 
-    fn emoji_button(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn emoji_button(
+        &self,
+        n: usize,
+        input: &Entity<TextareaState>,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let store = self.store.clone();
         let weak = cx.weak_entity();
-        Popover::new("emoji-popover")
+        let input = input.clone();
+        Popover::new(numbered("emoji-popover", n))
             .anchor(Anchor::BottomLeft)
             .trigger(
-                Button::new("emoji")
+                Button::new(numbered("emoji", n))
                     .ghost()
                     .icon(Icon::empty().path("icons/face-slightly-smiling.svg"))
-                    .disabled(self.preview.is_some())
+                    .disabled(disabled)
                     .tooltip(t("composer.emoji")),
             )
             .content(move |_, _, cx| {
                 let popover = cx.entity();
-                let weak = weak.clone();
+                let (weak, input) = (weak.clone(), input.clone());
                 emoji_picker("emoji-picker", store.clone(), move |pick, window, cx| {
-                    weak.update(cx, |this, cx| this.insert_emoji(&pick, window, cx))
-                        .ok();
+                    weak.update(cx, |this, cx| {
+                        this.insert_emoji_in(&input, &pick, window, cx)
+                    })
+                    .ok();
                     popover.update(cx, |state, cx| state.dismiss(window, cx));
                 })
             })
@@ -2688,7 +2437,7 @@ impl Composer {
                 cx,
                 Self::insert_mention_trigger,
             ))
-            .child(self.emoji_button(cx))
+            .child(self.emoji_button(0, &self.input, previewing, cx))
             .when(!editing, |row| row.child(self.schedule_button(cx)))
             .when(!editing && stickers, |row| {
                 row.child(Self::icon_button(
@@ -2730,7 +2479,8 @@ impl Render for Composer {
         let (danger, muted) = (cx.theme().danger, cx.theme().muted_foreground);
         let weak = cx.weak_entity();
         let mode_bar = self.mode_bar(cx);
-        let attachments = self.attachment_row(cx);
+        let preparing = (self.staging_pending > 0 && self.upload_dialog.is_none())
+            .then(|| crate::ui::muted(t("upload.preparing"), cx).px_3().pt_2());
         let suggestions = self.suggestion_list(cx);
         let editing = self.editing();
         let polls = admitted && matches!(self.key.kind, TimelineKind::Room { .. }) && !editing;
@@ -2815,22 +2565,10 @@ impl Render for Composer {
                     }))
                     .children(mode_bar)
                     .child(tools)
-                    .children(attachments)
+                    .children(preparing)
                     .child(editor)
                     .children(emoji_chips)
                     .child(footer),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::after_sent;
-
-    #[core::prelude::v1::test]
-    fn text_typed_during_an_upload_is_kept() {
-        assert_eq!(after_sent("caption", "caption"), "");
-        assert_eq!(after_sent("caption and more", "caption"), " and more");
-        assert_eq!(after_sent("something else", "caption"), "something else");
     }
 }

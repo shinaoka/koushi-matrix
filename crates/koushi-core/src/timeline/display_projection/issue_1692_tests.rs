@@ -48,6 +48,7 @@ fn context() -> DisplayProjectionContext {
             unread: 0,
 
             aggregate: AuthoritativeThreadAggregate {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 2,
                 latest_event_id: Some("$t2".to_owned()),
                 latest_sender: Some("@other:test".to_owned()),

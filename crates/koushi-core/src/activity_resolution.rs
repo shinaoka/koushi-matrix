@@ -173,6 +173,10 @@ pub(crate) fn activity_row(item: &MatrixTimelineItem) -> ActivityRow {
         false,
         false,
     );
+    row.preview_formulas = crate::timeline::preview_formulas(
+        row.preview.as_deref().unwrap_or_default(),
+        item.formatted_body.as_deref(),
+    );
     row.thread_root_event_id = item.thread_root.clone();
     row
 }
@@ -197,6 +201,22 @@ mod tests {
             activity_row(&plain).preview.as_deref(),
             Some("Winner: █████.")
         );
+    }
+
+    #[test]
+    fn resolved_activity_row_says_where_its_formula_is() {
+        let mut message = item("$formula", 30);
+        message.body = "for $5: $A$".to_owned();
+        message.formatted_body =
+            Some(r#"for $5: <span data-mx-maths="A"><code>A</code></span>"#.to_owned());
+        let row = activity_row(&message);
+        assert_eq!(row.preview.as_deref(), Some("for $5: $A$"));
+        let found: Vec<_> = row
+            .preview_formulas
+            .iter()
+            .map(|formula| (formula.range.clone(), formula.tex.as_str()))
+            .collect();
+        assert_eq!(found, [(8..11, "A")]);
     }
 
     fn item(event_id: &str, timestamp_ms: u64) -> MatrixTimelineItem {

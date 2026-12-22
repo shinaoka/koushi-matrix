@@ -52,6 +52,8 @@ fn session() -> SessionState {
 
 fn thread_item() -> ThreadsListItem {
     ThreadsListItem {
+        root_preview_formulas: Vec::new(),
+        latest_preview_formulas: Vec::new(),
         room_id: PRIVATE_ROOM.to_owned(),
         root_event_id: PRIVATE_ROOT.to_owned(),
         root_sender: PRIVATE_USER.to_owned(),

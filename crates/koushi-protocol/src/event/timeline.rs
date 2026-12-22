@@ -1489,6 +1489,9 @@ pub struct ThreadSummaryDto {
     #[serde(default)]
     pub latest_sender_label: Option<String>,
     pub latest_body_preview: Option<String>,
+    /// The formulas `latest_body_preview` shows as text; never serialized.
+    #[serde(skip)]
+    pub latest_preview_formulas: Vec<koushi_state::PreviewFormula>,
     pub latest_timestamp_ms: Option<u64>,
     /// #1259: replies posted since this client last read the thread, derived from the
     /// bundled summary's `reply_count` and a session-scoped read marker. `0` when the
