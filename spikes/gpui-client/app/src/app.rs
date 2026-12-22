@@ -7,6 +7,7 @@ use gpui_kit::{
         WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
+        input::Escape,
         spinner::Spinner,
         v_flex,
     },
@@ -511,6 +512,7 @@ impl KoushiApp {
         let (panel, view) = self.panel.as_ref()?;
         Some(
             v_flex()
+                .on_action(cx.listener(|this, _: &Escape, _, cx| this.close_panel(cx)))
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -534,6 +536,15 @@ impl KoushiApp {
                 )
                 .child(v_flex().flex_1().min_h_0().w_full().child(view.clone())),
         )
+    }
+
+    /// The message box of the open room.
+    pub fn room_composer(&self) -> Option<&Entity<Composer>> {
+        self.room.as_ref().map(|pane| &pane.composer)
+    }
+
+    pub fn panel_open(&self) -> bool {
+        self.panel.is_some()
     }
 
     fn thread_shown(&self, cx: &App) -> bool {
@@ -604,10 +615,13 @@ impl KoushiApp {
             .into_iter()
             .flatten()
             .any(|pane| pane.composer.read(cx).input_focused(window, cx));
+        // Any other field keeps its keys too: they may be part of an IME
+        // composition, and its text must never end up in a message. An Escape
+        // it has no use for comes back through `panel_pane`.
+        if in_composer || window.has_focused_input(cx) {
+            return false;
+        }
         if keystroke.key == "escape" && !(m.shift || m.control || m.alt || m.platform) {
-            if in_composer {
-                return false;
-            }
             if self.panel.is_some() {
                 self.close_panel(cx);
                 return true;
@@ -624,8 +638,7 @@ impl KoushiApp {
         let focused = window.focused(cx).is_some();
         let printable =
             text.chars().next().is_some_and(|c| !c.is_control()) && !(text == " " && focused);
-        if in_composer
-            || !printable
+        if !printable
             || m.control
             || m.platform
             || m.alt
