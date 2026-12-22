@@ -747,11 +747,7 @@ async fn sso_session_reports_forbidden_when_server_asks_for_a_password() {
 async fn sso_session_reports_unsupported_for_an_sso_only_challenge() {
     let (handle, mut action_rx) = sso_sign_out_ready_actor(&["SSOONLYBARE1"]).await;
     for attempt in 1..=2 {
-        assert!(
-            handle
-                .send(sign_out_command(&["SSOONLYBARE1"], None))
-                .await
-        );
+        assert!(handle.send(sign_out_command(&["SSOONLYBARE1"], None)).await);
         let outcome = next_account_management_outcome(&mut action_rx).await;
         assert!(
             sign_out_failed(koushi_state::AuthFailureKind::Unsupported)(&outcome),

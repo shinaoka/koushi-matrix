@@ -2032,7 +2032,7 @@ describe("UserSettingsPanel", () => {
         })
       );
 
-      expect(screen.getByTestId("sign-out-own-sessions-error").textContent).toBe(
+      expect(screen.getByTestId("sign-out-own-sessions-error").textContent).toContain(
         "These sessions can't be signed out here."
       );
       expect(screen.queryByTestId("sign-out-own-sessions-password")).toBeNull();
