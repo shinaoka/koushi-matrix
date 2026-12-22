@@ -47,8 +47,9 @@ jobs:
           sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig-dev \
             libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libzstd-dev pkg-config
-      - name: Install Rust toolchain (1.96.0)
-        uses: dtolnay/rust-toolchain@1.96.0
+      # The version spikes/gpui-client/rust-toolchain.toml names.
+      - name: Install Rust toolchain (1.100.0)
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
