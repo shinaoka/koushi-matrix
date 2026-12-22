@@ -1,0 +1,18 @@
+[package]
+name = "koushi-gpui-bridge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# `test-hooks` provides the file credential store used with disposable local
+# homeservers. This spike never signs in to a non-loopback server.
+koushi-core = { path = "../../../crates/koushi-core", features = ["test-hooks"] }
+koushi-protocol = { path = "../../../crates/koushi-protocol" }
+koushi-state = { path = "../../../crates/koushi-state" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
+futures-channel = "0.3"
+
+[dev-dependencies]
+serde_json = "1"

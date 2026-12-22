@@ -1,0 +1,22 @@
+[package]
+name = "koushi-gpui-client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+koushi-gpui-bridge = { path = "../bridge" }
+koushi-state = { path = "../../../crates/koushi-state" }
+koushi-protocol = { path = "../../../crates/koushi-protocol" }
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc12a8bdde3567e20a63c012c889ca9" }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+# Drive the real windows from a script; see scripts/README.
+driver = ["gpui-kit/driver"]
+
+[dev-dependencies]
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc12a8bdde3567e20a63c012c889ca9", features = ["test-support"] }

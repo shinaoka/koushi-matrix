@@ -1,0 +1,22 @@
+//! Experimental native Koushi client (#2566). Core owns all product state;
+//! this crate only lays it out, handles text input, and dispatches commands.
+
+// GPUI Kit's macros name the crate `gpui`.
+extern crate gpui_kit as gpui;
+
+pub mod app;
+pub mod composer;
+pub mod media;
+pub mod row;
+pub mod session;
+pub mod sidebar;
+pub mod store;
+pub mod timeline_view;
+
+/// Values that prefill the sign-in form. Never logged.
+#[derive(Clone, Default, serde::Deserialize)]
+pub struct Login {
+    pub homeserver: String,
+    pub username: String,
+    pub password: String,
+}
