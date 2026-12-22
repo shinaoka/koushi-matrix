@@ -325,7 +325,7 @@ struct EmojiPickerState {
 
 impl EmojiPickerState {
     fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("composer.emojiSearch")));
+        let input = crate::ui::text_input("composer.emojiSearch", window, cx);
         let input_sub = cx.subscribe_in(&input, window, |this, input, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query = input.read(cx).value().trim().to_lowercase();

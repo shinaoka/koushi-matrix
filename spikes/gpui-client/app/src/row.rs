@@ -3,6 +3,7 @@
 mod actions;
 pub(crate) mod body;
 mod controls;
+pub(crate) mod file_text;
 mod header;
 pub(crate) mod link_preview;
 mod media_view;

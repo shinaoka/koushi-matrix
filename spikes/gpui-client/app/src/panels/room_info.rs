@@ -122,7 +122,7 @@ impl RoomInfoPanel {
         });
         let name = text_input(t("dialog.roomName"), false, window, cx);
         let topic = text_input(t("room.topicLabel"), true, window, cx);
-        let invitee = text_input("@user:example.org".into(), false, window, cx);
+        let invitee = text_input(t("dialog.inviteSearch"), false, window, cx);
         let picture = cx.new(|cx| PictureEditor::new(store.clone(), room_id.clone(), cx));
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe_in(

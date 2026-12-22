@@ -3,7 +3,7 @@
 
 use gpui_kit::{
     component::{
-        Disableable as _, Sizable as _, WindowExt as _,
+        Disableable as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::InputState,
@@ -13,15 +13,21 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{AccountCommand, CoreCommand},
+    protocol::{AccountCommand, CoreCommand, SyncCommand},
     state::{
-        AccountManagementOperation, AccountManagementState, AppState, AuthSecret, DeviceTrustLevel,
-        DeviceTrustSummary, OtherSessionsSignOutAuth, OtherSessionsSignOutCapability,
-        SessionStatusRefreshTrigger, VerificationTarget,
+        AccountManagementOperation, AccountManagementState, AppState, AuthSecret,
+        CurrentDeviceTrustState, CurrentSessionBackupState, CurrentSessionStatusFailureKind,
+        CurrentSessionStatusState, CurrentSessionSyncState, DeviceTrustLevel, DeviceTrustSummary,
+        OtherSessionsSignOutAuth, OtherSessionsSignOutCapability, OwnIdentityVerification,
+        SessionAuthenticationMethod, SessionState, SessionStatusRefreshTrigger, SyncState,
+        VerificationTarget,
     },
 };
 
-use super::{ui, uia};
+use super::{
+    account::{account_url, manage_account_button},
+    confirm_sign_out, ui, uia,
+};
 use crate::{
     i18n::{t, tf},
     store::Store,
@@ -101,6 +107,15 @@ impl SessionsPage {
         });
     }
 
+    fn recheck(&mut self, cx: &mut Context<Self>) {
+        ui::send(&self.store, cx, t("sessionStatus.recheck"), |request_id| {
+            CoreCommand::Account(AccountCommand::RefreshCurrentSessionStatus {
+                request_id,
+                trigger: SessionStatusRefreshTrigger::Manual,
+            })
+        });
+    }
+
     fn verify_this_session(&mut self, cx: &mut Context<Self>) {
         ui::send(&self.store, cx, t("trust.verification"), |request_id| {
             CoreCommand::Account(AccountCommand::StartOwnUserSas {
@@ -144,12 +159,8 @@ impl Render for SessionsPage {
         let unverified: Vec<DeviceTrustSummary> =
             unverified_others(devices).into_iter().cloned().collect();
         let this_trust = current.as_ref().map(|d| d.trust_level);
-        let this_name = state
-            .current_session_status
-            .device_display_name()
-            .map(str::to_owned);
 
-        let rows = others.iter().enumerate().map(|(index, device)| {
+        let other_rows = others.iter().enumerate().map(|(index, device)| {
             let verified = device.trust_level == DeviceTrustLevel::Verified;
             let subtitle = device
                 .last_seen_ts
@@ -204,56 +215,252 @@ impl Render for SessionsPage {
                 })
         });
 
+        let (user, device, homeserver) = match &state.session {
+            SessionState::Ready(info) | SessionState::Locked(info) => (
+                info.user_id.clone(),
+                info.device_id.clone(),
+                info.homeserver.clone(),
+            ),
+            _ => Default::default(),
+        };
+        let status = &state.current_session_status;
+        let details = status.details();
+        let checking = matches!(status, CurrentSessionStatusState::Checking { .. });
+        let unavailable = || t("sessionStatus.unavailable");
+        let verification_text = |v: CurrentDeviceTrustState| {
+            t(match v {
+                CurrentDeviceTrustState::Verified => "sessionStatus.verified",
+                CurrentDeviceTrustState::Unverified => "sessionStatus.unverified",
+                CurrentDeviceTrustState::Unknown => "sessionStatus.unknown",
+            })
+        };
+        let rows: Vec<(SharedString, SharedString)> = vec![
+            (t("settings.homeserver"), homeserver.into()),
+            (t("settings.userId"), user.clone().into()),
+            (t("settings.device"), device.into()),
+            (
+                t("sessionStatus.authentication"),
+                details.map_or_else(
+                    || t("sessionStatus.unknown"),
+                    |d| {
+                        t(match d.authentication_method {
+                            SessionAuthenticationMethod::Password => "sessionStatus.authPassword",
+                            SessionAuthenticationMethod::Sso => "sessionStatus.authSso",
+                            SessionAuthenticationMethod::OAuth => "sessionStatus.authOauth",
+                            SessionAuthenticationMethod::Token => "sessionStatus.authToken",
+                            SessionAuthenticationMethod::Unknown => "sessionStatus.unknown",
+                        })
+                    },
+                ),
+            ),
+            (
+                t("sessionStatus.sync"),
+                details.map_or_else(unavailable, |d| {
+                    t(match d.sync_state {
+                        CurrentSessionSyncState::Running => "sessionStatus.syncRunning",
+                        CurrentSessionSyncState::Starting => "sessionStatus.syncStarting",
+                        CurrentSessionSyncState::Error => "sessionStatus.syncError",
+                        CurrentSessionSyncState::Stopped => "sessionStatus.syncStopped",
+                    })
+                }),
+            ),
+            (
+                t("sessionStatus.title"),
+                match status {
+                    CurrentSessionStatusState::Idle => t("sessionStatus.notChecked"),
+                    CurrentSessionStatusState::Checking { .. } => t("sessionStatus.checking"),
+                    CurrentSessionStatusState::Ready { details, .. } => {
+                        verification_text(details.verification)
+                    }
+                    CurrentSessionStatusState::Failed { .. } => t("sessionStatus.failed"),
+                },
+            ),
+            (
+                t("sessionStatus.deviceName"),
+                details
+                    .and_then(|d| d.device_display_name.clone())
+                    .map_or_else(unavailable, SharedString::from),
+            ),
+            (
+                t("sessionStatus.verification"),
+                details.map_or_else(
+                    || t("sessionStatus.unknown"),
+                    |d| verification_text(d.verification),
+                ),
+            ),
+            (
+                t("sessionStatus.ownerCrossSigning"),
+                details.map_or_else(unavailable, |d| {
+                    t(if d.is_cross_signed_by_owner {
+                        "sessionStatus.crossSigned"
+                    } else {
+                        "sessionStatus.notCrossSigned"
+                    })
+                }),
+            ),
+            (
+                t("sessionStatus.identity"),
+                details.map_or_else(unavailable, |d| {
+                    t(match d.own_identity_verification {
+                        OwnIdentityVerification::Missing => "sessionStatus.identityMissing",
+                        OwnIdentityVerification::Unverified => "sessionStatus.identityUnverified",
+                        OwnIdentityVerification::Verified => "sessionStatus.identityVerified",
+                    })
+                }),
+            ),
+            (
+                t("sessionStatus.keyBackup"),
+                details.map_or_else(unavailable, |d| {
+                    t(match d.key_backup {
+                        CurrentSessionBackupState::Ready => "sessionStatus.backupReady",
+                        CurrentSessionBackupState::Disabled => "sessionStatus.backupDisabled",
+                        CurrentSessionBackupState::Unknown => "sessionStatus.unknown",
+                    })
+                }),
+            ),
+            (
+                t("sessionStatus.lastChecked"),
+                details.map_or_else(unavailable, |d| {
+                    SharedString::from(crate::format::moment(d.checked_at_ms))
+                }),
+            ),
+        ];
+        let failure = match status {
+            CurrentSessionStatusState::Failed { kind, .. } => Some(t(match kind {
+                CurrentSessionStatusFailureKind::Sdk => "sessionStatus.failureSdk",
+                CurrentSessionStatusFailureKind::TimedOut => "sessionStatus.failureTimedOut",
+                CurrentSessionStatusFailureKind::Unavailable => "sessionStatus.failureUnavailable",
+                CurrentSessionStatusFailureKind::ConnectivityUnavailable => {
+                    "sessionStatus.failureConnectivityUnavailable"
+                }
+                CurrentSessionStatusFailureKind::Authentication => {
+                    "sessionStatus.failureAuthentication"
+                }
+                CurrentSessionStatusFailureKind::Network => "sessionStatus.failureNetwork",
+                CurrentSessionStatusFailureKind::Server => "sessionStatus.failureServer",
+            })),
+            _ => None,
+        };
+        let failed = failure.is_some();
+        let signed_in = !user.is_empty();
+        let device_id = match &state.session {
+            SessionState::Ready(info) | SessionState::Locked(info) => info.device_id.clone(),
+            _ => String::new(),
+        };
+        let can_restart = match &state.sync {
+            SyncState::Stopped | SyncState::Failed { .. } => true,
+            SyncState::Reconnecting { reason } => reason != "sync_failed_auth",
+            SyncState::Starting | SyncState::Running => false,
+        };
+        let manage_url = account_url(&state);
+        let uia_waiting = matches!(
+            state.account_management,
+            AccountManagementState::AwaitingUia { .. }
+        );
+
         v_flex()
             .gap_5()
             .child(
-                crate::ui::section(t("sessionStatus.title"), cx)
-                    .gap_2()
-                    .child(crate::ui::fact(
-                        t("sessionStatus.deviceName"),
-                        this_name.unwrap_or_default(),
-                        cx,
-                    ))
-                    .child(crate::ui::fact(
-                        t("settings.device"),
-                        match &state.session {
-                            koushi_gpui_bridge::state::SessionState::Ready(info)
-                            | koushi_gpui_bridge::state::SessionState::Locked(info) => {
-                                info.device_id.clone()
-                            }
-                            _ => String::new(),
-                        },
-                        cx,
-                    ))
-                    .child(crate::ui::fact(
-                        t("sessionStatus.verification"),
-                        this_trust
-                            .map(trust_text)
-                            .unwrap_or_else(|| t("trust.deviceUnknown")),
-                        cx,
-                    ))
-                    .when(this_trust != Some(DeviceTrustLevel::Verified), |this| {
-                        this.child(
-                            h_flex().child(
-                                Button::new("verify-this-session")
+                ui::section(t("settings.session"), cx)
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("session-details")
+                            .test_support()
+                            .child(ui::details(rows, cx)),
+                    )
+                    .when_some(failure, |this, text| {
+                        this.child(crate::ui::problem(text, cx))
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                Button::new("session-recheck")
                                     .outline()
                                     .small()
-                                    .label(t("gate.otherDevice"))
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.verify_this_session(cx)),
-                                    ),
+                                    .label(if checking {
+                                        t("sessionStatus.checking")
+                                    } else if failed {
+                                        t("sessionStatus.retry")
+                                    } else {
+                                        t("sessionStatus.recheck")
+                                    })
+                                    .disabled(checking)
+                                    .on_click(cx.listener(|this, _, _, cx| this.recheck(cx))),
+                            )
+                            .when(this_trust != Some(DeviceTrustLevel::Verified), |this| {
+                                this.child(
+                                    Button::new("verify-this-session")
+                                        .outline()
+                                        .small()
+                                        .label(t("gate.otherDevice"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.verify_this_session(cx)
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("copy-device-id")
+                                    .outline()
+                                    .small()
+                                    .label(t("sessionStatus.copyDeviceId"))
+                                    .disabled(device_id.is_empty())
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            device_id.clone(),
+                                        ));
+                                    }),
+                            )
+                            .when(can_restart && signed_in, |this| {
+                                this.child(
+                                    Button::new("restart-sync")
+                                        .outline()
+                                        .small()
+                                        .label(t("action.restartSync"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            ui::send(
+                                                &this.store,
+                                                cx,
+                                                t("action.restartSync"),
+                                                |request_id| {
+                                                    CoreCommand::Sync(SyncCommand::Restart {
+                                                        request_id,
+                                                    })
+                                                },
+                                            );
+                                        })),
+                                )
+                            })
+                            .when_some(manage_url, |this, url| {
+                                this.child(manage_account_button("manage-account-sessions", url))
+                            })
+                            .child(
+                                Button::new("sign-out")
+                                    .outline()
+                                    .small()
+                                    .icon(Icon::empty().path("icons/log-out.svg"))
+                                    .label(if signed_in {
+                                        tf("settings.signOutAccount", &[("account", &user)])
+                                    } else {
+                                        t("settings.signOut")
+                                    })
+                                    .disabled(!signed_in)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        confirm_sign_out(this.store.clone(), window, cx)
+                                    })),
                             ),
-                        )
-                    }),
+                    ),
             )
-            .child(self.uia.clone())
+            .when(uia_waiting, |this| this.child(self.uia.clone()))
             .child(
                 crate::ui::section(t("ownSessions.otherSessions"), cx)
                     .gap_3()
                     .when(others.is_empty(), |this| {
                         this.child(crate::ui::muted(t("ownSessions.none"), cx))
                     })
-                    .children(rows)
+                    .children(other_rows)
                     .when(can_sign_out && !unverified.is_empty(), |this| {
                         let count = unverified.len().to_string();
                         this.child(
@@ -315,7 +522,7 @@ impl SignOutDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let password = ui::secret_input(t("ownSessions.signOutPassword"), window, cx);
+        let password = ui::secret_input("ownSessions.signOutPassword", window, cx);
         let observe = cx.observe_in(&store, window, |this, store, window, cx| {
             // The dialog ends with the operation it started.
             if this.started

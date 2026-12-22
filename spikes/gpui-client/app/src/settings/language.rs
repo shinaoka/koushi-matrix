@@ -117,14 +117,17 @@ impl LanguagePage {
 impl Render for LanguagePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex().gap_5().child(
-            crate::ui::section(t("settings.language"), cx).child(
-                div().w_full().max_w(rems(20.)).child(
-                    Select::new(&self.select)
-                        .id("language")
-                        .accessibility_label(t("settings.language"))
-                        .search_placeholder(t("workspace.search")),
+            v_flex()
+                .gap_1()
+                .child(ui::field_name(t("settings.language"), cx))
+                .child(
+                    div().w_full().child(
+                        Select::new(&self.select)
+                            .id("language")
+                            .accessibility_label(t("settings.language"))
+                            .search_placeholder(t("workspace.search")),
+                    ),
                 ),
-            ),
         )
     }
 }

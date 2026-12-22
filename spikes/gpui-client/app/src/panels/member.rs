@@ -71,7 +71,7 @@ impl MemberPanel {
                 })
             });
         }
-        let alias = cx.new(|cx| InputState::new(window, cx).placeholder(t("room.aliasInput")));
+        let alias = crate::ui::text_input("room.aliasInput", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe_in(&alias, window, |this, input, event, _, cx| match event {
             InputEvent::PressEnter { .. } if !input.update(cx, |input, _| input.is_composing()) => {
@@ -772,7 +772,7 @@ impl ReportDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let reason = cx.new(|cx| InputState::new(window, cx).placeholder(t("action.report")));
+        let reason = crate::ui::text_input("action.report", window, cx);
         let typing = cx.subscribe_in(&reason, window, |this, input, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. })
                 && !input.update(cx, |input, _| input.is_composing())

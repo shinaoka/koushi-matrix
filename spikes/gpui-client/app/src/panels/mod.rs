@@ -20,7 +20,7 @@ pub mod space_info;
 pub(crate) mod ui;
 
 use crate::{
-    i18n::{t, tf},
+    i18n::{t, tf, tn},
     shortcuts::Target,
     store::Store,
 };
@@ -31,6 +31,11 @@ pub enum Panel {
         room_id: String,
     },
     People {
+        room_id: String,
+    },
+    /// The members of a room or space with the invitation ready: the invite
+    /// field of a space, the invite dialog of a room.
+    Invite {
         room_id: String,
     },
     Member {
@@ -73,6 +78,7 @@ impl Panel {
         match self {
             Panel::RoomInfo { room_id }
             | Panel::People { room_id }
+            | Panel::Invite { room_id }
             | Panel::Member { room_id, .. }
             | Panel::Pinned { room_id }
             | Panel::Files { room_id }
@@ -89,7 +95,7 @@ impl Panel {
     pub fn title(&self) -> SharedString {
         match self {
             Panel::RoomInfo { .. } => t("room.roomInfo"),
-            Panel::People { .. } => t("panel.people"),
+            Panel::People { .. } | Panel::Invite { .. } => t("panel.people"),
             Panel::Member { .. } => t("panel.profile"),
             Panel::Pinned { .. } => t("timeline.pinnedMessages"),
             Panel::Files { .. } => t("files.title"),
@@ -118,6 +124,27 @@ impl Panel {
         }
     }
 
+    /// A muted line for the header next to the title: the member count of a
+    /// room. A space's own panel draws its count itself.
+    pub fn subtitle(&self, state: &koushi_gpui_bridge::state::AppState) -> Option<SharedString> {
+        let (Panel::People { room_id } | Panel::Invite { room_id }) = self else {
+            return None;
+        };
+        if space_info::space_of(state, room_id).is_some() {
+            return None;
+        }
+        let members = state
+            .room_management
+            .settings
+            .as_ref()
+            .filter(|settings| settings.room_id == *room_id)?
+            .members
+            .iter()
+            .filter(|m| m.membership == koushi_gpui_bridge::state::RoomMemberMembership::Joined)
+            .count();
+        Some(tn("people.memberCount", members as u64))
+    }
+
     pub fn build(&self, store: Entity<Store>, window: &mut Window, cx: &mut App) -> AnyView {
         match self {
             Panel::RoomInfo { room_id }
@@ -129,28 +156,30 @@ impl Panel {
             Panel::RoomInfo { room_id } => cx
                 .new(|cx| room_info::RoomInfoPanel::new(store, room_id.clone(), window, cx))
                 .into(),
-            Panel::People { room_id }
-                if store
-                    .read(cx)
-                    .state()
-                    .spaces
-                    .iter()
-                    .any(|space| space.space_id == *room_id) =>
-            {
-                cx.new(|cx| {
-                    crate::space_members::SpaceMembers::new(
-                        store,
-                        room_id.clone(),
-                        false,
-                        window,
-                        cx,
-                    )
-                })
-                .into()
+            Panel::People { room_id } | Panel::Invite { room_id } => {
+                let invite = matches!(self, Panel::Invite { .. });
+                if space_info::space_of(store.read(cx).state(), room_id).is_some() {
+                    return cx
+                        .new(|cx| {
+                            crate::space_members::SpaceMembers::new(
+                                store,
+                                room_id.clone(),
+                                invite,
+                                window,
+                                cx,
+                            )
+                        })
+                        .into();
+                }
+                if invite {
+                    let (store, room_id) = (store.clone(), room_id.clone());
+                    window.defer(cx, move |window, cx| {
+                        people::open_invite(store, room_id, window, cx)
+                    });
+                }
+                cx.new(|cx| people::PeoplePanel::new(store, room_id.clone(), window, cx))
+                    .into()
             }
-            Panel::People { room_id } => cx
-                .new(|cx| people::PeoplePanel::new(store, room_id.clone(), window, cx))
-                .into(),
             Panel::Member { room_id, user_id } => cx
                 .new(|cx| {
                     member::MemberPanel::new(store, room_id.clone(), user_id.clone(), window, cx)

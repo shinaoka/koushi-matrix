@@ -11,6 +11,7 @@ use koushi_gpui_bridge::{
     LoginRefusal,
     accounts::{
         AccountTabId, AccountTabStatus, AccountTabsSnapshot, Accounts, AccountsMsg, Banner,
+        Credentials,
     },
     state::{NativeAttentionSoundOutcome, SessionState},
 };
@@ -27,7 +28,7 @@ struct Shell {
 
 impl Shell {
     fn start(dir: &TempDir) -> Self {
-        let (accounts, rx) = Accounts::start(dir.0.clone()).unwrap();
+        let (accounts, rx) = Accounts::start(dir.0.clone(), Credentials::Files).unwrap();
         accounts.restore();
         Self {
             tabs: accounts.tabs(),
@@ -152,6 +153,7 @@ fn two_accounts_side_by_side() {
         one.homeserver.clone(),
         one.username.clone(),
         one.password.clone(),
+        None,
     );
     assert_eq!(again, Err(LoginRefusal::SignedInAlready));
     drop(client);

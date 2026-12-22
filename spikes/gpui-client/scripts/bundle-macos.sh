@@ -1,6 +1,7 @@
 #!/bin/sh
 # Wraps a built client in an application bundle, which macOS wants before it
-# shows notification banners, and signs it for this machine only.
+# shows notification banners or returns from the browser, and signs it for this
+# machine only.
 #
 #   bundle-macos.sh [BINARY] [OUT.app]
 #   open -n OUT.app --args --data-dir DIR
@@ -26,6 +27,11 @@ cat > "$out/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.0.0</string>
   <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>Koushi GPUI sign-in</string>
+    <key>CFBundleURLSchemes</key><array><string>com.github.shinaoka.koushi-gpui</string></array>
+  </dict></array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>

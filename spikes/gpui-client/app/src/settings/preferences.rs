@@ -51,7 +51,7 @@ pub struct PreferencesPage {
 
 impl PreferencesPage {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let reaction = ui::text_input(t("settings.quickReactionsPlaceholder"), window, cx);
+        let reaction = ui::text_input("settings.quickReactionsPlaceholder", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = ui::watch_input(
             &reaction,
@@ -142,17 +142,20 @@ impl Render for PreferencesPage {
         let list = reactions.unwrap_or_default();
 
         let toggle = |id: &'static str,
+                      icon: &'static str,
                       label: &'static str,
                       description: Option<&'static str>,
                       checked: bool,
                       change: fn(&mut DisplaySettings, bool),
                       cx: &mut Context<Self>| {
             let this = cx.entity();
-            ui::switch_row(
+            ui::switch_card(
                 id,
+                Some(icon),
                 t(label),
                 description.map(t),
                 checked,
+                false,
                 move |value, _, cx| {
                     this.update(cx, |this, cx| {
                         let mut next = this.display(cx);
@@ -189,36 +192,38 @@ impl Render for PreferencesPage {
         v_flex()
             .gap_5()
             .child(
-                crate::ui::section(t("settings.timeline"), cx)
-                    .gap_3()
-                    .child(toggle(
-                        "show-room-changes",
-                        "settings.showRoomAndMemberChanges",
-                        Some("settings.showRoomAndMemberChangesDescription"),
-                        display.show_room_and_member_changes,
-                        |d, v| d.show_room_and_member_changes = v,
-                        cx,
-                    ))
-                    .child(toggle(
-                        "hide-redacted",
-                        "settings.hideRedacted",
-                        None,
-                        display.hide_redacted,
-                        |d, v| d.hide_redacted = v,
-                        cx,
-                    ))
+                ui::section(t("settings.display"), cx)
                     .child(toggle(
                         "code-wrap",
+                        "icons/code-xml.svg",
                         "settings.codeBlockWrap",
                         None,
                         display.code_block_wrap,
                         |d, v| d.code_block_wrap = v,
                         cx,
+                    ))
+                    .child(toggle(
+                        "hide-redacted",
+                        "icons/eye-off.svg",
+                        "settings.hideRedacted",
+                        None,
+                        display.hide_redacted,
+                        |d, v| d.hide_redacted = v,
+                        cx,
                     )),
             )
+            .child(ui::section(t("settings.timeline"), cx).child(toggle(
+                "show-room-changes",
+                "icons/users.svg",
+                "settings.showRoomAndMemberChanges",
+                Some("settings.showRoomAndMemberChangesDescription"),
+                display.show_room_and_member_changes,
+                |d, v| d.show_room_and_member_changes = v,
+                cx,
+            )))
             .child(self.history.clone())
             .child(
-                crate::ui::section(t("settings.quickReactions"), cx)
+                ui::section(t("settings.quickReactions"), cx)
                     .child(crate::ui::muted(
                         t("settings.quickReactionsDescription"),
                         cx,

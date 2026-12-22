@@ -175,7 +175,8 @@ impl KoushiApp {
                 } = event
                     && let Some(action) = this.store.update(cx, |s, _| s.take_watched(request_id))
                 {
-                    window.push_notification(format!("Could not {action} ({failure:?})"), cx);
+                    let _ = action;
+                    window.push_notification(crate::failure::failure_text(failure), cx);
                 }
             }),
             cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| match event {
@@ -336,7 +337,7 @@ impl KoushiApp {
             && self.revealed_generation != Some(*generation)
         {
             self.revealed_generation = Some(*generation);
-            window.push_notification("That message could not be opened", cx);
+            window.push_notification(i18n::t("timeline.openFailed"), cx);
         }
         self.sync_placeholders(window, cx);
         self.apply_pending_quote(window, cx);
@@ -733,6 +734,8 @@ impl KoushiApp {
 
     fn panel_pane(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (panel, view) = self.panel.as_ref()?;
+        let state = self.store.read(cx).state();
+        let (title, count) = (panel.title_in(state), panel.subtitle(state));
         Some(
             v_flex()
                 .on_action(cx.listener(|this, _: &Escape, _, cx| this.close_panel(cx)))
@@ -747,8 +750,15 @@ impl KoushiApp {
                                 .min_w_0()
                                 .truncate()
                                 .font_semibold()
-                                .child(panel.title_in(self.store.read(cx).state())),
+                                .child(title),
                         )
+                        .children(count.map(|count| {
+                            div()
+                                .flex_none()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(count)
+                        }))
                         .child(
                             Button::new("close-panel")
                                 .ghost()
@@ -1599,7 +1609,7 @@ impl KoushiApp {
                 let (room_id, root_event_id, intent) =
                     (room_id.clone(), root_event_id.clone(), intent.clone());
                 empty_pane(cx)
-                    .child("The thread could not be loaded")
+                    .child(i18n::t("timeline.threadLoadFailed"))
                     .child(
                         Button::new("retry-thread")
                             .small()
@@ -1659,7 +1669,10 @@ impl KoushiApp {
                     .ghost()
                     .small()
                     .icon(IconName::Close)
-                    .tooltip("Close thread")
+                    .tooltip(i18n::tf(
+                        "action.close",
+                        &[("title", &i18n::t("panel.thread"))],
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.store.read(cx).bridge().send(|request_id| {
                             CoreCommand::App(AppCommand::CloseThread { request_id })
@@ -1690,6 +1703,7 @@ fn header(cx: &App) -> Div {
         .gap_1()
         .border_b_1()
         .border_color(cx.theme().border)
+        .bg(cx.theme().background)
 }
 
 fn pane(header: impl IntoElement, pane: &Pane) -> Div {
@@ -1802,6 +1816,8 @@ impl Render for KoushiApp {
                     .h_full()
                     .border_l_1()
                     .border_color(border)
+                    // The side pane is tinted, its header is not.
+                    .bg(rgb(crate::theme::tokens(cx).brand_weak))
                     .child(thread)
             }))
             .into_any_element()

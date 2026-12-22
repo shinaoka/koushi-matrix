@@ -10,6 +10,7 @@ pub mod documents;
 pub mod drafts;
 pub mod keys;
 pub mod rooms;
+pub mod sign_in;
 pub mod timeline;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -26,7 +27,7 @@ use koushi_protocol::{
     TimelineKind,
 };
 pub use koushi_state as state;
-use koushi_state::{AppState, AuthSecret, ComposerDocument, DisplayPlatform, LoginRequest};
+use koushi_state::{AppState, AuthSecret, ComposerDocument};
 
 /// State deltas are coalesced to at most one snapshot per interval.
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(16);
@@ -46,13 +47,7 @@ pub enum BridgeMsg {
     Lagged,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LoginRefusal {
-    /// This experiment only talks to disposable local homeservers.
-    NotLoopback,
-    /// The account has a tab already, which is shown instead.
-    SignedInAlready,
-}
+pub use sign_in::{LoginRefusal, is_loopback};
 
 type Attach = Arc<dyn Fn() -> Option<CoreConnection> + Send + Sync>;
 type OpenElsewhere = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
@@ -65,6 +60,8 @@ pub struct Bridge {
     drafts: Option<drafts::Drafts>,
     pump: tokio::task::JoinHandle<()>,
     open_elsewhere: OpenElsewhere,
+    local_only: bool,
+    tab: accounts::AccountTabId,
     accounts: std::sync::Weak<accounts::Inner>,
     /// Set when this bridge is the whole client.
     owner: Option<accounts::Accounts>,
@@ -72,9 +69,11 @@ pub struct Bridge {
 
 impl Bridge {
     /// Core over `data_dir` for a single account, without the others saved
-    /// there. The bridge stops Core when it is dropped.
+    /// there. The bridge stops Core when it is dropped. For checks against a
+    /// server on this computer: credentials go to files.
+    #[cfg(feature = "local-qa")]
     pub fn start(data_dir: PathBuf) -> std::io::Result<(Self, mpsc::UnboundedReceiver<BridgeMsg>)> {
-        let (accounts, _) = accounts::Accounts::start(data_dir)?;
+        let (accounts, _) = accounts::Accounts::start(data_dir, accounts::Credentials::Files)?;
         let (mut bridge, rx) = accounts.open();
         bridge.owner = Some(accounts);
         Ok((bridge, rx))
@@ -83,12 +82,15 @@ impl Bridge {
     /// `conn` and `events` are connections of the account, `events` the one
     /// that receives them; `attach` makes further ones.
     /// `open_elsewhere` shows the tab of an account that is signed in already.
+    #[allow(clippy::too_many_arguments)]
     fn over(
         runtime: tokio::runtime::Handle,
         conn: CoreConnection,
         events: CoreConnection,
         attach: Attach,
         open_elsewhere: OpenElsewhere,
+        local_only: bool,
+        tab: accounts::AccountTabId,
         accounts: std::sync::Weak<accounts::Inner>,
         paste_dir: PathBuf,
     ) -> (Self, mpsc::UnboundedReceiver<BridgeMsg>) {
@@ -118,6 +120,8 @@ impl Bridge {
                 drafts,
                 pump,
                 open_elsewhere,
+                local_only,
+                tab,
                 accounts,
                 owner: None,
             },
@@ -145,48 +149,27 @@ impl Bridge {
         self.conn.snapshot()
     }
 
-    pub fn login(
-        &self,
-        homeserver: String,
-        username: String,
-        password: String,
-    ) -> Result<RequestId, LoginRefusal> {
-        if !is_loopback(&homeserver) {
-            return Err(LoginRefusal::NotLoopback);
-        }
-        if (self.open_elsewhere)(&homeserver, &username) {
-            return Err(LoginRefusal::SignedInAlready);
-        }
-        Ok(self.send(|request_id| {
-            CoreCommand::Account(AccountCommand::LoginPassword {
-                request_id,
-                request: LoginRequest {
-                    homeserver,
-                    username,
-                    password: AuthSecret::new(password),
-                    device_display_name: Some("Koushi GPUI experiment".to_owned()),
-                },
-                platform: DisplayPlatform::Macos,
-            })
-        }))
-    }
-
     pub fn restore_last_session(&self) -> RequestId {
         self.send(|request_id| {
             CoreCommand::Account(AccountCommand::RestoreLastSession { request_id })
         })
     }
 
-    /// Creates the identity of an account that has none; `password` answers the
-    /// server's re-authentication and also protects the secret store. Core then
-    /// reveals a recovery key in its state.
-    pub fn bootstrap_identity(&self, password: String) -> RequestId {
+    /// Creates the identity of an account that has none. `password` answers a
+    /// server that asks for it again. `passphrase` protects the backup next to
+    /// the recovery key Core then reveals in its state; it is never the account
+    /// password, which the server may know.
+    pub fn bootstrap_identity(
+        &self,
+        password: Option<String>,
+        passphrase: Option<String>,
+    ) -> RequestId {
         self.send(|request_id| {
             CoreCommand::Account(AccountCommand::StartSessionBootstrap {
                 request_id,
                 flow_id: request_id.sequence,
-                auth: Some(AuthSecret::new(password.clone())),
-                passphrase: Some(AuthSecret::new(password)),
+                auth: password.map(AuthSecret::new),
+                passphrase: passphrase.map(AuthSecret::new),
             })
         })
     }
@@ -391,22 +374,6 @@ pub fn account_key(state: &AppState) -> Option<AccountKey> {
         Ready(info) | Locked(info) => Some(AccountKey(info.user_id.clone())),
         _ => None,
     }
-}
-
-pub fn is_loopback(homeserver: &str) -> bool {
-    let rest = homeserver
-        .strip_prefix("http://")
-        .or_else(|| homeserver.strip_prefix("https://"))
-        .unwrap_or(homeserver);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.contains('@') {
-        return false;
-    }
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.split(':').next().unwrap_or_default(),
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
 async fn pump(mut conn: CoreConnection, tx: mpsc::UnboundedSender<BridgeMsg>) {

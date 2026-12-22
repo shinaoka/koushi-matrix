@@ -1390,20 +1390,31 @@ impl Render for SpaceInfoPanel {
                 )
                 .on_click(move |_, _, cx| {
                     panels::open(
-                        Panel::People {
+                        Panel::Invite {
                             room_id: space_id.clone(),
                         },
                         cx,
                     )
                 })
             })
-            .child(self.entry(
-                "space-entry-files",
-                "icons/file-text.svg",
-                t("room.files"),
-                false,
-                cx,
-            ));
+            .child({
+                let space_id = space_id.clone();
+                self.entry(
+                    "space-entry-files",
+                    "icons/file-text.svg",
+                    t("room.files"),
+                    true,
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    panels::open(
+                        Panel::Files {
+                            room_id: space_id.clone(),
+                        },
+                        cx,
+                    )
+                })
+            });
         body("space-info")
             .track_scroll(&self.scroll)
             .child(header)

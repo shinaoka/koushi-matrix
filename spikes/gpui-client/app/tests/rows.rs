@@ -289,3 +289,18 @@ fn a_message_that_can_never_be_sent_can_only_be_removed(cx: &mut TestAppContext)
     assert!(vcx.debug_bounds("send-retry").is_none());
     assert!(vcx.debug_bounds("send-remove").is_some());
 }
+
+#[gpui_kit::test]
+fn a_deleted_thread_root_keeps_its_thread_pill_as_shipped(cx: &mut TestAppContext) {
+    let root = message(
+        1,
+        serde_json::json!({
+            "is_redacted": true,
+            "body": null,
+            "thread_summary": { "reply_count": 2, "latest_event_id": null, "latest_sender": null,
+                "latest_body_preview": null, "latest_timestamp_ms": null },
+        }),
+    );
+    let (_room, vcx) = open(cx, "deleted-root", vec![root]);
+    assert!(vcx.debug_bounds("thread-summary").is_some());
+}

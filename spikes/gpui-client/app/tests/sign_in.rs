@@ -1,0 +1,130 @@
+//! Signing in through the browser, from the form to the session, against a
+//! small OAuth server on this computer. The test plays the browser.
+
+extern crate gpui_kit as gpui;
+
+#[path = "../../../../crates/koushi-core-testkit/tests/support/oauth_fixture.rs"]
+mod oauth_fixture;
+
+use std::time::{Duration, Instant};
+
+use futures::StreamExt as _;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, component::Root};
+use koushi_gpui_bridge::{
+    accounts::{Accounts, AccountsMsg, Credentials},
+    sign_in::REDIRECT_URI,
+    state::SessionState,
+};
+use koushi_gpui_client::{Login, session::SessionView, store::Store};
+use oauth_fixture::{OAUTH_USER_ID, OauthFixture, TokenExchangeMode, with_state};
+
+fn exists(cx: &mut VisualTestContext, id: &'static str) -> bool {
+    cx.update(|window, _| window.try_find(id).is_some())
+}
+
+/// Core works on threads of its own, the form on the test's clock.
+fn until(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let start = Instant::now();
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if done(cx) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[gpui::test]
+fn the_browser_signs_in_the_tab_that_opened_it(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(gpui_kit::init);
+    let server = OauthFixture::start();
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-browser-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut accounts, mut events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+    accounts.restore();
+    futures::executor::block_on(async {
+        while !matches!(events.next().await, Some(AccountsMsg::Show(_))) {}
+    });
+    let (bridge, rx) = accounts.open();
+    let store = cx.new(|cx| Store::new(bridge, rx, cx));
+    let login = Login {
+        homeserver: server.homeserver.clone(),
+        ..Login::default()
+    };
+    let shared = store.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| SessionView::new(shared, Some(login), window, cx));
+        Root::new(view, window, cx)
+    });
+
+    // The server only signs in through the browser, and the form says so.
+    until(cx, "the server's answer", |cx| {
+        exists(cx, "browser-sign-in")
+    });
+    assert!(!exists(cx, "sign-in"));
+
+    // An attempt that was cancelled no longer counts.
+    cx.update(|window, cx| window.click("browser-sign-in", cx));
+    until(cx, "the browser", |cx| cx.opened_url().is_some());
+    let abandoned = server.authorize(&cx.opened_url().unwrap()).unwrap();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.click("cancel-browser", cx));
+    cx.run_until_parked();
+    let browser = accounts.browser_return();
+    assert!(browser.open(&abandoned).is_none());
+
+    // A server that refuses the answer is reported, and there is a next time.
+    let before = cx.opened_url();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.click("browser-sign-in", cx));
+    until(cx, "the browser to be refused", |cx| {
+        cx.opened_url() != before
+    });
+    server.set_token_exchange_mode(TokenExchangeMode::Reject);
+    let refused = server.authorize(&cx.opened_url().unwrap()).unwrap();
+    assert!(browser.open(&refused).is_some());
+    until(cx, "the refusal", |cx| {
+        store.read_with(cx, |store, _| {
+            let state = store.state();
+            matches!(state.session, SessionState::SignedOut) && !state.errors.is_empty()
+        }) && exists(cx, "session-problem")
+            && exists(cx, "browser-sign-in")
+    });
+    server.set_token_exchange_mode(TokenExchangeMode::Issue);
+
+    let before = cx.opened_url();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.click("browser-sign-in", cx));
+    until(cx, "the browser again", |cx| cx.opened_url() != before);
+    let answer = server.authorize(&cx.opened_url().unwrap()).unwrap();
+    assert!(answer.starts_with(REDIRECT_URI));
+
+    // Neither a forged answer nor one for the other client is taken.
+    assert!(browser.open(&with_state(&answer, "forged")).is_none());
+    let other = answer.replace("koushi-gpui:", "koushi-matrix:");
+    assert!(browser.open(&other).is_none());
+
+    assert!(browser.open(&answer).is_some());
+    assert!(browser.open(&answer).is_none(), "an answer counts once");
+    until(cx, "the session", |cx| {
+        store.read_with(cx, |store, _| {
+            let account = store.state().session.account_info();
+            account.is_some_and(|info| info.user_id == OAUTH_USER_ID)
+        })
+    });
+    accounts.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

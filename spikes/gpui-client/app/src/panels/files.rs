@@ -63,7 +63,9 @@ pub fn toggled(kinds: &[AttachmentKind], kind: AttachmentKind) -> Vec<Attachment
 
 pub struct FilesPanel {
     store: Entity<Store>,
+    /// A room, or a space whose rooms' files are listed together.
     room_id: String,
+    is_space: bool,
     media: Entity<MediaCache>,
     query: Entity<InputState>,
     kinds: Vec<AttachmentKind>,
@@ -82,9 +84,9 @@ impl FilesPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         // Its own cache: pictures live only while this panel does.
+        let is_space = super::space_info::space_of(store.read(cx).state(), &room_id).is_some();
         let media = cx.new(|_| MediaCache::new(store.clone()));
-        let query =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("files.filterPlaceholder")));
+        let query = crate::ui::text_input("files.filterPlaceholder", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let observe_media = cx.observe(&media, |_, _, cx| cx.notify());
         let typing = cx.subscribe(&query, |this, _, event, cx| {
@@ -103,6 +105,7 @@ impl FilesPanel {
         let this = Self {
             store,
             room_id,
+            is_space,
             media,
             query,
             kinds: Vec::new(),
@@ -122,12 +125,16 @@ impl FilesPanel {
             kinds: self.kinds.clone(),
             filename_query: Some(text).filter(|text| !text.is_empty()),
         };
-        let (scope, sort) = (
+        let scope = if self.is_space {
+            FilesViewScope::Space {
+                space_id: self.room_id.clone(),
+            }
+        } else {
             FilesViewScope::Room {
                 room_id: self.room_id.clone(),
-            },
-            self.sort,
-        );
+            }
+        };
+        let sort = self.sort;
         dispatch(&self.store, cx, "load the files", |request_id| {
             CoreCommand::App(AppCommand::OpenFilesView {
                 request_id,
@@ -268,7 +275,11 @@ impl FilesPanel {
 impl Render for FilesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.store.read(cx).state().clone();
-        let mine = |scope: &AttachmentScope| matches!(scope, AttachmentScope::Room { room_id } if *room_id == self.room_id);
+        let mine = |scope: &AttachmentScope| match scope {
+            AttachmentScope::Room { room_id } => !self.is_space && *room_id == self.room_id,
+            AttachmentScope::Space { space_id, .. } => self.is_space && *space_id == self.room_id,
+            _ => false,
+        };
         let total = match &state.files_view {
             FilesViewState::Open { scope, items, .. } if mine(scope) => Some(items.len()),
             _ => None,

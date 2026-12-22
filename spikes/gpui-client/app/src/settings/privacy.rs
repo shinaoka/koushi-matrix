@@ -62,17 +62,20 @@ impl Render for PrivacyPage {
         let (display, notifications) = (values.display, values.notifications);
         let this = cx.entity();
         let display_row = |id: &'static str,
+                           icon: &'static str,
                            label: &'static str,
                            description: Option<&'static str>,
                            checked: bool,
                            change: fn(&mut DisplaySettings, bool),
                            cx: &App| {
             let this = this.clone();
-            ui::switch_row(
+            ui::switch_card(
                 id,
+                Some(icon),
                 t(label),
                 description.map(t),
                 checked,
+                false,
                 move |value, _, cx| {
                     this.update(cx, |this, cx| this.save_display(|d| change(d, value), cx))
                 },
@@ -80,16 +83,19 @@ impl Render for PrivacyPage {
             )
         };
         let notification_row = |id: &'static str,
+                                icon: &'static str,
                                 label: &'static str,
                                 checked: bool,
                                 change: fn(&mut NotificationSettings, bool),
                                 cx: &App| {
             let this = this.clone();
-            ui::switch_row(
+            ui::switch_card(
                 id,
+                Some(icon),
                 t(label),
                 None,
                 checked,
+                false,
                 move |value, _, cx| {
                     this.update(cx, |this, cx| {
                         this.save_notifications(|n| change(n, value), cx)
@@ -99,10 +105,10 @@ impl Render for PrivacyPage {
             )
         };
         v_flex().gap_5().child(
-            crate::ui::section(t("settings.messagingPrivacy"), cx)
-                .gap_3()
+            ui::section(t("settings.messagingPrivacy"), cx)
                 .child(display_row(
                     "url-previews",
+                    "icons/link.svg",
                     "settings.urlPreviewsUnencrypted",
                     Some("settings.urlPreviewsUnencryptedDescription"),
                     display.url_previews_enabled,
@@ -111,6 +117,7 @@ impl Render for PrivacyPage {
                 ))
                 .child(display_row(
                     "url-previews-encrypted",
+                    "icons/link.svg",
                     "settings.urlPreviewsEncrypted",
                     Some("settings.urlPreviewsEncryptedDescription"),
                     display.encrypted_url_previews_enabled,
@@ -125,6 +132,7 @@ impl Render for PrivacyPage {
                 })
                 .child(notification_row(
                     "send-receipts",
+                    "icons/check.svg",
                     "settings.sendReadReceipts",
                     notifications.send_read_receipts,
                     |n, v| n.send_read_receipts = v,
@@ -132,6 +140,7 @@ impl Render for PrivacyPage {
                 ))
                 .child(notification_row(
                     "send-typing",
+                    "icons/pencil.svg",
                     "settings.sendTypingNotifications",
                     notifications.send_typing_notifications,
                     |n, v| n.send_typing_notifications = v,

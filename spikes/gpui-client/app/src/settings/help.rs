@@ -4,7 +4,11 @@
 //! the button through the test clipboard and never press it for real.
 
 use gpui_kit::{
-    component::{ActiveTheme as _, WindowExt as _, button::Button, v_flex},
+    component::{
+        ActiveTheme as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex, v_flex,
+    },
     prelude::FluentBuilder as _,
     *,
 };
@@ -34,15 +38,19 @@ impl Render for HelpPage {
                     .child(HELP_REPOSITORY_URL),
             )
             .child(
-                Button::new("help-copy-url")
-                    .label(t("help.copyRepositoryUrl"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            HELP_REPOSITORY_URL.to_string(),
-                        ));
-                        this.copied = true;
-                        cx.notify();
-                    })),
+                h_flex().child(
+                    Button::new("help-copy-url")
+                        .primary()
+                        .icon(gpui_kit::component::Icon::empty().path("icons/copy.svg"))
+                        .label(t("help.copyRepositoryUrl"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                HELP_REPOSITORY_URL.to_string(),
+                            ));
+                            this.copied = true;
+                            cx.notify();
+                        })),
+                ),
             )
             .when(copied, |this| {
                 this.child(div().text_sm().child(t("help.urlCopied")))

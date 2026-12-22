@@ -9,6 +9,9 @@ pub mod accounts;
 pub mod app;
 pub mod avatar;
 pub mod composer;
+pub mod data_dir;
+#[cfg(not(feature = "local-qa"))]
+pub mod keychain;
 pub mod diagnostics;
 pub mod emoji_picker;
 pub mod explore;
@@ -26,6 +29,7 @@ pub mod room_dialogs;
 pub mod room_manage;
 pub mod row;
 pub mod search;
+pub mod failure;
 pub mod session;
 pub mod settings;
 pub mod shell;

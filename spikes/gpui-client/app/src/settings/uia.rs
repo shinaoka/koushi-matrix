@@ -45,7 +45,7 @@ pub struct UiaPrompt {
 
 impl UiaPrompt {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let password = ui::secret_input(t("auth.password"), window, cx);
+        let password = ui::secret_input("auth.password", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = ui::watch_input(
             &password,

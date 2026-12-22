@@ -140,9 +140,8 @@ impl SpaceMembers {
                 room_id: settings,
             })
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("spaceMembers.search")));
-        let invite_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("dialog.inviteSearch")));
+        let search = crate::ui::text_input("spaceMembers.search", window, cx);
+        let invite_search = crate::ui::text_input("dialog.inviteSearch", window, cx);
         let observe = cx.observe(&store, |this, _, cx| this.absorb(cx));
         let typing = cx.subscribe(&search, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {

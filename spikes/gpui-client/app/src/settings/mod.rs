@@ -368,7 +368,12 @@ impl SettingsDialog {
             .test_support()
             .role(gpui_kit::Role::Button)
             .aria_label(title.clone())
-            .child(crate::ui::label(title))
+            // Wraps: a long translation shows whole instead of being cut.
+            .py_1()
+            .when(self.page == page, |this| {
+                this.text_color(cx.theme().primary).font_weight(FontWeight::BOLD)
+            })
+            .child(div().flex_1().min_w_0().child(title))
             .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
     }
 
@@ -382,13 +387,16 @@ impl SettingsDialog {
             .test_support()
             .role(gpui_kit::Role::Button)
             .aria_label(title.clone())
-            .child(crate::ui::label(title))
+            .py_1()
+            .text_color(cx.theme().primary)
+            .child(div().flex_1().min_w_0().child(title))
             .on_click(cx.listener(|this, _, _, cx| this.switch_scope(cx)))
     }
 }
 
 impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::refresh_placeholders(window, cx);
         let size = window.viewport_size();
         let wide = side_by_side(f32::from(size.width));
         // The dialog does not scroll, and zoomed text makes pages tall.
@@ -413,12 +421,23 @@ impl Render for SettingsDialog {
         let nav = if wide {
             v_flex()
                 .id("settings-nav")
-                .w(rems(10.))
+                .w(rems(10.5))
+                .h_full()
                 .flex_none()
                 .gap_0p5()
+                .pt_2()
+                .pr_3()
+                .border_r_1()
+                .border_color(cx.theme().border)
                 .children(pages.iter().map(|p| self.nav_item(*p, cx)))
-                .child(div().h_2())
-                .child(self.scope_item(cx))
+                .child(div().flex_1().min_h_2())
+                .child(
+                    div()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(self.scope_item(cx)),
+                )
         } else {
             h_flex()
                 .id("settings-nav")
@@ -449,6 +468,8 @@ impl Render for SettingsDialog {
             .w_full()
             .h(room)
             .flex()
+            .border_t_1()
+            .border_color(cx.theme().border)
             .when(wide, |this| this.flex_row().gap_4())
             .when(!wide, |this| this.flex_col().gap_3())
             .child(nav)

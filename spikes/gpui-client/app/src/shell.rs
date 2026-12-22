@@ -41,6 +41,7 @@ enum Next {
 
 struct Shown {
     tab: AccountTabId,
+    signed_out: bool,
     store: Entity<Store>,
     app: Entity<KoushiApp>,
 }
@@ -74,15 +75,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            cx.observe(&tabs, |_, _, cx| cx.notify()),
+            cx.observe_in(&tabs, window, |this, _, window, cx| {
+                this.follow_sign_out(window, cx);
+                cx.notify()
+            }),
             cx.subscribe_in(&tabs, window, |this, _, event, window, cx| match event {
                 AccountsEvent::Show(tab) => this.show(tab.clone(), window, cx),
                 AccountsEvent::IdentityMismatch => {
-                    // The shipped client has no text for this yet.
-                    window.push_notification(
-                        "This tab belongs to another account. Add the new one in a tab of its own.",
-                        cx,
-                    )
+                    window.push_notification(t("accountTabs.identityMismatch"), cx)
                 }
                 AccountsEvent::Clicked(banner) => {
                     this.then(banner.tab.clone(), Next::Open(banner.clone()), window, cx)
@@ -119,17 +119,34 @@ impl Shell {
         self.shown = None;
         avatar::reset(cx);
         let summary = self.tabs.read(cx).tab(tab.as_str()).cloned();
+        // `--login` is for the first tab only, not for an account added later.
+        let given = self.login.take();
         let login = summary.as_ref().and_then(sign_in_again).or_else(|| {
             // A tab without an account is a place to sign in.
             let empty = summary.is_none_or(|tab| tab.account_key.is_none());
-            empty.then(|| self.login.take()).flatten()
+            empty.then_some(given).flatten()
         });
         let (bridge, rx) = self.tabs.read(cx).accounts().open();
         let store = cx.new(|cx| Store::new(bridge, rx, cx));
         let app = cx.new(|cx| KoushiApp::new(store.clone(), login, window, cx));
-        self.shown = Some(Shown { tab, store, app });
+        self.shown = Some(Shown {
+            signed_out: signed_out(self.tabs.read(cx).tab(tab.as_str())),
+            tab,
+            store,
+            app,
+        });
         self.run_next(window, cx);
         cx.notify();
+    }
+
+    /// An account that was just signed out gets a form that names it.
+    fn follow_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = &mut self.shown else { return };
+        let tab = shown.tab.clone();
+        let signed_out = signed_out(self.tabs.read(cx).tab(tab.as_str()));
+        if std::mem::replace(&mut shown.signed_out, signed_out) != signed_out && signed_out {
+            self.show(tab, window, cx);
+        }
     }
 
     /// Shows `tab` and does `next` there.
@@ -271,7 +288,14 @@ impl Shell {
                     this.hover(|style| style.bg(theme.list_hover))
                 }
             })
-            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+            .map(|this| {
+                crate::ui::tooltip_beside_menu(
+                    this,
+                    SharedString::from(format!("tab-{}", tab.id)),
+                    move |window, cx| Tooltip::new(title.clone()).build(window, cx),
+                    cx,
+                )
+            })
             // The press belongs to the tab, not to moving the window.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -378,6 +402,10 @@ fn signals(tab: &AccountTabSummary, cx: &App) -> Vec<AnyElement> {
 }
 
 /// The form of an account that signed out here: only its password is missing.
+fn signed_out(tab: Option<&AccountTabSummary>) -> bool {
+    tab.is_some_and(|tab| tab.status == Status::SignedOut)
+}
+
 fn sign_in_again(tab: &AccountTabSummary) -> Option<Login> {
     if tab.status != Status::SignedOut {
         return None;
@@ -390,7 +418,8 @@ fn sign_in_again(tab: &AccountTabSummary) -> Option<Login> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::refresh_placeholders(window, cx);
         let tools = self
             .shown
             .as_ref()

@@ -9,8 +9,7 @@ pub use koushi_core::timeline::{
     format_markdown_block_quote, normalize_markdown_quote_text, render_markdown_document_model,
 };
 
-use koushi_core::text_preview::read_text_preview;
-pub use koushi_core::text_preview::{MAX_TEXT_PREVIEW_BYTES, TextPreviewError};
+pub use koushi_core::text_preview::{MAX_TEXT_PREVIEW_BYTES, TextPreviewError, read_text_preview};
 
 use crate::Bridge;
 

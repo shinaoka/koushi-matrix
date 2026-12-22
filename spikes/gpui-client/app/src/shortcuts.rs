@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     component::{ActiveTheme as _, h_flex, input, v_flex},
+    prelude::FluentBuilder as _,
     *,
 };
 
@@ -687,12 +688,30 @@ pub fn init(cx: &mut App) {
     cx.set_menus(menus());
 }
 
-/// The Keyboard section of Settings.
-pub fn keyboard_list(cx: &App) -> Div {
+/// The key caps of a shown binding such as `Cmd+Shift+L`; the key can be `+`.
+fn caps(shown: &str) -> Vec<String> {
+    let (head, last) = match shown.strip_suffix('+') {
+        Some(head) => (head.trim_end_matches('+'), "+"),
+        None => match shown.rsplit_once('+') {
+            Some((head, last)) => (head, last),
+            None => ("", shown),
+        },
+    };
+    head.split('+')
+        .filter(|part| !part.is_empty())
+        .chain(std::iter::once(last))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The Keyboard section of Settings: per category its title and a framed
+/// table, the keys as caps on the right.
+pub fn keyboard_tables(cx: &App) -> Vec<(SharedString, Div)> {
     let mac = is_mac();
     let theme = cx.theme();
-    let (muted, border) = (theme.muted_foreground, theme.border);
-    let mut list = v_flex().gap_3();
+    let (border, hover) = (theme.border, theme.muted);
+    let mono = theme.mono_font_family.clone();
+    let mut list = Vec::new();
     for category in Category::ALL {
         let rows: Vec<_> = SHORTCUTS
             .iter()
@@ -701,32 +720,54 @@ pub fn keyboard_list(cx: &App) -> Div {
         if rows.is_empty() {
             continue;
         }
-        let mut group = v_flex().gap_1().child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(muted)
-                .child(category.title()),
-        );
-        for shortcut in rows {
-            group = group.child(
+        let count = rows.len();
+        let table = v_flex()
+            .w_full()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .children(rows.into_iter().enumerate().map(|(index, shortcut)| {
                 h_flex()
-                    .gap_3()
-                    .text_sm()
-                    .child(div().flex_1().min_w_0().truncate().child(shortcut.text()))
+                    .gap_2p5()
+                    .items_center()
+                    .min_h(px(44.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .when(index + 1 < count, |this| {
+                        this.border_b_1().border_color(border)
+                    })
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .child(shortcut.text()),
+                    )
+                    .child(
+                        h_flex()
                             .flex_none()
-                            .px_1p5()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(border)
-                            .text_xs()
-                            .child(shortcut.display(mac)),
-                    ),
-            );
-        }
-        list = list.child(group);
+                            .flex_wrap()
+                            .justify_end()
+                            .gap_1()
+                            .children(caps(&shortcut.display(mac)).into_iter().map(|key| {
+                                div()
+                                    .min_w(px(24.))
+                                    .px(px(6.))
+                                    .py(px(3.))
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(hover)
+                                    .text_xs()
+                                    .font_family(mono.clone())
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_center()
+                                    .child(key)
+                            })),
+                    )
+            }));
+        list.push((category.title(), table));
     }
     list
 }

@@ -5,15 +5,13 @@
 //! row is drawn. A pack exports as MSC2545 JSON (shown, with a copy button) and
 //! JSON pasted into the import box becomes a pack or replaces its entries.
 
-use std::path::Path;
-
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{InputState, TextareaState},
-        radio::RadioGroup,
+        select::{Select, SelectEvent, SelectItem, SelectState},
         v_flex,
     },
     prelude::FluentBuilder as _,
@@ -39,7 +37,28 @@ use crate::{
 /// Larger files are refused before reading them into memory.
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// One of the two scopes a pack can have, as a choice of the scope select.
+#[derive(Clone)]
+struct ScopeChoice(usize);
+
+impl SelectItem for ScopeChoice {
+    type Value = usize;
+
+    fn title(&self) -> SharedString {
+        t(if self.0 == 0 {
+            "imagePacks.scopeAccount"
+        } else {
+            "imagePacks.scopeRoom"
+        })
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+}
+
 pub struct ImagePacksSection {
+    scope_select: Entity<SelectState<Vec<ScopeChoice>>>,
     store: Entity<Store>,
     room_scope: bool,
     room: Option<String>,
@@ -58,18 +77,9 @@ pub struct ImagePacksSection {
     exported: Option<(ImagePackScope, String)>,
     import_json: Entity<TextareaState>,
     import_replace: bool,
+    placeholder_language: &'static str,
     loaded: bool,
     _subscriptions: Vec<Subscription>,
-}
-
-fn mime_of(path: &Path) -> Option<&'static str> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        _ => None,
-    }
 }
 
 fn usage(emoticon: bool, sticker: bool) -> Vec<ImagePackUsage> {
@@ -101,7 +111,7 @@ fn failure_id(kind: ImagePacksFailureKind) -> &'static str {
 impl ImagePacksSection {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
-        let filter = ui::text_input(t("imagePacks.roomSelectLabel"), window, cx);
+        let filter = ui::text_input("imagePacks.roomSelectLabel", window, cx);
         let filter_typing = cx.observe(&filter, |_, _, cx| cx.notify());
         let events = cx.subscribe(&store, |this, _, event, cx| {
             if let StoreEvent::Core(CoreEvent::Account(AccountEvent::ImagePackExported {
@@ -120,16 +130,33 @@ impl ImagePacksSection {
                 .placeholder(t("imagePacks.importJsonPlaceholder"))
         });
         let import_typing = cx.observe(&import_json, |_, _, cx| cx.notify());
+        let scope_select = cx.new(|cx| {
+            SelectState::new(
+                vec![ScopeChoice(0), ScopeChoice(1)],
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let scope_chosen = cx.subscribe(&scope_select, |this, _, event, cx| {
+            if let SelectEvent::Confirm(Some(index)) = event {
+                this.room_scope = *index == 1;
+                this.problem = None;
+                cx.notify();
+            }
+        });
         Self {
+            scope_select,
             import_json,
             import_replace: false,
+            placeholder_language: crate::i18n::language_tag(),
             exported: None,
             room_filter: filter,
-            pack_name: ui::text_input(t("imagePacks.displayNamePlaceholder"), window, cx),
-            shortcode: ui::text_input(t("imagePacks.shortcodePlaceholder"), window, cx),
-            body: ui::text_input(t("imagePacks.bodyPlaceholder"), window, cx),
-            mxc: ui::text_input(t("imagePacks.imageMxcPlaceholder"), window, cx),
-            rename: ui::text_input(t("imagePacks.renameShortcodeLabel"), window, cx),
+            pack_name: ui::text_input("imagePacks.displayNamePlaceholder", window, cx),
+            shortcode: ui::text_input("imagePacks.shortcodePlaceholder", window, cx),
+            body: ui::text_input("imagePacks.bodyPlaceholder", window, cx),
+            mxc: ui::text_input("imagePacks.imageMxcPlaceholder", window, cx),
+            rename: ui::text_input("imagePacks.renameShortcodeLabel", window, cx),
             store,
             room_scope: false,
             room: None,
@@ -139,7 +166,7 @@ impl ImagePacksSection {
             problem: None,
             file_problem: false,
             loaded: false,
-            _subscriptions: vec![observe, filter_typing, events, import_typing],
+            _subscriptions: vec![observe, filter_typing, events, import_typing, scope_chosen],
         }
     }
 
@@ -203,39 +230,26 @@ impl ImagePacksSection {
 
     fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_problem = false;
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
+        crate::picture::choose(window, cx, |this, picture, cx| {
+            // A pack image is held to a smaller size than an avatar.
+            let loaded = picture
+                .filter(|p| p.bytes.len() as u64 <= MAX_IMAGE_BYTES)
+                .and_then(|p| {
+                    let mime = match p.mime_type.as_str() {
+                        "image/png" => "image/png",
+                        "image/jpeg" => "image/jpeg",
+                        "image/gif" => "image/gif",
+                        "image/webp" => "image/webp",
+                        _ => return None,
+                    };
+                    Some((p.name, mime, p.bytes))
+                });
+            this.file_problem = loaded.is_none();
+            if loaded.is_some() {
+                this.file = loaded;
+            }
+            cx.notify();
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let loaded = cx
-                .background_spawn(async move {
-                    let mime = mime_of(&path)?;
-                    if std::fs::metadata(&path).ok()?.len() > MAX_IMAGE_BYTES {
-                        return None;
-                    }
-                    let name = path.file_name()?.to_string_lossy().into_owned();
-                    Some((name, mime, std::fs::read(&path).ok()?))
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.file_problem = loaded.is_none();
-                if loaded.is_some() {
-                    this.file = loaded;
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     fn add_image(&mut self, scope: ImagePackScope, window: &mut Window, cx: &mut Context<Self>) {
@@ -619,6 +633,21 @@ impl ImagePacksSection {
                         false,
                     ))
                     .child(self.usage_switches("image-pack-image-usage", cx))
+                    .when_some(self.problem, |this, kind| {
+                        this.child(
+                            div()
+                                .id("image-pack-add-problem")
+                                .test_support()
+                                .child(crate::ui::problem(t(failure_id(kind)), cx)),
+                        )
+                    })
+                    .when(self.file_problem, |this| {
+                        this.child(crate::ui::problem(t("imagePacks.errorInvalidImage"), cx))
+                    })
+                    .when_some(
+                        self.status(cx).filter(|(_, failed)| *failed),
+                        |this, (text, _)| this.child(crate::ui::problem(text, cx)),
+                    )
                     .child(
                         h_flex().justify_end().child(
                             Button::new(("image-pack-add", index))
@@ -634,8 +663,14 @@ impl ImagePacksSection {
 }
 
 impl Render for ImagePacksSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_loaded(cx);
+        if self.placeholder_language != crate::i18n::language_tag() {
+            self.placeholder_language = crate::i18n::language_tag();
+            self.import_json.update(cx, |input, cx| {
+                input.set_placeholder(t("imagePacks.importJsonPlaceholder"), window, cx)
+            });
+        }
         let packs = self.packs(cx);
         let status = self.status(cx);
         let danger = cx.theme().danger;
@@ -647,16 +682,44 @@ impl Render for ImagePacksSection {
         let room_scope = self.room_scope;
         crate::ui::section(t("imagePacks.title"), cx)
             .gap_3()
-            .child(crate::ui::muted(t("imagePacks.description"), cx))
             .child(
-                RadioGroup::new("image-pack-scope")
-                    .children([t("imagePacks.scopeAccount"), t("imagePacks.scopeRoom")])
-                    .selected_index(Some(usize::from(room_scope)))
-                    .on_change(cx.listener(|this, index: &usize, _, cx| {
-                        this.room_scope = *index == 1;
-                        this.problem = None;
-                        cx.notify();
-                    })),
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(crate::ui::muted(t("imagePacks.description"), cx)),
+                    )
+                    .child(
+                        Button::new("image-pack-refresh")
+                            .outline()
+                            .small()
+                            .icon(Icon::empty().path("icons/refresh-cw.svg"))
+                            .label(t("imagePacks.refresh"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let room_id = this.room.clone().filter(|_| this.room_scope);
+                                this.request(
+                                    ImagePacksRequest::List { room_id },
+                                    "imagePacks.refresh",
+                                    cx,
+                                )
+                            })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(ui::field_name(t("imagePacks.scopeLabel"), cx))
+                    .child(
+                        div().w_full().max_w(rems(20.)).child(
+                            Select::new(&self.scope_select)
+                                .id("image-pack-scope")
+                                .accessibility_label(t("imagePacks.scopeLabel")),
+                        ),
+                    ),
             )
             .when(room_scope, |this| this.child(self.room_picker(cx)))
             .when_some(status, |this, (text, failed)| {
@@ -665,22 +728,6 @@ impl Render for ImagePacksSection {
                         .text_xs()
                         .when(failed, |d| d.text_color(danger))
                         .child(text),
-                )
-            })
-            .when_some(self.problem, |this, kind| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(danger)
-                        .child(t(failure_id(kind))),
-                )
-            })
-            .when(self.file_problem, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(danger)
-                        .child(t("imagePacks.errorInvalidImage")),
                 )
             })
             .children(
@@ -696,30 +743,42 @@ impl Render for ImagePacksSection {
                         self.store.read(cx).state().image_packs.load,
                         ImagePacksLoadState::Loading { .. }
                     ),
-                |this| {
-                    this.child(crate::ui::muted(t("imagePacks.empty"), cx))
-                        .child(
-                            crate::ui::section(t("imagePacks.createTitle"), cx)
-                                .child(ui::labelled(
-                                    t("imagePacks.displayNameLabel"),
-                                    &self.pack_name,
-                                    false,
-                                ))
-                                .child(self.usage_switches("image-pack-usage", cx))
-                                .child(
-                                    h_flex().justify_end().child(
-                                        Button::new("image-pack-create")
-                                            .primary()
-                                            .label(t("imagePacks.createButton"))
-                                            .disabled(busy)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.create(window, cx)
-                                            })),
-                                    ),
-                                ),
-                        )
-                },
+                |this| this.child(crate::ui::muted(t("imagePacks.empty"), cx)),
             )
+            .when(scope_ready, |this| {
+                this.child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .child(t("imagePacks.createTitle")),
+                        )
+                        .child(ui::labelled(
+                            t("imagePacks.displayNameLabel"),
+                            &self.pack_name,
+                            false,
+                        ))
+                        .child(self.usage_switches("image-pack-usage", cx))
+                        .child(
+                            h_flex().child(
+                                Button::new("image-pack-create")
+                                    .primary()
+                                    .small()
+                                    .label(t("imagePacks.createButton"))
+                                    .disabled(busy)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.create(window, cx)),
+                                    ),
+                            ),
+                        ),
+                )
+            })
             .when_some(self.exported.clone(), |this, (_, json)| {
                 let copy = json.clone();
                 this.child(
@@ -785,21 +844,6 @@ impl Render for ImagePacksSection {
                                 ),
                         ),
                     ),
-            )
-            .child(
-                h_flex().justify_end().child(
-                    Button::new("image-pack-refresh")
-                        .small()
-                        .label(t("imagePacks.refresh"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let room_id = this.room.clone().filter(|_| this.room_scope);
-                            this.request(
-                                ImagePacksRequest::List { room_id },
-                                "imagePacks.refresh",
-                                cx,
-                            )
-                        })),
-                ),
             )
     }
 }

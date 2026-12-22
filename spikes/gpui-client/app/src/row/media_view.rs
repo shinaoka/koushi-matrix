@@ -4,7 +4,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
-        button::ButtonVariants as _, h_flex, spinner::Spinner, v_flex,
+        button::ButtonVariants as _, h_flex, spinner::Spinner, tooltip::Tooltip, v_flex,
     },
     *,
 };
@@ -12,11 +12,11 @@ use koushi_gpui_bridge::protocol::{
     TimelineItem, TimelineItemId, TimelineMedia, TimelineMediaKind,
 };
 
-use super::{Env, RowEvent};
+use super::{Env, RowEvent, file_text};
 use crate::{
     i18n::{t, tf},
     image_viewer,
-    media::{MediaState, SaveState, Variant},
+    media::{MediaState, SaveState, TextState, Variant},
 };
 
 const MAX_W: f32 = 420.;
@@ -140,7 +140,7 @@ fn picture(
                             .justify_center()
                             .text_xs()
                             .text_color(muted)
-                            .child("Cannot display this image")
+                            .child(crate::i18n::t("mediaGallery.noPreview"))
                             .into_any_element()
                     }),
             );
@@ -406,16 +406,10 @@ fn card(
         _ => None,
     };
     let diff_button = diff_button(item, media, id, env);
-    h_flex()
-        .w(px(460.))
-        .max_w_full()
-        .p_2()
+    let text_preview = text_preview(item, media, id, env, cx);
+    let head = h_flex()
         .gap_3()
         .items_center()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.muted.opacity(0.3))
         .child(match poster {
             Some(poster) => poster,
             None => div()
@@ -451,6 +445,85 @@ fn card(
                 )
                 .children(diff_button),
         )
-        .children(actions)
+        .children(actions);
+    v_flex()
+        .w(px(460.))
+        .max_w_full()
+        .p_2()
+        .gap_1()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.muted.opacity(0.3))
+        .child(head)
+        .children(text_preview)
         .into_any_element()
+}
+
+/// The first lines of a text file under its card; the whole text opens in the
+/// document pane. Fetched only while the card is drawn.
+fn text_preview(
+    item: &TimelineItem,
+    media: &TimelineMedia,
+    id: &str,
+    env: &Env,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let TimelineItemId::Event { event_id } = &item.id else {
+        return None;
+    };
+    if !file_text::previews(media) {
+        return None;
+    }
+    let theme = cx.theme().clone();
+    let room_id = env.room_id();
+    let state = env
+        .media
+        .update(cx, |cache, cx| cache.text_preview(&room_id, event_id, cx));
+    let (view, event_id, filename, thread_root) = (
+        env.view.clone(),
+        event_id.clone(),
+        media.filename.clone(),
+        item.thread_root.clone(),
+    );
+    Some(match state {
+        TextState::Loading => div().into_any_element(),
+        TextState::Failed => div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(t("timeline.mediaTextPreviewFailed"))
+            .into_any_element(),
+        TextState::Ready(lines) => {
+            let label = tf(
+                "timeline.mediaTextPreviewOpen",
+                &[("filename", &media.filename)],
+            );
+            div()
+                .id(SharedString::from(format!("{id}:text-preview")))
+                .debug_selector(|| "file-text".to_owned())
+                .w_full()
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.muted))
+                .overflow_hidden()
+                .font_family("Menlo")
+                .text_xs()
+                .line_height(relative(1.45))
+                .text_color(theme.muted_foreground)
+                .whitespace_nowrap()
+                .child(lines.to_string())
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                .on_click(move |_, _, cx| {
+                    let event = RowEvent::OpenDocument {
+                        room_id: room_id.clone(),
+                        event_id: event_id.clone(),
+                        filename: filename.clone(),
+                        thread_root_event_id: thread_root.clone(),
+                    };
+                    view.update(cx, |_, cx| cx.emit(event));
+                })
+                .into_any_element()
+        }
+    })
 }

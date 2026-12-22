@@ -2,10 +2,10 @@
 //! receipts, sized as `.thread-summary-chip`, `.reaction-pill` and
 //! `.message-receipts` are in the shipped stylesheet.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    component::{ActiveTheme as _, h_flex, tooltip::Tooltip, v_flex},
+    component::{ActiveTheme as _, h_flex, hover_card::HoverCard, tooltip::Tooltip, v_flex},
     prelude::FluentBuilder as _,
     *,
 };
@@ -234,39 +234,104 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
                 .into_any_element()
         })
         .collect();
+    let stack = h_flex()
+        .id(SharedString::from(format!("{id}:receipts")))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(tip)
+        .flex_none()
+        .h(px(22.))
+        .items_center()
+        .children(faces)
+        .when(summary.overflow_count > 0, |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .ml(px(-5.))
+                    .h(px(18.))
+                    .min_w(px(22.))
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(theme.background)
+                    .bg(theme.muted)
+                    .text_color(theme.foreground)
+                    .text_size(px(9.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(format!("+{}", summary.overflow_count)),
+            )
+        });
+    // The shipped popover: who read it, each with when, then how many more.
+    let readers = summary.readers.clone();
+    let (overflow, total, store) = (
+        summary.overflow_count,
+        summary.total_count,
+        env.store.clone(),
+    );
     Some(
-        h_flex()
-            .id(SharedString::from(format!("{id}:receipts")))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(tip.clone())
+        div()
             .flex_none()
             .ml_auto()
-            .h(px(22.))
-            .items_center()
-            .children(faces)
-            .when(summary.overflow_count > 0, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .ml(px(-5.))
-                        .h(px(18.))
-                        .min_w(px(22.))
-                        .px(px(4.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .border_2()
-                        .border_color(theme.background)
-                        .bg(theme.muted)
-                        .text_color(theme.foreground)
-                        .text_size(px(9.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(format!("+{}", summary.overflow_count)),
-                )
-            })
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(
+                HoverCard::new(SharedString::from(format!("{id}:readers")))
+                    .anchor(Anchor::BottomRight)
+                    .open_delay(Duration::from_millis(150))
+                    .close_delay(Duration::from_millis(100))
+                    .trigger(stack)
+                    .content(move |_, _, cx| {
+                        let muted = cx.theme().muted_foreground;
+                        v_flex()
+                            .id("readers")
+                            .w(px(260.))
+                            .max_h(px(280.))
+                            .overflow_y_scroll()
+                            .p_2()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(muted)
+                                    .child(tf("timeline.readBy", &[("count", &total.to_string())])),
+                            )
+                            .children(readers.iter().map(|reader| {
+                                let name = reader
+                                    .display_name
+                                    .clone()
+                                    .unwrap_or_else(|| reader.user_id.clone());
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(avatar::avatar(
+                                        &store,
+                                        reader.avatar.as_ref(),
+                                        &name,
+                                        &reader.user_id,
+                                        20.,
+                                        cx,
+                                    ))
+                                    .child(
+                                        div().flex_1().min_w_0().truncate().text_sm().child(name),
+                                    )
+                                    .children(reader.timestamp_ms.map(|ms| {
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(crate::format::moment(ms))
+                                    }))
+                            }))
+                            .when(overflow > 0, |this| {
+                                this.child(div().text_xs().text_color(muted).child(tf(
+                                    "timeline.readReceiptOverflow",
+                                    &[("count", &overflow.to_string())],
+                                )))
+                            })
+                    }),
+            )
             .into_any_element(),
     )
 }
@@ -377,6 +442,7 @@ pub(crate) fn thread_summary(
     let unread = summary.unread_count;
     let chip = h_flex()
         .id(SharedString::from(format!("{id}:thread")))
+        .debug_selector(|| "thread-summary".to_owned())
         .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(tf(

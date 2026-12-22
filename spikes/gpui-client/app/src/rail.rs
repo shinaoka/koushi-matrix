@@ -249,7 +249,10 @@ pub fn rail(
                 },
                 active.then_some(brand),
             )
-            .tooltip(header_tip(tooltip))
+            .map(|this| {
+                let id = SharedString::from(format!("space-{}", space.space_id));
+                crate::ui::tooltip_beside_menu(this, id, header_tip(tooltip), cx)
+            })
             .child(avatar::space_avatar(
                 store,
                 space.avatar.as_ref(),

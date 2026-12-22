@@ -153,6 +153,8 @@ pub struct Sidebar {
     last_scope: Option<String>,
     placeholder_language: &'static str,
     children_requested: Option<String>,
+    /// The space and generation whose members were asked for.
+    members_requested: Option<(String, u64)>,
     /// The row the arrow keys act on.
     cursor: Option<Key>,
     focus: FocusHandle,
@@ -194,9 +196,7 @@ fn row_height(row: &Row, model: &SidebarModel, density: Density) -> Rems {
 impl Sidebar {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
-        let filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t("roomList.filterConversationsPlaceholder"))
-        });
+        let filter = crate::ui::text_input("roomList.filterConversationsPlaceholder", window, cx);
         let typing = cx.subscribe_in(&filter, window, |this, input, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.filter_text = input.read(cx).value().to_string();
@@ -213,6 +213,7 @@ impl Sidebar {
             last_scope: None,
             placeholder_language: crate::i18n::language_tag(),
             children_requested: None,
+            members_requested: None,
             cursor: None,
             focus: cx.focus_handle(),
             focused: false,
@@ -1173,6 +1174,24 @@ impl Render for Sidebar {
                 }
                 None => self.children_requested = None,
                 _ => {}
+            }
+        }
+        // The header shows how many people the space has.
+        let members = &state.space_members;
+        let wanted = members
+            .selected_space_id
+            .clone()
+            .map(|space_id| (space_id, members.generation));
+        if self.members_requested != wanted {
+            self.members_requested = wanted.clone();
+            if let Some((space_id, generation)) = wanted {
+                dispatch(&self.store, cx, "load the members", |request_id| {
+                    CoreCommand::Room(RoomCommand::LoadSpaceMembers {
+                        request_id,
+                        space_id,
+                        generation,
+                    })
+                });
             }
         }
         // Core's one-time offer of a new space's suggested rooms.

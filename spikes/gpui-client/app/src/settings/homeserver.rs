@@ -124,9 +124,9 @@ pub struct HomeserverPage {
 
 impl HomeserverPage {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let keyword = ui::text_input(t("settings.notificationKeywordAdd"), window, cx);
-        let address = ui::text_input(t("settings.emailAddressLabel"), window, cx);
-        let password = ui::secret_input(t("auth.password"), window, cx);
+        let keyword = ui::text_input("settings.notificationKeywordAdd", window, cx);
+        let address = ui::text_input("settings.emailAddressLabel", window, cx);
+        let password = ui::secret_input("auth.password", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = ui::watch_input(
             &keyword,

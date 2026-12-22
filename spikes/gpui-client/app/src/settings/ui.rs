@@ -2,7 +2,9 @@
 
 use gpui_kit::{
     component::{
-        Disableable as _, h_flex,
+        ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         switch::Switch,
         v_flex,
@@ -50,16 +52,67 @@ pub fn switch_row_when(
     on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
+    switch_card(
+        id,
+        None,
+        label,
+        description,
+        checked,
+        disabled,
+        on_change,
+        cx,
+    )
+}
+
+/// A setting that is on or off: a framed card, tinted while it is on, with an
+/// optional icon (a path such as `icons/eye-off.svg`) before its name.
+#[allow(clippy::too_many_arguments)]
+pub fn switch_card(
+    id: impl Into<ElementId>,
+    icon: Option<&'static str>,
+    label: impl Into<SharedString>,
+    description: Option<SharedString>,
+    checked: bool,
+    disabled: bool,
+    on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
     let label = label.into();
+    let tokens = crate::theme::tokens(cx);
+    let theme = cx.theme();
     h_flex()
+        .w_full()
+        .min_h(px(48.))
         .gap_3()
-        .items_start()
+        .items_center()
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if checked { theme.primary } else { theme.border })
+        .when(checked, |this| this.bg(rgb(tokens.brand_weak)))
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .gap_0p5()
-                .child(div().text_sm().child(label.clone()))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .when_some(icon, |this, path| {
+                            this.child(
+                                Icon::empty()
+                                    .path(path)
+                                    .size_4()
+                                    .flex_none()
+                                    .text_color(theme.muted_foreground),
+                            )
+                        })
+                        .child(div().flex_1().min_w_0().child(label.clone())),
+                )
                 .when_some(description, |this, text| {
                     this.child(crate::ui::muted(text, cx))
                 }),
@@ -70,6 +123,110 @@ pub fn switch_row_when(
                 .disabled(disabled)
                 .accessibility_label(label)
                 .on_click(move |checked, window, cx| on_change(*checked, window, cx)),
+        )
+}
+
+/// A section of a page: an upper-case heading with its content under it.
+pub fn section(title: impl Into<SharedString>, cx: &App) -> Div {
+    crate::ui::section(title.into().to_uppercase(), cx)
+        .gap_2()
+        .pt(px(8.))
+}
+
+/// The name of one control inside a section.
+pub fn field_name(name: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(name.into())
+}
+
+/// One of a few choices, side by side in a frame. Long labels wrap to further
+/// lines instead of being cut.
+pub fn segmented(
+    id: &'static str,
+    labels: impl IntoIterator<Item = SharedString>,
+    selected: Option<usize>,
+    on_change: impl Fn(usize, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let on_change = std::rc::Rc::new(on_change);
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap(px(3.))
+        .p(px(3.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(cx.theme().border)
+        .children(labels.into_iter().enumerate().map(|(index, label)| {
+            let on_change = on_change.clone();
+            let chosen = selected == Some(index);
+            div().flex_1().min_w(rems(6.)).child(
+                // The label is a child, not `.label`, so a long one wraps and
+                // the button grows with it.
+                Button::new(SharedString::from(format!("{id}-{index}")))
+                    .small()
+                    .w_full()
+                    .h_auto()
+                    .min_h(rems(1.75))
+                    .py_1()
+                    .map(|this| if chosen { this.primary() } else { this.ghost() })
+                    .selected(chosen)
+                    .accessibility_label(label.clone())
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_center()
+                            .child(label),
+                    )
+                    .on_click(move |_, window, cx| on_change(index, window, cx)),
+            )
+        }))
+}
+
+/// Names over their values, one framed row each.
+pub fn details(rows: impl IntoIterator<Item = (SharedString, SharedString)>, cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .w_full()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .children(rows.into_iter().enumerate().map(|(index, (name, value))| {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_0p5()
+                .px(px(10.))
+                .py(px(8.))
+                .when(index > 0, |this| {
+                    this.border_t_1().border_color(theme.border)
+                })
+                .child(div().text_sm().font_weight(FontWeight::BOLD).child(name))
+                .child(crate::ui::muted(value, cx))
+        }))
+}
+
+/// The red frame around what cannot be undone.
+pub fn danger_zone(title: impl Into<SharedString>, cx: &App) -> Div {
+    let danger = cx.theme().danger;
+    v_flex()
+        .w_full()
+        .items_start()
+        .gap_2()
+        .p_3()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(danger.opacity(0.42))
+        .child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .text_color(danger)
+                .child(title.into()),
         )
 }
 
@@ -99,27 +256,38 @@ pub fn labelled_area(label: impl Into<SharedString>, input: &Entity<TextareaStat
 }
 
 /// A password-style input: masked, and Enter that confirms an IME candidate
-/// never counts as a submit.
+/// never counts as a submit. `id` is the catalogue id of its placeholder
+/// (empty for none).
 pub fn secret_input<V: 'static>(
-    placeholder: impl Into<SharedString>,
+    id: &'static str,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Entity<InputState> {
-    let placeholder = placeholder.into();
-    cx.new(|cx| {
+    let input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder(placeholder)
+            .placeholder(placeholder_text(id))
             .masked(true)
-    })
+    });
+    crate::ui::follow_language(&input, id, cx);
+    input
 }
 
 pub fn text_input<V: 'static>(
-    placeholder: impl Into<SharedString>,
+    id: &'static str,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Entity<InputState> {
-    let placeholder = placeholder.into();
-    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_text(id)));
+    crate::ui::follow_language(&input, id, cx);
+    input
+}
+
+fn placeholder_text(id: &'static str) -> SharedString {
+    if id.is_empty() {
+        SharedString::default()
+    } else {
+        crate::i18n::t(id)
+    }
 }
 
 /// Runs `on_enter` when Enter is pressed in `input` and no IME candidate is

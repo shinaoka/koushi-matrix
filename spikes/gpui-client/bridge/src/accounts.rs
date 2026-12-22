@@ -6,7 +6,7 @@
 //! on receiving messages in Core.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -26,16 +26,18 @@ use koushi_core::{
     settings::SettingsStore,
     store::StoreActor,
 };
+pub use koushi_key::{CredentialBackend, CredentialBackendErrorKind};
 use koushi_protocol::{AccountCommand, AccountKey, AppCommand, CoreCommand};
 use koushi_state::{
     AppState, DisplayPlatform, NativeAttentionSoundOutcome, NativeNotificationPayload, SessionState,
 };
+#[cfg(feature = "local-qa")]
 use koushi_store::{CredentialStoreBackend, FileCredentialStore};
 use tokio::task::JoinHandle;
 
 use crate::{Bridge, BridgeMsg};
 
-const PLATFORM: DisplayPlatform = if cfg!(target_os = "macos") {
+pub(crate) const PLATFORM: DisplayPlatform = if cfg!(target_os = "macos") {
     DisplayPlatform::Macos
 } else if cfg!(target_os = "windows") {
     DisplayPlatform::Windows
@@ -69,7 +71,8 @@ pub struct Banner {
 
 pub(crate) struct Inner {
     pub(crate) manager: AccountRuntimeManager,
-    runtime: tokio::runtime::Handle,
+    pub(crate) runtime: tokio::runtime::Handle,
+    local_only: bool,
     tx: mpsc::UnboundedSender<AccountsMsg>,
     /// Tab changes happen one after another.
     changes: tokio::sync::Mutex<()>,
@@ -82,9 +85,40 @@ pub(crate) struct Inner {
     paste_dir: PathBuf,
 }
 
+/// Where the accounts' credentials are kept.
+pub enum Credentials {
+    /// The system's store, such as the Keychain.
+    System(Arc<dyn CredentialBackend>),
+    /// Plain files in the data folder, for checks against a disposable server
+    /// on this computer. No other server is allowed with them.
+    #[cfg(feature = "local-qa")]
+    Files,
+}
+
+impl Credentials {
+    fn is_local_only(&self) -> bool {
+        !matches!(self, Self::System(_))
+    }
+
+    fn open(self, data_dir: &Path) -> std::io::Result<StoreActor> {
+        Ok(match self {
+            Self::System(backend) => StoreActor::with_os_backend(data_dir, backend),
+            #[cfg(feature = "local-qa")]
+            Self::Files => {
+                let dir = data_dir.join("credentials");
+                std::fs::create_dir_all(&dir)?;
+                StoreActor::with_backend(
+                    CredentialStoreBackend::FileDir(FileCredentialStore::new(dir)),
+                    data_dir,
+                )
+            }
+        })
+    }
+}
+
 pub struct Accounts {
     tokio: Option<tokio::runtime::Runtime>,
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 /// How a tab change is asked for.
@@ -96,26 +130,23 @@ enum Change {
 }
 
 impl Accounts {
-    /// Opens the stores in `data_dir`. Credentials go to a file store inside
-    /// it, which is why sign-in is restricted to loopback homeservers. Saved
-    /// accounts come back with [`Self::restore`].
+    /// Opens the stores in `data_dir`. Saved accounts come back with
+    /// [`Self::restore`].
     pub fn start(
         data_dir: PathBuf,
+        credentials: Credentials,
     ) -> std::io::Result<(Self, mpsc::UnboundedReceiver<AccountsMsg>)> {
         let tokio = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("koushi-core")
             .thread_stack_size(8 * 1024 * 1024)
             .build()?;
-        let credentials = data_dir.join("credentials");
-        std::fs::create_dir_all(&credentials)?;
+        let local_only = credentials.is_local_only();
+        let store = credentials.open(&data_dir)?;
         let (tx, rx) = mpsc::unbounded();
         let guard = tokio.enter();
         let manager = AccountRuntimeManager::new(
-            StoreActor::with_backend(
-                CredentialStoreBackend::FileDir(FileCredentialStore::new(credentials)),
-                data_dir.clone(),
-            ),
+            store,
             SettingsStore::new(&data_dir),
             Arc::new(|| Arc::new(NativeArtifactRegistry::new()) as Arc<dyn NativeArtifactPort>),
         );
@@ -123,6 +154,7 @@ impl Accounts {
         let inner = Arc::new(Inner {
             manager,
             runtime: tokio.handle().clone(),
+            local_only,
             tx,
             changes: Default::default(),
             watchers: Default::default(),
@@ -248,13 +280,14 @@ impl Inner {
             let (weak, tab) = (weak.clone(), tab.clone());
             Arc::new(move || weak.upgrade()?.manager.tab_connection(&tab))
         };
+        let own = tab.clone();
         let open_elsewhere = Arc::new(move |homeserver: &str, username: &str| {
             let Some(inner) = weak.upgrade() else {
                 return false;
             };
             let Some(existing) = inner
                 .manager
-                .account_tab_for_existing_password_login(&tab, homeserver, username)
+                .account_tab_for_existing_password_login(&own, homeserver, username)
             else {
                 return false;
             };
@@ -268,9 +301,16 @@ impl Inner {
             events,
             attach,
             open_elsewhere,
+            self.local_only,
+            tab,
             Arc::downgrade(self),
             self.paste_dir.clone(),
         )
+    }
+
+    pub(crate) fn select(self: &Arc<Self>, tab: AccountTabId) {
+        self.runtime
+            .spawn(Arc::clone(self).change(Change::Select(tab)));
     }
 
     /// Boxed, because a watcher can start a change, which starts watchers.

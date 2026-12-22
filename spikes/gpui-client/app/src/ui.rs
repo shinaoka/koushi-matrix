@@ -6,8 +6,8 @@
 //! name is cut instead of shortened. Use these instead of a bare `h_flex`.
 
 use gpui_kit::{
-    component::{ActiveTheme as _, h_flex, v_flex},
-    prelude::FluentBuilder as _,
+    component::{ActiveTheme as _, h_flex, input::InputState, v_flex},
+    prelude::FluentBuilder,
     *,
 };
 
@@ -128,4 +128,105 @@ pub fn note(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_center()
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
+}
+
+/// The element whose context menu was opened last.
+#[derive(Default)]
+struct MenuOn(Option<SharedString>);
+
+impl Global for MenuOn {}
+
+/// A tooltip for an element that also has a context menu. GPUI keeps a tooltip
+/// up while the pointer rests on its element, also over the menu that opened
+/// there, so it goes away on the right press and may come back once the
+/// pointer moves on the element again, which an open menu prevents.
+pub fn tooltip_beside_menu<E, V: Into<AnyView>>(
+    element: E,
+    id: SharedString,
+    tooltip: impl Fn(&mut Window, &mut App) -> V + 'static,
+    cx: &App,
+) -> E
+where
+    E: StatefulInteractiveElement + FluentBuilder,
+{
+    let on = |cx: &App, id: &SharedString| {
+        cx.try_global::<MenuOn>()
+            .is_some_and(|menu| menu.0.as_ref() == Some(id))
+    };
+    let (pressed, moved) = (id.clone(), id.clone());
+    element
+        .when(!on(cx, &id), |this| {
+            this.tooltip(move |window, cx| tooltip(window, cx).into())
+        })
+        .capture_any_mouse_down(move |event, _, cx| {
+            if event.button == MouseButton::Right {
+                cx.set_global(MenuOn(Some(pressed.clone())));
+                cx.refresh_windows();
+            }
+        })
+        .on_mouse_move(move |_, _, cx| {
+            if on(cx, &moved) {
+                cx.set_global(MenuOn(None));
+                cx.refresh_windows();
+            }
+        })
+}
+
+/// Every input made with a catalogue placeholder, so the placeholder can follow
+/// a live change of language.
+#[derive(Default)]
+struct Placeholders {
+    language: &'static str,
+    inputs: Vec<(WeakEntity<InputState>, &'static str)>,
+}
+
+impl Global for Placeholders {}
+
+/// Keeps the placeholder of `input` in the language of the interface. `id` is
+/// its catalogue id; an empty one is for an input without a placeholder.
+pub fn follow_language(input: &Entity<InputState>, id: &'static str, cx: &mut App) {
+    if id.is_empty() {
+        return;
+    }
+    if !cx.has_global::<Placeholders>() {
+        cx.set_global(Placeholders {
+            language: crate::i18n::language_tag(),
+            inputs: Vec::new(),
+        });
+    }
+    let inputs = &mut cx.global_mut::<Placeholders>().inputs;
+    inputs.retain(|(input, _)| input.upgrade().is_some());
+    inputs.push((input.downgrade(), id));
+}
+
+/// Writes the placeholders again once the language is not the one they were
+/// written in. Cheap when nothing changed.
+pub(crate) fn refresh_placeholders(window: &mut Window, cx: &mut App) {
+    let now = crate::i18n::language_tag();
+    let Some(registry) = cx.try_global::<Placeholders>() else {
+        return;
+    };
+    if registry.language == now {
+        return;
+    }
+    let inputs = registry.inputs.clone();
+    let live: Vec<_> = inputs
+        .into_iter()
+        .filter_map(|(weak, id)| weak.upgrade().map(|input| (input, id)))
+        .collect();
+    for (input, id) in &live {
+        input.update(cx, |input, cx| {
+            input.set_placeholder(crate::i18n::t(id), window, cx)
+        });
+    }
+    let registry = cx.global_mut::<Placeholders>();
+    registry.language = now;
+    registry.inputs = live.iter().map(|(i, id)| (i.downgrade(), *id)).collect();
+}
+
+/// A one-line input whose placeholder is the catalogue text `id`.
+pub fn text_input(id: &'static str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t(id)));
+    follow_language(&input, id, cx);
+    input
 }

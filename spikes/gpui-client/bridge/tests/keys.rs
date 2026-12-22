@@ -154,6 +154,7 @@ fn declining_a_verification_request_ends_it_without_trust() {
             login.homeserver.clone(),
             login.username.clone(),
             login.password.clone(),
+            None,
         )
         .unwrap();
     second.until("gate", |_, s| {

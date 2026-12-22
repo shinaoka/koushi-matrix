@@ -25,10 +25,13 @@ fn local(ms: u64) -> Option<jiff::ZonedDateTime> {
     Some(stamp.to_zoned_datetime(jiff::tz::TimeZone::system()))
 }
 
-/// "14:05", or nothing for a timestamp out of range.
+/// "14:05" or "2:05 PM" as the language writes it, or nothing for a timestamp out of range.
 pub fn clock(ms: u64) -> String {
     local(ms)
-        .map(|then| then.strftime("%H:%M").to_string())
+        .map(|then| {
+            icu_clock(then.time(), language_tag(), false)
+                .unwrap_or_else(|| then.strftime("%H:%M").to_string())
+        })
         .unwrap_or_default()
 }
 
@@ -66,7 +69,7 @@ pub fn message_time(ms: u64, activity: bool) -> String {
     };
     let today = jiff::ZonedDateTime::now().date();
     let tag = language_tag();
-    let clock = icu_clock(then.time(), tag, false).unwrap_or_else(|| self::clock(ms));
+    let clock = self::clock(ms);
     let days_ago = i64::from((today - then.date()).get_days());
     match days_ago {
         0 if activity => format!("{} {clock}", t("timeline.timestampToday")),

@@ -51,6 +51,15 @@ pub fn set_quote_handler(
     cx.set_global(QuoteHandler(Rc::new(handler)));
 }
 
+/// Hands a quote to the window; false when none is registered.
+pub fn request_quote(quote: QuoteReply, window: &mut Window, cx: &mut App) -> bool {
+    let Some(handler) = cx.try_global::<QuoteHandler>().map(|h| h.0.clone()) else {
+        return false;
+    };
+    handler(quote, window, cx);
+    true
+}
+
 // ── Table of contents ──────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -302,13 +311,10 @@ impl DocumentPanel {
         else {
             return;
         };
-        let Some(handler) = cx.try_global::<QuoteHandler>().map(|h| h.0.clone()) else {
-            return;
-        };
         loaded
             .text
             .update(cx, |state, cx| state.clear_selection(cx));
-        handler(
+        request_quote(
             QuoteReply {
                 room_id: self.room_id.clone(),
                 file_event_id: self.event_id.clone(),

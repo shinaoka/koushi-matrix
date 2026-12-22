@@ -8,15 +8,7 @@
 //! every device of the account. Core decides what is worth a notification;
 //! these switches only say how it reaches the user.
 
-use gpui_kit::{
-    component::{
-        Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
-    },
-    prelude::FluentBuilder as _,
-    *,
-};
+use gpui_kit::{component::v_flex, prelude::FluentBuilder as _, *};
 use koushi_gpui_bridge::state::{NotificationSettings, SessionState, SettingsPatch};
 
 use super::{delivery::DeliveryPage, homeserver::HomeserverPage, ui};
@@ -113,32 +105,33 @@ impl Render for NotificationsPage {
                    change: fn(&mut NotificationSettings, bool),
                    cx: &App| {
             let this = this.clone();
-            ui::switch_row(
+            ui::switch_card(
                 id,
+                Some("icons/bell.svg"),
                 t(label),
                 description.map(t),
                 checked,
+                false,
                 move |value, _, cx| this.update(cx, |this, cx| this.save(|n| change(n, value), cx)),
                 cx,
             )
         };
-        let tabs = h_flex()
-            .gap_1()
-            .flex_wrap()
-            .children(TABS.map(|(tab, id, label)| {
-                let button = Button::new(id).small().label(t(label));
-                let button = if self.tab == tab {
-                    button.primary()
-                } else {
-                    button.outline()
-                };
-                button.on_click(cx.listener(move |this, _, _, cx| {
-                    this.tab = tab;
-                    cx.notify();
-                }))
-            }));
-        let os = crate::ui::section(t("settings.notificationsOs"), cx)
-            .gap_3()
+        let tabs = {
+            let this = cx.entity();
+            ui::segmented(
+                "notifications-tab",
+                TABS.map(|(_, _, label)| t(label)),
+                TABS.iter().position(|(tab, _, _)| *tab == self.tab),
+                move |index, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.tab = TABS[index].0;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+        };
+        let os = ui::section(t("settings.notificationsOs"), cx)
             .child(crate::ui::muted(
                 t("settings.notificationsOsDescription"),
                 cx,
@@ -184,10 +177,13 @@ impl Render for NotificationsPage {
                 |n, v| n.badges = v,
                 cx,
             ));
-        v_flex().gap_4().child(tabs).child(match self.tab {
-            Tab::Os => os.into_any_element(),
-            Tab::Device => self.delivery.clone().into_any_element(),
-            Tab::Homeserver => self.homeserver.clone().into_any_element(),
-        })
+        v_flex()
+            .gap_4()
+            .child(ui::section(t("settings.notifications"), cx).child(tabs))
+            .child(match self.tab {
+                Tab::Os => os.into_any_element(),
+                Tab::Device => self.delivery.clone().into_any_element(),
+                Tab::Homeserver => self.homeserver.clone().into_any_element(),
+            })
     }
 }

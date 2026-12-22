@@ -203,13 +203,9 @@ impl Explore {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let address =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("directory.addressPlaceholder")));
-        let term =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("directory.searchPlaceholder")));
-        let server = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t("directory.searchServerPlaceholder"))
-        });
+        let address = crate::ui::text_input("directory.addressPlaceholder", window, cx);
+        let term = crate::ui::text_input("directory.searchPlaceholder", window, cx);
+        let server = crate::ui::text_input("directory.searchServerPlaceholder", window, cx);
         let mut subscriptions = vec![cx.observe_in(&store, window, |this, _, window, cx| {
             this.absorb(window, cx)
         })];

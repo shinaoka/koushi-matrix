@@ -25,10 +25,11 @@ use koushi_gpui_bridge::{
         DEFAULT_NOTIFICATION_SENDER_NAME, DEFAULT_RESEND_FROM_ADDRESS, DEFAULT_SERVERCHAN_ENDPOINT,
         MAX_NOTIFICATION_DELIVERY_MIN_INTERVAL_SECS, MAX_NOTIFICATION_DELIVERY_PREFIX_GRAPHEMES,
         MAX_NOTIFICATION_DELIVERY_SINKS, NotificationDeliveryContent,
-        NotificationDeliveryOutcomeState, NotificationDeliveryPresetState,
-        NotificationDeliverySettings, NotificationDeliverySinkState, NotificationDeliveryTarget,
-        NotificationDeliveryTargets, NotificationDeliveryTiming, NotificationSinkConfig,
-        NotificationSinkSettings, SettingsPatch, SmtpTls,
+        NotificationDeliveryOutcomeState, NotificationDeliveryPartnerLabel,
+        NotificationDeliveryPresetState, NotificationDeliverySettings,
+        NotificationDeliverySinkState, NotificationDeliveryTarget, NotificationDeliveryTargets,
+        NotificationDeliveryTiming, NotificationSinkConfig, NotificationSinkSettings,
+        SettingsPatch, SmtpTls,
     },
 };
 
@@ -458,7 +459,7 @@ impl SinkEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let field = |text: String,
-                     placeholder: SharedString,
+                     placeholder: &'static str,
                      window: &mut Window,
                      cx: &mut Context<Self>| {
             let input = ui::text_input(placeholder, window, cx);
@@ -480,42 +481,26 @@ impl SinkEditor {
         };
         let to = field(
             draft.destination.clone(),
-            t("settings.notificationDeliverySinkToPlaceholder"),
+            "settings.notificationDeliverySinkToPlaceholder",
             window,
             cx,
         );
-        let from = field(
-            draft.from_address.clone(),
-            SharedString::default(),
-            window,
-            cx,
-        );
-        let name = field(
-            draft.sender_name.clone(),
-            DEFAULT_NOTIFICATION_SENDER_NAME.into(),
-            window,
-            cx,
-        );
-        let dwell = field(
-            draft.timing.dwell_secs.to_string(),
-            SharedString::default(),
-            window,
-            cx,
-        );
-        let interval = field(
-            draft.timing.min_interval_secs.to_string(),
-            SharedString::default(),
-            window,
-            cx,
-        );
+        let from = field(draft.from_address.clone(), "", window, cx);
+        let name = field(draft.sender_name.clone(), "", window, cx);
+        // Core's own default name, which is not catalogue text.
+        name.update(cx, |input, cx| {
+            input.set_placeholder(DEFAULT_NOTIFICATION_SENDER_NAME, window, cx)
+        });
+        let dwell = field(draft.timing.dwell_secs.to_string(), "", window, cx);
+        let interval = field(draft.timing.min_interval_secs.to_string(), "", window, cx);
         let watch_filter = field(
             String::new(),
-            t("settings.notificationDeliveryWatchedPick"),
+            "settings.notificationDeliveryWatchedPick",
             window,
             cx,
         );
         let watch_typing = cx.observe(&watch_filter, |_, _, cx| cx.notify());
-        let secret = ui::secret_input(secret_label(&draft.config), window, cx);
+        let secret = ui::secret_input(secret_id(&draft.config), window, cx);
         let secret_typing = ui::watch_input(
             &secret,
             window,
@@ -532,13 +517,13 @@ impl SinkEditor {
             to,
             from,
             name,
-            host: field(host, SharedString::default(), window, cx),
-            port: field(port, SharedString::default(), window, cx),
-            username: field(username, SharedString::default(), window, cx),
+            host: field(host, "", window, cx),
+            port: field(port, "", window, cx),
+            username: field(username, "", window, cx),
             secret,
             dwell,
             interval,
-            prefix: field(prefix.to_string(), SharedString::default(), window, cx),
+            prefix: field(prefix.to_string(), "", window, cx),
             watch_filter: watch_filter.clone(),
             draft,
             secret_filled: false,
@@ -772,13 +757,64 @@ impl SinkEditor {
 const MAX_NOTIFICATION_DELIVERY_WATCHED_TARGETS: usize = 64;
 
 fn secret_label(config: &NotificationSinkConfig) -> SharedString {
-    t(match config {
+    t(secret_id(config))
+}
+
+fn secret_id(config: &NotificationSinkConfig) -> &'static str {
+    match config {
         NotificationSinkConfig::Resend { .. } => "settings.notificationDeliverySecretResend",
         NotificationSinkConfig::Smtp { .. } => "settings.notificationDeliverySinkSecret",
         NotificationSinkConfig::ServerChan { .. } => {
             "settings.notificationDeliverySecretServerChan"
         }
-    })
+    }
+}
+
+/// What a recipient would see, as Core's own digest renderer makes it from the
+/// draft as it is now. Nothing is stored or sent, and it is drawn afresh with
+/// every edit.
+fn preview_block(
+    sink: &NotificationSinkSettings,
+    state: &koushi_gpui_bridge::state::AppState,
+    serverchan: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let preview = koushi_gpui_bridge::delivery::preview_notification_delivery(
+        sink,
+        "@alex:example.org".to_owned(),
+        t("settings.notificationDeliveryPreviewSampleAlias").to_string(),
+        t("settings.notificationDeliveryPreviewSampleMessage").to_string(),
+        koushi_gpui_bridge::state::resolve_catalog_locale(&state.settings.values.locale),
+    );
+    crate::ui::section(t("settings.notificationDeliveryPreview"), cx)
+        .id("sink-preview")
+        .test_support()
+        .gap_1()
+        .child(crate::ui::muted(
+            t("settings.notificationDeliveryPreviewHint"),
+            cx,
+        ))
+        .when(!serverchan, |this| {
+            this.child(crate::ui::fact(
+                t("settings.notificationDeliveryPreviewSender"),
+                preview.sender_name.clone(),
+                cx,
+            ))
+        })
+        .child(crate::ui::fact(
+            t(if serverchan {
+                "settings.notificationDeliveryPreviewTitle"
+            } else {
+                "settings.notificationDeliveryPreviewSubject"
+            }),
+            preview.subject.clone(),
+            cx,
+        ))
+        .child(crate::ui::fact(
+            t("settings.notificationDeliveryPreviewBody"),
+            preview.body.clone(),
+            cx,
+        ))
 }
 
 impl Render for SinkEditor {
@@ -1235,7 +1271,41 @@ impl Render for SinkEditor {
                     .child(crate::ui::muted(
                         t("settings.notificationDeliveryContentIndependent"),
                         cx,
-                    )),
+                    ))
+                    .child(ui::switch_row_when(
+                        "sink-partner-alias",
+                        t("settings.notificationDeliveryPartnerAlias"),
+                        None,
+                        composed.direct_partner_label
+                            == NotificationDeliveryPartnerLabel::LocalAlias,
+                        false,
+                        {
+                            let editor = this.clone();
+                            move |on, _, cx| {
+                                editor.update(cx, |editor, cx| {
+                                    editor.change(
+                                        |s| {
+                                            s.direct_partner_label = if on {
+                                                NotificationDeliveryPartnerLabel::LocalAlias
+                                            } else {
+                                                NotificationDeliveryPartnerLabel::MatrixId
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                })
+                            }
+                        },
+                        cx,
+                    ))
+                    .child(crate::ui::muted(
+                        tf(
+                            "settings.notificationDeliveryPartnerAliasHint",
+                            &[("service", &service)],
+                        ),
+                        cx,
+                    ))
+                    .child(preview_block(&composed, &state, serverchan, cx)),
             )
             .child(
                 crate::ui::section(t("settings.notificationDeliveryTiming"), cx)

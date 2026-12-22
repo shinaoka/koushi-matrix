@@ -101,8 +101,7 @@ impl StickerDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("composer.stickerSearch")));
+        let search = crate::ui::text_input("composer.stickerSearch", window, cx);
         let input_sub = cx.subscribe_in(&search, window, |_, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();

@@ -2,6 +2,8 @@
 //! Secrets are read from their inputs or Core state at the moment of use and
 //! are never kept in a field or formatted.
 
+mod sign_in;
+
 use std::time::Duration;
 
 use gpui_kit::{
@@ -19,9 +21,7 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     LoginRefusal,
-    protocol::{
-        AccountCommand, CoreCommand, CoreFailure, LoginFailureKind, RecoveryFailureKind, RequestId,
-    },
+    protocol::{AccountCommand, CoreCommand, CoreFailure, RequestId},
     state::{
         AppState, SecureBackupSetupState, SessionLockReason, SessionState,
         SlidingSyncCapabilityFailureKind, SoftLogoutReauthState, VerificationAccountKind,
@@ -70,31 +70,19 @@ fn screen_of(state: &AppState) -> Screen {
 
 fn failure_message(failure: &CoreFailure) -> SharedString {
     match failure {
-        CoreFailure::LoginFailed { kind } => match kind {
-            LoginFailureKind::InvalidCredentials => t("auth.failureInvalidCredentials"),
-            LoginFailureKind::Network => t("auth.failureNetwork"),
-            LoginFailureKind::RateLimited => t("auth.failureRateLimited"),
-            LoginFailureKind::Timeout => t("auth.failureTimeout"),
-            LoginFailureKind::Unsupported => t("auth.passwordSignInUnavailable"),
-            LoginFailureKind::Store => t("auth.failureStore"),
-            LoginFailureKind::Server => "The server reported a problem. Try again later.".into(),
-        },
-        CoreFailure::RecoveryFailed { kind } => t(match kind {
-            RecoveryFailureKind::InvalidRecoveryKey => "gate.secureBackupFailureInvalidRecoveryKey",
-            RecoveryFailureKind::Network => "gate.secureBackupFailureNetwork",
-            RecoveryFailureKind::Timeout => "gate.secureBackupFailureTimeout",
-            RecoveryFailureKind::Server => "gate.secureBackupFailureServerResponse",
-        }),
-        CoreFailure::AccountOperationFailed { kind } => uia::failure_text(*kind),
+        CoreFailure::LoginFailed { .. }
+        | CoreFailure::RecoveryFailed { .. }
+        | CoreFailure::AccountOperationFailed { .. } => crate::failure::failure_text(failure),
         _ => t("gate.verificationCommandFailed"),
     }
 }
 
 pub struct SessionView {
     store: Entity<Store>,
-    homeserver: Entity<InputState>,
-    username: Entity<InputState>,
+    sign_in: sign_in::SignIn,
     password: Entity<InputState>,
+    /// Protects the backup besides its recovery key, if the user wants one.
+    passphrase: Entity<InputState>,
     secret: Entity<InputState>,
     reauth: Entity<InputState>,
     error: Option<SharedString>,
@@ -115,6 +103,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let login = login.unwrap_or_default();
+        let sign_in = sign_in::SignIn::new(&login, window, cx);
         let mut field = |placeholder: SharedString, value: String, masked: bool| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -123,9 +112,8 @@ impl SessionView {
                     .masked(masked)
             })
         };
-        let homeserver = field("http://127.0.0.1:8008".into(), login.homeserver, false);
-        let username = field(t("auth.usernameOrMatrixId"), login.username, false);
         let password = field(t("auth.password"), login.password, true);
+        let passphrase = field(t("gate.passphrase"), String::new(), true);
         let secret = field(t("auth.recoverySecret"), String::new(), true);
         let reauth = field(t("auth.password"), String::new(), true);
         let mut subscriptions = vec![
@@ -133,6 +121,12 @@ impl SessionView {
                 this.state_changed(window, cx)
             }),
             cx.subscribe(&store, |this, _, event, cx| {
+                if let StoreEvent::Failed { request_id, .. } = event
+                    && this.sign_in_failed(*request_id)
+                {
+                    cx.notify();
+                    return;
+                }
                 if let StoreEvent::Failed {
                     request_id,
                     failure,
@@ -143,9 +137,20 @@ impl SessionView {
                     this.error = Some(failure_message(failure));
                     cx.notify();
                 }
+                if let StoreEvent::Core(event) = event {
+                    this.browser_event(event, cx);
+                }
             }),
         ];
-        for input in [&homeserver, &username, &password, &secret, &reauth] {
+        for input in sign_in.inputs() {
+            subscriptions.push(cx.subscribe(input, |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.sign_in_edited(cx);
+                }
+            }));
+        }
+        let inputs = [&password, &passphrase, &secret, &reauth];
+        for input in sign_in.inputs().into_iter().chain(inputs) {
             subscriptions.push(
                 cx.subscribe_in(input, window, |this, input, event, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. })
@@ -156,11 +161,19 @@ impl SessionView {
                 }),
             );
         }
+        for (input, id) in [
+            (&password, "auth.password"),
+            (&passphrase, "gate.passphrase"),
+            (&secret, "auth.recoverySecret"),
+            (&reauth, "auth.password"),
+        ] {
+            crate::ui::follow_language(input, id, cx);
+        }
         let mut this = Self {
             store,
-            homeserver,
-            username,
+            sign_in,
             password,
+            passphrase,
             secret,
             reauth,
             error: None,
@@ -188,10 +201,10 @@ impl SessionView {
             self.pending = None;
             let empty = |input: &Entity<InputState>, cx: &App| input.read(cx).value().is_empty();
             let target = match screen {
-                Screen::SignIn => [&self.homeserver, &self.username, &self.password]
+                Screen::SignIn => [&self.sign_in.username, &self.password]
                     .into_iter()
                     .find(|input| empty(input, cx)),
-                Screen::Setup => Some(&self.password).filter(|input| empty(input, cx)),
+                Screen::Setup => Some(&self.passphrase),
                 Screen::Verify => Some(&self.secret),
                 Screen::Locked => Some(&self.reauth),
                 _ => None,
@@ -199,6 +212,7 @@ impl SessionView {
             if let Some(input) = target {
                 input.update(cx, |input, cx| input.focus(window, cx));
             }
+            self.discover(Duration::ZERO, cx);
         }
         cx.notify();
     }
@@ -216,49 +230,18 @@ impl SessionView {
         let bridge = self.store.read(cx).bridge();
         let request = match screen_of(&state) {
             Screen::SignIn => {
-                let (homeserver, username, password) = (
-                    Self::value(&self.homeserver, cx),
-                    Self::value(&self.username, cx),
-                    Self::value(&self.password, cx),
-                );
-                if homeserver.trim().is_empty() || username.trim().is_empty() || password.is_empty()
-                {
-                    self.error = Some("Enter the server, username and password.".into());
-                    cx.notify();
+                let Some(request) = self.submit_password(cx) else {
                     return;
-                }
-                match bridge.login(
-                    homeserver.trim().to_owned(),
-                    username.trim().to_owned(),
-                    password,
-                ) {
-                    Ok(request) => request,
-                    // The other tab comes to the front; this one is left as it is.
-                    Err(LoginRefusal::SignedInAlready) => return,
-                    Err(LoginRefusal::NotLoopback) => {
-                        self.error = Some(
-                            "This experiment only signs in to a server on this computer, such as http://127.0.0.1:8008."
-                                .into(),
-                        );
-                        cx.notify();
-                        return;
-                    }
-                }
+                };
+                request
             }
             Screen::Setup => {
-                let password = Self::value(&self.password, cx);
-                if password.is_empty() {
-                    self.error = Some("Enter your account password.".into());
-                    cx.notify();
-                    return;
-                }
-                bridge.bootstrap_identity(password)
+                let given = |input| Some(Self::value(input, cx)).filter(|text| !text.is_empty());
+                bridge.bootstrap_identity(given(&self.password), given(&self.passphrase))
             }
             Screen::Verify => {
                 let secret = Self::value(&self.secret, cx);
                 if secret.trim().is_empty() {
-                    self.error = Some("Enter your recovery key.".into());
-                    cx.notify();
                     return;
                 }
                 bridge.recover(secret)
@@ -266,8 +249,6 @@ impl SessionView {
             Screen::Locked => {
                 let password = Self::value(&self.reauth, cx);
                 if password.is_empty() {
-                    self.error = Some("Enter your password.".into());
-                    cx.notify();
                     return;
                 }
                 bridge.soft_logout_reauth(password)
@@ -373,6 +354,7 @@ impl SessionView {
     /// An error Core reports in state rather than as a failed request.
     fn state_error(&self, state: &AppState) -> Option<SharedString> {
         match &state.session {
+            SessionState::SignedOut => sign_in::login_failure(state),
             SessionState::AwaitingVerification { gate, .. } => {
                 gate.failure.map(|failure| match failure {
                     VerificationGateFailureKind::Mismatch => {
@@ -460,7 +442,12 @@ fn heading(
                 .child(div().text_sm().text_color(muted).child(subtitle.into())),
         )
         .when_some(error, |column, message| {
-            column.child(Alert::error("session-error", message))
+            column.child(
+                div()
+                    .id("session-problem")
+                    .test_support()
+                    .child(Alert::error("session-error", message)),
+            )
         })
 }
 
@@ -492,23 +479,15 @@ impl Render for SessionView {
                 .on_click(cx.listener(|this, _, _, cx| this.verify_with_other_device(cx)))
         };
         card = match screen {
-            Screen::SignIn => card
-                .child(head(
-                    t("auth.signIn"),
-                    "Use an account on a server on this computer.".into(),
-                ))
-                .child(Self::field(
-                    t("settings.homeserver"),
-                    &self.homeserver,
-                    busy,
-                ))
-                .child(Self::field(
-                    t("auth.usernameOrMatrixId"),
-                    &self.username,
-                    busy,
-                ))
-                .child(Self::field(t("auth.password"), &self.password, busy))
-                .child(self.button("sign-in", t("auth.signIn"), busy, cx)),
+            Screen::SignIn => {
+                let subtitle = if self.store.read(cx).bridge().is_local_only() {
+                    "Use an account on a server on this computer.".into()
+                } else {
+                    SharedString::default()
+                };
+                card.child(head(t("auth.signIn"), subtitle))
+                    .child(self.sign_in_form(&state, busy, cx))
+            }
             Screen::Connecting => {
                 let title = match &state.session {
                     SessionState::Restoring => t("gate.preparing"),
@@ -571,7 +550,7 @@ impl Render for SessionView {
                     t("gate.secureBackupSetupTitle"),
                     t("gate.secureBackupSetupCopy"),
                 ))
-                .child(Self::field(t("auth.password"), &self.password, busy))
+                .child(Self::field(t("gate.passphrase"), &self.passphrase, busy))
                 .child(self.button("bootstrap", t("gate.bootstrap"), busy, cx))
                 .child(self.sign_out_button(cx)),
             Screen::Reveal => {
@@ -622,11 +601,11 @@ impl Render for SessionView {
                                 } else {
                                     IconName::Eye
                                 })
-                                .accessibility_label(if self.show_key {
-                                    "Hide recovery key"
+                                .accessibility_label(t(if self.show_key {
+                                    "accessToken.hide"
                                 } else {
-                                    "Show recovery key"
-                                })
+                                    "accessToken.reveal"
+                                }))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_key = !this.show_key;
                                     cx.notify();
@@ -666,9 +645,11 @@ impl Render for SessionView {
                     card.child(head(t("auth.sessionLocked"), t("gate.locked")))
                         .child(Self::field(t("auth.password"), &self.reauth, busy))
                         .child(self.button("reauth", t("auth.signIn"), busy, cx))
+                        .children(self.browser_part(&state, busy, cx))
                         .child(self.sign_out_button(cx))
                 } else {
                     card.child(head(t("gate.sessionExpired"), t("gate.sessionExpiredCopy")))
+                        .children(self.browser_part(&state, busy, cx))
                         .child(self.sign_out_button(cx))
                 }
             }

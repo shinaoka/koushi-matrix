@@ -81,8 +81,7 @@ impl AddExisting {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("spaceAddRooms.search")));
+        let search = crate::ui::text_input("spaceAddRooms.search", window, cx);
         let typing = cx.subscribe_in(&search, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -342,10 +341,10 @@ pub(crate) fn space_menu(
         ));
     }
     menu = menu.separator();
-    for (label, step) in [("Move up", -1isize), ("Move down", 1)] {
+    for (id_text, step) in [("space.moveUp", -1isize), ("space.moveDown", 1)] {
+        let label = t(id_text);
         if let Some(next) = moved_order(order, &id, step) {
             let store = store.clone();
-            // No catalogue id for reordering.
             menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
                 let space_ids = next.clone();
                 dispatch(&store, cx, "reorder the spaces", |request_id| {

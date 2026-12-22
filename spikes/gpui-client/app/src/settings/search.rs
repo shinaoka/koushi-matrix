@@ -3,13 +3,7 @@
 //! account, in Account settings). Core owns every value and the progress.
 
 use gpui_kit::{
-    component::{
-        Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-        radio::RadioGroup,
-        v_flex,
-    },
+    component::{ActiveTheme as _, Sizable as _, button::Button, h_flex, v_flex},
     prelude::FluentBuilder as _,
     *,
 };
@@ -240,50 +234,52 @@ impl Render for SearchPage {
 
         let mut page = v_flex().gap_5();
         if self.scope == Scope::App {
+            let speeds = cx.entity();
             page = page.child(
-                crate::ui::section(t("settings.searchHistory"), cx)
-                    .gap_3()
+                ui::section(t("settings.searchHistory"), cx)
+                    .child(ui::field_name(t("settings.searchHistorySpeed"), cx))
+                    .child(ui::segmented(
+                        "crawler-speed",
+                        SPEEDS.iter().enumerate().map(|(index, (_, id))| {
+                            if Some(index) == speed {
+                                SharedString::from(format!(
+                                    "{} · {}",
+                                    t(id),
+                                    t("settings.searchHistorySpeedCurrent")
+                                ))
+                            } else {
+                                t(id)
+                            }
+                        }),
+                        speed,
+                        move |index, _, cx| {
+                            speeds.update(cx, |this, cx| {
+                                let mut next = this.crawler(cx);
+                                next.speed = SPEEDS[index].0;
+                                this.save(next, cx);
+                            })
+                        },
+                        cx,
+                    ))
+                    .child(ui::field_name(t("settings.searchHistoryBudget"), cx))
                     .child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_sm().child(t("settings.searchHistorySpeed")))
-                            .child(
-                                RadioGroup::new("crawler-speed")
-                                    .children(SPEEDS.map(|(_, id)| t(id)))
-                                    .selected_index(speed)
-                                    .disabled(paused)
-                                    .on_change(cx.listener(|this, index: &usize, _, cx| {
-                                        let mut next = this.crawler(cx);
-                                        next.speed = SPEEDS[*index].0;
-                                        this.save(next, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .flex_wrap()
-                            .child(div().text_sm().child(t("settings.searchHistoryBudget")))
-                            .child(
-                                Button::new("crawler-pause")
-                                    .small()
-                                    .outline()
-                                    .label(t(if paused {
-                                        "settings.searchHistoryResume"
-                                    } else {
-                                        "settings.searchHistoryPause"
-                                    }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let mut next = this.crawler(cx);
-                                        next.speed = if paused {
-                                            SearchCrawlerSpeed::Standard
-                                        } else {
-                                            SearchCrawlerSpeed::Paused
-                                        };
-                                        this.save(next, cx);
-                                    })),
-                            ),
+                        Button::new("crawler-pause")
+                            .outline()
+                            .w_full()
+                            .label(t(if paused {
+                                "settings.searchHistoryResume"
+                            } else {
+                                "settings.searchHistoryPause"
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut next = this.crawler(cx);
+                                next.speed = if paused {
+                                    SearchCrawlerSpeed::Standard
+                                } else {
+                                    SearchCrawlerSpeed::Paused
+                                };
+                                this.save(next, cx);
+                            })),
                     )
                     .child(crate::ui::muted(
                         t("settings.searchHistoryBudgetDescription"),
@@ -305,20 +301,23 @@ impl Render for SearchPage {
             );
             page = page
                 .child(
-                    crate::ui::section(t("settings.searchHistoryCrawler"), cx).child(
-                        h_flex().child(
-                            Button::new("rebuild-index")
-                                .small()
-                                .danger()
-                                .label(t("settings.searchHistoryRebuild"))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.rebuild(window, cx)),
-                                ),
+                    ui::section(t("settings.searchHistory"), cx)
+                        .child(ui::field_name(t("settings.searchHistoryCrawler"), cx))
+                        .child(
+                            h_flex().w_full().child(
+                                Button::new("rebuild-index")
+                                    .w_full()
+                                    .outline()
+                                    .text_color(cx.theme().danger)
+                                    .label(t("settings.searchHistoryRebuild"))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.rebuild(window, cx)),
+                                    ),
+                            ),
                         ),
-                    ),
                 )
                 .child(
-                    crate::ui::section(t("settings.searchHistoryActivity"), cx)
+                    ui::section(t("settings.searchHistoryActivity"), cx)
                         .gap_2()
                         .child(crate::ui::muted(progress, cx))
                         .child(crate::ui::muted(summary_text, cx))
@@ -385,7 +384,7 @@ impl Render for SearchPage {
                                 )
                         });
                     this.child(
-                        crate::ui::section(t("settings.searchHistoryRoomStatus"), cx)
+                        ui::section(t("settings.searchHistoryRoomStatus"), cx)
                             .gap_2()
                             .children(rows),
                     )

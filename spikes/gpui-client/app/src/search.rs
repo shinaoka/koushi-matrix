@@ -91,8 +91,7 @@ impl SearchDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("workspace.searchEverywhere")));
+        let input = crate::ui::text_input("workspace.searchEverywhere", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe_in(
             &input,
@@ -293,7 +292,7 @@ impl SearchDialog {
         }
         match &self.store.read(cx).state().search {
             SearchState::Searching { .. } => Some(t("search.searching")),
-            SearchState::Failed { .. } => Some("Message search failed".into()),
+            SearchState::Failed { .. } => Some(t("search.failed")),
             _ => None,
         }
     }

@@ -637,13 +637,10 @@ impl Render for TimelineView {
                 this.child(status(t("timeline.loading")))
             })
             .when(self.model.loaded && self.model.items.is_empty(), |this| {
-                // No catalogue text for these two.
-                this.child(status(match self.model.key.kind {
-                    TimelineKind::Thread { .. } => {
-                        "Write the first reply to start this thread".into()
-                    }
-                    _ => "No messages yet".into(),
-                }))
+                this.child(status(t(match self.model.key.kind {
+                    TimelineKind::Thread { .. } => "timeline.emptyThread",
+                    _ => "timeline.emptyRoom",
+                })))
             })
             .when(can_jump, |this| {
                 let label = if newer > 0 {

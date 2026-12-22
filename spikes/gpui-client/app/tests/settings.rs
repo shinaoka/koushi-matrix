@@ -177,3 +177,24 @@ fn the_help_copy_button_writes_only_the_repository_address(cx: &mut TestAppConte
         Some("https://github.com/shinaoka/koushi-matrix")
     );
 }
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn the_sink_editor_shows_core_s_preview(cx: &mut TestAppContext) {
+    let (_store, cx) = open(cx, "preview", AppState::default(), Page::Notifications);
+    cx.update(|window, cx| window.click("notifications-tab-1", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("sink-add", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(("sink-kind", 0usize), cx));
+    settle(cx);
+    assert!(exists(cx, "sink-preview"), "the editor shows a preview");
+}

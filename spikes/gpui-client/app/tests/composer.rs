@@ -257,6 +257,32 @@ fn a_custom_emoji_of_a_pack_shows_as_a_chip(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_custom_emoji_is_completed_and_the_packs_are_asked_for(cx: &mut TestAppContext) {
+    let (composer, vcx) = open_with(cx, |state| {
+        state.image_packs = serde_json::from_value(serde_json::json!({
+            "account_pack": {
+                "scope": {"kind": "account"},
+                "images": {"party": {"url": "mxc://example.invalid/party", "body": "party"}},
+            },
+        }))
+        .unwrap();
+    });
+    vcx.update(|window, cx| input(&composer, window, cx).commit_text(":par", cx));
+    settle(vcx);
+    assert!(composer.read_with(vcx, |c, _| c.asked_image_packs()));
+    vcx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), ":party:");
+}
+
+#[gpui_kit::test]
+fn a_colon_inside_a_word_opens_no_completion(cx: &mut TestAppContext) {
+    let (composer, vcx) = open(cx);
+    vcx.update(|window, cx| input(&composer, window, cx).commit_text("nobody:tada", cx));
+    settle(vcx);
+    assert!(!composer.read_with(vcx, |c, _| c.asked_image_packs()));
+}
+
+#[gpui_kit::test]
 fn the_preview_draws_a_formula_and_leaving_keeps_the_draft(cx: &mut TestAppContext) {
     let (composer, vcx) = open(cx);
     let draft = "energy $x^2$ here";

@@ -19,6 +19,8 @@ const MAX_BYTES: u64 = 20 * 1024 * 1024;
 
 /// A picture that can become an avatar.
 pub struct Picture {
+    /// The file's name, as the person has it.
+    pub name: String,
     pub mime_type: String,
     pub bytes: Vec<u8>,
 }
@@ -40,6 +42,7 @@ pub fn read(path: &Path) -> Option<Picture> {
         return None;
     }
     Some(Picture {
+        name: path.file_name()?.to_string_lossy().into_owned(),
         mime_type: mime.to_owned(),
         bytes: std::fs::read(path).ok()?,
     })
@@ -114,7 +117,10 @@ impl PictureEditor {
         self.unusable = false;
         choose(window, cx, |this, picture, cx| {
             this.unusable = picture.is_none();
-            if let Some(Picture { mime_type, bytes }) = picture {
+            if let Some(Picture {
+                mime_type, bytes, ..
+            }) = picture
+            {
                 this.change(RoomSettingChange::AvatarImage { mime_type, bytes }, cx);
             }
             cx.notify();
@@ -152,7 +158,13 @@ impl Render for PictureEditor {
                 .map(|room| (room.display_label.clone(), room.avatar.clone()))
                 .unwrap_or_default(),
         };
-        let seed = avatar::room_seed(&state, &self.room_id);
+        let is_space = state.spaces.iter().any(|s| s.space_id == self.room_id);
+        let picture = if is_space {
+            avatar::space_avatar(&self.store, image.as_ref(), &name, &self.room_id, 40., cx)
+        } else {
+            let seed = avatar::room_seed(&state, &self.room_id);
+            avatar::avatar(&self.store, image.as_ref(), &name, &seed, 40., cx)
+        };
         v_flex()
             .w_full()
             .gap_2()
@@ -162,14 +174,7 @@ impl Render for PictureEditor {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(avatar::avatar(
-                        &self.store,
-                        image.as_ref(),
-                        &name,
-                        &seed,
-                        40.,
-                        cx,
-                    ))
+                    .child(picture)
                     .child(
                         Button::new("upload-picture")
                             .outline()

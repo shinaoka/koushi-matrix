@@ -11,8 +11,17 @@ Cargo workspace.
 | `scripts/sandbox.mjs` | Disposable local Tuwunel seeded with synthetic rooms. |
 | `scripts/drive.sh` | Operates and photographs the real window. |
 
-The client refuses every homeserver that is not on this computer: credentials
-are kept in a plain file store that is meant for disposable accounts only.
+Without `--data-dir` the client keeps its accounts in `koushi-gpui` in the
+system's folder for application data. It is a separate application: it never
+opens the Tauri client's data, and signs in anew.
+
+There are two builds, and they do not share accounts:
+
+- **The client**: any homeserver, with a password or through the browser
+  (OAuth and single sign-on). Credentials are in the system's keychain, under
+  `koushi-gpui`.
+- **The one for checks** (`--features local-qa`, part of `driver` and of the
+  tests): only homeservers on this computer, and credentials in plain files.
 
 ## Try it
 
@@ -20,38 +29,62 @@ are kept in a plain file store that is meant for disposable accounts only.
 cd spikes/gpui-client
 node scripts/sandbox.mjs serve            # leave running
 node scripts/sandbox.mjs viewer me        # in another shell
-cargo run -p koushi-gpui-client -- --data-dir ../../artifacts/gpui-sandbox/profiles/me --login ../../artifacts/gpui-sandbox/me.json
+cargo run -p koushi-gpui-client --features local-qa -- --data-dir ../../artifacts/gpui-sandbox/profiles/me --login ../../artifacts/gpui-sandbox/me.json
 node scripts/sandbox.mjs say main "Hello"
 ```
 
 ## Check it
 
 ```bash
-node scripts/sandbox.mjs viewer e2e       # a new name for every run
-KOUSHI_GPUI_LOGIN=$PWD/../../artifacts/gpui-sandbox/e2e.json cargo test -p koushi-gpui-bridge -- --include-ignored
+cargo test --workspace                    # headless, no server
 ```
+
+```bash
+KOUSHI_GPUI_SANDBOX=$PWD/../../artifacts/gpui-sandbox cargo test -p koushi-gpui-bridge --no-fail-fast -- --include-ignored
+```
+
+The second one needs `sandbox.mjs serve`; every test makes its own accounts.
+
+To operate the real window, build with `--features driver` and use
+`scripts/drive.sh`. Switches for that:
+
+| Variable | Effect |
+|---|---|
+| `KOUSHI_GPUI_PICK` | Files the next file picker returns, separated by `:` (driver builds). |
+| `KOUSHI_GPUI_STRETCH=1` | Every text a third longer, to find layouts that only fit one language. |
+| `KOUSHI_QA_HISTORY_EXPORT_DIR` | Folder a history export is written to without asking. |
+
+macOS shows notification banners only for an application bundle:
+`scripts/bundle-macos.sh [BINARY] [OUT.app]`, then
+`open -n OUT.app --args --data-dir DIR`.
 
 ## What works
 
-- Sign-in, encryption setup with recovery key, device verification with it,
-  session restore, sign-out.
-- Room list with sections, unread badges, invitations, search across rooms and
-  messages, new room / direct message / join, room details, settings.
-- Timeline: bounded window over long rooms, formatted text, code, images with
-  viewer, files, reactions, replies with jump to the quoted message, edits,
-  deletion, threads, send retry.
-- Composer: IME-safe Enter, drafts through Core, replies, edits, mentions,
-  typing notices, attachments.
-- Keyboard: the shipping client's shortcuts, from one table in
-  `app/src/shortcuts.rs` that also fills the menus and the Keyboard list in
-  Settings. The few that are not ported are listed there with the reason.
-- Avatars, spaces, text zoom, light and dark.
+- Several accounts in tabs, each with its own Core runtime; sign-in,
+  encryption setup and recovery, device verification, restore, sign-out.
+- Space rail, room list, invitations, activity, saved messages, explore,
+  search, spaces with members and settings, room creation and management.
+- Timeline: bounded window over long rooms, formatted text, code, maths,
+  images, files, reactions, quotes, edits, deletion, pins, threads, retry.
+- Composer: rich text and Markdown, IME-safe Enter, drafts through Core,
+  mentions, emoji, stickers, GIFs, captions, scheduled messages.
+- Notifications, sounds and the Dock badge, all counted by Core with the same
+  rules as the shipping client.
+- Pictures of rooms, spaces and the own account; diagnostics report.
+- Every text comes from the shipping client's message catalogue (`build.rs`
+  reads it), so a language added there appears here.
+- The shipping client's shortcuts, from one table in `app/src/shortcuts.rs`.
 
 ## Limits
 
-- English texts only, not in the message catalogue.
-- No calls, voice messages, polls, spell checking, notifications or multiple
-  accounts.
+- The browser can only return to a bundled application
+  (`scripts/bundle-macos.sh`), and the bundle is signed for one machine only.
+- Automatic checks never touch the real keychain or another server; both have
+  to be tried by a person.
+- No calls, voice messages, spell checking, tray, updates, MCP server or
+  migration from other clients.
+- Join, leave and invite lines are English in every language: Core gives them
+  no message id yet.
 - Only tried on macOS. Linux and Windows builds have not been attempted.
 
 ## Lessons about GPUI's `list`

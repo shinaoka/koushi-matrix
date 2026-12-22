@@ -244,13 +244,15 @@ impl Client {
                 login.homeserver.clone(),
                 login.username.clone(),
                 login.password.clone(),
+                None,
             )
             .unwrap();
         self.until("identity gate", |_, state| {
             matches!(&state.session, SessionState::AwaitingVerification { gate, .. }
                 if gate.account_kind == VerificationAccountKind::NewIdentity)
         });
-        self.bridge.bootstrap_identity(login.password.clone());
+        self.bridge
+            .bootstrap_identity(Some(login.password.clone()), None);
         let mut key = None;
         let state = self.until("recovery key", |_, state| {
             if let SecureBackupSetupState::RecoveryKeyReady { recovery_key, .. } =
@@ -285,6 +287,7 @@ impl Client {
                 login.homeserver.clone(),
                 login.username.clone(),
                 login.password.clone(),
+                None,
             )
             .unwrap();
         self.until("existing identity gate", |_, state| {

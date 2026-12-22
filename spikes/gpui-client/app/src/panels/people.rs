@@ -27,7 +27,7 @@ use super::Panel;
 use crate::ui::{list_row, note, problem};
 use crate::{
     avatar,
-    i18n::{t, tf, tn},
+    i18n::{t, tf},
     sidebar::dispatch,
     store::Store,
 };
@@ -111,8 +111,7 @@ impl PeoplePanel {
                 room_id: load,
             })
         });
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("people.searchMembers")));
+        let search = crate::ui::text_input("people.searchMembers", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe(&search, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -270,11 +269,6 @@ impl Render for PeoplePanel {
             .map(|m| (m.user_id.clone(), m.display_label.clone()))
             .collect();
         let total = self.shown.len();
-        let joined = self
-            .members()
-            .iter()
-            .filter(|m| m.membership == RoomMemberMembership::Joined)
-            .count();
         let muted = cx.theme().muted_foreground;
         let (store, room_id) = (self.store.clone(), self.room_id.clone());
 
@@ -296,13 +290,7 @@ impl Render for PeoplePanel {
                                 }),
                         )
                     })
-                    .child(Input::new(&self.search))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(tn("people.memberCount", joined as u64)),
-                    ),
+                    .child(Input::new(&self.search)),
             )
             .when(!knocks.is_empty(), |this| {
                 this.child(
@@ -410,7 +398,7 @@ impl InviteDialog {
                 room_id: open,
             })
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("dialog.inviteSearch")));
+        let search = crate::ui::text_input("dialog.inviteSearch", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {

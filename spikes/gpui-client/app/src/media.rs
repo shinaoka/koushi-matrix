@@ -8,9 +8,12 @@ use std::{
 };
 
 use gpui_kit::*;
-use koushi_gpui_bridge::FetchedAttachment;
+use koushi_gpui_bridge::{
+    FetchedAttachment,
+    documents::{MAX_TEXT_PREVIEW_BYTES, read_text_preview},
+};
 
-use crate::store::Store;
+use crate::{row::file_text, store::Store};
 
 /// Attachments kept ready beyond the ones on screen.
 const CAPACITY: usize = 64;
@@ -19,6 +22,8 @@ const CAPACITY: usize = 64;
 const DECODED_CAPACITY: usize = 48;
 /// Files kept on disk for the system's app after it was asked to open them.
 const OPENED_KEPT: usize = 4;
+/// Text previews kept; one is dropped as the card that showed it scrolls far away.
+const TEXTS_KEPT: usize = 24;
 
 /// A copy of `source` in a fresh directory under the real file name.
 fn named_copy(source: &std::path::Path, filename: &str) -> Option<std::path::PathBuf> {
@@ -40,6 +45,14 @@ fn named_copy(source: &std::path::Path, filename: &str) -> Option<std::path::Pat
 pub enum Variant {
     Thumbnail,
     Original,
+}
+
+/// What a text card shows.
+#[derive(Clone)]
+pub enum TextState {
+    Loading,
+    Ready(Arc<str>),
+    Failed,
 }
 
 #[derive(Clone)]
@@ -154,6 +167,9 @@ pub struct MediaCache {
     copies: Vec<std::path::PathBuf>,
     /// Attachments whose thumbnail Core could not provide.
     no_thumbnail: HashSet<String>,
+    /// The first lines of text attachments, least recently drawn first;
+    /// `None` for a file that is not shown as text.
+    texts: Vec<(String, Option<Arc<str>>)>,
 }
 
 impl MediaCache {
@@ -168,6 +184,7 @@ impl MediaCache {
             opened: Vec::new(),
             copies: Vec::new(),
             no_thumbnail: HashSet::new(),
+            texts: Vec::new(),
         }
     }
 
@@ -329,6 +346,37 @@ impl MediaCache {
         })
         .detach();
         MediaState::Loading
+    }
+
+    /// The first lines of a text attachment, fetching it when the card that
+    /// shows them is drawn. `Loading` until the file is there; `Failed` when it
+    /// cannot be shown as text.
+    pub fn text_preview(
+        &mut self,
+        room_id: &str,
+        event_id: &str,
+        cx: &mut Context<Self>,
+    ) -> TextState {
+        if let Some(ix) = self.texts.iter().position(|(id, _)| id == event_id) {
+            let entry = self.texts.remove(ix);
+            let state = entry.1.clone().map_or(TextState::Failed, TextState::Ready);
+            self.texts.push(entry);
+            return state;
+        }
+        match self.get(room_id, event_id, Variant::Original, cx) {
+            MediaState::Loading => TextState::Loading,
+            MediaState::Failed => TextState::Failed,
+            MediaState::Ready(path) => {
+                let lines = read_text_preview(&path, MAX_TEXT_PREVIEW_BYTES)
+                    .ok()
+                    .map(|text| Arc::from(file_text::first_lines(&text)));
+                if self.texts.len() >= TEXTS_KEPT {
+                    self.texts.remove(0);
+                }
+                self.texts.push((event_id.to_owned(), lines.clone()));
+                lines.map_or(TextState::Failed, TextState::Ready)
+            }
+        }
     }
 
     /// Forgets a failure so the next `get` asks Core again.

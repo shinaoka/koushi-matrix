@@ -205,7 +205,7 @@ pub fn room_menu(
         let room_id = info.room_id.clone();
         menu = menu.separator().item(
             // No catalogue id for copying a link.
-            PopupMenuItem::new("Copy link").on_click(move |_, _, cx| {
+            PopupMenuItem::new(t("room.copyShareLink")).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(room_link(&room_id)));
             }),
         );
@@ -215,7 +215,7 @@ pub fn room_menu(
         menu = menu.item(
             PopupMenuItem::new(t("room.invitePeople")).on_click(move |_, _, cx| {
                 panels::open(
-                    Panel::RoomInfo {
+                    Panel::Invite {
                         room_id: room_id.clone(),
                     },
                     cx,

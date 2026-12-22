@@ -46,8 +46,7 @@ impl ReportDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let reason = cx
-            .new(|cx| InputState::new(window, cx).placeholder(t("dialog.reportReasonPlaceholder")));
+        let reason = crate::ui::text_input("dialog.reportReasonPlaceholder", window, cx);
         let typing = cx.subscribe_in(
             &reason,
             window,

@@ -192,10 +192,9 @@ impl CreateRoomDialog {
                 command,
             })
         });
-        let name =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("dialog.roomNameOptional")));
-        let topic = cx.new(|cx| InputState::new(window, cx).placeholder(t("dialog.roomTopic")));
-        let alias = cx.new(|cx| InputState::new(window, cx).placeholder(t("dialog.roomAddress")));
+        let name = crate::ui::text_input("dialog.roomNameOptional", window, cx);
+        let topic = crate::ui::text_input("dialog.roomTopic", window, cx);
+        let alias = crate::ui::text_input("dialog.roomAddress", window, cx);
         let mut subscriptions = vec![cx.observe_in(&store, window, |this, _, _, cx| {
             this.schedule_check(cx);
             cx.notify();
@@ -828,7 +827,7 @@ struct CreateSpaceDialog {
 
 impl CreateSpaceDialog {
     fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder(t("dialog.spaceName")));
+        let name = crate::ui::text_input("dialog.spaceName", window, cx);
         let typing = cx.subscribe_in(
             &name,
             window,

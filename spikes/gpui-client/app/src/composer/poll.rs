@@ -80,8 +80,7 @@ impl PollDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let question =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("poll.questionPlaceholder")));
+        let question = crate::ui::text_input("poll.questionPlaceholder", window, cx);
         let mut this = Self {
             store,
             key,

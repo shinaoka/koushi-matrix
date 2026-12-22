@@ -1,18 +1,13 @@
 //! Language, theme, text density and typography. Core owns the values; this
 //! page reads them back each frame, so a choice Core refused never looks set.
 
-use gpui_kit::{
-    component::{Sizable as _, button::Button, h_flex, radio::RadioGroup, v_flex},
-    *,
-};
+use gpui_kit::{component::v_flex, *};
 use koushi_gpui_bridge::state::{
     AppearanceSettings, DisplayDensity, EmojiPreference, FontPreference, SettingsPatch,
     ThemePreference, TypographySettings,
 };
 
-use super::{
-    apply_theme, apply_typography, language::LanguagePage, ui, zoom_in, zoom_out, zoom_reset,
-};
+use super::{apply_theme, apply_typography, language::LanguagePage, ui};
 use crate::{i18n::t, store::Store};
 
 const THEMES: [(ThemePreference, &str); 3] = [
@@ -112,93 +107,84 @@ impl Render for AppearancePage {
             .iter()
             .position(|(e, _)| *e == values.typography.emoji);
 
-        v_flex()
-            .gap_5()
-            .child(self.language.clone())
-            .child(
-                crate::ui::section(t("settings.theme"), cx).child(
-                    RadioGroup::new("theme")
-                        .children(THEMES.map(|(_, id)| t(id)))
-                        .selected_index(theme)
-                        .on_change(cx.listener(|this, index: &usize, window, cx| {
-                            let preference = THEMES[*index].0.clone();
-                            apply_theme(preference.clone(), window, cx);
-                            let mut next = this.appearance(cx);
-                            next.theme = preference;
-                            this.save_appearance(next, cx);
-                        })),
-                ),
-            )
-            .child(
-                crate::ui::section(t("settings.displayDensity"), cx).child(
-                    RadioGroup::new("density")
-                        .children(DENSITIES.map(|(_, id)| t(id)))
-                        .selected_index(density)
-                        .on_change(cx.listener(|this, index: &usize, _, cx| {
-                            let mut next = this.appearance(cx);
-                            next.density = DENSITIES[*index].0;
-                            this.save_appearance(next, cx);
-                        })),
-                ),
-            )
-            .child(
-                crate::ui::section(t("settings.typography"), cx)
-                    .gap_3()
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_sm().child(t("settings.uiFont")))
-                            .child(
-                                RadioGroup::new("ui-font")
-                                    .children(FONTS.map(|(_, id)| t(id)))
-                                    .selected_index(font)
-                                    .on_change(cx.listener(|this, index: &usize, _, cx| {
-                                        let mut next = this.typography(cx);
-                                        next.font = FONTS[*index].0.clone();
-                                        this.save_typography(next, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_sm().child(t("settings.emojiFont")))
-                            .child(
-                                RadioGroup::new("emoji-font")
-                                    .children(EMOJI.map(|(_, id)| t(id)))
-                                    .selected_index(emoji)
-                                    .on_change(cx.listener(|this, index: &usize, _, cx| {
-                                        let mut next = this.typography(cx);
-                                        next.emoji = EMOJI[*index].0.clone();
-                                        this.save_typography(next, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("zoom-out")
-                                    .outline()
-                                    .small()
-                                    .label("A−")
-                                    .on_click(|_, _, cx| zoom_out(cx)),
-                            )
-                            .child(
-                                Button::new("zoom-reset")
-                                    .outline()
-                                    .small()
-                                    .label("100%")
-                                    .on_click(|_, _, cx| zoom_reset(cx)),
-                            )
-                            .child(
-                                Button::new("zoom-in")
-                                    .outline()
-                                    .small()
-                                    .label("A+")
-                                    .on_click(|_, _, cx| zoom_in(cx)),
-                            ),
-                    ),
-            )
+        v_flex().gap_4().child(self.language.clone()).child(
+            ui::section(t("settings.appearance"), cx)
+                .child(ui::segmented(
+                    "theme",
+                    THEMES.map(|(_, id)| t(id)),
+                    theme,
+                    {
+                        let this = cx.entity();
+                        move |index, window, cx| {
+                            this.update(cx, |this, cx| {
+                                let preference = THEMES[index].0.clone();
+                                apply_theme(preference.clone(), window, cx);
+                                let mut next = this.appearance(cx);
+                                next.theme = preference;
+                                this.save_appearance(next, cx);
+                            })
+                        }
+                    },
+                    cx,
+                ))
+                .child(ui::field_name(t("settings.displayDensity"), cx))
+                .child(ui::segmented(
+                    "density",
+                    DENSITIES.map(|(_, id)| t(id)),
+                    density,
+                    {
+                        let this = cx.entity();
+                        move |index, _, cx| {
+                            this.update(cx, |this, cx| {
+                                let mut next = this.appearance(cx);
+                                next.density = DENSITIES[index].0;
+                                this.save_appearance(next, cx);
+                            })
+                        }
+                    },
+                    cx,
+                ))
+                .child(
+                    div()
+                        .pt_1()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .child(t("settings.typography")),
+                )
+                .child(ui::field_name(t("settings.uiFont"), cx))
+                .child(ui::segmented(
+                    "ui-font",
+                    FONTS.map(|(_, id)| t(id)),
+                    font,
+                    {
+                        let this = cx.entity();
+                        move |index, _, cx| {
+                            this.update(cx, |this, cx| {
+                                let mut next = this.typography(cx);
+                                next.font = FONTS[index].0.clone();
+                                this.save_typography(next, cx);
+                            })
+                        }
+                    },
+                    cx,
+                ))
+                .child(ui::field_name(t("settings.emojiFont"), cx))
+                .child(ui::segmented(
+                    "emoji-font",
+                    EMOJI.map(|(_, id)| t(id)),
+                    emoji,
+                    {
+                        let this = cx.entity();
+                        move |index, _, cx| {
+                            this.update(cx, |this, cx| {
+                                let mut next = this.typography(cx);
+                                next.emoji = EMOJI[index].0.clone();
+                                this.save_typography(next, cx);
+                            })
+                        }
+                    },
+                    cx,
+                )),
+        )
     }
 }

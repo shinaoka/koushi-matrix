@@ -1,6 +1,6 @@
 //! The send shortcut and the list of keyboard shortcuts.
 
-use gpui_kit::{component::radio::RadioGroup, component::v_flex, *};
+use gpui_kit::{component::v_flex, *};
 use koushi_gpui_bridge::state::{ComposerSendShortcut, KeyboardSettings, SettingsPatch};
 
 use super::ui;
@@ -36,9 +36,9 @@ impl Render for KeyboardPage {
             .keyboard
             .composer_send_shortcut;
         let modifier = if cfg!(target_os = "macos") {
-            "⌘ Enter"
+            "Cmd+Enter"
         } else {
-            "Ctrl Enter"
+            "Ctrl+Enter"
         };
         let choices = [
             (ComposerSendShortcut::Enter, t("shortcut.enterSends")),
@@ -50,32 +50,40 @@ impl Render for KeyboardPage {
         let selected = choices
             .iter()
             .position(|(shortcut, _)| *shortcut == current);
+        let labels: Vec<_> = choices.iter().map(|(_, label)| label.clone()).collect();
+        let this = cx.entity();
         v_flex()
             .gap_5()
             .child(
-                crate::ui::section(t("shortcut.composerSendShortcut"), cx).child(
-                    RadioGroup::new("send-shortcut")
-                        .children(choices.iter().map(|(_, label)| label.clone()))
-                        .selected_index(selected)
-                        .on_change(cx.listener(move |this, index: &usize, _, cx| {
-                            let composer_send_shortcut = choices[*index].0;
-                            ui::update_settings(
-                                &this.store,
-                                cx,
-                                SettingsPatch {
-                                    keyboard: Some(KeyboardSettings {
-                                        composer_send_shortcut,
-                                    }),
-                                    ..Default::default()
-                                },
-                            );
-                        })),
-                ),
+                ui::section(t("settings.keyboard"), cx)
+                    .child(crate::ui::muted(t("settings.keyboardDescription"), cx)),
             )
             .child(
-                crate::ui::section(t("settings.keyboard"), cx)
-                    .child(crate::ui::muted(t("settings.keyboardDescription"), cx))
-                    .child(shortcuts::keyboard_list(cx)),
+                ui::section(t("shortcut.composerSendShortcut"), cx).child(ui::segmented(
+                    "send-shortcut",
+                    labels,
+                    selected,
+                    move |index, _, cx| {
+                        let composer_send_shortcut = choices[index].0;
+                        let store = this.read(cx).store.clone();
+                        ui::update_settings(
+                            &store,
+                            cx,
+                            SettingsPatch {
+                                keyboard: Some(KeyboardSettings {
+                                    composer_send_shortcut,
+                                }),
+                                ..Default::default()
+                            },
+                        );
+                    },
+                    cx,
+                )),
+            )
+            .children(
+                shortcuts::keyboard_tables(cx)
+                    .into_iter()
+                    .map(|(title, table)| ui::section(title, cx).child(table)),
             )
     }
 }

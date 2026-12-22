@@ -231,13 +231,13 @@ pub struct EncryptionPage {
 
 impl EncryptionPage {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let export_passphrase = ui::secret_input(t("settings.roomKeyPassphrase"), window, cx);
-        let import_passphrase = ui::secret_input(t("settings.roomKeyPassphrase"), window, cx);
-        let restore_secret = ui::secret_input(t("auth.recoverySecret"), window, cx);
-        let old_secret = ui::secret_input(t("settings.oldSecureBackupSecret"), window, cx);
-        let new_passphrase = ui::secret_input(t("settings.newSecureBackupPassphrase"), window, cx);
-        let setup_passphrase = ui::secret_input(t("settings.secureBackupPassphrase"), window, cx);
-        let reset_password = ui::secret_input(t("trust.identityResetPassword"), window, cx);
+        let export_passphrase = ui::secret_input("settings.roomKeyPassphrase", window, cx);
+        let import_passphrase = ui::secret_input("settings.roomKeyPassphrase", window, cx);
+        let restore_secret = ui::secret_input("auth.recoverySecret", window, cx);
+        let old_secret = ui::secret_input("settings.oldSecureBackupSecret", window, cx);
+        let new_passphrase = ui::secret_input("settings.newSecureBackupPassphrase", window, cx);
+        let setup_passphrase = ui::secret_input("settings.secureBackupPassphrase", window, cx);
+        let reset_password = ui::secret_input("trust.identityResetPassword", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let mut subscriptions = vec![observe];
         for input in [
@@ -720,10 +720,24 @@ impl Render for EncryptionPage {
         }
         page = page
             .child(
-                crate::ui::section(t("settings.keyManagement"), cx)
-                    .child(crate::ui::fact(t("trust.crossSigning"), cross_signing_shown(&trust, &state.current_session_status), cx))
-                    .child(crate::ui::fact(t("trust.keyBackup"), key_backup_shown(&trust, &state.current_session_status), cx))
-                    .child(crate::ui::fact(t("settings.secureBackup"), backup_text, cx))
+                ui::section(t("trust.encryption"), cx)
+                    .gap_2()
+                    .child(ui::details(
+                        [
+                            (t("trust.crossSigning"), cross_signing_shown(&trust, &state.current_session_status)),
+                            (t("trust.keyBackup"), key_backup_shown(&trust, &state.current_session_status)),
+                            (
+                                t("trust.identityReset"),
+                                match &trust.identity_reset {
+                            IdentityResetState::Idle => t("trust.statusIdle"),
+                            IdentityResetState::Resetting { .. } => t("trust.statusResetting"),
+                            IdentityResetState::AwaitingAuth { .. } => t("trust.statusAwaitingAuth"),
+                            IdentityResetState::Failed { kind, .. } => failed(*kind),
+                        },
+                            ),
+                        ],
+                        cx,
+                    ))
                     .when(matches!(trust.cross_signing, CrossSigningStatus::Missing), |this| {
                         this.child(
                             h_flex().child(
@@ -741,11 +755,7 @@ impl Render for EncryptionPage {
                                     })),
                             ),
                         )
-                    }),
-            )
-            .child(
-                crate::ui::section(t("settings.secureBackup"), cx)
-                    .gap_2()
+                    })
                     .when(
                         matches!(trust.key_backup, KeyBackupStatus::Disabled)
                             || (matches!(trust.key_backup, KeyBackupStatus::Unknown)
@@ -774,6 +784,145 @@ impl Render for EncryptionPage {
                         )
                         },
                     )
+
+                    .when_some(reset_view, |this, line| this.child(line))
+                    .when_some(awaiting, |this, (flow_id, auth_type)| {
+                        this.when(auth_type != IdentityResetAuthType::OAuth, |this| {
+                            this.child(ui::labelled(t("trust.identityResetPassword"), &self.reset_password, false))
+                        })
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("identity-reset-continue")
+                                        .primary()
+                                        .small()
+                                        .label(t("trust.continueIdentityReset"))
+                                        .disabled(
+                                            auth_type != IdentityResetAuthType::OAuth
+                                                && !Self::filled(&self.reset_password, cx),
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.reset_identity_auth(flow_id, auth_type, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("identity-reset-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label(t("trust.cancelIdentityReset"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            ui::take(&this.reset_password, window, cx);
+                                            ui::send(&this.store, cx, t("trust.cancelIdentityReset"), |request_id| {
+                                                CoreCommand::Account(AccountCommand::CancelIdentityReset {
+                                                    request_id,
+                                                    flow_id,
+                                                })
+                                            });
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(awaiting.is_none(), |this| {
+                        this.child(
+                            h_flex().child(
+                                Button::new("reset-identity")
+                                    .danger()
+                                    .small()
+                                    .label(t("trust.resetIdentity"))
+                                    .loading(resetting)
+                                    .disabled(resetting)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let store = this.store.clone();
+                                        let title = tf("trust.resetIdentityConfirmTitle", &[("account", &user)]);
+                                        ui::confirm(
+                                            window,
+                                            cx,
+                                            title,
+                                            t("trust.resetIdentityConfirmBody"),
+                                            t("trust.resetIdentityConfirmAction"),
+                                            move |_, cx| {
+                                                ui::send(&store, cx, t("trust.identityReset"), |request_id| {
+                                                    CoreCommand::Account(AccountCommand::ResetIdentity { request_id })
+                                                });
+                                            },
+                                        );
+                                    })),
+                            ),
+                        )
+                    }),
+            )
+        .child(
+            ui::section(t("settings.migrateToKoushi"), cx)
+                .gap_2()
+                .child(crate::ui::muted(t("settings.migrateIntro"), cx))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_baseline()
+                        .flex_wrap()
+                        .child(div().text_sm().font_weight(FontWeight::BOLD).child(t("settings.migrateKeyFileTitle")))
+                        .child(crate::ui::muted(t("settings.migrateRecommended"), cx)),
+                )
+                .child(crate::ui::muted(t("settings.migrateKeyFileCopy"), cx))
+                .child(ui::labelled(
+                    t("settings.roomKeyPassphrasePromptImport"),
+                    &self.import_passphrase,
+                    importing,
+                ))
+                .child(if import_text.1 {
+                    crate::ui::problem(import_text.0, cx)
+                } else {
+                    crate::ui::muted(import_text.0, cx)
+                })
+                .child(
+                    h_flex().child(
+                        Button::new("import-room-keys")
+                            .outline()
+                            .small()
+                            .label(t("settings.importRoomKeys"))
+                            .loading(importing)
+                            .disabled(
+                                importing
+                                    || self.choosing
+                                    || !Self::filled(&self.import_passphrase, cx),
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.import_keys(window, cx)),
+                            ),
+                    ),
+                )
+                .child(div().text_sm().font_weight(FontWeight::BOLD).child(t("settings.migrateRecoveryTitle")))
+                .child(crate::ui::muted(t("settings.migrateRecoveryCopy"), cx))
+                    .child(ui::labelled(t("auth.recoverySecret"), &self.restore_secret, restoring))
+                    .child(
+                        h_flex().child(
+                            Button::new("restore-key-backup")
+                                .outline()
+                                .small()
+                                .label(t("action.recover"))
+                                .loading(restoring)
+                                .disabled(restoring || !Self::filled(&self.restore_secret, cx))
+                                .on_click(cx.listener(|this, _, window, cx| this.restore_backup(window, cx))),
+                        ),
+                    ),
+        )
+            .child(
+                ui::section(t("settings.security"), cx)
+                    .gap_4()
+            .child(
+                v_flex()
+                .w_full()
+                .gap_2()
+                .child(ui::field_name(t("settings.keyManagement"), cx))
+                    .child(ui::details([(t("settings.secureBackup"), backup_text)], cx))
+            )
+            .child(
+                v_flex()
+                .w_full()
+                .gap_2()
+                .child(ui::field_name(t("settings.secureBackup"), cx))
+                    .gap_2()
                     .when(matches!(gate, SecureBackupGateState::SetupRequired), |this| {
                         this.child(ui::labelled(t("settings.secureBackupPassphrase"), &self.setup_passphrase, backup_busy))
                             .child(
@@ -855,7 +1004,10 @@ impl Render for EncryptionPage {
                     ),
             )
             .child(
-                crate::ui::section(t("settings.changeSecureBackupPassphrase"), cx)
+                v_flex()
+                .w_full()
+                .gap_2()
+                .child(ui::field_name(t("settings.changeSecureBackupPassphrase"), cx))
                     .gap_2()
                     .child(ui::labelled(t("settings.oldSecureBackupSecret"), &self.old_secret, changing))
                     .child(ui::labelled(t("settings.newSecureBackupPassphrase"), &self.new_passphrase, changing))
@@ -878,94 +1030,11 @@ impl Render for EncryptionPage {
                         ),
                     ),
             )
-            .child(
-                crate::ui::section(t("trust.keyBackup"), cx)
-                    .gap_2()
-                    .child(ui::labelled(t("auth.recoverySecret"), &self.restore_secret, restoring))
-                    .child(
-                        h_flex().child(
-                            Button::new("restore-key-backup")
-                                .outline()
-                                .small()
-                                .label(t("action.recover"))
-                                .loading(restoring)
-                                .disabled(restoring || !Self::filled(&self.restore_secret, cx))
-                                .on_click(cx.listener(|this, _, window, cx| this.restore_backup(window, cx))),
-                        ),
-                    ),
-            )
-            .child(
-                crate::ui::section(t("trust.identityReset"), cx)
-                    .gap_2()
-                    .when_some(reset_view, |this, line| this.child(line))
-                    .when_some(awaiting, |this, (flow_id, auth_type)| {
-                        this.when(auth_type != IdentityResetAuthType::OAuth, |this| {
-                            this.child(ui::labelled(t("trust.identityResetPassword"), &self.reset_password, false))
-                        })
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("identity-reset-continue")
-                                        .primary()
-                                        .small()
-                                        .label(t("trust.continueIdentityReset"))
-                                        .disabled(
-                                            auth_type != IdentityResetAuthType::OAuth
-                                                && !Self::filled(&self.reset_password, cx),
-                                        )
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.reset_identity_auth(flow_id, auth_type, window, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("identity-reset-cancel")
-                                        .ghost()
-                                        .small()
-                                        .label(t("trust.cancelIdentityReset"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            ui::take(&this.reset_password, window, cx);
-                                            ui::send(&this.store, cx, t("trust.cancelIdentityReset"), |request_id| {
-                                                CoreCommand::Account(AccountCommand::CancelIdentityReset {
-                                                    request_id,
-                                                    flow_id,
-                                                })
-                                            });
-                                        })),
-                                ),
-                        )
-                    })
-                    .when(awaiting.is_none(), |this| {
-                        this.child(
-                            h_flex().child(
-                                Button::new("reset-identity")
-                                    .danger()
-                                    .small()
-                                    .label(t("trust.resetIdentity"))
-                                    .loading(resetting)
-                                    .disabled(resetting)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let store = this.store.clone();
-                                        let title = tf("trust.resetIdentityConfirmTitle", &[("account", &user)]);
-                                        ui::confirm(
-                                            window,
-                                            cx,
-                                            title,
-                                            t("trust.resetIdentityConfirmBody"),
-                                            t("trust.resetIdentityConfirmAction"),
-                                            move |_, cx| {
-                                                ui::send(&store, cx, t("trust.identityReset"), |request_id| {
-                                                    CoreCommand::Account(AccountCommand::ResetIdentity { request_id })
-                                                });
-                                            },
-                                        );
-                                    })),
-                            ),
-                        )
-                    }),
-            );
-        page.child(
-            crate::ui::section(t("settings.roomKeyExport"), cx)
+        .child(
+            v_flex()
+                .w_full()
+                .gap_2()
+                .child(ui::field_name(t("settings.roomKeyExport"), cx))
                 .gap_2()
                 .child(ui::labelled(
                     t("settings.roomKeyPassphrasePromptExport"),
@@ -996,38 +1065,10 @@ impl Render for EncryptionPage {
                 ),
         )
         .child(
-            crate::ui::section(t("settings.roomKeyImport"), cx)
+            v_flex()
+                .w_full()
                 .gap_2()
-                .child(ui::labelled(
-                    t("settings.roomKeyPassphrasePromptImport"),
-                    &self.import_passphrase,
-                    importing,
-                ))
-                .child(if import_text.1 {
-                    crate::ui::problem(import_text.0, cx)
-                } else {
-                    crate::ui::muted(import_text.0, cx)
-                })
-                .child(
-                    h_flex().child(
-                        Button::new("import-room-keys")
-                            .outline()
-                            .small()
-                            .label(t("settings.importRoomKeys"))
-                            .loading(importing)
-                            .disabled(
-                                importing
-                                    || self.choosing
-                                    || !Self::filled(&self.import_passphrase, cx),
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.import_keys(window, cx)),
-                            ),
-                    ),
-                ),
-        )
-        .child(
-            crate::ui::section(t("settings.localData"), cx)
+                .child(ui::field_name(t("settings.localData"), cx))
                 .gap_2()
                 .child(crate::ui::fact(
                     t("settings.localEncryption"),
@@ -1089,6 +1130,8 @@ impl Render for EncryptionPage {
                         ),
                 ),
         )
+        );
+        page
     }
 }
 

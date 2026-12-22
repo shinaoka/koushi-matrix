@@ -38,7 +38,7 @@ pub struct GifPage {
 
 impl GifPage {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let key = ui::secret_input(t("settings.gifPickerApiKey"), window, cx);
+        let key = ui::secret_input("settings.gifPickerApiKey", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = ui::watch_input(
             &key,

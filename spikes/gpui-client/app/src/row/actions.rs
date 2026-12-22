@@ -222,7 +222,7 @@ struct ForwardDialog {
 
 impl ForwardDialog {
     fn new(env: Env, event_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("panel.search")));
+        let filter = crate::ui::text_input("panel.search", window, cx);
         let typing = cx.subscribe_in(&filter, window, |_, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -327,8 +327,7 @@ struct ReportDialog {
 
 impl ReportDialog {
     fn new(env: Env, event_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let reason = cx
-            .new(|cx| InputState::new(window, cx).placeholder(t("dialog.reportReasonPlaceholder")));
+        let reason = crate::ui::text_input("dialog.reportReasonPlaceholder", window, cx);
         let enter = cx.subscribe_in(
             &reason,
             window,
@@ -493,7 +492,7 @@ impl Render for SourceDialog {
                 .into_any_element(),
             SourceState::Failed => div()
                 .text_color(theme.danger)
-                .child("Could not view the source")
+                .child(t("room.operationFailed"))
                 .into_any_element(),
             SourceState::Loaded(source) => {
                 let json = source

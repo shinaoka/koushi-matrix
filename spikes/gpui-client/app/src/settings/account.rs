@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     component::{
-        Disableable as _, Sizable as _, WindowExt as _,
+        Disableable as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
         h_flex,
         input::{Input, InputState},
@@ -19,7 +19,7 @@ use koushi_gpui_bridge::{
     },
 };
 
-use super::{confirm_sign_out, ui, uia};
+use super::{ui, uia};
 use crate::picture::Picture;
 use crate::{
     avatar,
@@ -38,6 +38,27 @@ pub(crate) fn password_problem(new: &str, confirm: &str) -> Option<&'static str>
     }
 }
 
+/// The address of the homeserver's account page, when Core has one that may
+/// be opened.
+pub(crate) fn account_url(state: &koushi_gpui_bridge::state::AppState) -> Option<String> {
+    state
+        .account_management_url
+        .as_ref()
+        .map(|url| (**url).to_owned())
+        .filter(|url| crate::row::body::is_openable(url))
+}
+
+/// "Manage account & devices": opens the page in the browser.
+pub(crate) fn manage_account_button(id: &'static str, url: String) -> Button {
+    Button::new(id)
+        .outline()
+        .small()
+        .icon(Icon::empty().path("icons/external-link.svg"))
+        .label(t("settings.manageAccount"))
+        .tooltip(t("settings.manageAccountHint"))
+        .on_click(move |_, _, cx| cx.open_url(&url))
+}
+
 pub struct AccountPage {
     store: Entity<Store>,
     name: Entity<InputState>,
@@ -46,6 +67,7 @@ pub struct AccountPage {
     confirm_password: Entity<InputState>,
     password_error: Option<SharedString>,
     avatar_error: bool,
+    show_password: bool,
     uia: Entity<uia::UiaPrompt>,
     packs: Entity<super::image_packs::ImagePacksSection>,
     _subscriptions: Vec<Subscription>,
@@ -61,13 +83,12 @@ impl AccountPage {
             .display_name
             .clone()
             .unwrap_or_default();
-        let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t("settings.profileDisplayNamePlaceholder"))
-                .default_value(initial_name.clone())
+        let name = ui::text_input("settings.profileDisplayNamePlaceholder", window, cx);
+        name.update(cx, |input, cx| {
+            input.set_value(initial_name.clone(), window, cx)
         });
-        let new_password = ui::secret_input(t("settings.changePasswordLabel"), window, cx);
-        let confirm_password = ui::secret_input(t("settings.changePasswordConfirm"), window, cx);
+        let new_password = ui::secret_input("settings.changePasswordLabel", window, cx);
+        let confirm_password = ui::secret_input("settings.changePasswordConfirm", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = ui::watch_input(
             &name,
@@ -94,6 +115,7 @@ impl AccountPage {
             confirm_password,
             password_error: None,
             avatar_error: false,
+            show_password: false,
             uia,
             packs,
             _subscriptions: vec![observe, typing, password_typing],
@@ -123,7 +145,9 @@ impl AccountPage {
     fn choose_avatar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.avatar_error = false;
         crate::picture::choose(window, cx, |this, picture, cx| match picture {
-            Some(Picture { mime_type, bytes }) => {
+            Some(Picture {
+                mime_type, bytes, ..
+            }) => {
                 ui::send(&this.store, cx, t("settings.profileAvatar"), |request_id| {
                     CoreCommand::Account(AccountCommand::SetAvatar {
                         request_id,
@@ -156,6 +180,7 @@ impl AccountPage {
         let new = ui::take(&self.new_password, window, cx);
         ui::take(&self.confirm_password, window, cx);
         self.password_error = None;
+        self.show_password = false;
         ui::send(
             &self.store,
             cx,
@@ -167,6 +192,14 @@ impl AccountPage {
                 })
             },
         );
+        cx.notify();
+    }
+
+    fn close_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        ui::take(&self.new_password, window, cx);
+        ui::take(&self.confirm_password, window, cx);
+        self.password_error = None;
+        self.show_password = false;
         cx.notify();
     }
 
@@ -198,13 +231,9 @@ impl AccountPage {
 impl Render for AccountPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.store.read(cx).state().clone();
-        let (user, device, homeserver) = match &state.session {
-            SessionState::Ready(info) | SessionState::Locked(info) => (
-                info.user_id.clone(),
-                info.device_id.clone(),
-                info.homeserver.clone(),
-            ),
-            _ => Default::default(),
+        let user = match &state.session {
+            SessionState::Ready(info) | SessionState::Locked(info) => info.user_id.clone(),
+            _ => String::new(),
         };
         let saving_name = matches!(
             state.profile.update,
@@ -263,162 +292,220 @@ impl Render for AccountPage {
             IgnoredUserUpdateState::Saving { .. }
         );
 
+        let deactivate_capability = capabilities.deactivate_account;
+        let show_password = self.show_password;
+        let manage_url = account_url(&state);
+        let uia_waiting = matches!(management, AccountManagementState::AwaitingUia { .. });
         v_flex()
             .gap_5()
             .child(
-                crate::ui::section(t("settings.profile"), cx)
+                ui::section(t("settings.profile"), cx)
                     .gap_3()
                     .child(
                         h_flex()
                             .gap_3()
-                            .items_center()
-                            .child(picture)
+                            .items_start()
+                            .child(div().flex_none().child(picture))
                             .child(
-                                Button::new("avatar-upload")
-                                    .outline()
-                                    .small()
-                                    .label(t("settings.profileUploadAvatar"))
-                                    .loading(saving_avatar)
-                                    .disabled(profile_busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.choose_avatar(window, cx)
-                                    })),
-                            )
-                            .when(has_avatar, |this| {
-                                this.child(
-                                    Button::new("avatar-remove")
-                                        .outline()
-                                        .small()
-                                        .label(t("imagePacks.removeImage"))
-                                        .disabled(profile_busy)
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.remove_avatar(cx)),
-                                        ),
-                                )
-                            }),
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(ui::field_name(t("settings.profileDisplayName"), cx))
+                                    .child(Input::new(&self.name).disabled(saving_name))
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .flex_wrap()
+                                            .child(
+                                                Button::new("save-name")
+                                                    .outline()
+                                                    .small()
+                                                    .icon(Icon::empty().path("icons/check.svg"))
+                                                    .label(if saving_name {
+                                                        t("settings.profileSavingDisplayName")
+                                                    } else {
+                                                        t("settings.profileUpdate")
+                                                    })
+                                                    .loading(saving_name)
+                                                    .disabled(unchanged || profile_busy)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.save_name(cx)
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("avatar-upload")
+                                                    .outline()
+                                                    .small()
+                                                    .icon(Icon::empty().path("icons/image.svg"))
+                                                    .label(if saving_avatar {
+                                                        t("settings.profileSavingAvatar")
+                                                    } else {
+                                                        t("settings.profileUploadAvatar")
+                                                    })
+                                                    .loading(saving_avatar)
+                                                    .disabled(profile_busy)
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.choose_avatar(window, cx)
+                                                        },
+                                                    )),
+                                            )
+                                            // Ours, not the shipped client's: Core can remove
+                                            // the avatar, so the page offers it.
+                                            .when(has_avatar, |this| {
+                                                this.child(
+                                                    Button::new("avatar-remove")
+                                                        .outline()
+                                                        .small()
+                                                        .label(t("imagePacks.removeImage"))
+                                                        .disabled(profile_busy)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.remove_avatar(cx)
+                                                        })),
+                                                )
+                                            }),
+                                    ),
+                            ),
                     )
                     .when(self.avatar_error, |this| {
                         this.child(crate::ui::problem(
                             t("settings.accountManagementFailed"),
                             cx,
                         ))
+                    }),
+            )
+            .child(
+                ui::section(t("settings.accountManagement"), cx)
+                    .gap_3()
+                    .when(uia_waiting, |this| this.child(self.uia.clone()))
+                    .when_some(manage_url, |this, url| {
+                        this.child(
+                            v_flex()
+                                .gap_1()
+                                .child(h_flex().child(manage_account_button("manage-account", url)))
+                                .child(crate::ui::muted(t("settings.manageAccountHint"), cx)),
+                        )
                     })
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(Input::new(&self.name)))
-                            .child(
-                                Button::new("save-name")
-                                    .label(t("settings.propertySave"))
-                                    .loading(saving_name)
-                                    .disabled(unchanged || saving_name)
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_name(cx))),
+                    .when(!show_password, |this| {
+                        this.child(
+                            h_flex().child(
+                                Button::new("show-change-password")
+                                    .outline()
+                                    .small()
+                                    .icon(Icon::empty().path("icons/key-round.svg"))
+                                    .label(t("settings.changePassword"))
+                                    .disabled(
+                                        capabilities.change_password != CapabilityState::Enabled
+                                            || password_busy,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_password = true;
+                                        cx.notify();
+                                    })),
                             ),
-                    ),
+                        )
+                    })
+                    .when(show_password, |this| {
+                        this.child(
+                            v_flex()
+                                .gap_2()
+                                .child(Input::new(&self.new_password).disabled(password_busy))
+                                .child(Input::new(&self.confirm_password).disabled(password_busy))
+                                .when_some(self.password_error.clone(), |this, text| {
+                                    this.child(crate::ui::problem(text, cx))
+                                })
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .flex_wrap()
+                                        .child(
+                                            Button::new("cancel-change-password")
+                                                .outline()
+                                                .small()
+                                                .label(t("action.cancel"))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.close_password(window, cx)
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("change-password")
+                                                .primary()
+                                                .small()
+                                                .label(t("settings.changePassword"))
+                                                .loading(password_busy)
+                                                .disabled(password_busy)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.change_password(window, cx)
+                                                })),
+                                        ),
+                                ),
+                        )
+                    })
+                    .when_some(password_status, |this, (text, failed)| {
+                        this.child(if failed {
+                            crate::ui::problem(text, cx)
+                        } else {
+                            crate::ui::muted(text, cx)
+                        })
+                    }),
             )
-            .child(
-                crate::ui::section(t("settings.matrixAccount"), cx)
-                    .child(crate::ui::fact(t("settings.userId"), user, cx))
-                    .child(crate::ui::fact(t("settings.homeserver"), homeserver, cx))
-                    .child(crate::ui::fact(t("settings.device"), device, cx)),
-            )
-            .child(
+            .when(deactivate_capability != CapabilityState::Disabled, |this| {
+                this.child(
+                    ui::danger_zone(t("settings.dangerZone"), cx)
+                        .child(crate::ui::muted(
+                            tf("settings.deactivateAccountEntryHint", &[("userId", &user)]),
+                            cx,
+                        ))
+                        .child(
+                            Button::new("deactivate")
+                                .danger()
+                                .small()
+                                .icon(Icon::empty().path("icons/shield-alert.svg"))
+                                .label(t("settings.deactivateAccount"))
+                                .disabled(deactivate_capability != CapabilityState::Enabled)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_deactivate(window, cx)
+                                })),
+                        ),
+                )
+            })
+            .when(!ignored.is_empty(), |this| {
                 // The shipped settings have no ignored-users list and the
                 // catalogue no text for one, so it only shows when there is
                 // somebody to unignore, as plain rows with the shipped
                 // "Unignore" action.
-                v_flex()
-                    .w_full()
-                    .gap_2()
-                    .children(ignored.into_iter().enumerate().map(|(index, id)| {
-                        let target = id.clone();
-                        h_flex()
-                            .gap_2()
-                            .text_sm()
-                            .child(
-                                div()
-                                    .id(("ignored", index))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(id),
-                            )
-                            .child(
-                                Button::new(("unignore", index))
-                                    .ghost()
-                                    .small()
-                                    .label(t("context.unignoreUser"))
-                                    .disabled(ignoring)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.unignore(target.clone(), cx)
-                                    })),
-                            )
-                    })),
-            )
-            .child(self.uia.clone())
-            .when(
-                capabilities.change_password == CapabilityState::Enabled,
-                |this| {
-                    this.child(
-                        crate::ui::section(t("settings.changePassword"), cx)
-                            .gap_2()
-                            .child(Input::new(&self.new_password).disabled(password_busy))
-                            .child(Input::new(&self.confirm_password).disabled(password_busy))
-                            .when_some(self.password_error.clone(), |this, text| {
-                                this.child(crate::ui::problem(text, cx))
-                            })
-                            .when_some(password_status, |this, (text, failed)| {
-                                this.child(if failed {
-                                    crate::ui::problem(text, cx)
-                                } else {
-                                    crate::ui::muted(text, cx)
-                                })
-                            })
-                            .child(
-                                h_flex().child(
-                                    Button::new("change-password")
-                                        .label(t("settings.changePassword"))
-                                        .loading(password_busy)
-                                        .disabled(password_busy)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.change_password(window, cx)
+                this.child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .children(ignored.into_iter().enumerate().map(|(index, id)| {
+                            let target = id.clone();
+                            h_flex()
+                                .gap_2()
+                                .text_sm()
+                                .child(
+                                    div()
+                                        .id(("ignored", index))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(id),
+                                )
+                                .child(
+                                    Button::new(("unignore", index))
+                                        .ghost()
+                                        .small()
+                                        .label(t("context.unignoreUser"))
+                                        .disabled(ignoring)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.unignore(target.clone(), cx)
                                         })),
-                                ),
-                            ),
-                    )
-                },
-            )
+                                )
+                        })),
+                )
+            })
             .child(self.packs.clone())
-            .child(
-                crate::ui::section(t("settings.dangerZone"), cx)
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                Button::new("sign-out")
-                                    .danger()
-                                    .label(t("settings.signOut"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        confirm_sign_out(this.store.clone(), window, cx)
-                                    })),
-                            )
-                            .when(
-                                capabilities.deactivate_account == CapabilityState::Enabled,
-                                |this| {
-                                    this.child(
-                                        Button::new("deactivate")
-                                            .outline()
-                                            .label(t("settings.deactivateAccount"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_deactivate(window, cx)
-                                            })),
-                                    )
-                                },
-                            ),
-                    ),
-            )
     }
 }
 
@@ -439,7 +526,7 @@ impl DeactivateDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let password = ui::secret_input(t("settings.deactivateAccountPassword"), window, cx);
+        let password = ui::secret_input("settings.deactivateAccountPassword", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         Self {
             store,

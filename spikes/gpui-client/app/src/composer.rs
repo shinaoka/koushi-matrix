@@ -36,14 +36,14 @@ use koushi_gpui_bridge::{
         MAX_LOCAL_UPLOAD_TOTAL_BYTES, StageFailure, composer_target,
     },
     protocol::{
-        AppCommand, CoreCommand, RequestId, TimelineItem, TimelineItemId, TimelineKey,
-        TimelineKind, event::ComposerPreview,
+        AccountCommand, AppCommand, CoreCommand, ImagePacksRequest, RequestId, TimelineItem,
+        TimelineItemId, TimelineKey, TimelineKind, event::ComposerPreview,
     },
     state::{
         ComposerDocument, ComposerDraftRevision, ComposerSettings, ComposerTarget,
-        MediaPreparationFailureKind, MentionSurface, MentionTarget, RoomMentionPermission,
-        SettingsPatch, SettingsPatchScope, StagedUploadFormatChoice, StagedUploadItem,
-        StagedUploadKind, StagedUploadOutputSelection, StagedUploadPreparation,
+        ImagePacksLoadState, MediaPreparationFailureKind, MentionSurface, MentionTarget,
+        RoomMentionPermission, SettingsPatch, SettingsPatchScope, StagedUploadFormatChoice,
+        StagedUploadItem, StagedUploadKind, StagedUploadOutputSelection, StagedUploadPreparation,
         StagedUploadResizeChoice, ThreadPaneState, staged_uploads_are_sendable,
     },
 };
@@ -170,6 +170,8 @@ pub struct Composer {
     /// Keys (Escape) reach the preview through this.
     preview_focus: FocusHandle,
     mention_asked: Option<String>,
+    /// The room's image packs were asked of Core for the `:shortcode` list.
+    packs_asked: bool,
     submit_attempts: usize,
     _subscriptions: Vec<Subscription>,
     _keys: Subscription,
@@ -268,6 +270,7 @@ impl Composer {
             preview_math: false,
             preview_focus: cx.focus_handle(),
             mention_asked: None,
+            packs_asked: false,
             submit_attempts: 0,
             _subscriptions: vec![input_sub, store_sub, failed_sub],
             _keys: keys,
@@ -534,6 +537,7 @@ impl Composer {
             return;
         };
         if self.completing_emoji {
+            self.ask_image_packs(cx);
             let selected = self
                 .mention
                 .as_ref()
@@ -564,6 +568,34 @@ impl Composer {
             query,
             selected,
         });
+    }
+
+    /// Custom emoji can only be offered once Core has listed the packs, which
+    /// the pickers and the settings page otherwise do; ask once, the first
+    /// time a `:shortcode` is typed, so completion does not depend on having
+    /// opened one of them first.
+    fn ask_image_packs(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.packs_asked, true) {
+            return;
+        }
+        let store = self.store.read(cx);
+        if matches!(
+            store.state().image_packs.load,
+            ImagePacksLoadState::Idle | ImagePacksLoadState::Failed { .. }
+        ) {
+            let room_id = Some(self.key.room_id().to_owned());
+            store.bridge().send(|request_id| {
+                CoreCommand::Account(AccountCommand::ImagePacks {
+                    request_id,
+                    request: ImagePacksRequest::List { room_id },
+                })
+            });
+        }
+    }
+
+    /// Whether the packs were asked of Core for completion.
+    pub fn asked_image_packs(&self) -> bool {
+        self.packs_asked
     }
 
     /// The custom emoji (shortcode, body) the room's packs offer.
@@ -1282,7 +1314,7 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         if !self.ensure_lease() {
-            self.notice = Some("The files were not sent.".into());
+            self.notice = Some(t("timeline.notSent"));
             cx.notify();
             return;
         }
@@ -1328,7 +1360,7 @@ impl Composer {
                         this.flush_draft(cx);
                         // The files are still staged: nothing is lost, the
                         // user can try again.
-                        this.notice = Some("The files were not sent.".into());
+                        this.notice = Some(t("timeline.notSent"));
                     }
                 }
             })
@@ -1352,7 +1384,7 @@ impl Composer {
             self.mode = sent.mode;
             self.unsaved = Some(sent.document);
         }
-        self.notice = Some("The message was not sent. Your text is back in the box.".into());
+        self.notice = Some(t("timeline.notSentTextKept"));
         cx.notify();
     }
 
@@ -1367,40 +1399,33 @@ impl Composer {
         let mut total: u64 = staged.iter().map(|item| item.byte_count).sum();
         let mut accepted: Vec<(String, PathBuf)> = Vec::new();
         for path in paths {
-            let name: SharedString = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "attachment".into())
-                .into();
             let size = match std::fs::metadata(&path) {
                 Ok(m) if m.is_file() => m.len(),
                 Ok(_) => {
-                    self.notice =
-                        Some(format!("“{name}” is a folder; attach files instead.").into());
+                    self.notice = Some(t("upload.preparationFailure.unsupported"));
                     continue;
                 }
                 Err(_) => {
-                    self.notice = Some(format!("“{name}” could not be read.").into());
+                    self.notice = Some(t("upload.preparationFailed"));
                     continue;
                 }
             };
             let message = if size == 0 {
-                Some(format!("“{name}” is empty."))
+                Some(t("upload.preparationFailure.empty"))
             } else if size > MAX_LOCAL_UPLOAD_FILE_BYTES {
-                Some(format!(
-                    "“{name}” is {}; the limit is {} per file.",
-                    crate::format::size(size),
-                    crate::format::size(MAX_LOCAL_UPLOAD_FILE_BYTES)
+                let size = crate::format::size(size);
+                let limit = crate::format::size(MAX_LOCAL_UPLOAD_FILE_BYTES);
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                Some(tf(
+                    "upload.fileTooLarge",
+                    &[("name", &name), ("size", &size), ("limit", &limit)],
                 ))
             } else if total + size > MAX_LOCAL_UPLOAD_TOTAL_BYTES {
-                Some(format!(
-                    "Attachments may total {} at most.",
-                    crate::format::size(MAX_LOCAL_UPLOAD_TOTAL_BYTES)
-                ))
+                let limit = crate::format::size(MAX_LOCAL_UPLOAD_TOTAL_BYTES);
+                Some(tf("upload.totalTooLarge", &[("limit", &limit)]))
             } else if count >= MAX_LOCAL_UPLOAD_FILES {
-                Some(format!(
-                    "You can attach {MAX_LOCAL_UPLOAD_FILES} files at once."
-                ))
+                let count = MAX_LOCAL_UPLOAD_FILES.to_string();
+                Some(tf("upload.tooManyFiles", &[("count", &count)]))
             } else {
                 None
             };
@@ -1424,7 +1449,7 @@ impl Composer {
                     let _ = std::fs::remove_file(path);
                 }
             }
-            self.notice = Some("The files were not sent.".into());
+            self.notice = Some(t("timeline.notSent"));
         } else if !accepted.is_empty() {
             let temporary_paths = if temporary {
                 accepted.iter().map(|(_, path)| path.clone()).collect()
@@ -1440,15 +1465,10 @@ impl Composer {
                 this.update(cx, |this, cx| {
                     this.staging_pending = this.staging_pending.saturating_sub(1);
                     if !matches!(result, Ok(Ok(()))) {
-                        this.notice = Some(
-                            match result {
-                                Ok(Err(StageFailure::Read)) => {
-                                    "The files could not be read, so nothing was sent."
-                                }
-                                _ => "The files were not sent.",
-                            }
-                            .into(),
-                        );
+                        this.notice = Some(match result {
+                            Ok(Err(StageFailure::Read)) => t("upload.preparationFailed"),
+                            _ => t("timeline.notSent"),
+                        });
                     }
                     cx.notify();
                 })
