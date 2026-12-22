@@ -227,7 +227,7 @@ impl SettingsDialog {
             encryption: cx.new(|cx| encryption::EncryptionPage::new(store.clone(), window, cx)),
             notifications: cx.new(|cx| notifications::NotificationsPage::new(store.clone(), cx)),
             appearance: cx.new(|cx| appearance::AppearancePage::new(store.clone(), window, cx)),
-            language: cx.new(|cx| language::LanguagePage::new(store.clone(), cx)),
+            language: cx.new(|cx| language::LanguagePage::new(store.clone(), window, cx)),
             keyboard: cx.new(|cx| keyboard::KeyboardPage::new(store, cx)),
         }
     }

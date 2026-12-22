@@ -1,31 +1,76 @@
-//! Turns the shipping client's message catalogue into one JSON file, so that
-//! product text keeps a single owner. The TypeScript objects are flat lists of
-//! `"id": "text",`, whose strings are valid JSON strings.
+//! Turns the shipping client's message catalogue into one JSON file for each
+//! language and the table of languages, so that product text keeps a single
+//! owner. The TypeScript objects are flat lists of `"id": "text",`, whose
+//! strings are valid JSON strings.
 
-use std::{collections::BTreeMap, env, fs, path::Path};
+use std::{collections::BTreeMap, env, fmt::Write as _, fs, path::Path};
 
-const SOURCES: [(&str, &str, &str); 5] = [
-    ("en", "messages.ts", "const en: Catalog = {"),
-    ("ja", "messages.ts", "const ja: Catalog = {"),
-    ("ko", "messages.ko.ts", "const ko: Catalog = {"),
-    ("zh-Hans", "messages.zhHans.ts", "const zhHans: Catalog = {"),
-    ("zh-Hant", "messages.zhHant.ts", "const zhHant: Catalog = {"),
+/// Every language, in one place: a new one is one line here (and one variant
+/// of Core's `CatalogLocale`). Its BCP 47 tag, its own name, its English name,
+/// and where its texts are.
+const LANGUAGES: [(&str, &str, &str, &str, &str); 5] = [
+    (
+        "en",
+        "English",
+        "English",
+        "messages.ts",
+        "const en: Catalog = {",
+    ),
+    (
+        "ja",
+        "日本語",
+        "Japanese",
+        "messages.ts",
+        "const ja: Catalog = {",
+    ),
+    (
+        "ko",
+        "한국어",
+        "Korean",
+        "messages.ko.ts",
+        "const ko: Catalog = {",
+    ),
+    (
+        "zh-Hans",
+        "简体中文",
+        "Simplified Chinese",
+        "messages.zhHans.ts",
+        "const zhHans: Catalog = {",
+    ),
+    (
+        "zh-Hant",
+        "繁體中文",
+        "Traditional Chinese",
+        "messages.zhHant.ts",
+        "const zhHant: Catalog = {",
+    ),
 ];
 
 fn main() {
     let dir =
         Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../../apps/desktop/src/i18n");
+    let out = env::var("OUT_DIR").unwrap();
     println!("cargo:rerun-if-changed=build.rs");
-    let mut catalogs = BTreeMap::new();
-    for (locale, file, start) in SOURCES {
+    let mut table = format!(
+        "/// English is the first; texts another language lacks come from it.\n\
+         pub static LANGUAGES: [Language; {}] = [",
+        LANGUAGES.len()
+    );
+    for (tag, name, english, file, start) in LANGUAGES {
         let path = dir.join(file);
         println!("cargo:rerun-if-changed={}", path.display());
         let source = fs::read_to_string(&path).expect("message catalogue");
         let body = source.split_once(start).expect("catalogue start").1;
-        catalogs.insert(locale, entries(body, file));
+        let texts = Path::new(&out).join(format!("messages.{tag}.json"));
+        fs::write(&texts, serde_json::to_vec(&entries(body, file)).unwrap()).unwrap();
+        writeln!(
+            table,
+            "Language::new({tag:?}, {name:?}, {english:?}, include_str!({texts:?})),"
+        )
+        .unwrap();
     }
-    let out = Path::new(&env::var("OUT_DIR").unwrap()).join("messages.json");
-    fs::write(out, serde_json::to_vec(&catalogs).unwrap()).unwrap();
+    table.push_str("];");
+    fs::write(Path::new(&out).join("languages.rs"), table).unwrap();
 }
 
 fn entries(body: &str, file: &str) -> BTreeMap<String, String> {

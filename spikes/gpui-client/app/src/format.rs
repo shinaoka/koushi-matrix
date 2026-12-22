@@ -72,35 +72,8 @@ pub fn size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-const WEEKDAYS_JA: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
-const WEEKDAYS_ZH_HANS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
-const WEEKDAYS_ZH_HANT: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
-const WEEKDAYS_EN: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-const MONTHS_EN: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-const WEEKDAYS_KO: [&str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
-
-/// The date separator text for `date`, in the language `tag`.
+/// The date separator text for `date`, in the language `tag`. The order of the
+/// parts and the names come from ICU, for every language alike.
 fn format_day(date: jiff::civil::Date, today: jiff::civil::Date, tag: &str) -> String {
     if date == today {
         return t("timeline.timestampToday").to_string();
@@ -108,48 +81,26 @@ fn format_day(date: jiff::civil::Date, today: jiff::civil::Date, tag: &str) -> S
     if today.yesterday().ok() == Some(date) {
         return t("timeline.timestampYesterday").to_string();
     }
-    let this_year = date.year() == today.year();
-    let weekday = usize::try_from(date.weekday().to_sunday_zero_offset()).unwrap_or(0) % 7;
-    let (y, m, d) = (date.year(), date.month(), date.day());
-    match tag {
-        "ja" => {
-            let w = WEEKDAYS_JA[weekday];
-            if this_year {
-                format!("{m}月{d}日（{w}）")
-            } else {
-                format!("{y}年{m}月{d}日（{w}）")
-            }
-        }
-        "zh-Hans" | "zh-Hant" => {
-            let w = if tag == "zh-Hans" {
-                WEEKDAYS_ZH_HANS[weekday]
-            } else {
-                WEEKDAYS_ZH_HANT[weekday]
-            };
-            if this_year {
-                format!("{m}月{d}日 星期{w}")
-            } else {
-                format!("{y}年{m}月{d}日")
-            }
-        }
-        "ko" => {
-            let w = WEEKDAYS_KO[weekday];
-            if this_year {
-                format!("{m}월 {d}일 {w}요일")
-            } else {
-                format!("{y}년 {m}월 {d}일")
-            }
-        }
-        _ => {
-            let w = WEEKDAYS_EN[weekday];
-            let month = MONTHS_EN[usize::from(m.unsigned_abs()).saturating_sub(1) % 12];
-            if this_year {
-                format!("{w}, {month} {d}")
-            } else {
-                format!("{month} {d}, {y}")
-            }
-        }
-    }
+    icu_day(date, date.year() == today.year(), tag).unwrap_or_else(|| date.to_string())
+}
+
+fn icu_day(date: jiff::civil::Date, this_year: bool, tag: &str) -> Option<String> {
+    use icu_datetime::{DateTimeFormatter, fieldsets, input::Date};
+    let locale: icu_locale_core::Locale = tag.parse().ok()?;
+    let month = u8::try_from(date.month()).ok()?;
+    let day = u8::try_from(date.day()).ok()?;
+    let input = Date::try_new_iso(i32::from(date.year()), month, day).ok()?;
+    Some(if this_year {
+        DateTimeFormatter::try_new(locale.into(), fieldsets::MDE::long())
+            .ok()?
+            .format(&input)
+            .to_string()
+    } else {
+        DateTimeFormatter::try_new(locale.into(), fieldsets::YMD::long())
+            .ok()?
+            .format(&input)
+            .to_string()
+    })
 }
 
 #[cfg(test)]
@@ -180,13 +131,17 @@ mod tests {
     fn dates_follow_the_language() {
         let today = date(2026, 12, 22);
         let day = date(2026, 12, 1); // a Tuesday
-        assert_eq!(format_day(day, today, "ja"), "12月1日（火）");
-        assert_eq!(format_day(day, today, "ko"), "12월 1일 화요일");
-        assert_eq!(format_day(day, today, "zh-Hans"), "12月1日 星期二");
-        assert_eq!(
-            format_day(date(2025, 3, 4), today, "ja"),
-            "2025年3月4日（火）"
-        );
-        assert_eq!(format_day(date(2025, 3, 4), today, "ko"), "2025년 3월 4일");
+        let last_year = date(2025, 3, 4);
+        for (tag, this_year, earlier) in [
+            ("en", "Tuesday, December 1", "March 4, 2025"),
+            ("ja", "12月1日火曜日", "2025年3月4日"),
+            ("ko", "12월 1일 화요일", "2025년 3월 4일"),
+            ("zh-Hans", "12月1日星期二", "2025年3月4日"),
+            // Languages without a catalogue yet need no code here either.
+            ("de", "Dienstag, 1. Dezember", "4. März 2025"),
+        ] {
+            assert_eq!(format_day(day, today, tag), this_year);
+            assert_eq!(format_day(last_year, today, tag), earlier);
+        }
     }
 }

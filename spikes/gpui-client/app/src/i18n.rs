@@ -7,8 +7,8 @@
 use std::{
     collections::HashMap,
     sync::{
-        LazyLock,
-        atomic::{AtomicUsize, Ordering},
+        OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -17,43 +17,115 @@ use koushi_state::{CatalogLocale, LocaleSettings, resolve_catalog_locale};
 
 type Catalog = HashMap<String, SharedString>;
 
-static CATALOGS: LazyLock<HashMap<String, Catalog>> = LazyLock::new(|| {
-    serde_json::from_str::<HashMap<String, HashMap<String, String>>>(include_str!(concat!(
-        env!("OUT_DIR"),
-        "/messages.json"
-    )))
-    .expect("build.rs wrote the catalogue")
-    .into_iter()
-    .map(|(locale, texts)| {
-        let texts = texts.into_iter().map(|(id, text)| (id, text.into()));
-        (locale, texts.collect())
-    })
-    .collect()
-});
+/// A language the interface can be shown in. The table is made by `build.rs`.
+pub struct Language {
+    /// Its BCP 47 tag.
+    pub tag: &'static str,
+    /// Its name in itself: who looks for it can read this one.
+    pub name: &'static str,
+    pub english: &'static str,
+    json: &'static str,
+    /// Parsed when first shown, so languages nobody uses cost no memory.
+    texts: OnceLock<Catalog>,
+}
 
-const TAGS: [&str; 5] = ["en", "ja", "zh-Hans", "zh-Hant", "ko"];
+impl Language {
+    const fn new(
+        tag: &'static str,
+        name: &'static str,
+        english: &'static str,
+        json: &'static str,
+    ) -> Self {
+        let texts = OnceLock::new();
+        Self {
+            tag,
+            name,
+            english,
+            json,
+            texts,
+        }
+    }
+
+    fn texts(&self) -> &Catalog {
+        self.texts.get_or_init(|| {
+            serde_json::from_str::<HashMap<String, String>>(self.json)
+                .expect("build.rs wrote the catalogue")
+                .into_iter()
+                .map(|(id, text)| (id, text.into()))
+                .collect()
+        })
+    }
+}
+
+include!(concat!(env!("OUT_DIR"), "/languages.rs"));
+
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static PSEUDO: AtomicBool = AtomicBool::new(false);
 
 /// Follows Core's language setting. True when the language changed.
 pub fn set_locale(settings: &LocaleSettings) -> bool {
-    let index = match resolve_catalog_locale(settings) {
-        CatalogLocale::En | CatalogLocale::Pseudo => 0,
-        CatalogLocale::Ja => 1,
-        CatalogLocale::ZhHans => 2,
-        CatalogLocale::ZhHant => 3,
-        CatalogLocale::Ko => 4,
+    let locale = resolve_catalog_locale(settings);
+    // `KOUSHI_GPUI_STRETCH=1` stretches the texts of a driven window.
+    #[cfg(feature = "driver")]
+    let locale = match std::env::var_os("KOUSHI_GPUI_STRETCH") {
+        Some(_) => CatalogLocale::Pseudo,
+        None => locale,
     };
-    ACTIVE.swap(index, Ordering::Relaxed) != index
+    // Core names a catalogue by its tag, so a new language needs no line here.
+    let index = serde_json::to_value(locale)
+        .ok()
+        .and_then(|tag| LANGUAGES.iter().position(|own| tag == own.tag))
+        .unwrap_or(0);
+    let pseudo = locale == CatalogLocale::Pseudo;
+    let changed = PSEUDO.swap(pseudo, Ordering::Relaxed) != pseudo;
+    ACTIVE.swap(index, Ordering::Relaxed) != index || changed
 }
 
 /// The BCP 47 tag of the language in use.
 pub fn language_tag() -> &'static str {
-    TAGS[ACTIVE.load(Ordering::Relaxed)]
+    LANGUAGES[ACTIVE.load(Ordering::Relaxed)].tag
 }
 
 fn lookup(id: &str) -> Option<SharedString> {
-    let find = |tag: &str| CATALOGS.get(tag)?.get(id).cloned();
-    find(language_tag()).or_else(|| find("en"))
+    let own = &LANGUAGES[ACTIVE.load(Ordering::Relaxed)];
+    let text = own
+        .texts()
+        .get(id)
+        .or_else(|| LANGUAGES[0].texts().get(id))?;
+    Some(if PSEUDO.load(Ordering::Relaxed) {
+        stretched(text).into()
+    } else {
+        text.clone()
+    })
+}
+
+/// English as long as the longest translations, for finding places where a
+/// text does not fit before such a language exists. Core's `en-XA` setting.
+fn stretched(text: &str) -> String {
+    let mut out = String::from("[");
+    let mut name = false;
+    for c in text.chars() {
+        name = c == '{' || (name && c != '}');
+        out.push(match c {
+            'a' if !name => 'á',
+            'e' if !name => 'é',
+            'i' if !name => 'í',
+            'o' if !name => 'ö',
+            'u' if !name => 'ü',
+            c => c,
+        });
+    }
+    // Short texts grow the most: "Edit" is "Bearbeiten".
+    let length = text.chars().count();
+    let more = if length <= 10 { length } else { length * 2 / 5 };
+    out.extend(
+        " one two three four five six seven"
+            .chars()
+            .cycle()
+            .take(more),
+    );
+    out.push(']');
+    out
 }
 
 /// The text of `id`. An unknown id shows itself; a test keeps that from
@@ -110,13 +182,34 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn every_language_is_read_whole() {
-        let en = &CATALOGS["en"];
-        assert!(en.len() > 2000);
-        for tag in TAGS {
-            let own = &CATALOGS[tag];
-            assert!(own.len() > 2000, "{tag}: {}", own.len());
-            assert!(own.keys().all(|id| en.contains_key(id)), "{tag}");
+        let en = LANGUAGES[0].texts();
+        assert_eq!(LANGUAGES[0].tag, "en");
+        for language in &LANGUAGES {
+            let own = language.texts();
+            assert!(own.len() > 2000, "{}: {}", language.tag, own.len());
+            assert!(own.keys().all(|id| en.contains_key(id)), "{}", language.tag);
         }
+    }
+
+    /// Choosing any language of the table really shows it: Core knows its tag.
+    #[core::prelude::v1::test]
+    fn core_knows_every_language() {
+        for language in &LANGUAGES {
+            let settings = LocaleSettings {
+                language_tag: Some(language.tag.to_owned()),
+                ..Default::default()
+            };
+            let resolved = serde_json::to_value(resolve_catalog_locale(&settings)).unwrap();
+            assert_eq!(resolved, language.tag);
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn stretched_text_is_longer_and_keeps_its_placeholders() {
+        assert_eq!(stretched("Edit"), "[Edít one]");
+        let text = stretched("Close {title} for everybody in the room");
+        assert!(text.contains("{title}"), "{text}");
+        assert!(text.chars().count() > 50, "{text}");
     }
 
     #[core::prelude::v1::test]
@@ -154,7 +247,7 @@ mod tests {
                         else {
                             continue;
                         };
-                        if !CATALOGS["en"].contains_key(id) {
+                        if !LANGUAGES[0].texts().contains_key(id) {
                             unknown.push(format!("{}: {id}", path.display()));
                         }
                     }
