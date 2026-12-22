@@ -26,9 +26,9 @@ use koushi_core::{
     settings::SettingsStore,
     store::StoreActor,
 };
-use koushi_protocol::{AccountKey, AppCommand, CoreCommand};
+use koushi_protocol::{AccountCommand, AccountKey, AppCommand, CoreCommand};
 use koushi_state::{
-    AppState, DisplayPlatform, NativeAttentionSoundOutcome, NativeNotificationPayload,
+    AppState, DisplayPlatform, NativeAttentionSoundOutcome, NativeNotificationPayload, SessionState,
 };
 use koushi_store::{CredentialStoreBackend, FileCredentialStore};
 use tokio::task::JoinHandle;
@@ -352,8 +352,10 @@ impl Inner {
     /// Follows one account for as long as its tab exists, shown or not.
     async fn watch_tab(self: Arc<Self>, tab: AccountTabId, mut connection: CoreConnection) {
         let mut state = connection.snapshot();
+        let mut pictured = None;
         loop {
             self.settle(&tab, &mut connection, &state).await;
+            picture(&mut connection, &state, &mut pictured).await;
             self.deliver(&tab, &state);
             self.tabs_changed.notify_one();
             match connection.next_versioned_snapshot().await {
@@ -439,4 +441,23 @@ async fn publish_tabs(inner: std::sync::Weak<Inner>) {
         drop(this);
         tokio::time::sleep(TABS_INTERVAL).await;
     }
+}
+
+/// Asks once for the account's own picture, which its tab shows also while
+/// none of its rooms are on screen.
+async fn picture(connection: &mut CoreConnection, state: &AppState, asked: &mut Option<String>) {
+    let mxc_uri = match (&state.session, &state.profile.own.avatar) {
+        (SessionState::Ready(_), Some(avatar)) => &avatar.mxc_uri,
+        _ => return,
+    };
+    if asked.as_ref() == Some(mxc_uri) {
+        return;
+    }
+    *asked = Some(mxc_uri.clone());
+    let command = AccountCommand::DownloadAvatarThumbnail {
+        request_id: connection.next_request_id(),
+        mxc_uri: mxc_uri.clone(),
+    };
+    // Without it the tab keeps the initial.
+    let _ = connection.command(CoreCommand::Account(command)).await;
 }

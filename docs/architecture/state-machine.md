@@ -1018,8 +1018,8 @@ stateDiagram-v2
   policy, including unread content from a Mentions-only room with no highlight.
   `AccountHomeItem.attention_count` retains that value for consumers needing both
   categories, while the Home rail and account-tab conversation badge display
-  `unread_count` and show pending invitations separately. The Tauri account-tab
-  snapshot reads the same function for every tab, selected or background. The native
+  `unread_count` and show pending invitations separately. Core's account-tab
+  snapshot (`AccountTabsSnapshot`) reads the same function for every tab, selected or background. The native
   Dock/taskbar `badge_count` uses the same per-room `room_activity_unread_count`
   for its conversation contribution. Server-only notification counters,
   highlights without an observed unread message, and manual unread markers do

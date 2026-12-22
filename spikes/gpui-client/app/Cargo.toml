@@ -16,6 +16,11 @@ jiff = "1"
 # The ICU release GPUI already uses.
 icu_datetime = "2.4"
 icu_locale_core = "2.4"
+# TeX without JavaScript: KaTeX's syntax, metrics and fonts in Rust.
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-svg = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = "0.1.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -29,9 +34,11 @@ driver = ["gpui-kit/driver"]
 [dev-dependencies]
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc12a8bdde3567e20a63c012c889ca9", features = ["test-support"] }
 
-# Dock badge and banners on macOS; versions already in the lock file.
+# Dock badge, alert sound and banners on macOS, as in the shipped client.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSound"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
-mac-notification-sys = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString", "NSUserDefaults"] }
+objc2-user-notifications = "0.3"
+block2 = "0.6"
+mac-usernotifications = "0.3.1"

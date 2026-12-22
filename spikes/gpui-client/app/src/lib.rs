@@ -14,6 +14,7 @@ pub mod explore;
 pub mod format;
 pub mod i18n;
 pub mod image_viewer;
+pub mod math;
 pub mod media;
 pub mod notifications;
 pub mod panels;

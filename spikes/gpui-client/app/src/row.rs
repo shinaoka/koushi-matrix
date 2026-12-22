@@ -1,7 +1,7 @@
 //! Draws one timeline item.
 
 mod actions;
-mod body;
+pub(crate) mod body;
 pub(crate) mod link_preview;
 mod media_view;
 mod poll;

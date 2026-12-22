@@ -5,7 +5,8 @@
 use futures::StreamExt as _;
 use gpui_kit::*;
 use koushi_gpui_bridge::accounts::{
-    AccountTabId, AccountTabSummary, AccountTabsSnapshot, Accounts, AccountsMsg, Banner,
+    AccountTabId, AccountTabStatus, AccountTabSummary, AccountTabsSnapshot, Accounts, AccountsMsg,
+    Banner,
 };
 
 use crate::{i18n::t, notifications};
@@ -80,6 +81,15 @@ impl AccountTabs {
                 if tabs.badge_count != self.tabs.badge_count {
                     notifications::set_badge(tabs.badge_count);
                 }
+                let ready = |tabs: &AccountTabsSnapshot| {
+                    tabs.tabs
+                        .iter()
+                        .any(|tab| tab.status == AccountTabStatus::Ready)
+                };
+                // Not before there is an account that could announce something.
+                if ready(&tabs) && !ready(&self.tabs) {
+                    notifications::ask_permission();
+                }
                 self.tabs = tabs;
                 cx.notify();
             }
@@ -89,7 +99,7 @@ impl AccountTabs {
             }
             AccountsMsg::IdentityMismatch => cx.emit(AccountsEvent::IdentityMismatch),
             AccountsMsg::Banner(banner) => {
-                let clicked = notifications::show(&banner.payload);
+                let clicked = notifications::show(banner.tab.clone(), banner.payload.clone());
                 cx.spawn(async move |this, cx| {
                     if !clicked.await {
                         return;
@@ -108,7 +118,12 @@ impl AccountTabs {
             AccountsMsg::Sound(done) => {
                 let _ = done.send(notifications::play_sound());
             }
-            AccountsMsg::ClearBanners(_) => notifications::clear(),
+            AccountsMsg::ClearBanners(tab) => {
+                let ready = self
+                    .tab(tab.as_str())
+                    .is_some_and(|tab| tab.status == AccountTabStatus::Ready);
+                notifications::clear(&tab, !ready, cx);
+            }
         }
     }
 }
