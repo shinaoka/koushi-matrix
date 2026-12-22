@@ -7,15 +7,75 @@
 
 use serde_json::{Value, json};
 
+/// Maximum UTF-8 byte length of a reaction key (`react_to_message`, `unreact_to_message`).
+pub const MAX_REACTION_KEY_BYTES: usize = 128;
+
+/// Maximum UTF-8 byte length of a `draft_message` body (matches the persisted
+/// composer draft cap in `koushi-state`).
+pub const MAX_DRAFT_BODY_BYTES: usize = 16 * 1024;
+
+/// String bounds that standard JSON Schema keywords (`minLength`, etc.)
+/// cannot express directly — UTF-8 byte caps and forbidden character
+/// classes — enforced locally by the CLI and rendered in `koushi <tool> --help`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StringBound {
+    pub property: &'static str,
+    pub max_utf8_bytes: Option<usize>,
+    pub forbid_control_chars: bool,
+}
+
+impl StringBound {
+    /// Whether `text` satisfies every bound declared for this property.
+    pub fn is_satisfied_by(&self, text: &str) -> bool {
+        if self.max_utf8_bytes.is_some_and(|max| text.len() > max) {
+            return false;
+        }
+        if self.forbid_control_chars && text.chars().any(is_control_or_line_break) {
+            return false;
+        }
+        true
+    }
+}
+
+/// Control characters (Unicode `Cc`, including `\n`, `\r`, `\t`, `\0`, `\x1b`,
+/// `\u{85}`) and Unicode line/paragraph separators.
+pub fn is_control_or_line_break(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
+}
+
+const REACTION_KEY_BOUNDS: &[StringBound] = &[StringBound {
+    property: "key",
+    max_utf8_bytes: Some(MAX_REACTION_KEY_BYTES),
+    forbid_control_chars: true,
+}];
+
+const DRAFT_MESSAGE_BOUNDS: &[StringBound] = &[StringBound {
+    property: "body",
+    max_utf8_bytes: Some(MAX_DRAFT_BODY_BYTES),
+    forbid_control_chars: false,
+}];
+
 /// One MCP tool as advertised to the client.
 #[derive(Clone, Debug)]
 pub struct ToolDefinition {
     pub name: &'static str,
     pub description: &'static str,
     pub input_schema: Value,
+    /// Additional string bounds beyond JSON Schema keywords, enforced locally
+    /// by the CLI and rendered in `koushi <tool> --help`.
+    pub string_bounds: &'static [StringBound],
     pub read_only: bool,
     /// The `outputSchema` of a tool whose result is typed structured content.
     pub output_schema: Option<Value>,
+}
+
+impl ToolDefinition {
+    /// Returns the extra string bound declared for `property`, if any.
+    pub fn string_bound(&self, property: &str) -> Option<&StringBound> {
+        self.string_bounds
+            .iter()
+            .find(|bound| bound.property == property)
+    }
 }
 
 fn account_id_property() -> Value {
@@ -124,7 +184,9 @@ fn reaction_key_property() -> Value {
     json!({
         "type": "string",
         "minLength": 1,
-        "description": "Emoji or short text of the reaction, 1-128 UTF-8 bytes with no control characters or line breaks."
+        "description": format!(
+            "Emoji or short text of the reaction, 1-{MAX_REACTION_KEY_BYTES} UTF-8 bytes with no control characters or line breaks."
+        )
     })
 }
 
@@ -447,12 +509,14 @@ fn message_action_tool(
     name: &'static str,
     description: &'static str,
     input_schema: Value,
+    string_bounds: &'static [StringBound],
     output_schema: Value,
 ) -> ToolDefinition {
     ToolDefinition {
         name,
         description,
         input_schema,
+        string_bounds,
         read_only: false,
         output_schema: Some(output_schema),
     }
@@ -470,6 +534,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "properties": {},
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(list_accounts_output_schema()),
         },
@@ -488,6 +553,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(list_rooms_output_schema()),
         },
@@ -502,6 +568,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(list_spaces_output_schema()),
         },
@@ -518,6 +585,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "space_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(list_space_rooms_output_schema()),
         },
@@ -541,6 +609,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "query"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(search_messages_output_schema()),
         },
@@ -558,6 +627,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(read_room_messages_output_schema()),
         },
@@ -575,6 +645,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id", "event_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(get_attachment_output_schema()),
         },
@@ -607,6 +678,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id", "client_request_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: false,
             output_schema: Some(send_message_output_schema()),
         },
@@ -622,6 +694,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "cursor":{"type":"string","description":"Opaque continuation; repeat the same filters and limit."}
                 },"required":["account_id"],"additionalProperties":false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(json!({"type":"object", "properties":{
                 "account_id":{"type":"string"}, "items":{"type":"array", "items":{"type":"object", "properties":{
@@ -649,6 +722,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(wait_for_events_output_schema()),
         },
@@ -666,6 +740,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(wait_for_mentions_output_schema()),
         },
@@ -678,6 +753,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id", "event_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(get_message_output_schema()),
         },
@@ -695,6 +771,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id", "event_id", "key"],
                 "additionalProperties": false
             }),
+            REACTION_KEY_BOUNDS,
             json!({
                 "type": "object",
                 "properties": {
@@ -718,6 +795,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id", "event_id", "key"],
                 "additionalProperties": false
             }),
+            REACTION_KEY_BOUNDS,
             json!({
                 "type": "object",
                 "properties": { "removed": { "type": "integer", "minimum": 0 } },
@@ -739,6 +817,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id", "event_id", "body", "client_request_id"],
                 "additionalProperties": false
             }),
+            &[],
             json!({
                 "type": "object",
                 "properties": {
@@ -757,6 +836,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id", "event_id"],
                 "additionalProperties": false
             }),
+            &[],
             json!({
                 "type": "object",
                 "properties": {
@@ -782,6 +862,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id", "thread_root_event_id", "body", "client_request_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: false,
             output_schema: Some(json!({
                 "type": "object",
@@ -809,6 +890,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id"],
                 "additionalProperties": false
             }),
+            string_bounds: &[],
             read_only: true,
             output_schema: Some(json!({
                 "type": "object",
@@ -839,6 +921,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["account_id", "room_id", "body"],
                 "additionalProperties": false
             }),
+            string_bounds: DRAFT_MESSAGE_BOUNDS,
             read_only: false,
             output_schema: Some(json!({
                 "type": "object",

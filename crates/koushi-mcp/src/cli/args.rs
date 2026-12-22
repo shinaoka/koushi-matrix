@@ -171,7 +171,7 @@ pub(super) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Fail
 
 /// The schema checks run before connecting, for options and stdin alike:
 /// required properties and types (`validate_arguments`), then the bounds the
-/// schema declares, which `validate_arguments` does not check.
+/// schema and tool table declare, which `validate_arguments` does not check.
 pub(super) fn check(tool: &ToolDefinition, arguments: &Value) -> Result<(), Failure> {
     crate::tools::validate_arguments(tool.name, arguments).map_err(|_| Failure::USAGE)?;
     let properties = &tool.input_schema["properties"];
@@ -189,6 +189,10 @@ pub(super) fn check(tool: &ToolDefinition, arguments: &Value) -> Result<(), Fail
             (Some(min), Some(text)) => text.chars().count() as u64 >= min,
             _ => true,
         };
+        let string_bound_ok = match (tool.string_bound(name), value.as_str()) {
+            (Some(bound), Some(text)) => bound.is_satisfied_by(text),
+            _ => true,
+        };
         let few_enough = match (schema["maxItems"].as_u64(), value.as_array()) {
             (Some(max), Some(items)) => items.len() as u64 <= max,
             _ => true,
@@ -196,10 +200,60 @@ pub(super) fn check(tool: &ToolDefinition, arguments: &Value) -> Result<(), Fail
         if !(within("minimum", |v, l| v >= l)
             && within("maximum", |v, l| v <= l)
             && long_enough
+            && string_bound_ok
             && few_enough)
         {
             return Err(Failure::USAGE);
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::{MAX_DRAFT_BODY_BYTES, MAX_REACTION_KEY_BYTES, find};
+
+    #[test]
+    fn check_enforces_reaction_key_and_draft_body_bounds() {
+        let react = find("react_to_message").expect("react_to_message");
+        let base_react = |key: &str| {
+            json!({
+                "account_id": "account:@member1:example.invalid",
+                "room_id": "!room:example.invalid",
+                "event_id": "$event:example.invalid",
+                "key": key
+            })
+        };
+        assert!(check(&react, &base_react(&"a".repeat(MAX_REACTION_KEY_BYTES))).is_ok());
+        assert!(
+            check(
+                &react,
+                &base_react(&"👍".repeat(MAX_REACTION_KEY_BYTES / 4))
+            )
+            .is_ok()
+        );
+        assert!(check(&react, &base_react(&"a".repeat(MAX_REACTION_KEY_BYTES + 1))).is_err());
+        assert!(check(&react, &base_react("ok\nline2")).is_err());
+        assert!(check(&react, &base_react("ok\x1b[31m")).is_err());
+
+        let draft = find("draft_message").expect("draft_message");
+        let base_draft = |body: &str| {
+            json!({
+                "account_id": "account:@member1:example.invalid",
+                "room_id": "!room:example.invalid",
+                "body": body
+            })
+        };
+        assert!(check(&draft, &base_draft(&"x".repeat(MAX_DRAFT_BODY_BYTES))).is_ok());
+        assert!(check(&draft, &base_draft("multi\nline\tdraft")).is_ok());
+        assert!(check(&draft, &base_draft(&"x".repeat(MAX_DRAFT_BODY_BYTES + 1))).is_err());
+        assert!(
+            check(
+                &draft,
+                &base_draft(&"あ".repeat(MAX_DRAFT_BODY_BYTES / 3 + 1))
+            )
+            .is_err()
+        );
+    }
 }

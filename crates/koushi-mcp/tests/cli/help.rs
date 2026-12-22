@@ -154,3 +154,33 @@ fn the_overview_examples_are_one_session_with_private_text_on_stdin() {
     assert!(examples.contains("select(.name == $name)"));
     assert!(!examples.contains("rooms[0]"));
 }
+
+#[test]
+fn tool_help_lists_declared_string_bounds_on_the_argument_line() {
+    for tool in ["react_to_message", "unreact_to_message"] {
+        let output = cli().args([tool, "--help"]).output().expect("help process");
+        assert!(output.status.success(), "{tool}");
+        let help = String::from_utf8(output.stdout).expect("help utf8");
+        assert!(
+            help.lines().any(|line| {
+                line.trim_start().starts_with("key  (")
+                    && line.contains("at most 128 UTF-8 bytes")
+                    && line.contains("no control characters or line breaks")
+            }),
+            "{tool}: missing key bounds in help"
+        );
+    }
+
+    let output = cli()
+        .args(["draft_message", "--help"])
+        .output()
+        .expect("help process");
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).expect("help utf8");
+    assert!(
+        help.lines().any(|line| {
+            line.trim_start().starts_with("body  (") && line.contains("at most 16 KiB of UTF-8")
+        }),
+        "draft_message: missing body bound in help"
+    );
+}

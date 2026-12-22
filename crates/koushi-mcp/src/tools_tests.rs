@@ -681,3 +681,83 @@ fn every_tool_declares_the_result_fields_it_returns() {
         "send_message.attachments[]",
     );
 }
+
+#[test]
+fn declared_string_bounds_match_properties_and_descriptions() {
+    for tool in definitions() {
+        let properties = tool.input_schema["properties"]
+            .as_object()
+            .expect("properties");
+        for bound in tool.string_bounds {
+            let property = properties.get(bound.property).unwrap_or_else(|| {
+                panic!(
+                    "{}: string bound references unknown property {}",
+                    tool.name, bound.property
+                )
+            });
+            assert_eq!(
+                property["type"], "string",
+                "{}.{} must be a string property",
+                tool.name, bound.property
+            );
+        }
+    }
+
+    for name in ["react_to_message", "unreact_to_message"] {
+        let tool = find(name).expect(name);
+        let bound = tool.string_bound("key").expect("reaction key bound");
+        assert_eq!(bound.max_utf8_bytes, Some(MAX_REACTION_KEY_BYTES));
+        assert!(bound.forbid_control_chars);
+        let description = tool.input_schema["properties"]["key"]["description"]
+            .as_str()
+            .expect("key description");
+        assert!(
+            description.contains(&MAX_REACTION_KEY_BYTES.to_string()),
+            "{name}: key description drifted from MAX_REACTION_KEY_BYTES"
+        );
+    }
+
+    let draft = find("draft_message").expect("draft_message");
+    let bound = draft.string_bound("body").expect("draft body bound");
+    assert_eq!(bound.max_utf8_bytes, Some(MAX_DRAFT_BODY_BYTES));
+    assert!(!bound.forbid_control_chars);
+    assert!(
+        draft
+            .description
+            .contains(&format!("{} KiB", MAX_DRAFT_BODY_BYTES / 1024)),
+        "draft_message description drifted from MAX_DRAFT_BODY_BYTES"
+    );
+}
+
+#[test]
+fn string_bounds_check_utf8_bytes_and_control_characters() {
+    let react = find("react_to_message").expect("react_to_message");
+    let key_bound = react.string_bound("key").expect("key bound");
+    assert!(key_bound.is_satisfied_by("👍"));
+    assert!(key_bound.is_satisfied_by(&"a".repeat(MAX_REACTION_KEY_BYTES)));
+    assert!(key_bound.is_satisfied_by(&"👍".repeat(MAX_REACTION_KEY_BYTES / 4)));
+    assert!(!key_bound.is_satisfied_by(&"a".repeat(MAX_REACTION_KEY_BYTES + 1)));
+    // 32 four-byte emoji + 1 ASCII byte = 33 chars, 129 UTF-8 bytes.
+    assert!(!key_bound.is_satisfied_by(&format!("{}a", "👍".repeat(MAX_REACTION_KEY_BYTES / 4))));
+    for bad in [
+        "a\nb",
+        "a\rb",
+        "a\tb",
+        "a\0b",
+        "a\x1bb",
+        "a\u{0085}b",
+        "a\u{2028}b",
+        "a\u{2029}b",
+    ] {
+        assert!(!key_bound.is_satisfied_by(bad), "{bad:?}");
+    }
+
+    let draft = find("draft_message").expect("draft_message");
+    let body_bound = draft.string_bound("body").expect("body bound");
+    assert!(body_bound.is_satisfied_by("line 1\nline 2\tindented"));
+    assert!(body_bound.is_satisfied_by(&"x".repeat(MAX_DRAFT_BODY_BYTES)));
+    assert!(body_bound.is_satisfied_by(&"👍".repeat(MAX_DRAFT_BODY_BYTES / 4)));
+    assert!(!body_bound.is_satisfied_by(&"x".repeat(MAX_DRAFT_BODY_BYTES + 1)));
+    // 5462 three-byte chars = 16386 UTF-8 bytes (> 16 KiB, even though chars < 16384).
+    assert!(!body_bound.is_satisfied_by(&"あ".repeat(MAX_DRAFT_BODY_BYTES / 3 + 1)));
+}
