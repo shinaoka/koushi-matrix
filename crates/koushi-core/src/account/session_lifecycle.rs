@@ -770,11 +770,6 @@ impl AccountActor {
                 let detail = oidc_failure_detail(&error, method.auth_method());
                 let kind = auth_failure_kind(detail);
                 record_auth_failure_detail("browser_authorization_failed", detail);
-                self.send_actions(vec![AppAction::LoginDiscoveryFailed {
-                    homeserver: normalized_homeserver,
-                    kind,
-                }])
-                .await;
                 self.emit_failure(request_id, CoreFailure::AccountOperationFailed { kind });
             }
         }

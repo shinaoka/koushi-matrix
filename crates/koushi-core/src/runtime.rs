@@ -7463,8 +7463,7 @@ fn effects_open_thread_timeline(effects: &[AppEffect]) -> bool {
 
 fn account_command_projected_action(command: &AccountCommand) -> Option<AppAction> {
     match command {
-        AccountCommand::DiscoverLogin { homeserver, .. }
-        | AccountCommand::StartOidcLogin { homeserver, .. } => {
+        AccountCommand::DiscoverLogin { homeserver, .. } => {
             Some(AppAction::LoginDiscoveryRequested {
                 homeserver: homeserver.clone(),
             })
@@ -7753,6 +7752,7 @@ fn account_command_projected_action(command: &AccountCommand) -> Option<AppActio
             Some(AppAction::RestoreSessionRequested)
         }
         AccountCommand::CompleteOidcLogin { .. }
+        | AccountCommand::StartOidcLogin { .. }
         | AccountCommand::CancelOidcLogin { .. }
         | AccountCommand::RetrySlidingSyncCapability { .. }
         | AccountCommand::ChangeHomeserver { .. }

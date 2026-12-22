@@ -75,14 +75,16 @@ pub enum PendingOidcLogin {
         client: matrix_sdk::Client,
         homeserver: String,
         requested_device_id: Option<String>,
-        reused_saved_device: bool,
+        /// The identity this login must turn out to be. An aborted attempt
+        /// leaves a store without one, which is nothing to compare with.
         saved_identity: Option<crate::login_store::SavedCryptoStoreIdentity>,
     },
     Sso {
         client: matrix_sdk::Client,
         homeserver: String,
         requested_device_id: Option<String>,
-        reused_saved_device: bool,
+        /// The identity this login must turn out to be. An aborted attempt
+        /// leaves a store without one, which is nothing to compare with.
         saved_identity: Option<crate::login_store::SavedCryptoStoreIdentity>,
     },
 }
@@ -1079,7 +1081,6 @@ pub async fn start_oidc_login_with_store(
                     client,
                     homeserver: homeserver.normalized(),
                     requested_device_id,
-                    reused_saved_device: verify_existing_identity,
                     saved_identity,
                 },
                 OidcAuthorization {
@@ -1107,7 +1108,6 @@ pub async fn start_oidc_login_with_store(
                         client,
                         homeserver: homeserver.normalized(),
                         requested_device_id,
-                        reused_saved_device: verify_existing_identity,
                         saved_identity,
                     },
                     OidcAuthorization {
@@ -1137,7 +1137,6 @@ pub async fn start_oidc_login_with_store(
                             client,
                             homeserver: homeserver.normalized(),
                             requested_device_id,
-                            reused_saved_device: verify_existing_identity,
                             saved_identity,
                         },
                         OidcAuthorization {
@@ -1167,79 +1166,69 @@ pub async fn finish_oidc_login(
             AuthFailureStage::OidcCallback,
         ))
     })?;
-    let (
-        client,
-        homeserver,
-        authentication_method,
-        requested_device_id,
-        reused_saved_device,
-        saved_identity,
-    ) = match pending {
-        PendingOidcLogin::OAuth {
-            client,
-            homeserver,
-            requested_device_id,
-            reused_saved_device,
-            saved_identity,
-        } => {
-            client
-                .oauth()
-                .finish_login(callback_url.into())
-                .await
-                .map_err(|error| {
-                    PasswordLoginError::Auth(classify_matrix_error(
-                        &error,
-                        AuthMethod::OAuth,
-                        AuthFailureStage::OidcCallback,
-                    ))
-                })?;
-            (
+    let (client, homeserver, authentication_method, requested_device_id, saved_identity) =
+        match pending {
+            PendingOidcLogin::OAuth {
                 client,
                 homeserver,
-                koushi_state::SessionAuthenticationMethod::OAuth,
                 requested_device_id,
-                reused_saved_device,
                 saved_identity,
-            )
-        }
-        PendingOidcLogin::Sso {
-            client,
-            homeserver,
-            requested_device_id,
-            reused_saved_device,
-            saved_identity,
-        } => {
-            let mut login = client
-                .matrix_auth()
-                .login_with_sso_callback(UrlOrQuery::Url(callback_url))
-                .map_err(|_| {
-                    PasswordLoginError::Auth(AuthFailureDetail::local(
+            } => {
+                client
+                    .oauth()
+                    .finish_login(callback_url.into())
+                    .await
+                    .map_err(|error| {
+                        PasswordLoginError::Auth(classify_matrix_error(
+                            &error,
+                            AuthMethod::OAuth,
+                            AuthFailureStage::OidcCallback,
+                        ))
+                    })?;
+                (
+                    client,
+                    homeserver,
+                    koushi_state::SessionAuthenticationMethod::OAuth,
+                    requested_device_id,
+                    saved_identity,
+                )
+            }
+            PendingOidcLogin::Sso {
+                client,
+                homeserver,
+                requested_device_id,
+                saved_identity,
+            } => {
+                let mut login = client
+                    .matrix_auth()
+                    .login_with_sso_callback(UrlOrQuery::Url(callback_url))
+                    .map_err(|_| {
+                        PasswordLoginError::Auth(AuthFailureDetail::local(
+                            AuthMethod::Sso,
+                            AuthFailureStage::OidcCallback,
+                        ))
+                    })?
+                    .initial_device_display_name("Koushi")
+                    .request_refresh_token();
+                if let Some(device_id) = requested_device_id.as_deref() {
+                    login = login.device_id(device_id);
+                }
+                login.send().await.map_err(|error| {
+                    PasswordLoginError::Auth(classify_matrix_error(
+                        &error,
                         AuthMethod::Sso,
                         AuthFailureStage::OidcCallback,
                     ))
-                })?
-                .initial_device_display_name("Koushi")
-                .request_refresh_token();
-            if let Some(device_id) = requested_device_id.as_deref() {
-                login = login.device_id(device_id);
+                })?;
+                (
+                    client,
+                    homeserver,
+                    koushi_state::SessionAuthenticationMethod::Sso,
+                    requested_device_id,
+                    saved_identity,
+                )
             }
-            login.send().await.map_err(|error| {
-                PasswordLoginError::Auth(classify_matrix_error(
-                    &error,
-                    AuthMethod::Sso,
-                    AuthFailureStage::OidcCallback,
-                ))
-            })?;
-            (
-                client,
-                homeserver,
-                koushi_state::SessionAuthenticationMethod::Sso,
-                requested_device_id,
-                reused_saved_device,
-                saved_identity,
-            )
-        }
-    };
+        };
 
     let user_id = client
         .user_id()
@@ -1257,13 +1246,7 @@ pub async fn finish_oidc_login(
             crate::SavedCryptoStorePreflight::IdentityMismatch,
         ));
     }
-    if reused_saved_device {
-        let saved_identity =
-            saved_identity
-                .as_ref()
-                .ok_or(PasswordLoginError::SavedCryptoStore(
-                    crate::SavedCryptoStorePreflight::Missing,
-                ))?;
+    if let Some(saved_identity) = saved_identity.as_ref() {
         if crate::login_store::compare_server_device_keys_with_saved_identity(
             &client,
             saved_identity,
