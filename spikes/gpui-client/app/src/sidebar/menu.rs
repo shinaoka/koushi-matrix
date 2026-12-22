@@ -25,6 +25,8 @@ pub struct RoomMenu {
     pub room_id: String,
     pub name: String,
     pub dm: bool,
+    /// The other person of a direct chat with one person.
+    pub person: Option<String>,
     /// Unread in the main timeline, and the event a read marker can go to.
     pub main_unread: bool,
     pub latest_event_id: Option<String>,
@@ -71,6 +73,20 @@ pub fn room_menu(
                 panels::open(
                     Panel::RoomInfo {
                         room_id: room_id.clone(),
+                    },
+                    cx,
+                );
+            },
+        ));
+    }
+    if let Some(user_id) = info.person.clone() {
+        let room_id = info.room_id.clone();
+        menu = menu.item(PopupMenuItem::new(t("context.openUserInfo")).on_click(
+            move |_, _, cx| {
+                panels::open(
+                    Panel::Member {
+                        room_id: room_id.clone(),
+                        user_id: user_id.clone(),
                     },
                     cx,
                 );

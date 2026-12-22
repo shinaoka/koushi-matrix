@@ -834,6 +834,7 @@ impl Sidebar {
             room_id: room.room_id.clone(),
             name: room.display_name.clone(),
             dm: section == Section::People,
+            person: crate::avatar::dm_peer(state, &room.room_id).map(str::to_owned),
             main_unread: room.main_unread_count > 0
                 || summary.is_some_and(|summary| summary.marked_unread),
             latest_event_id: summary

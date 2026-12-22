@@ -101,6 +101,7 @@ pub(crate) struct RoomProfileLatestEvent {
     /// the live profile avatar themselves; this is only the fallback.
     pub(crate) sender_avatar: Option<AvatarImage>,
     pub(crate) preview: Option<String>,
+    pub(crate) preview_formulas: Vec<koushi_state::PreviewFormula>,
     pub(crate) timestamp_ms: u64,
 }
 
@@ -113,6 +114,7 @@ impl RoomProfileLatestEvent {
             sender_label: latest.sender_label.clone(),
             sender_avatar: latest.sender_avatar.clone(),
             preview: latest.preview.clone(),
+            preview_formulas: latest.preview_formulas.clone(),
             timestamp_ms: latest.timestamp_ms,
         }
     }
@@ -124,6 +126,7 @@ impl RoomProfileLatestEvent {
             && self.sender_label == latest.sender_label
             && self.sender_avatar == latest.sender_avatar
             && self.preview == latest.preview
+            && self.preview_formulas == latest.preview_formulas
             && self.timestamp_ms == latest.timestamp_ms
     }
 }

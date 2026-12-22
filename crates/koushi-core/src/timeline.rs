@@ -95,6 +95,8 @@ pub(crate) use media_cache_budget::{
 pub(crate) use media_cache_budget::{renew_media_cache_lease_at, try_acquire_media_cache_lease_at};
 mod navigation;
 mod outbound_send;
+mod preview_formulas;
+pub use preview_formulas::preview_formulas;
 mod read_state;
 mod receipt_endpoints;
 pub(crate) use receipt_endpoints::{RawReceiptWindow, ReaderAvatarResource, ResolvedReceiptWindow};
@@ -138,7 +140,7 @@ pub use item_projection::sdk_item_to_timeline_item;
 /// timeline actor's projection and the consumer export.
 pub(crate) use item_projection::timeline_item_is_hidden;
 pub(crate) use item_projection::{
-    mention_marked_message_preview, message_preview_from_mention_facts,
+    mention_marked_message_preview, message_preview_from_mention_facts, raw_content_formatted_body,
     raw_content_spoiler_preview, spoiler_masked_preview,
 };
 pub(crate) use manager::TimelineMessage;

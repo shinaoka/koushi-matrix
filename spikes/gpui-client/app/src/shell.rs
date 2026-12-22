@@ -84,9 +84,7 @@ impl Shell {
                 AccountsEvent::IdentityMismatch => {
                     window.push_notification(t("accountTabs.identityMismatch"), cx)
                 }
-                AccountsEvent::Clicked(banner) => {
-                    this.then(banner.tab.clone(), Next::Open(banner.clone()), window, cx)
-                }
+                AccountsEvent::Clicked => this.open_clicked(window, cx),
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 let focused = window.is_window_active();
@@ -107,7 +105,22 @@ impl Shell {
         if let Some(tab) = first {
             this.show(tab, window, cx);
         }
+        this.open_clicked(window, cx);
         this
+    }
+
+    fn open_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(banner) = self.tabs.update(cx, |tabs, _| tabs.take_clicked()) {
+            self.then(banner.tab.clone(), Next::Open(banner), window, cx);
+        }
+    }
+
+    /// Whether the close button leaves the app in the tray, where there is one.
+    pub fn close_to_tray(&self, cx: &App) -> bool {
+        self.shown.as_ref().is_some_and(|shown| {
+            let state = shown.store.read(cx).state();
+            state.settings.values.window.close_to_tray
+        })
     }
 
     fn show(&mut self, tab: AccountTabId, window: &mut Window, cx: &mut Context<Self>) {

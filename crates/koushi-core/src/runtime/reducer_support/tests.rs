@@ -157,6 +157,7 @@ fn native_attention_recomputed_diagnostic_records_private_safe_fields_child() {
     room.highlight_count = 0;
     room.marked_unread = false;
     room.latest_event = Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: private_event_id.to_owned(),
         relation_type: None,
         relation_event_id: None,

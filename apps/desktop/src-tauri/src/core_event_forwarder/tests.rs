@@ -338,6 +338,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
         reply_quote: None,
         thread_root: None,
         thread_summary: Some(ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 2,
             unread_count: 0,
             latest_event_id: Some("$thread-reply:example.test".to_owned()),

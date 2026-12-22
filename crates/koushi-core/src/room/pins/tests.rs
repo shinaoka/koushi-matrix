@@ -123,6 +123,14 @@ fn pinned_preview_hides_spoiler() {
     assert_eq!(pin.body_preview.as_deref(), Some("Winner: █████."));
 }
 
+#[test]
+fn pinned_preview_says_where_its_formula_is() {
+    let raw = r#"{"type":"m.room.message","content":{"body":"see $A$","format":"org.matrix.custom.html","formatted_body":"see <span data-mx-maths=\"A\">A</span>"}}"#;
+    let pin = pinned_event_from_raw("$formula".to_owned(), raw, None);
+    assert_eq!(pin.preview_formulas.len(), 1);
+    assert_eq!(pin.preview_formulas[0].range, 4..7);
+}
+
 /// #2514: the panel kept the text a pinned message had before it was
 /// edited. The pinned row must carry the replacement's current text.
 #[test]

@@ -164,16 +164,32 @@ pub fn formulas(html: &str, size: f32, colour: u32) -> String {
     out
 }
 
+fn measure(uri: &str) -> Option<(f64, f64)> {
+    CACHE.with_borrow_mut(|cache| {
+        let formula = cache.get(uri)?;
+        Some((formula.width, formula.height))
+    })
+}
+
+/// One formula for a line of text that is laid out piece by piece, centred on
+/// the line: the picture, its width and its height.
+pub fn inline(tex: &str, size: f32, colour: u32) -> Option<(ImageSource, f32, f32)> {
+    let tex = tex.trim();
+    if tex.is_empty() || tex.encode_utf16().count() > MAX_SOURCE {
+        return None;
+    }
+    let uri = uri(tex, false, size, colour);
+    let (width, height) = measure(&uri)?;
+    Some((source(&uri.into())?, width as f32, height as f32))
+}
+
 fn picture(tex: &str, display: bool, size: f32, colour: u32) -> Option<String> {
     let tex = tex.trim();
     if tex.is_empty() || tex.encode_utf16().count() > MAX_SOURCE {
         return None;
     }
     let uri = uri(tex, display, size, colour);
-    let (width, height) = CACHE.with_borrow_mut(|cache| {
-        let formula = cache.get(&uri)?;
-        Some((formula.width, formula.height))
-    })?;
+    let (width, height) = measure(&uri)?;
     let escape = crate::row::body::escape;
     let image = format!(
         r#"<img src="{}" alt="{}" width="{width:.1}" height="{height:.1}" align="middle">"#,

@@ -505,6 +505,7 @@ async fn a_receipt_on_the_latest_thread_reply_shows_when_the_root_left_the_windo
     let mut root_item = timeline_item(root.as_str(), Some("Synthetic root"), bob.as_str(), false);
     root_item.timestamp_ms = Some(1_000);
     root_item.thread_summary = Some(koushi_protocol::event::ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         unread_count: 0,
         latest_event_id: Some(reply.to_string()),

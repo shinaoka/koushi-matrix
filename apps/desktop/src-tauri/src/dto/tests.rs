@@ -1768,6 +1768,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
         recency_stamp: Some(1_000_000),
         conversation_activity: None,
         latest_event: Some(RoomLatestEventSummary {
+            preview_formulas: Vec::new(),
             event_id: "$fixture-latest:example.invalid".to_owned(),
             relation_type: None,
             relation_event_id: None,
@@ -1842,6 +1843,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
         recency_stamp: Some(900_000),
         conversation_activity: None,
         latest_event: Some(RoomLatestEventSummary {
+            preview_formulas: Vec::new(),
             event_id: "$fixture-redacted:example.invalid".to_owned(),
             relation_type: None,
             relation_event_id: None,
@@ -1941,6 +1943,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
         "!room:example.invalid".to_owned(),
         RoomInteractionState {
             pinned_events: vec![PinnedEvent {
+                preview_formulas: Vec::new(),
                 event_id: "$pinned:example.invalid".to_owned(),
                 sender: Some("@fixture:example.invalid".to_owned()),
                 sender_label: Some("Fixture User".to_owned()),
@@ -2843,6 +2846,8 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
         room_id: "!room:example.invalid".to_owned(),
         request_id: 11,
         items: vec![ThreadsListItem {
+            root_preview_formulas: Vec::new(),
+            latest_preview_formulas: Vec::new(),
             room_id: "!room:example.invalid".to_owned(),
             root_event_id: "$thread-root:example.invalid".to_owned(),
             root_sender: "@fixture:example.invalid".to_owned(),

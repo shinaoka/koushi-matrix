@@ -2,6 +2,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use super::preview_formula::PreviewFormula;
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoomInteractionState {
     pub pinned_events: Vec<PinnedEvent>,
@@ -15,6 +17,9 @@ pub struct PinnedEvent {
     #[serde(default)]
     pub sender_label: Option<String>,
     pub body_preview: Option<String>,
+    /// The formulas `body_preview` shows as text; never serialized.
+    #[serde(skip)]
+    pub preview_formulas: Vec<PreviewFormula>,
     pub redacted: bool,
     #[serde(default)]
     pub timestamp_ms: Option<u64>,

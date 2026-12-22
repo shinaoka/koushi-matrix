@@ -1593,6 +1593,7 @@ fn root_display_item(root: &ThreadRootDisplayData, content: &TimelineItem) -> Ti
     let summary = item
         .thread_summary
         .get_or_insert(koushi_protocol::event::ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 0,
             unread_count: 0,
             latest_event_id: None,
@@ -1609,6 +1610,7 @@ fn root_display_item(root: &ThreadRootDisplayData, content: &TimelineItem) -> Ti
     summary.latest_sender = root.aggregate.latest_sender.clone();
     summary.latest_sender_label = root.aggregate.latest_sender_label.clone();
     summary.latest_body_preview = root.aggregate.latest_body_preview.clone();
+    summary.latest_preview_formulas = root.aggregate.latest_preview_formulas.clone();
     summary.latest_timestamp_ms = root.aggregate.latest_timestamp_ms;
     item.display_metadata = Some(TimelineDisplayMetadata {
         row_id: root.root_event_id.clone(),

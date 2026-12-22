@@ -15,8 +15,8 @@ pub enum AccountsEvent {
     /// The tab to show changed.
     Show(AccountTabId),
     IdentityMismatch,
-    /// The user clicked a banner that is still good.
-    Clicked(Banner),
+    /// The user clicked a banner; see [`AccountTabs::take_clicked`].
+    Clicked,
 }
 
 pub struct AccountTabs {
@@ -25,6 +25,8 @@ pub struct AccountTabs {
     /// The tab to show, once there is one. The first may come before the
     /// window that shows it.
     show: Option<AccountTabId>,
+    /// The clicked banner, until a window opens what it announced.
+    clicked: Option<Banner>,
     _pump: Task<()>,
 }
 
@@ -51,6 +53,7 @@ impl AccountTabs {
             tabs: accounts.tabs(),
             accounts,
             show: None,
+            clicked: None,
             _pump: pump,
         }
     }
@@ -69,6 +72,12 @@ impl AccountTabs {
 
     pub fn to_show(&self) -> Option<AccountTabId> {
         self.show.clone()
+    }
+
+    /// A banner that was clicked and is still good.
+    pub fn take_clicked(&mut self) -> Option<Banner> {
+        let banner = self.clicked.take()?;
+        self.accounts.is_current(&banner).then_some(banner)
     }
 
     pub fn shutdown(&mut self) {
@@ -107,8 +116,9 @@ impl AccountTabs {
                     this.update(cx, |this, cx| {
                         // The account may have signed out in the meantime.
                         if this.accounts.is_current(&banner) {
-                            cx.activate(true);
-                            cx.emit(AccountsEvent::Clicked(banner));
+                            this.clicked = Some(banner);
+                            crate::resident::show(cx);
+                            cx.emit(AccountsEvent::Clicked);
                         }
                     })
                     .ok();

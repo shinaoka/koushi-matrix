@@ -149,6 +149,7 @@ fn rooms_that_leave_the_list_are_dropped() {
 fn every_compared_input_marks_exactly_its_room_changed() {
     fn latest(event_id: &str) -> RoomLatestEventSummary {
         RoomLatestEventSummary {
+            preview_formulas: Vec::new(),
             event_id: event_id.to_owned(),
             relation_type: None,
             relation_event_id: None,

@@ -142,3 +142,26 @@ fn an_unfolded_section_folds_from_its_header(cx: &mut TestAppContext) {
     assert!(fold.left() >= title.right() && fold.left() - title.right() < px(16.));
     assert!(fold.right() < add.left() && fold.top() < title.bottom());
 }
+
+/// The menu offers the person only where there is exactly one.
+#[test]
+fn only_a_chat_with_one_person_has_a_person() {
+    let mut state = AppState::default();
+    state.rooms = vec![
+        room(0, "Alone", true),
+        room(1, "One", true),
+        room(2, "Two", true),
+        room(3, "Not a chat", false),
+    ];
+    let people = ["@one:example.invalid", "@two:example.invalid"].map(str::to_owned);
+    state.rooms[1].dm_user_ids = people[..1].to_vec();
+    state.rooms[2].dm_user_ids = people.to_vec();
+    state.rooms[3].dm_user_ids = people[..1].to_vec();
+    let peer = |index: usize| {
+        koushi_gpui_client::avatar::dm_peer(&state, &format!("!room{index}:example.invalid"))
+    };
+    assert_eq!(
+        [0, 1, 2, 3].map(peer),
+        [None, Some("@one:example.invalid"), None, None]
+    );
+}

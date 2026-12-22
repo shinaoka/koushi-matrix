@@ -55,6 +55,7 @@ fn room(room_id: &str, is_dm: bool, unread: u64, highlight: u64) -> RoomSummary 
 
 fn latest_event(event_id: &str, sender: &str, preview: &str) -> RoomLatestEventSummary {
     RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: event_id.to_owned(),
         relation_type: None,
         relation_event_id: None,

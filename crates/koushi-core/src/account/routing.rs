@@ -626,7 +626,18 @@ impl AccountActor {
         }
     }
 
-    pub(super) async fn handle_open_timeline_at_timestamp(
+    /// Boxed here, so that the actor loop's own frame does not hold it.
+    #[inline(never)]
+    pub(super) fn box_open_timeline_at_timestamp(
+        &mut self,
+        request_id: RequestId,
+        room_id: String,
+        timestamp_ms: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(self.handle_open_timeline_at_timestamp(request_id, room_id, timestamp_ms))
+    }
+
+    async fn handle_open_timeline_at_timestamp(
         &mut self,
         request_id: RequestId,
         room_id: String,

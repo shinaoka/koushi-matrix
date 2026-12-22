@@ -62,6 +62,13 @@ pub(crate) fn view(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option
         ),
         _ => return None,
     };
+    let formulas = koushi_gpui_bridge::preview_formulas(
+        &preview,
+        item.reply_quote
+            .as_ref()
+            .and_then(|quote| quote.formatted.as_ref())
+            .map(|formatted| formatted.html.as_str()),
+    );
     let view = env.view.clone();
     Some(
         div()
@@ -103,7 +110,14 @@ pub(crate) fn view(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option
                             .overflow_hidden()
                             .text_size(px(13.))
                             .line_height(px(17.5))
-                            .child(preview),
+                            .child(crate::preview::block(
+                                &format!("{id}:quote"),
+                                &preview,
+                                &formulas,
+                                13.,
+                                &env.store,
+                                cx,
+                            )),
                     ),
             )
             .when_some(target, |this, event_id| {

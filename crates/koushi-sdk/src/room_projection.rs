@@ -140,7 +140,8 @@ impl MatrixFormattedMentions {
     }
 }
 
-pub(crate) fn formatted_message_html(
+/// The Matrix HTML of a text message or caption.
+pub fn formatted_message_html(
     msgtype: &matrix_sdk::ruma::events::room::message::MessageType,
 ) -> Option<&str> {
     use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};

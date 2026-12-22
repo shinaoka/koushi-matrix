@@ -441,6 +441,7 @@ async fn activity_recent_includes_room_list_latest_event_for_unopened_read_dm() 
     dm.notification_count = 0;
     dm.highlight_count = 0;
     dm.latest_event = Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$latest-dm:example.test".to_owned(),
         relation_type: None,
         relation_event_id: None,
@@ -511,6 +512,7 @@ async fn activity_recent_row_from_room_summary_fallback_carries_the_thread_root(
     room.notification_count = 0;
     room.highlight_count = 0;
     room.latest_event = Some(RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$thread-reply:example.test".to_owned(),
         relation_type: Some("m.thread".to_owned()),
         relation_event_id: Some("$thread-root:example.test".to_owned()),

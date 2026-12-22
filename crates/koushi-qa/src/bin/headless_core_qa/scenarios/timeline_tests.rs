@@ -923,6 +923,7 @@ fn thread_reply_stops_repagination_after_end_reached() {
 #[test]
 fn thread_summary_helper_requires_root_item_with_reply_count() {
     let summary = ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         unread_count: 0,
         latest_event_id: None,
@@ -976,6 +977,7 @@ fn room_thread_summary_observer_waits_for_late_summary_diff() {
         None,
         None,
         Some(ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 1,
             unread_count: 0,
             latest_event_id: None,
@@ -1007,6 +1009,7 @@ fn room_thread_summary_observer_rejects_stale_non_null_summary_until_rust_advanc
         None,
         None,
         Some(ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 1,
             unread_count: 0,
             latest_event_id: Some("$reply-a:test".to_owned()),
@@ -1032,6 +1035,7 @@ fn room_thread_summary_observer_rejects_stale_non_null_summary_until_rust_advanc
         None,
         None,
         Some(ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 2,
             unread_count: 0,
             latest_event_id: Some("$reply-b:test".to_owned()),
@@ -1301,6 +1305,7 @@ async fn thread_summary_then_chip_unread_observes_settled_root_from_summary_diff
         None,
         None,
         Some(ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 1,
             unread_count: 1,
             latest_event_id: Some("$reply:test".to_owned()),
@@ -1370,6 +1375,7 @@ async fn thread_summary_then_chip_unread_waits_for_delayed_unread_update() {
             None,
             None,
             Some(ThreadSummaryDto {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 unread_count,
                 latest_event_id: Some("$reply:test".to_owned()),

@@ -19,6 +19,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use futures_channel::mpsc;
 pub use koushi_core::{
     AttachmentFetchFailure, FetchedAttachment, renderable_thumbnail::lookup_renderable_thumbnail,
+    timeline::preview_formulas,
 };
 use koushi_core::{CoreCommandHandle, CoreConnection};
 pub use koushi_protocol as protocol;

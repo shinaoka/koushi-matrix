@@ -43,6 +43,7 @@ fn ready_state() -> AppState {
 
 fn pinned(event_id: &str, body_preview: Option<&str>) -> PinnedEvent {
     PinnedEvent {
+        preview_formulas: Vec::new(),
         event_id: event_id.to_owned(),
         sender: Some("Alice".to_owned()),
         sender_label: None,

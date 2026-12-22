@@ -113,6 +113,7 @@ fn dm_room_for_activity(
 
 fn latest_message(event_id: &str, timestamp_ms: u64) -> RoomLatestEventSummary {
     RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: event_id.to_owned(),
         relation_type: None,
         relation_event_id: None,

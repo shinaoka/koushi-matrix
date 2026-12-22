@@ -24,6 +24,7 @@ fn a_reply_to_an_unloaded_root_stays_visible_on_export() {
                 unread: 0,
 
                 aggregate: crate::threads_list::AuthoritativeThreadAggregate {
+                    latest_preview_formulas: Vec::new(),
                     reply_count: 1,
                     latest_event_id: Some("$reply:example.invalid".to_owned()),
                     latest_sender: Some("@member:example.invalid".to_owned()),

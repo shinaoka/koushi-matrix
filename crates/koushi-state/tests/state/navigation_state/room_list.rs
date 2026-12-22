@@ -23,6 +23,7 @@ fn ready_avatar_thumbnail(label: &str) -> AvatarThumbnailState {
 
 fn observed_latest_event() -> RoomLatestEventSummary {
     RoomLatestEventSummary {
+        preview_formulas: Vec::new(),
         event_id: "$observed:example.invalid".to_owned(),
         relation_type: None,
         relation_event_id: None,

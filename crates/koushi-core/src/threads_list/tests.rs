@@ -127,6 +127,7 @@ fn thread_summary_projection_service_is_bounded_to_120_roots_per_room() {
     let mut service = ThreadRootProjectionService::default();
     for index in 0..THREAD_SUMMARY_PROJECTION_MAX_ROOTS {
         let activity = ThreadRootProjectionActivity {
+            activity_preview_formulas: Vec::new(),
             room_id: "!room:example.invalid".to_owned(),
             root_event_id: format!("$root-{index}:example.invalid"),
             activity_event_id: format!("$reply-{index}:example.invalid"),
@@ -141,6 +142,7 @@ fn thread_summary_projection_service_is_bounded_to_120_roots_per_room() {
         ));
     }
     let extra = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root-extra:example.invalid".to_owned(),
         activity_event_id: "$reply-extra:example.invalid".to_owned(),
@@ -178,6 +180,7 @@ fn sdk_aggregate_adapter_preserves_exact_count_and_latest_fields() {
     assert_eq!(
         authoritative_thread_aggregate_from_sdk(&aggregate),
         super::AuthoritativeThreadAggregate {
+            latest_preview_formulas: Vec::new(),
             reply_count: u32::MAX,
             latest_event_id: Some("$reply:example.invalid".to_owned()),
             latest_sender: Some("@sender:example.invalid".to_owned()),
@@ -192,6 +195,7 @@ fn sdk_aggregate_adapter_preserves_exact_count_and_latest_fields() {
 fn thread_root_projection_service_emits_one_bounded_fetch_and_never_retries_terminal_failure() {
     let mut service = ThreadRootProjectionService::default();
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$old-root:example.invalid".to_owned(),
         activity_event_id: "$latest-reply:example.invalid".to_owned(),
@@ -247,6 +251,7 @@ fn newer_activity_rehydrates_a_transient_root_failure_but_not_a_withheld_root() 
     ] {
         let mut service = ThreadRootProjectionService::default();
         let activity = ThreadRootProjectionActivity {
+            activity_preview_formulas: Vec::new(),
             room_id: "!room:example.invalid".to_owned(),
             root_event_id: "$root:example.invalid".to_owned(),
             activity_event_id: "$reply-1:example.invalid".to_owned(),
@@ -290,6 +295,7 @@ fn newer_activity_rehydrates_a_transient_root_failure_but_not_a_withheld_root() 
 fn aggregate_refresh_is_pending_for_dto_but_not_hydration_dedupe() {
     let mut service = ThreadRootProjectionService::default();
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply:example.invalid".to_owned(),
@@ -333,6 +339,7 @@ fn aggregate_refresh_is_pending_for_dto_but_not_hydration_dedupe() {
 fn active_failed_root_survives_recreated_actor_and_empty_window_reconciliation() {
     let shared = Arc::new(Mutex::new(ThreadRootProjectionService::default()));
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$old-root:example.invalid".to_owned(),
         activity_event_id: "$latest-reply:example.invalid".to_owned(),
@@ -386,6 +393,7 @@ fn active_failed_root_survives_recreated_actor_and_empty_window_reconciliation()
 fn active_failed_root_updates_to_newest_reply_without_starting_a_second_fetch() {
     let mut service = ThreadRootProjectionService::default();
     let first_activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$old-root:example.invalid".to_owned(),
         activity_event_id: "$first-reply:example.invalid".to_owned(),
@@ -424,6 +432,7 @@ fn active_failed_root_updates_to_newest_reply_without_starting_a_second_fetch() 
 #[test]
 fn same_reply_identity_edit_advances_activity_revision_boundary() {
     let existing = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply:example.invalid".to_owned(),
@@ -451,6 +460,7 @@ fn canonical_sdk_summary_is_provisional_until_live_observation_or_refresh() {
         &canonical_timeline_item(
             "$root:example.invalid",
             ThreadSummaryDto {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 unread_count: 0,
                 latest_event_id: Some("$reply-a:example.invalid".to_owned()),
@@ -462,6 +472,7 @@ fn canonical_sdk_summary_is_provisional_until_live_observation_or_refresh() {
         ),
     );
     let activity_b = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply-b:example.invalid".to_owned(),
@@ -475,6 +486,7 @@ fn canonical_sdk_summary_is_provisional_until_live_observation_or_refresh() {
         &canonical_timeline_item(
             "$root:example.invalid",
             ThreadSummaryDto {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 unread_count: 0,
                 latest_event_id: Some(activity_b.activity_event_id.clone()),
@@ -518,6 +530,7 @@ fn canonical_sdk_summary_is_provisional_until_live_observation_or_refresh() {
         &refresh,
         Ok(ThreadRootProjectionRefreshResult::Aggregate(
             AuthoritativeThreadAggregate {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 latest_event_id: Some("$reply-a:example.invalid".to_owned()),
                 latest_sender: Some("@a:example.invalid".to_owned()),
@@ -540,6 +553,7 @@ fn canonical_sdk_summary_is_provisional_until_live_observation_or_refresh() {
 fn live_observation_does_not_recount_an_activity_already_in_exact_aggregate() {
     let mut service = ThreadRootProjectionService::default();
     let activity_a = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply-a:example.invalid".to_owned(),
@@ -573,6 +587,7 @@ fn live_observation_does_not_recount_an_activity_already_in_exact_aggregate() {
             &refresh_a,
             Ok(ThreadRootProjectionRefreshResult::Aggregate(
                 AuthoritativeThreadAggregate {
+                    latest_preview_formulas: Vec::new(),
                     reply_count: 2,
                     latest_event_id: Some(activity_b.activity_event_id.clone()),
                     latest_sender: activity_b.activity_sender.clone(),
@@ -602,6 +617,7 @@ fn live_observation_does_not_recount_an_activity_already_in_exact_aggregate() {
 fn newer_live_activity_floors_a_lagging_sdk_aggregate_without_double_counting() {
     let mut service = ThreadRootProjectionService::default();
     let activity_a = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply-a:example.invalid".to_owned(),
@@ -627,6 +643,7 @@ fn newer_live_activity_floors_a_lagging_sdk_aggregate_without_double_counting() 
             &refresh_a,
             Ok(ThreadRootProjectionRefreshResult::Aggregate(
                 super::AuthoritativeThreadAggregate {
+                    latest_preview_formulas: Vec::new(),
                     reply_count: 1,
                     latest_event_id: Some(activity_a.activity_event_id.clone()),
                     latest_sender: activity_a.activity_sender.clone(),
@@ -663,6 +680,7 @@ fn newer_live_activity_floors_a_lagging_sdk_aggregate_without_double_counting() 
         &refresh_b,
         Ok(ThreadRootProjectionRefreshResult::Aggregate(
             super::AuthoritativeThreadAggregate {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 latest_event_id: Some(activity_a.activity_event_id),
                 latest_sender: activity_a.activity_sender,
@@ -685,6 +703,7 @@ fn newer_live_activity_floors_a_lagging_sdk_aggregate_without_double_counting() 
 fn older_bundled_summary_rolls_back_only_after_event_cache_confirmation() {
     let mut service = ThreadRootProjectionService::default();
     let summary_a = ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         unread_count: 0,
         latest_event_id: Some("$reply-a:example.invalid".to_owned()),
@@ -698,6 +717,7 @@ fn older_bundled_summary_rolls_back_only_after_event_cache_confirmation() {
         &canonical_timeline_item("$root:example.invalid", summary_a.clone()),
     );
     let activity_b = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply-b:example.invalid".to_owned(),
@@ -711,6 +731,7 @@ fn older_bundled_summary_rolls_back_only_after_event_cache_confirmation() {
         &canonical_timeline_item(
             "$root:example.invalid",
             ThreadSummaryDto {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 unread_count: 0,
                 latest_event_id: Some(activity_b.activity_event_id.clone()),
@@ -759,6 +780,7 @@ fn older_bundled_summary_rolls_back_only_after_event_cache_confirmation() {
         &refresh,
         Ok(ThreadRootProjectionRefreshResult::Aggregate(
             AuthoritativeThreadAggregate {
+                latest_preview_formulas: Vec::new(),
                 reply_count: summary_a.reply_count,
                 latest_event_id: summary_a.latest_event_id,
                 latest_sender: summary_a.latest_sender,
@@ -781,6 +803,7 @@ fn older_bundled_summary_rolls_back_only_after_event_cache_confirmation() {
 fn redaction_retires_live_floor_and_restores_exact_sdk_aggregate() {
     let mut service = ThreadRootProjectionService::default();
     let activity_a = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply-a:example.invalid".to_owned(),
@@ -805,6 +828,7 @@ fn redaction_retires_live_floor_and_restores_exact_sdk_aggregate() {
         &initial,
         Ok(ThreadRootProjectionRefreshResult::Aggregate(
             AuthoritativeThreadAggregate {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 latest_event_id: Some(activity_a.activity_event_id.clone()),
                 latest_sender: activity_a.activity_sender.clone(),
@@ -839,6 +863,7 @@ fn redaction_retires_live_floor_and_restores_exact_sdk_aggregate() {
         &refresh_b,
         Ok(ThreadRootProjectionRefreshResult::Aggregate(
             AuthoritativeThreadAggregate {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 2,
                 latest_event_id: Some(activity_b.activity_event_id.clone()),
                 latest_sender: activity_b.activity_sender.clone(),
@@ -871,6 +896,7 @@ fn redaction_retires_live_floor_and_restores_exact_sdk_aggregate() {
             &removal,
             Ok(ThreadRootProjectionRefreshResult::Aggregate(
                 AuthoritativeThreadAggregate {
+                    latest_preview_formulas: Vec::new(),
                     reply_count: 1,
                     latest_event_id: Some(activity_a.activity_event_id.clone()),
                     latest_sender: activity_a.activity_sender.clone(),
@@ -900,6 +926,7 @@ fn redaction_retires_live_floor_and_restores_exact_sdk_aggregate() {
 fn aggregate_refresh_reconciles_count_two_to_one_to_zero() {
     let mut service = ThreadRootProjectionService::default();
     let activity_b = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply-b:example.invalid".to_owned(),
@@ -925,6 +952,7 @@ fn aggregate_refresh_reconciles_count_two_to_one_to_zero() {
             &refresh,
             Ok(ThreadRootProjectionRefreshResult::Aggregate(
                 super::AuthoritativeThreadAggregate {
+                    latest_preview_formulas: Vec::new(),
                     reply_count: 2,
                     latest_event_id: Some("$reply-b:example.invalid".to_owned()),
                     latest_sender: Some("@b:example.invalid".to_owned()),
@@ -966,6 +994,7 @@ fn aggregate_refresh_reconciles_count_two_to_one_to_zero() {
         &refresh,
         Ok(ThreadRootProjectionRefreshResult::Aggregate(
             super::AuthoritativeThreadAggregate {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 latest_event_id: Some("$reply-a:example.invalid".to_owned()),
                 latest_sender: Some("@a:example.invalid".to_owned()),
@@ -1012,6 +1041,7 @@ fn aggregate_refresh_reconciles_count_two_to_one_to_zero() {
 fn hydrated_zero_count_for_inactive_root_retains_the_root_snapshot() {
     let mut service = ThreadRootProjectionService::default();
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply:example.invalid".to_owned(),
@@ -1052,6 +1082,7 @@ fn hydrated_zero_count_for_inactive_root_retains_the_root_snapshot() {
 fn aggregate_refresh_ignores_stale_completion_and_retires_exhausted_serials() {
     let mut service = ThreadRootProjectionService::default();
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply:example.invalid".to_owned(),
@@ -1130,6 +1161,7 @@ fn aggregate_refresh_ignores_stale_completion_and_retires_exhausted_serials() {
 fn disappeared_aggregate_error_clears_the_retained_record() {
     let mut service = ThreadRootProjectionService::default();
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply:example.invalid".to_owned(),
@@ -1175,6 +1207,7 @@ fn reconciliation_moves_ready_and_failed_records_to_the_remaining_older_reply_wi
     for failure_kind in [None, Some(OperationFailureKind::NotFound)] {
         let mut service = ThreadRootProjectionService::default();
         let newer = ThreadRootProjectionActivity {
+            activity_preview_formulas: Vec::new(),
             room_id: "!room:example.invalid".to_owned(),
             root_event_id: "$old-root:example.invalid".to_owned(),
             activity_event_id: "$newer-reply:example.invalid".to_owned(),
@@ -1230,6 +1263,7 @@ fn reconciliation_moves_ready_and_failed_records_to_the_remaining_older_reply_wi
 fn clearing_an_unsubscribed_room_allows_a_later_room_actor_to_start_a_fresh_attempt() {
     let mut service = ThreadRootProjectionService::default();
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$old-root:example.invalid".to_owned(),
         activity_event_id: "$reply:example.invalid".to_owned(),
@@ -1256,6 +1290,7 @@ fn a_confirmed_leave_forgets_thread_unread_and_its_refresh_signature() {
     let items = [canonical_timeline_item(
         root,
         ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 1,
             unread_count: 0,
             latest_event_id: Some("$reply:test".to_owned()),
@@ -1293,6 +1328,7 @@ fn a_confirmed_leave_forgets_thread_unread_and_its_refresh_signature() {
 fn dormant_terminal_completion_retains_core_record_until_room_clear() {
     let mut service = ThreadRootProjectionService::default();
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$old-root:example.invalid".to_owned(),
         activity_event_id: "$latest-reply:example.invalid".to_owned(),
@@ -1326,6 +1362,7 @@ fn dormant_terminal_completion_retains_core_record_until_room_clear() {
 fn ready_snapshot_remains_reemittable_after_temporary_canonical_root_overlap() {
     let mut service = ThreadRootProjectionService::default();
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$old-root:example.invalid".to_owned(),
         activity_event_id: "$latest-reply:example.invalid".to_owned(),
@@ -1400,6 +1437,7 @@ fn thread_unread_is_gated_on_the_room_side_summary_identity() {
         canonical_timeline_item(
             "$root:test",
             ThreadSummaryDto {
+                latest_preview_formulas: Vec::new(),
                 reply_count: replies,
                 unread_count: 0,
                 latest_event_id: Some(latest.to_owned()),
@@ -1473,6 +1511,7 @@ fn a_foreign_reply_with_zero_stored_unread_awaits_the_thread_receipt() {
         canonical_timeline_item(
             "$root:test",
             ThreadSummaryDto {
+                latest_preview_formulas: Vec::new(),
                 reply_count: 1,
                 unread_count: 0,
                 latest_event_id: Some("$reply:test".to_owned()),
@@ -1529,6 +1568,7 @@ fn a_refetched_root_keeps_the_reply_quote_already_resolved_for_it() {
 
     let mut service = ThreadRootProjectionService::default();
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:example.invalid".to_owned(),
         root_event_id: "$root:example.invalid".to_owned(),
         activity_event_id: "$reply:example.invalid".to_owned(),
@@ -1630,6 +1670,7 @@ fn an_off_window_hydrated_root_is_in_the_unread_root_set() {
     let item = canonical_timeline_item(
         "$root:test",
         ThreadSummaryDto {
+            latest_preview_formulas: Vec::new(),
             reply_count: 1,
             unread_count: 0,
             latest_event_id: Some("$reply:test".to_owned()),
@@ -1668,6 +1709,7 @@ fn stale_summaries_and_refreshes_keep_the_sdk_latest_reply() {
     let room = "!room:example.invalid";
     let root = "$root:example.invalid";
     let summary = |id: &str, reply_count: u32, ts: u64| ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count,
         unread_count: 0,
         latest_event_id: Some(id.to_owned()),
@@ -1699,6 +1741,7 @@ fn stale_summaries_and_refreshes_keep_the_sdk_latest_reply() {
 
     // A refresh whose aggregate is older, or names no latest event.
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: room.to_owned(),
         root_event_id: root.to_owned(),
         activity_event_id: latest.to_owned(),
@@ -1721,6 +1764,7 @@ fn stale_summaries_and_refreshes_keep_the_sdk_latest_reply() {
             &refresh,
             Ok(ThreadRootProjectionRefreshResult::Aggregate(
                 AuthoritativeThreadAggregate {
+                    latest_preview_formulas: Vec::new(),
                     reply_count: 2,
                     latest_timestamp_ms: latest_event_id.as_ref().map(|_| 100),
                     latest_event_id,

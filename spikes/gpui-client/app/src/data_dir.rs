@@ -43,13 +43,15 @@ pub struct DataDir {
     _lock: File,
 }
 
+/// The folder that [`claim`] claims.
+pub fn folder(asked: Option<PathBuf>) -> Option<PathBuf> {
+    asked.or_else(|| dirs::data_local_dir().map(|base| base.join(OWN)))
+}
+
 /// Claims `asked`, or this client's own folder when none was given.
 pub fn claim(asked: Option<PathBuf>) -> Result<DataDir, Refusal> {
-    let base = dirs::data_local_dir();
-    let path = asked
-        .or_else(|| base.as_ref().map(|base| base.join(OWN)))
-        .ok_or(Refusal::NoDefault)?;
-    claim_in(path, base.as_deref())
+    let path = folder(asked).ok_or(Refusal::NoDefault)?;
+    claim_in(path, dirs::data_local_dir().as_deref())
 }
 
 fn claim_in(path: PathBuf, base: Option<&Path>) -> Result<DataDir, Refusal> {

@@ -972,6 +972,7 @@ fn room_policy_maps_use_scoped_deltas() {
         .unwrap()
         .pinned_events
         .push(koushi_state::PinnedEvent {
+            preview_formulas: Vec::new(),
             event_id: "$event:example.invalid".into(),
             sender: None,
             sender_label: None,

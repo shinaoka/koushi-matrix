@@ -2097,6 +2097,10 @@ fn activity_row_from_timeline_item(room_id: &str, item: &TimelineItem) -> Option
         return None;
     };
     let preview = eligible_activity_preview(item)?;
+    let formulas = super::preview_formulas(
+        &preview,
+        item.formatted.as_ref().map(|body| body.html.as_str()),
+    );
     let mut row = ActivityRow::event(
         room_id.to_owned(),
         event_id.clone(),
@@ -2108,6 +2112,7 @@ fn activity_row_from_timeline_item(room_id: &str, item: &TimelineItem) -> Option
         false,
         false,
     );
+    row.preview_formulas = formulas;
     row.sender_avatar = item.sender_avatar.clone();
     row.thread_root_event_id = item.thread_root.clone();
     Some(row)

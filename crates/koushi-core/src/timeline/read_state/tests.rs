@@ -3768,6 +3768,7 @@ async fn a_confirmed_read_settles_the_room_list_badge_without_a_sync_echo() {
             recency_stamp: Some(timestamp_ms),
             conversation_activity: None,
             latest_event: Some(RoomLatestEventSummary {
+                preview_formulas: Vec::new(),
                 event_id: latest_event_id.to_owned(),
                 relation_type: None,
                 relation_event_id: None,

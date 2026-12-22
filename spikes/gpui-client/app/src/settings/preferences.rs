@@ -14,7 +14,7 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::state::{
-    DisplaySettings, MAX_QUICK_REACTIONS, QuickReactionsSettings, SettingsPatch,
+    DisplaySettings, MAX_QUICK_REACTIONS, QuickReactionsSettings, SettingsPatch, WindowSettings,
 };
 
 use super::{gif::GifPage, history::RoomHistory, ui};
@@ -85,6 +85,32 @@ impl PreferencesPage {
                 ..Default::default()
             },
         );
+    }
+
+    fn close_to_tray(&self, window: WindowSettings, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = self.store.clone();
+        ui::switch_card(
+            "close-to-tray",
+            Some("icons/minus.svg"),
+            t("settings.closeToTray"),
+            Some(t("settings.closeToTrayDescription")),
+            window.close_to_tray,
+            false,
+            move |close_to_tray, _, cx| {
+                ui::update_settings(
+                    &store,
+                    cx,
+                    SettingsPatch {
+                        window: Some(WindowSettings {
+                            close_to_tray,
+                            ..window
+                        }),
+                        ..Default::default()
+                    },
+                )
+            },
+            cx,
+        )
     }
 
     fn reactions(&self, cx: &App) -> Option<Vec<String>> {
@@ -210,7 +236,11 @@ impl Render for PreferencesPage {
                         display.hide_redacted,
                         |d, v| d.hide_redacted = v,
                         cx,
-                    )),
+                    ))
+                    // macOS always keeps the app in the Dock.
+                    .when(cfg!(not(target_os = "macos")), |this| {
+                        this.child(self.close_to_tray(values.window, cx))
+                    }),
             )
             .child(ui::section(t("settings.timeline"), cx).child(toggle(
                 "show-room-changes",

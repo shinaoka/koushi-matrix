@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
-    state::{ActivityState, AppState},
+    state::{ActivityState, AppState, PreviewFormula},
 };
 use koushi_gpui_client::{panels::activity::ActivityView, store::Store};
 
@@ -58,6 +58,15 @@ fn activity_rows_fill_the_pane(cx: &mut TestAppContext) {
         "mark_read": {"kind": "idle"},
     }))
     .unwrap();
+    // The second has several lines, the first a formula among its words.
+    if let ActivityState::Open { recent, .. } = &mut state.activity {
+        recent.rows[0].preview = Some("A $x^2$ of a sum".into());
+        recent.rows[0].preview_formulas = vec![PreviewFormula {
+            range: 2..7,
+            tex: "x^2".into(),
+        }];
+        recent.rows[1].preview = Some("Dear all,\n\nthis goes on\nand on".into());
+    }
     let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
     let store = cx.new(|cx| Store::new(bridge, msgs, cx));
     let (_root, cx) = cx.add_window_view(|window, cx| {
@@ -83,6 +92,11 @@ fn activity_rows_fill_the_pane(cx: &mut TestAppContext) {
     }
     for id in ["activity-0", "activity-1"] {
         assert!(bounds(cx, id).size.width >= px(WIDTH - 1.), "{id} is short");
+    }
+    // One line of the message each, whatever it holds.
+    for id in ["activity-0", "activity-1"] {
+        let height = bounds(cx, id).size.height;
+        assert!(height < px(90.), "{id} is {height:?} high");
     }
     for id in ["activity-close", "activity.recent", "activity.unread"] {
         assert!(bounds(cx, id).right() <= px(WIDTH), "{id} passes the pane");

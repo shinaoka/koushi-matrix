@@ -458,6 +458,7 @@ pub(super) fn native_attention_room(
         // #994: the projection only raises a candidate for a room whose latest event
         // is a readable, non-redacted event, so a fixture without one never projects.
         latest_event: Some(koushi_state::RoomLatestEventSummary {
+            preview_formulas: Vec::new(),
             event_id: format!("$qa-native-attention-{room_id}"),
             relation_type: None,
             relation_event_id: None,

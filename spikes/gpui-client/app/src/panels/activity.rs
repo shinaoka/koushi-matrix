@@ -132,12 +132,16 @@ impl ActivityView {
                 .child(strong(sender))
                 .child(small(context.clone().into(), theme.muted_foreground))
                 .child(
-                    div().truncate().text_sm().line_height(relative(1.4)).child(
-                        item.preview
+                    crate::preview::line(
+                        &item
+                            .preview
                             .clone()
-                            .map(SharedString::from)
-                            .unwrap_or_else(|| t("activity.noPreview")),
-                    ),
+                            .unwrap_or_else(|| t("activity.noPreview").to_string()),
+                        &item.preview_formulas,
+                        14.,
+                        theme.foreground,
+                    )
+                    .line_height(relative(1.4)),
                 );
         }
         h_flex()

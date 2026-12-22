@@ -50,8 +50,17 @@ gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc1
 # Dock badge, alert sound and banners on macOS, as in the shipped client.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSound"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSound", "NSView", "NSWindow"] }
+raw-window-handle = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSError", "NSNotification", "NSOperation", "NSString", "NSUserDefaults"] }
 objc2-user-notifications = "0.3"
 block2 = "0.6"
 mac-usernotifications = "0.3.1"
+
+# The tray icon, from the crates the shipped client uses for it.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.27", default-features = false }

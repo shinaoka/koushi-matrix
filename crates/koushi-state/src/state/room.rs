@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use super::preview_formula::PreviewFormula;
 use super::profile::AvatarImage;
 use super::settings::RoomNotificationMode;
 
@@ -281,6 +282,9 @@ pub struct RoomLatestEventSummary {
     pub sender_avatar: Option<AvatarImage>,
     #[serde(default)]
     pub preview: Option<String>,
+    /// The formulas `preview` shows as text; never serialized.
+    #[serde(skip)]
+    pub preview_formulas: Vec<PreviewFormula>,
     /// #1427: the decrypted body of the latest conversation event when it is a plain
     /// text message this device can already read, for the device-local delivery
     /// prefix. It is the latest event's body, which may be newer than the unread
@@ -576,6 +580,7 @@ mod tests {
         assert!(!restored.is_redacted);
 
         let summary = RoomLatestEventSummary {
+            preview_formulas: Vec::new(),
             event_id: "$private-event:example.invalid".to_owned(),
             relation_type: None,
             relation_event_id: None,

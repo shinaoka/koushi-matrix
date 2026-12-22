@@ -88,6 +88,7 @@ fn thread_row(item: &ThreadsListItem, store: &Entity<Store>, cx: &App) -> Statef
             .map(SharedString::from)
             .unwrap_or_else(|| t("activity.noPreview"))
     };
+    let mut meta_formulas = Vec::new();
     let meta = if item.root_sender.is_empty() {
         String::new()
     } else {
@@ -101,6 +102,8 @@ fn thread_row(item: &ThreadsListItem, store: &Entity<Store>, cx: &App) -> Statef
                 .latest_sender_label
                 .clone()
                 .unwrap_or_else(|| item.latest_sender.clone().unwrap_or_default());
+            let before = parts[0].len() + " · ".len() + who.len() + ": ".len();
+            meta_formulas = crate::preview::shifted(&item.latest_preview_formulas, before);
             parts.push(format!("{who}: {latest}"));
         }
         parts.push(tn("threads.replyCount", u64::from(item.reply_count)).to_string());
@@ -139,14 +142,16 @@ fn thread_row(item: &ThreadsListItem, store: &Entity<Store>, cx: &App) -> Statef
             .flex_1()
             .min_w_0()
             .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .truncate()
-                    .child(preview),
+                crate::preview::line(
+                    &preview,
+                    &item.root_preview_formulas,
+                    14.,
+                    cx.theme().foreground,
+                )
+                .font_weight(FontWeight::BOLD),
             )
             .when(!meta.is_empty(), |this| {
-                this.child(div().text_xs().text_color(muted).truncate().child(meta))
+                this.child(crate::preview::line(&meta, &meta_formulas, 12., muted))
             }),
     )
     .when(item.unread_count > 0, |this| {
@@ -292,7 +297,26 @@ fn pinned_row(
         v_flex()
             .flex_1()
             .min_w_0()
-            .child(div().text_sm().line_clamp(3).child(text))
+            .child(
+                div()
+                    .text_sm()
+                    .map(|this| {
+                        if event.preview_formulas.is_empty() {
+                            this.line_clamp(3)
+                        } else {
+                            // Three lines of formulas as high as a fraction.
+                            this.max_h(px(84.)).overflow_hidden()
+                        }
+                    })
+                    .child(crate::preview::block(
+                        &format!("pin-{}", event.event_id),
+                        &text,
+                        &event.preview_formulas,
+                        14.,
+                        store,
+                        cx,
+                    )),
+            )
             .when(!meta.is_empty(), |this| {
                 this.child(div().text_xs().text_color(muted).truncate().child(meta))
             }),

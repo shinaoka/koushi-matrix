@@ -118,6 +118,7 @@ fn thread_and_focused_items_do_not_claim_room_canonical_summary_ownership() {
     let service = Arc::new(Mutex::new(ThreadRootProjectionService::default()));
     let mut root = timeline_item("$root:test", Some("root"), "@root:test", false);
     root.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         unread_count: 0,
         latest_event_id: Some("$reply:test".to_owned()),
@@ -142,6 +143,7 @@ fn newer_sdk_summary_is_detected_before_overlay_and_repaired_by_exact_aggregate(
     let service = Arc::new(Mutex::new(ThreadRootProjectionService::default()));
     let mut root_a = timeline_item("$root:test", Some("root"), "@root:test", false);
     root_a.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         unread_count: 0,
         latest_event_id: Some("$reply-a:test".to_owned()),
@@ -154,6 +156,7 @@ fn newer_sdk_summary_is_detected_before_overlay_and_repaired_by_exact_aggregate(
 
     let mut root_b = root_a.clone();
     root_b.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 2,
         unread_count: 0,
         latest_event_id: Some("$reply-b:test".to_owned()),
@@ -210,6 +213,7 @@ fn newer_sdk_summary_is_detected_before_overlay_and_repaired_by_exact_aggregate(
             Ok(
                 crate::threads_list::ThreadRootProjectionRefreshResult::Aggregate(
                     AuthoritativeThreadAggregate {
+                        latest_preview_formulas: Vec::new(),
                         reply_count: 2,
                         latest_event_id: Some("$reply-b:test".to_owned()),
                         latest_sender: Some("@b:test".to_owned()),
@@ -271,6 +275,7 @@ async fn canonical_completion_bypasses_a_full_room_mailbox_via_projection_watch(
         .await
         .generation;
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: key.room_id().to_owned(),
         root_event_id: "$root:test".to_owned(),
         activity_event_id: "$reply-b:test".to_owned(),
@@ -319,6 +324,7 @@ async fn canonical_completion_bypasses_a_full_room_mailbox_via_projection_watch(
             Ok(
                 crate::threads_list::ThreadRootProjectionRefreshResult::Aggregate(
                     AuthoritativeThreadAggregate {
+                        latest_preview_formulas: Vec::new(),
                         reply_count: 2,
                         latest_event_id: Some(activity.activity_event_id.clone()),
                         latest_sender: activity.activity_sender.clone(),
@@ -632,6 +638,7 @@ async fn aggregate_start_preserves_fetch_finished_worker_and_failed_hydration_te
         .await
         .generation;
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: key.room_id().to_owned(),
         root_event_id: "$failed-root:test".to_owned(),
         activity_event_id: "$reply:test".to_owned(),
@@ -740,6 +747,7 @@ async fn aggregate_start_preserves_fetch_finished_worker_and_failed_hydration_te
 #[test]
 fn loaded_old_root_raw_event_projects_renderable_snapshot_with_latest_activity_identity() {
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:test".to_owned(),
         root_event_id: "$old-root:test".to_owned(),
         activity_event_id: "$latest-reply:test".to_owned(),
@@ -805,6 +813,7 @@ fn loaded_old_root_raw_event_projects_renderable_snapshot_with_latest_activity_i
     let authoritative = thread_root_item_with_authoritative_aggregate(
         &item,
         &AuthoritativeThreadAggregate {
+            latest_preview_formulas: Vec::new(),
             reply_count: 4,
             latest_event_id: Some(activity.activity_event_id.clone()),
             latest_sender: activity.activity_sender.clone(),
@@ -832,6 +841,7 @@ fn loaded_old_root_raw_event_projects_renderable_snapshot_with_latest_activity_i
 #[test]
 fn loaded_old_root_raw_latest_preview_hides_plain_spoiler() {
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:test".to_owned(),
         root_event_id: "$old-root:test".to_owned(),
         activity_event_id: "$latest-reply:test".to_owned(),
@@ -875,6 +885,7 @@ fn loaded_old_root_raw_latest_preview_hides_plain_spoiler() {
 #[test]
 fn loaded_old_root_reuses_message_projection_for_formatted_spoiler_and_media_content() {
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:test".to_owned(),
         root_event_id: "$old-root:test".to_owned(),
         activity_event_id: "$latest-reply:test".to_owned(),
@@ -930,6 +941,7 @@ fn loaded_old_root_reuses_message_projection_for_formatted_spoiler_and_media_con
 #[test]
 fn loaded_old_root_reuses_message_projection_for_file_audio_and_sticker_content() {
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!room:test".to_owned(),
         root_event_id: "$old-root:test".to_owned(),
         activity_event_id: "$latest-reply:test".to_owned(),
@@ -1501,6 +1513,7 @@ fn thread_attention_acknowledgement_clears_without_changing_total_reply_count() 
     let own_user_id = "@me:test";
     let mut root = timeline_message_item("$root:test", "@alice:test");
     root.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 2,
         unread_count: 0,
         latest_event_id: Some("$live:test".to_owned()),
@@ -1706,6 +1719,7 @@ async fn thread_root_fetch_classifies_invisible_root_errors() {
             room_id.as_str(),
         );
         let activity = ThreadRootProjectionActivity {
+            activity_preview_formulas: Vec::new(),
             room_id: room_id.to_string(),
             root_event_id: "$pre-join-root:test".to_owned(),
             activity_event_id: "$reply:test".to_owned(),
@@ -2038,6 +2052,7 @@ async fn aggregate_refresh_rereads_an_already_hydrated_root_after_a_live_edit() 
     );
     let own_user_id = client.user_id().map(ToOwned::to_owned);
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: room_id.to_string(),
         root_event_id: "$root:test".to_owned(),
         activity_event_id: "$reply:test".to_owned(),
@@ -2152,6 +2167,7 @@ async fn hydrate_outside_window_root(
     client: &matrix_sdk::Client,
 ) -> TimelineItem {
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: room.room_id().to_string(),
         root_event_id: "$root:test".to_owned(),
         activity_event_id: "$reply:test".to_owned(),
@@ -2194,6 +2210,7 @@ fn raw_thread_projection_drops_a_falling_back_reply_target() {
         }
     });
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!r:test".to_owned(),
         root_event_id: "$own-reply:test".to_owned(),
         activity_event_id: "$own-reply:test".to_owned(),
@@ -2290,6 +2307,7 @@ fn raw_projection_starts_a_loading_quote_for_its_reply_target() {
         }
     });
     let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
         room_id: "!r:test".to_owned(),
         root_event_id: "$root:test".to_owned(),
         activity_event_id: "$thread-reply:test".to_owned(),
@@ -2343,6 +2361,7 @@ fn reaction(key: &str, count: u32, mine: bool) -> koushi_protocol::event::Reacti
 fn threaded_root(reactions: Vec<koushi_protocol::event::ReactionGroup>) -> TimelineItem {
     let mut root = timeline_item("$root:test", Some("root"), "@root:test", false);
     root.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         unread_count: 0,
         latest_event_id: Some("$reply:test".to_owned()),

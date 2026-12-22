@@ -751,6 +751,7 @@ fn message_previews_setting_cannot_expose_an_unverified_event() {
         room.unread_count = 2;
         room.notification_count = 2;
         room.latest_event = Some(koushi_state::RoomLatestEventSummary {
+            preview_formulas: Vec::new(),
             event_id: "$trigger:example.invalid".to_owned(),
             relation_type: None,
             relation_event_id: None,

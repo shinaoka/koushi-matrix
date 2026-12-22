@@ -195,6 +195,7 @@ async fn profile_patch_uses_the_room_member_name_like_the_initial_projection() {
         state: ReplyQuoteState::Ready,
     });
     item.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         latest_event_id: Some("$reply:example.invalid".to_owned()),
         latest_sender: Some(PEER.to_owned()),
@@ -310,6 +311,7 @@ async fn id_equal_hints_in_every_position_keep_the_room_member_name_across_alias
         state: ReplyQuoteState::Ready,
     });
     item.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
         reply_count: 1,
         latest_event_id: Some("$reply:example.invalid".to_owned()),
         latest_sender: Some(PEER.to_owned()),

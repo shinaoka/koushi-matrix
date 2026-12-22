@@ -45,6 +45,7 @@ pub struct ThreadRootProjectionActivity {
     pub activity_sender: Option<String>,
     pub activity_sender_label: Option<String>,
     pub activity_body_preview: Option<String>,
+    pub activity_preview_formulas: Vec<koushi_state::PreviewFormula>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,6 +82,7 @@ pub(crate) struct AuthoritativeThreadAggregate {
     pub latest_sender: Option<String>,
     pub latest_sender_label: Option<String>,
     pub latest_body_preview: Option<String>,
+    pub latest_preview_formulas: Vec<koushi_state::PreviewFormula>,
     pub latest_timestamp_ms: Option<u64>,
 }
 
@@ -503,6 +505,7 @@ impl ThreadRootProjectionService {
             return;
         };
         let activity = ThreadRootProjectionActivity {
+            activity_preview_formulas: summary.latest_preview_formulas.clone(),
             room_id: room_id.to_owned(),
             root_event_id: root_event_id.to_owned(),
             activity_event_id: latest_event_id.to_owned(),
@@ -512,6 +515,7 @@ impl ThreadRootProjectionService {
             activity_body_preview: summary.latest_body_preview.clone(),
         };
         let aggregate = AuthoritativeThreadAggregate {
+            latest_preview_formulas: summary.latest_preview_formulas.clone(),
             reply_count: summary.reply_count,
             latest_event_id: Some(latest_event_id.to_owned()),
             latest_sender: summary.latest_sender.clone(),
@@ -1336,6 +1340,7 @@ fn merge_aggregate(
         && let Some(event_id) = candidate.latest_event_id.as_ref()
     {
         let rollback_activity = ThreadRootProjectionActivity {
+            activity_preview_formulas: candidate.latest_preview_formulas.clone(),
             room_id: record.activity.room_id.clone(),
             root_event_id: record.activity.root_event_id.clone(),
             activity_event_id: event_id.clone(),
@@ -1397,6 +1402,7 @@ fn merge_floor_into_aggregate(
     aggregate.latest_sender = floor.activity.activity_sender.clone();
     aggregate.latest_sender_label = floor.activity.activity_sender_label.clone();
     aggregate.latest_body_preview = floor.activity.activity_body_preview.clone();
+    aggregate.latest_preview_formulas = floor.activity.activity_preview_formulas.clone();
     aggregate.latest_timestamp_ms = floor.activity.activity_timestamp_ms;
 }
 
@@ -2002,7 +2008,13 @@ fn project_item(
     profiles: &ProfileState,
     own_user_id: Option<&str>,
 ) -> ThreadsListItem {
+    let latest_content = item
+        .latest_event
+        .as_ref()
+        .and_then(|event| event.content.as_ref());
     ThreadsListItem {
+        root_preview_formulas: body_preview_formulas(item.root_event.content.as_ref()),
+        latest_preview_formulas: body_preview_formulas(latest_content),
         room_id: room_id.to_owned(),
         root_event_id: item.root_event.event_id.to_string(),
         root_sender: item.root_event.sender.to_string(),
@@ -2026,10 +2038,7 @@ fn project_item(
                 own_user_id,
             )
         }),
-        latest_body_preview: item
-            .latest_event
-            .as_ref()
-            .and_then(|e| body_preview(e.content.as_ref())),
+        latest_body_preview: body_preview(latest_content),
         latest_timestamp_ms: item.latest_event.as_ref().map(|e| e.timestamp.0.into()),
         reply_count: item.num_replies,
         // #1259: the per-root unread value is stamped by state from the SDK thread
@@ -2119,6 +2128,18 @@ fn body_preview(content: Option<&matrix_sdk_ui::timeline::TimelineItemContent>) 
     None
 }
 
+fn body_preview_formulas(
+    content: Option<&matrix_sdk_ui::timeline::TimelineItemContent>,
+) -> Vec<koushi_state::PreviewFormula> {
+    let Some(message) = content.and_then(|c| c.as_message()) else {
+        return Vec::new();
+    };
+    crate::timeline::preview_formulas(
+        &body_preview(content).unwrap_or_default(),
+        koushi_sdk::formatted_message_html(message.msgtype()),
+    )
+}
+
 /// Maps the SDK's proven relation aggregate without rebuilding relation
 /// semantics in Core. The event remains the SDK's original reply identity;
 /// only its already-effective content is used for the preview.
@@ -2127,6 +2148,9 @@ pub(crate) fn authoritative_thread_aggregate_from_sdk(
 ) -> AuthoritativeThreadAggregate {
     let latest = aggregate.latest_event.as_ref();
     AuthoritativeThreadAggregate {
+        latest_preview_formulas: latest
+            .map(|event| body_preview_formulas(event.content.as_ref()))
+            .unwrap_or_default(),
         reply_count: aggregate.num_replies,
         latest_event_id: latest.map(|event| event.event_id.to_string()),
         latest_sender: latest.map(|event| event.sender.to_string()),
