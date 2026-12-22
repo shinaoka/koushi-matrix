@@ -1,6 +1,6 @@
 //! A scrolling timeline (room or thread) over Core's bounded display window.
 
-use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{

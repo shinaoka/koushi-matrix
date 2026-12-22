@@ -920,8 +920,8 @@ fn count_pill(count: u64, mention: bool, muted: bool, cx: &App) -> impl IntoElem
 fn attention_dot(cx: &App) -> impl IntoElement {
     div()
         .absolute()
-        .top(px(-2.))
-        .right(px(-2.))
+        .top(px(2.))
+        .right(px(2.))
         .size(rems(0.5))
         .rounded_full()
         .bg(cx.theme().danger)
