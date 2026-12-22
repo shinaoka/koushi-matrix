@@ -1,6 +1,6 @@
 //! A scrolling timeline (room or thread) over Core's bounded display window.
 
-use std::time::Duration;
+use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -39,9 +39,14 @@ pub struct TimelineView {
     user_scrolled: bool,
     last_report: Option<TimelineViewportObservation>,
     report: Option<Task<()>>,
+    /// The last report found nothing painted yet, as in a hidden window; the
+    /// next frame has to report again.
+    unmeasured: bool,
+    painted: Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>,
     highlighted: Option<String>,
     pending_reveal: bool,
     follows_tail: bool,
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -93,9 +98,12 @@ impl TimelineView {
             user_scrolled: false,
             last_report: None,
             report: None,
+            unmeasured: false,
+            painted: Rc::default(),
             highlighted: None,
             pending_reveal: false,
             follows_tail: true,
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         this.replay(cx);
@@ -149,6 +157,38 @@ impl TimelineView {
         cx.notify();
     }
 
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// The oldest loaded row: older ones come in as the reader reaches them.
+    pub fn jump_to_first(&mut self, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        self.user_scrolled = true;
+        self.after_layout(cx);
+        cx.notify();
+    }
+
+    /// False when Core knows no unread message in this window.
+    pub fn jump_to_oldest_unread(&mut self, cx: &mut Context<Self>) -> bool {
+        let first = self
+            .model
+            .navigation
+            .as_ref()
+            .and_then(|n| n.first_unread_display_event_id.clone());
+        match first {
+            Some(event_id) => {
+                self.reveal(&event_id, cx);
+                self.user_scrolled = true;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn page(&mut self, pages: f32, cx: &mut Context<Self>) {
         let height = self.list.viewport_bounds().size.height;
         self.list.scroll_by(height * pages);
@@ -172,6 +212,9 @@ impl TimelineView {
     fn mirror(&mut self, ops: Vec<ListOp>, cx: &mut Context<Self>) {
         if !ops.is_empty() && !self.follows_tail {
             self.hold_position();
+        }
+        if !ops.is_empty() {
+            self.painted.borrow_mut().clear();
         }
         for op in ops {
             match op {
@@ -226,6 +269,24 @@ impl TimelineView {
         }
     }
 
+    /// The rows on screen in the last frame, in order. `ListState` cannot tell:
+    /// it knows no item bounds while it rests at its end.
+    fn on_screen(&self) -> Vec<(usize, Bounds<Pixels>)> {
+        let viewport = self.list.viewport_bounds();
+        let mut rows: Vec<_> = self
+            .painted
+            .borrow()
+            .iter()
+            .filter(|(_, b)| {
+                b.bottom() > viewport.top() && b.top() < viewport.bottom() && b.size.height > px(0.)
+            })
+            .copied()
+            .collect();
+        rows.sort_by_key(|(ix, _)| *ix);
+        rows.dedup_by_key(|(ix, _)| *ix);
+        rows
+    }
+
     /// A list resting at its end has no position of its own and would stay at
     /// the end; pin it to the first row on screen instead.
     fn hold_position(&self) {
@@ -233,10 +294,7 @@ impl TimelineView {
             return;
         }
         let top = self.list.viewport_bounds().top();
-        let first = (0..self.list.item_count()).find_map(|ix| {
-            let bounds = self.list.bounds_for_item(ix)?;
-            (bounds.bottom() > top).then_some((ix, bounds))
-        });
+        let first = self.on_screen().first().copied();
         if let Some((item_ix, bounds)) = first {
             self.list.scroll_to(ListOffset {
                 item_ix,
@@ -288,20 +346,16 @@ impl TimelineView {
     fn report_viewport(&mut self, cx: &mut Context<Self>) {
         let height = self.list.viewport_bounds().size.height;
         if !self.model.loaded || height <= px(0.) {
+            self.unmeasured = true;
             return;
         }
         // The scroll handler only runs on wheel input; appended rows and
         // programmatic jumps are measured here.
-        let count = self.model.items.len();
-        let top = self.list.viewport_bounds().top();
-        let on_screen = |ix: &usize| {
-            self.list.bounds_for_item(*ix).is_some_and(|b| {
-                b.bottom() > top && b.top() < top + height && b.size.height > px(0.)
-            })
-        };
-        let first = (0..count).find(on_screen);
-        let last = (0..count).rev().find(on_screen);
+        let on_screen = self.on_screen();
+        let first = on_screen.first().map(|(ix, _)| *ix);
+        let last = on_screen.last().map(|(ix, _)| *ix);
         let (Some(first), Some(last)) = (first, last) else {
+            self.unmeasured = true;
             return;
         };
         self.visible = first..last + 1;
@@ -377,12 +431,29 @@ impl TimelineView {
             store: self.store.clone(),
             media: self.media.clone(),
         };
-        row::render(props, window, cx)
+        let painted = self.painted.clone();
+        div()
+            .relative()
+            .w_full()
+            .child(row::render(props, window, cx))
+            .child(
+                canvas(
+                    move |bounds, _, _| painted.borrow_mut().push((ix, bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
     }
 }
 
 impl Render for TimelineView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.painted.borrow_mut().clear();
+        if std::mem::take(&mut self.unmeasured) {
+            self.schedule_report(cx);
+        }
         let newer = self
             .model
             .navigation
@@ -401,6 +472,8 @@ impl Render for TimelineView {
                 .child(text)
         };
         v_flex()
+            .id("timeline")
+            .track_focus(&self.focus)
             .relative()
             .flex_1()
             .min_h_0()

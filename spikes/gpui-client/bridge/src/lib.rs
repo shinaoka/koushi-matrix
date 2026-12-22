@@ -9,7 +9,9 @@ pub mod timeline;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use futures_channel::mpsc;
-pub use koushi_core::{AttachmentFetchFailure, FetchedAttachment};
+pub use koushi_core::{
+    AttachmentFetchFailure, FetchedAttachment, renderable_thumbnail::lookup_renderable_thumbnail,
+};
 use koushi_core::{CoreCommandHandle, CoreConnection, CoreRuntime};
 pub use koushi_protocol as protocol;
 use koushi_protocol::{
