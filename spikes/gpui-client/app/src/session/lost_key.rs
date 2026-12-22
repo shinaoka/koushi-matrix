@@ -498,7 +498,12 @@ impl SessionView {
                     error,
                     muted,
                 ))
-                .child(Self::field(t("auth.password"), &self.password, false))
+                .child(Self::field_of(
+                    t("auth.password"),
+                    &self.password,
+                    InputContentType::Password,
+                    false,
+                ))
                 .child(
                     Button::new("approve")
                         .primary()

@@ -13,7 +13,7 @@ use gpui_kit::{
         alert::Alert,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{Input, InputContentType, InputEvent, InputState},
         spinner::Spinner,
         v_flex,
     },
@@ -22,12 +22,14 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     LoginRefusal,
-    protocol::{AccountCommand, CoreCommand, CoreFailure, RequestId},
+    protocol::{
+        AccountCommand, CoreCommand, CoreFailure, RequestId, command::KeptRecoveryKeyOperation,
+    },
     state::{
-        AppState, SecureBackupGateState, SecureBackupSetupState, SessionLockReason, SessionState,
-        SlidingSyncCapabilityFailureKind, SoftLogoutReauthState, VerificationAccountKind,
-        VerificationCancelReason, VerificationGateFailureKind, VerificationGateRejectReason,
-        VerificationMethod, VerificationMethodCapability,
+        AppState, KeptRecoveryKeyState, SecureBackupGateState, SecureBackupSetupState,
+        SessionLockReason, SessionState, SlidingSyncCapabilityFailureKind, SoftLogoutReauthState,
+        VerificationAccountKind, VerificationCancelReason, VerificationGateFailureKind,
+        VerificationGateRejectReason, VerificationMethod, VerificationMethodCapability,
     },
 };
 
@@ -136,6 +138,8 @@ pub struct SessionView {
     page: Option<Option<SharedString>>,
     /// This screen reset the identity, so the missing backup is no surprise.
     started_over: bool,
+    /// An entered key that works also stays on this computer.
+    keep_key: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -248,6 +252,7 @@ impl SessionView {
             reset_request: None,
             page: None,
             started_over: false,
+            keep_key: true,
             _subscriptions: subscriptions,
         };
         this.state_changed(window, cx);
@@ -297,6 +302,10 @@ impl SessionView {
             });
             if screen == Screen::Verify {
                 self.look_for_element(cx);
+                self.store
+                    .read(cx)
+                    .bridge()
+                    .kept_recovery_key(KeptRecoveryKeyOperation::Inspect);
             }
             if matches!(screen, Screen::SignIn | Screen::Setup) {
                 self.lost_key = None;
@@ -363,7 +372,9 @@ impl SessionView {
                     return;
                 }
                 self.attempt = Attempt::Key;
-                if matches!(state.session, SessionState::Ready(_)) {
+                if self.keep_key {
+                    bridge.recover_and_keep(secret)
+                } else if matches!(state.session, SessionState::Ready(_)) {
                     bridge.recover_backup(secret)
                 } else {
                     bridge.recover(secret)
@@ -419,6 +430,22 @@ impl SessionView {
             });
             store.watch(request, t("gate.otherDevice"));
         });
+    }
+
+    /// Signs in with the key this computer keeps.
+    fn use_kept_key(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.attempt = Attempt::Key;
+        self.error = None;
+        self.pending = Some(
+            self.store
+                .read(cx)
+                .bridge()
+                .kept_recovery_key(KeptRecoveryKeyOperation::RecoverWithKept),
+        );
+        cx.notify();
     }
 
     fn choose_key_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -573,11 +600,18 @@ impl SessionView {
         }
     }
 
-    fn field(
+    fn field(label: impl Into<SharedString>, input: &Entity<InputState>, disabled: bool) -> Div {
+        Self::field_of(label, input, None, disabled)
+    }
+
+    /// A field a password manager may fill: `content` tells the system what
+    /// belongs in it.
+    fn field_of(
         label: impl Into<SharedString>,
         input: &Entity<InputState>,
+        content: impl Into<Option<InputContentType>>,
         disabled: bool,
-    ) -> impl IntoElement {
+    ) -> Div {
         v_flex()
             .gap_1()
             .child(
@@ -586,7 +620,11 @@ impl SessionView {
                     .font_weight(FontWeight::MEDIUM)
                     .child(label.into()),
             )
-            .child(Input::new(input).disabled(disabled))
+            .child(
+                Input::new(input)
+                    .disabled(disabled)
+                    .when_some(content.into(), |input, content| input.content_type(content)),
+            )
     }
 
     fn button(
@@ -802,6 +840,8 @@ impl Render for SessionView {
                 let has_device = methods.is_some_and(|methods| {
                     methods.contains(&VerificationMethodCapability::ExistingDeviceSas)
                 });
+                let kept =
+                    state.e2ee_trust.key_management.kept_recovery_key == KeptRecoveryKeyState::Kept;
                 let no_key = self.no_key_button(cx).disabled(busy);
                 card.child(head(
                     t("gate.enterKeyTitle"),
@@ -811,19 +851,48 @@ impl Render for SessionView {
                         "gate.noKeyOnAccount"
                     }),
                 ))
+                .when(has_key && kept, |card| {
+                    card.child(
+                        Button::new("use-kept-key")
+                            .primary()
+                            .w_full()
+                            .label(t("gate.useKeptKey"))
+                            .loading(busy)
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.use_kept_key(cx))),
+                    )
+                })
                 .when(has_key, |card| {
-                    card.child(Self::field(t("auth.recoverySecret"), &self.secret, busy))
-                        .child(
-                            Button::new("open-key-file")
-                                .link()
-                                .small()
-                                .label(t("gate.openKeyFile"))
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.choose_key_file(window, cx)
-                                })),
-                        )
-                        .child(self.button("recover", t("gate.startOverConfirm"), busy, cx))
+                    card.child(Self::field_of(
+                        t("auth.recoverySecret"),
+                        &self.secret,
+                        InputContentType::Password,
+                        busy,
+                    ))
+                    .child(
+                        Button::new("open-key-file")
+                            .link()
+                            .small()
+                            .label(t("gate.openKeyFile"))
+                            .disabled(busy)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.choose_key_file(window, cx)),
+                            ),
+                    )
+                    .child(crate::recovery_key::keep_here(
+                        self.keep_key,
+                        cx.listener(|this, keep: &bool, _, cx| {
+                            this.keep_key = *keep;
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                    .child(self.button(
+                        "recover",
+                        t("gate.startOverConfirm"),
+                        busy,
+                        cx,
+                    ))
                 })
                 .child(if has_key {
                     no_key.outline()
@@ -898,7 +967,12 @@ impl Render for SessionView {
                 );
                 if soft {
                     card.child(head(t("auth.sessionLocked"), t("gate.locked")))
-                        .child(Self::field(t("auth.password"), &self.reauth, busy))
+                        .child(Self::field_of(
+                            t("auth.password"),
+                            &self.reauth,
+                            InputContentType::Password,
+                            busy,
+                        ))
                         .child(self.button("reauth", t("auth.signIn"), busy, cx))
                         .children(self.browser_part(&state, busy, cx))
                         .child(self.sign_out_button(cx))

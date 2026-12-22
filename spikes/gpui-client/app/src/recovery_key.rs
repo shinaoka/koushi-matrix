@@ -9,13 +9,18 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, IconName,
         button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
         h_flex, v_flex,
     },
     prelude::FluentBuilder as _,
     *,
 };
-use koushi_gpui_bridge::state::{
-    AppState, RecoveryKeyDeliveryState, SecureBackupPassphraseChangeState, SecureBackupSetupState,
+use koushi_gpui_bridge::{
+    protocol::command::KeptRecoveryKeyOperation,
+    state::{
+        AppState, RecoveryKeyDeliveryState, SecureBackupPassphraseChangeState,
+        SecureBackupSetupState,
+    },
 };
 
 use crate::{i18n::t, store::Store};
@@ -98,6 +103,41 @@ fn revealed_key(state: &AppState) -> Option<String> {
     }
 }
 
+/// "Also keep it on this computer", with what that means.
+pub(crate) fn keep_here(
+    keep: bool,
+    on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(
+            Checkbox::new("keep-key-here")
+                .checked(keep)
+                .label(t("gate.keepKeyHere"))
+                .on_click(on_click),
+        )
+        .child(crate::ui::muted(t("gate.keepKeyHereHint"), cx))
+}
+
+/// The password manager of the system, where it has an app of its own.
+#[cfg(target_os = "macos")]
+const PASSWORDS_APP: &str = "/System/Applications/Passwords.app";
+
+fn has_passwords_app() -> bool {
+    #[cfg(target_os = "macos")]
+    return std::path::Path::new(PASSWORDS_APP).exists();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+fn open_passwords_app() {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg(PASSWORDS_APP)
+        .spawn();
+}
+
 /// A key shown as dots, grouped like the key itself.
 fn masked(key: &str) -> String {
     key.split(' ')
@@ -118,6 +158,8 @@ pub struct RecoveryKeyView {
     just_copied: Option<Task<()>>,
     /// The reveal whose confirmation is on its way to Core.
     confirming: Option<u64>,
+    /// The key also stays in this computer's credential store.
+    keep: bool,
 }
 
 impl EventEmitter<KeySaved> for RecoveryKeyView {}
@@ -139,6 +181,7 @@ impl RecoveryKeyView {
             copied: None,
             just_copied: None,
             confirming: None,
+            keep: true,
         }
     }
 
@@ -255,7 +298,18 @@ impl Render for RecoveryKeyView {
                                 "gate.secureBackupCopyRecoveryKey"
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| this.copy(request_id, cx))),
-                    ),
+                    )
+                    .when(has_passwords_app(), |row| {
+                        row.child(
+                            Button::new("open-passwords")
+                                .outline()
+                                .label(t("gate.copyAndOpenPasswords"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy(request_id, cx);
+                                    open_passwords_app();
+                                })),
+                        )
+                    }),
             )
             .child(if written {
                 crate::ui::muted(t("gate.secureBackupRecoveryKeySavedToFile"), cx)
@@ -274,6 +328,14 @@ impl Render for RecoveryKeyView {
                     .on_click(cx.listener(move |this, _, _, cx| this.save_to_file(request_id, cx)));
                 if kept { save.outline() } else { save.primary() }
             })
+            .child(keep_here(
+                self.keep,
+                cx.listener(|this, keep: &bool, _, cx| {
+                    this.keep = *keep;
+                    cx.notify();
+                }),
+                cx,
+            ))
             .when(reveal.confirmation_failed, |this| {
                 this.child(crate::ui::problem(
                     t("gate.secureBackupRecoveryKeyConfirmFailed"),
@@ -296,6 +358,19 @@ impl Render for RecoveryKeyView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.confirming = Some(request_id);
                         this.show = false;
+                        // Core lets go of the key once it is confirmed. A key
+                        // kept earlier no longer works.
+                        let keep = if this.keep {
+                            KeptRecoveryKeyOperation::KeepRevealed {
+                                reveal_request_id: request_id,
+                            }
+                        } else {
+                            KeptRecoveryKeyOperation::Forget
+                        };
+                        this.store.update(cx, |store, _| {
+                            let request = store.bridge().kept_recovery_key(keep);
+                            store.watch(request, t("gate.keepKeyHere"));
+                        });
                         cx.emit(KeySaved(request_id));
                         cx.notify();
                     })),

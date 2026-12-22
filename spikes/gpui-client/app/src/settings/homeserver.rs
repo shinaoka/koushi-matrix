@@ -629,7 +629,11 @@ impl HomeserverPage {
                 .child(if awaiting {
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.password)))
+                        .child(div().flex_1().min_w_0().child(
+                            Input::new(&self.password).content_type(
+                                gpui_kit::component::input::InputContentType::Password,
+                            ),
+                        ))
                         .child(
                             Button::new("email-uia")
                                 .small()

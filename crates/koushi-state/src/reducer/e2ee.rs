@@ -2,10 +2,10 @@ use crate::{
     effect::{AppEffect, UiEvent},
     state::{
         AppState, AuthFailureKind, CrossSigningStatus, DeviceCleanupOfferReason,
-        DeviceCleanupState, IdentityResetState, KeyBackupStatus, KeyUploadHealth, ProvisionalPhase,
-        QrLoginState, RoomKeyExportState, RoomKeyImportState, SasEmoji,
-        SecureBackupPassphraseChangeState, SecureBackupSetupState, SessionState, SyncState,
-        TrustOperationFailureKind, VerificationAccountKind, VerificationCancelReason,
+        DeviceCleanupState, IdentityResetState, KeptRecoveryKeyState, KeyBackupStatus,
+        KeyUploadHealth, ProvisionalPhase, QrLoginState, RoomKeyExportState, RoomKeyImportState,
+        SasEmoji, SecureBackupPassphraseChangeState, SecureBackupSetupState, SessionState,
+        SyncState, TrustOperationFailureKind, VerificationAccountKind, VerificationCancelReason,
         VerificationFlowState, VerificationGateFailureKind, VerificationGateState,
         VerificationMethod, VerificationMethodCapability, VerificationTarget,
     },
@@ -88,6 +88,24 @@ pub(crate) fn handle_gate_sas_presented(
     }
     *sas_emojis = emojis;
     vec![AppEffect::EmitUiEvent(UiEvent::SessionChanged)]
+}
+
+pub(crate) fn handle_kept_recovery_key_changed(
+    state: &mut AppState,
+    user_id: &str,
+    kept: KeptRecoveryKeyState,
+) -> Vec<AppEffect> {
+    // The answer of an account that was left meanwhile.
+    if state
+        .session
+        .account_info()
+        .is_none_or(|info| info.user_id != user_id)
+        || state.e2ee_trust.key_management.kept_recovery_key == kept
+    {
+        return Vec::new();
+    }
+    state.e2ee_trust.key_management.kept_recovery_key = kept;
+    vec![AppEffect::EmitUiEvent(UiEvent::E2eeTrustChanged)]
 }
 
 pub(crate) fn handle_e2ee_recovery_submitted(

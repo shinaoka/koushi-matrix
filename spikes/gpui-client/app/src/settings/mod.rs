@@ -27,12 +27,16 @@ pub(crate) mod uia;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Theme, ThemeMode, WindowExt as _, button::ButtonVariant, h_flex, v_flex,
+        ActiveTheme as _, Theme, ThemeMode, WindowExt as _, button::ButtonVariant,
+        checkbox::Checkbox, h_flex, v_flex,
     },
     prelude::FluentBuilder as _,
     *,
 };
-use koushi_gpui_bridge::state::{FontPreference, SessionState, ThemePreference};
+use koushi_gpui_bridge::{
+    protocol::command::KeptRecoveryKeyOperation,
+    state::{FontPreference, KeptRecoveryKeyState, SessionState, ThemePreference},
+};
 
 use crate::{
     i18n::{t, tf},
@@ -148,21 +152,70 @@ pub fn confirm_sign_out(store: Entity<Store>, window: &mut Window, cx: &mut App)
         SessionState::Ready(info) | SessionState::Locked(info) => info.user_id.clone(),
         _ => String::new(),
     };
+    store
+        .read(cx)
+        .bridge()
+        .kept_recovery_key(KeptRecoveryKeyOperation::Inspect);
+    let keep = cx.new(|cx| KeepKey {
+        store: store.clone(),
+        keep: true,
+        _observe: cx.observe(&store, |_, _, cx| cx.notify()),
+    });
     window.open_alert_dialog(cx, move |dialog, _, _| {
         let store = store.clone();
+        let choice = keep.clone();
         dialog
             .title(tf("settings.signOutAccountTitle", &[("account", &account)]))
+            .child(keep.clone())
             .description(t("settings.signOutBody"))
             .ok_text(t("settings.signOutConfirmAction"))
             .ok_variant(ButtonVariant::Danger)
             .show_cancel(true)
             .cancel_text(t("action.cancel"))
             .on_ok(move |_, window, cx| {
+                let choice = choice.read(cx);
+                if choice.is_kept(cx) && !choice.keep {
+                    store
+                        .read(cx)
+                        .bridge()
+                        .kept_recovery_key(KeptRecoveryKeyOperation::Forget);
+                }
                 Sidebar::sign_out(&store, cx);
                 window.close_all_dialogs(cx);
                 true
             })
     });
+}
+
+/// Asks a user who signs out whether the recovery key stays on this computer.
+/// Shown only where there is one.
+struct KeepKey {
+    store: Entity<Store>,
+    keep: bool,
+    _observe: Subscription,
+}
+
+impl KeepKey {
+    fn is_kept(&self, cx: &App) -> bool {
+        let state = self.store.read(cx).state();
+        state.e2ee_trust.key_management.kept_recovery_key == KeptRecoveryKeyState::Kept
+    }
+}
+
+impl Render for KeepKey {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().when(self.is_kept(cx), |this| {
+            this.child(
+                Checkbox::new("sign-out-keep-key")
+                    .checked(self.keep)
+                    .label(t("settings.signOutKeepKey"))
+                    .on_click(cx.listener(|this, keep: &bool, _, cx| {
+                        this.keep = *keep;
+                        cx.notify();
+                    })),
+            )
+        })
+    }
 }
 
 /// The two dialogs of the shipped client: what belongs to this account, and

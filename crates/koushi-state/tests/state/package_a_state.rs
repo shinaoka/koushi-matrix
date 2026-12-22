@@ -2,11 +2,11 @@ use koushi_state::compute_room_list_projection;
 use koushi_state::{
     AccountManagementOperation, AccountManagementState, AppAction, AppEffect, AppState,
     AuthDiscoveryState, AuthFailureKind, DelegatedAuthLinks, E2eeKeyManagementState,
-    LoginAttemptId, LoginFlow, LoginFlowKind, OperationFailureKind, QrLoginState,
-    RecoveryKeyMaterial, RoomKeyExportState, RoomKeyImportState, RoomListEntryKind, RoomListFilter,
-    RoomListProjectionItem, RoomSummary, RoomTagInfo, SecureBackupPassphraseChangeState,
-    SecureBackupSetupState, SessionInfo, SessionState, SoftLogoutReauthState,
-    TrustOperationFailureKind, UiEvent, reduce,
+    KeptRecoveryKeyState, LoginAttemptId, LoginFlow, LoginFlowKind, OperationFailureKind,
+    QrLoginState, RecoveryKeyMaterial, RoomKeyExportState, RoomKeyImportState, RoomListEntryKind,
+    RoomListFilter, RoomListProjectionItem, RoomSummary, RoomTagInfo,
+    SecureBackupPassphraseChangeState, SecureBackupSetupState, SessionInfo, SessionState,
+    SoftLogoutReauthState, TrustOperationFailureKind, UiEvent, reduce,
 };
 
 fn session_info() -> SessionInfo {
@@ -74,6 +74,7 @@ fn package_a_substates_start_secret_free_and_idle() {
             room_key_import: RoomKeyImportState::Idle,
             secure_backup_setup: SecureBackupSetupState::Idle,
             passphrase_change: SecureBackupPassphraseChangeState::Idle,
+            kept_recovery_key: KeptRecoveryKeyState::Unknown,
         }
     ));
     assert_eq!(state.account_management_url, None);

@@ -15,10 +15,11 @@ use koushi_gpui_bridge::{
     migration::Staged,
     protocol::{RequestId, RuntimeConnectionId},
     state::{
-        AppState, IdentityResetAuthType, IdentityResetState, RoomKeyImportState,
-        SecureBackupGateState, SessionAuthenticationMethod, SessionInfo, SessionState,
-        TrustOperationFailureKind, VerificationAccountKind, VerificationGateFailureKind,
-        VerificationGateState, VerificationMethod, VerificationMethodCapability,
+        AppState, IdentityResetAuthType, IdentityResetState, KeptRecoveryKeyState,
+        RoomKeyImportState, SecureBackupGateState, SessionAuthenticationMethod, SessionInfo,
+        SessionState, TrustOperationFailureKind, VerificationAccountKind,
+        VerificationGateFailureKind, VerificationGateState, VerificationMethod,
+        VerificationMethodCapability,
     },
 };
 use koushi_gpui_client::{session::SessionView, store::Store};
@@ -316,4 +317,15 @@ fn a_saved_key_file_fills_the_field(cx: &mut TestAppContext) {
         assert!(play.has("session-problem"));
     }
     std::fs::remove_file(file).unwrap();
+}
+
+#[gpui::test]
+fn a_kept_key_is_offered_where_there_is_one(cx: &mut TestAppContext) {
+    let mut state = at_gate(gate(None));
+    let mut play = play(cx, "kept", state.clone());
+    assert!(!play.has("use-kept-key") && play.has("keep-key-here"));
+    state.e2ee_trust.key_management.kept_recovery_key = KeptRecoveryKeyState::Kept;
+    play.show(state);
+    // Another key can still be entered.
+    assert!(play.has("use-kept-key") && play.has("recover"));
 }

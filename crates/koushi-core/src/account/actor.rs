@@ -653,6 +653,8 @@ pub(crate) enum AccountMessage {
         flow_id: u64,
         request_id: RequestId,
         result: Result<(), koushi_sdk::E2eeRecoveryError>,
+        /// Whether the key was kept on this computer, if the user wanted that.
+        kept: Option<AppAction>,
     },
     RecoveryTrustSettlementTimedOut {
         generation: u64,
@@ -3202,9 +3204,12 @@ impl AccountActor {
                     flow_id,
                     request_id,
                     result,
+                    kept,
                 } => {
                     Box::pin(
-                        self.handle_recovery_finished(generation, flow_id, request_id, result),
+                        self.handle_recovery_finished(
+                            generation, flow_id, request_id, result, kept,
+                        ),
                     )
                     .await;
                 }
@@ -4207,7 +4212,7 @@ impl AccountActor {
                 request_id,
                 request,
             } => {
-                Box::pin(self.handle_recover_secure_backup(request_id, request)).await;
+                Box::pin(self.handle_recover_secure_backup(request_id, request, false)).await;
             }
             AccountCommand::RetrySecureBackupInspection { request_id } => {
                 Box::pin(self.retry_secure_backup_inspection(request_id)).await;
@@ -4236,6 +4241,12 @@ impl AccountActor {
                     reveal_request_id,
                 ))
                 .await;
+            }
+            AccountCommand::KeptRecoveryKey {
+                request_id,
+                operation,
+            } => {
+                Box::pin(self.handle_kept_recovery_key(request_id, operation)).await;
             }
             AccountCommand::ProbeLocalEncryptionHealth { request_id } => {
                 Box::pin(self.handle_probe_local_encryption_health(request_id)).await;
@@ -4273,7 +4284,7 @@ impl AccountActor {
                 request_id,
                 request,
             } => {
-                Box::pin(self.handle_submit_recovery(request_id, request)).await;
+                Box::pin(self.handle_submit_recovery(request_id, request, false)).await;
             }
             AccountCommand::StartSessionBootstrap {
                 request_id,

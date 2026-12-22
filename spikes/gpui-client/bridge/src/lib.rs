@@ -196,6 +196,30 @@ impl Bridge {
         })
     }
 
+    /// The recovery key in this computer's credential store.
+    pub fn kept_recovery_key(
+        &self,
+        operation: koushi_protocol::command::KeptRecoveryKeyOperation,
+    ) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Account(AccountCommand::KeptRecoveryKey {
+                request_id,
+                operation,
+            })
+        })
+    }
+
+    /// `recover` and `recover_backup`, keeping the key if it is the right one.
+    pub fn recover_and_keep(&self, secret: String) -> RequestId {
+        self.kept_recovery_key(
+            koushi_protocol::command::KeptRecoveryKeyOperation::RecoverAndKeep {
+                request: koushi_state::RecoveryRequest {
+                    secret: AuthSecret::new(secret),
+                },
+            },
+        )
+    }
+
     /// Replaces the account's encryption identity with one of this device.
     /// Nothing is deleted before the server approved it.
     pub fn reset_identity(&self) -> RequestId {

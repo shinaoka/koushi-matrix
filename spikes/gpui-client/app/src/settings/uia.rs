@@ -109,10 +109,11 @@ impl Render for UiaPrompt {
                 h_flex()
                     .gap_2()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(gpui_kit::component::input::Input::new(&self.password)),
+                        div().flex_1().min_w_0().child(
+                            gpui_kit::component::input::Input::new(&self.password).content_type(
+                                gpui_kit::component::input::InputContentType::Password,
+                            ),
+                        ),
                     )
                     .child(
                         Button::new("uia-submit")

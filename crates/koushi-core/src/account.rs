@@ -29,6 +29,7 @@ mod image_packs;
 pub(crate) use image_packs::download_image_pack_thumbnail;
 #[cfg(test)]
 mod image_packs_tests;
+mod kept_recovery_key;
 mod local_data_cleanup;
 mod own_sessions;
 mod profile;

@@ -1881,6 +1881,18 @@ export type MessageId =
   | "gate.startOverKeysAfterElement"
   | "gate.openKeyFile"
   | "gate.keyFileUnusable"
+  | "gate.keepKeyHere"
+  | "gate.keepKeyHereHint"
+  | "gate.useKeptKey"
+  | "gate.copyAndOpenPasswords"
+  | "settings.recoveryKeyOnlyOnce"
+  | "settings.keptKey"
+  | "settings.keptKeyNone"
+  | "settings.keptKeyFailed"
+  | "settings.keptKeyRemove"
+  | "settings.keptKeyRemoveTitle"
+  | "settings.keptKeyRemoveBody"
+  | "settings.signOutKeepKey"
   | "gate.startOverTitle"
   | "gate.startOverCopy"
   | "gate.startOverKeys"
@@ -4763,6 +4775,18 @@ const en: Catalog = {
   "gate.startOverKeysAfterElement": "Keys saved on the server: {count}. They will be deleted. Messages whose keys Element did not have become unreadable.",
   "gate.openKeyFile": "Open a saved key file…",
   "gate.keyFileUnusable": "This file does not contain a recovery key.",
+  "gate.keepKeyHere": "Also keep it on this computer",
+  "gate.keepKeyHereHint": "You can then sign in here again without typing it. Turn this off on a computer you share. If the computer is lost, so is this copy.",
+  "gate.useKeptKey": "Use the key kept on this computer",
+  "gate.copyAndOpenPasswords": "Copy and open Passwords",
+  "settings.recoveryKeyOnlyOnce": "A recovery key is shown only when it is made. If you no longer have yours, make a new one; the old one then stops working.",
+  "settings.keptKey": "Your recovery key is kept on this computer.",
+  "settings.keptKeyNone": "Your recovery key is not kept on this computer.",
+  "settings.keptKeyFailed": "Koushi could not use this computer's secure storage for the recovery key.",
+  "settings.keptKeyRemove": "Remove from this computer",
+  "settings.keptKeyRemoveTitle": "Remove the recovery key from this computer?",
+  "settings.keptKeyRemoveBody": "The key itself keeps working. Make sure that you have it somewhere else: Koushi cannot show it again.",
+  "settings.signOutKeepKey": "Leave the recovery key on this computer",
   "gate.startOverTitle": "Set up encryption from the beginning",
   "gate.startOverCopy": "Koushi makes a new recovery key for this account. Past encrypted messages may become unreadable, and your other devices must be verified again. Your rooms and people stay.",
   "gate.startOverKeys": "Keys to past messages saved on the server: {count}. They will be deleted. Do you really want to start over?",
@@ -7528,6 +7552,18 @@ const ja: Catalog = {
   "gate.startOverKeysAfterElement": "サーバーに保存されている鍵: {count} 件。続けると削除されます。Element になかった鍵のメッセージは読めなくなります。",
   "gate.openKeyFile": "保存したキーのファイルを開く…",
   "gate.keyFileUnusable": "このファイルにはリカバリーキーが見つかりません。",
+  "gate.keepKeyHere": "このパソコンにも保存する",
+  "gate.keepKeyHereHint": "次にここでサインインするとき、入力せずに使えます。共用のパソコンではオフにしてください。パソコンが壊れると、この保存分も失われます。",
+  "gate.useKeptKey": "このパソコンに保存したキーを使う",
+  "gate.copyAndOpenPasswords": "コピーして「パスワード」を開く",
+  "settings.recoveryKeyOnlyOnce": "リカバリーキーが表示されるのは、作ったときだけです。手元にない場合は新しく作ってください。古いキーは使えなくなります。",
+  "settings.keptKey": "リカバリーキーは、このパソコンに保存されています。",
+  "settings.keptKeyNone": "リカバリーキーは、このパソコンに保存されていません。",
+  "settings.keptKeyFailed": "このパソコンの安全な保管場所を使えなかったため、リカバリーキーの保存状況を確認できません。",
+  "settings.keptKeyRemove": "このパソコンから削除",
+  "settings.keptKeyRemoveTitle": "このパソコンからリカバリーキーを削除しますか？",
+  "settings.keptKeyRemoveBody": "キーそのものは引き続き使えます。ほかの場所に保存してあることを確認してください。Koushi でもう一度表示することはできません。",
+  "settings.signOutKeepKey": "リカバリーキーをこのパソコンに残す",
   "gate.startOverTitle": "暗号化を最初から設定し直す",
   "gate.startOverCopy": "このアカウントの新しいリカバリーキーを Koushi で作ります。過去の暗号化メッセージは読めなくなることがあり、ほかの端末は確認し直しになります。ルームや連絡先はそのまま残ります。",
   "gate.startOverKeys": "このアカウントには、過去のメッセージの鍵が {count} 件保存されています。続けると削除されます。本当に作り直しますか？",

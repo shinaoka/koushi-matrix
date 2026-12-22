@@ -679,6 +679,13 @@ stateDiagram-v2
   gate as well (`ImportMigratedRoomKeys`), so they are in the local store
   before the reset and enter the new backup. They do not verify the device: the
   session stays in `AwaitingVerification`.
+- **Kept recovery key** (`KeptRecoveryKey`, `KeptRecoveryKeyState`): `Unknown`
+  until a client sends `Inspect`, then `NotKept`, `Kept` or `Failed` (the store
+  did not answer). `KeepRevealed` is admitted while the key is revealed, before
+  its confirmation drops it. `RecoverAndKeep` and `RecoverWithKept` are
+  `SubmitRecovery` (`RecoverSecureBackup` once signed in) with a key that is
+  kept, or was; an entered key is kept only after it worked. A sign-out does not
+  remove the entry, only `Forget` does.
   Nothing is deleted before the server has approved the reset; a refused,
   cancelled, or timed-out approval returns to `AwaitingVerification` unchanged.
   Waiting for the approval does not occupy the `AccountActor`, so it can be

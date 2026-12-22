@@ -336,6 +336,49 @@ impl CredentialStoreBackend {
         }
     }
 
+    // --- Recovery keys the user keeps on this computer ---
+
+    /// Outside the vault, whose file goes away with the app's data: a kept key
+    /// is needed most when that happened.
+    pub fn save_recovery_key(
+        &self,
+        id: &koushi_key::KeptRecoveryKeyId,
+        key: &koushi_key::KeptRecoveryKey,
+    ) -> Result<(), koushi_key::LocalSecretError> {
+        match self {
+            Self::OsKeychain(store) => store.primary.save_recovery_key(id, key),
+            #[cfg(any(debug_assertions, test, feature = "test-hooks"))]
+            Self::FileDir(store) => store.save_named(&id.account_name(), key.as_str()),
+            Self::InMemory(store) => store.save_recovery_key(id, key),
+        }
+    }
+
+    pub fn load_recovery_key(
+        &self,
+        id: &koushi_key::KeptRecoveryKeyId,
+    ) -> Result<koushi_key::KeptRecoveryKey, koushi_key::LocalSecretError> {
+        match self {
+            Self::OsKeychain(store) => store.primary.load_recovery_key(id),
+            #[cfg(any(debug_assertions, test, feature = "test-hooks"))]
+            Self::FileDir(store) => {
+                koushi_key::KeptRecoveryKey::new(store.load_named(&id.account_name())?)
+            }
+            Self::InMemory(store) => store.load_recovery_key(id),
+        }
+    }
+
+    pub fn delete_recovery_key(
+        &self,
+        id: &koushi_key::KeptRecoveryKeyId,
+    ) -> Result<(), koushi_key::LocalSecretError> {
+        match self {
+            Self::OsKeychain(store) => store.primary.delete_recovery_key(id),
+            #[cfg(any(debug_assertions, test, feature = "test-hooks"))]
+            Self::FileDir(store) => store.delete_named(&id.account_name()),
+            Self::InMemory(store) => store.delete_recovery_key(id),
+        }
+    }
+
     // --- Device-local GIF provider API keys (#2202) ---
 
     pub fn save_gif_provider_api_key(
@@ -1076,6 +1119,7 @@ pub fn local_secret_error_health(error: &koushi_key::LocalSecretError) -> LocalE
         // facts: they are reported as unknown rather than as a corrupt store.
         koushi_key::LocalSecretError::InvalidNotificationSinkSecretId
         | koushi_key::LocalSecretError::InvalidNotificationSinkSecret
+        | koushi_key::LocalSecretError::InvalidKeptRecoveryKey
         | koushi_key::LocalSecretError::InvalidGifProviderSecretId
         | koushi_key::LocalSecretError::InvalidGifProviderApiKey => LocalEncryptionHealth::Unknown,
     }

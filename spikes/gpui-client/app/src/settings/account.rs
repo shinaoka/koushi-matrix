@@ -5,7 +5,7 @@ use gpui_kit::{
         Disableable as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
         h_flex,
-        input::{Input, InputState},
+        input::{Input, InputContentType, InputState},
         v_flex,
     },
     prelude::FluentBuilder as _,
@@ -410,8 +410,16 @@ impl Render for AccountPage {
                         this.child(
                             v_flex()
                                 .gap_2()
-                                .child(Input::new(&self.new_password).disabled(password_busy))
-                                .child(Input::new(&self.confirm_password).disabled(password_busy))
+                                .child(
+                                    Input::new(&self.new_password)
+                                        .content_type(InputContentType::NewPassword)
+                                        .disabled(password_busy),
+                                )
+                                .child(
+                                    Input::new(&self.confirm_password)
+                                        .content_type(InputContentType::NewPassword)
+                                        .disabled(password_busy),
+                                )
                                 .when_some(self.password_error.clone(), |this, text| {
                                     this.child(crate::ui::problem(text, cx))
                                 })

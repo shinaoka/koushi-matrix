@@ -99,6 +99,27 @@ pub struct E2eeKeyManagementState {
     pub room_key_import: RoomKeyImportState,
     pub secure_backup_setup: SecureBackupSetupState,
     pub passphrase_change: SecureBackupPassphraseChangeState,
+    #[serde(default, skip_serializing_if = "KeptRecoveryKeyState::is_unknown")]
+    pub kept_recovery_key: KeptRecoveryKeyState,
+}
+
+/// Whether this computer's credential store holds the account's recovery key.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeptRecoveryKeyState {
+    /// Nobody asked.
+    #[default]
+    Unknown,
+    NotKept,
+    Kept,
+    /// The store could not be read or written.
+    Failed,
+}
+
+impl KeptRecoveryKeyState {
+    pub fn is_unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

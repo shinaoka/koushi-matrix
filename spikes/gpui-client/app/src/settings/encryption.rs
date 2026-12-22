@@ -18,13 +18,14 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{
         AccountCommand, CoreCommand, SecureBackupPassphraseChangeRequest, SecureBackupSetupRequest,
+        command::KeptRecoveryKeyOperation,
     },
     state::{
         AuthSecret, CrossSigningStatus, CurrentSessionBackupState, CurrentSessionStatusState,
-        IdentityResetAuthRequest, IdentityResetAuthType, IdentityResetState, KeyBackupStatus,
-        LocalEncryptionState, RecoveryKeyDeliveryState, RoomKeyExportState, SecureBackupGateState,
-        SecureBackupPassphraseChangeState, SecureBackupSetupIntent, SecureBackupSetupState,
-        SessionState, TrustOperationFailureKind,
+        IdentityResetAuthRequest, IdentityResetAuthType, IdentityResetState, KeptRecoveryKeyState,
+        KeyBackupStatus, LocalEncryptionState, RecoveryKeyDeliveryState, RoomKeyExportState,
+        SecureBackupGateState, SecureBackupPassphraseChangeState, SecureBackupSetupIntent,
+        SecureBackupSetupState, SessionState, TrustOperationFailureKind,
     },
 };
 
@@ -170,6 +171,10 @@ impl EncryptionPage {
         let setup_passphrase = ui::secret_input("settings.secureBackupPassphrase", window, cx);
         let reset_password = ui::secret_input("trust.identityResetPassword", window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
+        store
+            .read(cx)
+            .bridge()
+            .kept_recovery_key(KeptRecoveryKeyOperation::Inspect);
         let recovery_key = cx.new(|cx| RecoveryKeyView::new(store.clone(), cx));
         let mut subscriptions = vec![observe];
         subscriptions.push(
@@ -632,7 +637,9 @@ impl Render for EncryptionPage {
                     .when(
                         matches!(gate, SecureBackupGateState::Ready) && reveal.is_none(),
                         |this| {
-                            this.child(crate::ui::muted(t("settings.recoveryKeyShowHint"), cx)).child(
+                            this.child(crate::ui::muted(t("settings.recoveryKeyOnlyOnce"), cx))
+                                .child(kept_key(&self.store, cx))
+                                .child(
                                 h_flex().child(
                                     Button::new("new-recovery-key")
                                         .outline()
@@ -792,5 +799,61 @@ impl Render for EncryptionPage {
         )
         );
         page
+    }
+}
+
+/// Whether this computer keeps the recovery key, and the way to remove it.
+fn kept_key(store: &Entity<Store>, cx: &App) -> AnyElement {
+    let kept = store
+        .read(cx)
+        .state()
+        .e2ee_trust
+        .key_management
+        .kept_recovery_key;
+    match kept {
+        KeptRecoveryKeyState::Unknown => div().into_any_element(),
+        KeptRecoveryKeyState::NotKept => {
+            crate::ui::muted(t("settings.keptKeyNone"), cx).into_any_element()
+        }
+        KeptRecoveryKeyState::Failed => {
+            crate::ui::problem(t("settings.keptKeyFailed"), cx).into_any_element()
+        }
+        KeptRecoveryKeyState::Kept => {
+            let store = store.clone();
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(crate::ui::muted(t("settings.keptKey"), cx))
+                .child(
+                    Button::new("forget-recovery-key")
+                        .outline()
+                        .small()
+                        .label(t("settings.keptKeyRemove"))
+                        .on_click(move |_, window, cx| {
+                            let store = store.clone();
+                            ui::confirm(
+                                window,
+                                cx,
+                                t("settings.keptKeyRemoveTitle"),
+                                t("settings.keptKeyRemoveBody"),
+                                t("settings.keptKeyRemove"),
+                                move |_, cx| {
+                                    ui::send(
+                                        &store,
+                                        cx,
+                                        t("settings.keptKeyRemove"),
+                                        |request_id| {
+                                            CoreCommand::Account(AccountCommand::KeptRecoveryKey {
+                                                request_id,
+                                                operation: KeptRecoveryKeyOperation::Forget,
+                                            })
+                                        },
+                                    );
+                                },
+                            );
+                        }),
+                )
+                .into_any_element()
+        }
     }
 }

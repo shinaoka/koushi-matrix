@@ -10,9 +10,9 @@ use common::{Client, Login, Secret, TempDir, fresh_viewer};
 use koushi_gpui_bridge::{
     protocol::{CoreCommand, CreateRoomOptions, RoomCommand},
     state::{
-        AppState, ComposerDocument, IdentityResetAuthType, IdentityResetState, RoomKeyImportState,
-        SecureBackupGateState, SecureBackupSetupIntent, SecureBackupSetupState, SessionState,
-        TrustOperationFailureKind, VerificationAccountKind,
+        AppState, ComposerDocument, IdentityResetAuthType, IdentityResetState,
+        KeptRecoveryKeyState, RoomKeyImportState, SecureBackupGateState, SecureBackupSetupIntent,
+        SecureBackupSetupState, SessionState, TrustOperationFailureKind, VerificationAccountKind,
     },
 };
 
@@ -335,4 +335,71 @@ fn keys_taken_from_another_app_survive_the_reset() {
         third.until("signed out", |_, s| s.session == SessionState::SignedOut);
     }
     assert!(readable, "the old message on a third device");
+}
+
+fn kept(state: &AppState) -> KeptRecoveryKeyState {
+    state.e2ee_trust.key_management.kept_recovery_key
+}
+
+fn sign_out(client: &mut Client) {
+    client.bridge.logout();
+    client.until("signed out", |_, s| s.session == SessionState::SignedOut);
+}
+
+#[test]
+#[ignore = "needs scripts/sandbox.mjs"]
+fn a_kept_key_signs_in_again_until_it_is_removed() {
+    use koushi_gpui_bridge::protocol::command::KeptRecoveryKeyOperation as Kept;
+
+    let login = fresh_viewer("kept-key");
+    let dir = TempDir::new("kept-key");
+    let mut client = Client::start(&dir.0);
+    let (state, key) = client.sign_in_new(&login);
+    // Nobody asked, so nothing was kept and nothing was looked at.
+    assert_eq!(kept(&state), KeptRecoveryKeyState::Unknown);
+    sign_out(&mut client);
+
+    // A wrong key is not kept.
+    sign_in_to_gate(&mut client, &login);
+    client.expect_failures = true;
+    client.bridge.recover_and_keep("not the key".to_owned());
+    client.until("wrong key refused", |client, state| {
+        !client.failures.is_empty() && at_gate(state)
+    });
+    client.expect_failures = false;
+    client.bridge.kept_recovery_key(Kept::Inspect);
+    client.until("nothing kept", |_, state| {
+        kept(state) == KeptRecoveryKeyState::NotKept
+    });
+
+    client.bridge.recover_and_keep(key.0.clone());
+    client.until("signed in and kept", |_, state| {
+        matches!(state.session, SessionState::Ready(_)) && kept(state) == KeptRecoveryKeyState::Kept
+    });
+    sign_out(&mut client);
+
+    // It outlives the sign-out, and the key itself is never in the state.
+    sign_in_to_gate(&mut client, &login);
+    client.bridge.kept_recovery_key(Kept::Inspect);
+    let state = client.until("still kept", |_, state| {
+        kept(state) == KeptRecoveryKeyState::Kept
+    });
+    assert!(!serde_json::to_string(&state).unwrap().contains(&key.0));
+    client.bridge.kept_recovery_key(Kept::RecoverWithKept);
+    client.until("signed in with the kept key", |_, state| {
+        matches!(state.session, SessionState::Ready(_))
+    });
+
+    client.bridge.kept_recovery_key(Kept::Forget);
+    client.until("removed", |_, state| {
+        kept(state) == KeptRecoveryKeyState::NotKept
+    });
+    sign_out(&mut client);
+    sign_in_to_gate(&mut client, &login);
+    client.expect_failures = true;
+    client.failures.clear();
+    client.bridge.kept_recovery_key(Kept::RecoverWithKept);
+    client.until("nothing to sign in with", |client, state| {
+        !client.failures.is_empty() && at_gate(state)
+    });
 }

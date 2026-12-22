@@ -66,6 +66,8 @@ macOS shows notification banners only for an application bundle:
   encryption setup and recovery, device verification, restore, sign-out.
   Without the recovery key: keys taken from Element Desktop on this computer
   (macOS), an identity reset, and a new key, all from the sign-in screens.
+  The recovery key can stay in the system's credential store (on by default);
+  user name and password fields tell macOS what they are, for AutoFill.
 - Space rail, room list, invitations, activity, saved messages, explore,
   search, spaces with members and settings, room creation and management.
 - Timeline: bounded window over long rooms, formatted text, code, maths,

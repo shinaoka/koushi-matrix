@@ -128,6 +128,7 @@ impl CoreCommand {
                 | AccountCommand::ChangeSecureBackupPassphrase { request_id, .. }
                 | AccountCommand::SaveSecureBackupRecoveryKey { request_id, .. }
                 | AccountCommand::ConfirmSecureBackupRecoveryKeySaved { request_id, .. }
+                | AccountCommand::KeptRecoveryKey { request_id, .. }
                 | AccountCommand::ProbeLocalEncryptionHealth { request_id }
                 | AccountCommand::ResetLocalData { request_id }
                 | AccountCommand::StartDeviceCleanup { request_id }
@@ -287,9 +288,9 @@ mod timeline;
 
 pub use account::{
     AccountCommand, AccountNotificationsRequest, ContactSecurityRequest, HistoryExportLabels,
-    HistoryExportRequest, ImagePackImageSource, ImagePacksRequest, RoomKeyExportRequest,
-    RoomKeyImportRequest, SavedMessagesRequest, SecureBackupPassphraseChangeRequest,
-    SecureBackupSetupRequest, SetAvatarRequest,
+    HistoryExportRequest, ImagePackImageSource, ImagePacksRequest, KeptRecoveryKeyOperation,
+    RoomKeyExportRequest, RoomKeyImportRequest, SavedMessagesRequest,
+    SecureBackupPassphraseChangeRequest, SecureBackupSetupRequest, SetAvatarRequest,
 };
 pub use app::{AppCommand, EventNavigationMissingTargetPolicy};
 pub use room::{

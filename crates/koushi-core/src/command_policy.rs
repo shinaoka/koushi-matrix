@@ -425,6 +425,7 @@ fn account_command_requires_ready_session(command: &AccountCommand) -> bool {
             | AccountCommand::ChangeSecureBackupPassphrase { .. }
             | AccountCommand::SaveSecureBackupRecoveryKey { .. }
             | AccountCommand::ConfirmSecureBackupRecoveryKeySaved { .. }
+            | AccountCommand::KeptRecoveryKey { .. }
             | AccountCommand::SetPresence { .. }
             | AccountCommand::SetDisplayName { .. }
             | AccountCommand::SetLocalUserAlias { .. }

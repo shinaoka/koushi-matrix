@@ -514,6 +514,25 @@ impl fmt::Debug for ContactSecurityRequest {
     clippy::large_enum_variant,
     reason = "public protocol enum: boxing its largest variant changes every producer and consumer across crates (follow-up)"
 )]
+/// What to do with the recovery key kept on this computer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KeptRecoveryKeyOperation {
+    /// Say in state whether one is kept.
+    Inspect,
+    /// Keep the key that `reveal_request_id` revealed; before its confirmation.
+    KeepRevealed {
+        reveal_request_id: u64,
+    },
+    /// `SubmitRecovery` (or, once signed in, `RecoverSecureBackup`) that keeps
+    /// the key if it is the right one.
+    RecoverAndKeep {
+        request: RecoveryRequest,
+    },
+    /// The same with the kept key.
+    RecoverWithKept,
+    Forget,
+}
+
 pub enum AccountCommand {
     DiscoverLogin {
         request_id: RequestId,
@@ -690,6 +709,12 @@ pub enum AccountCommand {
     ConfirmSecureBackupRecoveryKeySaved {
         request_id: RequestId,
         reveal_request_id: u64,
+    },
+    /// The recovery key in this computer's credential store. A client that
+    /// never sends this leaves the store alone.
+    KeptRecoveryKey {
+        request_id: RequestId,
+        operation: KeptRecoveryKeyOperation,
     },
     ProbeLocalEncryptionHealth {
         request_id: RequestId,
@@ -1086,6 +1111,14 @@ impl fmt::Debug for AccountCommand {
                 .debug_struct("ConfirmSecureBackupRecoveryKeySaved")
                 .field("request_id", request_id)
                 .field("reveal_request_id", reveal_request_id)
+                .finish(),
+            Self::KeptRecoveryKey {
+                request_id,
+                operation,
+            } => formatter
+                .debug_struct("KeptRecoveryKey")
+                .field("request_id", request_id)
+                .field("operation", operation)
                 .finish(),
             Self::ProbeLocalEncryptionHealth { request_id } => formatter
                 .debug_struct("ProbeLocalEncryptionHealth")

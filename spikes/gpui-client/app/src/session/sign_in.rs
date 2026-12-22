@@ -510,7 +510,12 @@ impl SessionView {
                     .child(
                         v_flex()
                             .gap_1()
-                            .child(Self::field(t("auth.matrixId"), &form.username, busy))
+                            .child(Self::field_of(
+                                t("auth.matrixId"),
+                                &form.username,
+                                InputContentType::Username,
+                                busy,
+                            ))
                             .child(help(t("auth.matrixIdHelp"), cx)),
                     )
                     .child(self.server_part(server.as_deref(), busy, cx))
@@ -537,9 +542,19 @@ impl SessionView {
                     column
                         .when(simple, |column| {
                             let label = t("auth.usernameOrMatrixId");
-                            column.child(Self::field(label, &form.username, busy))
+                            column.child(Self::field_of(
+                                label,
+                                &form.username,
+                                InputContentType::Username,
+                                busy,
+                            ))
                         })
-                        .child(Self::field(t("auth.password"), &self.password, busy))
+                        .child(Self::field_of(
+                            t("auth.password"),
+                            &self.password,
+                            InputContentType::Password,
+                            busy,
+                        ))
                         .child(sign_in)
                 } else if simple {
                     column
