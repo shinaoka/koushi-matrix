@@ -47,13 +47,19 @@ export function InlineMediaPlayer({
   sourceRef,
   mimeType,
   filename,
-  readBytes
+  readBytes,
+  className,
+  onSettled
 }: {
   kind: "audio" | "video";
   sourceRef: string;
   mimeType: string | null;
   filename: string;
   readBytes: (sourceRef: string) => Promise<Uint8Array>;
+  /** Replaces the timeline card's video class when another surface hosts it. */
+  className?: string;
+  /** Reports the outcome of the read, for a host that shows its own content meanwhile. */
+  onSettled?: (outcome: "ready" | "tooLarge" | "failed") => void;
 }) {
   const [state, setState] = useState<
     | { kind: "loading" }
@@ -88,10 +94,13 @@ export function InlineMediaPlayer({
         );
         objectUrlRef.current = objectUrl;
         setState({ kind: "ready", url: objectUrl });
+        onSettled?.("ready");
       },
       (error: unknown) => {
         if (!cancelled) {
-          setState({ kind: error instanceof MediaPlayerTooLargeError ? "tooLarge" : "failed" });
+          const kind = error instanceof MediaPlayerTooLargeError ? "tooLarge" : "failed";
+          setState({ kind });
+          onSettled?.(kind);
         }
       }
     );
@@ -147,7 +156,7 @@ export function InlineMediaPlayer({
   ) : (
     <video
       ref={(element) => { mediaRef.current = element; }}
-      className="message-media-video-player"
+      className={className ?? "message-media-video-player"}
       src={state.url}
       controls
       preload="metadata"

@@ -54,6 +54,11 @@ export function mediaDownloadMimeToken(
   return MEDIA_DOWNLOAD_MIME_TOKENS[mime] ?? null;
 }
 
+/** Whether `url` is served by `koushi-media`, in either platform spelling. */
+export function isMediaProtocolUrl(url: string): boolean {
+  return /^(?:koushi-media:|http:\/\/koushi-media\.localhost\/)/.test(url);
+}
+
 /**
  * Build a `koushi-media` URL for a downloaded image (#1619).
  *
