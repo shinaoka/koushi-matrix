@@ -9,7 +9,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
-        avatar::Avatar,
         button::{Button, ButtonVariant, ButtonVariants as _},
         h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -31,7 +30,7 @@ use koushi_gpui_bridge::{
 };
 
 use crate::{
-    room_dialogs,
+    avatar, room_dialogs,
     search::{SearchDialog, SearchEvent},
     settings,
     store::Store,
@@ -276,7 +275,13 @@ impl Sidebar {
                         .ghost()
                         .w_full()
                         .justify_start()
-                        .child(Avatar::new().name(name.clone()).with_size(px(24.)))
+                        .child(avatar::avatar(
+                            &self.store,
+                            state.profile.own.avatar.as_ref(),
+                            &name,
+                            24.,
+                            cx,
+                        ))
                         .child(
                             div()
                                 .flex_1()
@@ -408,11 +413,13 @@ impl Sidebar {
                         gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
                             .build(window, cx)
                     })
-                    .child(
-                        Avatar::new()
-                            .name(space.display_name.clone())
-                            .with_size(px(20.)),
-                    )
+                    .child(avatar::avatar(
+                        &self.store,
+                        space.avatar.as_ref(),
+                        &space.display_name,
+                        20.,
+                        cx,
+                    ))
                     .when(space.unread_count > 0, |this| this.child(attention_dot(cx)))
                     .on_click(move |_, _, cx| select(Some(id.clone()), cx))
             }))
@@ -526,11 +533,13 @@ impl Sidebar {
             .gap_2()
             .items_center()
             .rounded_md()
-            .child(
-                Avatar::new()
-                    .name(invite.display_name.clone())
-                    .with_size(px(24.)),
-            )
+            .child(avatar::avatar(
+                &self.store,
+                invite.avatar.as_ref(),
+                &invite.display_name,
+                24.,
+                cx,
+            ))
             .child(
                 v_flex()
                     .flex_1()
@@ -636,11 +645,13 @@ impl Sidebar {
             .when(!selected, |this| {
                 this.hover(|this| this.bg(cx.theme().list_hover))
             })
-            .child(
-                Avatar::new()
-                    .name(room.display_name.clone())
-                    .with_size(px(22.)),
-            )
+            .child(avatar::avatar(
+                &self.store,
+                room.avatar.as_ref(),
+                &room.display_name,
+                22.,
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()

@@ -7,8 +7,7 @@ mod toolbar;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Size,
-        avatar::Avatar,
+        ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         text::{TextView, TextViewStyle},
@@ -21,7 +20,7 @@ use koushi_gpui_bridge::protocol::{
     TimelineMessageKind, TimelineSendFailureReason, TimelineSendState,
 };
 
-use crate::{media::MediaCache, store::Store, timeline_view::TimelineView};
+use crate::{avatar, media::MediaCache, store::Store, timeline_view::TimelineView};
 
 /// Messages from one sender this close together share a header.
 const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
@@ -276,7 +275,10 @@ fn notice_row(item: &TimelineItem, id: &str, highlighted: bool, cx: &App) -> Any
         .text_center()
         .text_color(cx.theme().muted_foreground)
         .when(highlighted, |this| {
-            this.bg(cx.theme().primary.opacity(0.14))
+            this.bg(cx
+                .theme()
+                .info
+                .opacity(if cx.theme().is_dark() { 0.22 } else { 0.13 }))
         })
         .child(text.trim().to_owned())
         .into_any_element()
@@ -391,10 +393,11 @@ fn thread_chip(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<Any
         return None;
     };
     let theme = cx.theme();
-    let replies = if summary.reply_count == 1 {
-        "1 reply".to_owned()
-    } else {
-        format!("{} replies", summary.reply_count)
+    let replies = match summary.reply_count {
+        // An anchored timeline knows the thread but not its size.
+        0 => "Thread".to_owned(),
+        1 => "1 reply".to_owned(),
+        count => format!("{count} replies"),
     };
     let latest = match (&summary.latest_sender_label, &summary.latest_body_preview) {
         (Some(name), Some(text)) => Some(format!("{name}: {text}")),
@@ -679,11 +682,19 @@ fn message_row(
             .text_color(theme.muted_foreground)
             .when(hovered, |this| this.child(clock(item.timestamp_ms)))
     } else {
-        div().w(px(GUTTER)).flex_none().child(
-            Avatar::new()
-                .name(name.clone())
-                .with_size(Size::Size(px(GUTTER))),
-        )
+        let picture = item.sender_avatar.clone().or_else(|| {
+            let state = env.store.read(cx).state();
+            item.sender
+                .as_deref()
+                .and_then(|id| avatar::user_avatar(state, id))
+        });
+        div().w(px(GUTTER)).flex_none().child(avatar::avatar(
+            &env.store,
+            picture.as_ref(),
+            &name,
+            GUTTER,
+            cx,
+        ))
     };
 
     let mut column = v_flex().flex_1().min_w_0().text_sm();
@@ -738,7 +749,9 @@ fn message_row(
             this.bg(theme.muted.opacity(0.45))
         })
         .when(props.highlighted, |this| {
-            this.bg(theme.primary.opacity(0.16))
+            this.bg(theme
+                .info
+                .opacity(if theme.is_dark() { 0.22 } else { 0.13 }))
         })
         .on_hover(move |hovered, _, cx| {
             hover_ui.update(cx, |ui, cx| {

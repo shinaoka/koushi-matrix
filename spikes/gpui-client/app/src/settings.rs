@@ -27,6 +27,69 @@ const THEMES: [(ThemePreference, &str); 3] = [
     (ThemePreference::Dark, "Dark"),
 ];
 
+/// Text scales, with 1.0 at index `DEFAULT_ZOOM`.
+const ZOOM_STEPS: [f32; 6] = [0.8, 0.9, 1.0, 1.15, 1.3, 1.5];
+const DEFAULT_ZOOM: usize = 2;
+
+/// The zoom step and the sizes it scales, as the theme had them at the start.
+struct Zoom {
+    index: usize,
+    font: Pixels,
+    mono: Pixels,
+}
+
+impl Global for Zoom {}
+
+fn zoom_state(cx: &mut App) -> &mut Zoom {
+    if !cx.has_global::<Zoom>() {
+        let theme = cx.theme();
+        let zoom = Zoom {
+            index: DEFAULT_ZOOM,
+            font: theme.font_size,
+            mono: theme.mono_font_size,
+        };
+        cx.set_global(zoom);
+    }
+    cx.global_mut::<Zoom>()
+}
+
+/// Sets the text size of the whole window through the theme.
+pub fn reapply_zoom(cx: &mut App) {
+    let Zoom { index, font, mono } = {
+        let zoom = zoom_state(cx);
+        Zoom {
+            index: zoom.index,
+            font: zoom.font,
+            mono: zoom.mono,
+        }
+    };
+    let scale = ZOOM_STEPS[index];
+    Theme::update(cx, |theme| {
+        theme.font_size = font * scale;
+        theme.mono_font_size = mono * scale;
+    });
+    cx.refresh_windows();
+}
+
+fn zoom_to(index: usize, cx: &mut App) {
+    zoom_state(cx).index = index.min(ZOOM_STEPS.len() - 1);
+    reapply_zoom(cx);
+}
+
+pub fn zoom_in(cx: &mut App) {
+    let index = zoom_state(cx).index;
+    zoom_to(index + 1, cx);
+}
+
+pub fn zoom_out(cx: &mut App) {
+    let index = zoom_state(cx).index;
+    zoom_to(index.saturating_sub(1), cx);
+}
+
+pub fn zoom_reset(cx: &mut App) {
+    zoom_to(DEFAULT_ZOOM, cx);
+}
+
 /// Applies Core's appearance preference to the window theme. Call it when the
 /// session becomes ready and whenever `settings.values.appearance` changes.
 pub fn apply_theme(preference: ThemePreference, window: &mut Window, cx: &mut App) {
@@ -35,6 +98,7 @@ pub fn apply_theme(preference: ThemePreference, window: &mut Window, cx: &mut Ap
         ThemePreference::Light => Theme::change(ThemeMode::Light, Some(window), cx),
         ThemePreference::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
     }
+    reapply_zoom(cx);
 }
 
 /// Asks before signing out, naming what is lost.
@@ -172,7 +236,7 @@ fn fact(name: &'static str, value: String, cx: &App) -> impl IntoElement {
         .text_sm()
         .child(
             div()
-                .w(px(88.))
+                .w(rems(5.75))
                 .flex_none()
                 .text_color(cx.theme().muted_foreground)
                 .child(name),
@@ -181,7 +245,7 @@ fn fact(name: &'static str, value: String, cx: &App) -> impl IntoElement {
 }
 
 impl Render for SettingsDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.store.read(cx).state().clone();
         let (user, device, homeserver) = match &state.session {
             SessionState::Ready(info) | SessionState::Locked(info) => (
@@ -200,9 +264,14 @@ impl Render for SettingsDialog {
         );
         let unchanged = self.name.read(cx).value().trim() == self.initial_name;
 
+        // The dialog does not scroll, and zoomed text makes this list tall.
+        let room = (window.viewport_size().height - px(150.)).max(px(120.));
         v_flex()
+            .id("settings-scroll")
             .w_full()
             .min_w_0()
+            .max_h(room)
+            .overflow_y_scroll()
             .gap_5()
             .child(
                 section("Profile", cx).child(
@@ -233,6 +302,7 @@ impl Render for SettingsDialog {
                     .child(fact("Device ID", device, cx))
                     .child(fact("Homeserver", homeserver, cx)),
             )
+            .child(section("Keyboard", cx).child(crate::shortcuts::keyboard_list(cx)))
             .child(
                 h_flex().justify_end().child(
                     Button::new("sign-out")

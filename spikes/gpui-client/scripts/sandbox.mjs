@@ -12,6 +12,7 @@
 // Credentials stay in 0600 files under the ignored root. Output is counts only.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,6 +77,48 @@ async function sendImage(hs, token, room, name, w, h, source) {
   await send(hs, token, room, { msgtype: "m.image", body: name, url, info: { mimetype: "image/png", size: bytes.length, w, h } });
 }
 
+// A flat-colour square with a lighter disc, as PNG bytes; no tools needed.
+function avatarPng(size, [r, g, b]) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const byte of buf) c = crcTable[(c ^ byte) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, "ascii");
+    data.copy(out, 8);
+    out.writeUInt32BE(crc(out.subarray(4, 8 + data.length)), 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const raw = Buffer.alloc((size * 3 + 1) * size);
+  const c = size / 2;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const inside = (x - c) ** 2 + (y - c) ** 2 < (size * 0.28) ** 2;
+      const at = y * (size * 3 + 1) + 1 + x * 3;
+      raw.set(inside ? [255 - (255 - r) / 3, 255 - (255 - g) / 3, 255 - (255 - b) / 3] : [r, g, b], at);
+    }
+  }
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header),
+    chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+async function uploadAvatar(hs, token, name, colour) {
+  const { content_uri } = await api(hs, token, "POST", `media/v3/upload?filename=${name}.png`, avatarPng(96, colour), "image/png");
+  return content_uri;
+}
+
 const LONG_JA = "これは折り返しを確認するための長い日本語の文章です。句読点、半角 English words、数字 12345 が混ざっても、行の高さと折り返し位置が正しく計算される必要があります。";
 
 async function seed(hs) {
@@ -86,6 +129,11 @@ async function seed(hs) {
     people.push(user);
   }
   const [a, b, c] = people.map((p) => p.access_token);
+  // Members 1 and 2 have pictures; member 3 keeps initials.
+  for (const [person, colour] of [[people[0], [214, 96, 77]], [people[1], [64, 130, 109]]]) {
+    const url = await uploadAvatar(hs, person.access_token, person.user_id.slice(1, 8), colour);
+    await api(hs, person.access_token, "PUT", `client/v3/profile/${encodeURIComponent(person.user_id)}/avatar_url`, { avatar_url: url });
+  }
   const rooms = {};
   const make = async (key, body) => {
     const { room_id } = await createRoom(hs, a, { preset: "private_chat", ...body });
@@ -111,6 +159,8 @@ async function seed(hs) {
   await make("invite", { name: "Pending invitation" });
 
   const main = await make("main", { name: "General", topic: "Every kind of row" });
+  const roomPicture = await uploadAvatar(hs, a, "general", [66, 99, 184]);
+  await api(hs, a, "PUT", `client/v3/rooms/${encodeURIComponent(main)}/state/m.room.avatar`, { url: roomPicture });
   await send(hs, a, main, text("Welcome to the synthetic room."));
   await send(hs, a, main, text("A second message from the same sender should be grouped."));
   await send(hs, b, main, text(LONG_JA));
@@ -139,6 +189,21 @@ async function seed(hs) {
     await send(hs, [b, c][i % 2], main, text(i === 3 ? LONG_JA : `Thread reply ${i}`, { "m.relates_to": { rel_type: "m.thread", event_id: threadRoot } }));
   }
   await send(hs, c, main, text("The newest message."));
+  // A space with two rooms, for the space switcher.
+  const { room_id: space } = await createRoom(hs, a, {
+    preset: "private_chat", name: "Project space", creation_content: { type: "m.space" }
+  });
+  rooms.space = space;
+  for (const p of people.slice(1)) {
+    await inviteUser(hs, a, space, p.user_id);
+    await joinRoom(hs, p.access_token, space);
+  }
+  for (const [key, name] of [["spaceA", "Space room A"], ["spaceB", "Space room B"]]) {
+    const child = await make(key, { name });
+    await api(hs, a, "PUT", `client/v3/rooms/${encodeURIComponent(space)}/state/m.space.child/${encodeURIComponent(child)}`, { via: ["localhost"] });
+    await api(hs, a, "PUT", `client/v3/rooms/${encodeURIComponent(child)}/state/m.space.parent/${encodeURIComponent(space)}`, { via: ["localhost"], canonical: true });
+    await send(hs, a, child, text(`Hello from ${name}.`));
+  }
   return { rooms, tokens: [a, b, c], userIds: people.map((p) => p.user_id) };
 }
 

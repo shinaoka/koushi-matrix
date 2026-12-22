@@ -54,6 +54,20 @@ pub enum ComposerEvent {
     EditLast,
 }
 
+/// A plain Escape that closed nothing in the composer: the owner may close
+/// the thread pane.
+pub struct DismissRequested;
+
+/// The inline and block marks of the formatting shortcuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Bold,
+    Italic,
+    Code,
+    Link,
+    Quote,
+}
+
 struct Attachment {
     path: PathBuf,
     name: SharedString,
@@ -110,6 +124,7 @@ pub struct Composer {
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
+impl EventEmitter<DismissRequested> for Composer {}
 
 fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
@@ -221,6 +236,31 @@ impl Composer {
     /// How many times Enter asked to send, whether or not anything was sent.
     pub fn submit_attempts(&self) -> usize {
         self.submit_attempts
+    }
+
+    /// Whether the text input holds the keyboard focus.
+    pub fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
+    }
+
+    /// Whether an IME composition is open: its keys belong to the IME.
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.input.read(cx).is_composing()
+    }
+
+    /// Types text as if the user had, for a character that arrived before the
+    /// input had the focus.
+    pub fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus(window, cx);
+        self.input
+            .update(cx, |input, cx| input.insert(text.to_owned(), window, cx));
+        self.changed(cx);
+    }
+
+    pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_admitted(cx) {
+            self.browse(window, cx);
+        }
     }
 
     pub fn input_state(&self) -> &Entity<TextareaState> {
@@ -561,6 +601,8 @@ impl Composer {
                 self.cancel_mode(window, cx);
                 return true;
             }
+            cx.emit(DismissRequested);
+            return true;
         }
         if key == "up"
             && plain
@@ -572,6 +614,147 @@ impl Composer {
             return true;
         }
         false
+    }
+
+    /// Wraps the selection in Markdown, or removes the marks again when they
+    /// already surround it. Only the marks are inserted, so mentions inside
+    /// the selection stay tokens, and every step is an undoable edit.
+    pub fn format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_composing(cx) {
+            return;
+        }
+        let (range, text) = {
+            let input = self.input.read(cx);
+            (input.selected_range(), input.value().to_string())
+        };
+        let (start, end) = (range.start.min(range.end), range.start.max(range.end));
+        let selected = &text[start..end];
+        let edit = |this: &mut Self,
+                    at: usize,
+                    text: &str,
+                    window: &mut Window,
+                    cx: &mut Context<Self>| {
+            this.input.update(cx, |input, cx| {
+                input.set_selected_range(at..at, cx);
+                input.insert(text.to_owned(), window, cx);
+            });
+        };
+        let remove = |this: &mut Self,
+                      range: std::ops::Range<usize>,
+                      window: &mut Window,
+                      cx: &mut Context<Self>| {
+            this.input.update(cx, |input, cx| {
+                input.set_selected_range(range, cx);
+                input.replace("", window, cx);
+            });
+        };
+        let select = |this: &mut Self, range: std::ops::Range<usize>, cx: &mut Context<Self>| {
+            this.input
+                .update(cx, |input, cx| input.set_selected_range(range, cx));
+        };
+        match format {
+            Format::Bold | Format::Italic => {
+                let (mark, placeholder) = if format == Format::Bold {
+                    ("**", "bold")
+                } else {
+                    ("_", "italic")
+                };
+                let marks = mark.len();
+                if start == end {
+                    edit(
+                        self,
+                        start,
+                        &format!("{mark}{placeholder}{mark}"),
+                        window,
+                        cx,
+                    );
+                    select(self, start + marks..start + marks + placeholder.len(), cx);
+                } else if start >= marks
+                    && text[..start].ends_with(mark)
+                    && text[end..].starts_with(mark)
+                {
+                    remove(self, end..end + marks, window, cx);
+                    remove(self, start - marks..start, window, cx);
+                    select(self, start - marks..end - marks, cx);
+                } else {
+                    edit(self, end, mark, window, cx);
+                    edit(self, start, mark, window, cx);
+                    select(self, start + marks..end + marks, cx);
+                }
+            }
+            Format::Code if !selected.contains('\n') => {
+                if start == end {
+                    edit(self, start, "`code`", window, cx);
+                    select(self, start + 1..start + 5, cx);
+                } else if start >= 1 && text[..start].ends_with('`') && text[end..].starts_with('`')
+                {
+                    remove(self, end..end + 1, window, cx);
+                    remove(self, start - 1..start, window, cx);
+                    select(self, start - 1..end - 1, cx);
+                } else {
+                    edit(self, end, "`", window, cx);
+                    edit(self, start, "`", window, cx);
+                    select(self, start + 1..end + 1, cx);
+                }
+            }
+            Format::Code => {
+                let longest = selected
+                    .split(|c| c != '`')
+                    .map(str::len)
+                    .max()
+                    .unwrap_or(0);
+                let fence = "`".repeat(3.max(longest + 1));
+                let before = text[..start].chars().next_back();
+                let after = text[end..].chars().next();
+                let lead = if before.is_some_and(|c| c != '\n') {
+                    "\n"
+                } else {
+                    ""
+                };
+                let close = if after.is_some_and(|c| c != '\n') {
+                    "\n"
+                } else {
+                    ""
+                };
+                edit(self, end, &format!("\n{fence}{close}"), window, cx);
+                let opening = format!("{lead}{fence}\n");
+                edit(self, start, &opening, window, cx);
+                select(self, start + opening.len()..end + opening.len(), cx);
+            }
+            Format::Link => {
+                if start == end {
+                    edit(self, start, "[link](https://)", window, cx);
+                    select(self, start + 1..start + 5, cx);
+                } else {
+                    edit(self, end, "](https://)", window, cx);
+                    edit(self, start, "[", window, cx);
+                    let caret = end + 1 + "](https://".len();
+                    select(self, caret..caret, cx);
+                }
+            }
+            Format::Quote => {
+                // A bare `>` already marks a quote to the formatter.
+                let marked = |line: &str| line.trim_start_matches(' ').starts_with('>');
+                let mut at = Vec::new();
+                let mut offset = start;
+                for line in selected.split('\n') {
+                    if !marked(line) {
+                        at.push(offset);
+                    }
+                    offset += line.len() + 1;
+                }
+                if start == end {
+                    at = vec![start];
+                }
+                let added = at.len() * 2;
+                for position in at.into_iter().rev() {
+                    edit(self, position, "> ", window, cx);
+                }
+                select(self, start + added.min(2)..end + added, cx);
+            }
+        }
+        self.changed(cx);
+        self.focus(window, cx);
     }
 
     fn mode_is_active(&self) -> bool {

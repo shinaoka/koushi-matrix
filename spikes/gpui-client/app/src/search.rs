@@ -1,12 +1,11 @@
 //! Quick room switching and message search in one dialog.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _,
-        avatar::Avatar,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -19,7 +18,7 @@ use koushi_gpui_bridge::{
     state::{SearchResult, SearchRoomFilter, SearchState, TextRange, search_query_too_short},
 };
 
-use crate::{sidebar::dispatch, store::Store};
+use crate::{avatar, sidebar::dispatch, store::Store};
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const QUICK_SWITCH_ROWS: usize = 12;
@@ -226,6 +225,27 @@ impl SearchDialog {
             .unwrap_or_default()
     }
 
+    /// The member's name as Core knows it, else the id's localpart.
+    fn sender_name(&self, room_id: &str, user_id: &str, cx: &App) -> String {
+        let state = self.store.read(cx).state();
+        let known = state
+            .profile
+            .room_users
+            .get(room_id)
+            .and_then(|users| users.get(user_id))
+            .into_iter()
+            .chain(state.profile.users.get(user_id))
+            .map(|profile| profile.display_label.trim())
+            .find(|label| !label.is_empty());
+        match known {
+            Some(label) => label.to_owned(),
+            None => {
+                let id = user_id.trim_start_matches('@');
+                id.split(':').next().unwrap_or(id).to_owned()
+            }
+        }
+    }
+
     fn status(&self, cx: &App) -> Option<&'static str> {
         let query = self.query(cx);
         if query.is_empty() {
@@ -261,30 +281,32 @@ fn byte_range(text: &str, range: &TextRange) -> Option<std::ops::Range<usize>> {
     (start < end).then_some(start..end)
 }
 
+/// Local time: minutes while fresh, then the clock today, then the date.
 fn relative_time(timestamp_ms: u64) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(timestamp_ms);
-    let minutes = now.saturating_sub(timestamp_ms) / 60_000;
-    match minutes {
-        0 => "now".to_owned(),
-        1..=59 => format!("{minutes}m"),
-        60..=1439 => format!("{}h", minutes / 60),
-        _ if minutes < 60 * 24 * 30 => format!("{}d", minutes / (60 * 24)),
-        _ => {
-            // Civil date from days since the epoch (UTC).
-            let z = (timestamp_ms / 86_400_000) as i64 + 719_468;
-            let era = z.div_euclid(146_097);
-            let doe = z.rem_euclid(146_097);
-            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-            let mp = (5 * doy + 2) / 153;
-            let day = doy - (153 * mp + 2) / 5 + 1;
-            let month = if mp < 10 { mp + 3 } else { mp - 9 };
-            let year = yoe + era * 400 + i64::from(month <= 2);
-            format!("{year}-{month:02}-{day:02}")
-        }
+    let zone = jiff::tz::TimeZone::system();
+    let Some(then) = i64::try_from(timestamp_ms)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+    else {
+        return String::new();
+    };
+    let minutes = (jiff::Timestamp::now().as_second() - then.as_second()).max(0) / 60;
+    if minutes < 1 {
+        return "now".to_owned();
+    }
+    if minutes < 60 {
+        return format!("{minutes}m");
+    }
+    let (then, today) = (
+        then.to_zoned_datetime(zone.clone()),
+        jiff::Timestamp::now().to_zoned_datetime(zone),
+    );
+    if then.date() == today.date() {
+        then.strftime("%H:%M").to_string()
+    } else if then.year() == today.year() {
+        then.strftime("%b %-d %H:%M").to_string()
+    } else {
+        then.strftime("%Y-%m-%d").to_string()
     }
 }
 
@@ -352,6 +374,14 @@ impl Render for SearchDialog {
                         children += 1;
                     }
                     let name = self.room_name(room_id, cx);
+                    let picture = self
+                        .store
+                        .read(cx)
+                        .state()
+                        .rooms
+                        .iter()
+                        .find(|room| room.room_id == *room_id)
+                        .and_then(|room| room.avatar.clone());
                     self.child_of_hit.push(children);
                     children += 1;
                     list = list.child(
@@ -360,7 +390,13 @@ impl Render for SearchDialog {
                                 .gap_2()
                                 .items_center()
                                 .h(px(28.))
-                                .child(Avatar::new().name(name.clone()).with_size(px(22.)))
+                                .child(avatar::avatar(
+                                    &self.store,
+                                    picture.as_ref(),
+                                    &name,
+                                    22.,
+                                    cx,
+                                ))
                                 .child(div().flex_1().min_w_0().truncate().child(name)),
                         ),
                     );
@@ -374,8 +410,7 @@ impl Render for SearchDialog {
                         .context_label
                         .clone()
                         .unwrap_or_else(|| self.room_name(&result.room_id, cx));
-                    let sender = result.sender.trim_start_matches('@');
-                    let sender = sender.split(':').next().unwrap_or(sender).to_owned();
+                    let sender = self.sender_name(&result.room_id, &result.sender, cx);
                     let highlights: Vec<_> = result
                         .highlights
                         .iter()
@@ -387,6 +422,8 @@ impl Render for SearchDialog {
                     list = list.child(
                         row.child(
                             v_flex()
+                                .w_full()
+                                .min_w_0()
                                 .gap_0p5()
                                 .child(
                                     h_flex()
@@ -417,10 +454,16 @@ impl Render for SearchDialog {
                                         ),
                                 )
                                 .child(
-                                    div().text_sm().line_clamp(2).child(
-                                        StyledText::new(result.snippet.clone())
-                                            .with_highlights(highlights),
-                                    ),
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .text_ellipsis()
+                                        .line_clamp(2)
+                                        .child(
+                                            StyledText::new(result.snippet.clone())
+                                                .with_highlights(highlights),
+                                        ),
                                 ),
                         ),
                     );

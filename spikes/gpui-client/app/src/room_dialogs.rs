@@ -3,8 +3,7 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
-        avatar::Avatar,
+        ActiveTheme as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -22,6 +21,7 @@ use koushi_gpui_bridge::{
 };
 
 use crate::{
+    avatar,
     sidebar::{confirm_leave, dispatch},
     store::Store,
 };
@@ -461,7 +461,13 @@ impl Render for RoomInfo {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(Avatar::new().name(name.clone()).with_size(px(48.)))
+                    .child(avatar::avatar(
+                        &self.store,
+                        summary.and_then(|room| room.avatar.as_ref()),
+                        &name,
+                        48.,
+                        cx,
+                    ))
                     .child(
                         v_flex()
                             .flex_1()

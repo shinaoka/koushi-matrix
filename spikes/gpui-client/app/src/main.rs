@@ -6,8 +6,6 @@ use gpui_kit::*;
 use koushi_gpui_bridge::Bridge;
 use koushi_gpui_client::{Login, app::KoushiApp, store::Store};
 
-actions!(koushi, [Quit]);
-
 const USAGE: &str = "usage: koushi-gpui-client --data-dir DIR [--login FILE]";
 
 fn main() {
@@ -34,11 +32,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.set_menus(vec![
-                Menu::new("Koushi GPUI").items([MenuItem::action("Quit", Quit)]),
-            ]);
+            koushi_gpui_client::shortcuts::init(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             cx.activate(true);
 
