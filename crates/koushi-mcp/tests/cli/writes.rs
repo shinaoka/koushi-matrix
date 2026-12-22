@@ -70,6 +70,104 @@ fn an_attachment_path_option_is_refused_without_echo() {
     assert_eq!(output.stderr, b"koushi: usage_error\n");
 }
 
+#[test]
+fn out_of_bound_reaction_keys_are_refused_before_connecting() {
+    use serde_json::json;
+    use std::io::Write;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing_endpoint = dir.path().join("endpoint.json");
+    let too_long_ascii = "a".repeat(koushi_mcp::tools::MAX_REACTION_KEY_BYTES + 1);
+    let too_long_utf8 = format!(
+        "{}a",
+        "👍".repeat(koushi_mcp::tools::MAX_REACTION_KEY_BYTES / 4)
+    );
+    assert_eq!(
+        too_long_utf8.len(),
+        koushi_mcp::tools::MAX_REACTION_KEY_BYTES + 1
+    );
+    let bad_keys = [
+        too_long_ascii.as_str(),
+        too_long_utf8.as_str(),
+        "ok\nline2",
+        "ok\rline2",
+        "ok\ttab",
+        "ok\0nul",
+        "ok\x1b[31m",
+        "ok\u{0085}nel",
+        "ok\u{2028}ls",
+        "ok\u{2029}ps",
+    ];
+    for tool in ["react_to_message", "unreact_to_message"] {
+        for key in bad_keys {
+            let payload = json!({
+                "account_id": "account:@member1:example.invalid",
+                "room_id": "!room:example.invalid",
+                "event_id": "$event:example.invalid",
+                "key": key
+            })
+            .to_string();
+            let mut child = cli()
+                .args([tool, "--args-stdin", "--endpoint"])
+                .arg(&missing_endpoint)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn");
+            let _ = child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(payload.as_bytes());
+            let output = child.wait_with_output().expect("output");
+            // Exit 2, not 3: refused locally before touching the endpoint.
+            assert_eq!(output.status.code(), Some(2), "{tool} key={key:?}");
+            assert!(output.stdout.is_empty(), "{tool} key={key:?}");
+            assert_eq!(
+                output.stderr, b"koushi: usage_error\n",
+                "{tool} key={key:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn oversized_draft_body_is_refused_before_connecting() {
+    use serde_json::json;
+    use std::io::Write;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing_endpoint = dir.path().join("endpoint.json");
+    let too_long_ascii = "x".repeat(koushi_mcp::tools::MAX_DRAFT_BODY_BYTES + 1);
+    let too_long_utf8 = "あ".repeat(koushi_mcp::tools::MAX_DRAFT_BODY_BYTES / 3 + 1);
+    assert!(too_long_utf8.len() > koushi_mcp::tools::MAX_DRAFT_BODY_BYTES);
+    for body in [too_long_ascii.as_str(), too_long_utf8.as_str()] {
+        let payload = json!({
+            "account_id": "account:@member1:example.invalid",
+            "room_id": "!room:example.invalid",
+            "body": body
+        })
+        .to_string();
+        let mut child = cli()
+            .args(["draft_message", "--args-stdin", "--endpoint"])
+            .arg(&missing_endpoint)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let _ = child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(payload.as_bytes());
+        let output = child.wait_with_output().expect("output");
+        // Exit 2, not 3: refused locally before touching the endpoint.
+        assert_eq!(output.status.code(), Some(2), "len={}", body.len());
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, b"koushi: usage_error\n");
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -252,5 +350,81 @@ mod unix {
             request["arguments"]["client_request_id"],
             "synthetic-request-2"
         );
+    }
+
+    #[test]
+    fn reaction_key_at_exact_byte_bound_reaches_the_app() {
+        let exact_ascii = "a".repeat(koushi_mcp::tools::MAX_REACTION_KEY_BYTES);
+        let exact_utf8 = "👍".repeat(koushi_mcp::tools::MAX_REACTION_KEY_BYTES / 4);
+        assert_eq!(exact_utf8.len(), koushi_mcp::tools::MAX_REACTION_KEY_BYTES);
+
+        for (tool, key, reply) in [
+            (
+                "react_to_message",
+                exact_ascii,
+                json!({"isError":false,"structuredContent":{"added":true,"reaction_event_id":"$r:example.invalid"}}),
+            ),
+            (
+                "unreact_to_message",
+                exact_utf8,
+                json!({"isError":false,"structuredContent":{"removed":1}}),
+            ),
+        ] {
+            let (_dir, endpoint, server, _ready) = app(reply);
+            let payload = json!({
+                "account_id": "account:@member1:example.invalid",
+                "room_id": "!room:example.invalid",
+                "event_id": "$event:example.invalid",
+                "key": key
+            })
+            .to_string();
+            let output = run_with_stdin(&[tool, "--args-stdin", "--json"], &endpoint, &payload);
+            assert!(output.status.success(), "{tool}: {:?}", output.status);
+            assert!(output.stderr.is_empty());
+            assert_eq!(server.join().expect("server")["arguments"]["key"], key);
+        }
+    }
+
+    #[test]
+    fn draft_body_at_exact_16_kib_bound_reaches_the_app() {
+        let exact_ascii = "x".repeat(koushi_mcp::tools::MAX_DRAFT_BODY_BYTES);
+        let multibyte_prefix = "あ".repeat(2730); // 8190 bytes
+        let remaining = koushi_mcp::tools::MAX_DRAFT_BODY_BYTES - multibyte_prefix.len() - 1;
+        let exact_utf8_multiline = format!("{multibyte_prefix}\n{}", "x".repeat(remaining));
+        assert_eq!(
+            exact_utf8_multiline.len(),
+            koushi_mcp::tools::MAX_DRAFT_BODY_BYTES
+        );
+
+        for body in [exact_ascii, exact_utf8_multiline] {
+            let (_dir, endpoint, server, _ready) = app(json!({
+                "isError": false,
+                "structuredContent": {
+                    "room_id": "!room:example.invalid",
+                    "thread_root_event_id": null,
+                    "reply_to_event_id": null,
+                    "status": "staged"
+                }
+            }));
+            let payload = json!({
+                "account_id": "account:@member1:example.invalid",
+                "room_id": "!room:example.invalid",
+                "body": body
+            })
+            .to_string();
+            let output = run_with_stdin(
+                &["draft_message", "--args-stdin", "--json"],
+                &endpoint,
+                &payload,
+            );
+            assert!(
+                output.status.success(),
+                "len={}: {:?}",
+                body.len(),
+                output.status
+            );
+            assert!(output.stderr.is_empty());
+            assert_eq!(server.join().expect("server")["arguments"]["body"], body);
+        }
     }
 }
