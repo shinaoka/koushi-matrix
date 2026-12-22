@@ -11,6 +11,7 @@
 
 pub mod account;
 pub mod account_runtime_manager;
+pub mod attention_delivery;
 
 /// Inter-actor command/message inboxes (AppActor -> AccountActor ->
 /// Room/Timeline actors). Sized so that forwarding a command under heavy sync
@@ -21,6 +22,7 @@ mod activity_resolution;
 mod causal_projection;
 mod command_policy;
 pub mod composer_draft_lifecycle;
+pub mod diagnostic_report;
 mod direct_message_classification;
 pub mod direct_operations;
 pub mod display_demand;
@@ -69,6 +71,7 @@ pub mod sync;
 pub mod sync_test_support;
 #[cfg(any(test, feature = "test-hooks"))]
 mod test_isolation;
+pub mod text_preview;
 pub mod threads_list;
 mod time;
 pub mod timeline;

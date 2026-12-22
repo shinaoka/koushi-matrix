@@ -1,0 +1,556 @@
+//! All signed-in accounts of the process. Core's `AccountRuntimeManager` owns
+//! one runtime per account tab; this module runs it on a thread pool, watches
+//! every tab, and tells the UI which tab to show and what to announce.
+//!
+//! The UI holds one [`Bridge`] at a time, for the tab it shows. The others go
+//! on receiving messages in Core.
+
+use std::{
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use futures_channel::{mpsc, oneshot};
+pub use koushi_core::account_runtime_manager::{
+    AccountTabId, AccountTabStatus, AccountTabSummary, AccountTabsSnapshot,
+};
+use koushi_core::{
+    CoreConnection, NativeArtifactPort, NativeArtifactRegistry,
+    account_runtime_manager::{AccountRuntimeManager, TabSessionConflict},
+    attention_delivery::{AttentionTracker, dispatch_attention_sound},
+    settings::SettingsStore,
+    store::StoreActor,
+};
+pub use koushi_key::{CredentialBackend, CredentialBackendErrorKind};
+use koushi_protocol::{AccountCommand, AccountKey, AppCommand, CoreCommand};
+use koushi_state::{
+    AppState, DisplayPlatform, NativeAttentionSoundOutcome, NativeNotificationPayload, SessionState,
+};
+#[cfg(feature = "local-qa")]
+use koushi_store::{CredentialStoreBackend, FileCredentialStore};
+use tokio::task::JoinHandle;
+
+use crate::{Bridge, BridgeMsg};
+
+pub(crate) const PLATFORM: DisplayPlatform = if cfg!(target_os = "macos") {
+    DisplayPlatform::Macos
+} else if cfg!(target_os = "windows") {
+    DisplayPlatform::Windows
+} else {
+    DisplayPlatform::Linux
+};
+
+/// The tab strip is refreshed at most this often.
+const TABS_INTERVAL: Duration = Duration::from_millis(50);
+
+pub enum AccountsMsg {
+    Tabs(AccountTabsSnapshot),
+    /// Show this tab: call [`Accounts::open`] and drop the previous bridge.
+    Show(AccountTabId),
+    /// A signed-out account's tab was answered with another account.
+    IdentityMismatch,
+    Banner(Banner),
+    /// Play the alert sound and answer with what happened.
+    Sound(oneshot::Sender<NativeAttentionSoundOutcome>),
+    /// Take the banners of this tab away.
+    ClearBanners(AccountTabId),
+}
+
+/// A banner and the account it was raised for.
+#[derive(Clone)]
+pub struct Banner {
+    pub tab: AccountTabId,
+    pub account: AccountKey,
+    pub payload: NativeNotificationPayload,
+}
+
+pub(crate) struct Inner {
+    pub(crate) manager: AccountRuntimeManager,
+    pub(crate) runtime: tokio::runtime::Handle,
+    local_only: bool,
+    tx: mpsc::UnboundedSender<AccountsMsg>,
+    /// Tab changes happen one after another.
+    changes: tokio::sync::Mutex<()>,
+    watchers: tokio::sync::Mutex<Vec<JoinHandle<()>>>,
+    tabs_changed: tokio::sync::Notify,
+    tracker: Mutex<AttentionTracker>,
+    sound: tokio::sync::Mutex<()>,
+    focused: AtomicBool,
+    focus_generation: AtomicU64,
+    paste_dir: PathBuf,
+}
+
+/// Where the accounts' credentials are kept.
+pub enum Credentials {
+    /// The system's store, such as the Keychain.
+    System(Arc<dyn CredentialBackend>),
+    /// Plain files in the data folder, for checks against a disposable server
+    /// on this computer. No other server is allowed with them.
+    #[cfg(feature = "local-qa")]
+    Files,
+}
+
+impl Credentials {
+    fn is_local_only(&self) -> bool {
+        !matches!(self, Self::System(_))
+    }
+
+    fn open(self, data_dir: &Path) -> std::io::Result<StoreActor> {
+        Ok(match self {
+            Self::System(backend) => StoreActor::with_os_backend(data_dir, backend),
+            #[cfg(feature = "local-qa")]
+            Self::Files => {
+                let dir = data_dir.join("credentials");
+                std::fs::create_dir_all(&dir)?;
+                StoreActor::with_backend(
+                    CredentialStoreBackend::FileDir(FileCredentialStore::new(dir)),
+                    data_dir,
+                )
+            }
+        })
+    }
+}
+
+pub struct Accounts {
+    tokio: Option<tokio::runtime::Runtime>,
+    pub(crate) inner: Arc<Inner>,
+}
+
+/// How a tab change is asked for.
+enum Change {
+    Select(AccountTabId),
+    Add,
+    /// Close the tab, be it an unused sign-in tab or a signed-out account.
+    Close(AccountTabId),
+}
+
+const PASTED: &str = "pasted";
+pub(crate) const OPENED: &str = "opened";
+
+/// Files outside the encrypted stores: pictures pasted but not sent, and
+/// attachments another application was asked to show. The caller owns the data
+/// directory, so no other client uses them.
+fn remove_plaintext(data_dir: &Path) {
+    for name in [PASTED, OPENED] {
+        let _ = std::fs::remove_dir_all(data_dir.join(name));
+    }
+}
+
+/// A directory only this user can enter.
+pub fn private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+impl Accounts {
+    /// Opens the stores in `data_dir`. Saved accounts come back with
+    /// [`Self::restore`].
+    pub fn start(
+        data_dir: PathBuf,
+        credentials: Credentials,
+    ) -> std::io::Result<(Self, mpsc::UnboundedReceiver<AccountsMsg>)> {
+        let tokio = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("koushi-core")
+            .thread_stack_size(8 * 1024 * 1024)
+            .build()?;
+        let local_only = credentials.is_local_only();
+        let store = credentials.open(&data_dir)?;
+        remove_plaintext(&data_dir);
+        let (tx, rx) = mpsc::unbounded();
+        let guard = tokio.enter();
+        let manager = AccountRuntimeManager::new(
+            store,
+            SettingsStore::new(&data_dir),
+            Arc::new(|| Arc::new(NativeArtifactRegistry::new()) as Arc<dyn NativeArtifactPort>),
+        );
+        drop(guard);
+        let inner = Arc::new(Inner {
+            manager,
+            runtime: tokio.handle().clone(),
+            local_only,
+            tx,
+            changes: Default::default(),
+            watchers: Default::default(),
+            tabs_changed: Default::default(),
+            tracker: Mutex::new(AttentionTracker::new(PLATFORM)),
+            sound: Default::default(),
+            focused: AtomicBool::new(false),
+            focus_generation: AtomicU64::new(0),
+            paste_dir: data_dir.join(PASTED),
+        });
+        tokio.spawn(publish_tabs(Arc::downgrade(&inner)));
+        Ok((
+            Self {
+                tokio: Some(tokio),
+                inner,
+            },
+            rx,
+        ))
+    }
+
+    /// Brings every saved account back, then asks for the one last used.
+    pub fn restore(&self) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let _change = inner.changes.lock().await;
+            // A store that cannot be read leaves the sign-in tab to show.
+            let _ = inner.manager.restore_saved_accounts().await;
+            inner.watch().await;
+            inner.show_selected().await;
+        });
+    }
+
+    /// The bridge to the selected tab.
+    pub fn open(&self) -> (Bridge, mpsc::UnboundedReceiver<BridgeMsg>) {
+        self.inner.open()
+    }
+
+    pub fn tabs(&self) -> AccountTabsSnapshot {
+        self.inner.manager.tabs_snapshot()
+    }
+
+    pub fn select(&self, tab: AccountTabId) {
+        self.change(Change::Select(tab));
+    }
+
+    /// Opens a sign-in tab, or returns to the one already open.
+    pub fn add(&self) {
+        self.change(Change::Add);
+    }
+
+    /// Closes an unused sign-in tab, or removes a signed-out account from this
+    /// device. A signed-in account is left alone.
+    pub fn close(&self, tab: AccountTabId) {
+        self.change(Change::Close(tab));
+    }
+
+    fn change(&self, change: Change) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(inner.change(change));
+    }
+
+    /// Whether the window has the focus. Only the shown account counts as
+    /// being looked at.
+    pub fn set_focused(&self, focused: bool) {
+        self.inner.focused.store(focused, Ordering::Relaxed);
+        let inner = Arc::clone(&self.inner);
+        self.inner.runtime.spawn(async move {
+            let _change = inner.changes.lock().await;
+            let tab = inner.manager.selected_tab_id();
+            inner
+                .observe_focus(&tab, inner.focused.load(Ordering::Relaxed))
+                .await;
+        });
+    }
+
+    /// Whether `banner` still belongs to the account signed in on its tab.
+    pub fn is_current(&self, banner: &Banner) -> bool {
+        self.inner
+            .manager
+            .tab_descriptors()
+            .iter()
+            .any(|tab| tab.id == banner.tab && tab.account_key.as_ref() == Some(&banner.account))
+    }
+
+    /// Stops every account and waits for the stores to close.
+    pub fn shutdown(&mut self) {
+        let Some(tokio) = self.tokio.take() else {
+            return;
+        };
+        let inner = Arc::clone(&self.inner);
+        tokio.block_on(async {
+            inner.stop_watching().await;
+            // Core closes its stores once told to; it would otherwise wait for
+            // every connection of this process to be dropped.
+            for (_, connection) in inner.manager.tab_connections_without_events() {
+                let request_id = connection.next_request_id();
+                let stop = CoreCommand::App(AppCommand::Shutdown { request_id });
+                let _ = connection.command(stop).await;
+            }
+            let _ =
+                tokio::time::timeout(Duration::from_secs(10), inner.manager.shutdown_all()).await;
+        });
+        tokio.shutdown_timeout(Duration::from_secs(2));
+        // Here and not on drop: macOS ends the process without dropping.
+        if let Some(data_dir) = self.inner.paste_dir.parent() {
+            remove_plaintext(data_dir);
+        }
+    }
+}
+
+impl Drop for Accounts {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl Inner {
+    fn open(self: &Arc<Self>) -> (Bridge, mpsc::UnboundedReceiver<BridgeMsg>) {
+        let _guard = self.runtime.enter();
+        let tab = self.manager.selected_tab_id();
+        // Neither can fail: the selected tab exists for as long as Core runs.
+        let commands = self.manager.tab_connection_without_events(&tab);
+        let events = self.manager.tab_connection(&tab);
+        let (commands, events) = commands.zip(events).expect("the selected tab exists");
+        let weak = Arc::downgrade(self);
+        let attach = {
+            let (weak, tab) = (weak.clone(), tab.clone());
+            Arc::new(move || weak.upgrade()?.manager.tab_connection(&tab))
+        };
+        let own = tab.clone();
+        let open_elsewhere = Arc::new(move |homeserver: &str, username: &str| {
+            let Some(inner) = weak.upgrade() else {
+                return false;
+            };
+            let Some(existing) = inner
+                .manager
+                .account_tab_for_existing_password_login(&own, homeserver, username)
+            else {
+                return false;
+            };
+            let runtime = inner.runtime.clone();
+            runtime.spawn(inner.change(Change::Select(existing)));
+            true
+        });
+        Bridge::over(
+            self.runtime.clone(),
+            commands,
+            events,
+            attach,
+            open_elsewhere,
+            self.local_only,
+            tab,
+            Arc::downgrade(self),
+            self.paste_dir.clone(),
+        )
+    }
+
+    pub(crate) fn select(self: &Arc<Self>, tab: AccountTabId) {
+        self.runtime
+            .spawn(Arc::clone(self).change(Change::Select(tab)));
+    }
+
+    /// Boxed, because a watcher can start a change, which starts watchers.
+    fn change(self: Arc<Self>, change: Change) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move { self.change_now(change).await })
+    }
+
+    async fn change_now(self: &Arc<Self>, change: Change) {
+        let _change = self.changes.lock().await;
+        let before = self.manager.selected_tab_id();
+        // A closing runtime waits for its last connection to go.
+        self.stop_watching().await;
+        // On failure the selection has not moved, and the UI stays as it is.
+        match change {
+            Change::Select(tab) => {
+                let _ = self.manager.select_tab(&tab).await;
+            }
+            Change::Add => {
+                let _ = self.manager.add_account_tab().await;
+            }
+            Change::Close(tab) => {
+                let unused = self.manager.cancel_add_account_tab(&tab).await;
+                let closed = matches!(unused, Ok(true))
+                    || matches!(self.manager.remove_signed_out_tab(&tab).await, Ok(true));
+                if closed {
+                    self.tracker.lock().unwrap().forget(&tab);
+                    self.send(AccountsMsg::ClearBanners(tab));
+                }
+            }
+        }
+        self.watch().await;
+        if self.manager.selected_tab_id() != before {
+            self.observe_focus(&before, false).await;
+            self.show_selected().await;
+        }
+    }
+
+    async fn show_selected(&self) {
+        let tab = self.manager.selected_tab_id();
+        self.observe_focus(&tab, self.focused.load(Ordering::Relaxed))
+            .await;
+        self.send(AccountsMsg::Tabs(self.manager.tabs_snapshot()));
+        self.send(AccountsMsg::Show(tab));
+    }
+
+    async fn observe_focus(&self, tab: &AccountTabId, focused: bool) {
+        let Some(connection) = self.manager.tab_connection_without_events(tab) else {
+            return;
+        };
+        let observation_generation = self.focus_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let request_id = connection.next_request_id();
+        let _ = connection
+            .command(CoreCommand::App(AppCommand::ObserveNativeWindowFocus {
+                request_id,
+                focused,
+                observation_generation,
+            }))
+            .await;
+    }
+
+    async fn stop_watching(&self) {
+        for watcher in std::mem::take(&mut *self.watchers.lock().await) {
+            watcher.abort();
+            let _ = watcher.await;
+        }
+    }
+
+    async fn watch(self: &Arc<Self>) {
+        self.stop_watching().await;
+        let mut watchers = self.watchers.lock().await;
+        for (tab, connection) in self.manager.tab_connections_without_events() {
+            watchers.push(
+                self.runtime
+                    .spawn(Arc::clone(self).watch_tab(tab.id, connection)),
+            );
+        }
+        self.tabs_changed.notify_one();
+    }
+
+    /// Follows one account for as long as its tab exists, shown or not.
+    async fn watch_tab(self: Arc<Self>, tab: AccountTabId, mut connection: CoreConnection) {
+        let mut state = connection.snapshot();
+        let mut pictured = None;
+        loop {
+            self.settle(&tab, &mut connection, &state).await;
+            picture(&mut connection, &state, &mut pictured).await;
+            self.deliver(&tab, &state);
+            self.tabs_changed.notify_one();
+            match connection.next_versioned_snapshot().await {
+                Some(next) => state = next.state,
+                None => return,
+            }
+        }
+    }
+
+    async fn settle(
+        self: &Arc<Self>,
+        tab: &AccountTabId,
+        connection: &mut CoreConnection,
+        state: &AppState,
+    ) {
+        match self
+            .manager
+            .settle_tab_session(tab, connection, &state.session)
+            .await
+        {
+            // The change stops this watcher, so it cannot run inside it.
+            Some(TabSessionConflict::SignedInElsewhere(existing)) => {
+                let this = Arc::clone(self);
+                self.runtime.spawn(this.change(Change::Select(existing)));
+            }
+            Some(TabSessionConflict::IdentityMismatch) => self.send(AccountsMsg::IdentityMismatch),
+            None => {}
+        }
+    }
+
+    fn deliver(self: &Arc<Self>, tab: &AccountTabId, state: &AppState) {
+        let delivery = self
+            .tracker
+            .lock()
+            .unwrap()
+            .observe(tab, state, Instant::now());
+        if delivery.clear {
+            self.send(AccountsMsg::ClearBanners(tab.clone()));
+        }
+        if let (Some(payload), Some(info)) = (delivery.banner, state.session.account_info()) {
+            self.send(AccountsMsg::Banner(Banner {
+                tab: tab.clone(),
+                account: AccountKey(info.user_id.clone()),
+                payload,
+            }));
+        }
+        if delivery.sound {
+            self.runtime.spawn(Arc::clone(self).sound(tab.clone()));
+        }
+    }
+
+    async fn sound(self: Arc<Self>, tab: AccountTabId) {
+        let Some(connection) = self.manager.tab_connection(&tab) else {
+            return;
+        };
+        let play = || async {
+            let (done, outcome) = oneshot::channel();
+            self.send(AccountsMsg::Sound(done));
+            outcome.await.unwrap_or(NativeAttentionSoundOutcome::Failed)
+        };
+        let (outcome, _) = dispatch_attention_sound(connection, play, &self.sound).await;
+        if outcome == NativeAttentionSoundOutcome::Played {
+            self.tracker.lock().unwrap().sound_played(Instant::now());
+        }
+    }
+
+    fn send(&self, msg: AccountsMsg) {
+        // A closed channel means the app is exiting; there is no one to tell.
+        let _ = self.tx.unbounded_send(msg);
+    }
+}
+
+async fn publish_tabs(inner: std::sync::Weak<Inner>) {
+    let mut last = None;
+    loop {
+        let Some(this) = inner.upgrade() else { return };
+        this.tabs_changed.notified().await;
+        let tabs = this.manager.tabs_snapshot();
+        if last.as_ref() != Some(&tabs) && !tabs.tabs.is_empty() {
+            last = Some(tabs.clone());
+            this.send(AccountsMsg::Tabs(tabs));
+        }
+        drop(this);
+        tokio::time::sleep(TABS_INTERVAL).await;
+    }
+}
+
+/// Asks once for the account's own picture, which its tab shows also while
+/// none of its rooms are on screen.
+async fn picture(connection: &mut CoreConnection, state: &AppState, asked: &mut Option<String>) {
+    let mxc_uri = match (&state.session, &state.profile.own.avatar) {
+        (SessionState::Ready(_), Some(avatar)) => &avatar.mxc_uri,
+        _ => return,
+    };
+    if asked.as_ref() == Some(mxc_uri) {
+        return;
+    }
+    *asked = Some(mxc_uri.clone());
+    let command = AccountCommand::DownloadAvatarThumbnail {
+        request_id: connection.next_request_id(),
+        mxc_uri: mxc_uri.clone(),
+    };
+    // Without it the tab keeps the initial.
+    let _ = connection.command(CoreCommand::Account(command)).await;
+}
+
+#[cfg(all(test, feature = "local-qa"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_outside_the_stores_go_at_the_start_and_at_the_end() {
+        let dir = std::env::temp_dir().join(format!("koushi-gpui-plain-{}", std::process::id()));
+        let leave = || {
+            for name in [PASTED, OPENED] {
+                private_dir(&dir.join(name)).unwrap();
+                std::fs::write(dir.join(name).join("synthetic.txt"), b"synthetic").unwrap();
+            }
+        };
+        let left = || [PASTED, OPENED].map(|name| dir.join(name).exists());
+        leave();
+        let (mut accounts, _events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+        assert_eq!(left(), [false, false]);
+        leave();
+        // What the client calls when it quits.
+        accounts.shutdown();
+        assert_eq!(left(), [false, false]);
+        drop(accounts);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

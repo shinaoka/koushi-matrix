@@ -653,6 +653,8 @@ pub(crate) enum AccountMessage {
         flow_id: u64,
         request_id: RequestId,
         result: Result<(), koushi_sdk::E2eeRecoveryError>,
+        /// Whether the key was kept on this computer, if the user wanted that.
+        kept: Option<Box<AppAction>>,
     },
     RecoveryTrustSettlementTimedOut {
         generation: u64,
@@ -917,6 +919,12 @@ pub(crate) enum AccountMessage {
     SessionTokensRefreshed,
     IdentityResetAuthTimedOut {
         flow_id: u64,
+    },
+    /// The server answered an identity reset's approval, or it was cancelled.
+    IdentityResetAuthFinished {
+        request_id: RequestId,
+        account_key: AccountKey,
+        result: Result<(), koushi_sdk::E2eeTrustError>,
     },
     /// Internal: a spawned avatar-fetch task completed. Never exposed to
     /// Tauri/React; carries only the resolved state back into the actor loop.
@@ -1598,11 +1606,14 @@ pub struct AccountActor {
     /// Recovery-state observer task for the active store-backed session.
     pub(super) recovery_observer: Option<RecoveryStateObservation>,
     /// Pending SDK identity reset continuation, held only inside AccountActor.
-    pub(super) identity_reset_handle: Option<koushi_sdk::MatrixIdentityResetHandle>,
+    pub(super) identity_reset_handle: Option<Arc<koushi_sdk::MatrixIdentityResetHandle>>,
     /// Flow id for the pending SDK identity reset continuation.
     pub(super) identity_reset_flow_id: Option<u64>,
     /// Timeout task for the pending identity reset auth challenge.
     pub(super) identity_reset_timeout_task: Option<crate::executor::JoinHandle<()>>,
+    /// Waits for the server's approval of the reset with this flow id. It
+    /// holds the session.
+    pub(super) identity_reset_approval_task: Option<(u64, crate::executor::JoinHandle<()>)>,
     /// Pending UIA operations keyed by the flow id (original request id).
     /// Holds the data needed to retry a destructive action after the user
     /// supplies interactive auth. Secrets (password, UIA session) are held
@@ -1953,6 +1964,7 @@ impl AccountActor {
             identity_reset_handle: None,
             identity_reset_flow_id: None,
             identity_reset_timeout_task: None,
+            identity_reset_approval_task: None,
             pending_uia_operations: BTreeMap::new(),
             pending_notification_email: None,
             notification_keywords: Vec::new(),
@@ -2048,6 +2060,326 @@ impl AccountActor {
         let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| ())?;
         let room = session.client().get_room(&room_id).ok_or(())?;
         room.discard_room_key().await.map_err(|_| ())
+    }
+
+    async fn handle_verification_methods_discovered(
+        &mut self,
+        generation: u64,
+        serial: u64,
+        result: VerificationMethodDiscoveryResult,
+    ) {
+        let outcome = match &result {
+            VerificationMethodDiscoveryResult::Discovered(_) => "success",
+            VerificationMethodDiscoveryResult::Failed(_) => "failed",
+        };
+        record_verification_method_discovery_event(
+            verification_method_discovery_event("completion_received", generation, serial)
+                .field(DiagnosticField::token("outcome", outcome)),
+        );
+        let owned_matches = self
+            .verification_method_discovery_task
+            .as_ref()
+            .is_some_and(|owned| owned.generation == generation && owned.serial == serial);
+        if method_discovery_is_current(
+            generation,
+            self.trust_generation,
+            serial,
+            self.verification_method_discovery_serial,
+            self.session.is_some(),
+        ) && owned_matches
+        {
+            let _ = self.verification_method_discovery_task.take();
+            match result {
+                VerificationMethodDiscoveryResult::Discovered(gate) => {
+                    self.verification_method_discovery_failed = false;
+                    if gate.account_kind == koushi_state::VerificationAccountKind::ExistingIdentity
+                        && gate.methods.is_empty()
+                    {
+                        record_device_cleanup_offer("no_proof_method");
+                    }
+                    record_verification_method_discovery_event(
+                        verification_method_discovery_event(
+                            "success_projecting",
+                            generation,
+                            serial,
+                        )
+                        .field(DiagnosticField::count(
+                            "method_count",
+                            gate.methods.len() as u64,
+                        )),
+                    );
+                    Box::pin(
+                        self.send_actions(vec![AppAction::VerificationMethodsDiscovered(gate)]),
+                    )
+                    .await;
+                    record_verification_method_discovery_event(
+                        verification_method_discovery_event(
+                            "success_projected",
+                            generation,
+                            serial,
+                        ),
+                    );
+                }
+                VerificationMethodDiscoveryResult::Failed(kind) => {
+                    self.verification_method_discovery_failed = true;
+                    record_verification_method_discovery_event(
+                        verification_method_discovery_event(
+                            "failure_projected",
+                            generation,
+                            serial,
+                        )
+                        .field(DiagnosticField::token(
+                            "failure_kind",
+                            verification_gate_failure_token(kind),
+                        )),
+                    );
+                    record_device_cleanup_offer("recovery_failed");
+                    Box::pin(self.send_actions(vec![
+                        AppAction::VerificationMethodDiscoveryFailed { generation, kind },
+                    ]))
+                    .await;
+                }
+            }
+        } else if method_discovery_is_current(
+            generation,
+            self.trust_generation,
+            serial,
+            self.verification_method_discovery_serial,
+            self.session.is_some(),
+        ) {
+            self.verification_method_discovery_failed = true;
+            record_verification_method_discovery_event(verification_method_discovery_event(
+                "completion_owner_missing",
+                generation,
+                serial,
+            ));
+            Box::pin(
+                self.send_actions(vec![AppAction::VerificationMethodDiscoveryFailed {
+                    generation,
+                    kind: koushi_state::VerificationGateFailureKind::Sdk,
+                }]),
+            )
+            .await;
+        } else {
+            record_verification_method_discovery_event(verification_method_discovery_event(
+                "completion_ignored",
+                generation,
+                serial,
+            ));
+        }
+    }
+
+    async fn finish_current_device_trust_recheck(
+        &mut self,
+        generation: u64,
+        result: Result<
+            (
+                koushi_state::CurrentDeviceTrustState,
+                koushi_state::VerificationAccountKind,
+            ),
+            koushi_sdk::CurrentDeviceTrustRecheckError,
+        >,
+    ) {
+        let settled_stage = match &result {
+            Ok((koushi_state::CurrentDeviceTrustState::Verified, _)) => {
+                "trust_recheck_finished_verified"
+            }
+            Ok((koushi_state::CurrentDeviceTrustState::Unverified, _)) => {
+                "trust_recheck_finished_unverified"
+            }
+            Ok((koushi_state::CurrentDeviceTrustState::Unknown, _)) => {
+                "trust_recheck_finished_unknown"
+            }
+            Err(_) => "trust_recheck_finished_failed",
+        };
+        let mut settlement_event = verification_admission_event(settled_stage, generation, 0);
+        if let Some(error) = result.as_ref().err() {
+            settlement_event = settlement_event.field(DiagnosticField::token(
+                "failure_kind",
+                current_device_trust_recheck_failure_token(error),
+            ));
+        }
+        record_verification_admission_event(
+            self.sliding_sync_diagnostics.owner(),
+            settlement_event,
+        );
+        self.trust_recheck_task = None;
+        let replay_after_settlement = self.trust_recheck_pending;
+        self.trust_recheck_pending = false;
+        let recheck_succeeded = result.is_ok();
+        let confirmed_missing = matches!(
+            &result,
+            Ok((
+                koushi_state::CurrentDeviceTrustState::Unknown,
+                koushi_state::VerificationAccountKind::NewIdentity
+            ))
+        );
+        let trust = match result {
+            Ok((trust, _)) => Some(trust),
+            Err(_)
+                if self.session_promoted
+                    || matches!(
+                        self.pending_trust_transition,
+                        Some(PendingTrustTransition {
+                            generation: pending_generation,
+                            decision: TrustLifecycleDecision::Promote,
+                            ..
+                        }) if pending_generation == generation
+                    ) =>
+            {
+                None
+            }
+            Err(_) => Some(koushi_state::CurrentDeviceTrustState::Unknown),
+        };
+        if let Some(trust) = trust {
+            Box::pin(self.handle_current_device_trust(generation, trust)).await;
+        }
+        // Missing identity permits bootstrap, not a different SDK trust verdict.
+        if confirmed_missing
+            && self.session.is_some()
+            && !self.session_promoted
+            && self.provisional_encryption_sync_ready
+        {
+            Box::pin(self.send_actions(vec![
+                AppAction::VerificationMethodDiscoveryRetryStarted { generation },
+                AppAction::VerificationMethodsDiscovered(koushi_state::VerificationGateState {
+                    account_kind: koushi_state::VerificationAccountKind::NewIdentity,
+                    methods: vec![koushi_state::VerificationMethodCapability::Bootstrap],
+                    failure: None,
+                    backed_up_keys: None,
+                }),
+            ]))
+            .await;
+        }
+        // A trust recheck follows own cross-signing changes
+        // (import, bootstrap, own verification), which decide
+        // whether Verify user can sign an open contact (#1024).
+        if recheck_succeeded {
+            Box::pin(self.refresh_any_open_contact_security()).await;
+        }
+        // #1009: a failure on a promoted session keeps the demand
+        // pending behind the shared failure backoff.
+        self.record_trust_recheck_settlement(recheck_succeeded);
+        // The waiting inspection starts first, so a replayed demand
+        // joins its own-identity query instead of overlapping it.
+        self.start_waiting_current_session_inspection(recheck_succeeded);
+        if replay_after_settlement {
+            self.trust_recheck_pending = true;
+            self.start_authoritative_trust_recheck_if_idle(true);
+        }
+    }
+
+    async fn finish_first_provisional_encryption_sync(&mut self, generation: u64, succeeded: bool) {
+        if succeeded {
+            self.sliding_sync_diagnostics
+                .provisional_encryption_first_response_seen();
+        }
+        if first_provisional_encryption_sync_is_current(
+            generation,
+            self.trust_generation,
+            self.session.is_some(),
+            self.session_promoted,
+        ) {
+            Box::pin(self.cancel_verification_method_discovery_admission_timeout()).await;
+            self.provisional_encryption_sync_ready = succeeded;
+            let trust = self
+                .session
+                .as_ref()
+                .map(|session| session.current_device_trust())
+                .unwrap_or(koushi_state::CurrentDeviceTrustState::Unknown);
+            if succeeded && should_discover_verification_methods(trust) {
+                Box::pin(self.discover_verification_methods(generation)).await;
+            } else if succeeded && trust == koushi_state::CurrentDeviceTrustState::Verified {
+                Box::pin(self.handle_current_device_trust(generation, trust)).await;
+            } else if trust == koushi_state::CurrentDeviceTrustState::Unknown {
+                self.request_authoritative_trust_recheck();
+            } else {
+                self.verification_method_discovery_failed = true;
+                Box::pin(
+                    self.send_actions(vec![AppAction::VerificationMethodDiscoveryFailed {
+                        generation,
+                        kind: koushi_state::VerificationGateFailureKind::Sdk,
+                    }]),
+                )
+                .await;
+            }
+        }
+    }
+
+    async fn fail_late_verification_method_discovery(&mut self, generation: u64, serial: u64) {
+        if method_discovery_admission_timeout_is_current(
+            generation,
+            self.trust_generation,
+            serial,
+            self.verification_method_discovery_serial,
+            self.session.is_some(),
+            self.session_promoted,
+            self.verification_method_discovery_task.is_some(),
+        ) {
+            self.verification_method_discovery_admission_task.take();
+            self.verification_method_discovery_failed = true;
+            record_verification_method_discovery_event(verification_method_discovery_event(
+                "admission_timeout",
+                generation,
+                serial,
+            ));
+            Box::pin(
+                self.send_actions(vec![AppAction::VerificationMethodDiscoveryFailed {
+                    generation,
+                    kind: koushi_state::VerificationGateFailureKind::Timeout,
+                }]),
+            )
+            .await;
+        }
+    }
+
+    async fn handle_provisional_encryption_sync_succeeded(&mut self, generation: u64) {
+        let own_flow_id = self
+            .own_user_verification
+            .as_ref()
+            .map(|(flow_id, _)| *flow_id);
+        if let Some(flow_id) = active_own_user_sas_flow_for_provisional_encryption_sync(
+            generation,
+            self.trust_generation,
+            self.session.is_some(),
+            self.session_promoted,
+            own_flow_id,
+        ) {
+            record_sas_verification_event(sas_verification_event(
+                "provisional_encryption_sync_succeeded",
+                flow_id,
+            ));
+        }
+        let eligible = own_user_sas_recheck_is_current(
+            generation,
+            self.trust_generation,
+            self.session.is_some(),
+            self.session_promoted,
+            self.own_user_verification.is_some(),
+            self.sas_verification.is_some(),
+        );
+        if eligible {
+            Box::pin(self.recheck_own_user_sas_after_sync()).await;
+        }
+    }
+
+    fn record_provisional_encryption_sync_failure(&self, generation: u64) {
+        let own_flow_id = self
+            .own_user_verification
+            .as_ref()
+            .map(|(flow_id, _)| *flow_id);
+        if let Some(flow_id) = active_own_user_sas_flow_for_provisional_encryption_sync(
+            generation,
+            self.trust_generation,
+            self.session.is_some(),
+            self.session_promoted,
+            own_flow_id,
+        ) {
+            record_sas_verification_event(sas_verification_event(
+                "provisional_encryption_sync_failed",
+                flow_id,
+            ));
+        }
     }
 
     async fn run(mut self) {
@@ -2854,350 +3186,49 @@ impl AccountActor {
                     if generation != self.trust_generation {
                         continue;
                     }
-                    let settled_stage = match &result {
-                        Ok((koushi_state::CurrentDeviceTrustState::Verified, _)) => {
-                            "trust_recheck_finished_verified"
-                        }
-                        Ok((koushi_state::CurrentDeviceTrustState::Unverified, _)) => {
-                            "trust_recheck_finished_unverified"
-                        }
-                        Ok((koushi_state::CurrentDeviceTrustState::Unknown, _)) => {
-                            "trust_recheck_finished_unknown"
-                        }
-                        Err(_) => "trust_recheck_finished_failed",
-                    };
-                    let mut settlement_event =
-                        verification_admission_event(settled_stage, generation, 0);
-                    if let Some(error) = result.as_ref().err() {
-                        settlement_event = settlement_event.field(DiagnosticField::token(
-                            "failure_kind",
-                            current_device_trust_recheck_failure_token(error),
-                        ));
-                    }
-                    record_verification_admission_event(
-                        self.sliding_sync_diagnostics.owner(),
-                        settlement_event,
-                    );
-                    self.trust_recheck_task = None;
-                    let replay_after_settlement = self.trust_recheck_pending;
-                    self.trust_recheck_pending = false;
-                    let recheck_succeeded = result.is_ok();
-                    let confirmed_missing = matches!(
-                        &result,
-                        Ok((
-                            koushi_state::CurrentDeviceTrustState::Unknown,
-                            koushi_state::VerificationAccountKind::NewIdentity
-                        ))
-                    );
-                    let trust = match result {
-                        Ok((trust, _)) => Some(trust),
-                        Err(_)
-                            if self.session_promoted
-                                || matches!(
-                                    self.pending_trust_transition,
-                                    Some(PendingTrustTransition {
-                                        generation: pending_generation,
-                                        decision: TrustLifecycleDecision::Promote,
-                                        ..
-                                    }) if pending_generation == generation
-                                ) =>
-                        {
-                            None
-                        }
-                        Err(_) => Some(koushi_state::CurrentDeviceTrustState::Unknown),
-                    };
-                    if let Some(trust) = trust {
-                        Box::pin(self.handle_current_device_trust(generation, trust)).await;
-                    }
-                    // Missing identity permits bootstrap, not a different SDK trust verdict.
-                    if confirmed_missing
-                        && self.session.is_some()
-                        && !self.session_promoted
-                        && self.provisional_encryption_sync_ready
-                    {
-                        Box::pin(self.send_actions(vec![
-                            AppAction::VerificationMethodDiscoveryRetryStarted { generation },
-                            AppAction::VerificationMethodsDiscovered(
-                                koushi_state::VerificationGateState {
-                                    account_kind:
-                                        koushi_state::VerificationAccountKind::NewIdentity,
-                                    methods: vec![
-                                        koushi_state::VerificationMethodCapability::Bootstrap,
-                                    ],
-                                    failure: None,
-                                },
-                            ),
-                        ]))
-                        .await;
-                    }
-                    // A trust recheck follows own cross-signing changes
-                    // (import, bootstrap, own verification), which decide
-                    // whether Verify user can sign an open contact (#1024).
-                    if recheck_succeeded {
-                        Box::pin(self.refresh_any_open_contact_security()).await;
-                    }
-                    // #1009: a failure on a promoted session keeps the demand
-                    // pending behind the shared failure backoff.
-                    self.record_trust_recheck_settlement(recheck_succeeded);
-                    // The waiting inspection starts first, so a replayed demand
-                    // joins its own-identity query instead of overlapping it.
-                    self.start_waiting_current_session_inspection(recheck_succeeded);
-                    if replay_after_settlement {
-                        self.trust_recheck_pending = true;
-                        self.start_authoritative_trust_recheck_if_idle(true);
-                    }
+                    Box::pin(self.finish_current_device_trust_recheck(generation, result)).await;
                 }
                 AccountMessage::FirstProvisionalEncryptionSyncFinished {
                     generation,
                     succeeded,
                 } => {
-                    if succeeded {
-                        self.sliding_sync_diagnostics
-                            .provisional_encryption_first_response_seen();
-                    }
-                    if first_provisional_encryption_sync_is_current(
-                        generation,
-                        self.trust_generation,
-                        self.session.is_some(),
-                        self.session_promoted,
-                    ) {
-                        Box::pin(self.cancel_verification_method_discovery_admission_timeout())
-                            .await;
-                        self.provisional_encryption_sync_ready = succeeded;
-                        let trust = self
-                            .session
-                            .as_ref()
-                            .map(|session| session.current_device_trust())
-                            .unwrap_or(koushi_state::CurrentDeviceTrustState::Unknown);
-                        if succeeded && should_discover_verification_methods(trust) {
-                            Box::pin(self.discover_verification_methods(generation)).await;
-                        } else if succeeded
-                            && trust == koushi_state::CurrentDeviceTrustState::Verified
-                        {
-                            Box::pin(self.handle_current_device_trust(generation, trust)).await;
-                        } else if trust == koushi_state::CurrentDeviceTrustState::Unknown {
-                            self.request_authoritative_trust_recheck();
-                        } else {
-                            self.verification_method_discovery_failed = true;
-                            Box::pin(self.send_actions(vec![
-                                AppAction::VerificationMethodDiscoveryFailed {
-                                    generation,
-                                    kind: koushi_state::VerificationGateFailureKind::Sdk,
-                                },
-                            ]))
-                            .await;
-                        }
-                    }
+                    Box::pin(self.finish_first_provisional_encryption_sync(generation, succeeded))
+                        .await;
                 }
                 AccountMessage::VerificationMethodDiscoveryAdmissionTimedOut {
                     generation,
                     serial,
                 } => {
-                    if method_discovery_admission_timeout_is_current(
-                        generation,
-                        self.trust_generation,
-                        serial,
-                        self.verification_method_discovery_serial,
-                        self.session.is_some(),
-                        self.session_promoted,
-                        self.verification_method_discovery_task.is_some(),
-                    ) {
-                        self.verification_method_discovery_admission_task.take();
-                        self.verification_method_discovery_failed = true;
-                        record_verification_method_discovery_event(
-                            verification_method_discovery_event(
-                                "admission_timeout",
-                                generation,
-                                serial,
-                            ),
-                        );
-                        Box::pin(self.send_actions(vec![
-                            AppAction::VerificationMethodDiscoveryFailed {
-                                generation,
-                                kind: koushi_state::VerificationGateFailureKind::Timeout,
-                            },
-                        ]))
+                    Box::pin(self.fail_late_verification_method_discovery(generation, serial))
                         .await;
-                    }
                 }
                 AccountMessage::ProvisionalEncryptionSyncSucceeded { generation } => {
-                    let own_flow_id = self
-                        .own_user_verification
-                        .as_ref()
-                        .map(|(flow_id, _)| *flow_id);
-                    if let Some(flow_id) = active_own_user_sas_flow_for_provisional_encryption_sync(
-                        generation,
-                        self.trust_generation,
-                        self.session.is_some(),
-                        self.session_promoted,
-                        own_flow_id,
-                    ) {
-                        record_sas_verification_event(sas_verification_event(
-                            "provisional_encryption_sync_succeeded",
-                            flow_id,
-                        ));
-                    }
-                    let eligible = own_user_sas_recheck_is_current(
-                        generation,
-                        self.trust_generation,
-                        self.session.is_some(),
-                        self.session_promoted,
-                        self.own_user_verification.is_some(),
-                        self.sas_verification.is_some(),
-                    );
-                    if eligible {
-                        Box::pin(self.recheck_own_user_sas_after_sync()).await;
-                    }
+                    Box::pin(self.handle_provisional_encryption_sync_succeeded(generation)).await;
                 }
                 AccountMessage::ProvisionalEncryptionSyncFailed { generation } => {
-                    let own_flow_id = self
-                        .own_user_verification
-                        .as_ref()
-                        .map(|(flow_id, _)| *flow_id);
-                    if let Some(flow_id) = active_own_user_sas_flow_for_provisional_encryption_sync(
-                        generation,
-                        self.trust_generation,
-                        self.session.is_some(),
-                        self.session_promoted,
-                        own_flow_id,
-                    ) {
-                        record_sas_verification_event(sas_verification_event(
-                            "provisional_encryption_sync_failed",
-                            flow_id,
-                        ));
-                    }
+                    self.record_provisional_encryption_sync_failure(generation);
                 }
                 AccountMessage::VerificationMethodsDiscovered {
                     generation,
                     serial,
                     result,
                 } => {
-                    let outcome = match &result {
-                        VerificationMethodDiscoveryResult::Discovered(_) => "success",
-                        VerificationMethodDiscoveryResult::Failed(_) => "failed",
-                    };
-                    record_verification_method_discovery_event(
-                        verification_method_discovery_event(
-                            "completion_received",
-                            generation,
-                            serial,
-                        )
-                        .field(DiagnosticField::token("outcome", outcome)),
-                    );
-                    let owned_matches = self
-                        .verification_method_discovery_task
-                        .as_ref()
-                        .is_some_and(|owned| {
-                            owned.generation == generation && owned.serial == serial
-                        });
-                    if method_discovery_is_current(
-                        generation,
-                        self.trust_generation,
-                        serial,
-                        self.verification_method_discovery_serial,
-                        self.session.is_some(),
-                    ) && owned_matches
-                    {
-                        let _ = self.verification_method_discovery_task.take();
-                        match result {
-                            VerificationMethodDiscoveryResult::Discovered(gate) => {
-                                self.verification_method_discovery_failed = false;
-                                if gate.account_kind
-                                    == koushi_state::VerificationAccountKind::ExistingIdentity
-                                    && gate.methods.is_empty()
-                                {
-                                    record_device_cleanup_offer("no_proof_method");
-                                }
-                                record_verification_method_discovery_event(
-                                    verification_method_discovery_event(
-                                        "success_projecting",
-                                        generation,
-                                        serial,
-                                    )
-                                    .field(
-                                        DiagnosticField::count(
-                                            "method_count",
-                                            gate.methods.len() as u64,
-                                        ),
-                                    ),
-                                );
-                                Box::pin(self.send_actions(vec![
-                                    AppAction::VerificationMethodsDiscovered(gate),
-                                ]))
-                                .await;
-                                record_verification_method_discovery_event(
-                                    verification_method_discovery_event(
-                                        "success_projected",
-                                        generation,
-                                        serial,
-                                    ),
-                                );
-                            }
-                            VerificationMethodDiscoveryResult::Failed(kind) => {
-                                self.verification_method_discovery_failed = true;
-                                record_verification_method_discovery_event(
-                                    verification_method_discovery_event(
-                                        "failure_projected",
-                                        generation,
-                                        serial,
-                                    )
-                                    .field(
-                                        DiagnosticField::token(
-                                            "failure_kind",
-                                            verification_gate_failure_token(kind),
-                                        ),
-                                    ),
-                                );
-                                record_device_cleanup_offer("recovery_failed");
-                                Box::pin(self.send_actions(vec![
-                                    AppAction::VerificationMethodDiscoveryFailed {
-                                        generation,
-                                        kind,
-                                    },
-                                ]))
-                                .await;
-                            }
-                        }
-                    } else if method_discovery_is_current(
-                        generation,
-                        self.trust_generation,
-                        serial,
-                        self.verification_method_discovery_serial,
-                        self.session.is_some(),
-                    ) {
-                        self.verification_method_discovery_failed = true;
-                        record_verification_method_discovery_event(
-                            verification_method_discovery_event(
-                                "completion_owner_missing",
-                                generation,
-                                serial,
-                            ),
-                        );
-                        Box::pin(self.send_actions(vec![
-                            AppAction::VerificationMethodDiscoveryFailed {
-                                generation,
-                                kind: koushi_state::VerificationGateFailureKind::Sdk,
-                            },
-                        ]))
-                        .await;
-                    } else {
-                        record_verification_method_discovery_event(
-                            verification_method_discovery_event(
-                                "completion_ignored",
-                                generation,
-                                serial,
-                            ),
-                        );
-                    }
+                    Box::pin(
+                        self.handle_verification_methods_discovered(generation, serial, result),
+                    )
+                    .await;
                 }
                 AccountMessage::RecoveryFinished {
                     generation,
                     flow_id,
                     request_id,
                     result,
+                    kept,
                 } => {
                     Box::pin(
-                        self.handle_recovery_finished(generation, flow_id, request_id, result),
+                        self.handle_recovery_finished(
+                            generation, flow_id, request_id, result, kept,
+                        ),
                     )
                     .await;
                 }
@@ -3722,6 +3753,18 @@ impl AccountActor {
                 AccountMessage::IdentityResetAuthTimedOut { flow_id } => {
                     Box::pin(self.handle_identity_reset_auth_timeout(flow_id)).await;
                 }
+                AccountMessage::IdentityResetAuthFinished {
+                    request_id,
+                    account_key,
+                    result,
+                } => {
+                    Box::pin(self.handle_identity_reset_auth_finished(
+                        request_id,
+                        account_key,
+                        result,
+                    ))
+                    .await;
+                }
                 #[cfg(test)]
                 AccountMessage::AvatarFetchIdForTesting {
                     mxc_uri,
@@ -4022,12 +4065,16 @@ impl AccountActor {
                 request_id,
                 homeserver,
                 method,
+                redirect_uri,
+                create_account,
                 device_display_name,
             } => {
                 Box::pin(self.handle_start_oidc_login(
                     request_id,
                     homeserver,
                     method,
+                    redirect_uri,
+                    create_account,
                     device_display_name,
                 ))
                 .await;
@@ -4184,7 +4231,7 @@ impl AccountActor {
                 request_id,
                 request,
             } => {
-                Box::pin(self.handle_recover_secure_backup(request_id, request)).await;
+                Box::pin(self.handle_recover_secure_backup(request_id, request, false)).await;
             }
             AccountCommand::RetrySecureBackupInspection { request_id } => {
                 Box::pin(self.retry_secure_backup_inspection(request_id)).await;
@@ -4213,6 +4260,15 @@ impl AccountActor {
                     reveal_request_id,
                 ))
                 .await;
+            }
+            AccountCommand::RecoveryKeyQuestion { request_id, step } => {
+                Box::pin(self.handle_recovery_key_question(request_id, step)).await;
+            }
+            AccountCommand::KeptRecoveryKey {
+                request_id,
+                operation,
+            } => {
+                Box::pin(self.handle_kept_recovery_key(request_id, operation)).await;
             }
             AccountCommand::ProbeLocalEncryptionHealth { request_id } => {
                 Box::pin(self.handle_probe_local_encryption_health(request_id)).await;
@@ -4250,7 +4306,7 @@ impl AccountActor {
                 request_id,
                 request,
             } => {
-                Box::pin(self.handle_submit_recovery(request_id, request)).await;
+                Box::pin(self.handle_submit_recovery(request_id, request, false)).await;
             }
             AccountCommand::StartSessionBootstrap {
                 request_id,
@@ -4325,7 +4381,10 @@ impl AccountActor {
                 request_id,
                 request,
             } => {
-                Box::pin(self.handle_set_avatar(request_id, request)).await;
+                Box::pin(self.handle_set_avatar(request_id, Some(request))).await;
+            }
+            AccountCommand::RemoveAvatar { request_id } => {
+                Box::pin(self.handle_set_avatar(request_id, None)).await;
             }
             AccountCommand::DownloadAvatarThumbnail {
                 request_id,

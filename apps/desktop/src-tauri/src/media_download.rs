@@ -282,13 +282,12 @@ fn resolve_managed_file(cache_roots: &[PathBuf], source_ref: &str) -> Option<Pat
     None
 }
 
-/// Largest file an inline text preview will read (#2096).
-///
-/// The card decides from the DTO's byte size, so a file above this is never
+/// Largest file an inline text preview will read (#2096), and why one is
+/// refused. The card decides from the DTO's byte size, so a file above this is never
 /// previewed and never fetched: the attachment keeps the plain download card.
 /// The command enforces the same limit so a stale size cannot make the renderer
 /// read an unbounded file.
-pub(crate) const MAX_TEXT_PREVIEW_BYTES: u64 = 256 * 1024;
+pub(crate) use koushi_core::text_preview::{MAX_TEXT_PREVIEW_BYTES, TextPreviewError};
 
 /// Read a downloaded text attachment for an inline preview (#2096).
 ///
@@ -303,16 +302,7 @@ pub(crate) fn read_managed_text(
     let Some(file) = resolve_managed_file(cache_roots, source_ref.trim()) else {
         return Err(TextPreviewError::Unavailable);
     };
-    let Ok(metadata) = std::fs::metadata(&file) else {
-        return Err(TextPreviewError::Unavailable);
-    };
-    if metadata.len() > max_bytes {
-        return Err(TextPreviewError::TooLarge);
-    }
-    let Ok(bytes) = std::fs::read(&file) else {
-        return Err(TextPreviewError::Unavailable);
-    };
-    String::from_utf8(bytes).map_err(|_| TextPreviewError::NotText)
+    koushi_core::text_preview::read_text_preview(&file, max_bytes)
 }
 
 /// Read a downloaded Markdown attachment and render it for the document view (#2097).
@@ -344,24 +334,6 @@ pub(crate) fn read_managed_markdown_diff(
     Ok(koushi_core::timeline::diff_markdown_documents(
         &previous, &current,
     ))
-}
-
-/// Why a text attachment cannot be previewed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TextPreviewError {
-    Unavailable,
-    TooLarge,
-    NotText,
-}
-
-impl TextPreviewError {
-    pub(crate) fn message(self) -> &'static str {
-        match self {
-            Self::Unavailable => "media download reference is unavailable",
-            Self::TooLarge => "media file is too large to preview",
-            Self::NotText => "media file is not text",
-        }
-    }
 }
 
 /// Largest PDF the viewer will read (#2096 stage 2), and the one place the

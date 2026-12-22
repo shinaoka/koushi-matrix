@@ -1,0 +1,743 @@
+//! A scrolling timeline (room or thread) over Core's bounded display window.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    rc::Rc,
+    time::Duration,
+};
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, IconName, Sizable as _,
+        button::Button,
+        h_flex,
+        scroll::{ScrollableElement as _, ScrollbarHandle},
+        spinner::Spinner,
+        v_flex,
+    },
+    *,
+};
+use koushi_gpui_bridge::{
+    protocol::{
+        AppCommand, CoreCommand, PaginationDirection, PaginationState, TimelineBottomArrival,
+        TimelineCommand, TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
+        TimelineViewportObservation,
+    },
+    timeline::{ListOp, TimelineModel},
+};
+
+use crate::{
+    i18n::t,
+    media::MediaCache,
+    row::{self, RowEvent},
+    store::{Store, StoreEvent},
+};
+
+/// Rows left before the edge of the loaded window when the next page is asked for.
+const PREFETCH_ROWS: usize = 15;
+/// The height a row counts for in the scrollbar until it is drawn. With none,
+/// the bar could not reach rows that were never on screen.
+const ROW_ESTIMATE: Pixels = px(48.);
+const VIEWPORT_REPORT_DELAY: Duration = Duration::from_millis(100);
+
+/// Names and pictures of everyone Core has a profile for, as one number: rows
+/// repaint only when it changes.
+fn profile_fingerprint(state: &koushi_gpui_bridge::state::AppState) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (id, profile) in &state.profile.users {
+        id.hash(&mut hasher);
+        profile.display_label.hash(&mut hasher);
+        profile.display_name.hash(&mut hasher);
+        profile
+            .avatar
+            .as_ref()
+            .map(|a| &a.mxc_uri)
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// The list as its scrollbar moves it. The list tells its scroll handler only
+/// about the wheel, so a move by the bar is noted here for the next frame.
+#[derive(Clone)]
+struct Scrolled {
+    list: ListState,
+    moved: Rc<Cell<bool>>,
+}
+
+impl ScrollbarHandle for Scrolled {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        ScrollbarHandle::viewport_bounds(&self.list)
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        ScrollbarHandle::offset(&self.list)
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.moved.set(true);
+        ScrollbarHandle::set_offset(&self.list, offset);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        ScrollbarHandle::content_size(&self.list)
+    }
+
+    fn start_drag(&self) {
+        ScrollbarHandle::start_drag(&self.list);
+    }
+
+    fn end_drag(&self) {
+        ScrollbarHandle::end_drag(&self.list);
+    }
+}
+
+pub struct TimelineView {
+    store: Entity<Store>,
+    media: Entity<MediaCache>,
+    model: TimelineModel,
+    list: ListState,
+    visible: std::ops::Range<usize>,
+    /// The reader moved the list since it opened, so reaching the bottom counts
+    /// as reading.
+    user_scrolled: bool,
+    moved_by_bar: Rc<Cell<bool>>,
+    last_report: Option<TimelineViewportObservation>,
+    report: Option<Task<()>>,
+    /// The last report found nothing painted yet, as in a hidden window; the
+    /// next frame has to report again.
+    unmeasured: bool,
+    /// The bar moved the list: which rows are near is known at the next report.
+    page_after_report: bool,
+    painted: Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>,
+    highlighted: Option<String>,
+    pending_reveal: bool,
+    follows_tail: bool,
+    /// Notice groups the reader opened; forgotten with the view.
+    open_groups: HashSet<String>,
+    /// Events whose link previews were asked for and are still pending.
+    previews_requested: HashSet<String>,
+    /// What Core's profile cache held at the last paint: a quote names its sender
+    /// from that cache, so a new or changed profile repaints the rows.
+    profiles_seen: u64,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<RowEvent> for TimelineView {}
+
+impl TimelineView {
+    pub fn new(
+        store: Entity<Store>,
+        media: Entity<MediaCache>,
+        key: TimelineKey,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Rows beyond the overdraw have no height yet, and one scroll step past
+        // it would skip all of them; keep it larger than any real step.
+        let list = ListState::new(0, ListAlignment::Bottom, px(1600.));
+        list.set_follow_mode(FollowMode::Tail);
+        let this = cx.weak_entity();
+        list.set_scroll_handler(move |event, _, cx| {
+            let visible = event.visible_range.clone();
+            // The list is borrowed while it reports, so act after this event.
+            let this = this.clone();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.user_scrolled = true;
+                    this.visible = visible;
+                    this.after_layout(cx);
+                    cx.notify();
+                });
+            });
+        });
+        let subscriptions = vec![
+            cx.subscribe(&store, |this, _, event, cx| match event {
+                StoreEvent::Timeline(event) => {
+                    let ops = this.model.apply(event);
+                    this.mirror(ops, cx);
+                }
+                StoreEvent::Lagged => this.replay(cx),
+                StoreEvent::Core(_) => {
+                    let known = profile_fingerprint(this.store.read(cx).state());
+                    if known != this.profiles_seen {
+                        this.profiles_seen = known;
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }),
+            // Media arriving can only change what a row draws, not its height.
+            cx.observe(&media, |_, _, cx| cx.notify()),
+        ];
+        let this = Self {
+            store,
+            media,
+            model: TimelineModel::new(key),
+            list,
+            visible: 0..0,
+            user_scrolled: false,
+            moved_by_bar: Rc::default(),
+            last_report: None,
+            report: None,
+            unmeasured: false,
+            page_after_report: false,
+            painted: Rc::default(),
+            highlighted: None,
+            pending_reveal: false,
+            follows_tail: true,
+            open_groups: HashSet::new(),
+            previews_requested: HashSet::new(),
+            profiles_seen: 0,
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        };
+        this.replay(cx);
+        this
+    }
+
+    pub fn key(&self) -> &TimelineKey {
+        &self.model.key
+    }
+
+    pub fn items(&self) -> &[TimelineItem] {
+        &self.model.items
+    }
+
+    /// Older messages were asked for and are not here yet.
+    pub fn loads_older(&self) -> bool {
+        self.model.back == PaginationState::Paginating
+    }
+
+    pub fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    /// Scrolls to an event and marks it, now or as soon as it is loaded.
+    /// False when it is not loaded yet.
+    pub fn reveal(&mut self, event_id: &str, cx: &mut Context<Self>) -> bool {
+        self.highlighted = Some(event_id.to_owned());
+        let Some(ix) = self.model.position(event_id) else {
+            self.pending_reveal = true;
+            return false;
+        };
+        self.pending_reveal = false;
+        // A target inside a folded run must exist to be scrolled to.
+        if let Some(group) = row::notice_group(&self.model.items[ix]).map(|g| g.id.to_owned()) {
+            self.set_group_open(&group, true);
+        }
+        self.list.scroll_to(ListOffset {
+            item_ix: ix.saturating_sub(2),
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+        true
+    }
+
+    /// Opens or closes one run of notices and measures its rows again; the
+    /// row the reader looks at stays where it is.
+    pub fn toggle_notice_group(&mut self, group_id: &str, cx: &mut Context<Self>) {
+        let open = !self.open_groups.contains(group_id);
+        if self.set_group_open(group_id, open) {
+            self.schedule_report(cx);
+            cx.notify();
+        }
+    }
+
+    /// False when nothing changed.
+    fn set_group_open(&mut self, group_id: &str, open: bool) -> bool {
+        if self.open_groups.contains(group_id) == open {
+            return false;
+        }
+        if open {
+            self.open_groups.insert(group_id.to_owned());
+        } else {
+            self.open_groups.remove(group_id);
+        }
+        let rows: Vec<usize> = self
+            .model
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| row::notice_group(item).is_some_and(|g| g.id == group_id))
+            .map(|(ix, _)| ix)
+            .collect();
+        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+            if !self.follows_tail {
+                self.hold_position();
+            }
+            self.painted.borrow_mut().clear();
+            self.list.remeasure_items(*first..*last + 1);
+        }
+        true
+    }
+
+    pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).bridge();
+        if self.is_focused() {
+            // Closing the anchored view brings the live room back.
+            bridge.send(|request_id| {
+                CoreCommand::App(AppCommand::CloseFocusedContext { request_id })
+            });
+            return;
+        }
+        if !self.model.at_live_end() {
+            bridge.return_to_live(self.model.key.clone());
+        }
+        self.list.scroll_to_end();
+        self.highlighted = None;
+        self.schedule_report(cx);
+        cx.notify();
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// The oldest loaded row: older ones come in as the reader reaches them.
+    pub fn jump_to_first(&mut self, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        self.user_scrolled = true;
+        self.after_layout(cx);
+        cx.notify();
+    }
+
+    /// False when Core knows no unread message in this window.
+    pub fn jump_to_oldest_unread(&mut self, cx: &mut Context<Self>) -> bool {
+        let first = self
+            .model
+            .navigation
+            .as_ref()
+            .and_then(|n| n.first_unread_display_event_id.clone());
+        match first {
+            Some(event_id) => {
+                self.reveal(&event_id, cx);
+                self.user_scrolled = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn page(&mut self, pages: f32, cx: &mut Context<Self>) {
+        let height = self.list.viewport_bounds().size.height;
+        self.list.scroll_by(height * pages);
+        self.user_scrolled = true;
+        self.schedule_report(cx);
+        cx.notify();
+    }
+
+    /// Whether this shows the surroundings of one old event.
+    fn is_focused(&self) -> bool {
+        matches!(self.model.key.kind, TimelineKind::Focused { .. })
+    }
+
+    fn replay(&self, cx: &App) {
+        self.store
+            .read(cx)
+            .bridge()
+            .subscribe(self.model.key.clone());
+    }
+
+    fn mirror(&mut self, ops: Vec<ListOp>, cx: &mut Context<Self>) {
+        if !ops.is_empty() && !self.follows_tail {
+            self.hold_position();
+        }
+        if !ops.is_empty() {
+            self.painted.borrow_mut().clear();
+        }
+        for op in ops {
+            match op {
+                ListOp::Reset(count) => self.list.reset_with_uniform_height(count, ROW_ESTIMATE),
+                ListOp::Splice { old, new } => {
+                    self.list.splice(old, new);
+                    if new > 0 {
+                        // Changes the shared list; rows with a known height keep it.
+                        let _ = self.list.clone().with_uniform_item_height(ROW_ESTIMATE);
+                    }
+                }
+                ListOp::Remeasure(range) => self.list.remeasure_items(range),
+            }
+        }
+        self.sync_follow_mode(cx);
+        if self.pending_reveal
+            && let Some(event_id) = self.highlighted.clone()
+        {
+            self.reveal(&event_id, cx);
+        }
+        let first = self.list.logical_scroll_top().item_ix;
+        self.visible = first..first + self.visible.len();
+        if self.model.needs_replay {
+            self.model.needs_replay = false;
+            self.replay(cx);
+        }
+        self.schedule_report(cx);
+        cx.notify();
+    }
+
+    /// The end of the window is not the end of the room while newer rows are
+    /// left out, so rows appended there must not pull the reader down.
+    fn sync_follow_mode(&mut self, cx: &App) {
+        let follow = self.model.at_live_end() && !self.is_focused();
+        if follow == self.follows_tail {
+            return;
+        }
+        if !follow && !self.is_focused() && self.is_at_bottom() {
+            // Rows of a hidden window are never measured, so nothing tells Core
+            // that the reader rests at the end and it pages away from it. This
+            // brings the end back without claiming that anything was read.
+            self.store
+                .read(cx)
+                .bridge()
+                .return_to_live(self.model.key.clone());
+            return;
+        }
+        self.follows_tail = follow;
+        let top = self.list.logical_scroll_top();
+        self.list.set_follow_mode(if follow {
+            FollowMode::Tail
+        } else {
+            FollowMode::Normal
+        });
+        // Turning the mode on also starts following; go back to where we were.
+        if top.item_ix < self.model.items.len() {
+            self.list.scroll_to(top);
+        }
+    }
+
+    /// The rows on screen in the last frame, in order. `ListState` cannot tell:
+    /// it knows no item bounds while it rests at its end.
+    fn on_screen(&self) -> Vec<(usize, Bounds<Pixels>)> {
+        let viewport = self.list.viewport_bounds();
+        let mut rows: Vec<_> = self
+            .painted
+            .borrow()
+            .iter()
+            .filter(|(_, b)| {
+                b.bottom() > viewport.top() && b.top() < viewport.bottom() && b.size.height > px(0.)
+            })
+            .copied()
+            .collect();
+        rows.sort_by_key(|(ix, _)| *ix);
+        rows.dedup_by_key(|(ix, _)| *ix);
+        rows
+    }
+
+    /// A list resting at its end has no position of its own and would stay at
+    /// the end; pin it to the first row on screen instead.
+    fn hold_position(&self) {
+        if self.list.logical_scroll_top().item_ix < self.list.item_count() {
+            return;
+        }
+        let top = self.list.viewport_bounds().top();
+        let first = self.on_screen().first().copied();
+        if let Some((item_ix, bounds)) = first {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: (top - bounds.top()).max(px(0.)),
+            });
+        }
+    }
+
+    fn after_layout(&mut self, cx: &mut Context<Self>) {
+        if !self.model.loaded {
+            return;
+        }
+        self.page_near_edge(cx);
+        self.schedule_report(cx);
+    }
+
+    /// Asks Core for the next page once the reader is near an end of the rows.
+    fn page_near_edge(&mut self, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).bridge();
+        if self.visible.start < PREFETCH_ROWS && self.model.back == PaginationState::Idle {
+            // Marked here so one scroll gesture cannot ask twice before Core
+            // answers with its own state.
+            self.model.back = PaginationState::Paginating;
+            bridge.paginate(self.model.key.clone(), PaginationDirection::Backward);
+        }
+        // A room window moves with the viewport reports; only a focused timeline
+        // is paged forward.
+        if self.is_focused()
+            && self.visible.end + PREFETCH_ROWS > self.model.items.len()
+            && self.model.forward == PaginationState::Idle
+        {
+            self.model.forward = PaginationState::Paginating;
+            bridge.paginate(self.model.key.clone(), PaginationDirection::Forward);
+        }
+    }
+
+    /// Tells Core which rows are on screen, once the list settles. Core derives
+    /// read receipts and the display window from it.
+    fn schedule_report(&mut self, cx: &mut Context<Self>) {
+        // Not restarted by later changes: Core moves its window by these reports,
+        // so they must keep coming during a long scroll.
+        if self.report.is_some() {
+            return;
+        }
+        self.report = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(VIEWPORT_REPORT_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.report = None;
+                this.report_viewport(cx);
+            });
+        }));
+    }
+
+    fn report_viewport(&mut self, cx: &mut Context<Self>) {
+        let height = self.list.viewport_bounds().size.height;
+        if !self.model.loaded || height <= px(0.) {
+            self.unmeasured = true;
+            return;
+        }
+        // The scroll handler only runs on wheel input; appended rows and
+        // programmatic jumps are measured here.
+        let on_screen = self.on_screen();
+        let first = on_screen.first().map(|(ix, _)| *ix);
+        let last = on_screen.last().map(|(ix, _)| *ix);
+        let (Some(first), Some(last)) = (first, last) else {
+            self.unmeasured = true;
+            return;
+        };
+        self.visible = first..last + 1;
+        if std::mem::take(&mut self.page_after_report) {
+            self.page_near_edge(cx);
+        }
+        let event_id = |item: &TimelineItem| match &item.id {
+            TimelineItemId::Event { event_id } => Some(event_id.clone()),
+            _ => None,
+        };
+        let rows: Vec<&TimelineItem> = self.model.items[first..=last]
+            .iter()
+            .filter(|item| !row::is_folded(item, self.group_is_open(item)))
+            .collect();
+        let at_bottom = self.is_at_bottom();
+        let fits = first == 0 && at_bottom && self.model.back == PaginationState::EndReached;
+        let observation = TimelineViewportObservation {
+            display_window_revision: self
+                .model
+                .navigation
+                .as_ref()
+                .and_then(|n| n.display_window.as_ref())
+                .map(|w| w.revision),
+            first_visible_event_id: rows.iter().copied().find_map(event_id),
+            last_visible_event_id: rows.iter().rev().copied().find_map(event_id),
+            at_bottom,
+            bottom_arrival: match (fits, self.user_scrolled) {
+                (true, _) => TimelineBottomArrival::ContentFits,
+                (_, true) => TimelineBottomArrival::User,
+                _ => TimelineBottomArrival::Programmatic,
+            },
+            ..Default::default()
+        };
+        self.request_previews(first, last, cx);
+        if self.last_report.as_ref() != Some(&observation) {
+            self.last_report = Some(observation.clone());
+            let key = self.model.key.clone();
+            self.store.read(cx).bridge().send(|request_id| {
+                CoreCommand::Timeline(TimelineCommand::ObserveViewport {
+                    request_id,
+                    key,
+                    observation,
+                })
+            });
+        }
+        let back = self.model.back.clone();
+        // A window that is not full yet keeps loading without user input.
+        if first < PREFETCH_ROWS && back == PaginationState::Idle {
+            self.after_layout(cx);
+        }
+    }
+
+    /// Link previews are fetched for the rows on screen only.
+    fn request_previews(&mut self, first: usize, last: usize, cx: &mut Context<Self>) {
+        row::link_preview::settled(&self.model.items, &mut self.previews_requested);
+        let plan = {
+            let visible: Vec<&TimelineItem> = self.model.items[first..=last]
+                .iter()
+                .filter(|item| !row::is_folded(item, self.group_is_open(item)))
+                .collect();
+            row::link_preview::plan(&visible, &self.model.items, &self.previews_requested)
+        };
+        if plan.cancel {
+            self.previews_requested.clear();
+        }
+        let bridge = self.store.read(cx).bridge();
+        if plan.cancel {
+            let key = self.model.key.clone();
+            bridge.send(|request_id| {
+                CoreCommand::Timeline(TimelineCommand::CancelLinkPreviews { request_id, key })
+            });
+        }
+        for event_id in plan.load {
+            let key = self.model.key.clone();
+            self.previews_requested.insert(event_id.clone());
+            bridge.send(|request_id| {
+                CoreCommand::Timeline(TimelineCommand::LoadLinkPreviews {
+                    request_id,
+                    key,
+                    event_id,
+                })
+            });
+        }
+    }
+
+    fn group_is_open(&self, item: &TimelineItem) -> bool {
+        row::notice_group(item).is_some_and(|g| self.open_groups.contains(g.id))
+    }
+
+    fn is_at_bottom(&self) -> bool {
+        self.list.is_following_tail()
+            || self.list.logical_scroll_top().item_ix >= self.model.items.len()
+    }
+
+    fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = self.model.items.get(ix) else {
+            return Empty.into_any_element();
+        };
+        let previous = ix.checked_sub(1).and_then(|ix| self.model.items.get(ix));
+        let highlighted = matches!((&item.id, &self.highlighted),
+            (TimelineItemId::Event { event_id }, Some(id)) if event_id == id);
+        let first_unread = self
+            .model
+            .navigation
+            .as_ref()
+            .and_then(|n| n.first_unread_display_event_id.as_deref());
+        let unread_divider = matches!(&item.id, TimelineItemId::Event { event_id }
+            if first_unread == Some(event_id.as_str()));
+        let in_thread = matches!(self.model.key.kind, TimelineKind::Thread { .. });
+        // A reply to a thread in the room's timeline names the thread's root.
+        let root = item
+            .thread_root
+            .as_deref()
+            .filter(|_| !in_thread)
+            .and_then(|root| {
+                self.model.items.iter().find(|candidate| {
+                    matches!(&candidate.id, TimelineItemId::Event { event_id } if event_id == root)
+                })
+            })
+            .cloned();
+        let props = row::RowProps {
+            item: item.clone(),
+            previous: previous.cloned(),
+            in_thread,
+            root,
+            highlighted,
+            unread_divider,
+            group_open: self.group_is_open(item),
+            key: self.model.key.clone(),
+            view: cx.entity(),
+            store: self.store.clone(),
+            media: self.media.clone(),
+        };
+        let painted = self.painted.clone();
+        div()
+            .relative()
+            .w_full()
+            .child(row::render(props, window, cx))
+            .child(
+                canvas(
+                    move |bounds, _, _| painted.borrow_mut().push((ix, bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for TimelineView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.painted.borrow_mut().clear();
+        if std::mem::take(&mut self.unmeasured) {
+            self.schedule_report(cx);
+        }
+        if self.moved_by_bar.take() {
+            self.user_scrolled = true;
+            self.page_after_report = true;
+            self.schedule_report(cx);
+        }
+        let newer = self
+            .model
+            .navigation
+            .as_ref()
+            .map_or(0, |n| n.newer_event_count);
+        let can_jump = self.model.loaded
+            && (self.is_focused() || !self.is_at_bottom() || !self.model.at_live_end());
+        let status = |text: SharedString| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+        };
+        v_flex()
+            .id("timeline")
+            .track_focus(&self.focus)
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
+            .child(
+                list(
+                    self.list.clone(),
+                    cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx)),
+                )
+                .size_full()
+                .py_2(),
+            )
+            .vertical_scrollbar(&Scrolled {
+                list: self.list.clone(),
+                moved: self.moved_by_bar.clone(),
+            })
+            .when(
+                self.model.back == PaginationState::Paginating && self.visible.start == 0,
+                |this| {
+                    this.child(
+                        h_flex()
+                            .absolute()
+                            .top_2()
+                            .w_full()
+                            .justify_center()
+                            .child(Spinner::new().small()),
+                    )
+                },
+            )
+            .when(!self.model.loaded, |this| {
+                this.child(status(t("timeline.loading")))
+            })
+            .when(self.model.loaded && self.model.items.is_empty(), |this| {
+                this.child(status(t(match self.model.key.kind {
+                    TimelineKind::Thread { .. } => "timeline.emptyThread",
+                    _ => "timeline.emptyRoom",
+                })))
+            })
+            .when(can_jump, |this| {
+                let label = if newer > 0 {
+                    format!("{} · {newer}", t("timeline.latest"))
+                } else {
+                    t("timeline.latest").to_string()
+                };
+                this.child(
+                    div().absolute().bottom_3().right_4().occlude().child(
+                        Button::new("jump-to-latest")
+                            .small()
+                            .icon(IconName::ArrowDown)
+                            .label(label)
+                            .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx))),
+                    ),
+                )
+            })
+    }
+}

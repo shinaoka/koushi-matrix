@@ -39,6 +39,7 @@ fn legacy_sso_start_has_no_oauth_state_and_stateless_callback_authenticates() {
             Some("SSODEVICE"),
             false,
             DelegatedAuthMethod::Sso,
+            false,
         )
         .await
         .expect("legacy SSO authorization");
@@ -83,6 +84,7 @@ fn two_simultaneous_legacy_sso_tabs_complete_with_stateless_callbacks() {
             Some("SSODEVICEONE"),
             false,
             DelegatedAuthMethod::Sso,
+            false,
         )
         .await
         .expect("first legacy SSO authorization");
@@ -93,6 +95,7 @@ fn two_simultaneous_legacy_sso_tabs_complete_with_stateless_callbacks() {
             Some("SSODEVICETWO"),
             false,
             DelegatedAuthMethod::Sso,
+            false,
         )
         .await
         .expect("second legacy SSO authorization");
@@ -131,6 +134,7 @@ fn legacy_sso_callback_without_a_login_token_is_rejected() {
             Some("SSODEVICE"),
             false,
             DelegatedAuthMethod::Sso,
+            false,
         )
         .await
         .expect("legacy SSO authorization");

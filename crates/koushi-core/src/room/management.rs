@@ -214,6 +214,9 @@ fn room_setting_change_to_sdk(change: RoomSettingChange) -> MatrixRoomSettingCha
         RoomSettingChange::Name(name) => MatrixRoomSettingChange::Name(name),
         RoomSettingChange::Topic(topic) => MatrixRoomSettingChange::Topic(topic),
         RoomSettingChange::AvatarUrl(avatar_url) => MatrixRoomSettingChange::AvatarUrl(avatar_url),
+        RoomSettingChange::AvatarImage { mime_type, bytes } => {
+            MatrixRoomSettingChange::AvatarImage { mime_type, bytes }
+        }
         RoomSettingChange::JoinRule(join_rule) => {
             MatrixRoomSettingChange::JoinRule(room_join_rule_to_sdk(join_rule))
         }

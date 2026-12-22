@@ -249,6 +249,13 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             e2ee::handle_e2ee_recovery_submitted(state, flow_id, request)
         }
         AppAction::E2eeRecoverySucceeded => e2ee::handle_e2ee_recovery_succeeded(state),
+        AppAction::RecoveryKeyQuestionChanged { user_id, due } => {
+            e2ee::handle_recovery_key_question_changed(state, &user_id, due)
+        }
+        AppAction::KeptRecoveryKeyChanged {
+            user_id,
+            state: kept,
+        } => e2ee::handle_kept_recovery_key_changed(state, &user_id, kept),
         AppAction::E2eeRecoveryFailed { message } => {
             e2ee::handle_e2ee_recovery_failed(state, message)
         }
@@ -330,7 +337,8 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::ResetIdentityAuthRequired {
             request_id,
             auth_type,
-        } => e2ee::handle_reset_identity_auth_required(state, request_id, auth_type),
+            approval_url,
+        } => e2ee::handle_reset_identity_auth_required(state, request_id, auth_type, approval_url),
         AppAction::ResetIdentityAuthSubmitted { request_id } => {
             e2ee::handle_reset_identity_auth_submitted(state, request_id)
         }

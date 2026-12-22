@@ -673,6 +673,16 @@ impl AccountActor {
         }
     }
 
+    /// Ends the wait for an approval and lets go of the session it holds. Only
+    /// for a teardown or a new wait: after a mere cancellation the task still
+    /// reports whether the server approved first.
+    pub(super) async fn stop_identity_reset_approval(&mut self) {
+        if let Some((_, task)) = self.identity_reset_approval_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
     pub(super) fn spawn_identity_reset_auth_timeout(&mut self, flow_id: u64) {
         if let Some(task) = self.identity_reset_timeout_task.take() {
             task.abort();
@@ -1921,34 +1931,83 @@ impl AccountActor {
         if self.identity_reset_flow_id != Some(flow_id) {
             return;
         }
-        let result = match self.identity_reset_handle.as_ref() {
-            Some(handle) => koushi_sdk::complete_identity_reset(&session, handle, &request).await,
-            None => Err(koushi_sdk::E2eeTrustError::Sdk(
-                "identity reset auth continuation missing".to_owned(),
-            )),
+        let Some(handle) = self.identity_reset_handle.clone() else {
+            self.cancel_identity_reset_handle().await;
+            self.send_actions(vec![AppAction::ResetIdentityFailed {
+                request_id: flow_id,
+                kind: TrustOperationFailureKind::Sdk,
+            }])
+            .await;
+            return;
         };
+        // Sent twice: the first one is under way, and a reset must not be cut
+        // short between the new keys and the removal of the old backup.
+        if self
+            .identity_reset_approval_task
+            .as_ref()
+            .is_some_and(|(waiting, _)| *waiting == flow_id)
+        {
+            return;
+        }
+        // The browser approval takes as long as the user does, and the user
+        // may still cancel: the wait must not hold up this actor.
+        let tx = self.self_tx.clone();
+        self.stop_identity_reset_approval().await;
+        let task = executor::spawn(async move {
+            let result = koushi_sdk::complete_identity_reset(&session, &handle, &request).await;
+            drop(request);
+            let _ = tx
+                .send(AccountMessage::IdentityResetAuthFinished {
+                    request_id: flow_request_id,
+                    account_key,
+                    result,
+                })
+                .await;
+        });
+        self.identity_reset_approval_task = Some((flow_id, task));
+    }
 
-        drop(request);
+    pub(super) async fn handle_identity_reset_auth_finished(
+        &mut self,
+        request_id: RequestId,
+        account_key: AccountKey,
+        result: Result<(), koushi_sdk::E2eeTrustError>,
+    ) {
+        if self.active_account_key().as_ref() != Some(&account_key) {
+            return;
+        }
+        let current = self.identity_reset_flow_id == Some(request_id.sequence);
+        let succeeded = result.is_ok();
+        if current {
+            let (actions, events) = match result {
+                Ok(()) => {
+                    self.clear_identity_reset_handle_after_completion();
+                    project_reset_identity_completed(request_id, account_key)
+                }
+                Err(error) => {
+                    self.cancel_identity_reset_handle().await;
+                    project_reset_identity_error(request_id, account_key, error)
+                }
+            };
+            self.send_actions(actions).await;
+            for event in events {
+                self.emit(event);
+            }
+        }
+        // A cancellation can lose the race against the server's approval, so
+        // what the server holds now is looked up even after one.
+        if succeeded {
+            self.follow_identity_reset();
+        }
+    }
 
-        match result {
-            Ok(()) => {
-                self.clear_identity_reset_handle_after_completion();
-                let (actions, events) =
-                    project_reset_identity_completed(flow_request_id, account_key);
-                self.send_actions(actions).await;
-                for event in events {
-                    self.emit(event);
-                }
-            }
-            Err(error) => {
-                self.cancel_identity_reset_handle().await;
-                let (actions, events) =
-                    project_reset_identity_error(flow_request_id, account_key, error);
-                self.send_actions(actions).await;
-                for event in events {
-                    self.emit(event);
-                }
-            }
+    /// After a reset the backup is gone and this device is the first one of
+    /// the new identity: both facts are read back instead of assumed.
+    pub(super) fn follow_identity_reset(&mut self) {
+        if self.session_promoted {
+            self.start_secure_backup_inspection();
+        } else {
+            self.request_authoritative_trust_recheck();
         }
     }
 }

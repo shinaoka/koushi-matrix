@@ -118,5 +118,6 @@ pub(super) fn recovery_gate() -> VerificationGateState {
         methods: vec![VerificationMethodCapability::RecoveryKey],
         account_kind: VerificationAccountKind::ExistingIdentity,
         failure: None,
+        backed_up_keys: None,
     }
 }

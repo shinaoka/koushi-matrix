@@ -220,14 +220,15 @@ pub async fn set_invite_scope(
 ) -> Result<FrontendCommandSettlement, String> {
     let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
     let expected_room_id = room_id.clone();
-    submit_invite_workflow_command(
+    // Boxed for the stack budget (#1554).
+    Box::pin(submit_invite_workflow_command(
         state.inner(),
         account_tab_id.as_deref(),
         request_id,
         build_set_invite_scope_command(request_id, room_id, scope),
         Some(expected_room_id),
         "invite scope update",
-    )
+    ))
     .await
 }
 
@@ -240,14 +241,15 @@ pub async fn select_invite_target(
 ) -> Result<FrontendCommandSettlement, String> {
     let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
     let expected_room_id = room_id.clone();
-    submit_invite_workflow_command(
+    // Boxed for the stack budget (#1554).
+    Box::pin(submit_invite_workflow_command(
         state.inner(),
         account_tab_id.as_deref(),
         request_id,
         build_select_invite_target_command(request_id, room_id, user_id),
         Some(expected_room_id),
         "invite target selection",
-    )
+    ))
     .await
 }
 
@@ -258,14 +260,15 @@ pub async fn remove_invite_target(
     state: State<'_, CoreRuntimeState>,
 ) -> Result<FrontendCommandSettlement, String> {
     let request_id = next_request_id_for(state.inner(), account_tab_id.as_deref()).await?;
-    submit_invite_workflow_command(
+    // Boxed for the stack budget (#1554).
+    Box::pin(submit_invite_workflow_command(
         state.inner(),
         account_tab_id.as_deref(),
         request_id,
         build_remove_invite_target_command(request_id, user_id),
         None,
         "invite target removal",
-    )
+    ))
     .await
 }
 

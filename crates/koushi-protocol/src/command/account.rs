@@ -508,6 +508,36 @@ impl fmt::Debug for ContactSecurityRequest {
     }
 }
 
+/// A step in asking the user where the recovery key is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveryKeyQuestionStep {
+    /// Say in state whether a question is due. The first check starts the count.
+    Check,
+    /// The user has the key.
+    Answered,
+    /// The key is new, so all questions are ahead again.
+    StartOver,
+}
+
+/// What to do with the recovery key kept on this computer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KeptRecoveryKeyOperation {
+    /// Say in state whether one is kept.
+    Inspect,
+    /// Keep the key that `reveal_request_id` revealed; before its confirmation.
+    KeepRevealed {
+        reveal_request_id: u64,
+    },
+    /// `SubmitRecovery` (or, once signed in, `RecoverSecureBackup`) that keeps
+    /// the key if it is the right one.
+    RecoverAndKeep {
+        request: RecoveryRequest,
+    },
+    /// The same with the kept key.
+    RecoverWithKept,
+    Forget,
+}
+
 // LoginRequest and RecoveryRequest redact their own Debug in
 // koushi-state (username, password, device name, recovery secret).
 #[expect(
@@ -525,6 +555,13 @@ pub enum AccountCommand {
         /// The user's bounded chosen delegated method (#1267). Core maps this
         /// choice plus validated discovery onto the SDK start selection.
         method: koushi_state::DelegatedAuthMethod,
+        /// Where the browser returns to. Each desktop app registers a scheme of
+        /// its own, so that two of them on one computer never receive each
+        /// other's callback.
+        redirect_uri: String,
+        /// Start with the server's page for a new account. Only for servers
+        /// whose discovery reports `can_create_account`.
+        create_account: bool,
         /// Optional device display name chosen by the person signing in (#2158).
         /// When `None` (or blank), Core keeps the platform default.
         device_display_name: Option<String>,
@@ -684,6 +721,17 @@ pub enum AccountCommand {
         request_id: RequestId,
         reveal_request_id: u64,
     },
+    /// The recovery key in this computer's credential store. A client that
+    /// never sends this leaves the store alone.
+    KeptRecoveryKey {
+        request_id: RequestId,
+        operation: KeptRecoveryKeyOperation,
+    },
+    /// The client decides when to check; without it nobody is asked.
+    RecoveryKeyQuestion {
+        request_id: RequestId,
+        step: RecoveryKeyQuestionStep,
+    },
     ProbeLocalEncryptionHealth {
         request_id: RequestId,
     },
@@ -784,6 +832,10 @@ pub enum AccountCommand {
         request_id: RequestId,
         request: SetAvatarRequest,
     },
+    /// Take the own avatar off the account.
+    RemoveAvatar {
+        request_id: RequestId,
+    },
     DownloadAvatarThumbnail {
         request_id: RequestId,
         mxc_uri: String,
@@ -846,6 +898,7 @@ impl fmt::Debug for AccountCommand {
             Self::StartOidcLogin {
                 request_id,
                 method,
+                create_account,
                 device_display_name,
                 ..
             } => formatter
@@ -853,6 +906,7 @@ impl fmt::Debug for AccountCommand {
                 .field("request_id", request_id)
                 .field("homeserver", &"Homeserver(..)")
                 .field("method", method)
+                .field("create_account", create_account)
                 .field(
                     "device_display_name",
                     &device_display_name.as_ref().map(|_| "DeviceName(..)"),
@@ -1074,6 +1128,19 @@ impl fmt::Debug for AccountCommand {
                 .field("request_id", request_id)
                 .field("reveal_request_id", reveal_request_id)
                 .finish(),
+            Self::KeptRecoveryKey {
+                request_id,
+                operation,
+            } => formatter
+                .debug_struct("KeptRecoveryKey")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .finish(),
+            Self::RecoveryKeyQuestion { request_id, step } => formatter
+                .debug_struct("RecoveryKeyQuestion")
+                .field("request_id", request_id)
+                .field("step", step)
+                .finish(),
             Self::ProbeLocalEncryptionHealth { request_id } => formatter
                 .debug_struct("ProbeLocalEncryptionHealth")
                 .field("request_id", request_id)
@@ -1234,6 +1301,10 @@ impl fmt::Debug for AccountCommand {
                 .field("request_id", request_id)
                 .field("user_id", &"UserId(..)")
                 .field("alias", &"LocalUserAlias(..)")
+                .finish(),
+            Self::RemoveAvatar { request_id } => formatter
+                .debug_struct("RemoveAvatar")
+                .field("request_id", request_id)
                 .finish(),
             Self::SetAvatar {
                 request_id,

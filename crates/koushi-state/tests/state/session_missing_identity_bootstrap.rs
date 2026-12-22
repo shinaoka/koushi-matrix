@@ -18,6 +18,7 @@ fn bootstrap() -> VerificationGateState {
         account_kind: VerificationAccountKind::NewIdentity,
         methods: vec![VerificationMethodCapability::Bootstrap],
         failure: None,
+        backed_up_keys: None,
     }
 }
 

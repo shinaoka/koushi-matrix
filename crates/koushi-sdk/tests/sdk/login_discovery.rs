@@ -338,6 +338,7 @@ fn sso_completion_keeps_the_pre_auth_persistent_store_and_requested_device() {
             Some("SSODEVICE"),
             false,
             koushi_state::DelegatedAuthMethod::Sso,
+            false,
         )
         .await
         .expect("persistent SSO authorization");

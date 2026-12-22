@@ -691,25 +691,6 @@ impl ActivityProjection {
         Vec::new()
     }
 
-    pub(super) fn event_at_or_after(&self, room_id: &str, timestamp_ms: u64) -> Option<String> {
-        let mut rows = self
-            .effective_rows()
-            .into_values()
-            .filter(|row| row.room_id == room_id)
-            .collect::<Vec<_>>();
-        rows.sort_by(|left, right| {
-            left.timestamp_ms
-                .cmp(&right.timestamp_ms)
-                .then_with(|| left.event_id.cmp(&right.event_id))
-        });
-
-        rows.iter()
-            .find(|row| row.timestamp_ms >= timestamp_ms)
-            .or_else(|| rows.last())
-            .filter(|row| row.kind == ActivityRowKind::Event)
-            .and_then(|row| row.event_id.clone())
-    }
-
     /// Current room-unread placeholders by room with their newest activity
     /// timestamp, or `None` when Activity is not open.
     pub(super) fn resolution_candidates(state: &AppState) -> Option<BTreeMap<String, u64>> {

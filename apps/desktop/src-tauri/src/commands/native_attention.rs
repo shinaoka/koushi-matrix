@@ -256,62 +256,15 @@ async fn dispatch_native_attention_sound(
 }
 
 async fn dispatch_native_attention_sound_with_lock(
-    mut connection: koushi_core::CoreConnection,
+    connection: koushi_core::CoreConnection,
     backend: &impl NativeAttentionSoundBackend,
     lock: &tokio::sync::Mutex<()>,
 ) -> (
     NativeAttentionSoundOutcome,
     Option<NativeAttentionDispatchId>,
 ) {
-    let Ok(_guard) = lock.try_lock() else {
-        return (NativeAttentionSoundOutcome::Skipped, None);
-    };
-    let start_request = connection.next_request_id();
-    let dispatch_id =
-        NativeAttentionDispatchId::new(start_request.connection_id.0, start_request.sequence);
-    if connection
-        .command(CoreCommand::App(AppCommand::StartNativeAttentionDispatch {
-            request_id: start_request,
-            dispatch_id,
-        }))
+    koushi_core::attention_delivery::dispatch_attention_sound(connection, || backend.play(), lock)
         .await
-        .is_err()
-    {
-        return (NativeAttentionSoundOutcome::Failed, None);
-    }
-    let admitted = koushi_core::executor::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if let CoreEvent::NativeAttention(
-                koushi_protocol::NativeAttentionEvent::DispatchAdmission {
-                    dispatch_id: observed,
-                    accepted,
-                },
-            ) = connection.recv_event().await.ok()?
-                && observed == dispatch_id
-            {
-                return Some(accepted);
-            }
-        }
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(false);
-    if !admitted {
-        return (NativeAttentionSoundOutcome::Skipped, Some(dispatch_id));
-    }
-    let outcome = backend.play().await;
-    let settle_request = connection.next_request_id();
-    let _ = connection
-        .command(CoreCommand::App(
-            AppCommand::SettleNativeAttentionDispatch {
-                request_id: settle_request,
-                dispatch_id,
-                outcome,
-            },
-        ))
-        .await;
-    (outcome, Some(dispatch_id))
 }
 
 #[cfg(target_os = "macos")]

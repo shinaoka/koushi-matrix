@@ -28,6 +28,7 @@ const NAVIGATION_INFO: &[u8] = b"koushi-desktop:navigation";
 const ROOM_PREFERENCES_INFO: &[u8] = b"koushi-desktop:room-preferences";
 const ROOM_ACTIVITY_INFO: &[u8] = b"koushi-desktop:room-activity";
 const OWN_SESSION_CHECK_INFO: &[u8] = b"koushi-desktop:own-session-check";
+const RECOVERY_KEY_QUESTION_INFO: &[u8] = b"koushi-desktop:recovery-key-question";
 const ACCOUNT_SETTINGS_INFO: &[u8] = b"koushi-desktop:account-settings";
 const READ_STATE_OUTBOX_INFO: &[u8] = b"koushi-desktop:read-state-outbox";
 const SEARCH_PROGRESS_INFO: &[u8] = b"koushi-desktop:search-progress";
@@ -39,6 +40,9 @@ const LOCAL_STORE_MIGRATION_ACCOUNT_NAME: &str = "koushi-desktop:local-store-mig
 const NOTIFICATION_SINK_SECRET_PREFIX: &str = "koushi-desktop:notification-sink-secret:v1:";
 const NOTIFICATION_SINK_SECRET_ID_MAX_BYTES: usize = 64;
 const NOTIFICATION_SINK_SECRET_MAX_BYTES: usize = 512;
+const KEPT_RECOVERY_KEY_PREFIX: &str = "koushi-desktop:recovery-key:v1:";
+/// Windows stores at most 2560 bytes, as UTF-16.
+const KEPT_RECOVERY_KEY_MAX_BYTES: usize = 1024;
 const GIF_PROVIDER_API_KEY_PREFIX: &str = "koushi-desktop:gif-provider-api-key:v1:";
 const GIF_PROVIDER_SECRET_ID_MAX_BYTES: usize = 64;
 const GIF_PROVIDER_API_KEY_MAX_BYTES: usize = 512;
@@ -83,6 +87,8 @@ pub enum LocalSecretError {
     InvalidNotificationSinkSecretId,
     #[error("invalid notification sink secret")]
     InvalidNotificationSinkSecret,
+    #[error("recovery key to keep is empty or too long")]
+    InvalidKeptRecoveryKey,
     #[error("invalid GIF provider secret id")]
     InvalidGifProviderSecretId,
     #[error("invalid GIF provider API key")]
@@ -697,6 +703,23 @@ impl fmt::Debug for OwnSessionCheckKey {
     }
 }
 
+/// When the user is next asked where the recovery key is.
+pub struct RecoveryKeyQuestionKey {
+    key: Zeroizing<[u8; LOCAL_UNLOCK_SECRET_LEN]>,
+}
+
+impl RecoveryKeyQuestionKey {
+    pub fn as_bytes(&self) -> &[u8; LOCAL_UNLOCK_SECRET_LEN] {
+        &self.key
+    }
+}
+
+impl fmt::Debug for RecoveryKeyQuestionKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RecoveryKeyQuestionKey(..)")
+    }
+}
+
 pub struct ReadStateOutboxKey {
     key: Zeroizing<[u8; LOCAL_UNLOCK_SECRET_LEN]>,
 }
@@ -959,6 +982,14 @@ impl LocalUnlockSecret {
         }
     }
 
+    pub fn derive_recovery_key_question_key(&self) -> RecoveryKeyQuestionKey {
+        RecoveryKeyQuestionKey {
+            key: self
+                .derive_key(RECOVERY_KEY_QUESTION_INFO)
+                .expect("32-byte HKDF output length is valid"),
+        }
+    }
+
     pub fn derive_own_session_check_key(&self) -> OwnSessionCheckKey {
         OwnSessionCheckKey {
             key: self
@@ -1081,6 +1112,46 @@ impl NotificationSinkSecret {
 impl fmt::Debug for NotificationSinkSecret {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("NotificationSinkSecret(<redacted>)")
+    }
+}
+
+/// Names the credential entry of one account's kept recovery key. The Matrix ID
+/// is hashed, so the store's own list does not show it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeptRecoveryKeyId(String);
+
+impl KeptRecoveryKeyId {
+    pub fn for_user(user_id: &str) -> Self {
+        Self(format!("{:x}", Sha256::digest(user_id.as_bytes())))
+    }
+
+    pub fn account_name(&self) -> String {
+        format!("{KEPT_RECOVERY_KEY_PREFIX}{}", self.0)
+    }
+}
+
+/// A recovery key or security phrase the user chose to keep on this computer.
+/// Zeroized on drop, redacted in `Debug`, neither `Serialize` nor `Display`.
+#[derive(Clone)]
+pub struct KeptRecoveryKey(Zeroizing<String>);
+
+impl KeptRecoveryKey {
+    pub fn new(value: impl Into<String>) -> Result<Self, LocalSecretError> {
+        let value = Zeroizing::new(value.into());
+        if value.is_empty() || value.len() > KEPT_RECOVERY_KEY_MAX_BYTES {
+            return Err(LocalSecretError::InvalidKeptRecoveryKey);
+        }
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Debug for KeptRecoveryKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("KeptRecoveryKey(<redacted>)")
     }
 }
 
@@ -1349,6 +1420,25 @@ impl<B: CredentialBackend> CredentialStore<B> {
         &self,
         id: &NotificationSinkSecretId,
     ) -> Result<(), LocalSecretError> {
+        self.delete_raw(&id.account_name())
+    }
+
+    pub fn save_recovery_key(
+        &self,
+        id: &KeptRecoveryKeyId,
+        key: &KeptRecoveryKey,
+    ) -> Result<(), LocalSecretError> {
+        self.save_raw(&id.account_name(), key.as_str())
+    }
+
+    pub fn load_recovery_key(
+        &self,
+        id: &KeptRecoveryKeyId,
+    ) -> Result<KeptRecoveryKey, LocalSecretError> {
+        KeptRecoveryKey::new(self.load_raw(&id.account_name())?)
+    }
+
+    pub fn delete_recovery_key(&self, id: &KeptRecoveryKeyId) -> Result<(), LocalSecretError> {
         self.delete_raw(&id.account_name())
     }
 

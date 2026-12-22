@@ -1,0 +1,433 @@
+//! Search history: how the crawler that indexes old messages runs (this
+//! device, in App settings) and what it indexes and where it stands (the
+//! account, in Account settings). Core owns every value and the progress.
+
+use gpui_kit::{
+    component::{ActiveTheme as _, Sizable as _, button::Button, h_flex, v_flex},
+    prelude::FluentBuilder as _,
+    *,
+};
+use koushi_gpui_bridge::{
+    protocol::{AppCommand, CoreCommand, SearchCommand},
+    state::{
+        SearchCrawlerFailureKind, SearchCrawlerRoomState, SearchCrawlerSettings,
+        SearchCrawlerSpeed, SettingsPatch,
+    },
+};
+
+use super::{Scope, ui};
+use crate::{
+    i18n::{t, tf},
+    store::Store,
+};
+
+const SPEEDS: [(SearchCrawlerSpeed, &str); 3] = [
+    (
+        SearchCrawlerSpeed::Standard,
+        "settings.searchHistorySpeedStandard",
+    ),
+    (SearchCrawlerSpeed::Fast, "settings.searchHistorySpeedFast"),
+    (SearchCrawlerSpeed::Slow, "settings.searchHistorySpeedSlow"),
+];
+
+/// Counts of rooms per state, for the one-line summary.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(crate) struct Summary {
+    pub running: usize,
+    pub queued: usize,
+    pub completed: usize,
+    pub failed: usize,
+}
+
+pub(crate) fn summarize<'a>(states: impl Iterator<Item = &'a SearchCrawlerRoomState>) -> Summary {
+    let mut summary = Summary::default();
+    for state in states {
+        match state {
+            SearchCrawlerRoomState::Running { .. } => summary.running += 1,
+            SearchCrawlerRoomState::Queued => summary.queued += 1,
+            SearchCrawlerRoomState::Completed { .. } => summary.completed += 1,
+            SearchCrawlerRoomState::Failed { .. } => summary.failed += 1,
+            SearchCrawlerRoomState::Idle => {}
+        }
+    }
+    summary
+}
+
+/// Running rooms first, then queued, idle, failed and done; the shipped order.
+fn rank(state: &SearchCrawlerRoomState) -> u8 {
+    match state {
+        SearchCrawlerRoomState::Running { .. } => 0,
+        SearchCrawlerRoomState::Queued => 1,
+        SearchCrawlerRoomState::Idle => 2,
+        SearchCrawlerRoomState::Failed { .. } => 3,
+        SearchCrawlerRoomState::Completed { .. } => 4,
+    }
+}
+
+fn state_text(state: &SearchCrawlerRoomState) -> SharedString {
+    match state {
+        SearchCrawlerRoomState::Idle => t("settings.searchHistoryRoomIdle"),
+        SearchCrawlerRoomState::Queued => t("settings.searchHistoryRoomQueued"),
+        SearchCrawlerRoomState::Running { processed, indexed } => tf(
+            "settings.searchHistoryRoomRunning",
+            &[
+                ("processed", &processed.to_string()),
+                ("indexed", &indexed.to_string()),
+            ],
+        ),
+        SearchCrawlerRoomState::Completed { indexed } => tf(
+            "settings.searchHistoryRoomCompleted",
+            &[("indexed", &indexed.to_string())],
+        ),
+        // The shipped client shows the failure kind as a bare token too.
+        SearchCrawlerRoomState::Failed { kind } => {
+            let kind = match kind {
+                SearchCrawlerFailureKind::RoomNotFound => "roomNotFound",
+                SearchCrawlerFailureKind::Sdk => "sdk",
+                SearchCrawlerFailureKind::Decryption => "decryption",
+                SearchCrawlerFailureKind::IndexUnavailable => "indexUnavailable",
+            };
+            format!("{} ({kind})", t("settings.searchHistoryRoomFailed")).into()
+        }
+    }
+}
+
+pub struct SearchPage {
+    store: Entity<Store>,
+    scope: Scope,
+    _observe: Subscription,
+}
+
+impl SearchPage {
+    pub fn new(store: Entity<Store>, scope: Scope, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&store, |_, _, cx| cx.notify());
+        Self {
+            store,
+            scope,
+            _observe: observe,
+        }
+    }
+
+    fn crawler(&self, cx: &App) -> SearchCrawlerSettings {
+        self.store
+            .read(cx)
+            .state()
+            .settings
+            .values
+            .search_crawler
+            .clone()
+    }
+
+    fn save(&self, next: SearchCrawlerSettings, cx: &mut App) {
+        ui::update_settings(
+            &self.store,
+            cx,
+            SettingsPatch {
+                search_crawler: Some(next),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn rebuild(&self, window: &mut Window, cx: &mut App) {
+        let store = self.store.clone();
+        ui::confirm(
+            window,
+            cx,
+            t("settings.searchHistoryRebuild"),
+            t("settings.searchHistoryRebuildConfirm"),
+            t("settings.searchHistoryRebuild"),
+            move |_, cx| {
+                ui::send(
+                    &store,
+                    cx,
+                    t("settings.searchHistoryRebuild"),
+                    |request_id| CoreCommand::App(AppCommand::RebuildSearchIndex { request_id }),
+                );
+            },
+        );
+    }
+
+    fn crawl(&self, room_id: String, start: bool, cx: &mut App) {
+        let settings = self.crawler(cx);
+        ui::send(
+            &self.store,
+            cx,
+            t(if start {
+                "settings.searchHistoryStartRoom"
+            } else {
+                "settings.searchHistoryStopRoom"
+            }),
+            move |request_id| {
+                CoreCommand::Search(if start {
+                    SearchCommand::StartHistoryCrawl {
+                        request_id,
+                        room_id,
+                        settings,
+                    }
+                } else {
+                    SearchCommand::StopHistoryCrawl {
+                        request_id,
+                        room_id,
+                    }
+                })
+            },
+        );
+    }
+}
+
+impl Render for SearchPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.store.read(cx).state().clone();
+        let settings = self.crawler(cx);
+        let summary = summarize(state.search_crawler.rooms.values());
+        let summary_text = tf(
+            "settings.searchHistoryActivitySummary",
+            &[
+                ("running", &summary.running.to_string()),
+                ("queued", &summary.queued.to_string()),
+                ("completed", &summary.completed.to_string()),
+                ("failed", &summary.failed.to_string()),
+            ],
+        );
+        let paused = settings.speed == SearchCrawlerSpeed::Paused;
+        let speed = SPEEDS.iter().position(|(s, _)| *s == settings.speed);
+        let this = cx.entity();
+        let toggle = |id: &'static str,
+                      label: &'static str,
+                      checked: bool,
+                      change: fn(&mut SearchCrawlerSettings, bool),
+                      cx: &App| {
+            let this = this.clone();
+            ui::switch_row(
+                id,
+                t(label),
+                None,
+                checked,
+                move |value, _, cx| {
+                    this.update(cx, |this, cx| {
+                        let mut next = this.crawler(cx);
+                        change(&mut next, value);
+                        this.save(next, cx);
+                    })
+                },
+                cx,
+            )
+        };
+
+        let mut rooms: Vec<_> = state
+            .search_crawler
+            .rooms
+            .iter()
+            .map(|(room_id, room)| {
+                // The room's own label comes from Core; an unknown room says so.
+                let label = state
+                    .rooms
+                    .iter()
+                    .find(|r| &r.room_id == room_id)
+                    .map(|r| r.display_label.clone())
+                    .unwrap_or_else(|| t("settings.searchHistoryRoomUnknown").to_string());
+                (room_id.clone(), label, room.clone())
+            })
+            .collect();
+        rooms.sort_by(|a, b| (rank(&a.2), &a.1).cmp(&(rank(&b.2), &b.1)));
+
+        let mut page = v_flex().gap_5();
+        if self.scope == Scope::App {
+            let speeds = cx.entity();
+            page = page.child(
+                ui::section(t("settings.searchHistory"), cx)
+                    .child(ui::field_name(t("settings.searchHistorySpeed"), cx))
+                    .child(ui::segmented(
+                        "crawler-speed",
+                        SPEEDS.iter().enumerate().map(|(index, (_, id))| {
+                            if Some(index) == speed {
+                                SharedString::from(format!(
+                                    "{} · {}",
+                                    t(id),
+                                    t("settings.searchHistorySpeedCurrent")
+                                ))
+                            } else {
+                                t(id)
+                            }
+                        }),
+                        speed,
+                        move |index, _, cx| {
+                            speeds.update(cx, |this, cx| {
+                                let mut next = this.crawler(cx);
+                                next.speed = SPEEDS[index].0;
+                                this.save(next, cx);
+                            })
+                        },
+                        cx,
+                    ))
+                    .child(ui::field_name(t("settings.searchHistoryBudget"), cx))
+                    .child(
+                        Button::new("crawler-pause")
+                            .outline()
+                            .w_full()
+                            .label(t(if paused {
+                                "settings.searchHistoryResume"
+                            } else {
+                                "settings.searchHistoryPause"
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut next = this.crawler(cx);
+                                next.speed = if paused {
+                                    SearchCrawlerSpeed::Standard
+                                } else {
+                                    SearchCrawlerSpeed::Paused
+                                };
+                                this.save(next, cx);
+                            })),
+                    )
+                    .child(crate::ui::muted(
+                        t("settings.searchHistoryBudgetDescription"),
+                        cx,
+                    ))
+                    .child(crate::ui::muted(summary_text, cx)),
+            );
+        } else {
+            let progress = tf(
+                if paused {
+                    "settings.searchHistoryPausedProgress"
+                } else {
+                    "settings.searchHistoryIndexingProgress"
+                },
+                &[
+                    ("completed", &summary.completed.to_string()),
+                    ("total", &rooms.len().to_string()),
+                ],
+            );
+            page = page
+                .child(
+                    ui::section(t("settings.searchHistory"), cx)
+                        .child(ui::field_name(t("settings.searchHistoryCrawler"), cx))
+                        .child(
+                            h_flex().w_full().child(
+                                Button::new("rebuild-index")
+                                    .w_full()
+                                    .outline()
+                                    .text_color(cx.theme().danger)
+                                    .label(t("settings.searchHistoryRebuild"))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.rebuild(window, cx)),
+                                    ),
+                            ),
+                        ),
+                )
+                .child(
+                    ui::section(t("settings.searchHistoryActivity"), cx)
+                        .gap_2()
+                        .child(crate::ui::muted(progress, cx))
+                        .child(crate::ui::muted(summary_text, cx))
+                        .child(crate::ui::muted(
+                            t("settings.searchHistoryActivityHint"),
+                            cx,
+                        )),
+                )
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .child(toggle(
+                            "crawler-captions",
+                            "settings.searchHistoryIncludeCaptions",
+                            settings.include_media_captions,
+                            |s, v| s.include_media_captions = v,
+                            cx,
+                        ))
+                        .child(toggle(
+                            "crawler-filenames",
+                            "settings.searchHistoryIncludeFilenames",
+                            settings.include_filenames,
+                            |s, v| s.include_filenames = v,
+                            cx,
+                        )),
+                )
+                .when(!rooms.is_empty(), |this| {
+                    let rows = rooms
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ix, (room_id, label, room))| {
+                            let running = matches!(
+                                room,
+                                SearchCrawlerRoomState::Running { .. }
+                                    | SearchCrawlerRoomState::Queued
+                            );
+                            let reindex = matches!(room, SearchCrawlerRoomState::Completed { .. });
+                            let action = if running {
+                                "settings.searchHistoryStopRoom"
+                            } else if reindex {
+                                "settings.searchHistoryReindexRoom"
+                            } else {
+                                "settings.searchHistoryStartRoom"
+                            };
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(div().text_sm().truncate().child(label.clone()))
+                                        .child(crate::ui::muted(state_text(&room), cx)),
+                                )
+                                .child(
+                                    Button::new(("crawl-room", ix))
+                                        .small()
+                                        .outline()
+                                        .label(t(action))
+                                        .tooltip(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.crawl(room_id.clone(), !running, cx)
+                                        })),
+                                )
+                        });
+                    this.child(
+                        ui::section(t("settings.searchHistoryRoomStatus"), cx)
+                            .gap_2()
+                            .children(rows),
+                    )
+                });
+        }
+        page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn rooms_are_counted_by_state() {
+        let states = [
+            SearchCrawlerRoomState::Idle,
+            SearchCrawlerRoomState::Queued,
+            SearchCrawlerRoomState::Running {
+                processed: 3,
+                indexed: 1,
+            },
+            SearchCrawlerRoomState::Completed { indexed: 9 },
+            SearchCrawlerRoomState::Completed { indexed: 2 },
+        ];
+        assert_eq!(
+            summarize(states.iter()),
+            Summary {
+                running: 1,
+                queued: 1,
+                completed: 2,
+                failed: 0
+            }
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn a_running_room_sorts_before_a_finished_one() {
+        assert!(
+            rank(&SearchCrawlerRoomState::Running {
+                processed: 0,
+                indexed: 0
+            }) < rank(&SearchCrawlerRoomState::Completed { indexed: 0 })
+        );
+    }
+}

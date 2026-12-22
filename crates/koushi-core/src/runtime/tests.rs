@@ -2437,6 +2437,8 @@ fn oidc_authorization_start_keeps_the_discovered_methods() {
             request_id,
             homeserver: "https://matrix.example.org".to_owned(),
             method: koushi_state::DelegatedAuthMethod::OAuth,
+            redirect_uri: "com.github.shinaoka.koushi-matrix:/auth/callback".to_owned(),
+            create_account: false,
             device_display_name: None,
         }),
         None
@@ -2533,6 +2535,7 @@ fn device_cleanup_commands_are_admitted_from_the_provisional_gate() {
             methods: vec![],
             account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
             failure: Some(koushi_state::VerificationGateFailureKind::Sdk),
+            backed_up_keys: None,
         },
     };
 
@@ -2656,6 +2659,7 @@ fn trust_discovery_retry_is_admitted_only_in_retryable_gate_states() {
         methods: vec![],
         account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
         failure: Some(koushi_state::VerificationGateFailureKind::Network),
+        backed_up_keys: None,
     };
     assert!(is_verification_gate_command(
         &command,
@@ -2703,6 +2707,7 @@ fn local_data_reset_is_admitted_through_the_verification_gate() {
         methods: vec![],
         account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
         failure: Some(koushi_state::VerificationGateFailureKind::Sdk),
+        backed_up_keys: None,
     };
 
     assert!(is_verification_gate_command(
@@ -2736,6 +2741,126 @@ fn local_data_reset_is_admitted_through_the_verification_gate() {
 }
 
 #[test]
+fn a_reset_and_its_key_import_are_admitted_only_at_the_gate_of_an_existing_identity() {
+    let request_id = RequestId {
+        connection_id: RuntimeConnectionId(1),
+        sequence: 80,
+    };
+    let commands = [
+        AccountCommand::ResetIdentity { request_id },
+        AccountCommand::ImportMigratedRoomKeys { request_id },
+        AccountCommand::SubmitIdentityResetAuth {
+            request_id,
+            flow_id: 80,
+            request: koushi_state::IdentityResetAuthRequest::OAuthApproved,
+        },
+        AccountCommand::CancelIdentityReset {
+            request_id,
+            flow_id: 80,
+        },
+    ];
+    let info = SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@me:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+    };
+    for command in commands.map(CoreCommand::Account) {
+        for (account_kind, admitted) in [
+            (
+                koushi_state::VerificationAccountKind::ExistingIdentity,
+                true,
+            ),
+            (koushi_state::VerificationAccountKind::NewIdentity, false),
+            (koushi_state::VerificationAccountKind::Unknown, false),
+        ] {
+            let session = SessionState::AwaitingVerification {
+                info: info.clone(),
+                gate: koushi_state::VerificationGateState {
+                    methods: vec![],
+                    account_kind,
+                    failure: None,
+                    backed_up_keys: None,
+                },
+            };
+            assert_eq!(
+                is_verification_gate_command(&command, &session),
+                admitted,
+                "{account_kind:?}"
+            );
+        }
+        assert!(!is_verification_gate_command(
+            &command,
+            &SessionState::SignedOut
+        ));
+    }
+}
+
+#[test]
+fn a_kept_recovery_key_is_used_at_the_gate_and_kept_while_it_is_revealed() {
+    use koushi_protocol::command::{KeptRecoveryKeyOperation as Kept, RecoveryKeyQuestionStep};
+    let request_id = RequestId {
+        connection_id: RuntimeConnectionId(1),
+        sequence: 81,
+    };
+    let info = SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@me:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+    };
+    let gate = koushi_state::VerificationGateState {
+        methods: vec![],
+        account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
+        failure: None,
+        backed_up_keys: None,
+    };
+    let verifying = SessionState::AwaitingVerification {
+        info: info.clone(),
+        gate: gate.clone(),
+    };
+    let revealed = SessionState::AwaitingBootstrapConfirmation {
+        info,
+        gate,
+        flow_id: 1,
+    };
+    let request = koushi_state::RecoveryRequest {
+        secret: koushi_state::AuthSecret::new("synthetic key"),
+    };
+    for (operation, while_verifying, while_revealed) in [
+        (Kept::Inspect, true, false),
+        (Kept::RecoverAndKeep { request }, true, false),
+        (Kept::RecoverWithKept, true, false),
+        (
+            Kept::KeepRevealed {
+                reveal_request_id: 1,
+            },
+            false,
+            true,
+        ),
+        (Kept::Forget, true, true),
+    ] {
+        let command = CoreCommand::Account(AccountCommand::KeptRecoveryKey {
+            request_id,
+            operation,
+        });
+        assert!(!format!("{command:?}").contains("synthetic key"));
+        assert_eq!(
+            [&verifying, &revealed, &SessionState::SignedOut]
+                .map(|session| is_verification_gate_command(&command, session)),
+            [while_verifying, while_revealed, false],
+            "{command:?}"
+        );
+    }
+    // Nobody is asked before there is a session.
+    let question = CoreCommand::Account(AccountCommand::RecoveryKeyQuestion {
+        request_id,
+        step: RecoveryKeyQuestionStep::Check,
+    });
+    assert!(!is_verification_gate_command(&question, &verifying));
+}
+
+#[test]
 fn device_cleanup_is_not_admitted_while_verification_owns_the_gate() {
     let command = CoreCommand::Account(AccountCommand::StartDeviceCleanup {
         request_id: RequestId {
@@ -2753,6 +2878,7 @@ fn device_cleanup_is_not_admitted_while_verification_owns_the_gate() {
         methods: vec![koushi_state::VerificationMethodCapability::RecoveryKey],
         account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
         failure: Some(koushi_state::VerificationGateFailureKind::Sdk),
+        backed_up_keys: None,
     };
 
     assert!(is_verification_gate_command(

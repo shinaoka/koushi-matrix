@@ -29,6 +29,7 @@ mod image_packs;
 pub(crate) use image_packs::download_image_pack_thumbnail;
 #[cfg(test)]
 mod image_packs_tests;
+mod kept_recovery_key;
 mod local_data_cleanup;
 mod own_sessions;
 mod profile;
@@ -36,6 +37,7 @@ pub(crate) use profile::download_avatar_thumbnail;
 #[cfg(test)]
 mod profile_tests;
 mod recovery_backup;
+mod recovery_key_question;
 mod routing;
 mod runtime_children;
 mod saved_messages;

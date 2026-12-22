@@ -2,10 +2,10 @@ use crate::{
     effect::{AppEffect, UiEvent},
     state::{
         AppState, AuthFailureKind, CrossSigningStatus, DeviceCleanupOfferReason,
-        DeviceCleanupState, IdentityResetState, KeyBackupStatus, KeyUploadHealth, ProvisionalPhase,
-        QrLoginState, RoomKeyExportState, RoomKeyImportState, SasEmoji,
-        SecureBackupPassphraseChangeState, SecureBackupSetupState, SessionState, SyncState,
-        TrustOperationFailureKind, VerificationAccountKind, VerificationCancelReason,
+        DeviceCleanupState, IdentityResetState, KeptRecoveryKeyState, KeyBackupStatus,
+        KeyUploadHealth, ProvisionalPhase, QrLoginState, RoomKeyExportState, RoomKeyImportState,
+        SasEmoji, SecureBackupPassphraseChangeState, SecureBackupSetupState, SessionState,
+        SyncState, TrustOperationFailureKind, VerificationAccountKind, VerificationCancelReason,
         VerificationFlowState, VerificationGateFailureKind, VerificationGateState,
         VerificationMethod, VerificationMethodCapability, VerificationTarget,
     },
@@ -34,6 +34,7 @@ fn recovery_gate(
             .collect(),
         account_kind: VerificationAccountKind::ExistingIdentity,
         failure,
+        backed_up_keys: None,
     }
 }
 
@@ -87,6 +88,42 @@ pub(crate) fn handle_gate_sas_presented(
     }
     *sas_emojis = emojis;
     vec![AppEffect::EmitUiEvent(UiEvent::SessionChanged)]
+}
+
+pub(crate) fn handle_recovery_key_question_changed(
+    state: &mut AppState,
+    user_id: &str,
+    due: Option<u8>,
+) -> Vec<AppEffect> {
+    let keys = &mut state.e2ee_trust.key_management;
+    if state
+        .session
+        .account_info()
+        .is_none_or(|info| info.user_id != user_id)
+        || keys.recovery_key_question == due
+    {
+        return Vec::new();
+    }
+    keys.recovery_key_question = due;
+    vec![AppEffect::EmitUiEvent(UiEvent::E2eeTrustChanged)]
+}
+
+pub(crate) fn handle_kept_recovery_key_changed(
+    state: &mut AppState,
+    user_id: &str,
+    kept: KeptRecoveryKeyState,
+) -> Vec<AppEffect> {
+    // The answer of an account that was left meanwhile.
+    if state
+        .session
+        .account_info()
+        .is_none_or(|info| info.user_id != user_id)
+        || state.e2ee_trust.key_management.kept_recovery_key == kept
+    {
+        return Vec::new();
+    }
+    state.e2ee_trust.key_management.kept_recovery_key = kept;
+    vec![AppEffect::EmitUiEvent(UiEvent::E2eeTrustChanged)]
 }
 
 pub(crate) fn handle_e2ee_recovery_submitted(
@@ -635,7 +672,7 @@ pub(crate) fn handle_reset_identity_requested(
     state: &mut AppState,
     request_id: u64,
 ) -> Vec<AppEffect> {
-    if !is_session_ready(state)
+    if !(is_session_ready(state) || state.session.is_existing_identity_gate())
         || matches!(
             state.e2ee_trust.identity_reset,
             IdentityResetState::Resetting { .. } | IdentityResetState::AwaitingAuth { .. }
@@ -655,6 +692,7 @@ pub(crate) fn handle_reset_identity_auth_required(
     state: &mut AppState,
     request_id: u64,
     auth_type: crate::state::IdentityResetAuthType,
+    approval_url: Option<String>,
 ) -> Vec<AppEffect> {
     if state.e2ee_trust.identity_reset != (IdentityResetState::Resetting { request_id }) {
         return Vec::new();
@@ -663,6 +701,7 @@ pub(crate) fn handle_reset_identity_auth_required(
     state.e2ee_trust.identity_reset = IdentityResetState::AwaitingAuth {
         request_id,
         auth_type,
+        approval_url,
     };
     vec![AppEffect::EmitUiEvent(UiEvent::E2eeTrustChanged)]
 }
@@ -786,7 +825,8 @@ pub(crate) fn handle_room_key_import_requested(
     state: &mut AppState,
     request_id: u64,
 ) -> Vec<AppEffect> {
-    if !is_session_ready(state)
+    // At the gate of an existing identity, keys come in before a reset.
+    if !(is_session_ready(state) || state.session.is_existing_identity_gate())
         || matches!(
             state.e2ee_trust.key_management.room_key_import,
             RoomKeyImportState::Importing { .. }

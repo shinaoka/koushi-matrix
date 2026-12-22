@@ -516,6 +516,7 @@ async fn recovery_proof_success_waits_for_verified_trust_before_promotion() {
         .expect("release recovery download");
     handle
         .send(AccountMessage::RecoveryFinished {
+            kept: None,
             generation: 2,
             flow_id,
             request_id,
@@ -623,6 +624,7 @@ async fn recovery_trust_settlement_timeout_returns_to_recovery_failure() {
         .await;
     handle
         .send(AccountMessage::RecoveryFinished {
+            kept: None,
             generation: 2,
             flow_id,
             request_id,
@@ -688,6 +690,7 @@ async fn invalid_recovery_terminal_stays_gated_without_normal_runtime() {
         .await;
     handle
         .send(AccountMessage::RecoveryFinished {
+            kept: None,
             generation: 2,
             flow_id,
             request_id,
@@ -755,6 +758,7 @@ async fn recovery_cancel_is_processed_while_task_is_pending_and_stale_result_is_
     assert!(
         handle
             .send(AccountMessage::RecoveryFinished {
+                kept: None,
                 generation: 0,
                 flow_id,
                 request_id: incoming_verification_request_id(flow_id),
@@ -1259,12 +1263,14 @@ fn identity_reset_sdk_results_project_actions_and_typed_events() {
         request_id,
         account_key,
         koushi_state::IdentityResetAuthType::Uiaa,
+        None,
     );
     assert_eq!(
         actions,
         vec![AppAction::ResetIdentityAuthRequired {
             request_id: request_id.sequence,
             auth_type: koushi_state::IdentityResetAuthType::Uiaa,
+            approval_url: None,
         }]
     );
     assert!(matches!(

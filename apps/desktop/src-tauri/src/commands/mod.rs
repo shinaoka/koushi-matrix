@@ -25,7 +25,7 @@ use koushi_core::{
 };
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, record};
 use koushi_protocol::{
-    AccountCommand, AccountKey, AppCommand, CoreCommand, CoreEvent, CoreFailure, CreateRoomOptions,
+    AccountCommand, AccountKey, AppCommand, CoreCommand, CoreFailure, CreateRoomOptions,
     IntentNoOpReason, MediaDownloadSelection, PaginationDirection, RequestId, RoomCommand,
     RoomKeyExportRequest, RoomKeyImportRequest, SearchCommand, SearchScope,
     SecureBackupPassphraseChangeRequest, SecureBackupSetupRequest, SetAvatarRequest, SyncCommand,

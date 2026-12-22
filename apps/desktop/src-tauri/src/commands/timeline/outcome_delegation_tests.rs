@@ -1,5 +1,5 @@
 use super::*;
-use koushi_protocol::TimelineEvent;
+use koushi_protocol::{TimelineEvent, event::CoreEvent};
 
 fn ready_state(room_id: &str) -> koushi_state::AppState {
     let mut state = koushi_state::AppState {

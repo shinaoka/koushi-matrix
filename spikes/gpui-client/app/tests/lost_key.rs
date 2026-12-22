@@ -1,0 +1,331 @@
+//! Signing in without the recovery key: what is asked, what is said before
+//! anything is given up, and where a failure leads. Core's states are played.
+
+extern crate gpui_kit as gpui;
+
+use std::sync::Arc;
+
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Context, Entity, TestAppContext, VisualTestContext, Window, component::Root,
+};
+use koushi_gpui_bridge::{
+    Bridge, BridgeMsg,
+    migration::Staged,
+    protocol::{RequestId, RuntimeConnectionId},
+    state::{
+        AppState, IdentityResetAuthType, IdentityResetState, KeptRecoveryKeyState,
+        RoomKeyImportState, SecureBackupGateState, SessionAuthenticationMethod, SessionInfo,
+        SessionState, TrustOperationFailureKind, VerificationAccountKind,
+        VerificationGateFailureKind, VerificationGateState, VerificationMethod,
+        VerificationMethodCapability,
+    },
+};
+use koushi_gpui_client::{session::SessionView, store::Store};
+
+const PAGE: &str = "https://account.example.invalid/reset";
+
+struct Play<'a> {
+    view: Entity<SessionView>,
+    states: UnboundedSender<BridgeMsg>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl Play<'_> {
+    fn show(&mut self, state: AppState) {
+        self.states
+            .unbounded_send(BridgeMsg::State(Arc::new(state)))
+            .unwrap();
+        self.draw();
+    }
+
+    fn draw(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn click(&mut self, id: &'static str) {
+        self.cx.update(|window, cx| window.click(id, cx));
+        self.draw();
+    }
+
+    fn view(
+        &mut self,
+        update: impl FnOnce(&mut SessionView, &mut Window, &mut Context<SessionView>),
+    ) {
+        let view = self.view.clone();
+        self.cx
+            .update(|window, cx| view.update(cx, |view, cx| update(view, window, cx)));
+        self.draw();
+    }
+
+    fn has(&mut self, id: &'static str) -> bool {
+        self.cx.update(|window, _| window.try_find(id).is_some())
+    }
+
+    /// Plays Core's answer to the reset just asked for, whose number only the
+    /// screen knows.
+    fn answer(&mut self, state: &AppState, answer: impl Fn(u64) -> IdentityResetState) {
+        for request_id in 0..50 {
+            let mut state = state.clone();
+            state.e2ee_trust.identity_reset = answer(request_id);
+            self.show(state);
+        }
+    }
+}
+
+fn play<'a>(cx: &'a mut TestAppContext, tag: &str, first: AppState) -> Play<'a> {
+    cx.update(gpui_kit::init);
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-lost-{tag}-{}", std::process::id()));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let (states, msgs) = unbounded();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let mut shown = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| SessionView::new(store, None, window, cx));
+        shown = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let mut play = Play {
+        view: shown.unwrap(),
+        states,
+        cx,
+    };
+    play.show(first);
+    play
+}
+
+fn info() -> SessionInfo {
+    SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@member:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: SessionAuthenticationMethod::Unknown,
+    }
+}
+
+fn gate(backed_up_keys: Option<u64>) -> VerificationGateState {
+    VerificationGateState {
+        methods: vec![
+            VerificationMethodCapability::ExistingDeviceSas,
+            VerificationMethodCapability::RecoveryKey,
+        ],
+        account_kind: VerificationAccountKind::ExistingIdentity,
+        failure: None,
+        backed_up_keys,
+    }
+}
+
+fn at_gate(gate: VerificationGateState) -> AppState {
+    AppState {
+        session: SessionState::AwaitingVerification { info: info(), gate },
+        ..AppState::default()
+    }
+}
+
+#[gpui::test]
+fn a_beginner_gets_a_new_key_in_two_steps(cx: &mut TestAppContext) {
+    let state = at_gate(gate(Some(0)));
+    let mut play = play(cx, "beginner", state.clone());
+    assert!(play.has("recover"));
+    play.click("no-key");
+    play.click("nothing-to-keep");
+    // Nothing is at stake, so nothing alarming is said.
+    assert!(play.has("start-over") && !play.has("keys-at-stake"));
+    play.click("start-over");
+    assert!(!play.has("start-over"));
+
+    let awaiting = |request_id| IdentityResetState::AwaitingAuth {
+        request_id,
+        auth_type: IdentityResetAuthType::OAuth,
+        approval_url: Some(PAGE.into()),
+    };
+    play.answer(&state, awaiting);
+    assert_eq!(play.cx.opened_url(), None, "the user opens the page");
+    play.click("approve");
+    assert_eq!(play.cx.opened_url().as_deref(), Some(PAGE));
+    play.answer(&state, |request_id| IdentityResetState::Resetting {
+        request_id,
+    });
+    assert!(play.has("approve") && play.has("cancel-start-over"));
+
+    // Too late: the user is told, and can try again from there.
+    play.answer(&state, |request_id| IdentityResetState::Failed {
+        request_id,
+        kind: TrustOperationFailureKind::Timeout,
+    });
+    assert!(play.has("session-problem") && play.has("start-over"));
+}
+
+#[gpui::test]
+fn cancelling_is_no_failure(cx: &mut TestAppContext) {
+    let state = at_gate(gate(Some(0)));
+    let mut play = play(cx, "cancel", state.clone());
+    play.click("no-key");
+    play.click("nothing-to-keep");
+    play.click("start-over");
+    play.answer(&state, |request_id| IdentityResetState::Failed {
+        request_id,
+        kind: TrustOperationFailureKind::Cancelled,
+    });
+    assert!(play.has("start-over") && !play.has("session-problem"));
+    play.click("lost-key-back");
+    play.click("lost-key-back");
+    assert!(play.has("recover"));
+}
+
+#[gpui::test]
+fn keys_on_the_server_are_mentioned_before_they_are_deleted(cx: &mut TestAppContext) {
+    // Not knowing is not the same as nothing.
+    for (tag, held) in [("held", Some(12)), ("unknown", None)] {
+        let mut play = play(cx, tag, at_gate(gate(held)));
+        play.click("no-key");
+        play.click("keep-messages");
+        // Another app could save them, so that is asked first.
+        assert!(!play.has("start-over"));
+        play.click("no-other-app");
+        assert!(play.has("start-over") && play.has("keys-at-stake"));
+    }
+}
+
+#[gpui::test]
+fn an_account_without_a_key_is_not_asked_for_one(cx: &mut TestAppContext) {
+    let mut gate = gate(Some(0));
+    gate.methods.clear();
+    gate.failure = Some(VerificationGateFailureKind::NoProofMethod);
+    let mut play = play(cx, "keyless", at_gate(gate));
+    assert!(!play.has("recover") && !play.has("session-problem"));
+    assert!(play.has("no-key"));
+}
+
+#[gpui::test]
+fn a_silent_device_leads_back_to_the_key(cx: &mut TestAppContext) {
+    let verifying = |gate| AppState {
+        session: SessionState::Verifying {
+            info: info(),
+            gate,
+            method: VerificationMethod::ExistingDeviceSas,
+            flow_id: 3,
+            sas_emojis: Vec::new(),
+        },
+        ..AppState::default()
+    };
+    let failed = |failure| {
+        let mut gate = gate(None);
+        gate.failure = Some(failure);
+        at_gate(gate)
+    };
+    let mut play = play(cx, "device", at_gate(gate(None)));
+    play.click("verify-other-device");
+    play.show(verifying(gate(None)));
+    assert!(play.has("use-key"));
+    play.show(failed(VerificationGateFailureKind::Timeout));
+    assert!(play.has("recover") && play.has("session-problem"));
+    assert!(!play.has("start-over"), "a failure never offers the reset");
+
+    // The user changed their mind: nothing went wrong.
+    play.click("verify-other-device");
+    play.show(verifying(gate(None)));
+    play.click("use-key");
+    play.show(failed(VerificationGateFailureKind::Cancelled));
+    assert!(play.has("recover") && !play.has("session-problem"));
+
+    // Other emoji are a warning of their own.
+    play.click("verify-other-device");
+    play.show(verifying(gate(None)));
+    play.show(failed(VerificationGateFailureKind::Mismatch));
+    assert!(!play.has("recover") && play.has("use-key"));
+    play.click("use-key");
+    assert!(play.has("recover") && !play.has("session-problem"));
+}
+
+#[gpui::test]
+fn a_signed_in_account_that_owes_a_key_makes_it_here(cx: &mut TestAppContext) {
+    let owing = |secure_backup_gate| AppState {
+        session: SessionState::Ready(info()),
+        secure_backup_gate,
+        ..AppState::default()
+    };
+    let mut play = play(cx, "owing", owing(SecureBackupGateState::SetupRequired));
+    assert!(play.has("bootstrap"));
+    play.show(owing(SecureBackupGateState::RecoveryKeyDeliveryRequired));
+    assert!(play.has("bootstrap"));
+    play.show(owing(SecureBackupGateState::ExistingBackupNeedsRecovery {
+        failure: None,
+    }));
+    assert!(play.has("recover") && play.has("no-key"));
+}
+
+#[gpui::test]
+fn element_on_this_computer_is_offered_first(cx: &mut TestAppContext) {
+    let state = at_gate(gate(Some(12)));
+    let mut play = play(cx, "element", state.clone());
+    play.view(|view, _, _| view.element_found());
+    play.click("no-key");
+    assert!(play.has("take-element-keys") && !play.has("nothing-to-keep"));
+
+    // This build may not touch another app, so asking fails, and says so.
+    play.click("take-element-keys");
+    assert!(play.has("session-problem") && play.has("take-element-keys"));
+
+    // Element answers, and Core stores what it handed over.
+    play.view(|view, window, cx| view.waiting_for_element(window, cx));
+    assert!(!play.has("take-element-keys"));
+    let request = RequestId {
+        connection_id: RuntimeConnectionId(1),
+        sequence: 7,
+    };
+    play.view(|view, window, cx| {
+        let staged = Staged {
+            request,
+            keys: 15,
+            rooms: 2,
+        };
+        view.element_answered(Ok(staged), window, cx)
+    });
+    let mut stored = state.clone();
+    stored.e2ee_trust.key_management.room_key_import = RoomKeyImportState::Imported {
+        request_id: 7,
+        imported_count: 15,
+        total_count: 15,
+    };
+    play.show(stored);
+    // What Element did not have is lost, so the server's keys still count.
+    assert!(play.has("start-over") && play.has("element-keys-taken") && play.has("keys-at-stake"));
+}
+
+#[gpui::test]
+fn without_element_the_question_comes_first(cx: &mut TestAppContext) {
+    let mut play = play(cx, "no-element", at_gate(gate(Some(12))));
+    play.click("no-key");
+    assert!(play.has("nothing-to-keep") && !play.has("take-element-keys"));
+}
+
+#[gpui::test]
+fn a_saved_key_file_fills_the_field(cx: &mut TestAppContext) {
+    let mut play = play(cx, "key-file", at_gate(gate(None)));
+    let file = std::env::temp_dir().join(format!("koushi-gpui-key-{}.txt", std::process::id()));
+    std::fs::write(&file, "EsTb 0000 0000 synthetic\r\n").unwrap();
+    play.view(|view, window, cx| view.key_file_chosen(&file, window, cx));
+    assert!(!play.has("session-problem"));
+
+    for other in ["", "one line\nanother line\n", &"x".repeat(5000)] {
+        std::fs::write(&file, other).unwrap();
+        play.view(|view, window, cx| view.key_file_chosen(&file, window, cx));
+        assert!(play.has("session-problem"));
+    }
+    std::fs::remove_file(file).unwrap();
+}
+
+#[gpui::test]
+fn a_kept_key_is_offered_where_there_is_one(cx: &mut TestAppContext) {
+    let mut state = at_gate(gate(None));
+    let mut play = play(cx, "kept", state.clone());
+    assert!(!play.has("use-kept-key") && play.has("keep-key-here"));
+    state.e2ee_trust.key_management.kept_recovery_key = KeptRecoveryKeyState::Kept;
+    play.show(state);
+    // Another key can still be entered.
+    assert!(play.has("use-kept-key") && play.has("recover"));
+}

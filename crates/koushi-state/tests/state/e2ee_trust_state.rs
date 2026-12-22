@@ -669,6 +669,7 @@ fn identity_reset_auth_required_is_rust_owned_and_request_correlated() {
             AppAction::ResetIdentityAuthRequired {
                 request_id: 999,
                 auth_type: IdentityResetAuthType::Uiaa,
+                approval_url: None,
             },
         )
         .is_empty()
@@ -690,6 +691,7 @@ fn identity_reset_auth_required_is_rust_owned_and_request_correlated() {
             AppAction::ResetIdentityAuthRequired {
                 request_id: 999,
                 auth_type: IdentityResetAuthType::OAuth,
+                approval_url: None,
             },
         )
         .is_empty()
@@ -705,6 +707,7 @@ fn identity_reset_auth_required_is_rust_owned_and_request_correlated() {
             AppAction::ResetIdentityAuthRequired {
                 request_id: 24,
                 auth_type: IdentityResetAuthType::Uiaa,
+                approval_url: None,
             },
         ),
         vec![AppEffect::EmitUiEvent(UiEvent::E2eeTrustChanged)]
@@ -714,6 +717,7 @@ fn identity_reset_auth_required_is_rust_owned_and_request_correlated() {
         IdentityResetState::AwaitingAuth {
             request_id: 24,
             auth_type: IdentityResetAuthType::Uiaa,
+            approval_url: None,
         }
     );
 
@@ -732,6 +736,7 @@ fn identity_reset_auth_required_is_rust_owned_and_request_correlated() {
         IdentityResetState::AwaitingAuth {
             request_id: 24,
             auth_type: IdentityResetAuthType::Uiaa,
+            approval_url: None,
         }
     );
 
@@ -779,6 +784,7 @@ fn identity_reset_auth_submission_returns_to_resetting_only_for_matching_flow() 
         AppAction::ResetIdentityAuthRequired {
             request_id: 24,
             auth_type: IdentityResetAuthType::OAuth,
+            approval_url: None,
         },
     );
 
@@ -794,6 +800,7 @@ fn identity_reset_auth_submission_returns_to_resetting_only_for_matching_flow() 
         IdentityResetState::AwaitingAuth {
             request_id: 24,
             auth_type: IdentityResetAuthType::OAuth,
+            approval_url: None,
         }
     );
 
@@ -823,6 +830,7 @@ fn identity_reset_awaiting_auth_has_cancel_and_timeout_exits() {
         AppAction::ResetIdentityAuthRequired {
             request_id: 24,
             auth_type: IdentityResetAuthType::Uiaa,
+            approval_url: None,
         },
     );
 
@@ -838,6 +846,7 @@ fn identity_reset_awaiting_auth_has_cancel_and_timeout_exits() {
         IdentityResetState::AwaitingAuth {
             request_id: 24,
             auth_type: IdentityResetAuthType::Uiaa,
+            approval_url: None,
         }
     );
 
@@ -871,6 +880,7 @@ fn identity_reset_awaiting_auth_has_cancel_and_timeout_exits() {
         AppAction::ResetIdentityAuthRequired {
             request_id: 25,
             auth_type: IdentityResetAuthType::OAuth,
+            approval_url: None,
         },
     );
 
@@ -939,4 +949,34 @@ fn e2ee_trust_state_is_cleared_when_session_views_are_cleared() {
 
     assert_eq!(state.e2ee_trust, E2eeTrustState::default());
     assert!(effects.contains(&AppEffect::EmitUiEvent(UiEvent::E2eeTrustChanged)));
+}
+
+#[test]
+fn what_is_known_of_a_recovery_key_belongs_to_the_account_on_show() {
+    use koushi_state::KeptRecoveryKeyState;
+    let answers = |user_id: &str| {
+        [
+            AppAction::KeptRecoveryKeyChanged {
+                user_id: user_id.to_owned(),
+                state: KeptRecoveryKeyState::Kept,
+            },
+            AppAction::RecoveryKeyQuestionChanged {
+                user_id: user_id.to_owned(),
+                due: Some(1),
+            },
+        ]
+    };
+    let changed = vec![AppEffect::EmitUiEvent(UiEvent::E2eeTrustChanged)];
+    let mut state = ready_state();
+    for answer in answers("@bob:example.invalid") {
+        assert_eq!(reduce(&mut state, answer), vec![]);
+    }
+    assert_eq!(state, ready_state());
+    for answer in answers("@alice:example.invalid") {
+        assert_eq!(reduce(&mut state, answer.clone()), changed);
+        assert_eq!(reduce(&mut state, answer), vec![], "said once");
+    }
+    let keys = &state.e2ee_trust.key_management;
+    assert_eq!(keys.kept_recovery_key, KeptRecoveryKeyState::Kept);
+    assert_eq!(keys.recovery_key_question, Some(1));
 }

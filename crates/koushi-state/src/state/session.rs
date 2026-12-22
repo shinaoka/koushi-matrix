@@ -57,6 +57,32 @@ pub enum SessionState {
     LoggingOut,
 }
 
+impl SessionState {
+    /// The account this session belongs to, from the moment its identity is
+    /// known until it is signed out.
+    pub fn account_info(&self) -> Option<&SessionInfo> {
+        match self {
+            Self::Ready(info)
+            | Self::Provisional { info, .. }
+            | Self::AwaitingVerification { info, .. }
+            | Self::Verifying { info, .. }
+            | Self::AwaitingBootstrapConfirmation { info, .. }
+            | Self::Rejecting { info, .. }
+            | Self::Locked(info)
+            | Self::CapabilityBlocked { info, .. }
+            | Self::SwitchingAccount { info } => Some(info),
+            _ => None,
+        }
+    }
+
+    /// The sign-in gate of an account that already has an identity: the only
+    /// gate at which the user may reset that identity.
+    pub fn is_existing_identity_gate(&self) -> bool {
+        matches!(self, Self::AwaitingVerification { gate, .. }
+            if gate.account_kind == VerificationAccountKind::ExistingIdentity)
+    }
+}
+
 // #1985: `Authenticating` carries the homeserver the reader typed, and every
 // other variant carries `SessionInfo`, which redacts itself.
 impl fmt::Debug for SessionState {
@@ -177,6 +203,10 @@ pub struct VerificationGateState {
     pub account_kind: VerificationAccountKind,
     #[serde(default, rename = "failureKind")]
     pub failure: Option<VerificationGateFailureKind>,
+    /// Message keys in the account's backup on the server: what an identity
+    /// reset would delete. `None` when the server did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backed_up_keys: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -654,6 +684,9 @@ impl std::fmt::Debug for AccountManagementUrl {
 #[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DelegatedAuthLinks {
     pub registration_url: Option<String>,
+    /// The OAuth sign-in can start with creating an account.
+    #[serde(default)]
+    pub can_create_account: bool,
 }
 
 /// Redact the URL values from Debug: they cross the snapshot/browser boundary
@@ -666,6 +699,7 @@ impl std::fmt::Debug for DelegatedAuthLinks {
                 "registration_url",
                 &self.registration_url.as_deref().map(|_| "Url(..)"),
             )
+            .field("can_create_account", &self.can_create_account)
             .finish()
     }
 }

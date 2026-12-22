@@ -1,0 +1,358 @@
+//! The actions that appear at a row's top right while the pointer is on it.
+
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
+        button::{Button, ButtonVariant, ButtonVariants as _},
+        h_flex,
+        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+        popover::{Popover, PopoverState},
+        v_flex,
+    },
+    *,
+};
+use koushi_gpui_bridge::protocol::{TimelineCommand, TimelineItem, TimelineItemId};
+
+use super::{
+    Env, RowEvent, RowUi,
+    actions::{self, icon},
+};
+use crate::{
+    emoji_picker::{PickedEmoji, emoji_picker},
+    i18n::{t, tf},
+};
+
+/// The entries of the "…" menu: what the bar does not offer as a button.
+fn menu_plan(item: &TimelineItem, env: &Env, cx: &App) -> actions::MenuPlan {
+    let mut plan = actions::plan(item, &env.room_id(), env.store.read(cx).state());
+    plan.edit = false;
+    plan.pin = None;
+    plan.delete = false;
+    plan
+}
+
+pub fn render(
+    item: &TimelineItem,
+    id: &str,
+    in_thread: bool,
+    notice: bool,
+    ui: &Entity<RowUi>,
+    env: &Env,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let TimelineItemId::Event { event_id } = &item.id else {
+        return Empty.into_any_element();
+    };
+    let button = |suffix: &str| {
+        Button::new(SharedString::from(format!("{id}:{suffix}")))
+            .ghost()
+            .xsmall()
+    };
+    // The shipped bar: top right of the row, half above it.
+    // A notice line has no bar: its few controls sit after the sentence.
+    let mut bar = if notice {
+        h_flex().gap(px(2.)).ml(px(8.)).self_center()
+    } else {
+        h_flex()
+            .absolute()
+            .top(px(-10.))
+            .right(px(8.))
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_sm()
+    };
+    let full = actions::plan(item, &env.room_id(), env.store.read(cx).state());
+
+    if item.can_react {
+        let quick = koushi_gpui_bridge::state::resolve_quick_reactions_profile(
+            &env.store.read(cx).state().settings.values,
+        )
+        .reactions;
+        let change_ui = ui.clone();
+        let open = ui.read(cx).more_open;
+        let picks = {
+            let (env, item, ui, id) = (env.clone(), item.clone(), ui.clone(), id.to_owned());
+            move |_: &mut PopoverState, _: &mut Window, cx: &mut Context<PopoverState>| {
+                let popover = cx.entity();
+                let react = {
+                    let (env, item, ui, popover) =
+                        (env.clone(), item.clone(), ui.clone(), popover.clone());
+                    move |key: String, window: &mut Window, cx: &mut App| {
+                        env.toggle_reaction(&item, &key, cx);
+                        ui.update(cx, |ui, cx| {
+                            ui.more_open = false;
+                            cx.notify();
+                        });
+                        popover.update(cx, |state, cx| state.dismiss(window, cx));
+                    }
+                };
+                let quick_row =
+                    h_flex()
+                        .gap(px(2.))
+                        .p(px(4.))
+                        .children(quick.iter().map(|emoji| {
+                            let (emoji, react) = (emoji.clone(), react.clone());
+                            Button::new(SharedString::from(format!("{id}:quick:{emoji}")))
+                                .ghost()
+                                .xsmall()
+                                .label(emoji.clone())
+                                .tooltip(tf("timeline.reactionOption", &[("emoji", &emoji)]))
+                                .on_click(move |_, window, cx| react(emoji.clone(), window, cx))
+                        }));
+                let picker = emoji_picker(
+                    SharedString::from(format!("{id}:picker")),
+                    env.store.clone(),
+                    move |picked, window, cx| {
+                        let key = match picked {
+                            PickedEmoji::Unicode(text) => text,
+                            // A custom emoji reacts with its content URI.
+                            PickedEmoji::Custom { mxc_uri, .. } => mxc_uri,
+                        };
+                        react(key, window, cx);
+                    },
+                );
+                v_flex().child(quick_row).child(picker)
+            }
+        };
+        bar = bar.child(
+            Popover::new(SharedString::from(format!("{id}:more")))
+                .anchor(Anchor::TopRight)
+                .open(open)
+                .on_open_change(move |open, _, cx| {
+                    let open = *open;
+                    change_ui.update(cx, |ui, cx| {
+                        ui.more_open = open;
+                        cx.notify();
+                    });
+                })
+                .trigger(
+                    button("more")
+                        .icon(icon("face-slightly-smiling-plus"))
+                        .tooltip(t("timeline.addReaction")),
+                )
+                .content(picks),
+        );
+    }
+    if item.actions.can_reply && !notice {
+        let (view, item) = (env.view.clone(), item.clone());
+        bar = bar.child(
+            button("reply")
+                .icon(icon("reply"))
+                .tooltip(t("timeline.replyToMessage"))
+                .on_click(move |_, _, cx| {
+                    let item = item.clone();
+                    view.update(cx, |_, cx| cx.emit(RowEvent::Reply(item)));
+                }),
+        );
+    }
+    if !in_thread && !notice {
+        let (view, root) = (
+            env.view.clone(),
+            item.thread_root.clone().unwrap_or_else(|| event_id.clone()),
+        );
+        bar = bar.child(
+            button("thread")
+                .icon(icon("message-circle"))
+                .tooltip(t("timeline.replyInThread"))
+                .on_click(move |_, _, cx| {
+                    let root_event_id = root.clone();
+                    view.update(cx, |_, cx| cx.emit(RowEvent::OpenThread { root_event_id }));
+                }),
+        );
+    }
+    if full.edit && !notice {
+        let (view, item) = (env.view.clone(), item.clone());
+        bar = bar.child(
+            button("edit")
+                .icon(icon("pen-line"))
+                .tooltip(t("timeline.editMessage"))
+                .on_click(move |_, _, cx| {
+                    let item = item.clone();
+                    view.update(cx, |_, cx| cx.emit(RowEvent::Edit(item)));
+                }),
+        );
+    }
+    if let Some(pinned) = full.pin {
+        let (env, event_id) = (env.clone(), event_id.clone());
+        bar = bar.child(
+            button("pin")
+                .icon(icon(if pinned { "pin-off" } else { "pin" }))
+                .tooltip(t(if pinned {
+                    "timeline.unpinMessage"
+                } else {
+                    "timeline.pinMessage"
+                }))
+                .on_click(move |_, _, cx| env.toggle_pin(&event_id, pinned, cx)),
+        );
+    }
+
+    // Whether there is a menu at all is decided now; what is in it, when it opens.
+    if !menu_plan(item, env, cx).is_empty() {
+        let (menu_ui, env, item, event_id) =
+            (ui.clone(), env.clone(), item.clone(), event_id.clone());
+        bar = bar.child(
+            button("menu")
+                .icon(IconName::Ellipsis)
+                .tooltip(t("timeline.messageActions"))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                    let plan = menu_plan(&item, &env, cx);
+                    build_menu(menu, plan, &env, &item, &event_id)
+                })
+                .on_open_change(move |open, _, cx| {
+                    let open = *open;
+                    menu_ui.update(cx, |ui, cx| {
+                        ui.menu_open = open;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    if full.delete && !notice {
+        let (env, event_id) = (env.clone(), event_id.clone());
+        bar = bar.child(
+            button("delete")
+                .icon(icon("trash"))
+                .tooltip(t("timeline.redactMessage"))
+                .on_click(move |_, window, cx| confirm_delete(&env, &event_id, window, cx)),
+        );
+    }
+    bar.into_any_element()
+}
+
+fn build_menu(
+    mut menu: PopupMenu,
+    plan: actions::MenuPlan,
+    env: &Env,
+    item: &TimelineItem,
+    event_id: &str,
+) -> PopupMenu {
+    menu = menu.min_w(px(180.));
+    if let Some(text) = plan.copy_text {
+        menu = menu.item(
+            PopupMenuItem::new(t("timeline.copyMessage"))
+                .icon(icon("copy"))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                }),
+        );
+    }
+    if let Some(link) = plan.copy_link {
+        menu = menu.item(
+            PopupMenuItem::new(t("timeline.copyPermalink"))
+                .icon(icon("link"))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))
+                }),
+        );
+    }
+    if plan.forward {
+        let (env, event_id) = (env.clone(), event_id.to_owned());
+        menu = menu.item(
+            PopupMenuItem::new(t("timeline.forwardMessage"))
+                .icon(icon("forward"))
+                .on_click(move |_, window, cx| actions::open_forward(&env, &event_id, window, cx)),
+        );
+    }
+    if let Some(pinned) = plan.pin {
+        let (env, event_id) = (env.clone(), event_id.to_owned());
+        menu = menu.item(
+            PopupMenuItem::new(t(if pinned {
+                "timeline.unpinMessage"
+            } else {
+                "timeline.pinMessage"
+            }))
+            .icon(icon(if pinned { "pin-off" } else { "pin" }))
+            .on_click(move |_, _, cx| env.toggle_pin(&event_id, pinned, cx)),
+        );
+    }
+    if let Some(saved) = plan.save {
+        let (env, event_id) = (env.clone(), event_id.to_owned());
+        menu = menu.item(
+            PopupMenuItem::new(t(if saved {
+                "savedMessages.unsaveAction"
+            } else {
+                "savedMessages.saveAction"
+            }))
+            .icon(icon(if saved { "bookmark-minus" } else { "bookmark" }))
+            .on_click(move |_, _, cx| env.toggle_saved(&event_id, saved, cx)),
+        );
+    }
+    if plan.request_keys {
+        let (env, event_id) = (env.clone(), event_id.to_owned());
+        menu = menu.item(
+            PopupMenuItem::new(t("timeline.requestRoomKey"))
+                .icon(icon("key-round"))
+                .on_click(move |_, _, cx| env.request_keys(&event_id, cx)),
+        );
+    }
+    if plan.edit {
+        let (env, item) = (env.clone(), item.clone());
+        menu = menu.item(
+            PopupMenuItem::new(t("timeline.editMessage"))
+                .icon(IconName::Replace)
+                .on_click(move |_, _, cx| {
+                    let item = item.clone();
+                    env.view.update(cx, |_, cx| cx.emit(RowEvent::Edit(item)));
+                }),
+        );
+    }
+    if plan.view_source {
+        let (env, event_id) = (env.clone(), event_id.to_owned());
+        menu = menu.item(
+            PopupMenuItem::new(t("timeline.viewSource"))
+                .icon(icon("code"))
+                .on_click(move |_, window, cx| actions::open_source(&env, &event_id, window, cx)),
+        );
+    }
+    if plan.report || plan.delete {
+        menu = menu.separator();
+    }
+    if plan.report {
+        let (env, event_id) = (env.clone(), event_id.to_owned());
+        menu = menu.item(
+            PopupMenuItem::new(t("action.report"))
+                .icon(icon("flag"))
+                .danger()
+                .on_click(move |_, window, cx| actions::open_report(&env, &event_id, window, cx)),
+        );
+    }
+    if plan.delete {
+        let (env, event_id) = (env.clone(), event_id.to_owned());
+        menu = menu.item(
+            PopupMenuItem::new(t("timeline.redactMessage"))
+                .icon(IconName::Delete)
+                .danger()
+                .on_click(move |_, window, cx| confirm_delete(&env, &event_id, window, cx)),
+        );
+    }
+    menu
+}
+
+fn confirm_delete(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
+    let (env, event_id) = (env.clone(), event_id.to_owned());
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let (env, event_id) = (env.clone(), event_id.clone());
+        alert
+            .title(t("timeline.redactMessage"))
+            // No catalogue text for this sentence.
+            .confirm()
+            .ok_text(t("timeline.redactMessage"))
+            .ok_variant(ButtonVariant::Danger)
+            .on_ok(move |_, _, cx| {
+                let (key, event_id) = (env.key.clone(), event_id.clone());
+                env.command("delete the message", cx, move |request_id| {
+                    TimelineCommand::Redact {
+                        request_id,
+                        key,
+                        event_id,
+                    }
+                });
+                true
+            })
+    });
+}

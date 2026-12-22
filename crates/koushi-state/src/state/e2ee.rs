@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -97,6 +99,91 @@ pub struct E2eeKeyManagementState {
     pub room_key_import: RoomKeyImportState,
     pub secure_backup_setup: SecureBackupSetupState,
     pub passphrase_change: SecureBackupPassphraseChangeState,
+    #[serde(default, skip_serializing_if = "KeptRecoveryKeyState::is_unknown")]
+    pub kept_recovery_key: KeptRecoveryKeyState,
+    /// The question where the recovery key is that waits for an answer: the
+    /// first, second and so on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key_question: Option<u8>,
+}
+
+/// The user is asked this often whether the recovery key is still at hand
+/// (owner decision, 2026-12-22), each time a week after the last answer.
+pub const RECOVERY_KEY_QUESTIONS: u8 = 4;
+pub const RECOVERY_KEY_QUESTION_INTERVAL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryKeyQuestions {
+    answered: u8,
+    /// The start, or the last answer.
+    since_ms: u64,
+}
+
+impl RecoveryKeyQuestions {
+    pub fn starting(now_ms: u64) -> Self {
+        Self {
+            answered: 0,
+            since_ms: now_ms,
+        }
+    }
+
+    pub fn answered(self, now_ms: u64) -> Self {
+        Self {
+            answered: self.answered.saturating_add(1),
+            since_ms: now_ms,
+        }
+    }
+
+    /// The question to ask now, if any.
+    pub fn due(self, now_ms: u64) -> Option<u8> {
+        (self.answered < RECOVERY_KEY_QUESTIONS
+            && now_ms
+                >= self
+                    .since_ms
+                    .saturating_add(RECOVERY_KEY_QUESTION_INTERVAL_MS))
+        .then_some(self.answered + 1)
+    }
+}
+
+#[cfg(test)]
+mod recovery_key_question_tests {
+    use super::*;
+
+    #[test]
+    fn a_question_comes_every_week_and_four_times_at_most() {
+        let week = RECOVERY_KEY_QUESTION_INTERVAL_MS;
+        let mut now = 1_000;
+        let mut questions = RecoveryKeyQuestions::starting(now);
+        for number in 1..=4 {
+            assert_eq!(questions.due(now + week - 1), None);
+            // After a month away there is one question, not four.
+            now += week * 5;
+            assert_eq!(questions.due(now), Some(number));
+            questions = questions.answered(now);
+        }
+        assert_eq!(questions.due(now + week * 100), None);
+        // A clock that was set back asks later, never at once.
+        assert_eq!(RecoveryKeyQuestions::starting(now).due(0), None);
+    }
+}
+
+/// Whether this computer's credential store holds the account's recovery key.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeptRecoveryKeyState {
+    /// Nobody asked.
+    #[default]
+    Unknown,
+    NotKept,
+    Kept,
+    /// The store could not be read or written.
+    Failed,
+}
+
+impl KeptRecoveryKeyState {
+    pub fn is_unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -358,7 +445,7 @@ pub enum KeyBackupStatus {
     },
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum IdentityResetState {
     #[default]
@@ -369,12 +456,43 @@ pub enum IdentityResetState {
     AwaitingAuth {
         request_id: u64,
         auth_type: IdentityResetAuthType,
+        /// The OAuth server's page where the user approves the reset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_url: Option<String>,
     },
     Failed {
         request_id: u64,
         #[serde(rename = "failureKind")]
         kind: TrustOperationFailureKind,
     },
+}
+
+// The approval link names the account's server.
+impl fmt::Debug for IdentityResetState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Idle => formatter.write_str("Idle"),
+            Self::Resetting { request_id } => formatter
+                .debug_struct("Resetting")
+                .field("request_id", request_id)
+                .finish(),
+            Self::AwaitingAuth {
+                request_id,
+                auth_type,
+                approval_url,
+            } => formatter
+                .debug_struct("AwaitingAuth")
+                .field("request_id", request_id)
+                .field("auth_type", auth_type)
+                .field("approval_url", &approval_url.as_ref().map(|_| "Url(..)"))
+                .finish(),
+            Self::Failed { request_id, kind } => formatter
+                .debug_struct("Failed")
+                .field("request_id", request_id)
+                .field("kind", kind)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

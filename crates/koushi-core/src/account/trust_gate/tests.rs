@@ -287,6 +287,7 @@ async fn verification_method_discovery_maps_known_and_unknown_gate_results() {
         methods: vec![koushi_state::VerificationMethodCapability::RecoveryKey],
         account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
         failure: None,
+        backed_up_keys: None,
     };
     assert_eq!(
         wait_for_verification_method_discovery(

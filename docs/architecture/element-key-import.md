@@ -29,7 +29,7 @@ The work splits along the same boundary as the rest of the desktop app:
 
 | Layer | Owns |
 | --- | --- |
-| `apps/desktop/src-tauri/src/migration/` | Platform capability: locating another app's data, driving Element's own export over the Chrome DevTools Protocol, and staging what it found into a private file |
+| `crates/koushi-migration` | Platform capability: locating another app's data, driving Element's own export over the Chrome DevTools Protocol, and staging what it found into a private file |
 | `koushi-sdk` | SDK knowledge: producing the Element-compatible export envelope and importing it into the crypto store |
 | `koushi-core` | Import semantics: `AccountCommand::ImportMigratedRoomKeys` reads the staged file, imports, deletes it, and settles the existing room-key import state machine (`RoomKeyImportRequested` → `RoomKeyImported` / `RoomKeyImportFailed`). The staged file is its own native-artifact kind, so a command Core rejects before the handler runs deletes the file instead of handing it back |
 | `apps/desktop/src-tauri/src/commands/migration.rs` | IPC: detection, staging, and the admission for the import command |
@@ -59,10 +59,15 @@ the panel can say what is here without importing anything:
 | Linux | one of `/usr/bin`, `/usr/local/bin`, `/opt/Element`, `/snap/bin` `element-desktop` exists | `pgrep -f element-desktop` matches |
 
 The DevTools-protocol export itself runs on macOS only, so `import_supported` is
-false elsewhere and the panel explains that instead of offering the route. The
-import is additionally behind `KOUSHI_ENABLE_ELEMENT_DESKTOP_IMPORT=1`: the flag
-is read at detection time and again before staging, so the route is hidden when it
-is off and a stale renderer's request fails closed with
+false elsewhere and the panel explains that instead of offering the route.
+
+Each client says whether it offers the import (`ElementImport`). The
+experimental GPUI client offers it to everyone (owner decision, 2026-12-22) and
+also at the sign-in gate, before an identity reset, where it only looks for the
+application and opens no other app's data. In the Tauri client the import stays
+behind `KOUSHI_ENABLE_ELEMENT_DESKTOP_IMPORT=1`: the flag is read at detection
+time and again before staging, so the route is hidden when it is off and a stale
+renderer's request fails closed with
 `migration_element_desktop_import_disabled`. Both flags travel as DTO fields; no
 key material, path, or port leaves the adapter.
 

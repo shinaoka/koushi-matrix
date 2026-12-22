@@ -23,6 +23,7 @@ fn verification_gate(
         methods,
         account_kind: crate::state::VerificationAccountKind::ExistingIdentity,
         failure: None,
+        backed_up_keys: None,
     }
 }
 

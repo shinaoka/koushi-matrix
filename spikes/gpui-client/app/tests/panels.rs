@@ -1,0 +1,90 @@
+//! The activity view in a narrow pane: its rows fill the width whatever the
+//! text, and its header and tabs stay inside it.
+
+extern crate gpui_kit as gpui;
+
+use std::sync::Arc;
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    TestAppContext, Window, component::Root, div, px,
+};
+use koushi_gpui_bridge::{
+    Bridge, BridgeMsg,
+    state::{ActivityState, AppState},
+};
+use koushi_gpui_client::{panels::activity::ActivityView, store::Store};
+
+const WIDTH: f32 = 360.;
+const LONG: &str = "A room name that is far too long for the narrow pane it has to be shown in";
+
+struct Pane(Entity<ActivityView>);
+
+impl Render for Pane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(WIDTH)).h(px(600.)).child(self.0.clone())
+    }
+}
+
+fn row(index: usize, unread: bool, highlight: bool) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "event",
+        "room_id": format!("!room{index}:example.invalid"),
+        "event_id": format!("$event{index}:example.invalid"),
+        "sender_id": "@someone:example.invalid",
+        "room_label": LONG,
+        "sender_label": "Someone with a long name too, to be sure",
+        "preview": LONG,
+        "timestamp_ms": 1_700_000_000_000u64 + index as u64,
+        "unread": unread,
+        "highlight": highlight,
+        "context_label": LONG,
+    })
+}
+
+#[gpui::test]
+fn activity_rows_fill_the_pane(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-activity-{}", std::process::id()));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let mut state = AppState::default();
+    state.activity = serde_json::from_value::<ActivityState>(serde_json::json!({
+        "kind": "open",
+        "active_tab": "recent",
+        "recent": {"rows": [row(0, true, true), row(1, false, false)], "next_batch": "more"},
+        "unread": {"rows": []},
+        "mark_read": {"kind": "idle"},
+    }))
+    .unwrap();
+    let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| ActivityView::new(store.clone(), window, cx));
+        let pane = cx.new(|_| Pane(view));
+        Root::new(pane, window, cx)
+    });
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+    let bounds = |cx: &mut gpui_kit::VisualTestContext, id: &'static str| {
+        cx.update(|window, _| window.find(id).bounds())
+    };
+    for id in ["activity-0", "activity-1", "activity-more"] {
+        let found = bounds(cx, id);
+        assert!(
+            found.right() <= px(WIDTH),
+            "{id} passes the pane: {found:?}"
+        );
+    }
+    for id in ["activity-0", "activity-1"] {
+        assert!(bounds(cx, id).size.width >= px(WIDTH - 1.), "{id} is short");
+    }
+    for id in ["activity-close", "activity.recent", "activity.unread"] {
+        assert!(bounds(cx, id).right() <= px(WIDTH), "{id} passes the pane");
+    }
+}

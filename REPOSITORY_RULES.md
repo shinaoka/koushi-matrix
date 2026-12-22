@@ -261,6 +261,13 @@ to upstream or revert.
   store it only in the OS secret store: macOS Keychain on macOS, Windows
   Credential Manager on Windows, and the freedesktop Secret Service (for
   example GNOME Keyring or KWallet) on Linux.
+- A client may offer to keep the account's recovery key in that same OS secret
+  store, and nowhere else first-party (owner decision, 2026-12-22, for the GPUI
+  client: offered with the choice on). The entry belongs to the Matrix account
+  and outlives a sign-out and the app's data; only the user removes it, and a
+  sign-out asks. The kept key never leaves Core: state says only whether there
+  is one. It never replaces saving the key outside the computer. A client that
+  does not offer this never touches the entry.
 - A headless host (the Linux daemon, #2109) reads the account password and the
   recovery key from stdin; they never travel in argv or environment variables.
 - **Open decision:** where a host without an OS secret store keeps the unlock

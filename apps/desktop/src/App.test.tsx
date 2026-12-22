@@ -2147,7 +2147,8 @@ describe("desktop integration source guards", () => {
     expect(panesSource).not.toContain("timeline-date-jump");
     expect(panesSource).not.toContain("openAtTimestamp(");
     expect(panesSource).not.toContain("CalendarDays");
-    expect(messagesSource).not.toContain("jumpToDate");
+    // The catalogue also serves the GPUI client, which has the date jump, so its
+    // `timeline.jumpToDate*` texts are allowed there and only there.
     expect(messagesSource).not.toContain("openDateInTimeline");
     expect(stylesSource).not.toContain("timeline-date-jump");
 

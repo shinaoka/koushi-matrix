@@ -52,7 +52,6 @@ const DEVICE_NAME_TIMEOUT: Duration = Duration::from_secs(5);
 // and the `scheme://host/path` form with `invalid_redirect_uri`; the scheme
 // must be derived from the client_uri host (github.com) and the URI must
 // carry no authority component.
-const OIDC_REDIRECT_URI: &str = "com.github.shinaoka.koushi-matrix:/auth/callback";
 
 /// Redacted message used in reducer error projections (never raw SDK text).
 pub(super) const RESTORE_FAILED_MESSAGE: &str = "session restore failed";
@@ -663,6 +662,8 @@ impl AccountActor {
         request_id: RequestId,
         homeserver: String,
         method: DelegatedAuthMethod,
+        redirect_uri: String,
+        create_account: bool,
         device_display_name: Option<String>,
     ) {
         let homeserver = match koushi_sdk::resolve_homeserver(&homeserver).await {
@@ -728,11 +729,12 @@ impl AccountActor {
 
         match koushi_sdk::start_oidc_login_with_store(
             &normalized_homeserver,
-            OIDC_REDIRECT_URI,
+            &redirect_uri,
             store_config.as_ref(),
             requested_device_id.as_deref(),
             self.locked_session_record.is_some(),
             method,
+            create_account,
         )
         .await
         {

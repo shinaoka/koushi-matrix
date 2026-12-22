@@ -887,15 +887,18 @@ fn project_reset_identity_auth_required(
     request_id: RequestId,
     account_key: AccountKey,
     auth_type: IdentityResetAuthType,
+    approval_url: Option<String>,
 ) -> (Vec<AppAction>, Vec<CoreEvent>) {
     let state = IdentityResetState::AwaitingAuth {
         request_id: request_id.sequence,
         auth_type,
+        approval_url: approval_url.clone(),
     };
     (
         vec![AppAction::ResetIdentityAuthRequired {
             request_id: request_id.sequence,
             auth_type,
+            approval_url,
         }],
         vec![CoreEvent::E2eeTrust(E2eeTrustEvent::IdentityResetChanged {
             account_key,
@@ -1326,6 +1329,7 @@ impl AccountActor {
         &mut self,
         request_id: RequestId,
         request: RecoveryRequest,
+        keep: bool,
     ) {
         let Some(session) = self.session.clone().filter(|_| self.session_promoted) else {
             self.emit_failure(request_id, CoreFailure::SessionRequired);
@@ -1336,7 +1340,16 @@ impl AccountActor {
         )])
         .await;
         match session.recover_secure_backup(&request).await {
-            Ok(()) => self.start_secure_backup_inspection(),
+            Ok(()) => {
+                if keep {
+                    let user_id = session.info.user_id.clone();
+                    let kept =
+                        super::kept_recovery_key::keep(self.store.clone(), user_id, request.secret)
+                            .await;
+                    self.send_actions(vec![kept]).await;
+                }
+                self.start_secure_backup_inspection();
+            }
             Err(error) => {
                 self.send_actions(vec![AppAction::SecureBackupGateChanged(
                     koushi_state::SecureBackupGateState::ExistingBackupNeedsRecovery {
@@ -1528,15 +1541,21 @@ impl AccountActor {
                 for event in events {
                     self.emit(event);
                 }
+                self.follow_identity_reset();
             }
             Ok(koushi_sdk::IdentityResetOutcome::AuthRequired(handle)) => {
                 let auth_type = handle.desktop_auth_type();
+                let approval_url = handle.approval_url();
                 self.cancel_identity_reset_handle().await;
                 self.identity_reset_flow_id = Some(request_id.sequence);
                 self.spawn_identity_reset_auth_timeout(request_id.sequence);
-                self.identity_reset_handle = Some(handle);
-                let (actions, events) =
-                    project_reset_identity_auth_required(request_id, account_key, auth_type);
+                self.identity_reset_handle = Some(Arc::new(handle));
+                let (actions, events) = project_reset_identity_auth_required(
+                    request_id,
+                    account_key,
+                    auth_type,
+                    approval_url,
+                );
                 self.send_actions(actions).await;
                 for event in events {
                     self.emit(event);
@@ -1664,6 +1683,7 @@ impl AccountActor {
         &mut self,
         request_id: RequestId,
         request: RecoveryRequest,
+        keep: bool,
     ) {
         let session = match &self.session {
             Some(s) => s.clone(),
@@ -1687,6 +1707,7 @@ impl AccountActor {
         );
         record_recovery_verification_event(recovery_verification_event("submitted", flow_id));
         let tx = self.self_tx.clone();
+        let store = self.store.clone();
         #[cfg(test)]
         let recovery_result_override = self
             .recovery_result_override
@@ -1706,9 +1727,17 @@ impl AccountActor {
             };
             #[cfg(not(test))]
             let result = koushi_sdk::recover_e2ee(&session, &request).await;
-            drop(request);
+            let kept = if keep && result.is_ok() {
+                let user_id = session.info.user_id.clone();
+                Some(Box::new(
+                    super::kept_recovery_key::keep(store, user_id, request.secret).await,
+                ))
+            } else {
+                None
+            };
             let _ = tx
                 .send(AccountMessage::RecoveryFinished {
+                    kept,
                     generation,
                     flow_id,
                     request_id,
@@ -1730,6 +1759,7 @@ impl AccountActor {
         flow_id: u64,
         request_id: RequestId,
         result: Result<(), koushi_sdk::E2eeRecoveryError>,
+        kept: Option<Box<AppAction>>,
     ) {
         let is_current = self.recovery_task.as_ref().is_some_and(|pending| {
             recovery_result_is_current(
@@ -1752,6 +1782,9 @@ impl AccountActor {
             return;
         };
         let account_key = AccountKey(session.info.user_id.clone());
+        if let Some(kept) = kept {
+            self.send_actions(vec![*kept]).await;
+        }
         match result {
             Ok(()) => {
                 record_recovery_verification_event(

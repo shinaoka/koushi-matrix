@@ -282,6 +282,10 @@ Crate responsibilities:
 - `koushi-media` — pure image decode-limit, resize/format, encoding and byte-kind
   classification helpers. Core owns media/cache lifecycle and state projection;
   adapters own platform delivery.
+- `koushi-migration` — detects other Matrix clients on this computer and drives
+  Element Desktop's own room-key export into a private staging file, for every
+  desktop adapter. Core owns the import and what it means; see
+  [element-key-import](element-key-import.md).
 - `koushi-core-testkit` — non-default, publish-disabled test package for shared
   Core integration fixtures and targets. It may enable Core `test-hooks`; it is
   not a production dependency, QA runtime, or reason to expose private actors.
@@ -551,7 +555,10 @@ and clear ownership; they do not require browser compatibility.
 `AccountRuntimeManager` is the one desktop runtime entry point in `koushi-core`.
 It owns account-tab order and selection, the single unfinished add-account
 context, shared `StoreActor` and app-settings handles, app-wide settings,
-cross-account background-work budget, and aggregate notification/badge policy. Each known
+cross-account background-work budget, and aggregate notification/badge policy. The
+summaries of the account tabs, the native badge total, and the handling of a tab
+that signs in to an account already open elsewhere are built there too
+(`account_runtime_manager::tabs`), so every desktop shell shows the same. Each known
 signed-in account has an independent existing single-account `CoreRuntime` and
 reducer/actor tree; all remain alive and sync concurrently. Selecting a tab
 changes the account-bound command/event/snapshot view, not any account runtime
@@ -1881,6 +1888,12 @@ room IDs, event IDs, transaction IDs, raw SDK errors, or secrets.
 The safe room label is the Rust-projected `RoomSummary.display_label`; alias or
 profile relabeling refreshes that candidate label inside the reducer without
 serializing room identity in the native attention candidate.
+
+Which alert of which account becomes a banner or a sound, only once and with one
+sound cooldown for the whole application, is decided by
+`koushi_core::attention_delivery`; the selected account's first trigger in the
+shipped webview still goes through its existing effect. A desktop shell supplies
+its platform and performs the result.
 
 The Tauri adapter maps that transport-neutral surface to platform capabilities
 such as OS notifications, badge counts, and window-title updates. Private-data-free

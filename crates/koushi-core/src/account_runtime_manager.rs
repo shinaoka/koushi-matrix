@@ -16,8 +16,12 @@ use koushi_protocol::{AccountKey, CoreCommand, SessionKeyId, command::AccountCom
 use koushi_state::{SessionInfo, SessionState};
 
 mod sign_in_attempts;
+mod tabs;
 
-pub use sign_in_attempts::{OidcCallbackCorrelation, PendingSignInAttempts};
+pub use sign_in_attempts::{
+    OidcCallbackCorrelation, PendingSignInAttempts, is_browser_authorization_url, is_oidc_callback,
+};
+pub use tabs::{AccountTabStatus, AccountTabSummary, AccountTabsSnapshot, TabSessionConflict};
 
 #[derive(
     Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
@@ -1242,5 +1246,7 @@ fn start_runtime(
     )
 }
 
+#[cfg(test)]
+mod tabs_tests;
 #[cfg(test)]
 mod tests;

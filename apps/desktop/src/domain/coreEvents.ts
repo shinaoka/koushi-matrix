@@ -1259,7 +1259,7 @@ export type KeyBackupStatus =
 export type IdentityResetState =
   | { kind: "idle" }
   | { kind: "resetting"; request_id: number }
-  | { kind: "awaitingAuth"; request_id: number; auth_type: IdentityResetAuthType }
+  | { kind: "awaitingAuth"; request_id: number; auth_type: IdentityResetAuthType; approval_url?: string | null }
   | { kind: "failed"; request_id: number; failureKind: TrustOperationFailureKind };
 
 export type IdentityResetAuthType = "uiaa" | "oauth" | "unknown";

@@ -68,6 +68,7 @@ async fn start_oauth(
         Some(device_id),
         false,
         DelegatedAuthMethod::OAuth,
+        false,
     )
     .await
     .unwrap_or_else(|error| {
@@ -91,6 +92,42 @@ fn oauth_only_discovery_reports_the_delegated_method() {
     assert_eq!(discovery.flows.len(), 1);
     assert_eq!(discovery.flows[0].kind, LoginFlowKind::Oidc);
     assert!(discovery.flows[0].delegated_oidc_compatibility);
+    assert!(discovery.delegated.can_create_account);
+}
+
+/// Creating an account is the same attempt as signing in. Only the page the
+/// browser starts with differs, so its answer signs the new account in.
+#[test]
+fn an_attempt_can_start_with_creating_an_account() {
+    let fixture = OauthFixture::start();
+    let runtime = runtime();
+
+    runtime.block_on(async {
+        for create_account in [false, true] {
+            let store = tempfile::tempdir().expect("oauth store");
+            let (pending, authorization) = koushi_sdk::start_oidc_login_with_store(
+                &fixture.homeserver,
+                OAUTH_REDIRECT_URI,
+                Some(&store_config(store.path())),
+                Some(OAUTH_DEVICE_ID),
+                false,
+                DelegatedAuthMethod::OAuth,
+                create_account,
+            )
+            .await
+            .expect("authorization");
+            assert_eq!(
+                authorization.authorization_url.contains("prompt=create"),
+                create_account
+            );
+            let callback = fixture
+                .authorize(&authorization.authorization_url)
+                .expect("authorization should redirect");
+            koushi_sdk::finish_oidc_login(pending, &callback)
+                .await
+                .expect("the answer signs in");
+        }
+    });
 }
 
 /// The happy path: authorization creation carries the registered redirect URI
@@ -476,6 +513,8 @@ async fn submit_oauth_start(
             request_id,
             homeserver: homeserver.to_owned(),
             method: DelegatedAuthMethod::OAuth,
+            redirect_uri: "com.github.shinaoka.koushi-matrix:/auth/callback".to_owned(),
+            create_account: false,
             device_display_name: None,
         }))
         .await

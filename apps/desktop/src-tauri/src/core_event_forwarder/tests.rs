@@ -1727,6 +1727,7 @@ fn core_event_wire_format_matches_checked_in_contract_artifact() {
             state: IdentityResetState::AwaitingAuth {
                 request_id: request_id.sequence,
                 auth_type: IdentityResetAuthType::Uiaa,
+                approval_url: None,
             },
         },
     ))

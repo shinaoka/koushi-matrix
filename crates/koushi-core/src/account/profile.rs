@@ -651,10 +651,11 @@ impl AccountActor {
         }
     }
 
+    /// `None` removes the avatar.
     pub(super) async fn handle_set_avatar(
         &mut self,
         request_id: RequestId,
-        request: koushi_protocol::command::SetAvatarRequest,
+        request: Option<koushi_protocol::command::SetAvatarRequest>,
     ) {
         let Some(session) = self.session.clone() else {
             self.send_actions(vec![AppAction::ProfileUpdateFailed {
@@ -666,7 +667,13 @@ impl AccountActor {
             return;
         };
 
-        match koushi_sdk::set_avatar(&session, &request.mime_type, request.bytes).await {
+        let result = match request {
+            Some(request) => {
+                koushi_sdk::set_avatar(&session, &request.mime_type, request.bytes).await
+            }
+            None => koushi_sdk::remove_avatar(&session).await,
+        };
+        match result {
             Ok(profile) => {
                 let profile = map_matrix_own_profile(profile);
                 self.note_own_avatar_source(

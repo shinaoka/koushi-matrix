@@ -1,0 +1,16 @@
+# Standalone workspace: keeps Rune / GPUI Kit dependencies out of the product
+# Cargo.lock. See README.md (issue #2566).
+[workspace]
+members = ["core", "rune-adapter", "gpui-adapter"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+# Identical profile for both adapters so paired runs are comparable.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = false

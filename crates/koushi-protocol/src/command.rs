@@ -128,6 +128,8 @@ impl CoreCommand {
                 | AccountCommand::ChangeSecureBackupPassphrase { request_id, .. }
                 | AccountCommand::SaveSecureBackupRecoveryKey { request_id, .. }
                 | AccountCommand::ConfirmSecureBackupRecoveryKeySaved { request_id, .. }
+                | AccountCommand::KeptRecoveryKey { request_id, .. }
+                | AccountCommand::RecoveryKeyQuestion { request_id, .. }
                 | AccountCommand::ProbeLocalEncryptionHealth { request_id }
                 | AccountCommand::ResetLocalData { request_id }
                 | AccountCommand::StartDeviceCleanup { request_id }
@@ -152,6 +154,7 @@ impl CoreCommand {
                 | AccountCommand::SetDisplayName { request_id, .. }
                 | AccountCommand::SetLocalUserAlias { request_id, .. }
                 | AccountCommand::SetAvatar { request_id, .. }
+                | AccountCommand::RemoveAvatar { request_id }
                 | AccountCommand::DownloadAvatarThumbnail { request_id, .. }
                 | AccountCommand::CancelAvatarThumbnail { request_id, .. }
                 | AccountCommand::IgnoreUser { request_id, .. }
@@ -286,9 +289,9 @@ mod timeline;
 
 pub use account::{
     AccountCommand, AccountNotificationsRequest, ContactSecurityRequest, HistoryExportLabels,
-    HistoryExportRequest, ImagePackImageSource, ImagePacksRequest, RoomKeyExportRequest,
-    RoomKeyImportRequest, SavedMessagesRequest, SecureBackupPassphraseChangeRequest,
-    SecureBackupSetupRequest, SetAvatarRequest,
+    HistoryExportRequest, ImagePackImageSource, ImagePacksRequest, KeptRecoveryKeyOperation,
+    RecoveryKeyQuestionStep, RoomKeyExportRequest, RoomKeyImportRequest, SavedMessagesRequest,
+    SecureBackupPassphraseChangeRequest, SecureBackupSetupRequest, SetAvatarRequest,
 };
 pub use app::{AppCommand, EventNavigationMissingTargetPolicy};
 pub use room::{

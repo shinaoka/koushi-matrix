@@ -1,20 +1,19 @@
 //! Local-app decryption key import (#1871): detection and staging commands.
 //!
 //! Locating another application's local data and extracting its keys is
-//! platform work and lives in [`crate::migration`]. The import itself is a Core
+//! platform work and lives in [`koushi_migration`]. The import itself is a Core
 //! command, so what Koushi keeps from the staged keys stays in Core.
 
 use super::*;
-use crate::{
-    commands::e2ee::build_import_migrated_room_keys_command,
-    migration::{self, MigrationSources},
-};
+use crate::commands::e2ee::build_import_migrated_room_keys_command;
+use koushi_migration::ElementImport;
+use koushi_migration::MigrationSources;
 
 /// Detected local sources with counts. Read-only: nothing is imported. Element X
 /// reports only how much it found and why it cannot be imported.
 #[tauri::command]
 pub async fn migration_detect_sources() -> Result<MigrationSources, String> {
-    tokio::task::spawn_blocking(migration::detect_sources)
+    tokio::task::spawn_blocking(|| koushi_migration::detect_sources(ElementImport::OptIn))
         .await
         .map_err(|_| "migration detection failed".to_owned())
 }
@@ -31,7 +30,7 @@ pub async fn migration_import_element_desktop(
     // room keys are exported (#1879 P0-3).
     let (tab_id, request_id, expected_user_id) =
         request_id_and_ready_user_id(state.inner(), account_tab_id.as_deref()).await?;
-    let staged = migration::stage_element_desktop(&expected_user_id)
+    let staged = koushi_migration::stage_element_desktop(&expected_user_id, ElementImport::OptIn)
         .await
         .map_err(|error| error.to_string())?;
     // Re-check the tab's session after the export completes so an account switch
@@ -41,7 +40,7 @@ pub async fn migration_import_element_desktop(
         .inspect_err(|_| discard_staging(&staged))?;
     if current_user_id != expected_user_id {
         discard_staging(&staged);
-        return Err(migration::MigrationError::Rejected.to_string());
+        return Err(koushi_migration::MigrationError::Rejected.to_string());
     }
     let admission = import_staged_keys(state.inner(), request_id, &staged).await?;
     update_qa_window_title_from_state(&app, state.inner()).await;
@@ -50,12 +49,12 @@ pub async fn migration_import_element_desktop(
 
 pub(super) fn ready_session_user_id(
     snapshot: &koushi_state::AppState,
-) -> Result<String, migration::MigrationError> {
+) -> Result<String, koushi_migration::MigrationError> {
     match &snapshot.session {
         koushi_state::SessionState::Ready(info) if !info.user_id.trim().is_empty() => {
             Ok(info.user_id.clone())
         }
-        _ => Err(migration::MigrationError::Rejected),
+        _ => Err(koushi_migration::MigrationError::Rejected),
     }
 }
 
@@ -101,7 +100,7 @@ pub struct MigrationImportAdmission {
 pub(super) async fn import_staged_keys(
     state: &CoreRuntimeState,
     request_id: koushi_protocol::RequestId,
-    staged: &migration::StagedRoomKeys,
+    staged: &koushi_migration::StagedRoomKeys,
 ) -> Result<MigrationImportAdmission, String> {
     let command_handle = command_handle_for_request(state, request_id)
         .await
@@ -142,7 +141,7 @@ pub(super) async fn import_staged_keys(
         }
     };
     if rejected {
-        return Err(migration::MigrationError::Rejected.to_string());
+        return Err(koushi_migration::MigrationError::Rejected.to_string());
     }
     Ok(MigrationImportAdmission {
         admission: FrontendCommandAdmission::from_core(admission),
@@ -154,6 +153,6 @@ pub(super) async fn import_staged_keys(
 /// Core deletes the staging file after the import, and when it rejects the
 /// command before a handler takes it; this runs only when the command never
 /// reached Core at all.
-fn discard_staging(staged: &migration::StagedRoomKeys) {
+fn discard_staging(staged: &koushi_migration::StagedRoomKeys) {
     let _ = std::fs::remove_file(&staged.path);
 }

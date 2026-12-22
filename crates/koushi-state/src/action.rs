@@ -785,6 +785,14 @@ pub enum AppAction {
         request: RecoveryRequest,
     },
     E2eeRecoverySucceeded,
+    RecoveryKeyQuestionChanged {
+        user_id: String,
+        due: Option<u8>,
+    },
+    KeptRecoveryKeyChanged {
+        user_id: String,
+        state: crate::state::KeptRecoveryKeyState,
+    },
     E2eeRecoveryFailed {
         message: String,
     },
@@ -863,6 +871,7 @@ pub enum AppAction {
     ResetIdentityAuthRequired {
         request_id: u64,
         auth_type: IdentityResetAuthType,
+        approval_url: Option<String>,
     },
     ResetIdentityAuthSubmitted {
         request_id: u64,

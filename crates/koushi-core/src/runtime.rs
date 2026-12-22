@@ -4667,45 +4667,9 @@ impl AppActor {
                                     .await;
                                 }
                                 Box::pin(self.handle_app_effects(request_id, effects)).await;
-                                if let Some(event_id) = self
-                                    .activity_projection
-                                    .event_at_or_after(&room_id, timestamp_ms)
-                                {
-                                    // #161: jump-to-date reuses the focused-context timeline
-                                    // subscription lifecycle but renders it in the MAIN pane
-                                    // (marked by `main_timeline_anchor`), not the right panel.
-                                    let Some(account_key) = self.current_account_key() else {
-                                        self.emit(CoreEvent::OperationFailed {
-                                            request_id,
-                                            failure: CoreFailure::SessionRequired,
-                                        });
-                                        return true;
-                                    };
-                                    self.pending_focused_navigation =
-                                        Some(PendingFocusedNavigation {
-                                            projection_request_id: request_id,
-                                            key: TimelineKey {
-                                                account_key,
-                                                kind: TimelineKind::Focused {
-                                                    room_id: room_id.clone(),
-                                                    event_id: event_id.clone(),
-                                                },
-                                            },
-                                            room_id: room_id.clone(),
-                                            event_id: event_id.clone(),
-                                            allow_live_fallback: true,
-                                            generation: None,
-                                        });
-                                    let effects = Box::pin(self.reduce_app_action(
-                                        AppAction::OpenFocusedContext {
-                                            room_id: room_id.clone(),
-                                            event_id: event_id.clone(),
-                                        },
-                                    ))
-                                    .await;
-                                    Box::pin(self.handle_app_effects(request_id, effects)).await;
-                                    return true;
-                                }
+                                // The server answers, never the rows at hand: they
+                                // have gaps, and an older time would land on the
+                                // oldest row that happens to be loaded.
                                 self.pending_date_navigation_request_id = Some(request_id);
                                 let _ = Box::pin(self.account_actor.send(
                                     AccountMessage::OpenTimelineAtTimestamp {
@@ -7377,6 +7341,35 @@ fn is_verification_gate_command(command: &CoreCommand, session: &SessionState) -
     ) {
         return matches!(session, SessionState::AwaitingBootstrapConfirmation { .. });
     }
+    if let CoreCommand::Account(AccountCommand::KeptRecoveryKey { operation, .. }) = command {
+        use koushi_protocol::command::KeptRecoveryKeyOperation as Operation;
+        return match operation {
+            Operation::KeepRevealed { .. } => {
+                matches!(session, SessionState::AwaitingBootstrapConfirmation { .. })
+            }
+            Operation::Forget => matches!(
+                session,
+                SessionState::AwaitingVerification { .. }
+                    | SessionState::AwaitingBootstrapConfirmation { .. }
+            ),
+            Operation::Inspect | Operation::RecoverAndKeep { .. } | Operation::RecoverWithKept => {
+                matches!(session, SessionState::AwaitingVerification { .. })
+            }
+        };
+    }
+    if matches!(
+        command,
+        CoreCommand::Account(
+            AccountCommand::ResetIdentity { .. }
+                | AccountCommand::SubmitIdentityResetAuth { .. }
+                | AccountCommand::CancelIdentityReset { .. }
+                // Keys another app still holds are brought to safety before
+                // the reset gives up the backup.
+                | AccountCommand::ImportMigratedRoomKeys { .. }
+        )
+    ) {
+        return session.is_existing_identity_gate();
+    }
     if matches!(
         command,
         CoreCommand::Account(AccountCommand::RetryCurrentDeviceTrustDiscovery { .. })
@@ -7713,6 +7706,14 @@ fn account_command_projected_action(command: &AccountCommand) -> Option<AppActio
             user_id: user_id.clone(),
             alias: alias.clone(),
         }),
+        // An empty picture stands for none.
+        AccountCommand::RemoveAvatar { request_id } => Some(AppAction::ProfileUpdateRequested {
+            request_id: request_id.sequence,
+            request: ProfileUpdateRequest::SetAvatar {
+                mime_type: String::new(),
+                byte_count: 0,
+            },
+        }),
         AccountCommand::SetAvatar {
             request_id,
             request,
@@ -7763,6 +7764,9 @@ fn account_command_projected_action(command: &AccountCommand) -> Option<AppActio
         | AccountCommand::Logout { .. }
         | AccountCommand::CancelVerification { .. }
         | AccountCommand::RetryCurrentDeviceTrustDiscovery { .. }
+        // The actor says what the store holds, and submits a recovery itself.
+        | AccountCommand::KeptRecoveryKey { .. }
+        | AccountCommand::RecoveryKeyQuestion { .. }
         // The actor validates the revealed key and settles the save outcome.
         | AccountCommand::SaveSecureBackupRecoveryKey { .. }
         // The actor clears the persisted delivery marker before the reveal

@@ -282,6 +282,7 @@ fn bootstrap_gate_session(awaiting_confirmation: bool) -> SessionState {
         methods: vec![koushi_state::VerificationMethodCapability::Bootstrap],
         account_kind: koushi_state::VerificationAccountKind::NewIdentity,
         failure: None,
+        backed_up_keys: None,
     };
     if awaiting_confirmation {
         SessionState::AwaitingBootstrapConfirmation {

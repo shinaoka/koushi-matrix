@@ -53,6 +53,7 @@ export type MessageId =
   | "accountTabs.signedOut"
   | "accountTabs.loggingOut"
   | "accountTabs.error"
+  | "accountTabs.identityMismatch"
   | "accountTabs.removeFromList"
   | "accountTabs.cancelAddAccount"
   | "accountTabs.menuAccountSettings"
@@ -101,6 +102,7 @@ export type MessageId =
   | "auth.connecting"
   | "auth.continue"
   | "auth.createAccount"
+  | "auth.createAccountHint"
   | "auth.deviceName"
   | "auth.encryptionRecovery"
   | "app.about"
@@ -109,6 +111,7 @@ export type MessageId =
   | "app.versionMismatch.detail"
   | "menu.accountSettings"
   | "menu.appSettings"
+  | "action.importElementKeys"
   | "menu.aboutKoushi"
   | "menu.signOut"
   | "accountMenu.signOutAccount"
@@ -182,6 +185,8 @@ export type MessageId =
   | "auth.server"
   | "auth.ssoHelp"
   | "auth.useServerFromMatrixId"
+  | "auth.useOtherServer"
+  | "auth.useDefaultServer"
   | "composer.attachedFile"
   | "composer.attachmentFallback"
   | "composer.attachFile"
@@ -241,6 +246,9 @@ export type MessageId =
   | "upload.original"
   | "upload.preparing"
   | "upload.preparationFailed"
+  | "upload.totalTooLarge"
+  | "upload.tooManyFiles"
+  | "upload.fileTooLarge"
   | "upload.preparationFailure.empty"
   | "upload.preparationFailure.unsupported"
   | "upload.preparationFailure.decode"
@@ -858,6 +866,7 @@ export type MessageId =
   | "search.resultCountMany"
   | "search.resultCountOne"
   | "search.searching"
+  | "search.failed"
   | "search.searchingFor"
   | "search.tooShort"
   | "search.scopeAll"
@@ -1843,6 +1852,79 @@ export type MessageId =
   | "gate.secureBackupRecoveryKeyCopy"
   | "gate.secureBackupCopyRecoveryKey"
   | "gate.secureBackupRecoveryKeyCopied"
+  | "gate.recoveryKeyKeepFirst"
+  | "gate.recoveryKeyPasteNow"
+  | "gate.newKeyTitle"
+  | "gate.newKeyCopy"
+  | "gate.createRecoveryKey"
+  | "gate.addPassphrase"
+  | "gate.enterKeyTitle"
+  | "gate.enterKeyCopy"
+  | "gate.noKeyOnAccount"
+  | "gate.noKeyButton"
+  | "gate.keepQuestion"
+  | "gate.keepNothing"
+  | "gate.keepMessages"
+  | "gate.otherAppQuestion"
+  | "gate.otherAppCopy"
+  | "gate.otherAppHaveKey"
+  | "gate.otherAppNone"
+  | "gate.elementTitle"
+  | "gate.elementCopy"
+  | "gate.elementTake"
+  | "gate.elementSkip"
+  | "gate.elementTaking"
+  | "gate.elementTakingCopy"
+  | "gate.elementOtherAccount"
+  | "gate.elementNotStored"
+  | "gate.elementTaken"
+  | "gate.startOverKeysAfterElement"
+  | "gate.openKeyFile"
+  | "gate.keyFileUnusable"
+  | "gate.keepKeyHere"
+  | "gate.keepKeyHereHint"
+  | "gate.useKeptKey"
+  | "gate.copyAndOpenPasswords"
+  | "settings.recoveryKeyOnlyOnce"
+  | "settings.keptKey"
+  | "settings.keptKeyNone"
+  | "settings.keptKeyFailed"
+  | "settings.keptKeyRemove"
+  | "settings.keptKeyRemoveTitle"
+  | "settings.keptKeyRemoveBody"
+  | "settings.signOutKeepKey"
+  | "keyQuestion.title"
+  | "keyQuestion.copy"
+  | "keyQuestion.yes"
+  | "keyQuestion.no"
+  | "keyQuestion.later"
+  | "keyQuestion.count"
+  | "timeline.jumpToDate"
+  | "timeline.jumpToDateCopy"
+  | "timeline.jumpToDateGo"
+  | "gate.startOverTitle"
+  | "gate.startOverCopy"
+  | "gate.startOverKeys"
+  | "gate.startOverKeysUnknown"
+  | "gate.startOver"
+  | "gate.startOverAnyway"
+  | "gate.startOverPassword"
+  | "gate.startOverConfirm"
+  | "gate.startOverBrowserTitle"
+  | "gate.startOverBrowserCopy"
+  | "gate.startOverOpenPage"
+  | "gate.startOverNoPage"
+  | "gate.startOverWaiting"
+  | "gate.startOverWorking"
+  | "gate.startOverRefused"
+  | "gate.startOverTimedOut"
+  | "gate.startOverFailed"
+  | "gate.startOverNotTrusted"
+  | "gate.deviceWaitTitle"
+  | "gate.deviceFailed"
+  | "gate.deviceMismatchTitle"
+  | "gate.deviceMismatchCopy"
+  | "gate.deviceRetry"
   | "gate.secureBackupRecoveryKeyCopyFailed"
   | "gate.secureBackupSaveRecoveryKeyToFile"
   | "gate.secureBackupRecoveryKeySavedToFile"
@@ -1936,6 +2018,8 @@ export type MessageId =
   | "space.roomMembership"
   | "space.spacePreferences"
   | "space.description"
+  | "space.moveDown"
+  | "space.moveUp"
   | "space.noDescription"
   | "space.descriptionShowMore"
   | "space.descriptionShowLess"
@@ -2195,6 +2279,7 @@ export type MessageId =
   | "timeline.keyRequestRecovered"
   | "timeline.keyRequestToast"
   | "timeline.requestRoomKey"
+  | "timeline.importElementKeys"
   | "historyKeys.request"
   | "historyKeys.requestAll"
   | "historyKeys.requested"
@@ -2248,6 +2333,10 @@ export type MessageId =
   | "timeline.unsent"
   | "timeline.sending"
   | "timeline.notSent"
+  | "timeline.emptyThread"
+  | "timeline.emptyRoom"
+  | "timeline.notSentTextKept"
+  | "timeline.openFailed"
   | "timeline.sendWaiting"
   | "timeline.cancelledSend"
   | "timeline.sent"
@@ -2692,6 +2781,7 @@ const en: Catalog = {
   "accountTabs.inviteCount": "{count} pending invitations",
   "accountTabs.signedOut": "Sign in again",
   "accountTabs.loggingOut": "Signing out",
+  "accountTabs.identityMismatch": "This tab belongs to another account. Add the new one in a tab of its own.",
   "accountTabs.error": "Account error",
   "accountTabs.removeFromList": "Remove {account} from list",
   "accountTabs.cancelAddAccount": "Cancel adding account",
@@ -2741,6 +2831,7 @@ const en: Catalog = {
   "auth.connecting": "Connecting",
   "auth.continue": "Continue",
   "auth.createAccount": "Create account",
+  "auth.createAccountHint": "New to Matrix? Start here. Koushi makes your recovery key right after.",
   "auth.deviceName": "Device name",
   "auth.encryptionRecovery": "Encryption Recovery",
   "app.about": "About Koushi",
@@ -2753,6 +2844,7 @@ const en: Catalog = {
   "menu.aboutKoushi": "About Koushi",
   "menu.accountSettings": "Account Settings…",
   "menu.appSettings": "App Settings…",
+  "action.importElementKeys": "Import Decryption Keys from Element…",
   "menu.signOut": "Sign Out",
   "accountMenu.signOutAccount": "Sign Out of {account}",
   "accountMenu.accountSettingsFor": "Account Settings for {account}…",
@@ -2827,6 +2919,8 @@ const en: Catalog = {
   "auth.server": "Server",
   "auth.ssoHelp": "Opens your browser to sign in on your server's page.",
   "auth.useServerFromMatrixId": "Use the server from my Matrix ID",
+  "auth.useOtherServer": "Use another server",
+  "auth.useDefaultServer": "Use {server}",
   "composer.attachedFile": "Attached file",
   "composer.attachmentFallback": "Attachment",
   "composer.attachFile": "Attach file",
@@ -2887,6 +2981,9 @@ const en: Catalog = {
   "upload.dialogTitle": "Upload attachments",
   "upload.original": "Original",
   "upload.preparing": "Preparing attachment…",
+  "upload.fileTooLarge": "“{name}” is {size}. Each file may be at most {limit}.",
+  "upload.tooManyFiles": "You can attach at most {count} files at once.",
+  "upload.totalTooLarge": "Attachments may be at most {limit} in total.",
   "upload.preparationFailed": "Attachment preparation failed",
   "upload.preparationFailure.empty": "The attachment is empty",
   "upload.preparationFailure.unsupported": "The attachment format is not supported",
@@ -3517,6 +3614,7 @@ const en: Catalog = {
   "search.matchMessage": "message",
   "search.resultCountMany": "{count} results for \"{query}\"",
   "search.resultCountOne": "1 result for \"{query}\"",
+  "search.failed": "Message search failed",
   "search.searching": "Searching...",
   "search.searchingFor": "Searching for \"{query}\"",
   "search.tooShort": "Search term is too short",
@@ -4657,6 +4755,79 @@ const en: Catalog = {
   "gate.secureBackupRecoveryKeyCopy": "Store this recovery key somewhere safe, such as a password manager. You need it to read encrypted messages on a new device or after signing out.",
   "gate.secureBackupCopyRecoveryKey": "Copy",
   "gate.secureBackupRecoveryKeyCopied": "Copied",
+  "gate.recoveryKeyKeepFirst": "You will need this key when you change computers or reinstall Koushi. Without it, your past encrypted messages may become unreadable. Save it now: it cannot be shown again.",
+  "gate.recoveryKeyPasteNow": "Copied, but not kept yet: paste it into a password manager or another safe place now.",
+  "gate.newKeyTitle": "Create your recovery key",
+  "gate.newKeyCopy": "Your messages are encrypted, and only you hold the key. Koushi makes it now; save it, and you can read your messages on another computer too.",
+  "gate.createRecoveryKey": "Create recovery key",
+  "gate.addPassphrase": "Also set a passphrase (optional)",
+  "gate.enterKeyTitle": "Enter your recovery key",
+  "gate.enterKeyCopy": "This account has been used in another app or on another computer. Its recovery key unlocks your encrypted messages here.",
+  "gate.noKeyOnAccount": "This account has no recovery key yet. Koushi can make one for you.",
+  "gate.noKeyButton": "I'm just starting, or I don't have a key",
+  "gate.keepQuestion": "Do you want to keep your past encrypted messages?",
+  "gate.keepNothing": "I'm just starting: nothing to keep",
+  "gate.keepMessages": "I want to keep them",
+  "gate.otherAppQuestion": "Can you still use this account on another device or in another app?",
+  "gate.otherAppCopy": "If so, make a new recovery key there, and nothing is lost: open the settings of Koushi, Element or the app you use and look for Encryption. Then enter that key here.",
+  "gate.otherAppHaveKey": "I have the new key",
+  "gate.otherAppNone": "I can't use any other app",
+  "gate.elementTitle": "Element is on this computer",
+  "gate.elementCopy": "Koushi can take the keys to your past messages from Element first, and then make a new recovery key. Element must be signed in with this account. It is quit and may be reopened, so anything unsent in it is lost.",
+  "gate.elementTake": "Take the keys from Element",
+  "gate.elementSkip": "Continue without Element",
+  "gate.elementTaking": "Taking the keys from Element…",
+  "gate.elementTakingCopy": "This can take a minute or two. Do not use Element until it is done.",
+  "gate.elementOtherAccount": "Element is signed in with another account, so no keys were taken.",
+  "gate.elementNotStored": "Koushi could not store the keys from Element. Nothing else was changed.",
+  "gate.elementTaken": "Keys to past messages taken from Element: {count}",
+  "gate.startOverKeysAfterElement": "Keys saved on the server: {count}. They will be deleted. Messages whose keys Element did not have become unreadable.",
+  "gate.openKeyFile": "Open a saved key file…",
+  "gate.keyFileUnusable": "This file does not contain a recovery key.",
+  "gate.keepKeyHere": "Also keep it on this computer",
+  "gate.keepKeyHereHint": "You can then sign in here again without typing it. Turn this off on a computer you share. If the computer is lost, so is this copy.",
+  "gate.useKeptKey": "Use the key kept on this computer",
+  "gate.copyAndOpenPasswords": "Copy and open Passwords",
+  "settings.recoveryKeyOnlyOnce": "A recovery key is shown only when it is made. If you no longer have yours, make a new one; the old one then stops working.",
+  "settings.keptKey": "Your recovery key is kept on this computer.",
+  "settings.keptKeyNone": "Your recovery key is not kept on this computer.",
+  "settings.keptKeyFailed": "Koushi could not use this computer's secure storage for the recovery key.",
+  "settings.keptKeyRemove": "Remove from this computer",
+  "settings.keptKeyRemoveTitle": "Remove the recovery key from this computer?",
+  "settings.keptKeyRemoveBody": "The key itself keeps working. Make sure that you have it somewhere else: Koushi cannot show it again.",
+  "settings.signOutKeepKey": "Leave the recovery key on this computer",
+  "keyQuestion.title": "Do you still know where your recovery key is?",
+  "keyQuestion.copy": "You need it to read past messages if this computer breaks or is lost. A copy kept only on this computer does not help then.",
+  "keyQuestion.yes": "Yes, I have it",
+  "keyQuestion.no": "No, make a new one…",
+  "keyQuestion.later": "Later",
+  "keyQuestion.count": "Asked once a week, {number} of {total}",
+  "timeline.jumpToDate": "Jump to date and time",
+  "timeline.jumpToDateCopy": "Shows the message nearest to this time.",
+  "timeline.jumpToDateGo": "Show",
+  "gate.startOverTitle": "Set up encryption from the beginning",
+  "gate.startOverCopy": "Koushi makes a new recovery key for this account. Past encrypted messages may become unreadable, and your other devices must be verified again. Your rooms and people stay.",
+  "gate.startOverKeys": "Keys to past messages saved on the server: {count}. They will be deleted. Do you really want to start over?",
+  "gate.startOverKeysUnknown": "Koushi could not check whether the server holds keys to past messages of this account. If it does, they will be deleted.",
+  "gate.startOver": "Make a new recovery key",
+  "gate.startOverAnyway": "Delete them and make a new key",
+  "gate.startOverPassword": "Enter your account password to confirm that it is you.",
+  "gate.startOverConfirm": "Continue",
+  "gate.startOverBrowserTitle": "Approve in your browser",
+  "gate.startOverBrowserCopy": "Open your account's page and approve the reset there. You may have to sign in once more. Koushi goes on by itself after that.",
+  "gate.startOverOpenPage": "Open the page",
+  "gate.startOverNoPage": "This server did not say where to approve the reset. Open the server's account page in your browser and approve it there, then continue.",
+  "gate.startOverWaiting": "Waiting for your approval in the browser…",
+  "gate.startOverWorking": "Setting up encryption…",
+  "gate.startOverRefused": "The server did not accept the confirmation. Nothing was changed.",
+  "gate.startOverTimedOut": "The approval did not arrive in time. Nothing was changed.",
+  "gate.startOverFailed": "Encryption could not be set up. Check your connection and try again.",
+  "gate.startOverNotTrusted": "The server reported success, but this device is still not verified. Try again.",
+  "gate.deviceWaitTitle": "Confirm on your other device",
+  "gate.deviceFailed": "The other device could not confirm this one. Enter your recovery key instead.",
+  "gate.deviceMismatchTitle": "The emoji did not match",
+  "gate.deviceMismatchCopy": "The devices may have been answering different requests, or someone may be interfering. This device was not verified.",
+  "gate.deviceRetry": "Try the other device again",
   "gate.secureBackupRecoveryKeyCopyFailed": "Could not copy the recovery key. Select it and copy it manually.",
   "gate.secureBackupSaveRecoveryKeyToFile": "Save to file…",
   "gate.secureBackupRecoveryKeySavedToFile": "Recovery key saved to file.",
@@ -4747,6 +4918,8 @@ const en: Catalog = {
   "space.noUnread": "No unread",
   "space.roomMembership": "Room membership",
   "space.spacePreferences": "Space preferences",
+  "space.moveUp": "Move up",
+  "space.moveDown": "Move down",
   "space.description": "Description",
   "space.noDescription": "No description",
   "space.descriptionShowMore": "Show more",
@@ -4986,6 +5159,7 @@ const en: Catalog = {
   "timeline.viewSource": "View source",
   "timeline.removeMessage": "Remove",
   "timeline.requestRoomKey": "Request keys and retry",
+  "timeline.importElementKeys": "Import keys from Element…",
   "historyKeys.request": "Request decryption keys for past messages",
   "historyKeys.requestAll": "Request keys from everyone",
   "historyKeys.requested": "Requested",
@@ -5061,6 +5235,10 @@ const en: Catalog = {
   "timeline.threadPlaceholder": "Reply",
   "timeline.unsent": "Unsent",
   "timeline.sending": "Sending",
+  "timeline.openFailed": "That message could not be opened",
+  "timeline.notSentTextKept": "The message was not sent. Your text is back in the box.",
+  "timeline.emptyRoom": "No messages yet",
+  "timeline.emptyThread": "Write the first reply to start this thread",
   "timeline.notSent": "Not sent",
   "timeline.sendWaiting": "Waiting to send",
   "timeline.cancelledSend": "Cancelled",
@@ -5404,6 +5582,7 @@ const ja: Catalog = {
   "accountTabs.inviteCount": "保留中の招待 {count} 件",
   "accountTabs.signedOut": "再サインイン",
   "accountTabs.loggingOut": "サインアウト中",
+  "accountTabs.identityMismatch": "このタブは別のアカウントのものです。新しいアカウントは別のタブで追加してください。",
   "accountTabs.error": "アカウントエラー",
   "accountTabs.removeFromList": "{account}を一覧から削除",
   "accountTabs.cancelAddAccount": "アカウントの追加をキャンセル",
@@ -5453,6 +5632,7 @@ const ja: Catalog = {
   "auth.connecting": "接続中",
   "auth.continue": "続行",
   "auth.createAccount": "アカウントを作成",
+  "auth.createAccountHint": "Matrix が初めての方はこちら。リカバリーキーも続けて作成します。",
   "auth.deviceName": "デバイス名",
   "auth.encryptionRecovery": "暗号化リカバリ",
   "auth.failureForbidden": "このアカウントではログイン方法を利用できません",
@@ -5475,6 +5655,7 @@ const ja: Catalog = {
   "menu.aboutKoushi": "Koushi について",
   "menu.accountSettings": "アカウント設定…",
   "menu.appSettings": "アプリ設定…",
+  "action.importElementKeys": "Element から復号鍵を取り込む…",
   "menu.signOut": "サインアウト",
   "accountMenu.signOutAccount": "{account} からサインアウト",
   "accountMenu.accountSettingsFor": "{account} のアカウント設定…",
@@ -5535,6 +5716,8 @@ const ja: Catalog = {
   "auth.server": "サーバー",
   "auth.ssoHelp": "ブラウザーが開き、サーバーのページでサインインします。",
   "auth.useServerFromMatrixId": "Matrix IDのサーバーを使う",
+  "auth.useOtherServer": "他のサーバーを使う",
+  "auth.useDefaultServer": "{server} を使う",
   "composer.attachedFile": "添付ファイル",
   "composer.attachmentFallback": "添付",
   "composer.attachFile": "ファイルを添付",
@@ -5595,6 +5778,9 @@ const ja: Catalog = {
   "upload.dialogTitle": "添付をアップロード",
   "upload.original": "オリジナル",
   "upload.preparing": "添付を準備中…",
+  "upload.fileTooLarge": "「{name}」は {size} あります。1 ファイルの上限は {limit} です。",
+  "upload.tooManyFiles": "一度に添付できるのは {count} 件までです。",
+  "upload.totalTooLarge": "添付ファイルの合計の上限は {limit} です。",
   "upload.preparationFailed": "添付の準備に失敗しました",
   "upload.preparationFailure.empty": "添付ファイルが空です",
   "upload.preparationFailure.unsupported": "添付ファイルの形式に対応していません",
@@ -6225,6 +6411,7 @@ const ja: Catalog = {
   "search.matchMessage": "メッセージ",
   "search.resultCountMany": "\"{query}\" の結果 {count} 件",
   "search.resultCountOne": "\"{query}\" の結果 1 件",
+  "search.failed": "メッセージを検索できませんでした",
   "search.searching": "検索中...",
   "search.searchingFor": "\"{query}\" を検索中",
   "search.tooShort": "検索語が短すぎます",
@@ -7354,6 +7541,79 @@ const ja: Catalog = {
   "gate.secureBackupRecoveryKeyCopy": "このリカバリーキーはパスワードマネージャーなどの安全な場所に保管してください。新しいデバイスやサインアウト後に暗号化メッセージを読むために必要です。",
   "gate.secureBackupCopyRecoveryKey": "コピー",
   "gate.secureBackupRecoveryKeyCopied": "コピーしました",
+  "gate.recoveryKeyKeepFirst": "パソコンの買い替えや Koushi の入れ直しのときに必要です。なくすと、過去の暗号化メッセージを読めなくなることがあります。もう一度表示することはできないので、今すぐ保存してください。",
+  "gate.recoveryKeyPasteNow": "コピーしただけでは残りません。今すぐパスワードマネージャーなどの安全な場所に貼り付けて保存してください。",
+  "gate.newKeyTitle": "リカバリーキーを作りましょう",
+  "gate.newKeyCopy": "メッセージは暗号化され、開く鍵を持つのはあなただけです。今ここでキーを作って保存しておけば、別のパソコンでもメッセージを読めます。",
+  "gate.createRecoveryKey": "リカバリーキーを作成",
+  "gate.addPassphrase": "パスフレーズも設定する（任意）",
+  "gate.enterKeyTitle": "リカバリーキーを入力",
+  "gate.enterKeyCopy": "このアカウントは、別のアプリや別のパソコンで使われています。リカバリーキーを入力すると、暗号化されたメッセージをここでも読めます。",
+  "gate.noKeyOnAccount": "このアカウントには、まだリカバリーキーがありません。Koushi で作成できます。",
+  "gate.noKeyButton": "使い始めたばかり・キーを持っていない",
+  "gate.keepQuestion": "過去の暗号化メッセージを残したいですか？",
+  "gate.keepNothing": "使い始めたばかり・残したいメッセージはない",
+  "gate.keepMessages": "残したい",
+  "gate.otherAppQuestion": "ほかの端末やアプリで、このアカウントを今も使えますか？",
+  "gate.otherAppCopy": "使える場合は、そちらで新しいリカバリーキーを作れば、何も失いません。Koushi や Element などの設定を開き、「暗号化」の項目を探します。できたキーをここに入力してください。",
+  "gate.otherAppHaveKey": "新しいキーを用意できた",
+  "gate.otherAppNone": "ほかのアプリは使えない",
+  "gate.elementTitle": "この PC に Element があります",
+  "gate.elementCopy": "過去のメッセージの鍵を Element から取り込んでから、新しいリカバリーキーを作れます。Element で同じアカウントにサインインしている必要があります。Element は一度終了するため、未送信の内容は失われます。",
+  "gate.elementTake": "Element から鍵を取り込む",
+  "gate.elementSkip": "取り込まずに進む",
+  "gate.elementTaking": "Element から鍵を取り込んでいます…",
+  "gate.elementTakingCopy": "1、2 分かかることがあります。終わるまで Element を操作しないでください。",
+  "gate.elementOtherAccount": "Element は別のアカウントでサインインしているため、鍵を取り込みませんでした。",
+  "gate.elementNotStored": "Element の鍵を Koushi に保存できませんでした。ほかには何も変更されていません。",
+  "gate.elementTaken": "Element から取り込んだ過去のメッセージの鍵: {count} 件",
+  "gate.startOverKeysAfterElement": "サーバーに保存されている鍵: {count} 件。続けると削除されます。Element になかった鍵のメッセージは読めなくなります。",
+  "gate.openKeyFile": "保存したキーのファイルを開く…",
+  "gate.keyFileUnusable": "このファイルにはリカバリーキーが見つかりません。",
+  "gate.keepKeyHere": "このパソコンにも保存する",
+  "gate.keepKeyHereHint": "次にここでサインインするとき、入力せずに使えます。共用のパソコンではオフにしてください。パソコンが壊れると、この保存分も失われます。",
+  "gate.useKeptKey": "このパソコンに保存したキーを使う",
+  "gate.copyAndOpenPasswords": "コピーして「パスワード」を開く",
+  "settings.recoveryKeyOnlyOnce": "リカバリーキーが表示されるのは、作ったときだけです。手元にない場合は新しく作ってください。古いキーは使えなくなります。",
+  "settings.keptKey": "リカバリーキーは、このパソコンに保存されています。",
+  "settings.keptKeyNone": "リカバリーキーは、このパソコンに保存されていません。",
+  "settings.keptKeyFailed": "このパソコンの安全な保管場所を使えなかったため、リカバリーキーの保存状況を確認できません。",
+  "settings.keptKeyRemove": "このパソコンから削除",
+  "settings.keptKeyRemoveTitle": "このパソコンからリカバリーキーを削除しますか？",
+  "settings.keptKeyRemoveBody": "キーそのものは引き続き使えます。ほかの場所に保存してあることを確認してください。Koushi でもう一度表示することはできません。",
+  "settings.signOutKeepKey": "リカバリーキーをこのパソコンに残す",
+  "keyQuestion.title": "リカバリーキーの場所は分かりますか？",
+  "keyQuestion.copy": "このパソコンが壊れたりなくなったりしたとき、過去のメッセージを読むために必要です。このパソコンだけに保存していると、そのとき使えません。",
+  "keyQuestion.yes": "はい、分かります",
+  "keyQuestion.no": "分からないので新しく作る…",
+  "keyQuestion.later": "あとで",
+  "keyQuestion.count": "週に 1 回の確認（{number}/{total}）",
+  "timeline.jumpToDate": "日時へ移動",
+  "timeline.jumpToDateCopy": "この日時に一番近いメッセージを表示します。",
+  "timeline.jumpToDateGo": "表示",
+  "gate.startOverTitle": "暗号化を最初から設定し直す",
+  "gate.startOverCopy": "このアカウントの新しいリカバリーキーを Koushi で作ります。過去の暗号化メッセージは読めなくなることがあり、ほかの端末は確認し直しになります。ルームや連絡先はそのまま残ります。",
+  "gate.startOverKeys": "このアカウントには、過去のメッセージの鍵が {count} 件保存されています。続けると削除されます。本当に作り直しますか？",
+  "gate.startOverKeysUnknown": "過去のメッセージの鍵がサーバーに保存されているか、確認できませんでした。保存されている場合は削除されます。",
+  "gate.startOver": "新しいリカバリーキーを作る",
+  "gate.startOverAnyway": "削除して新しいキーを作る",
+  "gate.startOverPassword": "ご本人の確認のため、アカウントのパスワードを入力してください。",
+  "gate.startOverConfirm": "続ける",
+  "gate.startOverBrowserTitle": "ブラウザで承認",
+  "gate.startOverBrowserCopy": "アカウントのページを開き、リセットを承認してください。もう一度サインインが必要なことがあります。承認すると、Koushi は自動で先に進みます。",
+  "gate.startOverOpenPage": "ページを開く",
+  "gate.startOverNoPage": "承認するページの場所がサーバーから届きませんでした。ブラウザでサーバーのアカウントページを開いて承認し、続けてください。",
+  "gate.startOverWaiting": "ブラウザでの承認を待っています…",
+  "gate.startOverWorking": "暗号化を設定しています…",
+  "gate.startOverRefused": "サーバーが確認を受け付けませんでした。何も変更されていません。",
+  "gate.startOverTimedOut": "時間内に承認が届きませんでした。何も変更されていません。",
+  "gate.startOverFailed": "暗号化を設定できませんでした。接続を確認して、もう一度お試しください。",
+  "gate.startOverNotTrusted": "サーバーは完了と答えましたが、この端末はまだ確認されていません。もう一度お試しください。",
+  "gate.deviceWaitTitle": "別の端末で確認",
+  "gate.deviceFailed": "別の端末で確認できませんでした。代わりにリカバリーキーを入力してください。",
+  "gate.deviceMismatchTitle": "絵文字が一致しませんでした",
+  "gate.deviceMismatchCopy": "別々のリクエストに応答していたか、第三者が割り込んでいる可能性があります。この端末は確認されていません。",
+  "gate.deviceRetry": "別の端末でもう一度試す",
   "gate.secureBackupRecoveryKeyCopyFailed": "リカバリーキーをコピーできませんでした。選択して手動でコピーしてください。",
   "gate.secureBackupSaveRecoveryKeyToFile": "ファイルに保存…",
   "gate.secureBackupRecoveryKeySavedToFile": "リカバリーキーをファイルに保存しました。",
@@ -7444,6 +7704,8 @@ const ja: Catalog = {
   "space.noUnread": "未読なし",
   "space.roomMembership": "ルーム参加状態",
   "space.spacePreferences": "スペース環境設定",
+  "space.moveUp": "上へ移動",
+  "space.moveDown": "下へ移動",
   "space.description": "説明",
   "space.noDescription": "説明なし",
   "space.descriptionShowMore": "すべて表示",
@@ -7682,6 +7944,7 @@ const ja: Catalog = {
   "timeline.viewSource": "ソースを表示",
   "timeline.removeMessage": "削除",
   "timeline.requestRoomKey": "鍵を要求して再試行",
+  "timeline.importElementKeys": "Element から鍵を取り込む…",
   "historyKeys.request": "過去のメッセージの復号鍵を要求",
   "historyKeys.requestAll": "全員に鍵を要求",
   "historyKeys.requested": "要求済みです",
@@ -7757,6 +8020,10 @@ const ja: Catalog = {
   "timeline.threadPlaceholder": "返信",
   "timeline.unsent": "未送信",
   "timeline.sending": "送信中",
+  "timeline.openFailed": "そのメッセージを開けませんでした",
+  "timeline.notSentTextKept": "送信できませんでした。入力した文章は入力欄に戻しました。",
+  "timeline.emptyRoom": "まだメッセージはありません",
+  "timeline.emptyThread": "最初の返信を書いてスレッドを始めましょう",
   "timeline.notSent": "送信されていません",
   "timeline.sendWaiting": "送信待ち",
   "timeline.cancelledSend": "キャンセル済み",
