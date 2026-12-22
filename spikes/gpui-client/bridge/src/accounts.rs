@@ -280,15 +280,16 @@ impl Accounts {
                 tokio::time::timeout(Duration::from_secs(10), inner.manager.shutdown_all()).await;
         });
         tokio.shutdown_timeout(Duration::from_secs(2));
+        // Here and not on drop: macOS ends the process without dropping.
+        if let Some(data_dir) = self.inner.paste_dir.parent() {
+            remove_plaintext(data_dir);
+        }
     }
 }
 
 impl Drop for Accounts {
     fn drop(&mut self) {
         self.shutdown();
-        if let Some(data_dir) = self.inner.paste_dir.parent() {
-            remove_plaintext(data_dir);
-        }
     }
 }
 
@@ -526,4 +527,30 @@ async fn picture(connection: &mut CoreConnection, state: &AppState, asked: &mut 
     };
     // Without it the tab keeps the initial.
     let _ = connection.command(CoreCommand::Account(command)).await;
+}
+
+#[cfg(all(test, feature = "local-qa"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_outside_the_stores_go_at_the_start_and_at_the_end() {
+        let dir = std::env::temp_dir().join(format!("koushi-gpui-plain-{}", std::process::id()));
+        let leave = || {
+            for name in [PASTED, OPENED] {
+                private_dir(&dir.join(name)).unwrap();
+                std::fs::write(dir.join(name).join("synthetic.txt"), b"synthetic").unwrap();
+            }
+        };
+        let left = || [PASTED, OPENED].map(|name| dir.join(name).exists());
+        leave();
+        let (mut accounts, _events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+        assert_eq!(left(), [false, false]);
+        leave();
+        // What the client calls when it quits.
+        accounts.shutdown();
+        assert_eq!(left(), [false, false]);
+        drop(accounts);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

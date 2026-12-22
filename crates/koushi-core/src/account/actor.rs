@@ -1611,8 +1611,9 @@ pub struct AccountActor {
     pub(super) identity_reset_flow_id: Option<u64>,
     /// Timeout task for the pending identity reset auth challenge.
     pub(super) identity_reset_timeout_task: Option<crate::executor::JoinHandle<()>>,
-    /// Waits for the server's approval of that reset. It holds the session.
-    pub(super) identity_reset_approval_task: Option<crate::executor::JoinHandle<()>>,
+    /// Waits for the server's approval of the reset with this flow id. It
+    /// holds the session.
+    pub(super) identity_reset_approval_task: Option<(u64, crate::executor::JoinHandle<()>)>,
     /// Pending UIA operations keyed by the flow id (original request id).
     /// Holds the data needed to retry a destructive action after the user
     /// supplies interactive auth. Secrets (password, UIA session) are held

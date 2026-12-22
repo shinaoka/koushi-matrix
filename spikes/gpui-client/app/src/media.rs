@@ -214,9 +214,9 @@ pub struct MediaCache {
     /// failed to.
     opening: HashSet<String>,
     open_failed: HashSet<String>,
-    /// The last few files handed to the system's app. The app reads them after
-    /// we return, so they stay on disk until newer ones push them out.
-    /// The named copies of those files, in their own directories.
+    /// Copies of the last few files handed to the system's app, in their own
+    /// directories. The app reads them after we return, so they stay on disk
+    /// until newer ones push them out.
     copies: Vec<std::path::PathBuf>,
     /// Attachments whose thumbnail Core could not provide.
     no_thumbnail: HashSet<String>,
