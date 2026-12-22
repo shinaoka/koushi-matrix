@@ -381,21 +381,6 @@ pub(crate) fn space_menu(
     menu
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[core::prelude::v1::test]
-    fn moving_swaps_neighbours_and_stops_at_the_ends() {
-        let order: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(moved_order(&order, "b", 1).unwrap(), ["a", "c", "b"]);
-        assert_eq!(moved_order(&order, "b", -1).unwrap(), ["b", "a", "c"]);
-        assert!(moved_order(&order, "a", -1).is_none());
-        assert!(moved_order(&order, "c", 1).is_none());
-        assert!(moved_order(&order, "x", 1).is_none());
-    }
-}
-
 /// Core's one-time offer to join a newly joined space's suggested rooms
 /// (#1410). The rooms are Core's; the join command carries none, so this view
 /// can neither widen nor narrow what is joined. Nothing is joined until the
@@ -607,4 +592,19 @@ fn join_offer(store: &Entity<Store>, space_id: String, cx: &mut App) {
             room_ids: Vec::new(),
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn moving_swaps_neighbours_and_stops_at_the_ends() {
+        let order: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(moved_order(&order, "b", 1).unwrap(), ["a", "c", "b"]);
+        assert_eq!(moved_order(&order, "b", -1).unwrap(), ["b", "a", "c"]);
+        assert!(moved_order(&order, "a", -1).is_none());
+        assert!(moved_order(&order, "c", 1).is_none());
+        assert!(moved_order(&order, "x", 1).is_none());
+    }
 }

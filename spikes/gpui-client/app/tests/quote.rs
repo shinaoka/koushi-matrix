@@ -5,9 +5,8 @@ extern crate gpui_kit as gpui;
 use std::sync::Arc;
 
 use gpui_kit::{
-    AppContext as _, Entity, MouseButton, TestAppContext, VisualTestContext,
-    component::Root,
-    test::{TestEventExt as _, TestQueryExt as _},
+    AppContext as _, Entity, TestAppContext, VisualTestContext, component::Root,
+    test::TestQueryExt as _,
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,

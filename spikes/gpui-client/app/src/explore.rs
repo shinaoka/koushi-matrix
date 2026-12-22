@@ -65,7 +65,7 @@ fn decode(segment: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len() + 0
+            && i + 2 < bytes.len()
             && let Ok(byte) = u8::from_str_radix(&segment[i + 1..i + 3], 16)
         {
             out.push(byte);

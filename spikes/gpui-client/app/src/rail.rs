@@ -169,7 +169,7 @@ pub fn rail(
             Icon::empty()
                 .path("icons/house.svg")
                 .size(px(22.))
-                .text_color(if active { white().into() } else { muted }),
+                .text_color(if active { white() } else { muted }),
         )
         .when(item.unread_count > 0, |this| {
             this.child(corner(item.unread_count, tokens.mention, true, tokens.rail))

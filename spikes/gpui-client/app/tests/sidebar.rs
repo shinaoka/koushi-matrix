@@ -115,7 +115,7 @@ fn an_unfolded_section_folds_from_its_header(cx: &mut TestAppContext) {
         let column = cx.new(|_| Column(sidebar));
         Root::new(column, window, cx)
     });
-    let mut show = |state: &AppState, cx: &mut gpui_kit::VisualTestContext| {
+    let show = |state: &AppState, cx: &mut gpui_kit::VisualTestContext| {
         states
             .unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
             .unwrap();

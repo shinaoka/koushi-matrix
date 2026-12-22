@@ -56,13 +56,7 @@ impl GifPage {
     }
 
     fn settings(&self, cx: &App) -> GifPickerSettings {
-        self.store
-            .read(cx)
-            .state()
-            .settings
-            .values
-            .gif_picker
-            .clone()
+        self.store.read(cx).state().settings.values.gif_picker
     }
 
     fn save(&self, settings: GifPickerSettings, cx: &mut App) {

@@ -12,16 +12,21 @@ Cargo workspace.
 | `scripts/drive.sh` | Operates and photographs the real window. |
 
 Without `--data-dir` the client keeps its accounts in `koushi-gpui` in the
-system's folder for application data. It is a separate application: it never
-opens the Tauri client's data, and signs in anew.
+system's folder for application data. It never opens the Tauri client's data,
+and signs in anew. Only the official build does otherwise.
 
-There are two builds, and they do not share accounts:
+There are three builds:
 
 - **The client**: any homeserver, with a password or through the browser
   (OAuth and single sign-on). Credentials are in the system's keychain, under
   `koushi-gpui`.
 - **The one for checks** (`--features local-qa`, part of `driver` and of the
   tests): only homeservers on this computer, and credentials in plain files.
+- **The official one** (`--features official`, for releases): replaces the Tauri
+  client. It opens that client's folder and keychain entries, both named
+  `koushi-desktop`, so nobody signs in again. The two never run at once:
+  whichever starts second shows the first and leaves (`predecessor.rs`). It does
+  not build for Windows yet, where that is missing.
 
 ## Try it
 

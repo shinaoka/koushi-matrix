@@ -1095,12 +1095,13 @@ impl KoushiApp {
             }
             Command::ToggleSpacePanel => {
                 self.sidebar_visible = !self.sidebar_visible;
-                if !self.sidebar_visible && self.sidebar_focus.contains_focused(window, cx) {
-                    if let Some(pane) = self.active_pane(window, cx) {
-                        pane.composer
-                            .clone()
-                            .update(cx, |c, cx| c.focus(window, cx));
-                    }
+                if !self.sidebar_visible
+                    && self.sidebar_focus.contains_focused(window, cx)
+                    && let Some(pane) = self.active_pane(window, cx)
+                {
+                    pane.composer
+                        .clone()
+                        .update(cx, |c, cx| c.focus(window, cx));
                 }
                 cx.notify();
             }

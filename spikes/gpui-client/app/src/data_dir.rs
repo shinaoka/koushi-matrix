@@ -1,5 +1,6 @@
-//! Where this client keeps its accounts: a folder of its own, never the one of
-//! the Tauri client, and used by one process at a time.
+//! Where this client keeps its accounts, used by one process at a time. An
+//! official build takes over the folder of the Tauri client; any other build
+//! has a folder of its own and stays out of that one.
 
 use std::{
     fs::{File, TryLockError},
@@ -7,11 +8,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// This client's folder in the system's place for application data.
-const OWN: &str = "koushi-gpui";
 /// The Tauri client's folder (`DATA_DIR_NAME` in `src-tauri/src/lib.rs`).
 const TAURI: &str = "koushi-desktop";
+/// This client's folder in the system's place for application data.
+const OWN: &str = own(crate::OFFICIAL);
 const LOCK: &str = "in-use.lock";
+
+const fn own(official: bool) -> &'static str {
+    if official { TAURI } else { "koushi-gpui" }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -51,15 +56,17 @@ pub fn folder(asked: Option<PathBuf>) -> Option<PathBuf> {
 /// Claims `asked`, or this client's own folder when none was given.
 pub fn claim(asked: Option<PathBuf>) -> Result<DataDir, Refusal> {
     let path = folder(asked).ok_or(Refusal::NoDefault)?;
-    claim_in(path, dirs::data_local_dir().as_deref())
+    let base = dirs::data_local_dir();
+    claim_in(path, base.as_deref().filter(|_| !crate::OFFICIAL))
 }
 
-fn claim_in(path: PathBuf, base: Option<&Path>) -> Result<DataDir, Refusal> {
+/// `kept_out` holds the folder of the Tauri client, which is refused.
+fn claim_in(path: PathBuf, kept_out: Option<&Path>) -> Result<DataDir, Refusal> {
     // Compared after links and `..` are resolved, and before anything is
     // written. The folder itself may not exist yet.
     // A path that cannot be resolved (`missing/..`) is refused, not guessed.
     let asked = real(&path).ok_or(Refusal::Unusable)?;
-    if let Some(tauri) = base.and_then(|base| real(&base.join(TAURI)))
+    if let Some(tauri) = kept_out.and_then(|base| real(&base.join(TAURI)))
         && asked.starts_with(tauri)
     {
         return Err(Refusal::TauriData);
@@ -109,9 +116,9 @@ mod tests {
         assert!(!tauri.exists());
         std::fs::create_dir_all(&tauri).unwrap();
         assert_eq!(refused(tauri.join("inside")), Refusal::TauriData);
-        let around = base.join(OWN).join("..").join(TAURI);
+        let around = base.join("own").join("..").join(TAURI);
         assert_eq!(refused(around.clone()), Refusal::Unusable);
-        std::fs::create_dir_all(base.join(OWN)).unwrap();
+        std::fs::create_dir_all(base.join("own")).unwrap();
         assert_eq!(refused(around), Refusal::TauriData);
         #[cfg(unix)]
         {
@@ -124,9 +131,31 @@ mod tests {
     }
 
     #[test]
+    fn an_official_build_opens_the_folder_it_takes_over() {
+        let base = base("official");
+        let tauri = base.join(TAURI);
+        std::fs::create_dir_all(&tauri).unwrap();
+        std::fs::write(tauri.join("settings"), "kept").unwrap();
+        assert!(claim_in(tauri.clone(), None).is_ok());
+        assert_eq!(
+            std::fs::read_to_string(tauri.join("settings")).unwrap(),
+            "kept"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_folder_is_named_after_the_build() {
+        assert_eq!(own(true), "koushi-desktop");
+        assert_eq!(own(false), "koushi-gpui");
+        let folder = folder(None).unwrap();
+        assert_eq!(folder, dirs::data_local_dir().unwrap().join("koushi-gpui"));
+    }
+
+    #[test]
     fn one_process_at_a_time_uses_a_folder() {
         let base = base("lock");
-        let own = base.join(OWN);
+        let own = base.join("own");
         let first = claim_in(own.clone(), Some(&base)).unwrap();
         assert_eq!(
             claim_in(own.clone(), Some(&base)).unwrap_err(),

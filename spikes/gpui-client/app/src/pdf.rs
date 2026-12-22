@@ -159,7 +159,7 @@ impl Document {
             let (width, height) = (pixmap.width() as u32, pixmap.height() as u32);
             let mut pixels = pixmap.data_as_u8_slice().to_vec();
             // GPUI wants blue first. The white ground leaves nothing transparent.
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
             let buffer =
@@ -317,7 +317,9 @@ mod tests {
             .image
             .as_bytes(0)
             .unwrap()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[0] < 128)
             .count();
         assert!(dark > 300 || page.partial, "{dark} dark pixels");

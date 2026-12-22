@@ -1,6 +1,6 @@
-//! The system's credential store, under a name of this client's own: Core
-//! names its entries after the Tauri client, whose list of saved accounts must
-//! stay apart from this one's.
+//! The system's credential store. Core names its entries after the Tauri
+//! client. An official build takes those over; in any other build they get a
+//! name of its own, because the list of saved accounts must stay apart.
 
 use koushi_gpui_bridge::accounts::{CredentialBackend, CredentialBackendErrorKind as Kind};
 
@@ -11,8 +11,10 @@ const OWN: &str = "koushi-gpui";
 #[derive(Clone, Debug)]
 pub struct Keychain;
 
-fn own_service(service: &str) -> String {
-    if service == TAURI {
+fn own_service(service: &str, official: bool) -> String {
+    if official {
+        service.to_owned()
+    } else if service == TAURI {
         OWN.to_owned()
     } else {
         format!("{OWN}.{service}")
@@ -20,7 +22,7 @@ fn own_service(service: &str) -> String {
 }
 
 fn entry(service: &str, account: &str) -> Result<keyring::Entry, Kind> {
-    keyring::Entry::new(&own_service(service), account).map_err(kind)
+    keyring::Entry::new(&own_service(service, crate::OFFICIAL), account).map_err(kind)
 }
 
 /// The error without the system's own words, which can name the entry.
@@ -53,10 +55,14 @@ mod tests {
 
     // Writing to the real Keychain is left to a person: see the README.
     #[test]
-    fn no_entry_is_shared_with_the_tauri_client() {
+    fn only_an_official_build_shares_entries_with_the_tauri_client() {
         for service in ["koushi-desktop", "another"] {
-            assert!(own_service(service).starts_with("koushi-gpui"));
+            assert!(own_service(service, false).starts_with("koushi-gpui"));
+            assert_eq!(own_service(service, true), service);
         }
-        assert_ne!(own_service("koushi-desktop"), own_service("another"));
+        assert_ne!(
+            own_service("koushi-desktop", false),
+            own_service("another", false)
+        );
     }
 }

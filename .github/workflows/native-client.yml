@@ -1,0 +1,69 @@
+name: Native client
+
+# The GPUI client that replaces the Tauri client (#2566). It is a workspace of
+# its own, so the jobs in ci.yml never compile it.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/native-client.yml
+      - apps/desktop/src/i18n/**
+      - crates/**
+      - spikes/gpui-client/**
+      - vendor/matrix-rust-sdk
+  pull_request:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: native-client-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Native client (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/gpui-client
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig-dev \
+            libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
+            libzstd-dev pkg-config
+      - name: Install Rust toolchain (1.96.0)
+        uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/gpui-client -> target
+          shared-key: koushi-native-client
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Credentials in the system's store and no local-qa feature: what a user runs.
+      - name: Clippy the client as users get it
+        run: cargo clippy -p koushi-gpui-client --locked -- -D warnings
+      # Not on Windows, where the build refuses until it can keep the Tauri
+      # client out (app/src/predecessor.rs).
+      - name: Clippy the official build
+        if: runner.os != 'Windows'
+        run: cargo clippy -p koushi-gpui-client --features official --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --no-fail-fast --locked

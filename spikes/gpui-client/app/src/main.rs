@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 use koushi_gpui_bridge::accounts::{Accounts, Credentials};
-use koushi_gpui_client::{Login, accounts::AccountTabs, data_dir, instance, resident};
+use koushi_gpui_client::{
+    Login, OFFICIAL, accounts::AccountTabs, data_dir, instance, predecessor, resident,
+};
 
 const USAGE: &str = if LOCAL_QA {
     "usage: koushi-gpui-client [--data-dir DIR] [--login FILE]"
@@ -44,6 +46,14 @@ fn main() {
         fail(refusal.message())
     });
     let asks = futures::channel::mpsc::unbounded();
+    if OFFICIAL {
+        match predecessor::claim(asks.0.clone()) {
+            predecessor::Claim::Ours => {}
+            // It shows its window now.
+            predecessor::Claim::Running => std::process::exit(0),
+            predecessor::Claim::Unknown => fail("cannot tell whether another Koushi is running"),
+        }
+    }
     // Without it a second start only says that the app is running.
     let _ = instance::listen(&data.path, asks.0.clone());
     let login: Option<Login> = login.map(|path| {

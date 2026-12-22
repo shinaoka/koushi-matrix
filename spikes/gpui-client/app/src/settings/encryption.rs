@@ -439,8 +439,8 @@ impl Render for EncryptionPage {
                     .gap_2()
                     .child(ui::details(
                         [
-                            (t("trust.crossSigning"), cross_signing_shown(&trust, &state.current_session_status)),
-                            (t("trust.keyBackup"), key_backup_shown(&trust, &state.current_session_status)),
+                            (t("trust.crossSigning"), cross_signing_shown(trust, &state.current_session_status)),
+                            (t("trust.keyBackup"), key_backup_shown(trust, &state.current_session_status)),
                             (
                                 t("trust.identityReset"),
                                 match &trust.identity_reset {

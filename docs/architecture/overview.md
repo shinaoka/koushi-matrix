@@ -550,6 +550,29 @@ and clear ownership; they do not require browser compatibility.
    mobile UI/lifecycle implementation. This is a permanent ownership rule, not
    a requirement to ship GPUI or mobile applications in this migration.
 
+### The native client replaces the Tauri client (#2566)
+
+The GPUI client becomes the only desktop client. It ships as a pre-release
+until it is good enough to be the ordinary release; Tauri fixes for ordinary
+users come from `maintenance/tauri-0.42` meanwhile.
+
+An **official build** (`--features official`) takes the Tauri client's place
+rather than migrating from it. It opens the same data folder and the same
+credential-store entries, both named `koushi-desktop`, through the same
+`StoreActor`, and registers the same browser-return scheme. Accounts, settings
+and search indexes are therefore neither copied nor converted, and going back
+to the Tauri client stays possible as long as both use the same store formats.
+Any other build of the client has names of its own and refuses the official
+folder.
+
+The two clients must never run at once: two processes on one crypto store
+corrupt encryption sessions. Released Tauri versions know nothing of the native
+client, so the native client honors their single-instance mark (a socket on
+macOS, a session-bus name on Linux): it leaves when the mark is held, and holds
+the mark itself otherwise. When it cannot tell, it does not start. Two native
+clients are kept apart by a lock in the data folder. A platform without this
+exclusion gets no official build.
+
 ## Runtime Model
 
 `AccountRuntimeManager` is the one desktop runtime entry point in `koushi-core`.

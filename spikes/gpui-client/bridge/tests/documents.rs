@@ -24,11 +24,9 @@ fn stage(client: &mut Client, key: &TimelineKey, id: &str, path: std::path::Path
     );
     let mut staged = false;
     client.until("file staged", |_, _| {
-        if !staged {
-            if let Ok(Some(result)) = done.try_recv() {
-                assert_eq!(result, Ok(()));
-                staged = true;
-            }
+        if !staged && let Ok(Some(result)) = done.try_recv() {
+            assert_eq!(result, Ok(()));
+            staged = true;
         }
         staged
     });

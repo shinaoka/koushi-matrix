@@ -20,8 +20,16 @@ serde_json = { version = "1", optional = true }
 # Checks against a disposable homeserver on this computer: credentials go to
 # plain files and no other server is allowed. Never part of a build for users.
 local-qa = ["koushi-core/test-hooks", "koushi-store/test-hooks", "dep:serde_json"]
+# The build that replaces the Tauri client.
+official = []
 
 [dev-dependencies]
 koushi-gpui-bridge = { path = ".", features = ["local-qa"] }
 serde_json = "1"
 matrix-sdk-base = { path = "../../../vendor/matrix-rust-sdk/crates/matrix-sdk-base", features = ["e2e-encryption"] }
+
+[lints.clippy]
+# Boxed handlers, and state built field by field in tests.
+type_complexity = "allow"
+field_reassign_with_default = "allow"
+too_many_arguments = "allow"

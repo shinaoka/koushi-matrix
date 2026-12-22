@@ -55,7 +55,7 @@ fn input<'a>(
 
 fn format(composer: &Entity<Composer>, kind: Format, vcx: &mut VisualTestContext) {
     vcx.update(|window, cx| {
-        field(&composer, cx).update(cx, |c, cx| c.format(kind, window, cx));
+        field(composer, cx).update(cx, |c, cx| c.format(kind, window, cx));
     });
 }
 

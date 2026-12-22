@@ -40,6 +40,9 @@ driver = ["gpui-kit/driver", "local-qa"]
 # Checks against a disposable server on this computer: credentials in files and
 # no other server. Never part of a build for users.
 local-qa = ["koushi-gpui-bridge/local-qa"]
+# The build that replaces the Tauri client: it uses that client's accounts, and
+# the two never run at once.
+official = ["koushi-gpui-bridge/official"]
 
 [dev-dependencies]
 koushi-gpui-bridge = { path = "../bridge", features = ["local-qa"] }
@@ -64,3 +67,9 @@ zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.27", default-features = false }
+
+[lints.clippy]
+# Boxed handlers, and state built field by field in tests.
+type_complexity = "allow"
+field_reassign_with_default = "allow"
+too_many_arguments = "allow"

@@ -416,7 +416,7 @@ fn notice_row(
     let time = group
         .as_ref()
         .filter(|_| group_open)
-        .and_then(|_| item.timestamp_ms)
+        .and(item.timestamp_ms)
         .map(|ms| crate::format::message_time(ms, false));
     let toggle = group.filter(|g| g.position == 0).map(|g| {
         let (view, group_id) = (env.view.clone(), g.id.to_owned());

@@ -4,6 +4,12 @@
 // GPUI Kit's macros name the crate `gpui`.
 extern crate gpui_kit as gpui;
 
+/// The build that replaces the Tauri client and uses its accounts.
+pub const OFFICIAL: bool = cfg!(feature = "official");
+
+#[cfg(all(feature = "official", feature = "local-qa"))]
+compile_error!("a build for checks must never open real accounts");
+
 pub mod access;
 pub mod accounts;
 pub mod app;
@@ -21,7 +27,7 @@ pub mod image_viewer;
 pub mod instance;
 pub mod invites_view;
 pub mod key_question;
-#[cfg(not(feature = "local-qa"))]
+#[cfg(any(test, not(feature = "local-qa")))]
 pub mod keychain;
 pub mod math;
 pub mod media;
@@ -30,6 +36,7 @@ pub mod panels;
 pub mod pdf;
 pub mod pdf_viewer;
 pub mod picture;
+pub mod predecessor;
 pub mod preview;
 pub mod rail;
 pub mod recovery_key;

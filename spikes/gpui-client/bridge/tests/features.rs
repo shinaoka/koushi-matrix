@@ -170,7 +170,7 @@ fn send_reply_edit_react_and_redact() {
         .reply_quote
         .as_ref()
         .expect("a reply carries its quote");
-    assert!(format!("{quote:?}").len() > 0);
+    assert!(!format!("{quote:?}").is_empty());
 
     // Edit.
     let edited = format!("First message, edited {who}");
