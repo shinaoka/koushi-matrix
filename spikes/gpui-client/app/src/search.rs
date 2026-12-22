@@ -302,6 +302,7 @@ fn byte_range(text: &str, range: &TextRange) -> Option<std::ops::Range<usize>> {
 
 fn label(text: SharedString, cx: &App) -> AnyElement {
     div()
+        .flex_none()
         .px_3()
         .pt_2()
         .pb_1()
@@ -352,6 +353,8 @@ impl Render for SearchDialog {
                 cx,
             )
             .py_1()
+            // A scrolling column would otherwise squeeze the rows into each other.
+            .flex_none()
             .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)));
             match hit {
                 Hit::Room(room_id) => {

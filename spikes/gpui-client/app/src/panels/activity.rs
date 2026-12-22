@@ -96,6 +96,7 @@ impl ActivityPanel {
                 up_to_event_id: event,
             });
         list_row(SharedString::from(format!("activity-{index}")), false, cx)
+            .flex_none()
             .on_click(move |_, window, cx| match &event {
                 Some(event) => jump(
                     &store,

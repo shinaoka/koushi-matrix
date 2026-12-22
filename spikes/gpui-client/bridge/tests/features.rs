@@ -14,9 +14,9 @@ use std::{
 use common::{Client, Draft, TempDir, fresh_viewer, member_ids, png};
 use koushi_gpui_bridge::{
     protocol::{
-        AppCommand, CoreCommand, DirectMessageMissingPolicy, RoomCommand, TimelineCommand,
-        TimelineItem, TimelineItemId, TimelineKey, TimelineKind, TimelineMediaKind,
-        TimelineMessageKind, TimelineSendState,
+        AppCommand, CoreCommand, DirectMessageMissingPolicy, PaginationDirection, PaginationState,
+        RoomCommand, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
+        TimelineMediaKind, TimelineMessageKind, TimelineSendState,
     },
     state::{AppState, ComposerDocument, SessionState, ThreadOpenIntent, ThreadPaneState},
 };
@@ -242,6 +242,13 @@ fn open_thread(
         let view = &client.views[&key];
         if loaded.is_none() && view.model.loaded {
             loaded = Some(start.elapsed());
+        }
+        // Core shows a partly cached thread at once; the view asks for the rest
+        // while its window is not full.
+        if view.model.loaded && view.model.back == PaginationState::Idle {
+            client
+                .bridge
+                .paginate(key.clone(), PaginationDirection::Backward);
         }
         let count = view
             .model
@@ -673,8 +680,12 @@ fn staged_files_with_captions_reach_the_other_user_and_cancel_leaves_nothing() {
     client.until("staging cleared", |_, state| {
         state.timeline.staged_uploads.is_empty()
     });
-    std::thread::sleep(Duration::from_secs(2));
-    other.pump();
+    let quiet = Instant::now();
+    while quiet.elapsed() < Duration::from_secs(2) {
+        other.pump();
+        client.pump();
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(
         !other.items(&other_key).iter().any(|item| item
             .media
@@ -682,6 +693,15 @@ fn staged_files_with_captions_reach_the_other_user_and_cancel_leaves_nothing() {
             .is_some_and(|m| m.filename == "one.png" || m.filename == "two.txt")),
         "a cancelled upload must not be sent"
     );
+
+    // Many events pass while nothing is staged. Staging attaches its own
+    // connection when it has a file, so none of them is waiting for it.
+    for n in 0..40 {
+        let text = format!("burst {n}");
+        client.say(&key, &text);
+        client.until("the message arrived", |client, _| client.has(&key, &text));
+        other.pump();
+    }
 
     // The same ids can be staged again, so the cancel left no state behind.
     stage(&mut client, &key, vec![("c1", first), ("c2", second)]);

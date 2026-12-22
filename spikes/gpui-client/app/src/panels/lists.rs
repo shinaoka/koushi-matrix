@@ -100,6 +100,7 @@ fn thread_row(item: &ThreadsListItem, store: &Entity<Store>, cx: &App) -> Statef
         false,
         cx,
     )
+    .flex_none()
     .on_click(move |_, _, cx| {
         let (room_id, root_event_id) = (room_id.clone(), root.clone());
         dispatch(&store, cx, "open the thread", |request_id| {
@@ -253,6 +254,7 @@ fn pinned_row(
         false,
         cx,
     )
+    .flex_none()
     .on_click(move |_, window, cx| {
         jump(
             &jump_store,
@@ -425,6 +427,7 @@ impl Render for SavedPanel {
                     false,
                     cx,
                 )
+                .flex_none()
                 .on_click(move |_, window, cx| {
                     jump(
                         &jump_store,

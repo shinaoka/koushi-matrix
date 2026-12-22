@@ -108,6 +108,7 @@ pub struct Sidebar {
     filter: Entity<InputState>,
     filter_text: String,
     last_scope: Option<String>,
+    placeholder_language: &'static str,
     children_requested: Option<String>,
     /// The row the arrow keys act on.
     cursor: Option<Key>,
@@ -163,6 +164,7 @@ impl Sidebar {
             filter,
             filter_text: String::new(),
             last_scope: None,
+            placeholder_language: crate::i18n::language_tag(),
             children_requested: None,
             cursor: None,
             focus: cx.focus_handle(),
@@ -1099,6 +1101,14 @@ impl Render for Sidebar {
             let (store, invite) = (self.store.clone(), invite.clone());
             cx.defer_in(window, move |_, window, cx| {
                 invite::open(store, invite, window, cx)
+            });
+        }
+        // The placeholder was written in the language of the moment the sidebar
+        // was made.
+        if self.placeholder_language != crate::i18n::language_tag() {
+            self.placeholder_language = crate::i18n::language_tag();
+            self.filter.update(cx, |input, cx| {
+                input.set_placeholder(t("roomList.filterConversationsPlaceholder"), window, cx)
             });
         }
         // The selected space's advertised children back the not-joined and

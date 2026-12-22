@@ -323,6 +323,33 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
     }
 }
 
+/// The notice as a sentence in the active language, the way the shipping
+/// timeline words it: profile changes carry the sender inside the sentence,
+/// the rest follow the sender's name.
+fn notice_sentence(item: &TimelineItem) -> Option<String> {
+    let notice = item.notice_i18n.as_ref()?;
+    let id = serde_json::to_value(notice.key).ok()?.as_str()?.to_owned();
+    let sender = sender_name(item);
+    let value = notice.value.clone().unwrap_or_default();
+    let old_name = notice.old_name.clone().unwrap_or_default();
+    let new_name = notice.new_name.clone().unwrap_or_default();
+    let names_sender = id.starts_with("timeline.notice.profile");
+    let sentence = crate::i18n::tf(
+        &id,
+        &[
+            ("sender", &sender),
+            ("value", &value),
+            ("oldName", &old_name),
+            ("newName", &new_name),
+        ],
+    );
+    Some(if names_sender {
+        sentence.to_string()
+    } else {
+        format!("{sender} {sentence}")
+    })
+}
+
 fn notice_row(
     item: &TimelineItem,
     id: &str,
@@ -332,9 +359,10 @@ fn notice_row(
     cx: &App,
 ) -> AnyElement {
     let body = item.body.clone().unwrap_or_default();
-    // Notices Core localises name no one; membership ones already do.
-    let text = match &item.notice_i18n {
-        Some(_) => format!("{} {body}", sender_name(item)),
+    // Core names the notice; the sentence is the catalogue's, in the language
+    // in use. A notice without a key keeps Core's own text.
+    let text = match notice_sentence(item) {
+        Some(sentence) => sentence,
         None => body,
     };
     let group = notice_group(item);

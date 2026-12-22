@@ -49,7 +49,7 @@ pub enum LoginRefusal {
 
 pub struct Bridge {
     tokio: Option<tokio::runtime::Runtime>,
-    core: Option<CoreRuntime>,
+    core: Option<Arc<CoreRuntime>>,
     conn: Arc<CoreConnection>,
     commands: CoreCommandHandle,
     drafts: Option<drafts::Drafts>,
@@ -68,12 +68,14 @@ impl Bridge {
         let paste_dir = data_dir.join("pasted");
         std::fs::create_dir_all(&credentials)?;
         let guard = tokio.enter();
-        let core = CoreRuntime::start_with_data_dir_and_file_credentials(data_dir, credentials);
+        let core = Arc::new(CoreRuntime::start_with_data_dir_and_file_credentials(
+            data_dir,
+            credentials,
+        ));
         let events = core.attach();
         let conn = Arc::new(core.attach_without_events());
-        // Preparing an upload needs a connection of its own, and one that sees
-        // events: staging waits for its commands' outcomes.
-        let staging = Arc::new(tokio::sync::Mutex::new(core.attach()));
+        // Upload staging attaches its own connection when it first has a file.
+        let staging = Arc::new(tokio::sync::Mutex::new(None));
         drop(guard);
         let commands = conn.command_handle();
         let (tx, rx) = mpsc::unbounded();
@@ -84,6 +86,7 @@ impl Bridge {
             .map(|generation| drafts::Drafts {
                 conn: Arc::clone(&conn),
                 staging,
+                core: Arc::downgrade(&core),
                 commands: commands.clone(),
                 generation,
                 runtime: tokio.handle().clone(),
@@ -348,13 +351,17 @@ impl Bridge {
         let (Some(tokio), Some(core)) = (self.tokio.take(), self.core.take()) else {
             return;
         };
+        // `Drafts` only holds a weak reference, so this is the last owner.
+        let core = Arc::try_unwrap(core).ok();
         tokio.block_on(async {
             // Core closes its stores once told to; it would otherwise wait for
             // every connection of this process to be dropped.
             let request_id = self.conn.next_request_id();
             let stop = CoreCommand::App(AppCommand::Shutdown { request_id });
             let _ = self.commands.command(stop).await;
-            let _ = tokio::time::timeout(Duration::from_secs(10), core.shutdown()).await;
+            if let Some(core) = core {
+                let _ = tokio::time::timeout(Duration::from_secs(10), core.shutdown()).await;
+            }
         });
         tokio.shutdown_timeout(Duration::from_secs(2));
     }

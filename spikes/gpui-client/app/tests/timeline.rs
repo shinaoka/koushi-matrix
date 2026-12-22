@@ -302,7 +302,7 @@ fn notice(id: u32, position: u32, count: u32) -> TimelineItem {
         "in_reply_to_event_id": null,
         "display_metadata": {
             "row_id": format!("$event-{id:05}"),
-            "kind": "event",
+            "kind": { "kind": "event" },
             "content_event_id": format!("$event-{id:05}"),
             "activity_event_id": format!("$event-{id:05}"),
             "display_timestamp_ms": 1_700_000_000_000u64 + u64::from(id) * 60_000,
@@ -345,10 +345,9 @@ fn opening_a_run_above_the_reader_keeps_the_reading_position(cx: &mut TestAppCon
     let (anchor, offset) = h.first_visible(vcx);
     assert_eq!(anchor, "$event-00045");
 
-    h.view
-        .update(vcx, |view, cx| {
-            view.toggle_notice_group("notice-group:$event-00030", cx)
-        });
+    h.view.update(vcx, |view, cx| {
+        view.toggle_notice_group("notice-group:$event-00030", cx)
+    });
     h.redraw(vcx);
     let (after, after_offset) = h.first_visible(vcx);
     assert_eq!(after, anchor, "opening a run moved the reader");
@@ -357,10 +356,9 @@ fn opening_a_run_above_the_reader_keeps_the_reading_position(cx: &mut TestAppCon
         "the row jumped: {offset} -> {after_offset}"
     );
 
-    h.view
-        .update(vcx, |view, cx| {
-            view.toggle_notice_group("notice-group:$event-00030", cx)
-        });
+    h.view.update(vcx, |view, cx| {
+        view.toggle_notice_group("notice-group:$event-00030", cx)
+    });
     h.redraw(vcx);
     let (after, after_offset) = h.first_visible(vcx);
     assert_eq!(after, anchor, "closing a run moved the reader");

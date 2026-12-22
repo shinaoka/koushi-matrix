@@ -142,6 +142,10 @@ pub struct Client {
     pub views: HashMap<TimelineKey, View>,
     /// Timeline events that arrived, by variant name, with their arrival time.
     pub trace: Vec<(Instant, String)>,
+    /// Failures a test expects (a wrong passphrase, say); they are kept here
+    /// instead of ending the test.
+    pub expect_failures: bool,
+    pub failures: Vec<String>,
 }
 
 impl Client {
@@ -152,6 +156,8 @@ impl Client {
             rx,
             views: HashMap::new(),
             trace: Vec::new(),
+            expect_failures: false,
+            failures: Vec::new(),
         }
     }
 
@@ -185,6 +191,9 @@ impl Client {
                         );
                         assert!(!view.model.needs_replay);
                     }
+                }
+                BridgeMsg::Failed { failure, .. } if self.expect_failures => {
+                    self.failures.push(format!("{failure:?}"))
                 }
                 BridgeMsg::Failed { failure, .. } => panic!("operation failed: {failure:?}"),
                 _ => {}

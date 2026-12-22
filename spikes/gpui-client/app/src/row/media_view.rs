@@ -274,8 +274,12 @@ fn card(
                 event_id.clone(),
                 media.filename.clone(),
             );
-            let (open_cache, open_room, open_event) =
-                (cache.clone(), room_id.clone(), event_id.clone());
+            let (open_cache, open_room, open_event, open_name) = (
+                cache.clone(),
+                room_id.clone(),
+                event_id.clone(),
+                name.clone(),
+            );
             let open_label = if opening {
                 t("timeline.mediaDownloadPending")
             } else if open_failed {
@@ -295,7 +299,7 @@ fn card(
                             .disabled(opening)
                             .on_click(move |_, _, cx| {
                                 open_cache.update(cx, |cache, cx| {
-                                    cache.open_external(&open_room, &open_event, cx)
+                                    cache.open_external(&open_room, &open_event, &open_name, cx)
                                 })
                             }),
                     )
@@ -316,8 +320,8 @@ fn card(
         _ => None,
     };
     h_flex()
-        .w_full()
-        .max_w(px(460.))
+        .w(px(460.))
+        .max_w_full()
         .p_2()
         .gap_3()
         .items_center()

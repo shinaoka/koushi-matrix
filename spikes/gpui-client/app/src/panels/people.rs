@@ -270,6 +270,11 @@ impl Render for PeoplePanel {
             .map(|m| (m.user_id.clone(), m.display_label.clone()))
             .collect();
         let total = self.shown.len();
+        let joined = self
+            .members()
+            .iter()
+            .filter(|m| m.membership == RoomMemberMembership::Joined)
+            .count();
         let muted = cx.theme().muted_foreground;
         let (store, room_id) = (self.store.clone(), self.room_id.clone());
 
@@ -288,7 +293,7 @@ impl Render for PeoplePanel {
                                 div()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child(tn("people.memberCount", total as u64)),
+                                    .child(tn("people.memberCount", joined as u64)),
                             )
                             .when(can_invite, |this| {
                                 this.child(

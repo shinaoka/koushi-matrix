@@ -20,6 +20,8 @@ pub fn list_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<
         .id(id)
         .w_full()
         .min_w_0()
+        // Never squeezed when the list is taller than its panel: it scrolls.
+        .flex_none()
         .min_h(rems(2.))
         .px_2()
         .gap_2()

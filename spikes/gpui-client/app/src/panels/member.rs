@@ -438,6 +438,16 @@ fn member_of<'a>(
         .find(|member| member.user_id == user_id)
 }
 
+/// Core lists only the roles one may assign. When the person's present role
+/// is not among them it is shown first, selected: returns how many entries
+/// come before Core's list (0 or 1) and the selected index.
+fn role_selection(options: &[i64], current: Option<i64>) -> (usize, usize) {
+    match options.iter().position(|power| Some(*power) == current) {
+        Some(at) => (0, at),
+        None => (1, 0),
+    }
+}
+
 impl Render for MemberPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.store.read(cx).state().clone();
@@ -548,13 +558,11 @@ impl Render for MemberPanel {
                 && !me
                 && member.power_level.is_some()
                 && !options.is_empty();
-            // Core lists only the roles one may assign; the person's present
-            // role is shown first, selected, when it is not among them.
-            let lead = usize::from(!options.iter().any(|o| Some(o.power_level) == current));
-            let selected = Some(match options.iter().position(|o| Some(o.power_level) == current) {
-                Some(at) => at,
-                None => 0,
-            });
+            let (lead, selected) = role_selection(
+                &options.iter().map(|o| o.power_level).collect::<Vec<_>>(),
+                current,
+            );
+            let selected = Some(selected);
             let role_name = name.clone();
             view = view.child(
                 section(t("room.memberRole"), cx)
@@ -819,5 +827,15 @@ impl Render for ReportDialog {
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[core::prelude::v1::test]
+    fn the_present_role_leads_when_core_does_not_list_it() {
+        assert_eq!(super::role_selection(&[50, 0], Some(0)), (0, 1));
+        assert_eq!(super::role_selection(&[50], Some(0)), (1, 0));
+        assert_eq!(super::role_selection(&[], None), (1, 0));
     }
 }

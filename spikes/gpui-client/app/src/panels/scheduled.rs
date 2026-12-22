@@ -233,6 +233,7 @@ impl Render for ScheduledPanel {
             let item_for_edit = item.clone();
             view = view.child(
                 v_flex()
+                    .flex_none()
                     .w_full()
                     .p_3()
                     .gap_2()

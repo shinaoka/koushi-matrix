@@ -20,6 +20,21 @@ const DECODED_CAPACITY: usize = 48;
 /// Files kept on disk for the system's app after it was asked to open them.
 const OPENED_KEPT: usize = 4;
 
+/// A copy of `source` in a fresh directory under the real file name.
+fn named_copy(source: &std::path::Path, filename: &str) -> Option<std::path::PathBuf> {
+    let name = std::path::Path::new(filename).file_name()?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("koushi-gpui-open-{}-{nanos:x}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let target = dir.join(name);
+    std::fs::copy(source, &target).ok()?;
+    Some(target)
+}
+
 /// Which file of an attachment: the small preview, or the original.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Variant {
@@ -135,6 +150,8 @@ pub struct MediaCache {
     /// The last few files handed to the system's app. The app reads them after
     /// we return, so they stay on disk until newer ones push them out.
     opened: Vec<Arc<FetchedAttachment>>,
+    /// The named copies of those files, in their own directories.
+    copies: Vec<std::path::PathBuf>,
     /// Attachments whose thumbnail Core could not provide.
     no_thumbnail: HashSet<String>,
 }
@@ -149,6 +166,7 @@ impl MediaCache {
             opening: HashSet::new(),
             open_failed: HashSet::new(),
             opened: Vec::new(),
+            copies: Vec::new(),
             no_thumbnail: HashSet::new(),
         }
     }
@@ -173,7 +191,13 @@ impl MediaCache {
     }
 
     /// Downloads the original and opens it with the system's default app.
-    pub fn open_external(&mut self, room_id: &str, event_id: &str, cx: &mut Context<Self>) {
+    pub fn open_external(
+        &mut self,
+        room_id: &str,
+        event_id: &str,
+        filename: &str,
+        cx: &mut Context<Self>,
+    ) {
         if !self.opening.insert(event_id.to_owned()) {
             return;
         }
@@ -188,24 +212,42 @@ impl MediaCache {
                 let _ = tx.send(result);
             },
         );
-        let event_id = event_id.to_owned();
+        let (event_id, filename) = (event_id.to_owned(), filename.to_owned());
         cx.spawn(async move |this, cx| {
             let result = rx.await;
             let _ = this.update(cx, |this, cx| {
                 this.opening.remove(&event_id);
                 match result {
                     Ok(Ok(file)) => {
+                        // Core's file has no extension, and the system picks an
+                        // app by it: hand over a copy under the real name.
+                        let path = named_copy(&file.path, &filename).unwrap_or(file.path.clone());
                         // A QA run names a file to receive the path instead of
                         // starting an application.
                         match std::env::var_os("KOUSHI_GPUI_OPEN_STUB") {
                             Some(stub) => {
-                                let _ = std::fs::write(stub, file.path.to_string_lossy().as_bytes());
+                                let _ = std::fs::write(stub, path.to_string_lossy().as_bytes());
                             }
-                            None => cx.open_with_system(&file.path),
+                            None => cx.open_with_system(&path),
                         }
                         this.opened.push(Arc::new(file));
                         if this.opened.len() > OPENED_KEPT {
                             this.opened.remove(0);
+                        }
+                        if path
+                            != this
+                                .opened
+                                .last()
+                                .map(|f| f.path.clone())
+                                .unwrap_or_default()
+                        {
+                            this.copies.push(path);
+                            if this.copies.len() > OPENED_KEPT {
+                                let old = this.copies.remove(0);
+                                if let Some(dir) = old.parent() {
+                                    let _ = std::fs::remove_dir_all(dir);
+                                }
+                            }
                         }
                     }
                     _ => {

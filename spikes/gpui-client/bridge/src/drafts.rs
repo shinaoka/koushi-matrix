@@ -69,9 +69,13 @@ pub struct Drafts {
     pub(crate) generation: ComposerRendererGeneration,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) paste_dir: PathBuf,
-    /// A connection of its own for Core's upload staging, whose calls need
-    /// `&mut`. The lock is only ever held inside spawned tasks.
-    pub(crate) staging: Arc<tokio::sync::Mutex<CoreConnection>>,
+    /// The connection Core's upload staging runs on (its calls need `&mut`
+    /// and a view of events). It is attached when the first file is staged and
+    /// dropped when the staging is sent, cancelled or cleared, so Core's event
+    /// queue is not held for the life of the app. The lock is only ever held
+    /// inside spawned tasks.
+    pub(crate) staging: Arc<tokio::sync::Mutex<Option<CoreConnection>>>,
+    pub(crate) core: std::sync::Weak<koushi_core::CoreRuntime>,
 }
 
 impl Drafts {
@@ -306,6 +310,8 @@ pub enum StageFailure {
     Read,
     /// Core refused: the target is not open, or the batch is too large.
     Refused(koushi_core::media_staging::MediaStagingError),
+    /// Core is shutting down.
+    Closed,
 }
 
 /// The image types Core prepares for upload (compression applies to them);
@@ -334,11 +340,52 @@ fn mime_of(path: &std::path::Path) -> &'static str {
     }
 }
 
+type StagingSlot = tokio::sync::Mutex<Option<CoreConnection>>;
+
+/// The staging connection, attached on first use.
+fn staging_connection<'a>(
+    core: &std::sync::Weak<koushi_core::CoreRuntime>,
+    slot: &'a mut Option<CoreConnection>,
+) -> Option<&'a mut CoreConnection> {
+    if slot.is_none() {
+        *slot = core.upgrade().map(|core| core.attach());
+    }
+    slot.as_mut()
+}
+
 impl Drafts {
+    /// Runs `call` on the staging connection, in a task of its own. With
+    /// `release` the connection is dropped afterwards.
+    fn staging_task<R: Send + 'static>(
+        &self,
+        release: bool,
+        call: impl for<'a> FnOnce(
+            &'a mut CoreConnection,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = R> + Send + 'a>>
+        + Send
+        + 'static,
+        done: impl FnOnce(Option<R>) + Send + 'static,
+    ) {
+        let (staging, core): (Arc<StagingSlot>, _) = (Arc::clone(&self.staging), self.core.clone());
+        self.runtime.spawn(async move {
+            let mut slot = staging.lock().await;
+            let result = match staging_connection(&core, &mut slot) {
+                Some(conn) => Some(call(conn).await),
+                None => None,
+            };
+            if release {
+                *slot = None;
+            }
+            drop(slot);
+            done(result);
+        });
+    }
+
     /// Hands local files to Core's staging, which prepares them (and the
-    /// compressed variants of images) off the UI thread. `staged_ids` name the
-    /// items, in order, after `existing` already staged ones. Files in
-    /// `temporary` are deleted once read.
+    /// compressed variants of images) off the UI thread. `existing` is the
+    /// number of positions already used. Files in `temporary` are deleted once
+    /// read.
     pub fn stage_files(
         &self,
         target: ComposerTarget,
@@ -348,7 +395,7 @@ impl Drafts {
         caption: Option<ComposerDocument>,
     ) -> oneshot::Receiver<Result<(), StageFailure>> {
         let (tx, rx) = oneshot::channel();
-        let staging = Arc::clone(&self.staging);
+        let this = self.clone();
         self.runtime.spawn(async move {
             let read = tokio::task::spawn_blocking(move || {
                 let mut items = Vec::new();
@@ -371,18 +418,25 @@ impl Drafts {
             for path in temporary {
                 let _ = std::fs::remove_file(path);
             }
-            let result = match read {
-                Ok(Ok(items)) => staging
-                    .lock()
-                    .await
-                    .stage_upload_bytes(target, items, caption)
-                    .await
-                    .map(|_| ())
-                    .map_err(StageFailure::Refused),
-                Ok(Err(failure)) => Err(failure),
-                Err(_) => Err(StageFailure::Read),
-            };
-            let _ = tx.send(result);
+            match read {
+                Ok(Ok(items)) => this.staging_task(
+                    false,
+                    move |conn| Box::pin(conn.stage_upload_bytes(target, items, caption)),
+                    move |result| {
+                        let _ = tx.send(match result {
+                            Some(Ok(_)) => Ok(()),
+                            Some(Err(error)) => Err(StageFailure::Refused(error)),
+                            None => Err(StageFailure::Closed),
+                        });
+                    },
+                ),
+                Ok(Err(failure)) => {
+                    let _ = tx.send(Err(failure));
+                }
+                Err(_) => {
+                    let _ = tx.send(Err(StageFailure::Read));
+                }
+            }
         });
         rx
     }
@@ -393,14 +447,11 @@ impl Drafts {
         staged_id: String,
         caption: Option<ComposerDocument>,
     ) {
-        let staging = Arc::clone(&self.staging);
-        self.runtime.spawn(async move {
-            let _ = staging
-                .lock()
-                .await
-                .update_staged_upload_caption(target, staged_id, caption)
-                .await;
-        });
+        self.staging_task(
+            false,
+            move |conn| Box::pin(conn.update_staged_upload_caption(target, staged_id, caption)),
+            |_| {},
+        );
     }
 
     pub fn update_staged_compression(
@@ -409,14 +460,11 @@ impl Drafts {
         staged_id: String,
         choice: koushi_state::StagedUploadCompressionChoice,
     ) {
-        let staging = Arc::clone(&self.staging);
-        self.runtime.spawn(async move {
-            let _ = staging
-                .lock()
-                .await
-                .update_staged_upload_compression(target, staged_id, choice)
-                .await;
-        });
+        self.staging_task(
+            false,
+            move |conn| Box::pin(conn.update_staged_upload_compression(target, staged_id, choice)),
+            |_| {},
+        );
     }
 
     /// Chooses how an image is resized before it is uploaded.
@@ -426,38 +474,29 @@ impl Drafts {
         staged_id: String,
         selection: koushi_state::StagedUploadOutputSelection,
     ) {
-        let staging = Arc::clone(&self.staging);
-        self.runtime.spawn(async move {
-            let _ = staging
-                .lock()
-                .await
-                .select_staged_upload_output(target, staged_id, selection)
-                .await;
-        });
+        self.staging_task(
+            false,
+            move |conn| Box::pin(conn.select_staged_upload_output(target, staged_id, selection)),
+            |_| {},
+        );
     }
 
     /// Sends the image as it is, without compression.
     pub fn use_original_staged(&self, target: ComposerTarget, staged_id: String) {
-        let staging = Arc::clone(&self.staging);
-        self.runtime.spawn(async move {
-            let _ = staging
-                .lock()
-                .await
-                .use_original_staged_upload(target, staged_id)
-                .await;
-        });
+        self.staging_task(
+            false,
+            move |conn| Box::pin(conn.use_original_staged_upload(target, staged_id)),
+            |_| {},
+        );
     }
 
     /// Prepares the item again after a failure.
     pub fn retry_staged(&self, target: ComposerTarget, staged_id: String) {
-        let staging = Arc::clone(&self.staging);
-        self.runtime.spawn(async move {
-            let _ = staging
-                .lock()
-                .await
-                .retry_staged_upload_preparation(target, staged_id)
-                .await;
-        });
+        self.staging_task(
+            false,
+            move |conn| Box::pin(conn.retry_staged_upload_preparation(target, staged_id)),
+            |_| {},
+        );
     }
 
     /// The bytes of a prepared output, for a thumbnail.
@@ -468,25 +507,24 @@ impl Drafts {
         variant_id: String,
     ) -> oneshot::Receiver<Option<Vec<u8>>> {
         let (tx, rx) = oneshot::channel();
-        let staging = Arc::clone(&self.staging);
-        self.runtime.spawn(async move {
-            let bytes = staging
-                .lock()
-                .await
-                .prepared_upload_preview(target, staged_id, variant_id)
-                .await
-                .ok();
-            let _ = tx.send(bytes);
-        });
+        self.staging_task(
+            false,
+            move |conn| Box::pin(conn.prepared_upload_preview(target, staged_id, variant_id)),
+            move |result| {
+                let _ = tx.send(result.and_then(Result::ok));
+            },
+        );
         rx
     }
 
-    /// Drops every staged file of `target` and the bytes Core prepared for them.
+    /// Drops every staged file of `target`, the bytes Core prepared for them
+    /// and the staging connection.
     pub fn clear_staging(&self, target: ComposerTarget) {
-        let staging = Arc::clone(&self.staging);
-        self.runtime.spawn(async move {
-            let _ = staging.lock().await.clear_upload_staging(target).await;
-        });
+        self.staging_task(
+            true,
+            move |conn| Box::pin(conn.clear_upload_staging(target)),
+            |_| {},
+        );
     }
 
     /// Keeps only `items` staged (removing one file keeps the rest).
@@ -514,7 +552,8 @@ impl DraftLease {
     /// Sends the staged files of this lease's target. `captions` are written
     /// first, in one go, so the text the user sees is what is sent. Resolves
     /// to whether Core used the draft as the caption of a single file, so the
-    /// composer drops its copy of the text.
+    /// composer drops its copy of the text. The staging connection is released
+    /// once the files are sent.
     pub fn send_staged(
         &self,
         revision: ComposerDraftRevision,
@@ -522,34 +561,35 @@ impl DraftLease {
         captions: Vec<(String, Option<ComposerDocument>)>,
     ) -> oneshot::Receiver<Result<bool, SendFailure>> {
         let (tx, rx) = oneshot::channel();
-        let (drafts, id) = (self.drafts.clone(), self.id);
+        let (generation, id) = (self.drafts.generation, self.id);
         let (account, target) = (self.account.clone(), self.target.clone());
-        self.drafts.runtime.spawn(async move {
-            let mut staging = drafts.staging.lock().await;
-            for (staged_id, caption) in captions {
-                if staging
-                    .update_staged_upload_caption(target.clone(), staged_id, caption)
+        // The staging is empty after a send; the connection is let go with it.
+        self.drafts.staging_task(
+            true,
+            move |conn| {
+                Box::pin(async move {
+                    for (staged_id, caption) in captions {
+                        conn.update_staged_upload_caption(target.clone(), staged_id, caption)
+                            .await
+                            .map_err(|_| SendFailure::Refused)?;
+                    }
+                    conn.send_prepared_uploads(
+                        account,
+                        generation,
+                        id,
+                        target,
+                        revision,
+                        draft_document,
+                    )
                     .await
-                    .is_err()
-                {
-                    let _ = tx.send(Err(SendFailure::Refused));
-                    return;
-                }
-            }
-            let result = staging
-                .send_prepared_uploads(
-                    account,
-                    drafts.generation,
-                    id,
-                    target,
-                    revision,
-                    draft_document,
-                )
-                .await
-                .map(|sent| sent.consumed_draft)
-                .map_err(|_| SendFailure::Refused);
-            let _ = tx.send(result);
-        });
+                    .map(|sent| sent.consumed_draft)
+                    .map_err(|_| SendFailure::Refused)
+                })
+            },
+            move |result| {
+                let _ = tx.send(result.unwrap_or(Err(SendFailure::Closed)));
+            },
+        );
         rx
     }
 }

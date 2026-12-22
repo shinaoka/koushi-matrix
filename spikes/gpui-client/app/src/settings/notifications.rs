@@ -2,7 +2,7 @@
 //! badge, and whether a banner may show the message text. Core decides what
 //! is worth a notification; these switches only say how it reaches the user.
 
-use gpui_kit::{component::v_flex, *};
+use gpui_kit::{component::v_flex, prelude::FluentBuilder as _, *};
 use koushi_gpui_bridge::state::{NotificationSettings, SettingsPatch};
 
 use super::ui;
@@ -79,6 +79,15 @@ impl Render for NotificationsPage {
                         t("settings.notificationsOsDescription"),
                         cx,
                     ))
+                    // No catalogue id exists for this notice (reported).
+                    .when(!cfg!(target_os = "macos"), |this| {
+                        this.child(crate::ui::muted(
+                            SharedString::from(
+                                "Banners, sounds and the badge are not available on this platform yet.",
+                            ),
+                            cx,
+                        ))
+                    })
                     .child(row(
                         "notify-desktop",
                         "settings.notificationDesktop",

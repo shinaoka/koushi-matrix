@@ -22,11 +22,11 @@ use koushi_gpui_bridge::{
         AccountCommand, CoreCommand, SecureBackupPassphraseChangeRequest, SecureBackupSetupRequest,
     },
     state::{
-        AuthSecret, CrossSigningStatus, IdentityResetAuthRequest, IdentityResetAuthType,
-        IdentityResetState, KeyBackupStatus, LocalEncryptionState, RecoveryKeyDeliveryState,
-        RecoveryRequest, RoomKeyExportState, RoomKeyImportState, SecureBackupGateState,
-        SecureBackupPassphraseChangeState, SecureBackupSetupIntent, SecureBackupSetupState,
-        SessionState, TrustOperationFailureKind,
+        AuthSecret, CrossSigningStatus, CurrentSessionBackupState, CurrentSessionStatusState,
+        IdentityResetAuthRequest, IdentityResetAuthType, IdentityResetState, KeyBackupStatus,
+        LocalEncryptionState, RecoveryKeyDeliveryState, RecoveryRequest, RoomKeyExportState,
+        RoomKeyImportState, SecureBackupGateState, SecureBackupPassphraseChangeState,
+        SecureBackupSetupIntent, SecureBackupSetupState, SessionState, TrustOperationFailureKind,
     },
 };
 
@@ -90,6 +90,47 @@ fn key_backup_text(status: &KeyBackupStatus) -> SharedString {
             ),
         },
         KeyBackupStatus::Failed { kind, .. } => failed(*kind),
+    }
+}
+
+/// Core only moves `trust.cross_signing` and `trust.key_backup` when the user
+/// acts, so after a restart they read "unknown". The session status reading
+/// (taken when the page opens) is what the shipped client shows; an operation
+/// in flight or a failure of the user's own action still wins.
+fn cross_signing_shown(
+    trust: &koushi_gpui_bridge::state::E2eeTrustState,
+    session: &CurrentSessionStatusState,
+) -> SharedString {
+    match (session, &trust.cross_signing) {
+        (
+            CurrentSessionStatusState::Ready { details, .. },
+            CrossSigningStatus::Unknown
+            | CrossSigningStatus::Missing
+            | CrossSigningStatus::NotTrusted
+            | CrossSigningStatus::Trusted,
+        ) => t(if details.is_cross_signed_by_owner {
+            "sessionStatus.crossSigned"
+        } else {
+            "sessionStatus.notCrossSigned"
+        }),
+        (_, other) => cross_signing_text(other),
+    }
+}
+
+fn key_backup_shown(
+    trust: &koushi_gpui_bridge::state::E2eeTrustState,
+    session: &CurrentSessionStatusState,
+) -> SharedString {
+    match (session, &trust.key_backup) {
+        (
+            CurrentSessionStatusState::Ready { details, .. },
+            KeyBackupStatus::Unknown | KeyBackupStatus::Disabled | KeyBackupStatus::Enabled { .. },
+        ) => t(match details.key_backup {
+            CurrentSessionBackupState::Ready => "sessionStatus.backupReady",
+            CurrentSessionBackupState::Disabled => "sessionStatus.backupDisabled",
+            CurrentSessionBackupState::Unknown => "sessionStatus.unknown",
+        }),
+        (_, other) => key_backup_text(other),
     }
 }
 
@@ -680,8 +721,8 @@ impl Render for EncryptionPage {
         page = page
             .child(
                 crate::ui::section(t("settings.keyManagement"), cx)
-                    .child(crate::ui::fact(t("trust.crossSigning"), cross_signing_text(&trust.cross_signing), cx))
-                    .child(crate::ui::fact(t("trust.keyBackup"), key_backup_text(&trust.key_backup), cx))
+                    .child(crate::ui::fact(t("trust.crossSigning"), cross_signing_shown(&trust, &state.current_session_status), cx))
+                    .child(crate::ui::fact(t("trust.keyBackup"), key_backup_shown(&trust, &state.current_session_status), cx))
                     .child(crate::ui::fact(t("settings.secureBackup"), backup_text, cx))
                     .when(matches!(trust.cross_signing, CrossSigningStatus::Missing), |this| {
                         this.child(
@@ -705,7 +746,15 @@ impl Render for EncryptionPage {
             .child(
                 crate::ui::section(t("settings.secureBackup"), cx)
                     .gap_2()
-                    .when(matches!(trust.key_backup, KeyBackupStatus::Disabled), |this| {
+                    .when(
+                        matches!(trust.key_backup, KeyBackupStatus::Disabled)
+                            || (matches!(trust.key_backup, KeyBackupStatus::Unknown)
+                                && matches!(
+                                    &state.current_session_status,
+                                    CurrentSessionStatusState::Ready { details, .. }
+                                        if details.key_backup == CurrentSessionBackupState::Disabled
+                                )),
+                        |this| {
                         this.child(
                             h_flex().child(
                                 Button::new("enable-key-backup")
@@ -723,7 +772,8 @@ impl Render for EncryptionPage {
                                     })),
                             ),
                         )
-                    })
+                        },
+                    )
                     .when(matches!(gate, SecureBackupGateState::SetupRequired), |this| {
                         this.child(ui::labelled(t("settings.secureBackupPassphrase"), &self.setup_passphrase, backup_busy))
                             .child(

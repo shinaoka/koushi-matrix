@@ -154,6 +154,8 @@ pub struct Composer {
     staged_seq: u64,
     /// Staging calls that have not answered yet.
     staging_pending: usize,
+    /// The staged files are on their way out.
+    sending_staged: bool,
     /// The completion list under the caret: mentions, or `:shortcode` emoji
     /// when `completing_emoji`.
     mention: Option<MentionState>,
@@ -249,6 +251,7 @@ impl Composer {
             staged: HashMap::new(),
             staged_seq: 0,
             staging_pending: 0,
+            sending_staged: false,
             mention: None,
             completing_emoji: false,
             preview: None,
@@ -979,7 +982,10 @@ impl Composer {
             return;
         }
         if staged && !matches!(self.mode, ComposerMode::Edit(_)) {
-            self.submit_staged(document, window, cx);
+            // Enter again while the files go out must not send them twice.
+            if !self.sending_staged {
+                self.submit_staged(document, window, cx);
+            }
             return;
         }
         let in_reply_to = match &self.mode {
@@ -1202,23 +1208,31 @@ impl Composer {
         let Some(lease) = self.lease.as_ref() else {
             return;
         };
+        let sent_text = self.input.read(cx).value().to_string();
         let done = lease.send_staged(revision, draft, captions);
+        self.sending_staged = true;
         self.stop_typing(cx);
         self.notice = None;
         cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
-            this.update_in(cx, |this, window, cx| match result {
-                Ok(Ok(true)) => {
-                    // Core used the text as the caption: the box is emptied.
-                    this.unsaved = Some(ComposerDocument::default());
-                    this.flush_draft(cx);
-                    this.set_content(InputContent::new(""), window, cx);
-                }
-                Ok(Ok(false)) => {}
-                _ => {
-                    // The files are still staged: nothing is lost, the user
-                    // can try again.
-                    this.notice = Some("The files were not sent.".into());
+            this.update_in(cx, |this, window, cx| {
+                this.sending_staged = false;
+                match result {
+                    Ok(Ok(true)) => {
+                        // Core used the text as the caption. What was typed
+                        // while the files went out stays in the box.
+                        let now = this.input.read(cx).value().to_string();
+                        let rest = after_sent(&now, &sent_text).to_owned();
+                        this.unsaved = Some(ComposerDocument::from_plain_text(&rest));
+                        this.flush_draft(cx);
+                        this.set_content(InputContent::new(rest), window, cx);
+                    }
+                    Ok(Ok(false)) => {}
+                    _ => {
+                        // The files are still staged: nothing is lost, the
+                        // user can try again.
+                        this.notice = Some("The files were not sent.".into());
+                    }
                 }
             })
             .ok();
@@ -1421,6 +1435,12 @@ impl Composer {
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A script cannot operate the system's file dialog.
+        #[cfg(feature = "driver")]
+        if let Some(paths) = std::env::var_os("KOUSHI_GPUI_PICK") {
+            self.add_paths(std::env::split_paths(&paths).collect(), false, cx);
+            return;
+        }
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1904,6 +1924,11 @@ impl Composer {
     }
 }
 
+/// What of `now` was typed after `sent` went out.
+fn after_sent<'a>(now: &'a str, sent: &str) -> &'a str {
+    now.strip_prefix(sent).unwrap_or(now)
+}
+
 impl Drop for Composer {
     fn drop(&mut self) {
         if let Some(lease) = self.lease.take() {
@@ -2344,5 +2369,17 @@ impl Render for Composer {
                     )
                     .children(send_menu),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::after_sent;
+
+    #[core::prelude::v1::test]
+    fn text_typed_during_an_upload_is_kept() {
+        assert_eq!(after_sent("caption", "caption"), "");
+        assert_eq!(after_sent("caption and more", "caption"), " and more");
+        assert_eq!(after_sent("something else", "caption"), "something else");
     }
 }
