@@ -1422,6 +1422,7 @@ export const zhHant: Catalog = {
   "ownSessions.signOutAction": "登出工作階段",
   "ownSessions.signOutWorking": "正在登出工作階段…",
   "ownSessions.signOutWrongPassword": "密碼不正確。沒有工作階段被登出。",
+  "ownSessions.signOutPasswordRequired": "伺服器要求輸入帳號密碼才能登出這些工作階段。請輸入密碼後再試一次。",
   "ownSessions.signOutUnsupported": "無法在此登出這些工作階段。清單可能已變更，或伺服器要求 Koushi 無法完成的步驟。請重新開啟「工作階段」後再試，或使用其他 Matrix 用戶端。",
   "ownSessions.signOutRateLimited": "伺服器正在限制請求。請稍後再試。",
   "settings.manageAccountHint": "在瀏覽器中開啟此伺服器的帳號與裝置管理頁面。",

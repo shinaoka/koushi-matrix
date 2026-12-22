@@ -150,12 +150,10 @@ export function OtherOwnSessionsList({
   );
 }
 
-function signOutFailureText(kind: AuthFailureKind, needsPassword: boolean): string {
+function signOutFailureText(kind: AuthFailureKind): string {
   switch (kind) {
     case "forbidden":
-      return needsPassword
-        ? t("ownSessions.signOutWrongPassword")
-        : t("ownSessions.signOutUnsupported");
+      return t("ownSessions.signOutWrongPassword");
     case "unsupported":
       return t("ownSessions.signOutUnsupported");
     case "rateLimited":
@@ -170,8 +168,10 @@ function signOutFailureText(kind: AuthFailureKind, needsPassword: boolean): stri
  * session has password capability (`auth === "password"`), collect the account
  * password up front for the server's password challenge; when the session has
  * no password (`auth === "noPassword"`, SSO/token login), skip the password
- * field and go straight to `/delete_devices`. The Device IDs come from the
- * Rust-projected list; the core re-validates them.
+ * field and go straight to `/delete_devices`. #2634: if Rust reports that the
+ * server refused that bare request with a password challenge (`forbidden`),
+ * show the field and submit again. The Device IDs come from the Rust-projected
+ * list; the core re-validates them.
  */
 export function SignOutOwnSessionsDialog({
   userId,
@@ -188,7 +188,9 @@ export function SignOutOwnSessionsDialog({
   onCancel: () => void;
   onSignOut: (deviceIds: string[], password?: string) => void;
 }) {
-  const needsPassword = auth === "password";
+  const [serverAskedPassword, setServerAskedPassword] = useState(false);
+  const [sentPassword, setSentPassword] = useState(false);
+  const needsPassword = auth === "password" || serverAskedPassword;
   const passwordRef = useRef<HTMLInputElement>(null);
   const [hasPassword, setHasPassword] = useState(false);
   // The request id the store held when this dialog last submitted. Only a
@@ -253,6 +255,7 @@ export function SignOutOwnSessionsDialog({
       setHasPassword(false);
       setFieldGeneration((generation) => generation + 1);
       setBaselineRequestId(currentRequestId);
+      setSentPassword(true);
       onSignOut(
         targets.map((device) => device.device_id),
         password
@@ -267,6 +270,9 @@ export function SignOutOwnSessionsDialog({
   useEffect(() => {
     if (failure) {
       setLastFailure(failure);
+    }
+    if (failure === "forbidden") {
+      setServerAskedPassword(true);
     }
   }, [failure]);
   useEffect(() => {
@@ -319,7 +325,9 @@ export function SignOutOwnSessionsDialog({
         ) : null}
         {lastFailure ? (
           <p className="settings-status-text" role="alert" data-testid="sign-out-own-sessions-error">
-            {signOutFailureText(lastFailure, needsPassword)}
+            {lastFailure === "forbidden" && auth === "noPassword" && !sentPassword
+              ? t("ownSessions.signOutPasswordRequired")
+              : signOutFailureText(lastFailure)}
           </p>
         ) : null}
         <div className="dialog-actions">

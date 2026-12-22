@@ -719,8 +719,10 @@ async fn sso_session_signs_out_other_sessions_without_uia_prompt() {
     let _ = handle.send(AccountMessage::Shutdown).await;
 }
 
+/// #2634: the first request is bare; a password-only challenge is reported as
+/// `Forbidden` so the dialog can ask for the password. No pending UIA entry.
 #[tokio::test]
-async fn sso_session_never_prompts_for_uia_when_server_challenges() {
+async fn sso_session_reports_forbidden_when_server_asks_for_a_password() {
     let (handle, mut action_rx) = sso_sign_out_ready_actor(&["SSOPWCHALLENGE1"]).await;
     assert!(
         handle
@@ -729,11 +731,34 @@ async fn sso_session_never_prompts_for_uia_when_server_challenges() {
     );
     let outcome = next_account_management_outcome(&mut action_rx).await;
     assert!(
-        sign_out_failed(koushi_state::AuthFailureKind::Unsupported)(&outcome),
-        "expected Unsupported without UIA prompt, got {outcome:?}"
+        sign_out_failed(koushi_state::AuthFailureKind::Forbidden)(&outcome),
+        "expected Forbidden without AwaitingUia, got {outcome:?}"
     );
     let bodies = delete_devices_bodies_naming("SSOPWCHALLENGE1");
     assert_eq!(bodies.len(), 1);
     assert!(bodies[0].get("auth").is_none());
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
+#[tokio::test]
+async fn sso_session_answers_a_password_challenge_with_the_supplied_password() {
+    let (handle, mut action_rx) = sso_sign_out_ready_actor(&["SSOPWANSWER1"]).await;
+    assert!(
+        handle
+            .send(sign_out_command(
+                &["SSOPWANSWER1"],
+                Some("synthetic-password")
+            ))
+            .await
+    );
+    let outcome = next_account_management_outcome(&mut action_rx).await;
+    assert!(
+        matches!(outcome, AppAction::AccountManagementSucceeded { .. }),
+        "expected success, got {outcome:?}"
+    );
+    let bodies = delete_devices_bodies_naming("SSOPWANSWER1");
+    assert_eq!(bodies.len(), 2, "bare attempt, then one retry");
+    assert!(bodies[0].get("auth").is_none());
+    assert_eq!(bodies[1]["auth"]["type"], "m.login.password");
     let _ = handle.send(AccountMessage::Shutdown).await;
 }

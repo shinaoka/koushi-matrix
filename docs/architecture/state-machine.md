@@ -6496,7 +6496,8 @@ stateDiagram-v2
   teardown clears it. Settings → Sessions renders per-session **Sign out** and
   **Sign out all unverified sessions** only while it is `Enabled`, collects a
   password only when `auth` is `Password`, and explains that no password is
-  needed when `auth` is `NoPassword`. The popup and hint name Settings →
+  needed when `auth` is `NoPassword` until the server asks for one (#2634).
+  The popup and hint name Settings →
   Sessions, the server destination, or another Matrix client according to the
   same facts.
 - `AccountCommand::SignOutOtherSessions` carries Device IDs from the
@@ -6505,15 +6506,15 @@ stateDiagram-v2
   Before any request the actor re-checks the settled auth capability for the
   current session and rejects with `Failed`/`Unsupported` an empty list, the
   active session's own Device ID, or any ID outside the last settled own-session
-  inventory, then deduplicates. It calls `/delete_devices` without auth. When
-  the session's settled capability is `NoPassword` (SSO/token-only), any
-  supplied password is dropped, `200 OK` succeeds directly, and any unexpected
-  UIA challenge ends in `Failed`/`Unsupported` without emitting `AwaitingUia`.
-  When the capability is `Password`, on a UIA challenge whose flows include
-  exactly `[m.login.password]` it retries once with the password and the
-  challenge session, as deactivation does; a challenge without that flow ends in
-  `Failed`/`Unsupported` without sending the password; a second challenge ends
-  in `Failed`/`Forbidden`. Without a password on a `Password`-capable session
+  inventory, then deduplicates. It calls `/delete_devices` without auth. On a
+  UIA challenge whose flows include exactly `[m.login.password]`, a supplied
+  password is used for one retry with the challenge session, as deactivation
+  does; a challenge without that flow ends in `Failed`/`Unsupported` without
+  sending the password; a second challenge ends in `Failed`/`Forbidden`. A
+  `NoPassword` (SSO/token) session without a password ends a password challenge
+  in `Failed`/`Forbidden` without emitting `AwaitingUia` or keeping pending
+  state; the dialog then collects the password and submits a new command
+  (#2634). Without a password on a `Password`-capable session
   the `AwaitingUia` path applies and the validated IDs stay in the actor's
   pending UIA entry, which logout and account switch clear. Rate limiting maps
   to `RateLimited` and transport failure to `Network`. The endpoint is one

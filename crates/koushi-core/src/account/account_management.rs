@@ -110,8 +110,9 @@ impl AccountActor {
     /// #2304 / #2307: sign out other sessions of an eligible Matrix account
     /// whose server offers no account-management destination. Targets must
     /// come from the last settled own-session inventory and never include this
-    /// session. Sessions created without a password (SSO / token) go straight
-    /// to `/delete_devices` and never ask for a password UIA prompt.
+    /// session. Sessions created without a password (SSO / token) first send a
+    /// bare `/delete_devices`; #2634: only when the server answers with a
+    /// password-only challenge can a resubmitted password answer it.
     pub(super) async fn handle_sign_out_other_sessions(
         &mut self,
         request_id: RequestId,
@@ -148,14 +149,6 @@ impl AccountActor {
             )
             .await;
             return;
-        };
-
-        let password = match auth_capability {
-            koushi_state::OtherSessionsSignOutAuth::Password => password,
-            koushi_state::OtherSessionsSignOutAuth::NoPassword => {
-                drop(password);
-                None
-            }
         };
 
         let mut result = koushi_sdk::sign_out_devices(&session, &device_ids, None, None).await;
@@ -216,16 +209,21 @@ impl AccountActor {
                 session: uiaa_session,
                 password_stage,
             }) => {
-                if auth_capability != koushi_state::OtherSessionsSignOutAuth::Password
-                    || !password_stage
-                {
+                // No pending UIA entry without a password capability: the
+                // dialog asks for the password and submits a new command.
+                let refusal = if !password_stage {
+                    Some(AuthFailureKind::Unsupported)
+                } else if auth_capability != koushi_state::OtherSessionsSignOutAuth::Password {
+                    Some(AuthFailureKind::Forbidden)
+                } else {
+                    None
+                };
+                if let Some(kind) = refusal {
                     self.project_account_management_failure(
                         request_id,
                         operation,
-                        AuthFailureKind::Unsupported,
-                        CoreFailure::AccountOperationFailed {
-                            kind: AuthFailureKind::Unsupported,
-                        },
+                        kind,
+                        CoreFailure::AccountOperationFailed { kind },
                     )
                     .await;
                     return;
