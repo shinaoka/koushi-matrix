@@ -39,6 +39,7 @@ import {
   mediaStillSourceUrl,
   readDownloadedMediaBytes
 } from "../backend/linkMediaRuntime";
+import { isMediaProtocolUrl } from "../backend/linkMediaPort";
 import { AnimatedGifImage, isGifMimeType } from "./AnimatedGifImage";
 import type { MediaSaveNameFacts } from "../backend/linkMediaPort";
 import { ImageAttachmentPlaceholder } from "./timeline/ImageAttachmentPlaceholder";
@@ -259,8 +260,11 @@ function panLimits(
  * A video in the viewer stage; stops its element before unmount or switch.
  *
  * #2633: Linux WebKitGTK refuses `koushi-media:` in a media element, so a
- * refused source is replayed from the same `blob:` route as the timeline player
- * (#2315). Webviews that accept the protocol keep its range requests.
+ * refused `koushi-media` source is replayed from the same `blob:` route as the
+ * timeline player (#2315). Webviews that accept the protocol keep its range
+ * requests, and other sources keep the element's own error state. The refused
+ * element stays until the blob player is ready, and stays for good if the blob
+ * read fails.
  */
 function ViewerVideo({
   src,
@@ -276,6 +280,8 @@ function ViewerVideo({
   filename: string;
 }) {
   const [refused, setRefused] = useState(false);
+  const [blob, setBlob] = useState<"ready" | "tooLarge" | "failed" | null>(null);
+  const replaced = blob === "ready";
   const videoRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     const video = videoRef.current;
@@ -287,34 +293,42 @@ function ViewerVideo({
       video.removeAttribute("src");
       video.load();
     };
-  }, [src, refused]);
-  if (refused) {
-    return (
-      <InlineMediaPlayer
-        kind="video"
-        className="media-viewer-video"
-        sourceRef={sourceRef}
-        mimeType={mimeType}
-        filename={filename}
-        readBytes={(ref) => readDownloadedMediaBytes(ref)}
-      />
-    );
-  }
+  }, [src, replaced]);
   return (
-    <video
-      ref={videoRef}
-      className="media-viewer-video"
-      // media-boundary: explicit viewer video, source held by the selection-scoped download hold.
-      src={src}
-      aria-label={label}
-      controls
-      playsInline
-      onError={(event) => {
-        // MEDIA_ERR_DECODE / MEDIA_ERR_SRC_NOT_SUPPORTED.
-        const code = event.currentTarget.error?.code;
-        if (code === 3 || code === 4) setRefused(true);
-      }}
-    />
+    <>
+      {replaced ? null : (
+        <video
+          ref={videoRef}
+          className="media-viewer-video"
+          // media-boundary: explicit viewer video, source held by the selection-scoped download hold.
+          src={src}
+          aria-label={label}
+          controls
+          playsInline
+          onError={(event) => {
+            // MEDIA_ERR_DECODE / MEDIA_ERR_SRC_NOT_SUPPORTED.
+            const code = event.currentTarget.error?.code;
+            if ((code === 3 || code === 4) && isMediaProtocolUrl(src)) setRefused(true);
+          }}
+        />
+      )}
+      {refused ? (
+        <InlineMediaPlayer
+          kind="video"
+          className="media-viewer-video"
+          sourceRef={sourceRef}
+          mimeType={mimeType}
+          filename={filename}
+          readBytes={(ref) => readDownloadedMediaBytes(ref)}
+          onSettled={setBlob}
+        />
+      ) : null}
+      {blob === "failed" ? (
+        <p className="message-media-preview-note">
+          {t("timeline.mediaPlayerUnsupportedFormat")}
+        </p>
+      ) : null}
+    </>
   );
 }
 
