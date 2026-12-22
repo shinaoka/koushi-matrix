@@ -2051,7 +2051,7 @@ export function checkCoreSearchPageSingleFetch() {
 export function checkCoreSearchPageWorkKind() {
   const rule = "core.search.page_work_kind";
   const body = coreItemBody("search_crawler.rs", "async fn run_history_crawl_page");
-  const acquire = body?.indexOf("AccountWorkKind::SearchCrawl") ?? -1;
+  const acquire = body?.indexOf(".acquire_crawl_page(") ?? -1;
   const fetches = [
     body?.indexOf("result = room.messages(options)") ?? -1,
     body?.indexOf(".event_cache()") ?? -1,
