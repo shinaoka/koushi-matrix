@@ -9,11 +9,9 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
-use super::{
-    Backend, Completion, DESKTOP_UPDATE_EVENT_NAME, DesktopUpdateState, PendingUpdate,
-    UpdateFuture, Work,
-};
+use super::DESKTOP_UPDATE_EVENT_NAME;
 use koushi_updates::channel_policy::{select_newer_candidate, update_endpoints};
+use koushi_updates::{Backend, Completion, DesktopUpdateState, PendingUpdate, UpdateFuture, Work};
 
 pub(super) type Candidate = Update;
 

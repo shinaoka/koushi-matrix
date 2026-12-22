@@ -5,8 +5,8 @@ use std::sync::Mutex;
 use koushi_state::AppSettingsValues;
 pub use koushi_updates::DesktopUpdateState;
 use koushi_updates::{
-    AppSettingsSource, Backend, Completion, PendingUpdate, PolicySnapshot, Shared, UpdateFuture,
-    Work, initial_state, select_backend, start_owner,
+    AppSettingsSource, Backend, Completion, PolicySnapshot, Shared, UpdateFuture, Work,
+    initial_state, select_backend, start_owner,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
