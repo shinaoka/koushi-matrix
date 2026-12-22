@@ -87,8 +87,12 @@ fn image_pixels(id: u64, w: u32, h: u32) -> Pixels {
             .entry(id)
             .or_insert_with(|| {
                 DECODES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let r = compare_core::images::decode(&compare_core::images::synthetic_png(id, w.min(640), h.min(480)))
-                    .expect("decode");
+                let r = compare_core::images::decode(&compare_core::images::synthetic_png(
+                    id,
+                    w.min(640),
+                    h.min(480),
+                ))
+                .expect("decode");
                 Pixels::from_rgba(r.w, r.h, r.data)
             })
             .clone()
@@ -121,7 +125,9 @@ fn message_row(m: &Message, t: &tok::Theme, prefix: &str) -> El {
             let h = m.height(900.0) - 28.0;
             let base = el().w_full().h(h).fill(t.control_track);
             match size {
-                Some((w, ih)) => base.pixels_fit(&image_pixels(m.id, *w, *ih), rune::SurfaceFit::Fit),
+                Some((w, ih)) => {
+                    base.pixels_fit(&image_pixels(m.id, *w, *ih), rune::SurfaceFit::Fit)
+                }
                 None => base.child(text("loading").font(type_::LABEL).color(t.text_secondary)),
             }
         }
@@ -232,9 +238,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(4.0)
         .scroll(ScrollSpec::default())
         .child(
-            text(if s.engine.thread_root.is_some() { "Thread" } else { "Thread (select a reply)" })
-                .font(type_::TITLE)
-                .color(t.text),
+            text(if s.engine.thread_root.is_some() {
+                "Thread"
+            } else {
+                "Thread (select a reply)"
+            })
+            .font(type_::TITLE)
+            .color(t.text),
         )
         .child(
             text(if s.bench.is_some() {
@@ -248,11 +258,22 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     for m in s.engine.thread_messages() {
         thread = thread.child(message_row(m, &t, "t"));
     }
-    let mentions = ["alice", "bob", "山田", "carol"].into_iter().fold(row().w_full().gap(4.0), |r, u| {
-        r.child(row().key(format!("mention-{u}")).h(24.0).px(8.0).center().radius(6.0).fill(t.control_track)
-            .child(text(format!("@{u}")).font(type_::LABEL).color(t.text))
-            .on_press(move |s: &mut State| mention(s, u)))
-    });
+    let mentions =
+        ["alice", "bob", "山田", "carol"]
+            .into_iter()
+            .fold(row().w_full().gap(4.0), |r, u| {
+                r.child(
+                    row()
+                        .key(format!("mention-{u}"))
+                        .h(24.0)
+                        .px(8.0)
+                        .center()
+                        .radius(6.0)
+                        .fill(t.control_track)
+                        .child(text(format!("@{u}")).font(type_::LABEL).color(t.text))
+                        .on_press(move |s: &mut State| mention(s, u)),
+                )
+            });
     let mut main = row()
         .w_full()
         .h_full()
@@ -284,7 +305,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 pub fn mention(s: &mut State, user: &str) {
     sync_draft_from_edit(s);
     let room = s.engine.composer.current;
-    s.engine.dispatch(Command::Input { room, input: Input::InsertMention { user: user.into() } });
+    s.engine.dispatch(Command::Input {
+        room,
+        input: Input::InsertMention { user: user.into() },
+    });
     s.edit = TextEdit::new(s.engine.composer.current_draft().text);
 }
 
@@ -524,8 +548,15 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
             // Delayed image sizing for every image, so the scroll trace decodes
             // and uploads real pixels as rows mount.
             let floor = s.engine.timeline.items.len().saturating_sub(1500) as u64;
-            for id in s.engine.timeline.pending_images().into_iter().filter(|i| *i >= floor) {
-                let ev = compare_core::timeline::Timeline::image_event(compare_core::engine::SEED, id);
+            for id in s
+                .engine
+                .timeline
+                .pending_images()
+                .into_iter()
+                .filter(|i| *i >= floor)
+            {
+                let ev =
+                    compare_core::timeline::Timeline::image_event(compare_core::engine::SEED, id);
                 s.engine.dispatch(Command::Timeline(ev));
             }
             b.scroll_origin = s.engine.timeline.max_scroll();
@@ -535,9 +566,9 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         Phase::Scroll(i) => {
             if let Some(dt) = dt {
                 if i > 0 {
-                        // Frame 0 absorbs the one-off bulk image sizing; excluded.
-                        b.dts.push(dt.as_secs_f64() * 1000.0);
-                    }
+                    // Frame 0 absorbs the one-off bulk image sizing; excluded.
+                    b.dts.push(dt.as_secs_f64() * 1000.0);
+                }
             }
             tx.scroll_to(TIMELINE, 0.0, b.scroll_target(i));
             b.phase = if i + 1 >= bench::SCROLL_FRAMES {

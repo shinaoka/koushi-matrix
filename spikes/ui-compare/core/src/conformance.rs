@@ -260,7 +260,10 @@ fn thread_view(d: &mut dyn Driver) -> Result<(), String> {
     reply.thread_root = Some(root);
     d.send(Command::Timeline(TimelineEvent::Append(reply)));
     let t2 = d.engine().snapshot().thread;
-    ensure!(t2.len() == t.len() + 1 && t2.last() == Some(&n), "late reply missing");
+    ensure!(
+        t2.len() == t.len() + 1 && t2.last() == Some(&n),
+        "late reply missing"
+    );
     d.send(Command::CloseThread);
     ensure!(d.engine().snapshot().thread.is_empty(), "thread not closed");
     Ok(())

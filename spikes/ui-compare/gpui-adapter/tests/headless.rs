@@ -32,7 +32,7 @@ fn shared_engine_conformance_inside_gpui_entity(cx: &mut TestAppContext) {
         .collect();
     app.update(vcx, |a, cx| {
         a.engine = d.0;
-        a.rebuild_sizes();
+        a.reset_list();
         cx.notify();
     });
     assert!(fails.is_empty(), "{fails:#?}");
@@ -83,8 +83,8 @@ fn first_visible(
     cx: &gpui_kit::App,
 ) -> (u64, f32) {
     let top = window.find("timeline").bounds().origin.y;
-    let items = app.read(cx).engine.timeline.visible_ids();
-    let id = items[0];
+    let a = app.read(cx);
+    let id = a.engine.timeline.items[a.list.logical_scroll_top().item_ix].id;
     let b = window.find(("m", id as usize)).bounds();
     (id, f32::from(b.origin.y - top))
 }
@@ -96,7 +96,7 @@ fn framework_measured_anchor_drift_on_prepend(cx: &mut TestAppContext) {
     let (app, vcx) = open(cx);
     vcx.update(|window, cx| {
         app.update(cx, |a, cx| {
-            a.scroll_to(100_000.0, cx);
+            a.jump_to(a.list.item_count() - 1500, 10.0, cx);
         });
         window.draw(cx).clear(cx);
     });
@@ -205,17 +205,24 @@ fn thread_pane_opens_from_reply_and_mention_inserts(cx: &mut TestAppContext) {
     let mut target = None;
     for step in 1..200 {
         vcx.update(|window, cx| {
-            app.update(cx, |a, cx| a.scroll_to(step as f32 * 400.0, cx));
+            app.update(cx, |a, cx| {
+                a.jump_to(a.list.item_count() - step * 8, 0.0, cx)
+            });
             window.draw(cx).clear(cx);
         });
         target = vcx.update(|window, cx| {
             let tl = window.find("timeline").bounds();
-            app.read(cx).engine.timeline.visible_ids().into_iter().find_map(|id| {
-                let m = app.read(cx).engine.timeline.items.iter().find(|m| m.id == id)?;
-                m.thread_root?;
-                let b = window.try_find(("m", id as usize))?.bounds();
-                (b.origin.y > tl.origin.y && b.bottom() < tl.bottom()).then_some(b)
-            })
+            let a = app.read(cx);
+            let first = a.list.logical_scroll_top().item_ix;
+            a.engine.timeline.items[first..]
+                .iter()
+                .take(12)
+                .find_map(|m| {
+                    let id = m.id;
+                    m.thread_root?;
+                    let b = window.try_find(("m", id as usize))?.bounds();
+                    (b.origin.y > tl.origin.y && b.bottom() < tl.bottom()).then_some(b)
+                })
         });
         if target.is_some() {
             break;
@@ -235,7 +242,9 @@ fn thread_pane_opens_from_reply_and_mention_inserts(cx: &mut TestAppContext) {
         let _ = cx;
         app.update(cx, |a, cx| a.mention("山田", window, cx));
     });
-    app.read_with(vcx, |a, _| assert_eq!(a.engine.composer.current_draft().mentions, ["山田"]));
+    app.read_with(vcx, |a, _| {
+        assert_eq!(a.engine.composer.current_draft().mentions, ["山田"])
+    });
 }
 
 #[gpui_kit::test]
@@ -243,7 +252,7 @@ fn delayed_image_sizing_decodes_visible_rows_without_anchor_drift(cx: &mut TestA
     use compare_core::engine::Command;
     let (app, vcx) = open(cx);
     vcx.update(|window, cx| {
-        app.update(cx, |a, cx| a.scroll_to(100_000.0, cx));
+        app.update(cx, |a, cx| a.jump_to(a.list.item_count() - 1500, 10.0, cx));
         window.draw(cx).clear(cx);
     });
     let before = vcx.update(|window, cx| first_visible(&app, window, cx));
@@ -260,7 +269,10 @@ fn delayed_image_sizing_decodes_visible_rows_without_anchor_drift(cx: &mut TestA
         f32::from(window.find(("m", before.0 as usize)).bounds().origin.y - top)
     });
     let decodes = app.read_with(vcx, |a, _| a.decodes.get());
-    eprintln!("GPUI image sizing: decodes={decodes} drift={:.2}px", (after - before.1).abs());
+    eprintln!(
+        "GPUI image sizing: decodes={decodes} drift={:.2}px",
+        (after - before.1).abs()
+    );
     assert!((after - before.1).abs() < 1.0);
     assert!(decodes < 40, "decoded off-screen rows: {decodes}");
 }

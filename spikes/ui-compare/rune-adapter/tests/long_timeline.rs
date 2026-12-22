@@ -116,8 +116,13 @@ fn far_jump_accuracy_and_stability() {
     let mut truth_rt = runtime();
     let (truth, true_extent) = measure_truth(&mut truth_rt, 600.0);
 
-    println!("N={n} rows_measured={} true_extent={true_extent:.0}px", truth.len());
-    println!("fraction  est_extent  landed_id  expected_id  row_err  frac_err  idle_shift  scroll_jitter");
+    println!(
+        "N={n} rows_measured={} true_extent={true_extent:.0}px",
+        truth.len()
+    );
+    println!(
+        "fraction  est_extent  landed_id  expected_id  row_err  frac_err  idle_shift  scroll_jitter"
+    );
     for f in [0.1, 0.25, 0.5, 0.75, 0.9] {
         // Fresh runtime: the list starts at the bottom, nearly nothing measured.
         let mut rt = runtime();
@@ -141,7 +146,11 @@ fn far_jump_accuracy_and_stability() {
             rt.frame(1.0 / 60.0);
         }
         let o1 = first_visible(&rt).unwrap();
-        let idle_shift = if o0.0 == o1.0 { (o1.1 - o0.1).abs() } else { f32::NAN };
+        let idle_shift = if o0.0 == o1.0 {
+            (o1.1 - o0.1).abs()
+        } else {
+            f32::NAN
+        };
         // Small scrolls: the visible anchor must move exactly by the wheel delta.
         let mut jitter = 0.0f32;
         for _ in 0..60 {
@@ -149,7 +158,11 @@ fn far_jump_accuracy_and_stability() {
             let off0 = offset(&rt);
             jump(&mut rt, 36.0);
             let off1 = offset(&rt);
-            if let Some((_, t1)) = rows(&rt).into_iter().find(|r| r.0 == id0).map(|r| (r.0, r.1)) {
+            if let Some((_, t1)) = rows(&rt)
+                .into_iter()
+                .find(|r| r.0 == id0)
+                .map(|r| (r.0, r.1))
+            {
                 let moved = (t0 - t1) as f64;
                 jitter = jitter.max((moved - (off1 - off0)).abs() as f32);
             }
@@ -186,9 +199,20 @@ fn resize_cost_with_measured_rows() {
     let steady_med = median(steady);
     let before = first_visible(&rt).unwrap();
 
-    println!("rows before: {:?}", rows(&rt).iter().take(6).map(|r| (r.0, r.2)).collect::<Vec<_>>());
+    println!(
+        "rows before: {:?}",
+        rows(&rt)
+            .iter()
+            .take(6)
+            .map(|r| (r.0, r.2))
+            .collect::<Vec<_>>()
+    );
     let sum_before: f32 = rows(&rt).iter().map(|r| r.2).sum();
-    let width_before = rt.elements().iter().find(|e| e.key.as_deref() == Some("timeline")).map(|e| e.rect[2]);
+    let width_before = rt
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("timeline"))
+        .map(|e| e.rect[2]);
     // One-shot width change.
     rt.set_viewport((560.0, 800.0), 2.0);
     let one: Vec<f64> = (0..6)
@@ -198,10 +222,24 @@ fn resize_cost_with_measured_rows() {
             t.elapsed().as_secs_f64() * 1000.0
         })
         .collect();
-    println!("rows after: {:?}", rows(&rt).iter().take(6).map(|r| (r.0, r.2)).collect::<Vec<_>>());
+    println!(
+        "rows after: {:?}",
+        rows(&rt)
+            .iter()
+            .take(6)
+            .map(|r| (r.0, r.2))
+            .collect::<Vec<_>>()
+    );
     let sum_after: f32 = rows(&rt).iter().map(|r| r.2).sum();
-    let width_after = rt.elements().iter().find(|e| e.key.as_deref() == Some("timeline")).map(|e| e.rect[2]);
-    println!("timeline width {width_before:?} -> {width_after:?}; mounted rows {} height sum {sum_before:.0} -> {sum_after:.0}", rows(&rt).len());
+    let width_after = rt
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("timeline"))
+        .map(|e| e.rect[2]);
+    println!(
+        "timeline width {width_before:?} -> {width_after:?}; mounted rows {} height sum {sum_before:.0} -> {sum_after:.0}",
+        rows(&rt).len()
+    );
     let after = rows(&rt).into_iter().find(|r| r.0 == before.0).map(|r| r.1);
 
     // Continuous drag: 80 frames of 6 px steps.
@@ -219,7 +257,9 @@ fn resize_cost_with_measured_rows() {
     println!(
         "N={}  steady frame median {steady_med:.2} ms | resize first frames {:?} ms | anchor row {} top {:.1} -> {:?} | drag median {drag_med:.2} ms max {drag_max:.2} ms",
         compare_core::engine::message_count(),
-        one.iter().map(|v| (v * 10.0).round() / 10.0).collect::<Vec<_>>(),
+        one.iter()
+            .map(|v| (v * 10.0).round() / 10.0)
+            .collect::<Vec<_>>(),
         before.0,
         before.1,
         after.map(|a| (a * 10.0).round() / 10.0),
@@ -240,4 +280,3 @@ fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     v[v.len() / 2]
 }
-

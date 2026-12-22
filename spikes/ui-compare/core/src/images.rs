@@ -16,14 +16,20 @@ pub fn synthetic_png(id: u64, w: u32, h: u32) -> Vec<u8> {
         ]);
     }
     let mut out = std::io::Cursor::new(vec![]);
-    img.write_to(&mut out, image::ImageFormat::Png).expect("encode");
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .expect("encode");
     out.into_inner()
 }
 
 pub fn decode(png: &[u8]) -> Result<Rgba, String> {
-    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
     let rgba = img.to_rgba8();
-    Ok(Rgba { w: rgba.width(), h: rgba.height(), data: rgba.into_raw() })
+    Ok(Rgba {
+        w: rgba.width(),
+        h: rgba.height(),
+        data: rgba.into_raw(),
+    })
 }
 
 #[cfg(test)]

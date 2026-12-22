@@ -7,13 +7,13 @@ use compare_core::composer::Input as ComposeInput;
 use compare_core::dataset::{Body, Message};
 use compare_core::engine::{Command, Engine, ROOMS};
 use compare_core::pdf::{PdfEngine, synthetic_pdf};
+use compare_core::timeline::TimelineEvent;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// Inner size of the PDF panel viewport.
@@ -32,8 +32,9 @@ pub struct App {
     pub bench: Option<Bench>,
     pub engine: Engine,
     pub textarea: Entity<TextareaState>,
-    pub scroll: VirtualListScrollHandle,
-    pub sizes: Rc<Vec<gpui_kit::Size<Pixels>>>,
+    /// GPUI's self-measuring list: rows report their own height, and the
+    /// reading position is kept as (row, offset in row).
+    pub list: ListState,
     pub pdf: Option<PdfUi>,
     images: std::cell::RefCell<HashMap<u64, Arc<RenderImage>>>,
     pub decodes: std::cell::Cell<u32>,
@@ -57,31 +58,33 @@ impl App {
             },
         )];
         let engine = Engine::new(w, h);
-        let mut me = Self {
+        let list = ListState::new(
+            engine.timeline.items.len(),
+            ListAlignment::Bottom,
+            px(200.0),
+        );
+        // Opt-in: measure every row up front (exact scrollbar, costlier).
+        let list = if std::env::var_os("UI_COMPARE_MEASURE_ALL").is_some() {
+            list.measure_all()
+        } else {
+            list
+        };
+        list.set_follow_mode(FollowMode::Tail);
+        Self {
             bench: None,
             engine,
             textarea,
-            scroll: VirtualListScrollHandle::new(),
-            sizes: Rc::new(vec![]),
+            list,
             pdf: None,
             images: Default::default(),
             decodes: Default::default(),
             _subs: subs,
-        };
-        me.rebuild_sizes();
-        me
+        }
     }
 
-    pub fn rebuild_sizes(&mut self) {
-        let w = self.engine.timeline.width;
-        self.sizes = Rc::new(
-            self.engine
-                .timeline
-                .items
-                .iter()
-                .map(|m| gpui_kit::size(px(w), px(m.height(w))))
-                .collect(),
-        );
+    /// Forgets all measured rows (the whole item set was replaced).
+    pub fn reset_list(&mut self) {
+        self.list.reset(self.engine.timeline.items.len());
     }
 
     fn mirror_draft(&mut self, ta: &Entity<TextareaState>, cx: &mut Context<Self>) {
@@ -116,9 +119,13 @@ impl App {
         let ta = self.textarea.clone();
         self.mirror_draft(&ta, cx);
         let room = self.engine.composer.current;
-        self.engine.dispatch(Command::Input { room, input: ComposeInput::InsertMention { user: user.into() } });
+        self.engine.dispatch(Command::Input {
+            room,
+            input: ComposeInput::InsertMention { user: user.into() },
+        });
         let text = self.engine.composer.current_draft().text;
-        self.textarea.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.textarea
+            .update(cx, |s, cx| s.set_value(text, window, cx));
         cx.notify();
     }
 
@@ -132,38 +139,52 @@ impl App {
         cx.notify();
     }
 
-    /// The virtual list does not keep a reading anchor, so the adapter reads the
-    /// handle's offset into the shared timeline before an update and writes the
-    /// anchor-corrected offset back afterwards.
-    pub fn sync_scroll_in(&mut self) {
-        let y = -f32::from(self.scroll.offset().y);
-        let tl = &mut self.engine.timeline;
-        if (tl.scroll_top - y).abs() > 0.5 {
-            tl.scroll_to(y);
+    /// Puts row `ix` at the top of the viewport, `offset` px into it.
+    pub fn jump_to(&mut self, ix: usize, offset: f32, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset {
+            item_ix: ix,
+            offset_in_item: px(offset),
+        });
+        cx.notify();
+    }
+
+    /// Pixel scroll; negative moves towards older messages.
+    pub fn scroll_by(&mut self, dy: f32, cx: &mut Context<Self>) {
+        // At the tail the logical position is "past the last row"; step up by
+        // one viewport first so the delta applies to what is on screen.
+        if dy < 0.0 && self.list.logical_scroll_top().item_ix >= self.list.item_count() {
+            self.list
+                .scroll_by(-self.list.viewport_bounds().size.height);
         }
-    }
-
-    pub fn sync_scroll_out(&mut self) {
-        let y = self.engine.timeline.scroll_top;
-        self.scroll.set_offset(point(px(0.0), px(-y)));
-    }
-
-    /// User scroll: the handle is the source of truth, mirrored into the engine.
-    pub fn scroll_to(&mut self, y: f32, cx: &mut Context<Self>) {
-        self.engine.dispatch(Command::Scroll { y });
-        self.sync_scroll_out();
+        self.list.scroll_by(px(dy));
         cx.notify();
     }
 
     pub fn dispatch(&mut self, c: Command, cx: &mut Context<Self>) {
-        let rebuild = matches!(c, Command::Timeline(_) | Command::Resize { .. });
-        if rebuild {
-            self.sync_scroll_in();
+        // Describe the change to the list before the engine consumes the event.
+        let mut splice = None;
+        let mut changed = None;
+        if let Command::Timeline(ev) = &c {
+            let items = &self.engine.timeline.items;
+            match ev {
+                TimelineEvent::Append(_) => splice = Some((items.len(), 1)),
+                TimelineEvent::PrependHistory(older) => splice = Some((0, older.len())),
+                TimelineEvent::ImageSized { id, .. }
+                | TimelineEvent::ReplaceDecrypted { id, .. } => {
+                    changed = items.iter().position(|m| m.id == *id)
+                }
+            }
         }
+        let to_bottom = matches!(c, Command::ScrollToBottom);
         self.engine.dispatch(c);
-        if rebuild {
-            self.rebuild_sizes();
-            self.sync_scroll_out();
+        if let Some((at, n)) = splice {
+            self.list.splice(at..at, n);
+        }
+        if let Some(i) = changed {
+            self.list.remeasure_items(i..i + 1);
+        }
+        if to_bottom {
+            self.list.scroll_to_end();
         }
         cx.notify();
     }
@@ -182,7 +203,13 @@ fn row(m: &Message, tag: &'static str, cx: &App, lcx: &mut Context<App>) -> AnyE
                 .h(px(m.height(cx.engine.timeline.width) - 28.0))
                 .bg(rgb(0x334155));
             match size {
-                Some((w, h)) => d.child(gpui_kit::img(cx.image(m.id, *w, *h)).h_full().object_fit(ObjectFit::Contain)).into_any_element(),
+                Some((w, h)) => d
+                    .child(
+                        gpui_kit::img(cx.image(m.id, *w, *h))
+                            .h_full()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .into_any_element(),
                 None => d.child("loading").into_any_element(),
             }
         }
@@ -200,11 +227,12 @@ fn row(m: &Message, tag: &'static str, cx: &App, lcx: &mut Context<App>) -> AnyE
     };
     let mut d = div().id((tag, m.id as usize));
     if let (Some(root), "m") = (m.thread_root, tag) {
-        d = d.on_click(lcx.listener(move |this, _, _w, cx| this.dispatch(Command::OpenThread(root), cx)));
+        d = d.on_click(
+            lcx.listener(move |this, _, _w, cx| this.dispatch(Command::OpenThread(root), cx)),
+        );
     }
     d.test_support()
         .w_full()
-        .h(px(m.height(cx.engine.timeline.width)))
         .px_3()
         .py_1()
         .child(div().text_xs().child(m.sender.clone()))
@@ -217,7 +245,6 @@ impl Render for App {
         if self.bench.is_some() {
             self.bench_step(window, cx);
         }
-        let this = cx.entity();
         let rooms = v_flex()
             .w(px(180.0))
             .h_full()
@@ -236,18 +263,15 @@ impl Render for App {
                         cx.listener(move |this, _, window, cx| this.switch_room(r, window, cx)),
                     )
             }));
-        let list = v_virtual_list(
-            this,
-            "timeline",
-            self.sizes.clone(),
-            |app, range, _w, cx| {
-                range
-                    .map(|i| row(&app.engine.timeline.items[i], "m", app, cx))
-                    .collect::<Vec<_>>()
-            },
+        let timeline = list(
+            self.list.clone(),
+            cx.processor(|app: &mut App, i: usize, _w, cx| {
+                row(&app.engine.timeline.items[i], "m", app, cx)
+            }),
         )
-        .track_scroll(&self.scroll);
-        let thread_msgs: Vec<Message> = self.engine.thread_messages().into_iter().cloned().collect();
+        .size_full();
+        let thread_msgs: Vec<Message> =
+            self.engine.thread_messages().into_iter().cloned().collect();
         let thread = v_flex()
             .id("thread")
             .w(px(260.0))
@@ -255,13 +279,22 @@ impl Render for App {
             .p_2()
             .gap_1()
             .overflow_y_scroll()
-            .child(if self.engine.thread_root.is_some() { "Thread" } else { "Thread (select a reply)" })
+            .child(if self.engine.thread_root.is_some() {
+                "Thread"
+            } else {
+                "Thread (select a reply)"
+            })
             .children(thread_msgs.iter().map(|m| row(m, "t", self, cx)));
-        let mentions = h_flex().gap_1().children(["alice", "bob", "山田", "carol"].into_iter().enumerate().map(|(i, u)| {
-            Button::new(("mention", i)).label(format!("@{u}")).on_click(cx.listener(move |this, _, window, cx| {
-                this.mention(u, window, cx)
-            }))
-        }));
+        let mentions = h_flex().gap_1().children(
+            ["alice", "bob", "山田", "carol"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, u)| {
+                    Button::new(("mention", i)).label(format!("@{u}")).on_click(
+                        cx.listener(move |this, _, window, cx| this.mention(u, window, cx)),
+                    )
+                }),
+        );
         let mut root = h_flex()
             .size_full()
             .child(rooms)
@@ -275,7 +308,7 @@ impl Render for App {
                             .test_support()
                             .flex_1()
                             .min_h_0()
-                            .child(list),
+                            .child(timeline),
                     )
                     .child(mentions)
                     .child(Textarea::new(&self.textarea)),
@@ -309,13 +342,20 @@ impl App {
             .entry(id)
             .or_insert_with(|| {
                 self.decodes.set(self.decodes.get() + 1);
-                let r = compare_core::images::decode(&compare_core::images::synthetic_png(id, w.min(640), h.min(480))).expect("decode");
+                let r = compare_core::images::decode(&compare_core::images::synthetic_png(
+                    id,
+                    w.min(640),
+                    h.min(480),
+                ))
+                .expect("decode");
                 let mut data = r.data;
                 for px in data.chunks_exact_mut(4) {
                     px.swap(0, 2);
                 }
                 let buf = image::RgbaImage::from_raw(r.w, r.h, data).expect("buffer");
-                Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]))
+                Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+                    buf
+                )]))
             })
             .clone()
     }
@@ -551,11 +591,19 @@ impl App {
             Phase::Settle(n) if n + 1 >= bench::SETTLE_FRAMES => {
                 b.res.idle_rss_kb = bench::rss_kb();
                 let floor = self.engine.timeline.items.len().saturating_sub(1500) as u64;
-                for id in self.engine.timeline.pending_images().into_iter().filter(|i| *i >= floor) {
-                    let ev = compare_core::timeline::Timeline::image_event(compare_core::engine::SEED, id);
-                    self.engine.dispatch(Command::Timeline(ev));
+                for id in self
+                    .engine
+                    .timeline
+                    .pending_images()
+                    .into_iter()
+                    .filter(|i| *i >= floor)
+                {
+                    let ev = compare_core::timeline::Timeline::image_event(
+                        compare_core::engine::SEED,
+                        id,
+                    );
+                    self.dispatch(Command::Timeline(ev), cx);
                 }
-                self.rebuild_sizes();
                 b.scroll_origin = self.engine.timeline.max_scroll();
                 b.phase = Phase::Scroll(0);
             }
@@ -567,8 +615,14 @@ impl App {
                         b.dts.push(dt.as_secs_f64() * 1000.0);
                     }
                 }
-                self.scroll
-                    .set_offset(point(px(0.0), px(-b.scroll_target(i))));
+                // The list scrolls relatively, so replay the trace as deltas.
+                let prev = if i == 0 {
+                    b.scroll_origin
+                } else {
+                    b.scroll_target(i - 1)
+                };
+                let dy = b.scroll_target(i) - prev;
+                self.scroll_by(dy, cx);
                 b.phase = if i + 1 >= bench::SCROLL_FRAMES {
                     Phase::PdfOpen
                 } else {

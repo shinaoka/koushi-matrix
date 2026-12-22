@@ -10,7 +10,10 @@ pub const MESSAGES: u64 = 10_000;
 
 /// Timeline length; `UI_COMPARE_N` overrides it for long-timeline runs.
 pub fn message_count() -> u64 {
-    std::env::var("UI_COMPARE_N").ok().and_then(|v| v.parse().ok()).unwrap_or(MESSAGES)
+    std::env::var("UI_COMPARE_N")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(MESSAGES)
 }
 
 /// Typed commands: the only way an adapter changes product state.
@@ -121,7 +124,9 @@ impl Engine {
 
     /// Root first, then replies in timeline order.
     pub fn thread_messages(&self) -> Vec<&crate::dataset::Message> {
-        let Some(root) = self.thread_root else { return vec![] };
+        let Some(root) = self.thread_root else {
+            return vec![];
+        };
         self.timeline
             .items
             .iter()
