@@ -573,6 +573,7 @@ mod tests {
 
     #[test]
     fn the_report_names_states_and_never_what_is_in_them() {
+        let _diagnostic_lock = koushi_diagnostics::test_support::lock();
         let secret = "private.example.invalid";
         let state = AppState {
             session: koushi_state::SessionState::Authenticating {

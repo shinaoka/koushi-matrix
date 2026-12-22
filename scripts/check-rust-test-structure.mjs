@@ -1697,11 +1697,11 @@ export function checkCoreRuntimeCoalescerBaseline() {
 export function checkCoreRuntimeTimestampActivityProjection() {
   const rule = "core.runtime.timestamp_activity_projection";
   const arm = sourceSection(coreSource("runtime.rs"), "AppCommand::OpenTimelineAtTimestamp", "AppCommand::CloseFocusedContext");
-  const local = arm?.indexOf("activity_projection") ?? -1;
-  const fallback = arm?.indexOf("AccountMessage::OpenTimelineAtTimestamp") ?? -1;
   const failures = [];
-  if (local < 0 || fallback < 0 || local >= fallback) failures.push(sourceContractFailure(rule, "timestamp navigation does not prefer local activity before homeserver fallback"));
-  if (!arm?.includes("AppAction::OpenFocusedContext")) failures.push(sourceContractFailure(rule, "local timestamp resolution does not open focused context through the reducer"));
+  // Local activity rows have gaps, so an old date resolved from them landed on
+  // the wrong message (#2566). Only the homeserver answers.
+  if (arm?.includes("activity_projection")) failures.push(sourceContractFailure(rule, "timestamp navigation answers from local activity rows, which have gaps"));
+  if (!arm?.includes("AccountMessage::OpenTimelineAtTimestamp")) failures.push(sourceContractFailure(rule, "timestamp navigation does not ask the homeserver"));
   return failures;
 }
 
@@ -3611,8 +3611,10 @@ export function checkCoreAccountQaDeviceKeyRefresh() {
 export function checkCoreAccountVerificationDiscoveryCompletion() {
   const rule = "core.account.verification_discovery_completion";
   const actor = accountProductionSource("actor.rs");
-  const completion = actor.split("AccountMessage::VerificationMethodsDiscovered")[1]?.split("AccountMessage::RecoveryFinished")[0];
+  const route = actor.split("AccountMessage::VerificationMethodsDiscovered")[1]?.split("AccountMessage::RecoveryFinished")[0];
+  const completion = accountItemBody("actor.rs", "async fn handle_verification_methods_discovered");
   const failures = [];
+  if (!route?.includes("self.handle_verification_methods_discovered(")) failures.push(sourceContractFailure(rule, "verification discovery completion is not routed to its handler"));
   if (completion?.includes("owned.task.await")) failures.push(sourceContractFailure(rule, "verification discovery completion awaits its sender task"));
   if (!completion?.includes("success_projected")) failures.push(sourceContractFailure(rule, "verification discovery completion lacks success projection diagnostic"));
   return failures;

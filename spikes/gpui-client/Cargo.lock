@@ -5573,7 +5573,6 @@ dependencies = [
  "keyring",
  "koushi-gpui-bridge",
  "koushi-gpui-client",
- "koushi-protocol",
  "koushi-state",
  "mac-usernotifications",
  "objc2 0.6.4",
