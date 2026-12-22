@@ -232,7 +232,8 @@ fn open_thread(
         })
     });
     let (mut pane_open, mut loaded, mut all) = (None, None, None);
-    client.until("thread open", |client, state| {
+    let mut seen = (0usize, 0usize);
+    let done = client.try_until("thread open", Duration::from_secs(30), |client, state| {
         if pane_open.is_none() && matches!(state.thread, ThreadPaneState::Open { .. }) {
             pane_open = Some(start.elapsed());
             // What a freshly drawn timeline view does.
@@ -248,6 +249,7 @@ fn open_thread(
             .iter()
             .filter(|item| item.thread_root.is_some() && item.body.is_some())
             .count();
+        seen = (count, view.model.items.len());
         if all.is_none() && count >= replies {
             all = Some(start.elapsed());
         }
@@ -257,6 +259,14 @@ fn open_thread(
         );
         all.is_some() && pane_open.is_some()
     });
+    assert!(
+        done.is_some(),
+        "thread did not open: pane open {}, loaded {}, {} of {replies} replies among {} rows",
+        pane_open.is_some(),
+        loaded.is_some(),
+        seen.0,
+        seen.1
+    );
     let times = OpenTimes {
         pane_open: pane_open.unwrap(),
         loaded: loaded.unwrap(),
@@ -269,11 +279,12 @@ fn open_thread(
 #[ignore = "needs scripts/sandbox.mjs"]
 fn open_a_thread_read_and_reply() {
     let (mut client, _dir, state, room_key) = start("thread", "General");
-    client.until("thread root in the room", |client, _| {
-        client.items(&room_key).iter().any(|item| {
-            item.thread_summary.is_some()
-                && item.body.as_deref() == Some("Thread root: shall we discuss this in a thread?")
-        })
+    // The summary is filled in a moment after the root row appears.
+    client.until("thread root with its summary", |client, _| {
+        client
+            .by_body(&room_key, "Thread root: shall we discuss this in a thread?")
+            .and_then(|item| item.thread_summary.as_ref())
+            .is_some_and(|summary| summary.reply_count >= 5)
     });
     let root_item = client
         .by_body(&room_key, "Thread root: shall we discuss this in a thread?")
@@ -281,7 +292,10 @@ fn open_a_thread_read_and_reply() {
         .clone();
     // Earlier runs against the same sandbox may have added replies.
     let before = root_item.thread_summary.as_ref().unwrap().reply_count;
-    assert!(before >= 5);
+    assert!(
+        before >= 5,
+        "summary of the thread root counts {before} replies"
+    );
     let root = event_id(&root_item);
     let room_id = room_key.room_id().to_owned();
 
@@ -301,7 +315,8 @@ fn open_a_thread_read_and_reply() {
     for n in [1, 2, 4, 5] {
         assert!(bodies.contains(&format!("Thread reply {n}")), "reply {n}");
     }
-    assert_eq!(bodies.len(), before as usize, "{bodies:?}");
+    // Tests run side by side may have replied since the summary was read.
+    assert!(bodies.len() >= before as usize);
 
     // Reply inside the thread through the composer.
     let mut draft = Draft::open(&mut client, &key);
@@ -317,7 +332,7 @@ fn open_a_thread_read_and_reply() {
         client
             .item_by_event(&room_key, &root)
             .and_then(|item| item.thread_summary.as_ref())
-            .is_some_and(|summary| summary.reply_count == before + 1)
+            .is_some_and(|summary| summary.reply_count > before)
     });
     // Core projects thread replies into the room timeline too, marked with
     // their thread; the root's summary is what links the two.

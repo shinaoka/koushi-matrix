@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{
     AppContext as _, Entity, ExternalPaths, FileDropEvent, InputEvent as _, TestAppContext,
-    VisualTestContext,
-    component::Root,
-    test::{TestEventExt as _, TestWindowExt as _},
+    VisualTestContext, component::Root, test::TestWindowExt as _,
 };
 use koushi_gpui_bridge::{
     Bridge,
@@ -72,7 +70,9 @@ fn open<'a>(
 fn drop_files(vcx: &mut VisualTestContext, paths: &[&Path]) {
     vcx.update(|window, cx| {
         window.draw(cx).clear(cx);
-        let at = window.find("composer").bounds().center();
+        let size = window.viewport_size();
+        // The composer is the only view, laid out at the top of the window.
+        let at = gpui_kit::point(size.width / 2., gpui_kit::px(30.));
         let paths = ExternalPaths(paths.iter().map(|p| p.to_path_buf()).collect());
         for event in [
             FileDropEvent::Entered {
@@ -93,7 +93,7 @@ fn chips(vcx: &mut VisualTestContext) -> usize {
     vcx.update(|window, cx| {
         window.draw(cx).clear(cx);
         (0..64usize)
-            .take_while(|index| window.try_find(("attachment", *index)).is_some())
+            .take_while(|index| window.try_find(("remove-attachment", *index)).is_some())
             .count()
     })
 }
@@ -138,7 +138,6 @@ fn pasted_files_and_images_are_pending_items(cx: &mut TestAppContext) {
         })
     });
     vcx.update(|window, cx| window.press("secondary-v", cx));
-    vcx.update(|window, _| { window.find(("remove-attachment", 0usize)); });
     assert_eq!(chips(vcx), 1);
 
     vcx.update(|_, cx| {
@@ -185,12 +184,15 @@ fn files_over_the_limits_are_refused(cx: &mut TestAppContext) {
     assert_eq!(chips(vcx), 1);
     remove(vcx, 0);
 
-    // The total is limited as well.
-    let big = MAX_LOCAL_UPLOAD_TOTAL_BYTES / 2 + 1;
-    let (a, b) = (scratch.sparse("a.bin", big), scratch.sparse("b.bin", big));
-    assert!(big <= MAX_LOCAL_UPLOAD_FILE_BYTES);
-    drop_files(vcx, &[&a, &b]);
-    assert_eq!(chips(vcx), 1, "the second file would exceed the total");
+    // The total is limited as well: each file fits, the third pushes it over.
+    let each = MAX_LOCAL_UPLOAD_TOTAL_BYTES / 5 * 2;
+    assert!(each <= MAX_LOCAL_UPLOAD_FILE_BYTES);
+    let three: Vec<PathBuf> = (0..3)
+        .map(|n| scratch.sparse(&format!("t{n}.bin"), each))
+        .collect();
+    drop_files(vcx, &[&three[0], &three[1], &three[2]]);
+    assert_eq!(chips(vcx), 2, "the third file would exceed the total");
+    remove(vcx, 1);
     remove(vcx, 0);
 
     // And so is their number.
