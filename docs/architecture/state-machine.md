@@ -6542,9 +6542,12 @@ stateDiagram-v2
   `AccountManagementCapabilities.sign_out_other_sessions` (`Unknown`,
   `Enabled { auth }`, or `Disabled`); capability reloads keep it and session
   teardown clears it. Settings → Sessions renders per-session **Sign out** and
-  **Sign out all unverified sessions** only while it is `Enabled`, collects a
-  password only when `auth` is `Password`, and explains that no password is
-  needed when `auth` is `NoPassword` until the server asks for one (#2634).
+  **Sign out all unverified sessions** only while it is `Enabled`, and collects
+  a password up front when `auth` is `Password` (the session has a password
+  capability), or after the server asks for one. Until then a `NoPassword`
+  session is told that no password is needed. A challenge without an
+  `m.login.password` flow fails as `Unsupported` and never adds a password
+  field (#2634).
   The popup and hint name Settings →
   Sessions, the server destination, or another Matrix client according to the
   same facts.
