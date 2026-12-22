@@ -26,6 +26,10 @@ declare global {
   interface Window {
     __harness: {
       pushCoreEvent(event: CoreEventPayload): void;
+      setCommandResponse(
+        command: string,
+        response: unknown | ((args: Record<string, unknown>) => unknown | Promise<unknown>)
+      ): void;
       setMediaDownloadState(eventId: string, state: TimelineMediaDownloadState): void;
       invocations(): readonly IpcInvocation[];
       invocationsOf(command: string): IpcInvocation[];
@@ -151,6 +155,7 @@ function diagnosticsSinceBaseline(
 
 window.__harness = {
   pushCoreEvent: (event) => ipc.emitCoreEvent(event),
+  setCommandResponse: (command, response) => ipc.setCommandResponse(command, response),
   setMediaDownloadState: (eventId, state) => {
     mediaDownloads = { ...mediaDownloads, [eventId]: state };
     renderTimeline();

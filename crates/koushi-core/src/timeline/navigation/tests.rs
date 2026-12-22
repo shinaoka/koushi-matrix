@@ -304,8 +304,12 @@ fn backward_pagination_detects_only_a_changed_oldest_edge_as_prepend() {
     ));
 }
 
+/// #2611: backward pagination at the oldest loaded boundary broadcasts
+/// `Paginating` immediately before waiting on `ExplicitPagination` admission so
+/// scheduler contention never produces a silent wait at the edge, while still
+/// cancelling background work and holding SDK admission until the permit frees.
 #[tokio::test]
-async fn pagination_waits_for_permit_before_publishing_paginating() {
+async fn backward_pagination_publishes_paginating_before_scheduler_admission() {
     let scheduler = AccountWorkScheduler::default();
     let background = scheduler.acquire(AccountWorkKind::SearchCrawl).await;
     let key = room_key();
@@ -326,23 +330,9 @@ async fn pagination_waits_for_permit_before_publishing_paginating() {
     tokio::time::timeout(Duration::from_secs(1), background.cancelled())
         .await
         .expect("queued pagination must ask background work to yield");
-    assert!(
-        matches!(
-            event_rx.try_recv(),
-            Err(broadcast::error::TryRecvError::Empty)
-        ),
-        "Paginating must remain unpublished while scheduler admission is pending"
-    );
-
-    drop(background);
-    let permit = tokio::time::timeout(Duration::from_secs(1), admission)
-        .await
-        .expect("pagination admission must finish after the slot is released")
-        .expect("pagination admission task must not panic")
-        .expect("the active actor generation must receive a permit");
     let event = tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
         .await
-        .expect("Paginating must publish after scheduler admission")
+        .expect("backward Paginating must publish before scheduler admission completes")
         .expect("timeline event sender must remain open");
     assert!(matches!(
         event,
@@ -354,7 +344,341 @@ async fn pagination_waits_for_permit_before_publishing_paginating() {
             ..
         }) if request_id == fake_rid(91) && event_key == key
     ));
+    assert!(
+        !admission.is_finished(),
+        "scheduler permit must stay withheld until background work releases the slot"
+    );
+
+    drop(background);
+    let permit = tokio::time::timeout(Duration::from_secs(1), admission)
+        .await
+        .expect("pagination admission must finish after the slot is released")
+        .expect("pagination admission task must not panic")
+        .expect("the active actor generation must receive a permit");
+    assert!(
+        matches!(
+            event_rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ),
+        "Paginating must not be published a second time after scheduler admission"
+    );
     drop(permit);
+}
+
+#[tokio::test]
+async fn backward_pagination_rejects_stale_generation_before_and_during_permit_wait() {
+    let scheduler = AccountWorkScheduler::default();
+    let key = room_key();
+    let generations = Arc::new(TimelineActorGenerationGate::default());
+    let stale_generation = generations.activate_after_quiescence(&key).await.generation;
+    let current_generation = generations.activate_after_quiescence(&key).await.generation;
+    let (event_tx, mut event_rx) = broadcast::channel(8);
+
+    // Already stale before queuing: neither broadcast Paginating nor return a permit.
+    let stale_result = acquire_pagination_permit_and_emit_paginating(
+        fake_rid(92),
+        key.clone(),
+        event_tx.clone(),
+        Arc::clone(&generations),
+        stale_generation,
+        scheduler.clone(),
+        PaginationDirection::Backward,
+    )
+    .await;
+    assert!(stale_result.is_none());
+    assert!(matches!(
+        event_rx.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+
+    // Replaced while waiting for the permit: Paginating published under the
+    // then-active generation, replacement completes without deadlock (no lease
+    // held across `.await`), and admission returns None so no stale SDK call runs.
+    let background = scheduler.acquire(AccountWorkKind::SearchCrawl).await;
+    let admission = tokio::spawn(acquire_pagination_permit_and_emit_paginating(
+        fake_rid(93),
+        key.clone(),
+        event_tx,
+        Arc::clone(&generations),
+        current_generation,
+        scheduler,
+        PaginationDirection::Backward,
+    ));
+
+    tokio::time::timeout(Duration::from_secs(1), background.cancelled())
+        .await
+        .expect("queued pagination must ask background work to yield");
+    let event = tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
+        .await
+        .expect("active generation must publish Paginating before waiting")
+        .expect("timeline event sender must remain open");
+    assert!(matches!(
+        event,
+        CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+            request_id: Some(request_id),
+            direction: PaginationDirection::Backward,
+            state: PaginationState::Paginating,
+            ..
+        }) if request_id == fake_rid(93)
+    ));
+
+    let _replacement = tokio::time::timeout(
+        Duration::from_secs(1),
+        generations.activate_after_quiescence(&key),
+    )
+    .await
+    .expect("actor replacement must not block while backward pagination awaits permit");
+
+    drop(background);
+    let permit = tokio::time::timeout(Duration::from_secs(1), admission)
+        .await
+        .expect("admission task must settle once the permit is released")
+        .expect("admission task must not panic");
+    assert!(
+        permit.is_none(),
+        "a generation replaced while waiting for admission must not receive a permit"
+    );
+}
+
+#[tokio::test]
+async fn forward_pagination_waits_for_permit_before_publishing_paginating() {
+    let scheduler = AccountWorkScheduler::default();
+    let background = scheduler.acquire(AccountWorkKind::SearchCrawl).await;
+    let key = room_key();
+    let generations = Arc::new(TimelineActorGenerationGate::default());
+    let actor_generation = generations.activate_after_quiescence(&key).await.generation;
+    let (event_tx, mut event_rx) = broadcast::channel(8);
+
+    let admission = tokio::spawn(acquire_pagination_permit_and_emit_paginating(
+        fake_rid(94),
+        key.clone(),
+        event_tx,
+        Arc::clone(&generations),
+        actor_generation,
+        scheduler,
+        PaginationDirection::Forward,
+    ));
+
+    tokio::time::timeout(Duration::from_secs(1), background.cancelled())
+        .await
+        .expect("queued forward pagination must ask background work to yield");
+    assert!(
+        matches!(
+            event_rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ),
+        "forward Paginating remains unpublished while scheduler admission is pending"
+    );
+
+    drop(background);
+    let permit = tokio::time::timeout(Duration::from_secs(1), admission)
+        .await
+        .expect("forward pagination admission must finish after the slot is released")
+        .expect("forward pagination admission task must not panic")
+        .expect("the active actor generation must receive a permit");
+    let event = tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
+        .await
+        .expect("forward Paginating must publish after scheduler admission")
+        .expect("timeline event sender must remain open");
+    assert!(matches!(
+        event,
+        CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+            request_id: Some(request_id),
+            key: event_key,
+            direction: PaginationDirection::Forward,
+            state: PaginationState::Paginating,
+            ..
+        }) if request_id == fake_rid(94) && event_key == key
+    ));
+    drop(permit);
+}
+
+/// #2611: end-to-end actor backward page at the oldest loaded boundary emits
+/// `Paginating` before `ExplicitPagination` admission while keeping the SDK
+/// `/messages` call behind the scheduler permit.
+#[tokio::test]
+async fn backward_actor_pagination_broadcasts_paginating_before_permit_and_preserves_sdk_order() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
+    use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!issue-2611-early-paginating:example.org");
+    let loaded = matrix_sdk::ruma::event_id!("$loaded:example.org");
+    let older = matrix_sdk::ruma::event_id!("$older:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let factory = EventFactory::new().room(room_id).sender(User::Bob);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("before-loaded")
+                .add_timeline_event(factory.text_msg("loaded").event_id(loaded).into_raw_sync()),
+        )
+        .await;
+    server.mock_get_members().ok(vec![]).mount().await;
+
+    let messages_hits = Arc::new(AtomicUsize::new(0));
+    let hits_for_mock = Arc::clone(&messages_hits);
+    let older_event = factory.text_msg("older").event_id(older).into_raw_timeline();
+    server
+        .mock_room_messages()
+        .match_from("before-loaded")
+        .respond_with(move |_req: &wiremock::Request| {
+            hits_for_mock.fetch_add(1, Ordering::SeqCst);
+            RoomMessagesResponseTemplate::default()
+                .events(vec![older_event.clone()])
+                .into_response()
+        })
+        .expect(1)
+        .mount()
+        .await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("room timeline"),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: "http://example.invalid".into(),
+            user_id: User::Alice.to_string(),
+            device_id: "DEVICE".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(User::Alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(HashMap::new());
+    let (action_tx, mut action_rx) = mpsc::channel(16);
+    manager.action_tx = action_tx;
+    let _drain = executor::spawn(async move { while action_rx.recv().await.is_some() {} });
+    let mut events = manager.event_tx.subscribe();
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        key.clone(),
+        timeline,
+        session,
+        fake_rid(2610),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        Arc::clone(&manager.thread_root_projection_service),
+        false,
+        true,
+        Arc::clone(&manager.timeline_actor_generations),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    // Wait for initial projection to settle at the oldest loaded boundary.
+    executor::timeout(Duration::from_secs(2), async {
+        loop {
+            if let CoreEvent::Timeline(TimelineEvent::InitialItems { key: event_key, .. }) =
+                events.recv().await.expect("timeline event")
+                && event_key == key
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("initial items must publish");
+
+    // Hold the account work scheduler with background crawl work before requesting
+    // a backward page at the oldest loaded boundary.
+    let background = manager.account_work.acquire(AccountWorkKind::SearchCrawl).await;
+    actor
+        .send(TimelineActorMessage::Paginate {
+            request_id: fake_rid(2611),
+            direction: PaginationDirection::Backward,
+            event_count: 20,
+        })
+        .await;
+
+    // Paginating must arrive BEFORE the background permit is released, and
+    // background work must be asked to yield, while `/messages` stays gated.
+    executor::timeout(Duration::from_secs(2), async {
+        loop {
+            if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(rid),
+                key: event_key,
+                direction: PaginationDirection::Backward,
+                state: PaginationState::Paginating,
+                ..
+            }) = events.recv().await.expect("timeline event")
+                && rid == fake_rid(2611)
+                && event_key == key
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("Paginating must broadcast before ExplicitPagination permit is granted");
+    executor::timeout(Duration::from_secs(2), background.cancelled())
+        .await
+        .expect("queued backward pagination must signal background work to yield");
+    assert_eq!(
+        messages_hits.load(Ordering::SeqCst),
+        0,
+        "SDK /messages call must wait until ExplicitPagination permit is granted"
+    );
+
+    // Release the scheduler slot: SDK /messages runs and pagination settles.
+    drop(background);
+    let terminal_state = executor::timeout(Duration::from_secs(5), async {
+        loop {
+            if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(rid),
+                key: event_key,
+                direction: PaginationDirection::Backward,
+                state,
+                ..
+            }) = events.recv().await.expect("timeline event")
+                && rid == fake_rid(2611)
+                && event_key == key
+                && state != PaginationState::Paginating
+            {
+                break state;
+            }
+        }
+    })
+    .await
+    .expect("backward pagination must settle after permit release");
+    assert!(matches!(
+        terminal_state,
+        PaginationState::Idle | PaginationState::EndReached
+    ));
+    assert_eq!(
+        messages_hits.load(Ordering::SeqCst),
+        1,
+        "SDK /messages must execute once after permit release"
+    );
 }
 
 #[test]

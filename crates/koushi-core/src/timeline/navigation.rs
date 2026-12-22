@@ -630,23 +630,51 @@ async fn acquire_pagination_permit_and_emit_paginating(
     account_work: AccountWorkScheduler,
     direction: PaginationDirection,
 ) -> Option<AccountWorkPermit> {
-    let permit = account_work
-        .acquire(AccountWorkKind::ExplicitPagination)
-        .await;
-    emit_timeline_events_for_generation(
-        &event_tx,
-        &timeline_actor_generations,
-        &key,
-        actor_generation,
+    let paginating_event = || {
         vec![TimelineEvent::PaginationStateChanged {
             request_id: Some(request_id),
             key: key.clone(),
             direction,
             state: PaginationState::Paginating,
             prepend_expected: None,
-        }],
-    )
-    .then_some(permit)
+        }]
+    };
+    if direction == PaginationDirection::Backward {
+        // #2611: once backward pagination reaches the oldest loaded boundary,
+        // broadcast `Paginating` before waiting on `ExplicitPagination`
+        // admission so scheduler contention cannot produce a silent stall at
+        // the edge. The SDK page call still waits for the permit below.
+        if !emit_timeline_events_for_generation(
+            &event_tx,
+            &timeline_actor_generations,
+            &key,
+            actor_generation,
+            paginating_event(),
+        ) {
+            return None;
+        }
+        let permit = account_work
+            .acquire(AccountWorkKind::ExplicitPagination)
+            .await;
+        // Re-check actor generation after waiting so a replaced actor cannot
+        // issue an SDK page call after handing off ownership.
+        timeline_actor_generations
+            .try_acquire(&key, actor_generation)
+            .is_some()
+            .then_some(permit)
+    } else {
+        let permit = account_work
+            .acquire(AccountWorkKind::ExplicitPagination)
+            .await;
+        emit_timeline_events_for_generation(
+            &event_tx,
+            &timeline_actor_generations,
+            &key,
+            actor_generation,
+            paginating_event(),
+        )
+        .then_some(permit)
+    }
 }
 
 /// Emits an already-authorized group atomically with respect to generation
