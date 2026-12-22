@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
 import { StrictMode } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import * as linkMediaRuntime from "../backend/linkMediaRuntime";
 
 import {
   MediaViewer,
@@ -291,6 +293,34 @@ describe("media viewer media kinds (#1810)", () => {
 
     const video = document.querySelector<HTMLVideoElement>(".media-viewer-video");
     expect(video?.src).toContain("data:image/png;base64,320");
+  });
+
+  // #2633: WebKitGTK refuses `koushi-media:` in <video> (MEDIA_ERR_SRC_NOT_SUPPORTED).
+  it("replays a video the media stack refuses from a blob built over IPC", async () => {
+    const readBytes = vi
+      .spyOn(linkMediaRuntime, "readDownloadedMediaBytes")
+      .mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, {
+        createObjectURL: vi.fn(() => "blob:viewer-video"),
+        revokeObjectURL: vi.fn()
+      })
+    );
+    renderViewer(0, {
+      items: [{ ...items[0], kind: "Video", mimetype: "video/mp4" }]
+    });
+
+    const refused = document.querySelector<HTMLVideoElement>(".media-viewer-video")!;
+    Object.defineProperty(refused, "error", { value: { code: 4 } });
+    fireEvent.error(refused);
+
+    await waitFor(() =>
+      expect(document.querySelector(".media-viewer-video")?.getAttribute("src")).toBe(
+        "blob:viewer-video"
+      )
+    );
+    expect(readBytes).toHaveBeenCalledWith("data:image/png;base64,320");
   });
 
   it("keeps a not-ready video on the file placeholder instead of downloading it", () => {

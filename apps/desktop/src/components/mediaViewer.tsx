@@ -34,10 +34,15 @@ import { ViewerIconButton, arrowPagingStep } from "./viewerControls";
 import { onMenuKeyDown } from "./ContextMenuSurface";
 import { t } from "../i18n/messages";
 import { useImageDecodeSupport } from "../backend/imageDecodeSupport";
-import { mediaSourceUrl, mediaStillSourceUrl } from "../backend/linkMediaRuntime";
+import {
+  mediaSourceUrl,
+  mediaStillSourceUrl,
+  readDownloadedMediaBytes
+} from "../backend/linkMediaRuntime";
 import { AnimatedGifImage, isGifMimeType } from "./AnimatedGifImage";
 import type { MediaSaveNameFacts } from "../backend/linkMediaPort";
 import { ImageAttachmentPlaceholder } from "./timeline/ImageAttachmentPlaceholder";
+import { InlineMediaPlayer } from "./timeline/InlineMediaPlayer";
 import {
   createTrackedObjectURL,
   revokeTrackedObjectURL
@@ -250,8 +255,27 @@ function panLimits(
  * sequence and supplies per-event actions, the gallery supplies its own index
  * and no actions.
  */
-/** A video in the viewer stage; stops its element before unmount or switch. */
-function ViewerVideo({ src, label }: { src: string; label: string }) {
+/**
+ * A video in the viewer stage; stops its element before unmount or switch.
+ *
+ * #2633: Linux WebKitGTK refuses `koushi-media:` in a media element, so a
+ * refused source is replayed from the same `blob:` route as the timeline player
+ * (#2315). Webviews that accept the protocol keep its range requests.
+ */
+function ViewerVideo({
+  src,
+  label,
+  sourceRef,
+  mimeType,
+  filename
+}: {
+  src: string;
+  label: string;
+  sourceRef: string;
+  mimeType: string | null;
+  filename: string;
+}) {
+  const [refused, setRefused] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     const video = videoRef.current;
@@ -263,7 +287,19 @@ function ViewerVideo({ src, label }: { src: string; label: string }) {
       video.removeAttribute("src");
       video.load();
     };
-  }, [src]);
+  }, [src, refused]);
+  if (refused) {
+    return (
+      <InlineMediaPlayer
+        kind="video"
+        className="media-viewer-video"
+        sourceRef={sourceRef}
+        mimeType={mimeType}
+        filename={filename}
+        readBytes={(ref) => readDownloadedMediaBytes(ref)}
+      />
+    );
+  }
   return (
     <video
       ref={videoRef}
@@ -273,6 +309,11 @@ function ViewerVideo({ src, label }: { src: string; label: string }) {
       aria-label={label}
       controls
       playsInline
+      onError={(event) => {
+        // MEDIA_ERR_DECODE / MEDIA_ERR_SRC_NOT_SUPPORTED.
+        const code = event.currentTarget.error?.code;
+        if (code === 3 || code === 4) setRefused(true);
+      }}
     />
   );
 }
@@ -774,7 +815,15 @@ export function MediaViewer({
           }}
         >
           {item.kind === "Video" && readyUrl ? (
-            <ViewerVideo key={item.eventId} src={readyUrl} label={label} />
+            <ViewerVideo
+              key={item.eventId}
+              src={readyUrl}
+              label={label}
+              // `readyUrl` exists only for a ready download.
+              sourceRef={download?.kind === "ready" ? download.source_ref : ""}
+              mimeType={readyMimeType ?? null}
+              filename={item.filename}
+            />
           ) : canShowImage && sourceUrl ? (
             isGifMimeType(readyMimeType) ? (
               <AnimatedGifImage

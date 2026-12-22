@@ -47,13 +47,16 @@ export function InlineMediaPlayer({
   sourceRef,
   mimeType,
   filename,
-  readBytes
+  readBytes,
+  className
 }: {
   kind: "audio" | "video";
   sourceRef: string;
   mimeType: string | null;
   filename: string;
   readBytes: (sourceRef: string) => Promise<Uint8Array>;
+  /** Replaces the timeline card's video class when another surface hosts it. */
+  className?: string;
 }) {
   const [state, setState] = useState<
     | { kind: "loading" }
@@ -147,7 +150,7 @@ export function InlineMediaPlayer({
   ) : (
     <video
       ref={(element) => { mediaRef.current = element; }}
-      className="message-media-video-player"
+      className={className ?? "message-media-video-player"}
       src={state.url}
       controls
       preload="metadata"
