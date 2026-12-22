@@ -469,6 +469,7 @@ function runCoreHeadlessQa({
     "KOUSHI_QA_SCROLL_BACK_MESSAGES",
     "KOUSHI_QA_SCROLL_BACK_PAGE_BUDGET_MS",
     "KOUSHI_QA_SCROLL_BACK_RUNAWAY_MS",
+    "KOUSHI_QA_INACTIVE_HISTORY_ROOMS",
     "KOUSHI_CORE_ACTOR_TRACE"
   ]) {
     if (process.env[name] !== undefined) {

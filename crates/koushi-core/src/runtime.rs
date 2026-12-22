@@ -71,11 +71,11 @@ use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, reco
 use koushi_state::ComposerDraftStore;
 use koushi_state::{
     AccountManagementOperation, ActivityState, AppAction, AppEffect, AppSettingsValues, AppState,
-    ComposerTarget, LoginAttemptId, ProfileUpdateRequest, ScheduledSendCapability,
-    ScheduledSendHandle, ScheduledSendItem, SearchScope as AppSearchScope,
-    SecureBackupSetupAdmission, SessionState, SpaceMembersCommandRejection, ThreadOpenIntent,
-    ThreadPaneState, UiEvent, admit_space_member_cancellation, admit_space_member_invite,
-    admit_space_member_role, admit_space_members_load, reduce,
+    ComposerTarget, LoginAttemptId, ProfileUpdateRequest, RoomHistorySettings,
+    ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem, SearchScope as AppSearchScope,
+    SecureBackupSetupAdmission, SessionState, SettingsPatchScope, SpaceMembersCommandRejection,
+    ThreadOpenIntent, ThreadPaneState, UiEvent, admit_space_member_cancellation,
+    admit_space_member_invite, admit_space_member_role, admit_space_members_load, reduce,
 };
 #[cfg(test)]
 use koushi_state::{NavigationState, OperationFailureKind};
@@ -911,6 +911,9 @@ impl CoreRuntime {
             session_disclosure_epoch: crate::session_access_token::next_disclosure_epoch(),
             ..Default::default()
         };
+        // Subscribe before loading so a settings write that commits during
+        // startup is observed rather than lost between the load and subscribe.
+        let settings_updates = settings_store.subscribe();
         let (settings_action, settings_load_status) = match settings_store.load() {
             Ok(values) => (
                 AppAction::SettingsLoaded { values },
@@ -925,7 +928,14 @@ impl CoreRuntime {
         };
         let _ = reduce(&mut initial_state, settings_action);
         account_work.set_search_crawler_speed(initial_state.settings.values.search_crawler.speed);
-        let settings_updates = settings_store.subscribe();
+        // #2614: the app-wide inactive room-history budget follows the setting.
+        crate::timeline::RoomHistoryBudget::global().set_capacity(
+            initial_state
+                .settings
+                .values
+                .room_history
+                .inactive_room_capacity,
+        );
         let (snapshot_tx, snapshot_rx) = watch::channel(VersionedAppStateSnapshot {
             generation: 0,
             state: initial_state.clone(),
@@ -1946,6 +1956,9 @@ impl AppActor {
                         let prev_gif_picker = self.state.settings.values.gif_picker;
                         self.account_actor
                             .set_search_crawler_speed(values.search_crawler_speed);
+                        // #2614: a reduction evicts now; an increase loads nothing.
+                        crate::timeline::RoomHistoryBudget::global()
+                            .set_capacity(values.room_history.inactive_room_capacity);
                         let before_state = self.state.clone();
                         let effects = self
                             .reduce_app_action(AppAction::AppSettingsSynchronized { values })
@@ -6481,13 +6494,21 @@ impl AppActor {
                     }
                     let persist_account_settings = patch.affects_account_settings();
                     let account_values = values.account_settings();
+                    let persisted_app_values = values.app_settings();
+                    let committed_room_history = if patch.scope
+                        == Some(SettingsPatchScope::Account)
+                    {
+                        None
+                    } else {
+                        patch.room_history.map(RoomHistorySettings::canonicalized)
+                    };
                     let key_id = account_settings_session_key(&self.state);
                     let account_settings_ready = key_id
                         .as_ref()
                         .is_some_and(|key| self.account_settings_loaded_for.as_ref() == Some(key));
                     let account_store = self.composer_draft_store_actor.clone();
                     let settings_store = self.settings_store.clone();
-                    let action = match Box::pin(executor::spawn_blocking(move || {
+                    let saved = Box::pin(executor::spawn_blocking(move || {
                         if persist_account_settings {
                             if !account_settings_ready {
                                 return Err(());
@@ -6502,17 +6523,43 @@ impl AppActor {
                         settings_store.save_patch(&patch).map_err(|_| ())?;
                         Ok::<_, ()>(())
                     }))
-                    .await
-                    {
-                        Ok(Ok(())) => AppAction::SettingsPersisted {
-                            request_id: effect_request_id,
-                        },
-                        Ok(Err(_)) | Err(_) => AppAction::SettingsPersistFailed {
-                            request_id: effect_request_id,
-                            message: "settings could not be saved".to_owned(),
-                        },
-                    };
-                    let _ = Box::pin(self.reduce_app_action(action)).await;
+                    .await;
+                    match saved {
+                        Ok(Ok(())) => {
+                            // Apply the committed app-wide runtime inputs before
+                            // publishing the snapshot or handling the next queued
+                            // command.
+                            self.account_actor
+                                .set_search_crawler_speed(persisted_app_values.search_crawler_speed);
+                            crate::timeline::RoomHistoryBudget::global().set_capacity(
+                                persisted_app_values
+                                    .room_history
+                                    .inactive_room_capacity,
+                            );
+                            let _ = Box::pin(self.reduce_app_action(
+                                AppAction::SettingsPersisted {
+                                    request_id: effect_request_id,
+                                },
+                            ))
+                            .await;
+                            if let Some(room_history) = committed_room_history {
+                                let effects = Box::pin(self.reduce_app_action(
+                                    AppAction::RoomHistoryCommitted { room_history },
+                                ))
+                                .await;
+                                self.handle_ui_event_effects(&effects).await;
+                            }
+                        }
+                        Ok(Err(_)) | Err(_) => {
+                            let _ = Box::pin(self.reduce_app_action(
+                                AppAction::SettingsPersistFailed {
+                                    request_id: effect_request_id,
+                                    message: "settings could not be saved".to_owned(),
+                                },
+                            ))
+                            .await;
+                        }
+                    }
                 }
                 AppEffect::PersistRoomPreferences {
                     request_id: effect_request_id,

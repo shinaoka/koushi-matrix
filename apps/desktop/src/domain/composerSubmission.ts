@@ -127,6 +127,8 @@ export interface ComposerSubmissionControllerRegistry {
   forTarget(target: ComposerSubmissionTargetKey): ComposerSubmissionController;
   reconcile(acceptedSubmissionIds: readonly string[], settledSubmissionIds: readonly string[], queuedSubmissionIds?: readonly string[]): void;
   reset(): void;
+  /** #2626: whether any composer submission is still unsettled. */
+  hasActive(): boolean;
 }
 
 export function createComposerSubmissionControllerRegistry(
@@ -153,6 +155,12 @@ export function createComposerSubmissionControllerRegistry(
     },
     reset() {
       controllers.clear();
+    },
+    hasActive() {
+      for (const controller of controllers.values()) {
+        if (controller.active() !== null) return true;
+      }
+      return false;
     }
   };
 }

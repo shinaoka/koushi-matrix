@@ -1598,6 +1598,9 @@
               "LGTM"
             ]
           },
+          "room_history": {
+            "inactive_room_capacity": 20
+          },
           "room_list_sort": {
             "kind": "recentFirst"
           },

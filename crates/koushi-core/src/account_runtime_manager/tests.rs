@@ -572,6 +572,9 @@ async fn account_runtimes_isolate_account_settings_and_share_app_settings() {
                 scope: Some(koushi_state::SettingsPatchScope::App),
                 appearance: Some(appearance),
                 search_crawler: Some(crawler_settings),
+                room_history: Some(koushi_state::RoomHistorySettings {
+                    inactive_room_capacity: 7,
+                }),
                 ..SettingsPatch::default()
             },
         }))
@@ -584,6 +587,7 @@ async fn account_runtimes_isolate_account_settings_and_share_app_settings() {
         snapshot.settings.values.appearance.theme == ThemePreference::Light
             && snapshot.settings.values.search_crawler.speed
                 == koushi_state::SearchCrawlerSpeed::Slow
+            && snapshot.settings.values.room_history.inactive_room_capacity == 7
             && snapshot.settings.persistence == koushi_state::SettingsPersistenceState::Idle
     })
     .await;
@@ -591,6 +595,7 @@ async fn account_runtimes_isolate_account_settings_and_share_app_settings() {
         snapshot.settings.values.appearance.theme == ThemePreference::Light
             && snapshot.settings.values.search_crawler.speed
                 == koushi_state::SearchCrawlerSpeed::Slow
+            && snapshot.settings.values.room_history.inactive_room_capacity == 7
     })
     .await;
     assert_eq!(
@@ -618,6 +623,24 @@ async fn account_runtimes_isolate_account_settings_and_share_app_settings() {
             .search_crawler
             .speed,
         koushi_state::SearchCrawlerSpeed::Slow
+    );
+    assert_eq!(
+        alice_connection
+            .snapshot()
+            .settings
+            .values
+            .room_history
+            .inactive_room_capacity,
+        7
+    );
+    assert_eq!(
+        bob_connection
+            .snapshot()
+            .settings
+            .values
+            .room_history
+            .inactive_room_capacity,
+        7
     );
     let alice_work = manager.account_work.for_account(alice_tab.id.as_str());
     let bob_work = manager.account_work.for_account(bob_tab.id.as_str());

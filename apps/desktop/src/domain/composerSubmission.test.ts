@@ -191,4 +191,17 @@ describe("composer submission controller", () => {
     registry.reset();
     expect(registry.forTarget(mainSubmissionTarget("room-a")).begin()).toBe("id-2");
   });
+
+  it("reports unsettled submissions for a renderer swap (#2626)", () => {
+    const registry = createComposerSubmissionControllerRegistry(
+      () => createComposerSubmissionController(() => "swap-1")
+    );
+    expect(registry.hasActive()).toBe(false);
+    const controller = registry.forTarget(mainSubmissionTarget("room-a"));
+    expect(registry.hasActive()).toBe(false);
+    const id = controller.begin()!;
+    expect(registry.hasActive()).toBe(true);
+    registry.reconcile([id], [id]);
+    expect(registry.hasActive()).toBe(false);
+  });
 });

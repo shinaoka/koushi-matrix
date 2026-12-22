@@ -193,6 +193,9 @@ pub struct SettingsValues {
     pub window: WindowSettings,
     #[serde(default)]
     pub webview: WebViewSettings,
+    /// #2614: app-wide bound on inactive room history kept in memory.
+    #[serde(default, deserialize_with = "deserialize_room_history")]
+    pub room_history: RoomHistorySettings,
     #[serde(default)]
     pub updates: UpdatesSettings,
     #[serde(default)]
@@ -220,6 +223,8 @@ pub struct AppSettingsValues {
     pub search_crawler_speed: super::search_crawler::SearchCrawlerSpeed,
     pub window: WindowSettings,
     pub webview: WebViewSettings,
+    #[serde(deserialize_with = "deserialize_room_history")]
+    pub room_history: RoomHistorySettings,
     pub updates: UpdatesSettings,
     pub mcp: McpSettings,
     pub agent_accounts: AgentAccounts,
@@ -296,6 +301,7 @@ impl SettingsValues {
             search_crawler_speed: self.search_crawler.speed,
             window: self.window,
             webview: self.webview,
+            room_history: self.room_history,
             updates: self.updates,
             mcp: self.mcp.clone(),
             agent_accounts: self.agent_accounts.clone(),
@@ -337,12 +343,14 @@ impl SettingsValues {
         self.quick_reactions = app.quick_reactions.canonicalized();
         self.display.code_block_wrap = app.display.code_block_wrap;
         self.display.hide_redacted = app.display.hide_redacted;
+        self.display.show_room_and_member_changes = app.display.show_room_and_member_changes;
         self.media = app.media.clone();
         self.gif_picker = app.gif_picker;
         self.thread_list_order = app.thread_list_order;
         self.search_crawler.speed = app.search_crawler_speed;
         self.window = app.window;
         self.webview = app.webview;
+        self.room_history = app.room_history.canonicalized();
         self.updates = app.updates;
         self.mcp = app.mcp.clone();
         self.agent_accounts = app.agent_accounts.clone();
@@ -399,6 +407,9 @@ impl SettingsValues {
             }
             if let Some(webview) = patch.webview {
                 self.webview = webview;
+            }
+            if let Some(room_history) = patch.room_history {
+                self.room_history = room_history.canonicalized();
             }
             if let Some(updates) = patch.updates {
                 self.updates = updates;
@@ -515,6 +526,9 @@ impl AppSettingsValues {
         }
         if let Some(value) = patch.webview {
             self.webview = value;
+        }
+        if let Some(value) = patch.room_history {
+            self.room_history = value.canonicalized();
         }
         if let Some(value) = &patch.updates {
             self.updates = *value;
@@ -1106,6 +1120,84 @@ impl Default for WebViewSettings {
     }
 }
 
+/// Inactive room history kept in memory, app scope (#2614).
+///
+/// `inactive_room_capacity` is the number of recently opened rooms, across
+/// every signed-in account, whose room-timeline history stays resident after
+/// the user navigates away. Only committed foreground opens admit a room; the
+/// displayed room and rooms with in-flight work are counted apart and never
+/// against this budget. `0` keeps no inactive room history in memory: an
+/// inactive room is restored from the encrypted local store when reopened.
+///
+/// Supported range: [`RoomHistorySettings::MIN_INACTIVE_ROOM_CAPACITY`]
+/// ..= [`RoomHistorySettings::MAX_INACTIVE_ROOM_CAPACITY`]. A missing field or
+/// section reads as the default (20); a stored or patched value above the
+/// maximum is clamped to the maximum. Independent of the WebKit memory-cache
+/// setting ([`WebViewSettings`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoomHistorySettings {
+    #[serde(default = "default_inactive_room_capacity")]
+    pub inactive_room_capacity: u32,
+}
+
+impl RoomHistorySettings {
+    pub const DEFAULT_INACTIVE_ROOM_CAPACITY: u32 = 20;
+    pub const MIN_INACTIVE_ROOM_CAPACITY: u32 = 0;
+    pub const MAX_INACTIVE_ROOM_CAPACITY: u32 = 200;
+
+    /// Clamp into the supported range.
+    pub fn canonicalized(self) -> Self {
+        Self {
+            inactive_room_capacity: self.inactive_room_capacity.clamp(
+                Self::MIN_INACTIVE_ROOM_CAPACITY,
+                Self::MAX_INACTIVE_ROOM_CAPACITY,
+            ),
+        }
+    }
+}
+
+impl Default for RoomHistorySettings {
+    fn default() -> Self {
+        Self {
+            inactive_room_capacity: Self::DEFAULT_INACTIVE_ROOM_CAPACITY,
+        }
+    }
+}
+
+fn default_inactive_room_capacity() -> u32 {
+    RoomHistorySettings::DEFAULT_INACTIVE_ROOM_CAPACITY
+}
+
+/// A stored value outside the supported range (or of the wrong shape) must not
+/// fail the whole settings file: it migrates to a canonical value.
+fn deserialize_room_history<'de, D>(deserializer: D) -> Result<RoomHistorySettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Lenient {
+        Section {
+            #[serde(default)]
+            inactive_room_capacity: Option<u64>,
+        },
+        Other(serde::de::IgnoredAny),
+    }
+    let capacity = match Option::<Lenient>::deserialize(deserializer)? {
+        Some(Lenient::Section {
+            inactive_room_capacity,
+        }) => inactive_room_capacity,
+        Some(Lenient::Other(_)) | None => None,
+    };
+    Ok(match capacity {
+        Some(value) => RoomHistorySettings {
+            inactive_room_capacity: u32::try_from(value).unwrap_or(u32::MAX),
+        }
+        .canonicalized(),
+        None => RoomHistorySettings::default(),
+    })
+}
+
 /// Cross-platform desktop update preference.
 ///
 /// The desktop adapter decides whether the current release target supports
@@ -1362,6 +1454,9 @@ pub struct SettingsPatch {
     pub window: Option<WindowSettings>,
     #[serde(default)]
     pub webview: Option<WebViewSettings>,
+    /// #2614: app scope; canonicalized into the supported range by Rust.
+    #[serde(default)]
+    pub room_history: Option<RoomHistorySettings>,
     #[serde(default)]
     pub updates: Option<UpdatesSettings>,
     #[serde(default)]

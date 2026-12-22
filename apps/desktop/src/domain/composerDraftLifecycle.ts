@@ -107,6 +107,11 @@ export interface ComposerDraftLifecycleRegistry {
   deactivate(scope: ComposerDraftScope): Promise<void>;
   revokeRendererGeneration(): void;
   counts(): ComposerDraftLifecycleCounts;
+  /**
+   * #2626: whether any draft persist is still debounced or in flight. A
+   * renderer swap waits for this to be false so Core holds the latest draft.
+   */
+  hasPendingPersistence(): boolean;
   has(scope: ComposerDraftScope): boolean;
   snapshot(scope: ComposerDraftScope): ComposerDraftLeaseSnapshot | null;
 }
@@ -636,6 +641,8 @@ export function createComposerDraftLifecycleRegistry(
     deactivate,
     revokeRendererGeneration,
     counts,
+    hasPendingPersistence: () =>
+      entries().some((entry) => entry.debounce !== null || entry.pendingOperations.size > 0),
     has: (scope) => lookup(scope) !== undefined,
     snapshot: (scope) => {
       const entry = lookup(scope);

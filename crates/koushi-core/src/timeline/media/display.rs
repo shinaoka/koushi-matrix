@@ -13,7 +13,7 @@ impl TimelineActor {
         let session = self.session.clone();
         let room_id = self.key.room_id().to_owned();
         let data_dir = self.data_dir.clone();
-        let source = self.media_sources.get(&work.source.event_id).cloned();
+        let source = self.display_job_source(&work);
         let task = executor::spawn(async move {
             let result = match work.rendition {
                 Rendition::GifRemote => display_provider_gif(&work.source.event_id).await,
@@ -35,6 +35,22 @@ impl TimelineActor {
             }
         });
         self.display_jobs.insert(job, task);
+    }
+
+    pub(in super::super) fn display_job_source(&self, work: &WorkKey) -> Option<PrivateMediaEntry> {
+        match work.rendition {
+            Rendition::GifRemote => None,
+            Rendition::Thumbnail if work.source.revision == 0 => None,
+            Rendition::Thumbnail => {
+                // Gallery projections merge window items with media-browser rows
+                // (browser rows win, `merge_media_gallery_items`), so off-window
+                // gallery previews resolve their private source from the media
+                // browser when absent from resident `media_sources` (#2616).
+                self.media_browser_source(&work.source.event_id)
+                    .or_else(|| self.media_sources.get(&work.source.event_id).cloned())
+            }
+            _ => self.media_sources.get(&work.source.event_id).cloned(),
+        }
     }
 }
 

@@ -20,7 +20,7 @@ use crate::state::{
     MentionCandidatesCompleteness, MentionCandidatesFailureKind, MentionSurface,
     NativeAttentionDispatchId, NativeAttentionSoundOutcome, NativeAttentionState,
     NavigationPreferenceUpdate, NavigationState, OperationFailureKind, OwnProfile, PinnedEvent,
-    PresenceKind, ProfileUpdateRequest, RecoveryMethod, RoomAccessDraftScope,
+    PresenceKind, ProfileUpdateRequest, RecoveryMethod, RoomAccessDraftScope, RoomHistorySettings,
     RoomHistoryVisibility, RoomJoinRule, RoomListFailureKind, RoomListFilter, RoomListProjection,
     RoomListSource, RoomMentionPermission, RoomModerationAction, RoomPreferencesState,
     RoomSettingChange, RoomSettingsSnapshot, RoomSummary, RoomTagInfo, RoomTagKind, RoomTags,
@@ -416,6 +416,11 @@ pub enum AppAction {
     SettingsPersistFailed {
         request_id: u64,
         message: String,
+    },
+    /// #2615: the app-wide room-history limit is committed-only; the snapshot
+    /// adopts it after its settings write succeeds.
+    RoomHistoryCommitted {
+        room_history: RoomHistorySettings,
     },
     /// #1427: the core re-observed the device-local delivery channel - which sinks
     /// hold a credential, and how each sink's last send ended - and hands the whole

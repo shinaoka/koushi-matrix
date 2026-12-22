@@ -132,6 +132,15 @@ export type MessageId =
   | "menu.selectAll"
   | "menu.closeWindow"
   | "menu.quit"
+  | "menu.recreateWebview"
+  | "webviewRecreate.deferredAttachment"
+  | "webviewRecreate.deferredDraft"
+  | "webviewRecreate.deferredNotReady"
+  | "webviewRecreate.deferredSend"
+  | "webviewRecreate.quit"
+  | "webviewRecreate.recoveryMessage"
+  | "webviewRecreate.recoveryTitle"
+  | "webviewRecreate.retry"
   | "menu.showKoushi"
   | "auth.failureForbidden"
   | "auth.failureInvalidCredentials"
@@ -955,6 +964,17 @@ export type MessageId =
   | "settings.closeToTrayDescription"
   | "settings.clearWebKitMemoryCache"
   | "settings.clearWebKitMemoryCacheDescription"
+  | "settings.roomHistory"
+  | "settings.roomHistoryDescription"
+  | "settings.roomHistoryInputLabel"
+  | "settings.roomHistoryUnit"
+  | "settings.roomHistoryEffective"
+  | "settings.roomHistoryDefault"
+  | "settings.roomHistoryRange"
+  | "settings.roomHistoryZeroNote"
+  | "settings.roomHistoryEffectsNote"
+  | "settings.roomHistorySaveFailed"
+  | "settings.roomHistoryRetry"
   | "settings.autoUpdate"
   | "settings.autoUpdateDescription"
   | "settings.includePrereleases"
@@ -2755,6 +2775,15 @@ const en: Catalog = {
   "menu.selectAll": "Select All",
   "menu.closeWindow": "Close Window",
   "menu.quit": "Quit Koushi",
+  "menu.recreateWebview": "Recreate WebView (Experimental)",
+  "webviewRecreate.deferredAttachment": "Recreate WebView (Experimental) was not started: send or remove the staged attachments first.",
+  "webviewRecreate.deferredDraft": "Recreate WebView (Experimental) was not started: your draft is still being saved. Try again in a moment.",
+  "webviewRecreate.deferredNotReady": "Recreate WebView (Experimental) was not started: Koushi is not ready yet. Try again in a moment.",
+  "webviewRecreate.deferredSend": "Recreate WebView (Experimental) was not started: a message is still sending. Try again when it finishes.",
+  "webviewRecreate.quit": "Quit",
+  "webviewRecreate.recoveryMessage": "Koushi could not create a new view for this window. Your account, rooms and drafts are saved. Retry, or quit and open Koushi again.",
+  "webviewRecreate.recoveryTitle": "Recreate WebView (Experimental) failed",
+  "webviewRecreate.retry": "Retry",
   "menu.showKoushi": "Show Koushi",
   "auth.failureForbidden": "Login methods are not available for this account",
   "auth.failureInvalidCredentials": "Incorrect Matrix ID or password",
@@ -3598,6 +3627,21 @@ const en: Catalog = {
   "settings.clearWebKitMemoryCache": "Clear WebKit memory cache every 15 minutes",
   "settings.clearWebKitMemoryCacheDescription":
     "Clears WebKit's in-memory website cache every 15 minutes while Koushi is running. Keeps cookies, disk caches, website storage, sign-in sessions, and Matrix media.",
+  "settings.roomHistory": "Recently opened rooms kept in memory",
+  "settings.roomHistoryDescription":
+    "Keep history for up to this many recently opened rooms so they reopen faster. Older rooms load from the local database. This setting applies across accounts.",
+  "settings.roomHistoryInputLabel": "Rooms kept in memory",
+  "settings.roomHistoryUnit": "rooms",
+  "settings.roomHistoryEffective": "Effective room limit: {count}",
+  "settings.roomHistoryDefault": "Default: {count} rooms",
+  "settings.roomHistoryRange": "Enter a whole number from {min} to {max}.",
+  "settings.roomHistoryZeroNote":
+    "At 0, inactive room history is not kept in memory; the room you are viewing stays usable.",
+  "settings.roomHistoryEffectsNote":
+    "This setting does not delete saved messages, limit room membership or silence notifications.",
+  "settings.roomHistorySaveFailed":
+    "Could not save this limit. The effective limit is unchanged.",
+  "settings.roomHistoryRetry": "Retry",
   "settings.autoUpdate": "Automatically check for updates",
   "settings.autoUpdateDescription":
     "Notify you when a newer Koushi release is available.",
@@ -5453,6 +5497,15 @@ const ja: Catalog = {
   "menu.selectAll": "すべてを選択",
   "menu.closeWindow": "ウインドウを閉じる",
   "menu.quit": "Koushi を終了",
+  "menu.recreateWebview": "WebView を作り直す（実験機能）",
+  "webviewRecreate.deferredAttachment": "WebView の作り直し（実験機能）は行いませんでした。先に添付待ちのファイルを送信するか取り除いてください。",
+  "webviewRecreate.deferredDraft": "WebView の作り直し（実験機能）は行いませんでした。下書きを保存中です。少し待ってからもう一度お試しください。",
+  "webviewRecreate.deferredNotReady": "WebView の作り直し（実験機能）は行いませんでした。Koushi の準備がまだできていません。少し待ってからもう一度お試しください。",
+  "webviewRecreate.deferredSend": "WebView の作り直し（実験機能）は行いませんでした。メッセージを送信中です。送信が終わってからもう一度お試しください。",
+  "webviewRecreate.quit": "終了",
+  "webviewRecreate.recoveryMessage": "このウィンドウの新しい表示を作れませんでした。アカウント、ルーム、下書きは保存されています。再試行するか、終了して Koushi を開き直してください。",
+  "webviewRecreate.recoveryTitle": "WebView の作り直し（実験機能）に失敗しました",
+  "webviewRecreate.retry": "再試行",
   "menu.showKoushi": "Koushi を表示",
   "auth.matrixAccount": "Matrixアカウント",
   "auth.matrixDesktop": "Koushi（光子・格子）",
@@ -6281,6 +6334,21 @@ const ja: Catalog = {
   "settings.clearWebKitMemoryCache": "WebKit のメモリキャッシュを 15 分ごとに消去",
   "settings.clearWebKitMemoryCacheDescription":
     "Koushi の実行中、WebKit のメモリ内ウェブサイトキャッシュを 15 分ごとに消去します。Cookie、ディスクキャッシュ、ウェブサイトストレージ、ログインセッション、Matrix メディアは保持されます。",
+  "settings.roomHistory": "最近開いたルームをメモリに保持",
+  "settings.roomHistoryDescription":
+    "最近開いたルームをこの数まで履歴ごとメモリに保持し、開き直すときの読み込みを速くします。古いルームはローカルデータベースから読み込みます。この設定はすべてのアカウントに適用されます。",
+  "settings.roomHistoryInputLabel": "メモリに保持するルーム数",
+  "settings.roomHistoryUnit": "ルーム",
+  "settings.roomHistoryEffective": "現在の上限: {count} ルーム",
+  "settings.roomHistoryDefault": "既定: {count} ルーム",
+  "settings.roomHistoryRange": "{min}〜{max} の整数を入力してください。",
+  "settings.roomHistoryZeroNote":
+    "0 にすると、非アクティブなルームの履歴はメモリに保持されません。表示中のルームはそのまま使用できます。",
+  "settings.roomHistoryEffectsNote":
+    "この設定は保存済みメッセージを削除したり、ルームのメンバーシップを制限したり、通知を消したりしません。",
+  "settings.roomHistorySaveFailed":
+    "この上限を保存できませんでした。現在の上限は変わっていません。",
+  "settings.roomHistoryRetry": "再試行",
   "settings.autoUpdate": "アップデートを自動確認",
   "settings.autoUpdateDescription":
     "Koushiの新しいリリースを通知します。",

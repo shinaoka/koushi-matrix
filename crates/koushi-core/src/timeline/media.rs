@@ -2065,6 +2065,16 @@ fn classify_media_download_error(error: &matrix_sdk::Error) -> TimelineFailureKi
 }
 
 #[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GallerySourceProbe {
+    pub(super) in_resident_media_sources: bool,
+    pub(super) in_media_browser: bool,
+    pub(super) in_media_gallery: bool,
+    pub(super) gallery_job_resolves: bool,
+    pub(super) inline_job_resolves: bool,
+}
+
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(super) enum TestQuoteRecovery {
     Overflow,

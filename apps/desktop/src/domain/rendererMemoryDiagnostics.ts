@@ -1,7 +1,9 @@
+import { sampleScrollers, type ScrollerSample } from "./scrollerDiagnostics";
 import type { TimelineStoreState } from "./timelineStore";
 import { objectUrlDiagnostics } from "./objectUrlDiagnostics";
 
 export interface RendererMemoryDiagnostics {
+  scrollers: ScrollerSample[];
   domNodes: number;
   domElements: number;
   domTextUtf16BytesEstimate: number;
@@ -77,6 +79,7 @@ export function collectRendererMemoryDiagnostics(store?: TimelineStoreState): Re
     }
   }
   return {
+    scrollers: sampleScrollers(),
     domNodes, domElements, domTextUtf16BytesEstimate,
     imageNaturalRgbaBytesEstimate, uniqueImageNaturalRgbaBytesEstimate,
     uniqueImageSources: sources.size, imagesWithNaturalSize, pendingImages, brokenImages,

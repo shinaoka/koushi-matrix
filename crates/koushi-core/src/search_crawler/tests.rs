@@ -1076,4 +1076,5 @@ async fn shutdown_drain_completes_within_bounded_time_when_channel_was_full() {
     );
 }
 
+mod inactive_room_history;
 mod index_replay;

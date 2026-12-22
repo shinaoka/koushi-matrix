@@ -159,6 +159,23 @@ describe("composer draft lifecycle registry", () => {
     expect(acquiredGenerations).toEqual(["2", "3"]);
   });
 
+  it("reports debounced and in-flight persists as pending for a renderer swap (#2626)", async () => {
+    const scope = main(account("swap-readiness"), "swap-room");
+    const registry = createComposerDraftLifecycleRegistry(backendAt("1"));
+    await registry.activate(scope);
+    expect(registry.hasPendingPersistence()).toBe(false);
+
+    registry.setDebounce(scope, 7);
+    expect(registry.hasPendingPersistence()).toBe(true);
+    expect(registry.clearDebounce(scope)).toBe(7);
+    expect(registry.hasPendingPersistence()).toBe(false);
+
+    const capture = registry.beginOperation(scope);
+    expect(registry.hasPendingPersistence()).toBe(true);
+    registry.settleOperation(capture);
+    expect(registry.hasPendingPersistence()).toBe(false);
+  });
+
   it("does not roll back a locally advanced revision while its lease is live", async () => {
     const owner = account("live-observe");
     const scope = main(owner, "live-room");

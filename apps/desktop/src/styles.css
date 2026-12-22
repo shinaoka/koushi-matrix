@@ -7946,6 +7946,12 @@ dialog.media-viewer-backdrop::backdrop { background: transparent; }
   color: var(--brand);
 }
 
+/* #2626: a recreated renderer stays hidden until its timeline has restored
+   content and scroll; bounded by WEBVIEW_RECREATE_REVEAL_TIMEOUT_MS. */
+html.webview-recreate-restoring #root {
+  visibility: hidden;
+}
+
 .diagnostics-status {
   /* Fixed slot: the row exists in every state so the confirmation cannot
      resize the dialog. */
@@ -10586,6 +10592,28 @@ kbd {
 .profile-settings-field select:disabled {
   opacity: 0.62;
   cursor: default;
+}
+
+.room-history-form {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.room-history-field {
+  max-inline-size: 18rem;
+}
+
+.room-history-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.room-history-input-row input {
+  inline-size: 7rem;
+  min-inline-size: 0;
 }
 
 .room-management-grid {

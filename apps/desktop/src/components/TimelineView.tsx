@@ -1,3 +1,6 @@
+import { trackScroller } from "../domain/scrollerDiagnostics";
+import { webviewRecreateBoot } from "../backend/tauri/webviewRecreatePort";
+import { viewportRestorePathFromReentry } from "../domain/webviewRecreate";
 import { observeSettledReplyEnds } from "./timeline/settledReplyVisibility";
 import { useAppStore } from "../domain/appStore";
 import { canRetrySend, isUnsentForDisplay } from "./timeline/sendStateNeeds";
@@ -75,7 +78,14 @@ import {
   DisplayDemandViewClient
 } from "./timeline/displayDemandClient";
 import { VisibleRequests } from "./timeline/visibleRequests";
-import { collectDisplaySlots, displayRowIdentity } from "./timeline/displayDemandSlots";
+import {
+  collectDisplaySlots,
+  displayRowIdentity,
+  pruneRevealedSpoilers,
+  recordRevealedSpoiler,
+  type ScopedRevealedSpoilers,
+  type SpoilerRevealRegion
+} from "./timeline/displayDemandSlots";
 import {
   buildTimelineHeightModel, calculateTimelineVirtualRange,
   EMPTY_TIMELINE_RANGE, FOCUSED_TARGET_PLACEMENT_ATTEMPTS,
@@ -392,6 +402,7 @@ type TimelineBackfillMetrics = {
 const EMPTY_STRINGS: string[] = [];
 const NO_EXPANDED_NOTICE_GROUPS: ReadonlySet<string> = new Set();
 const EMPTY_TEXT_RANGES: TextRange[] = [];
+const EMPTY_REVEALED_SPOILERS: ReadonlyMap<string, ScopedRevealedSpoilers> = new Map();
 const EMPTY_RECEIPTS: LiveReadReceipt[] = [];
 const EMPTY_DISPLAY_IDS: ReadonlySet<string> = new Set();
 const EMPTY_PROFILE_USERS: Record<string, UserProfile> = {};
@@ -732,6 +743,10 @@ export const TimelineView = memo(function TimelineView({
   const [measuredHeightVersion, setMeasuredHeightVersion] = useState(0);
   const [viewportTransactionRevision, setViewportTransactionRevision] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = containerRef.current;
+    return element ? trackScroller(element) : undefined;
+  }, []);
   const listRef = useRef<HTMLDivElement>(null);
   const rowHeightCacheRef = useRef<TimelineRowHeightCache | null>(null);
   if (rowHeightCacheRef.current === null) {
@@ -2867,20 +2882,40 @@ export const TimelineView = memo(function TimelineView({
   const gifPickerEnabled = useAppStore(
     (s) => s.snapshot?.state.domain.settings?.values.gif_picker?.enabled ?? true
   );
-  const [revealedSpoilersByRow, setRevealedSpoilersByRow] = useState<
-    ReadonlyMap<string, ReadonlySet<string>>
-  >(() => new Map());
-  const onRowSpoilerRevealed = useCallback((rowIdentity: string, spoilerKey: string) => {
-    setRevealedSpoilersByRow((prev) => {
-      const existing = prev.get(rowIdentity);
-      if (existing?.has(spoilerKey)) return prev;
-      const next = new Map(prev);
-      const nextSet = new Set(existing);
-      nextSet.add(spoilerKey);
-      next.set(rowIdentity, nextSet);
-      return next;
-    });
-  }, []);
+  const [revealedSpoilersState, setRevealedSpoilersState] = useState<{
+    timelineKeyHash: string;
+    rows: ReadonlyMap<string, ScopedRevealedSpoilers>;
+  }>(() => ({ timelineKeyHash, rows: EMPTY_REVEALED_SPOILERS }));
+  const activeRevealedSpoilers = useMemo(() => {
+    if (revealedSpoilersState.timelineKeyHash !== timelineKeyHash) {
+      return EMPTY_REVEALED_SPOILERS;
+    }
+    return pruneRevealedSpoilers(revealedSpoilersState.rows, virtualWindow.items);
+  }, [revealedSpoilersState, timelineKeyHash, virtualWindow.items]);
+  if (
+    revealedSpoilersState.timelineKeyHash !== timelineKeyHash ||
+    activeRevealedSpoilers !== revealedSpoilersState.rows
+  ) {
+    setRevealedSpoilersState({ timelineKeyHash, rows: activeRevealedSpoilers });
+  }
+  const onRowSpoilerRevealed = useCallback(
+    (
+      rowIdentity: string,
+      region: SpoilerRevealRegion,
+      spoilerKey: string,
+      scope: string | undefined
+    ) => {
+      const activeKeyHash = timelineKeyHashRef.current;
+      setRevealedSpoilersState((prev) => {
+        const base =
+          prev.timelineKeyHash === activeKeyHash ? prev.rows : EMPTY_REVEALED_SPOILERS;
+        const nextRows = recordRevealedSpoiler(base, rowIdentity, region, spoilerKey, scope);
+        if (prev.timelineKeyHash === activeKeyHash && nextRows === prev.rows) return prev;
+        return { timelineKeyHash: activeKeyHash, rows: nextRows };
+      });
+    },
+    []
+  );
   // Every automatic resource of a measured row leaves with that row.
   const displaySlots = useMemo(
     () =>
@@ -2890,16 +2925,16 @@ export const TimelineView = memo(function TimelineView({
         enableAvatarThumbnailDownloads,
         profileUsers,
         scopedReceiptsByEvent,
-        { gifPickerEnabled, revealedSpoilersByRow, editingRowIds }
+        { gifPickerEnabled, revealedSpoilersByRow: activeRevealedSpoilers, editingRowIds }
       ),
     [
+      activeRevealedSpoilers,
       composerQuote,
       displayRows,
       editingRowIds,
       enableAvatarThumbnailDownloads,
       gifPickerEnabled,
       profileUsers,
-      revealedSpoilersByRow,
       scopedReceiptsByEvent
     ]
   );
@@ -3671,6 +3706,8 @@ export const TimelineView = memo(function TimelineView({
         return;
       }
       roomReentryDiagnosticKeyRef.current = initialLiveEdgeScrollKey;
+      // #2626: a recreated renderer stays hidden until this first decision.
+      webviewRecreateBoot.timelineRestored(viewportRestorePathFromReentry(path));
       emitDiagnosticLog(
         "timeline.scroll",
         `stage=room_reentry_restore session_mode=${roomReentrySessionModeRef.current} ` +
@@ -3687,6 +3724,11 @@ export const TimelineView = memo(function TimelineView({
         return;
       }
       lastFocusedTargetRestoreDiagnosticRef.current = signature;
+      if (path === "dom" || path === "virtual_fallback") {
+        // #2626: a recreated renderer on a focused timeline stays hidden until
+        // the focused target has been placed.
+        webviewRecreateBoot.timelineRestored("anchor");
+      }
       emitDiagnosticLog(
         "timeline.scroll",
         `stage=focused_target_restore path=${path} target_present=${String(targetPresent)}`
@@ -3786,6 +3828,14 @@ export const TimelineView = memo(function TimelineView({
             emitFocusedTargetRestoreDecision("pending", targetIndex >= 0);
           }
         }
+      } else if (
+        timelineInitialized &&
+        items.length === 0 &&
+        initialLiveEdgeScrollKey !== null &&
+        roomReentryDiagnosticKeyRef.current !== initialLiveEdgeScrollKey
+      ) {
+        roomReentryDiagnosticKeyRef.current = initialLiveEdgeScrollKey;
+        webviewRecreateBoot.timelineRestored("live_edge");
       }
     } else if (
       timelineInitialized &&
@@ -3914,6 +3964,16 @@ export const TimelineView = memo(function TimelineView({
           stickToBottomAfterMeasurementRef.current = windowReachesLiveEndRef.current;
         }
       }
+    } else if (
+      timelineInitialized &&
+      items.length === 0 &&
+      initialLiveEdgeScrollKey !== null &&
+      roomReentryDiagnosticKeyRef.current !== initialLiveEdgeScrollKey
+    ) {
+      // #2626: an initialized empty room has no rows to scroll; reveal it
+      // immediately instead of waiting for the 4 s timeout.
+      roomReentryDiagnosticKeyRef.current = initialLiveEdgeScrollKey;
+      webviewRecreateBoot.timelineRestored("live_edge");
     }
     if (stickToBottomAfterMeasurementRef.current) {
       if (container) {

@@ -386,6 +386,7 @@ describe("ContextualRightPanel", () => {
       "backend/tauri/nativeEditorHistory.ts",
       "backend/tauri/nativeFileDropPort.ts",
       "backend/tauri/nativeMenuLabels.ts",
+      "backend/tauri/webviewRecreatePort.ts",
       "backend/tauri/windowDialogPort.ts",
       "backend/tauriTimelineTransport.ts"
     ]);
@@ -1611,11 +1612,16 @@ describe("ContextualRightPanel", () => {
 
     const listenerIndex = source.indexOf("desktopEventPort.listenStateUpdates");
     const initialSnapshotIndex = source.indexOf(
-      ".then(() => api.getSnapshot(accountTabId ?? undefined))",
+      "listenerReady.then(loadInitialSnapshot)",
       listenerIndex
     );
     expect(listenerIndex).toBeGreaterThanOrEqual(0);
     expect(initialSnapshotIndex).toBeGreaterThan(listenerIndex);
+    // #2626: a recreated renderer catches up through resync; any other boot
+    // reads the plain snapshot.
+    expect(source).toContain(`webviewRecreateBoot.pending()
+        ? api.resyncSnapshot(accountTabId ?? undefined)
+        : api.getSnapshot(accountTabId ?? undefined)`);
     expect(source).toContain("api.resyncSnapshot");
     expect(source).toContain("applyGlobalResync");
     expect(source).toContain("pruneTimelineStore");
@@ -1626,6 +1632,14 @@ describe("ContextualRightPanel", () => {
     expect(source).not.toContain("STATE_EVENT_REFRESH_DEBOUNCE_MS");
     expect(source).not.toContain('payload.kind !== "StateDelta"');
     expect(source).not.toContain('Extract<CoreEventPayload, { kind: "StateDelta" }>');
+  });
+
+  test("App reveals a recreated renderer when the initial snapshot rejects", () => {
+    const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+    const initialSnapshot = source.split("void initialSnapshot")[1]?.split(".finally(")[0];
+    expect(initialSnapshot).toMatch(
+      /\.catch\(\(\) => \{\s*if \(!disposed\) \{\s*webviewRecreateBoot\.snapshotFailed\(\);\s*stateUpdates\.recoverInitial\(\);/
+    );
   });
 
   test("renderer timeline acknowledgement routes are absent", () => {

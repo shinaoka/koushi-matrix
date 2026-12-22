@@ -132,6 +132,34 @@ fn record_search_retention_summaries(
                 .field(DiagnosticField::count(
                     "event_cache_zero_subscriber_rooms_with_events",
                     diagnostics.event_cache.zero_subscriber_rooms_with_events,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_unloaded_rooms",
+                    diagnostics.event_cache.unloaded_rooms,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_retained_rooms",
+                    diagnostics.event_cache.retained_rooms,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_unretained_rooms_with_events",
+                    diagnostics.event_cache.unretained_rooms_with_events,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_unretained_idle_rooms_with_events",
+                    diagnostics.event_cache.unretained_idle_rooms_with_events,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_unretained_events",
+                    diagnostics.event_cache.unretained_events,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_history_unloads",
+                    diagnostics.event_cache.history_unloads,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_history_rehydrations",
+                    diagnostics.event_cache.history_rehydrations,
                 )),
         );
     }

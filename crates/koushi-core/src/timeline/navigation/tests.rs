@@ -4558,3 +4558,88 @@ fn focused_forward_end_requires_the_projected_final_row() {
         );
     }
 }
+
+/// #2614 manager wiring: only a committed, user-initiated selection of an
+/// installed timeline admits a room to the history budget; an internal
+/// (startup restore, account switch, recovery) selection never does. Closing
+/// the displayed room moves it to the inactive set, leaving a room forgets it
+/// and the manager's teardown forgets the account.
+#[tokio::test]
+async fn room_history_budget_admits_only_user_selections_and_follows_manager_lifecycle() {
+    use crate::timeline::RoomHistoryBudget;
+    use crate::timeline::room_history_budget::AccountRoomHistory;
+
+    let account = AccountKey("@history-wiring:test".to_owned());
+    let room_a = TimelineKey::room(account.clone(), "!history-a:test");
+    let room_b = TimelineKey::room(account.clone(), "!history-b:test");
+    let room_c = TimelineKey::room(account.clone(), "!history-c:test");
+    let mut manager = live_tail_test_manager(HashMap::from([
+        (room_a.clone(), test_timeline_actor_handle()),
+        (room_b.clone(), test_timeline_actor_handle()),
+        (room_c.clone(), test_timeline_actor_handle()),
+    ]));
+    let budget = RoomHistoryBudget::new(20);
+    manager.room_history = AccountRoomHistory::new(budget.clone());
+    manager
+        .room_history
+        .bind_account_for_testing(account.clone());
+
+    let internal = super::super::manager::internal_timeline_request_id();
+    let mut revision = 0;
+    let mut select = async |manager: &mut TimelineManagerActor,
+                            key: Option<&TimelineKey>,
+                            cause: koushi_protocol::ids::RequestId| {
+        revision += 1;
+        manager
+            .handle_navigation_projection(crate::timeline::NavigationProjectionDemand {
+                room_revision: revision,
+                room: key.map(|key| NavigationProjectionIntent {
+                    generation: revision,
+                    key: key.clone(),
+                    cause_request_id: cause,
+                    replay_existing: false,
+                    cleanup: NavigationProjectionCleanup::default(),
+                }),
+                focused: None,
+                focused_owner: None,
+                gap_repair_hold: None,
+                last_gap_repair_hold: None,
+            })
+            .await;
+    };
+
+    // Startup restore / account switch: internal cause, never admitted.
+    select(&mut manager, Some(&room_a), internal).await;
+    assert_eq!(budget.diagnostics().admissions, 0);
+    assert!(!budget.is_foreground(&room_a));
+
+    // User opens A then B: B displayed, A the most recent inactive room.
+    select(&mut manager, Some(&room_a), fake_rid(26_141)).await;
+    select(&mut manager, Some(&room_b), fake_rid(26_142)).await;
+    assert!(budget.is_foreground(&room_b));
+    assert_eq!(budget.inactive_keys(), std::slice::from_ref(&room_a));
+
+    // An internal reselection of C does not displace the user's B.
+    select(&mut manager, Some(&room_c), internal).await;
+    assert!(budget.is_foreground(&room_b));
+    assert_eq!(budget.diagnostics().admissions, 2);
+
+    // No room displayed: B becomes the most recent inactive room.
+    select(&mut manager, None, fake_rid(26_143)).await;
+    assert!(!budget.is_foreground(&room_b));
+    assert_eq!(budget.inactive_keys(), [room_b.clone(), room_a.clone()]);
+
+    // Leaving A forgets it.
+    manager
+        .handle_room_left(
+            "!history-a:test".try_into().unwrap(),
+            super::super::residency::RoomRemovalCause::DirectLeave,
+        )
+        .await;
+    assert_eq!(budget.inactive_keys(), std::slice::from_ref(&room_b));
+
+    // Manager teardown forgets the account.
+    drop(manager);
+    assert!(budget.inactive_keys().is_empty());
+    assert_eq!(budget.retained_rooms(&account), BTreeSet::new());
+}

@@ -43,6 +43,17 @@ import {
   type ComposerDraftOperationCapture,
   type ComposerDraftScope
 } from "./domain/composerDraftLifecycle";
+import {
+  createWebviewRecreateRequester,
+  parseWebviewRecreateEnded,
+  parseWebviewRecreateMenuAction,
+  serializeViewportMemory,
+  type WebviewRecreateDeferReason,
+  type WebviewRecreateHandoff,
+  type WebviewRecreateReadiness
+} from "./domain/webviewRecreate";
+import { webviewRecreateBoot, webviewRecreatePort } from "./backend/tauri/webviewRecreatePort";
+import { timelineViewportSessionMemory } from "./components/timeline/TimelineViewportAnchors";
 import type {
   AdvisoryDirectMessageSettlement,
   ComposerDocument,
@@ -81,6 +92,13 @@ export function reconcileComposerSubmissionSnapshot(
 }
 
 type InviteActionFailureKind = "invalidInvite" | "forbidden" | "generic";
+
+const WEBVIEW_RECREATE_DEFER_NOTICES: Record<WebviewRecreateDeferReason, MessageId> = {
+  draft_persistence_pending: "webviewRecreate.deferredDraft",
+  send_in_flight: "webviewRecreate.deferredSend",
+  attachment_staging: "webviewRecreate.deferredAttachment",
+  not_ready: "webviewRecreate.deferredNotReady"
+};
 
 function inviteActionFailureKind(error: unknown): InviteActionFailureKind {
   const message = error instanceof Error ? error.message : String(error);
@@ -1278,7 +1296,9 @@ function AppContent({ onShowHelp }: { onShowHelp: () => void }) {
               void selectAccountTabFromUser(tabId).then(() => setSettingsScope("account"));
             }}
             onUpdateSettings={(patch) => {
-              void appSettingsUpdateRef.current(patch).catch(() => undefined);
+              const promise = appSettingsUpdateRef.current(patch);
+              void promise.catch(() => undefined);
+              return promise;
             }}
             onClose={() => setSettingsScope(null)}
           />
@@ -1511,6 +1531,52 @@ function AccountContent({
   if (submissionRegistryRef.current === null) {
     submissionRegistryRef.current = createComposerSubmissionControllerRegistry();
   }
+  const requestWebviewRecreate = useMemo(
+    () => createWebviewRecreateRequester(webviewRecreatePort),
+    []
+  );
+  /** #2626: Core keeps drafts, uploads and the outbox; only unsettled work defers. */
+  function webviewRecreateReadiness(): WebviewRecreateReadiness {
+    const timeline = snapshot?.state.ui.timeline;
+    const thread = snapshot?.state.ui.thread;
+    return {
+      ready: snapshot !== null && snapshot !== undefined,
+      draftPersistencePending:
+        composerDraftLifecycleRegistryRef.current!.hasPendingPersistence(),
+      sendInFlight: submissionRegistryRef.current?.hasActive() ?? false,
+      attachmentStaging:
+        (timeline?.staged_uploads.length ?? 0) > 0 ||
+        (thread?.kind === "open" && (thread.staged_uploads?.length ?? 0) > 0)
+    };
+  }
+  function captureWebviewRecreateHandoff(): WebviewRecreateHandoff {
+    const thread = snapshot?.state.ui.thread;
+    return {
+      accountTabId,
+      roomId: snapshot?.state.ui.timeline.room_id ?? null,
+      threadRootEventId: thread?.kind === "open" ? thread.root_event_id : null,
+      viewport: serializeViewportMemory(timelineViewportSessionMemory)
+    };
+  }
+  /** #2626: Rust claimed one attempt from the app-menu pick; prepare or defer it. */
+  function answerWebviewRecreateMenuPick(attempt: number): void {
+    runInBackground(
+      requestWebviewRecreate({
+        attempt,
+        readiness: webviewRecreateReadiness(),
+        captureHandoff: captureWebviewRecreateHandoff,
+        notice: (reason) => t(WEBVIEW_RECREATE_DEFER_NOTICES[reason]),
+        recovery: () => ({
+          title: t("webviewRecreate.recoveryTitle"),
+          message: t("webviewRecreate.recoveryMessage"),
+          retry: t("webviewRecreate.retry"),
+          quit: t("webviewRecreate.quit")
+        })
+      }).then(() => undefined)
+    );
+  }
+  const answerWebviewRecreateMenuPickRef = useRef(answerWebviewRecreateMenuPick);
+  answerWebviewRecreateMenuPickRef.current = answerWebviewRecreateMenuPick;
   function retireComposerRendererGeneration(): void {
     clearAllComposerDraftPersistTimers();
     composerDraftLifecycleRegistryRef.current!.revokeRendererGeneration();
@@ -2862,15 +2928,30 @@ function AccountContent({
       })
     );
     setIsBusy(true);
+    // #2626: a renderer that replaced a recreated WebView catches up through
+    // the snapshot + timeline replay path, like a detected gap.
+    const loadInitialSnapshot = () =>
+      webviewRecreateBoot.pending()
+        ? api.resyncSnapshot(accountTabId ?? undefined)
+        : api.getSnapshot(accountTabId ?? undefined);
     const initialSnapshot = isTauriRuntime()
-      ? listenerReady.then(() => api.getSnapshot(accountTabId ?? undefined))
-      : api.getSnapshot(accountTabId ?? undefined);
+      ? listenerReady.then(loadInitialSnapshot)
+      : loadInitialSnapshot();
     void initialSnapshot
       .then((snapshot) => {
-        if (!disposed) stateUpdates.initialize(snapshot);
+        if (disposed) return;
+        stateUpdates.initialize(snapshot);
+        const thread = snapshot.state.ui.thread;
+        webviewRecreateBoot.snapshotApplied({
+          roomId: snapshot.state.ui.timeline.room_id,
+          threadRootEventId: thread?.kind === "open" ? thread.root_event_id : null
+        });
       })
       .catch(() => {
-        if (!disposed) stateUpdates.recoverInitial();
+        if (!disposed) {
+          webviewRecreateBoot.snapshotFailed();
+          stateUpdates.recoverInitial();
+        }
       })
       .finally(() => {
         if (!disposed) setIsBusy(false);
@@ -3176,6 +3257,16 @@ function AccountContent({
     runInBackground(
       desktopEventPort
         .listenMenuActions((payload) => {
+          const endedAttempt = parseWebviewRecreateEnded(payload);
+          if (endedAttempt !== null) {
+            requestWebviewRecreate.attemptEnded(endedAttempt);
+            return;
+          }
+          const recreateAttempt = parseWebviewRecreateMenuAction(payload);
+          if (recreateAttempt !== null) {
+            answerWebviewRecreateMenuPickRef.current(recreateAttempt);
+            return;
+          }
           if (payload === "editorUndo" || payload === "editorRedo") {
             runFocusedEditorHistory(payload === "editorUndo" ? "undo" : "redo");
             return;
@@ -3200,7 +3291,7 @@ function AccountContent({
       stopHistoryBridge?.();
       unlisten?.();
     };
-  }, [shortcutHandler]);
+  }, [requestWebviewRecreate, shortcutHandler]);
 
   // App-level timeline store: apply CoreEvent::Timeline diffs once, then feed
   // the resulting store into every TimelineView. This keeps Matrix timeline
@@ -9110,7 +9201,9 @@ function AccountContent({
             runInBackground(setDisplayName(displayName));
           }}
           onUpdateSettings={(patch) => {
-            runInBackground(updateSettings(patch));
+            const promise = updateSettings(patch);
+            void promise.catch(() => undefined);
+            return promise;
           }}
           notificationPermission={notificationPermission}
           onSetRoomUrlPreviewOverride={(roomId, enabled) => {
