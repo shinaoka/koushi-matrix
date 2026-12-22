@@ -74,6 +74,13 @@ impl SessionState {
             _ => None,
         }
     }
+
+    /// The sign-in gate of an account that already has an identity: the only
+    /// gate at which the user may reset that identity.
+    pub fn is_existing_identity_gate(&self) -> bool {
+        matches!(self, Self::AwaitingVerification { gate, .. }
+            if gate.account_kind == VerificationAccountKind::ExistingIdentity)
+    }
 }
 
 // #1985: `Authenticating` carries the homeserver the reader typed, and every
@@ -196,6 +203,10 @@ pub struct VerificationGateState {
     pub account_kind: VerificationAccountKind,
     #[serde(default, rename = "failureKind")]
     pub failure: Option<VerificationGateFailureKind>,
+    /// Message keys in the account's backup on the server: what an identity
+    /// reset would delete. `None` when the server did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backed_up_keys: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

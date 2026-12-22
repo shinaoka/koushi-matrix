@@ -663,8 +663,32 @@ stateDiagram-v2
 - A genuine missing cross-signing identity may enter mandatory bootstrap. An
   existing identity without a verified other device or usable recovery method
   stays in `AwaitingVerification` with a `NoProofMethod` failure and the
-  provisional-device cleanup offered; identity reset, skip, and verify-later
-  are not gate exits.
+  provisional-device cleanup offered; skip and verify-later are not gate
+  exits.
+- An identity reset leads out of `AwaitingVerification` for an existing
+  identity, and only when the user asks for it after being told what is lost.
+  The gate never starts one by itself and never offers one as the answer to a
+  failed device verification. The user is first asked what they still have:
+  a recovery key, another app that is signed in (which can make a new key), or
+  neither. "No past messages to keep" is an answer of its own and leads
+  straight to the reset, without a detour through another app.
+  The gate carries how many message keys the server's backup holds
+  (`backed_up_keys`, absent when the server did not say). Unless it is zero,
+  the client names the loss before the user confirms.
+  Room keys staged from another app on the same computer are admitted at this
+  gate as well (`ImportMigratedRoomKeys`), so they are in the local store
+  before the reset and enter the new backup. They do not verify the device: the
+  session stays in `AwaitingVerification`.
+  Nothing is deleted before the server has approved the reset; a refused,
+  cancelled, or timed-out approval returns to `AwaitingVerification` unchanged.
+  Waiting for the approval does not occupy the `AccountActor`, so it can be
+  cancelled at any time. Under OAuth the user approves on the page in
+  `approval_url`, which is `https` or a loopback address.
+  An approved reset makes this device the first verified one of the new
+  identity. The session is promoted as after any proof, and the secure-backup
+  gate then requires a new recovery key to be created and confirmed as kept.
+  That gate is derived from the server and the persisted delivery marker, so a
+  session stopped in between owes the same steps at its next start.
 - Current-device strictness does not create a peer-device send gate. Eligible
   unverified peer devices remain non-blocking; blocked devices and cryptographic
   integrity/key-mismatch failures remain failures.
@@ -6757,7 +6781,8 @@ stateDiagram-v2
     AwaitingAuth --> Failed: ResetIdentityFailed [matching request_id]
 ```
 
-- Every transition requires a Ready session unless it is a stale settle signal
+- Every transition requires a Ready session, or for the identity reset
+  `AwaitingVerification` of an existing identity, unless it is a stale settle signal
   ignored from an already-reset state. Signed-out, restoring, locked, and
   logging-out states ignore E2EE trust actions.
 - Session-view clearing transitions (`LogoutRequested`, `SessionLocked`,
@@ -6974,7 +6999,8 @@ stateDiagram-v2
   `RestoreKeyBackup`, `ResetIdentity`, and `SubmitIdentityResetAuth`. These
   commands redact verification targets, backup versions, and auth secrets in
   `Debug`. Ordinary trust-management commands are Ready-session gated. During
-  admission, only the verification/recovery/bootstrap commands explicitly
+  admission, only the verification/recovery/bootstrap commands, and for an
+  existing identity the reset with its approval and cancellation, explicitly
   offered by the current `AwaitingVerification` or `Verifying` gate state are
   accepted; the `AccountActor` still enforces the matching opaque flow handle
   and a keyed store-backed provisional Matrix session.

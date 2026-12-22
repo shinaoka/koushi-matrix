@@ -933,6 +933,7 @@ mod qa_tests {
                 methods: vec![],
                 account_kind: koushi_state::VerificationAccountKind::Unknown,
                 failure: None,
+                backed_up_keys: None,
             },
         };
         assert!(super::qa_recovery_prompt_is_available(&state));

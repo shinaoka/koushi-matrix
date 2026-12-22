@@ -438,9 +438,12 @@ impl SessionView {
                         cx.listener(move |this, _, _, cx| this.open_browser(method, false, cx)),
                     ),
             )
+            // Each line belongs to the button above it.
+            .child(help(t("auth.ssoHelp"), cx))
             .when(creates, |part| {
                 part.child(
                     Button::new("create-account")
+                        .mt_2()
                         .outline()
                         .w_full()
                         .label(t("auth.createAccount"))
@@ -449,8 +452,8 @@ impl SessionView {
                             cx.listener(move |this, _, _, cx| this.open_browser(method, true, cx)),
                         ),
                 )
+                .child(help(t("auth.createAccountHint"), cx))
             })
-            .child(help(t("auth.ssoHelp"), cx))
             .when(self.sign_in.browser == Browser::Waiting, |part| {
                 part.child(
                     link("cancel-browser", t("auth.cancelBrowserSignIn"))

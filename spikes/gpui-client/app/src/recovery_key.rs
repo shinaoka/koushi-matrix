@@ -30,6 +30,28 @@ pub(crate) struct Revealed {
     confirmation_failed: bool,
 }
 
+/// The key in a file that Koushi or another client saved: its only line of
+/// text. A key is short, so a larger file is something else.
+pub(crate) fn read_file(path: &std::path::Path) -> Option<String> {
+    use std::io::Read as _;
+    const LONGEST: u64 = 1024;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(LONGEST + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let key = lines.next()?.to_owned();
+    (text.len() as u64 <= LONGEST && lines.next().is_none()).then_some(key)
+}
+
+impl Revealed {
+    pub(crate) fn request_id(&self) -> u64 {
+        self.request_id
+    }
+}
+
 pub(crate) fn revealed(state: &AppState) -> Option<Revealed> {
     let keys = &state.e2ee_trust.key_management;
     match (&keys.secure_backup_setup, &keys.passphrase_change) {

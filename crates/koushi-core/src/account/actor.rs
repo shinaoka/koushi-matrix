@@ -918,6 +918,12 @@ pub(crate) enum AccountMessage {
     IdentityResetAuthTimedOut {
         flow_id: u64,
     },
+    /// The server answered an identity reset's approval, or it was cancelled.
+    IdentityResetAuthFinished {
+        request_id: RequestId,
+        account_key: AccountKey,
+        result: Result<(), koushi_sdk::E2eeTrustError>,
+    },
     /// Internal: a spawned avatar-fetch task completed. Never exposed to
     /// Tauri/React; carries only the resolved state back into the actor loop.
     /// `generation` matches `AccountActor::avatar_session_generation` at the
@@ -1598,7 +1604,7 @@ pub struct AccountActor {
     /// Recovery-state observer task for the active store-backed session.
     pub(super) recovery_observer: Option<RecoveryStateObservation>,
     /// Pending SDK identity reset continuation, held only inside AccountActor.
-    pub(super) identity_reset_handle: Option<koushi_sdk::MatrixIdentityResetHandle>,
+    pub(super) identity_reset_handle: Option<Arc<koushi_sdk::MatrixIdentityResetHandle>>,
     /// Flow id for the pending SDK identity reset continuation.
     pub(super) identity_reset_flow_id: Option<u64>,
     /// Timeout task for the pending identity reset auth challenge.
@@ -2925,6 +2931,7 @@ impl AccountActor {
                                         koushi_state::VerificationMethodCapability::Bootstrap,
                                     ],
                                     failure: None,
+                                    backed_up_keys: None,
                                 },
                             ),
                         ]))
@@ -3721,6 +3728,18 @@ impl AccountActor {
                 }
                 AccountMessage::IdentityResetAuthTimedOut { flow_id } => {
                     Box::pin(self.handle_identity_reset_auth_timeout(flow_id)).await;
+                }
+                AccountMessage::IdentityResetAuthFinished {
+                    request_id,
+                    account_key,
+                    result,
+                } => {
+                    Box::pin(self.handle_identity_reset_auth_finished(
+                        request_id,
+                        account_key,
+                        result,
+                    ))
+                    .await;
                 }
                 #[cfg(test)]
                 AccountMessage::AvatarFetchIdForTesting {

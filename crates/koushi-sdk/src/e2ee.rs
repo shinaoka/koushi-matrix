@@ -589,6 +589,7 @@ fn map_verification_method_facts(facts: VerificationMethodFacts) -> Verification
         methods,
         account_kind,
         failure: None,
+        backed_up_keys: None,
     }
 }
 
@@ -930,6 +931,16 @@ impl MatrixIdentityResetHandle {
         map_identity_reset_auth_type_to_desktop(self.auth_type)
     }
 
+    /// The OAuth server's page where the user approves the reset.
+    pub fn approval_url(&self) -> Option<String> {
+        match self.inner.auth_type() {
+            matrix_sdk::encryption::CrossSigningResetAuthType::OAuth(oauth) => {
+                approval_url_to_open(&oauth.approval_url)
+            }
+            _ => None,
+        }
+    }
+
     pub async fn cancel(&self) {
         self.inner.cancel().await;
     }
@@ -963,9 +974,32 @@ impl MatrixIdentityResetHandle {
             }
         };
 
-        self.inner.reset(auth).await?;
-        Ok(())
+        use matrix_sdk::encryption::recovery::RecoveryError;
+        loop {
+            return match self.inner.reset(auth.clone()).await {
+                Ok(()) => Ok(()),
+                // The SDK stops asking after two minutes, but signing in to the
+                // approval page can take longer. The caller bounds the wait
+                // and ends it with `cancel`.
+                Err(RecoveryError::Sdk(matrix_sdk::Error::Timeout))
+                    if self.auth_type == MatrixIdentityResetAuthType::OAuth =>
+                {
+                    continue;
+                }
+                Err(RecoveryError::Sdk(error)) if error.as_uiaa_response().is_some() => {
+                    Err(E2eeTrustError::Classified(E2eeTrustFailureKind::Forbidden))
+                }
+                Err(error) => Err(error.into()),
+            };
+        }
     }
+}
+
+/// A link given to the browser comes from the server, so only a web page
+/// that is protected on its way, or a local test server, is accepted.
+fn approval_url_to_open(url: &url::Url) -> Option<String> {
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    (url.scheme() == "https" || (url.scheme() == "http" && local)).then(|| url.to_string())
 }
 
 #[expect(
@@ -2580,11 +2614,26 @@ pub async fn discover_current_session_verification_methods(
         E2eeRecoveryState::Disabled => RecoveryFact::Unavailable,
         E2eeRecoveryState::Unknown => RecoveryFact::Unknown,
     };
-    map_verification_method_facts(VerificationMethodFacts {
+    let mut gate = map_verification_method_facts(VerificationMethodFacts {
         identity,
         verified_other_device_count,
         recovery,
-    })
+    });
+    gate.backed_up_keys = backed_up_key_count(session).await;
+    gate
+}
+
+/// How many message keys the account's backup on the server holds. `None`
+/// when the server did not say.
+async fn backed_up_key_count(session: &MatrixClientSession) -> Option<u64> {
+    use matrix_sdk::ruma::api::{
+        client::backup::get_latest_backup_info::v3::Request, error::ErrorKind,
+    };
+    match session.client().send(Request::new()).await {
+        Ok(backup) => Some(backup.count.into()),
+        Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => Some(0),
+        Err(_) => None,
+    }
 }
 
 pub async fn request_own_user_sas_verification(
@@ -2945,6 +2994,9 @@ mod e2ee_trust_tests;
 
 #[cfg(test)]
 mod duplicate_key_upload_tests;
+
+#[cfg(test)]
+mod identity_reset_tests;
 
 #[cfg(test)]
 mod recovery_key_reveal_tests;
@@ -4801,7 +4853,23 @@ mod initial_share_diagnostics_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::has_stale_authoritative_device_signature;
+    use super::{approval_url_to_open, has_stale_authoritative_device_signature};
+
+    #[test]
+    fn only_a_protected_or_local_approval_page_is_opened() {
+        for (page, opened) in [
+            ("https://account.example.invalid/reset?a=b", true),
+            ("http://127.0.0.1:8008/reset", true),
+            ("http://[::1]:8008/reset", true),
+            ("http://account.example.invalid/reset", false),
+            ("http://127.0.0.1.example.invalid/reset", false),
+            ("file:///tmp/page.html", false),
+            ("koushi:reset", false),
+        ] {
+            let url = url::Url::parse(page).unwrap();
+            assert_eq!(approval_url_to_open(&url).is_some(), opened, "{page}");
+        }
+    }
 
     #[test]
     fn recovery_detects_a_stale_authoritative_device_signature() {

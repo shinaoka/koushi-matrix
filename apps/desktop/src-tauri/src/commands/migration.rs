@@ -6,13 +6,14 @@
 
 use super::*;
 use crate::commands::e2ee::build_import_migrated_room_keys_command;
+use koushi_migration::ElementImport;
 use koushi_migration::MigrationSources;
 
 /// Detected local sources with counts. Read-only: nothing is imported. Element X
 /// reports only how much it found and why it cannot be imported.
 #[tauri::command]
 pub async fn migration_detect_sources() -> Result<MigrationSources, String> {
-    tokio::task::spawn_blocking(koushi_migration::detect_sources)
+    tokio::task::spawn_blocking(|| koushi_migration::detect_sources(ElementImport::OptIn))
         .await
         .map_err(|_| "migration detection failed".to_owned())
 }
@@ -29,7 +30,7 @@ pub async fn migration_import_element_desktop(
     // room keys are exported (#1879 P0-3).
     let (tab_id, request_id, expected_user_id) =
         request_id_and_ready_user_id(state.inner(), account_tab_id.as_deref()).await?;
-    let staged = koushi_migration::stage_element_desktop(&expected_user_id)
+    let staged = koushi_migration::stage_element_desktop(&expected_user_id, ElementImport::OptIn)
         .await
         .map_err(|error| error.to_string())?;
     // Re-check the tab's session after the export completes so an account switch

@@ -24,6 +24,7 @@ fn e2ee_trust_qa_uses_authenticated_provisional_session_info() {
                 methods: vec![],
                 account_kind: koushi_state::VerificationAccountKind::Unknown,
                 failure: None,
+                backed_up_keys: None,
             },
         }),
         Some(&info)

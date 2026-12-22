@@ -489,6 +489,7 @@ fn session_verification_gate_is_not_affected_by_verify_user() {
                 methods: vec![VerificationMethodCapability::ExistingDeviceSas],
                 account_kind: VerificationAccountKind::ExistingIdentity,
                 failure: None,
+                backed_up_keys: None,
             },
             method: VerificationMethod::ExistingDeviceSas,
             flow_id: 51,

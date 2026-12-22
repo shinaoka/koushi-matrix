@@ -2535,6 +2535,7 @@ fn device_cleanup_commands_are_admitted_from_the_provisional_gate() {
             methods: vec![],
             account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
             failure: Some(koushi_state::VerificationGateFailureKind::Sdk),
+            backed_up_keys: None,
         },
     };
 
@@ -2658,6 +2659,7 @@ fn trust_discovery_retry_is_admitted_only_in_retryable_gate_states() {
         methods: vec![],
         account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
         failure: Some(koushi_state::VerificationGateFailureKind::Network),
+        backed_up_keys: None,
     };
     assert!(is_verification_gate_command(
         &command,
@@ -2705,6 +2707,7 @@ fn local_data_reset_is_admitted_through_the_verification_gate() {
         methods: vec![],
         account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
         failure: Some(koushi_state::VerificationGateFailureKind::Sdk),
+        backed_up_keys: None,
     };
 
     assert!(is_verification_gate_command(
@@ -2738,6 +2741,62 @@ fn local_data_reset_is_admitted_through_the_verification_gate() {
 }
 
 #[test]
+fn a_reset_and_its_key_import_are_admitted_only_at_the_gate_of_an_existing_identity() {
+    let request_id = RequestId {
+        connection_id: RuntimeConnectionId(1),
+        sequence: 80,
+    };
+    let commands = [
+        AccountCommand::ResetIdentity { request_id },
+        AccountCommand::ImportMigratedRoomKeys { request_id },
+        AccountCommand::SubmitIdentityResetAuth {
+            request_id,
+            flow_id: 80,
+            request: koushi_state::IdentityResetAuthRequest::OAuthApproved,
+        },
+        AccountCommand::CancelIdentityReset {
+            request_id,
+            flow_id: 80,
+        },
+    ];
+    let info = SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@me:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+    };
+    for command in commands.map(CoreCommand::Account) {
+        for (account_kind, admitted) in [
+            (
+                koushi_state::VerificationAccountKind::ExistingIdentity,
+                true,
+            ),
+            (koushi_state::VerificationAccountKind::NewIdentity, false),
+            (koushi_state::VerificationAccountKind::Unknown, false),
+        ] {
+            let session = SessionState::AwaitingVerification {
+                info: info.clone(),
+                gate: koushi_state::VerificationGateState {
+                    methods: vec![],
+                    account_kind,
+                    failure: None,
+                    backed_up_keys: None,
+                },
+            };
+            assert_eq!(
+                is_verification_gate_command(&command, &session),
+                admitted,
+                "{account_kind:?}"
+            );
+        }
+        assert!(!is_verification_gate_command(
+            &command,
+            &SessionState::SignedOut
+        ));
+    }
+}
+
+#[test]
 fn device_cleanup_is_not_admitted_while_verification_owns_the_gate() {
     let command = CoreCommand::Account(AccountCommand::StartDeviceCleanup {
         request_id: RequestId {
@@ -2755,6 +2814,7 @@ fn device_cleanup_is_not_admitted_while_verification_owns_the_gate() {
         methods: vec![koushi_state::VerificationMethodCapability::RecoveryKey],
         account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
         failure: Some(koushi_state::VerificationGateFailureKind::Sdk),
+        backed_up_keys: None,
     };
 
     assert!(is_verification_gate_command(

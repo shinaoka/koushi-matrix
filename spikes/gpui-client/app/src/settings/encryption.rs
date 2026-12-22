@@ -403,7 +403,8 @@ impl Render for EncryptionPage {
             IdentityResetState::AwaitingAuth {
                 request_id,
                 auth_type,
-            } => Some((*request_id, *auth_type)),
+                approval_url,
+            } => Some((*request_id, *auth_type, approval_url.clone())),
             _ => None,
         };
         let resetting = matches!(trust.identity_reset, IdentityResetState::Resetting { .. });
@@ -495,7 +496,7 @@ impl Render for EncryptionPage {
                     )
 
                     .when_some(reset_view, |this, line| this.child(line))
-                    .when_some(awaiting, |this, (flow_id, auth_type)| {
+                    .when_some(awaiting.clone(), |this, (flow_id, auth_type, approval_url)| {
                         this.when(auth_type != IdentityResetAuthType::OAuth, |this| {
                             this.child(ui::labelled(t("trust.identityResetPassword"), &self.reset_password, false))
                         })
@@ -512,6 +513,10 @@ impl Render for EncryptionPage {
                                                 && !Self::filled(&self.reset_password, cx),
                                         )
                                         .on_click(cx.listener(move |this, _, window, cx| {
+                                            // Approved on the server's page; Core waits for it.
+                                            if let Some(page) = &approval_url {
+                                                cx.open_url(page);
+                                            }
                                             this.reset_identity_auth(flow_id, auth_type, window, cx)
                                         })),
                                 )

@@ -196,6 +196,85 @@ impl Bridge {
         })
     }
 
+    /// Replaces the account's encryption identity with one of this device.
+    /// Nothing is deleted before the server approved it.
+    pub fn reset_identity(&self) -> RequestId {
+        self.send(|request_id| CoreCommand::Account(AccountCommand::ResetIdentity { request_id }))
+    }
+
+    /// Answers the approval `reset` waits for: with the password, or without
+    /// one when the user approves on the server's own page.
+    pub fn approve_identity_reset(&self, reset: u64, password: Option<String>) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Account(AccountCommand::SubmitIdentityResetAuth {
+                request_id,
+                flow_id: reset,
+                request: match password {
+                    Some(password) => koushi_state::IdentityResetAuthRequest::UiaaPassword {
+                        password: AuthSecret::new(password),
+                    },
+                    None => koushi_state::IdentityResetAuthRequest::OAuthApproved,
+                },
+            })
+        })
+    }
+
+    pub fn cancel_identity_reset(&self, reset: u64) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Account(AccountCommand::CancelIdentityReset {
+                request_id,
+                flow_id: reset,
+            })
+        })
+    }
+
+    /// Creates the backup of a signed-in account and its recovery key, which
+    /// Core then reveals in its state.
+    pub fn create_recovery_key(
+        &self,
+        intent: koushi_state::SecureBackupSetupIntent,
+        passphrase: Option<String>,
+    ) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Account(AccountCommand::BootstrapSecureBackup {
+                request_id,
+                request: koushi_protocol::command::SecureBackupSetupRequest {
+                    passphrase: passphrase.map(AuthSecret::new),
+                    recovery_key_destination_requested: false,
+                    intent,
+                },
+            })
+        })
+    }
+
+    /// Unlocks the existing backup of a signed-in account.
+    pub fn recover_backup(&self, secret: String) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Account(AccountCommand::RecoverSecureBackup {
+                request_id,
+                request: koushi_state::RecoveryRequest {
+                    secret: AuthSecret::new(secret),
+                },
+            })
+        })
+    }
+
+    pub fn retry_backup_inspection(&self) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Account(AccountCommand::RetrySecureBackupInspection { request_id })
+        })
+    }
+
+    /// The user keeps the key that request `reveal` revealed.
+    pub fn confirm_new_recovery_key(&self, reveal: u64) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Account(AccountCommand::ConfirmSecureBackupRecoveryKeySaved {
+                request_id,
+                reveal_request_id: reveal,
+            })
+        })
+    }
+
     /// Draft leases, submissions and uploads; `None` if Core refused a
     /// renderer generation.
     pub fn drafts(&self) -> Option<drafts::Drafts> {

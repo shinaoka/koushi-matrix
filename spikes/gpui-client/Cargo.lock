@@ -5354,6 +5354,7 @@ dependencies = [
  "koushi-protocol",
  "koushi-state",
  "koushi-store",
+ "matrix-sdk-base",
  "serde_json",
  "tokio",
 ]

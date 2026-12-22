@@ -1582,7 +1582,7 @@ export type VerificationMethodCapability = "existingDeviceSas" | "recoveryKey" |
 export type VerificationMethod = VerificationMethodCapability;
 export type VerificationAccountKind = "existingIdentity" | "newIdentity" | "unknown";
 export type VerificationGateFailureKind = "network" | "cancelled" | "mismatch" | "forbidden" | "timeout" | "sdk" | "noProofMethod";
-export interface VerificationGateState { methods: VerificationMethodCapability[]; account_kind: VerificationAccountKind; failureKind?: VerificationGateFailureKind | null }
+export interface VerificationGateState { methods: VerificationMethodCapability[]; account_kind: VerificationAccountKind; failureKind?: VerificationGateFailureKind | null; backed_up_keys?: number | null }
 export type DeviceCleanupAuthMode = "legacy" | "oAuth" | "unknown";
 export type DeviceCleanupOfferReason = "recoveryFailed" | "noProofMethod";
 export type DeviceCleanupRemoteOutcome = "success" | "alreadyAbsent";
@@ -3344,7 +3344,7 @@ export type KeyBackupStatus =
 export type IdentityResetState =
   | { kind: "idle" }
   | { kind: "resetting"; request_id: number }
-  | { kind: "awaitingAuth"; request_id: number; auth_type: IdentityResetAuthType }
+  | { kind: "awaitingAuth"; request_id: number; auth_type: IdentityResetAuthType; approval_url?: string | null }
   | { kind: "failed"; request_id: number; failureKind: TrustOperationFailureKind };
 
 export type IdentityResetAuthType = "uiaa" | "oauth" | "unknown";

@@ -1262,6 +1262,7 @@ fn frontend_snapshot_serializes_verification_gate() {
                 ],
                 account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
                 failure: None,
+                backed_up_keys: None,
             },
         },
         sync: SyncState::Running,
@@ -1299,6 +1300,7 @@ fn frontend_snapshot_reveals_the_bootstrap_key_only_in_the_reveal_slot() {
                 methods: vec![koushi_state::VerificationMethodCapability::Bootstrap],
                 account_kind: koushi_state::VerificationAccountKind::NewIdentity,
                 failure: None,
+                backed_up_keys: None,
             },
             flow_id: 41,
         },
@@ -1363,6 +1365,7 @@ fn frontend_session_gate_variants_are_private_safe_json() {
         ],
         account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
         failure: Some(koushi_state::VerificationGateFailureKind::Network),
+        backed_up_keys: None,
     };
     let sessions = [
         SessionState::Provisional {

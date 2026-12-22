@@ -27,7 +27,7 @@ mod staging_tests;
 use serde::Serialize;
 use std::{fmt, path::PathBuf};
 
-pub use element_desktop::ElementDesktopError;
+pub use element_desktop::{ElementDesktopError, ElementImport};
 
 /// Staging layout accepted by `koushi_sdk::import_migrated_room_keys`.
 pub const STAGING_VERSION: u32 = 1;
@@ -112,7 +112,15 @@ impl From<ElementDesktopError> for MigrationError {
     }
 }
 
-pub fn detect_sources() -> MigrationSources {
+/// Whether Element Desktop is here and can be asked for its keys. Unlike
+/// [`detect_sources`] it opens no other app's data, so it is safe to call
+/// before the user has asked for anything.
+pub fn can_import_element_desktop(import: ElementImport) -> bool {
+    let element = element_desktop::detect(import);
+    element.installed && element.import_supported && element.import_enabled
+}
+
+pub fn detect_sources(import: ElementImport) -> MigrationSources {
     sweep_stale_staging();
     // Element Desktop is detected on every platform; Element X is a macOS
     // container, so its detection answers "nothing here" elsewhere.
@@ -121,7 +129,7 @@ pub fn detect_sources() -> MigrationSources {
         element_x: MigrationElementX {
             sessions: element_x_sessions,
         },
-        element_desktop: element_desktop::detect(),
+        element_desktop: element_desktop::detect(import),
         // A group container this process may not read looks exactly like "no
         // data" without this hint, and the UI would offer the wrong fallback.
         unsupported_reason: element_x_unreadable.then_some("migration_element_x_unreadable"),
@@ -130,15 +138,12 @@ pub fn detect_sources() -> MigrationSources {
 
 pub async fn stage_element_desktop(
     expected_user_id: &str,
+    import: ElementImport,
 ) -> Result<StagedRoomKeys, MigrationError> {
     if !cfg!(target_os = "macos") {
         return Err(MigrationError::UnsupportedPlatform);
     }
-    if !element_desktop::import_flag_enabled(
-        std::env::var(element_desktop::IMPORT_FLAG_ENV)
-            .ok()
-            .as_deref(),
-    ) {
+    if !import.enabled() {
         return Err(MigrationError::ImportDisabled);
     }
     let keys = element_desktop::export_room_keys(expected_user_id).await?;
@@ -185,8 +190,17 @@ pub fn stage(keys: Vec<serde_json::Value>) -> Result<StagedRoomKeys, MigrationEr
 /// when it consumes it *and* when it rejects the command (#1879), so this is the
 /// backstop for the one case it cannot cover: a crash or a quit between writing
 /// the file and enqueueing the command.
+///
+/// Runs on a thread of its own: the temp directory is shared with every other
+/// program and can hold enough entries to keep the window from opening. A file
+/// staged since this call is therefore left alone.
 pub fn sweep_stale_staging_at_startup() {
-    sweep_staging_files(&std::env::temp_dir(), |_| true);
+    let started = std::time::Instant::now();
+    std::thread::spawn(move || {
+        sweep_staging_files(&std::env::temp_dir(), |age| {
+            age.is_none_or(|age| age > started.elapsed())
+        });
+    });
 }
 
 /// Deletes staging files an interrupted import left behind. Core removes each

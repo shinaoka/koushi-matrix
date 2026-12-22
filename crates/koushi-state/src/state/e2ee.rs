@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -358,7 +360,7 @@ pub enum KeyBackupStatus {
     },
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum IdentityResetState {
     #[default]
@@ -369,12 +371,43 @@ pub enum IdentityResetState {
     AwaitingAuth {
         request_id: u64,
         auth_type: IdentityResetAuthType,
+        /// The OAuth server's page where the user approves the reset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_url: Option<String>,
     },
     Failed {
         request_id: u64,
         #[serde(rename = "failureKind")]
         kind: TrustOperationFailureKind,
     },
+}
+
+// The approval link names the account's server.
+impl fmt::Debug for IdentityResetState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Idle => formatter.write_str("Idle"),
+            Self::Resetting { request_id } => formatter
+                .debug_struct("Resetting")
+                .field("request_id", request_id)
+                .finish(),
+            Self::AwaitingAuth {
+                request_id,
+                auth_type,
+                approval_url,
+            } => formatter
+                .debug_struct("AwaitingAuth")
+                .field("request_id", request_id)
+                .field("auth_type", auth_type)
+                .field("approval_url", &approval_url.as_ref().map(|_| "Url(..)"))
+                .finish(),
+            Self::Failed { request_id, kind } => formatter
+                .debug_struct("Failed")
+                .field("request_id", request_id)
+                .field("kind", kind)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

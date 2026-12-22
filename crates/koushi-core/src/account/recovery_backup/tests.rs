@@ -1259,12 +1259,14 @@ fn identity_reset_sdk_results_project_actions_and_typed_events() {
         request_id,
         account_key,
         koushi_state::IdentityResetAuthType::Uiaa,
+        None,
     );
     assert_eq!(
         actions,
         vec![AppAction::ResetIdentityAuthRequired {
             request_id: request_id.sequence,
             auth_type: koushi_state::IdentityResetAuthType::Uiaa,
+            approval_url: None,
         }]
     );
     assert!(matches!(

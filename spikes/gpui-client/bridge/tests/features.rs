@@ -139,7 +139,11 @@ fn send_reply_edit_react_and_redact() {
     let first = first.as_str();
     let mut rx = Handed::new(draft.submit(&client, first, None));
     client.until("sent", |client, _| {
-        rx.accepted() && client.sent(&key, first).is_some()
+        // What may be done with it can arrive a moment after the message.
+        rx.accepted()
+            && client
+                .sent(&key, first)
+                .is_some_and(|(item, _)| item.can_edit)
     });
     let (item, first_id) = client.sent(&key, first).unwrap();
     assert_eq!(item.sender.as_deref(), Some(me.as_str()));

@@ -223,6 +223,12 @@ impl KoushiApp {
         }
     }
 
+    /// Whether the rooms are on show rather than a screen of the sign-in.
+    fn usable(&self, cx: &App) -> bool {
+        let state = self.store.read(cx).state();
+        matches!(state.session, SessionState::Ready(_)) && !self.session.read(cx).covers(state)
+    }
+
     /// Core decides which room, anchor and thread are open; the panes follow it.
     fn sync_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.store.read(cx).state().clone();
@@ -231,7 +237,7 @@ impl KoushiApp {
             self.show_room_view(cx);
         }
         self.record_visit(state.navigation.active_room_id.clone());
-        let ready = matches!(state.session, SessionState::Ready(_));
+        let ready = self.usable(cx);
         let relabelled = i18n::set_locale(&state.settings.values.locale);
         if relabelled || self.menus_ready != Some(ready) {
             self.menus_ready = Some(ready);
@@ -845,10 +851,7 @@ impl KoushiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !matches!(self.store.read(cx).state().session, SessionState::Ready(_))
-            || self.dialog_open(window, cx)
-            || self.composing(cx)
-        {
+        if !self.usable(cx) || self.dialog_open(window, cx) || self.composing(cx) {
             return false;
         }
         let m = &keystroke.modifiers;
@@ -976,7 +979,7 @@ impl KoushiApp {
                 | Command::ToggleFullscreen
                 | Command::Quit
         );
-        let ready = matches!(self.store.read(cx).state().session, SessionState::Ready(_));
+        let ready = self.usable(cx);
         if !app_level && (!ready || self.dialog_open(window, cx) || self.composing(cx)) {
             return;
         }
@@ -1153,7 +1156,7 @@ impl KoushiApp {
                 crate::diagnostics::open(report_store.clone(), window, cx);
             });
         // A sign-in that fails needs its report too.
-        if !matches!(self.store.read(cx).state().session, SessionState::Ready(_)) {
+        if !self.usable(cx) {
             return Some(
                 h_flex()
                     .flex_1()
@@ -1739,7 +1742,7 @@ fn pane(header: impl IntoElement, pane: &Pane) -> Div {
 
 impl Render for KoushiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ready = matches!(self.store.read(cx).state().session, SessionState::Ready(_));
+        let ready = self.usable(cx);
         if !ready {
             return self.session.clone().into_any_element();
         }

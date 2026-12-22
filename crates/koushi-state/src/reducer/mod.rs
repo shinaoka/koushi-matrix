@@ -330,7 +330,8 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         AppAction::ResetIdentityAuthRequired {
             request_id,
             auth_type,
-        } => e2ee::handle_reset_identity_auth_required(state, request_id, auth_type),
+            approval_url,
+        } => e2ee::handle_reset_identity_auth_required(state, request_id, auth_type, approval_url),
         AppAction::ResetIdentityAuthSubmitted { request_id } => {
             e2ee::handle_reset_identity_auth_submitted(state, request_id)
         }

@@ -863,6 +863,7 @@ pub enum AppAction {
     ResetIdentityAuthRequired {
         request_id: u64,
         auth_type: IdentityResetAuthType,
+        approval_url: Option<String>,
     },
     ResetIdentityAuthSubmitted {
         request_id: u64,

@@ -21,6 +21,7 @@ fn stale_gate_failure_is_not_attributed_to_a_fresh_sas_flow() {
             methods: vec![koushi_state::VerificationMethodCapability::ExistingDeviceSas],
             account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
             failure: Some(koushi_state::VerificationGateFailureKind::Timeout),
+            backed_up_keys: None,
         },
     };
 

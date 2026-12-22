@@ -669,6 +669,7 @@ fn identity_reset_auth_required_is_rust_owned_and_request_correlated() {
             AppAction::ResetIdentityAuthRequired {
                 request_id: 999,
                 auth_type: IdentityResetAuthType::Uiaa,
+                approval_url: None,
             },
         )
         .is_empty()
@@ -690,6 +691,7 @@ fn identity_reset_auth_required_is_rust_owned_and_request_correlated() {
             AppAction::ResetIdentityAuthRequired {
                 request_id: 999,
                 auth_type: IdentityResetAuthType::OAuth,
+                approval_url: None,
             },
         )
         .is_empty()
@@ -705,6 +707,7 @@ fn identity_reset_auth_required_is_rust_owned_and_request_correlated() {
             AppAction::ResetIdentityAuthRequired {
                 request_id: 24,
                 auth_type: IdentityResetAuthType::Uiaa,
+                approval_url: None,
             },
         ),
         vec![AppEffect::EmitUiEvent(UiEvent::E2eeTrustChanged)]
@@ -714,6 +717,7 @@ fn identity_reset_auth_required_is_rust_owned_and_request_correlated() {
         IdentityResetState::AwaitingAuth {
             request_id: 24,
             auth_type: IdentityResetAuthType::Uiaa,
+            approval_url: None,
         }
     );
 
@@ -732,6 +736,7 @@ fn identity_reset_auth_required_is_rust_owned_and_request_correlated() {
         IdentityResetState::AwaitingAuth {
             request_id: 24,
             auth_type: IdentityResetAuthType::Uiaa,
+            approval_url: None,
         }
     );
 
@@ -779,6 +784,7 @@ fn identity_reset_auth_submission_returns_to_resetting_only_for_matching_flow() 
         AppAction::ResetIdentityAuthRequired {
             request_id: 24,
             auth_type: IdentityResetAuthType::OAuth,
+            approval_url: None,
         },
     );
 
@@ -794,6 +800,7 @@ fn identity_reset_auth_submission_returns_to_resetting_only_for_matching_flow() 
         IdentityResetState::AwaitingAuth {
             request_id: 24,
             auth_type: IdentityResetAuthType::OAuth,
+            approval_url: None,
         }
     );
 
@@ -823,6 +830,7 @@ fn identity_reset_awaiting_auth_has_cancel_and_timeout_exits() {
         AppAction::ResetIdentityAuthRequired {
             request_id: 24,
             auth_type: IdentityResetAuthType::Uiaa,
+            approval_url: None,
         },
     );
 
@@ -838,6 +846,7 @@ fn identity_reset_awaiting_auth_has_cancel_and_timeout_exits() {
         IdentityResetState::AwaitingAuth {
             request_id: 24,
             auth_type: IdentityResetAuthType::Uiaa,
+            approval_url: None,
         }
     );
 
@@ -871,6 +880,7 @@ fn identity_reset_awaiting_auth_has_cancel_and_timeout_exits() {
         AppAction::ResetIdentityAuthRequired {
             request_id: 25,
             auth_type: IdentityResetAuthType::OAuth,
+            approval_url: None,
         },
     );
 

@@ -147,6 +147,7 @@ fn recovery_gate() -> VerificationGateState {
         methods: Vec::new(),
         account_kind: VerificationAccountKind::Unknown,
         failure: None,
+        backed_up_keys: None,
     }
 }
 

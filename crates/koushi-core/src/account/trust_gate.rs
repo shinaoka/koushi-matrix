@@ -450,6 +450,7 @@ pub(super) fn unknown_verification_gate() -> koushi_state::VerificationGateState
         methods: Vec::new(),
         account_kind: koushi_state::VerificationAccountKind::Unknown,
         failure: None,
+        backed_up_keys: None,
     }
 }
 

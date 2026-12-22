@@ -112,6 +112,7 @@ fn no_proof_method_offers_explicit_cleanup_instead_of_auto_rejection() {
             methods: vec![],
             account_kind: VerificationAccountKind::ExistingIdentity,
             failure: None,
+            backed_up_keys: None,
         }),
     );
 

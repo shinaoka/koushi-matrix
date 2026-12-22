@@ -7379,6 +7379,19 @@ fn is_verification_gate_command(command: &CoreCommand, session: &SessionState) -
     }
     if matches!(
         command,
+        CoreCommand::Account(
+            AccountCommand::ResetIdentity { .. }
+                | AccountCommand::SubmitIdentityResetAuth { .. }
+                | AccountCommand::CancelIdentityReset { .. }
+                // Keys another app still holds are brought to safety before
+                // the reset gives up the backup.
+                | AccountCommand::ImportMigratedRoomKeys { .. }
+        )
+    ) {
+        return session.is_existing_identity_gate();
+    }
+    if matches!(
+        command,
         CoreCommand::Account(AccountCommand::RetryCurrentDeviceTrustDiscovery { .. })
     ) {
         return matches!(

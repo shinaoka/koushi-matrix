@@ -35,7 +35,7 @@ const LINUX_BUNDLES: [&str; 4] = [
     "/opt/Element/element-desktop",
     "/snap/bin/element-desktop",
 ];
-/// Opt-in for the Element Desktop import until it has run in the field. The
+/// Opt-in of a client that offers the import as [`ElementImport::OptIn`]. The
 /// detection answers with `import_enabled` so the UI hides the route, and
 /// `stage_element_desktop` refuses on its own.
 pub(crate) const IMPORT_FLAG_ENV: &str = "KOUSHI_ENABLE_ELEMENT_DESKTOP_IMPORT";
@@ -200,13 +200,31 @@ pub(super) fn describe(facts: DetectionFacts) -> MigrationElementDesktop {
     }
 }
 
-pub(super) fn detect() -> MigrationElementDesktop {
+/// Whether a client offers the Element Desktop import.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ElementImport {
+    /// Only where the user has set the import flag.
+    OptIn,
+    /// To everyone. The user is still asked before each import.
+    Offered,
+}
+
+impl ElementImport {
+    pub(super) fn enabled(self) -> bool {
+        match self {
+            Self::OptIn => import_flag_enabled(std::env::var(IMPORT_FLAG_ENV).ok().as_deref()),
+            Self::Offered => true,
+        }
+    }
+}
+
+pub(super) fn detect(import: ElementImport) -> MigrationElementDesktop {
     let installed = install_path().is_some_and(|path| path.exists());
     describe(DetectionFacts {
         installed,
         running: installed && is_running(),
         import_supported: cfg!(target_os = "macos"),
-        import_enabled: import_flag_enabled(std::env::var(IMPORT_FLAG_ENV).ok().as_deref()),
+        import_enabled: import.enabled(),
     })
 }
 

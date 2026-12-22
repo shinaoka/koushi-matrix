@@ -630,7 +630,7 @@ pub fn menus(signed_in: bool) -> Vec<Menu> {
     app.insert(
         last,
         MenuItem::Action {
-            name: t("menu.importElementKeys"),
+            name: t("action.importElementKeys"),
             action: Command::ImportElementKeys.action(),
             os_action: None,
             checked: false,
@@ -825,7 +825,7 @@ mod tests {
             let [.., import, quit] = items.as_slice() else {
                 panic!("too few entries")
             };
-            assert_eq!(*import, (t("menu.importElementKeys"), !signed_in));
+            assert_eq!(*import, (t("action.importElementKeys"), !signed_in));
             assert_eq!(quit.0, t("menu.quit"));
         }
     }

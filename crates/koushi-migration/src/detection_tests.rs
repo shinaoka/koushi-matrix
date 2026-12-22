@@ -2,8 +2,8 @@
 //! flag that keeps the Element Desktop import opt-in.
 
 use super::element_desktop::{
-    DetectionFacts, describe, import_flag_enabled, linux_install_path, tasklist_lists_element,
-    windows_install_candidates,
+    DetectionFacts, ElementImport, describe, import_flag_enabled, linux_install_path,
+    tasklist_lists_element, windows_install_candidates,
 };
 use std::path::{Path, PathBuf};
 
@@ -127,4 +127,9 @@ fn tasklist_output_is_read_for_element_and_nothing_else() {
     assert!(tasklist_lists_element("ELEMENT.EXE 1"));
     assert!(!tasklist_lists_element(""));
     assert!(!tasklist_lists_element("explorer.exe 1 Console 1 80,000 K"));
+}
+
+#[test]
+fn a_client_that_offers_the_import_needs_no_flag() {
+    assert!(ElementImport::Offered.enabled());
 }

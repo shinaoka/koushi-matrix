@@ -4,12 +4,13 @@ use super::support::{
 };
 use koushi_state::{
     AppAction, AppEffect, AppError, AppState, AuthSecret, CurrentDeviceTrustState,
-    DeviceCleanupOfferReason, DeviceCleanupState, E2eeRecoveryState, NativeAttentionState,
-    NavigationState, ProvisionalPhase, RecoveryMethod, RecoveryRequest, RoomSummary, RoomTags,
-    SearchScope, SecureBackupGateState, SessionState, SpaceSummary, SubmissionId, SyncState,
-    TimelinePaneState, TrustOperationFailureKind, UiEvent, VerificationAccountKind,
-    VerificationGateFailureKind, VerificationGateRejectReason, VerificationGateState,
-    VerificationMethod, VerificationMethodCapability, reduce,
+    DeviceCleanupOfferReason, DeviceCleanupState, E2eeRecoveryState, IdentityResetAuthType,
+    IdentityResetState, NativeAttentionState, NavigationState, ProvisionalPhase, RecoveryMethod,
+    RecoveryRequest, RoomKeyImportState, RoomSummary, RoomTags, SearchScope, SecureBackupGateState,
+    SessionState, SpaceSummary, SubmissionId, SyncState, TimelinePaneState,
+    TrustOperationFailureKind, UiEvent, VerificationAccountKind, VerificationGateFailureKind,
+    VerificationGateRejectReason, VerificationGateState, VerificationMethod,
+    VerificationMethodCapability, reduce,
 };
 
 #[test]
@@ -304,6 +305,7 @@ fn existing_identity_without_proof_waits_for_explicit_rejection_then_discards() 
         methods: Vec::new(),
         account_kind: VerificationAccountKind::ExistingIdentity,
         failure: Some(VerificationGateFailureKind::NoProofMethod),
+        backed_up_keys: None,
     };
     let effects = reduce(
         &mut state,
@@ -341,6 +343,7 @@ fn new_identity_bootstrap_reveals_the_key_and_requires_matching_confirmation() {
         methods: vec![VerificationMethodCapability::Bootstrap],
         account_kind: VerificationAccountKind::NewIdentity,
         failure: None,
+        backed_up_keys: None,
     };
     let mut state = AppState {
         session: SessionState::Verifying {
@@ -414,6 +417,7 @@ fn bootstrap_delivery_failure_is_retryable_and_unknown_is_never_new_identity() {
         methods: vec![VerificationMethodCapability::Bootstrap],
         account_kind: VerificationAccountKind::NewIdentity,
         failure: None,
+        backed_up_keys: None,
     };
     let mut state = AppState {
         session: SessionState::Verifying {
@@ -457,6 +461,7 @@ fn bootstrap_delivery_failure_is_retryable_and_unknown_is_never_new_identity() {
             methods: Vec::new(),
             account_kind: VerificationAccountKind::Unknown,
             failure: Some(VerificationGateFailureKind::Network),
+            backed_up_keys: None,
         }),
     );
     assert!(matches!(
@@ -478,6 +483,7 @@ fn gate_sas_terminals_are_retryable_and_done_only_requests_trust_recheck() {
         methods: vec![VerificationMethodCapability::ExistingDeviceSas],
         account_kind: VerificationAccountKind::ExistingIdentity,
         failure: None,
+        backed_up_keys: None,
     };
     for (kind, expected) in [
         (
@@ -563,6 +569,7 @@ fn active_verification_survives_unknown_and_unverified_trust_observations() {
         methods: vec![VerificationMethodCapability::ExistingDeviceSas],
         account_kind: VerificationAccountKind::ExistingIdentity,
         failure: None,
+        backed_up_keys: None,
     };
     for trust in [
         CurrentDeviceTrustState::Unknown,
@@ -599,6 +606,7 @@ fn gate_sas_start_mismatch_cancel_and_retry_remain_correlated() {
         methods: vec![VerificationMethodCapability::ExistingDeviceSas],
         account_kind: VerificationAccountKind::ExistingIdentity,
         failure: None,
+        backed_up_keys: None,
     };
     let mut state = AppState {
         session: SessionState::AwaitingVerification {
@@ -667,6 +675,7 @@ fn verification_retry_clears_the_completed_attempt_failure() {
         methods: vec![VerificationMethodCapability::ExistingDeviceSas],
         account_kind: VerificationAccountKind::ExistingIdentity,
         failure: None,
+        backed_up_keys: None,
     };
     let mut state = AppState {
         session: SessionState::AwaitingVerification {
@@ -717,6 +726,7 @@ fn verification_retry_clears_the_completed_attempt_failure() {
                 methods: vec![VerificationMethodCapability::ExistingDeviceSas],
                 account_kind: VerificationAccountKind::ExistingIdentity,
                 failure: None,
+                backed_up_keys: None,
             },
             method: VerificationMethod::ExistingDeviceSas,
             flow_id: 78,
@@ -781,6 +791,7 @@ fn stale_gate_failure_from_previous_sas_does_not_interrupt_recovery_key_flow() {
         ],
         account_kind: VerificationAccountKind::ExistingIdentity,
         failure: None,
+        backed_up_keys: None,
     };
     let mut state = AppState {
         session: SessionState::AwaitingVerification {
@@ -851,6 +862,7 @@ fn normal_room_commands_are_rejected_in_every_verification_gate_state() {
                 methods: vec![VerificationMethodCapability::Bootstrap],
                 account_kind: VerificationAccountKind::NewIdentity,
                 failure: None,
+                backed_up_keys: None,
             },
             flow_id: 18,
         },
@@ -933,6 +945,7 @@ fn verification_gate_capabilities_serialize_without_secrets_or_sdk_identifiers()
         ],
         account_kind: VerificationAccountKind::ExistingIdentity,
         failure: Some(VerificationGateFailureKind::Network),
+        backed_up_keys: None,
     };
     let serialized = serde_json::to_string(&gate).expect("gate serializes");
     let debug = format!("{gate:?}");
@@ -978,6 +991,7 @@ fn e2ee_recovery_required_after_login_enters_gate_without_normal_sync() {
                 ],
                 account_kind: VerificationAccountKind::ExistingIdentity,
                 failure: None,
+                backed_up_keys: None,
             },
         }
     );
@@ -1040,6 +1054,7 @@ fn e2ee_recovery_submission_emits_recover_effect_without_exposing_secret() {
                 ],
                 account_kind: VerificationAccountKind::ExistingIdentity,
                 failure: None,
+                backed_up_keys: None,
             },
         },
         ..AppState::default()
@@ -1066,6 +1081,7 @@ fn e2ee_recovery_submission_emits_recover_effect_without_exposing_secret() {
                 ],
                 account_kind: VerificationAccountKind::ExistingIdentity,
                 failure: None,
+                backed_up_keys: None,
             },
             method: VerificationMethod::RecoveryKey,
             flow_id: 77,
@@ -1382,5 +1398,123 @@ fn active_recovery_ignores_recovery_state_observer_updates() {
 
         assert!(effects.is_empty());
         assert_eq!(state, before);
+    }
+}
+
+fn gated(account_kind: VerificationAccountKind) -> AppState {
+    AppState {
+        session: SessionState::AwaitingVerification {
+            info: session_info(),
+            gate: VerificationGateState {
+                methods: Vec::new(),
+                account_kind,
+                failure: None,
+                backed_up_keys: Some(0),
+            },
+        },
+        ..AppState::default()
+    }
+}
+
+#[test]
+fn a_user_without_a_recovery_key_can_reset_the_identity_at_the_gate() {
+    let mut state = gated(VerificationAccountKind::ExistingIdentity);
+    let before = state.session.clone();
+    let effects = reduce(
+        &mut state,
+        AppAction::ResetIdentityRequested { request_id: 7 },
+    );
+    assert!(effects.contains(&AppEffect::ResetIdentity { request_id: 7 }));
+    reduce(
+        &mut state,
+        AppAction::ResetIdentityAuthRequired {
+            request_id: 7,
+            auth_type: IdentityResetAuthType::OAuth,
+            approval_url: Some("https://account.example.invalid/reset".to_owned()),
+        },
+    );
+    assert!(matches!(
+        &state.e2ee_trust.identity_reset,
+        IdentityResetState::AwaitingAuth { approval_url: Some(url), .. }
+            if url == "https://account.example.invalid/reset"
+    ));
+
+    // Changing one's mind while the approval is awaited changes nothing.
+    reduce(
+        &mut state,
+        AppAction::ResetIdentityAuthSubmitted { request_id: 7 },
+    );
+    reduce(
+        &mut state,
+        AppAction::ResetIdentityCancelled { request_id: 7 },
+    );
+    assert_eq!(state.session, before);
+
+    // An approved one makes this device the first verified one, and the
+    // backup is inspected before anything encrypted is sent.
+    reduce(
+        &mut state,
+        AppAction::ResetIdentityRequested { request_id: 8 },
+    );
+    let effects = reduce(
+        &mut state,
+        AppAction::CurrentDeviceTrustChanged(CurrentDeviceTrustState::Verified),
+    );
+    assert!(effects.contains(&AppEffect::InspectSecureBackup));
+    assert_eq!(state.secure_backup_gate, SecureBackupGateState::Checking);
+    reduce(
+        &mut state,
+        AppAction::ResetIdentityCompleted { request_id: 8 },
+    );
+    assert_eq!(state.e2ee_trust.identity_reset, IdentityResetState::Idle);
+    assert!(matches!(state.session, SessionState::Ready(_)));
+}
+
+#[test]
+fn keys_of_another_app_come_in_before_a_reset() {
+    for (kind, admitted) in [
+        (VerificationAccountKind::ExistingIdentity, true),
+        (VerificationAccountKind::NewIdentity, false),
+    ] {
+        let mut state = gated(kind);
+        let before = state.session.clone();
+        reduce(
+            &mut state,
+            AppAction::RoomKeyImportRequested { request_id: 7 },
+        );
+        reduce(
+            &mut state,
+            AppAction::RoomKeyImported {
+                request_id: 7,
+                imported_count: 3,
+                total_count: 4,
+            },
+        );
+        assert_eq!(
+            matches!(
+                state.e2ee_trust.key_management.room_key_import,
+                RoomKeyImportState::Imported { total_count: 4, .. }
+            ),
+            admitted
+        );
+        assert_eq!(state.session, before);
+    }
+}
+
+#[test]
+fn only_an_existing_identity_can_be_reset_at_the_gate() {
+    for kind in [
+        VerificationAccountKind::NewIdentity,
+        VerificationAccountKind::Unknown,
+    ] {
+        let mut state = gated(kind);
+        assert!(
+            reduce(
+                &mut state,
+                AppAction::ResetIdentityRequested { request_id: 7 }
+            )
+            .is_empty()
+        );
+        assert_eq!(state.e2ee_trust.identity_reset, IdentityResetState::Idle);
     }
 }

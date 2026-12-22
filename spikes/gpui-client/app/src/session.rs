@@ -2,6 +2,7 @@
 //! Secrets are read from their inputs or Core state at the moment of use and
 //! are never kept in a field or formatted.
 
+mod lost_key;
 mod sign_in;
 
 use std::time::Duration;
@@ -23,9 +24,10 @@ use koushi_gpui_bridge::{
     LoginRefusal,
     protocol::{AccountCommand, CoreCommand, CoreFailure, RequestId},
     state::{
-        AppState, SecureBackupSetupState, SessionLockReason, SessionState,
+        AppState, SecureBackupGateState, SecureBackupSetupState, SessionLockReason, SessionState,
         SlidingSyncCapabilityFailureKind, SoftLogoutReauthState, VerificationAccountKind,
         VerificationCancelReason, VerificationGateFailureKind, VerificationGateRejectReason,
+        VerificationMethod, VerificationMethodCapability,
     },
 };
 
@@ -45,7 +47,18 @@ enum Screen {
     Compare,
     Setup,
     Reveal,
+    /// The key was never kept and cannot be shown again.
+    KeyNotKept,
     Verify,
+    /// Another session of this account was asked to confirm this one.
+    OtherDevice,
+    /// The user saw other emoji there.
+    Mismatch,
+    LostKey(lost_key::LostKey),
+    ApproveWithPassword,
+    ApproveInBrowser,
+    Working,
+    BackupBlocked,
     Locked,
     Blocked,
     Rejected,
@@ -65,6 +78,13 @@ fn screen_of(state: &AppState) -> Screen {
         SessionState::CapabilityBlocked { .. } => Screen::Blocked,
         SessionState::Rejecting { .. } => Screen::Rejected,
         SessionState::Verifying { sas_emojis, .. } if !sas_emojis.is_empty() => Screen::Compare,
+        SessionState::Verifying {
+            method: VerificationMethod::ExistingDeviceSas,
+            ..
+        } => Screen::OtherDevice,
+        SessionState::Ready(_) if !state.conversation_access().readable => {
+            lost_key::backup_screen(state)
+        }
         _ => Screen::Connecting,
     }
 }
@@ -76,6 +96,16 @@ fn failure_message(failure: &CoreFailure) -> SharedString {
         | CoreFailure::AccountOperationFailed { .. } => crate::failure::failure_text(failure),
         _ => t("gate.verificationCommandFailed"),
     }
+}
+
+/// How long another device may stay silent before the key is put forward.
+const DEVICE_PATIENCE: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Attempt {
+    None,
+    Key,
+    Device,
 }
 
 pub struct SessionView {
@@ -93,6 +123,19 @@ pub struct SessionView {
     pending: Option<RequestId>,
     screen: Option<Screen>,
     recovery_key: Entity<RecoveryKeyView>,
+    /// What the last proof was tried with, so that a failure is put right.
+    attempt: Attempt,
+    /// The other device has not answered for a while.
+    device_slow: Option<Task<()>>,
+    device_is_slow: bool,
+    lost_key: Option<lost_key::LostKey>,
+    element: lost_key::ElementKeys,
+    reset: Option<lost_key::Reset>,
+    reset_request: Option<RequestId>,
+    /// The server's page for approving the reset, if it named one.
+    page: Option<Option<SharedString>>,
+    /// This screen reset the identity, so the missing backup is no surprise.
+    started_over: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -122,7 +165,14 @@ impl SessionView {
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.state_changed(window, cx)
             }),
-            cx.subscribe(&store, |this, _, event, cx| {
+            cx.subscribe_in(&store, window, |this, _, event, window, cx| {
+                if let StoreEvent::Failed { request_id, .. } = event
+                    && this.reset_request == Some(*request_id)
+                {
+                    this.reset_request = None;
+                    this.reset_refused(window, cx);
+                    return;
+                }
                 if let StoreEvent::Failed { request_id, .. } = event
                     && this.sign_in_failed(*request_id)
                 {
@@ -189,6 +239,15 @@ impl SessionView {
             pending: None,
             screen: None,
             recovery_key,
+            attempt: Attempt::None,
+            device_slow: None,
+            device_is_slow: false,
+            lost_key: None,
+            element: Default::default(),
+            reset: None,
+            reset_request: None,
+            page: None,
+            started_over: false,
             _subscriptions: subscriptions,
         };
         this.state_changed(window, cx);
@@ -199,10 +258,51 @@ impl SessionView {
         self.store.read(cx).state().clone()
     }
 
+    fn screen_now(&self, state: &AppState) -> Screen {
+        if let Some(screen) = self.reset_screen(state) {
+            return screen;
+        }
+        let screen = screen_of(state);
+        match self.lost_key {
+            Some(step) if screen == Screen::Verify => Screen::LostKey(step),
+            None if screen == Screen::Verify
+                && self.attempt == Attempt::Device
+                && matches!(&state.session, SessionState::AwaitingVerification { gate, .. }
+                    if gate.failure == Some(VerificationGateFailureKind::Mismatch)) =>
+            {
+                Screen::Mismatch
+            }
+            _ => screen,
+        }
+    }
+
     /// Moves focus to the first field of a new screen that needs input.
     fn state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let screen = screen_of(&self.state(cx));
+        let state = self.state(cx);
+        let ended = self
+            .follow_import(&state)
+            .or_else(|| self.follow_reset(&state, window, cx));
+        let screen = self.screen_now(&state);
         if self.screen != Some(screen) {
+            self.device_is_slow = false;
+            self.device_slow = (screen == Screen::OtherDevice).then(|| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DEVICE_PATIENCE).await;
+                    this.update(cx, |this, cx| {
+                        this.device_is_slow = true;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+            });
+            if screen == Screen::Verify {
+                self.look_for_element(cx);
+            }
+            if matches!(screen, Screen::SignIn | Screen::Setup) {
+                self.lost_key = None;
+                self.element = Default::default();
+                self.attempt = Attempt::None;
+            }
             self.screen = Some(screen);
             self.error = None;
             self.pending = None;
@@ -213,12 +313,16 @@ impl SessionView {
                     .find(|input| empty(input, cx)),
                 Screen::Verify => Some(&self.secret),
                 Screen::Locked => Some(&self.reauth),
+                Screen::ApproveWithPassword => Some(&self.password),
                 _ => None,
             };
             if let Some(input) = target {
                 input.update(cx, |input, cx| input.focus(window, cx));
             }
             self.discover(Duration::ZERO, cx);
+        }
+        if ended.is_some() {
+            self.error = ended;
         }
         cx.notify();
     }
@@ -234,9 +338,17 @@ impl SessionView {
         }
         let state = self.state(cx);
         let bridge = self.store.read(cx).bridge();
-        let request = match screen_of(&state) {
+        let request = match self.screen_now(&state) {
             Screen::SignIn => {
                 let Some(request) = self.submit_password(cx) else {
+                    return;
+                };
+                request
+            }
+            Screen::Setup | Screen::KeyNotKept
+                if matches!(state.session, SessionState::Ready(_)) =>
+            {
+                let Some(request) = self.create_owed_key(&state, cx) else {
                     return;
                 };
                 request
@@ -250,7 +362,16 @@ impl SessionView {
                 if secret.trim().is_empty() {
                     return;
                 }
-                bridge.recover(secret)
+                self.attempt = Attempt::Key;
+                if matches!(state.session, SessionState::Ready(_)) {
+                    bridge.recover_backup(secret)
+                } else {
+                    bridge.recover(secret)
+                }
+            }
+            Screen::ApproveWithPassword => {
+                self.approve(cx);
+                return;
             }
             Screen::Locked => {
                 let password = Self::value(&self.reauth, cx);
@@ -263,12 +384,23 @@ impl SessionView {
                 if let SessionState::AwaitingBootstrapConfirmation { flow_id, .. } = &state.session
                 {
                     bridge.confirm_recovery_key_saved(*flow_id)
+                } else if let Some(reveal) = crate::recovery_key::revealed(&state) {
+                    bridge.confirm_new_recovery_key(reveal.request_id())
                 } else {
                     return;
                 }
             }
             Screen::Blocked => bridge.restore_last_session(),
-            Screen::Connecting | Screen::Compare | Screen::Rejected => return,
+            Screen::BackupBlocked => bridge.retry_backup_inspection(),
+            Screen::Connecting
+            | Screen::Compare
+            | Screen::Rejected
+            | Screen::KeyNotKept
+            | Screen::OtherDevice
+            | Screen::Mismatch
+            | Screen::LostKey(_)
+            | Screen::ApproveInBrowser
+            | Screen::Working => return,
         };
         self.error = None;
         self.pending = Some(request);
@@ -277,6 +409,7 @@ impl SessionView {
 
     /// Asks another signed-in session of this account to verify this one.
     fn verify_with_other_device(&mut self, cx: &mut Context<Self>) {
+        self.attempt = Attempt::Device;
         self.store.update(cx, |store, _| {
             let request = store.bridge().send(|request_id| {
                 CoreCommand::Account(AccountCommand::StartOwnUserSas {
@@ -286,6 +419,58 @@ impl SessionView {
             });
             store.watch(request, t("gate.otherDevice"));
         });
+    }
+
+    fn choose_key_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = chosen.await.ok().and_then(Result::ok).flatten();
+            if let Some(path) = path.and_then(|paths| paths.into_iter().next()) {
+                this.update_in(cx, |this, window, cx| {
+                    this.key_file_chosen(&path, window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Puts the key of a saved file in the field; the user still submits it.
+    pub fn key_file_chosen(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::recovery_key::read_file(path) {
+            Some(key) => {
+                self.error = None;
+                self.secret
+                    .update(cx, |input, cx| input.set_value(key, window, cx));
+            }
+            None => self.error = Some(t("gate.keyFileUnusable")),
+        }
+        cx.notify();
+    }
+
+    /// Gives up on the other device and goes back to the key.
+    fn use_key_instead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.attempt = Attempt::None;
+        if let SessionState::Verifying { flow_id, .. } = self.state(cx).session {
+            self.store.read(cx).bridge().send(|request_id| {
+                CoreCommand::Account(AccountCommand::CancelVerification {
+                    request_id,
+                    flow_id,
+                    reason: VerificationCancelReason::User,
+                })
+            });
+        }
+        self.state_changed(window, cx);
     }
 
     /// Answers the emoji comparison of the sign-in gate.
@@ -342,16 +527,44 @@ impl SessionView {
         match &state.session {
             SessionState::SignedOut => sign_in::login_failure(state),
             SessionState::AwaitingVerification { gate, .. } => {
-                gate.failure.map(|failure| match failure {
+                if self.screen != Some(Screen::Verify) {
+                    return None;
+                }
+                let failure = gate
+                    .failure
+                    .filter(|failure| *failure != VerificationGateFailureKind::NoProofMethod)?;
+                if self.attempt == Attempt::Device {
+                    return Some(t("gate.deviceFailed"));
+                }
+                // The user left the other device for the key: no failure of it.
+                if self.attempt == Attempt::None {
+                    return None;
+                }
+                Some(match failure {
                     VerificationGateFailureKind::Mismatch => {
                         t("gate.secureBackupFailureInvalidRecoveryKey")
                     }
                     VerificationGateFailureKind::Network => t("gate.secureBackupFailureNetwork"),
                     VerificationGateFailureKind::Timeout => t("gate.secureBackupFailureTimeout"),
-                    VerificationGateFailureKind::NoProofMethod => t("gate.failureNoProof"),
                     _ => t("gate.failureSdk"),
                 })
             }
+            SessionState::Ready(_) => match &state.secure_backup_gate {
+                SecureBackupGateState::ExistingBackupNeedsRecovery { failure: Some(_) }
+                    if self.screen == Some(Screen::Verify) =>
+                {
+                    Some(t("gate.secureBackupFailureInvalidRecoveryKey"))
+                }
+                _ if matches!(self.screen, Some(Screen::Setup | Screen::KeyNotKept))
+                    && matches!(
+                        state.e2ee_trust.key_management.secure_backup_setup,
+                        SecureBackupSetupState::Failed { .. }
+                    ) =>
+                {
+                    Some(t("gate.secureBackupCommandFailed"))
+                }
+                _ => None,
+            },
             SessionState::Locked(_) => match state.soft_logout_reauth {
                 SoftLogoutReauthState::Failed { kind, .. } => Some(uia::failure_text(kind)),
                 _ => None,
@@ -443,7 +656,7 @@ fn heading(
 impl Render for SessionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state(cx);
-        let screen = screen_of(&state);
+        let screen = self.screen_now(&state);
         let busy = self.busy(&state);
         let error = self.error.clone().or_else(|| self.state_error(&state));
         let muted = cx.theme().muted_foreground;
@@ -483,6 +696,11 @@ impl Render for SessionView {
                     SessionState::Authenticating { .. } => t("auth.connecting"),
                     SessionState::Verifying { .. } => t("gate.verifying"),
                     SessionState::LoggingOut => t("settings.signOut"),
+                    SessionState::Ready(_)
+                        if state.secure_backup_gate == SecureBackupGateState::CreatingBackup =>
+                    {
+                        t("gate.secureBackupCreating")
+                    }
                     _ => t("gate.finishing"),
                 };
                 card.child(head(title, SharedString::default())).child(
@@ -536,6 +754,17 @@ impl Render for SessionView {
             }
             Screen::Setup => card
                 .child(head(t("gate.newKeyTitle"), t("gate.newKeyCopy")))
+                .when(
+                    !self.started_over
+                        && state.secure_backup_gate
+                            == SecureBackupGateState::ExplicitlyDisabledRequiresSetup,
+                    |card| {
+                        card.child(crate::ui::muted(
+                            t("gate.secureBackupExplicitDisabledCopy"),
+                            cx,
+                        ))
+                    },
+                )
                 .when(self.with_passphrase, |card| {
                     card.child(Self::field(t("gate.passphrase"), &self.passphrase, busy))
                 })
@@ -563,11 +792,104 @@ impl Render for SessionView {
                     SharedString::default(),
                 ))
                 .child(self.recovery_key.clone()),
-            Screen::Verify => card
-                .child(head(t("gate.title"), t("gate.verifyRecoveryKey")))
-                .child(Self::field(t("auth.recoverySecret"), &self.secret, busy))
-                .child(self.button("recover", t("gate.recover"), busy, cx))
-                .child(other_device(cx))
+            Screen::Verify => {
+                let methods = match &state.session {
+                    SessionState::AwaitingVerification { gate, .. } => Some(&gate.methods),
+                    _ => None,
+                };
+                // Nothing can be entered for an account that never had a key.
+                let has_key = methods.is_none_or(|methods| !methods.is_empty());
+                let has_device = methods.is_some_and(|methods| {
+                    methods.contains(&VerificationMethodCapability::ExistingDeviceSas)
+                });
+                let no_key = self.no_key_button(cx).disabled(busy);
+                card.child(head(
+                    t("gate.enterKeyTitle"),
+                    t(if has_key {
+                        "gate.enterKeyCopy"
+                    } else {
+                        "gate.noKeyOnAccount"
+                    }),
+                ))
+                .when(has_key, |card| {
+                    card.child(Self::field(t("auth.recoverySecret"), &self.secret, busy))
+                        .child(
+                            Button::new("open-key-file")
+                                .link()
+                                .small()
+                                .label(t("gate.openKeyFile"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_key_file(window, cx)
+                                })),
+                        )
+                        .child(self.button("recover", t("gate.startOverConfirm"), busy, cx))
+                })
+                .child(if has_key {
+                    no_key.outline()
+                } else {
+                    no_key.primary()
+                })
+                .when(has_device, |card| card.child(other_device(cx)))
+                .child(self.sign_out_button(cx))
+            }
+            Screen::OtherDevice => {
+                let instead = Button::new("use-key")
+                    .w_full()
+                    .label(t("gate.useRecoveryKey"))
+                    .on_click(cx.listener(|this, _, window, cx| this.use_key_instead(window, cx)));
+                card.child(head(
+                    t("gate.deviceWaitTitle"),
+                    t("gate.deviceVerificationWaiting"),
+                ))
+                .child(Spinner::new().small())
+                .child(if self.device_is_slow {
+                    instead.primary()
+                } else {
+                    instead.outline()
+                })
+            }
+            Screen::Mismatch => card
+                .child(head(
+                    t("gate.deviceMismatchTitle"),
+                    t("gate.deviceMismatchCopy"),
+                ))
+                .child(
+                    Button::new("use-key")
+                        .primary()
+                        .w_full()
+                        .label(t("gate.useRecoveryKey"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.use_key_instead(window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("verify-other-device")
+                        .outline()
+                        .w_full()
+                        .label(t("gate.deviceRetry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.verify_with_other_device(cx))),
+                )
+                .child(self.sign_out_button(cx)),
+            Screen::LostKey(step) => self.lost_key_card(step, card, &state, error.clone(), cx),
+            Screen::ApproveWithPassword => self.approval_card(false, card, error.clone(), cx),
+            Screen::ApproveInBrowser => self.approval_card(true, card, error.clone(), cx),
+            Screen::Working => card
+                .child(head(t("gate.startOverWorking"), SharedString::default()))
+                .child(Spinner::new().small()),
+            Screen::KeyNotKept => card
+                .child(head(
+                    t("gate.newKeyTitle"),
+                    t("gate.secureBackupRecoveryKeyLost"),
+                ))
+                .child(self.button("bootstrap", t("gate.createRecoveryKey"), busy, cx))
+                .child(self.sign_out_button(cx)),
+            Screen::BackupBlocked => card
+                .child(head(
+                    t("gate.secureBackupTitle"),
+                    t("gate.secureBackupRuntimeBlocked"),
+                ))
+                .child(self.button("retry", t("gate.secureBackupRetry"), busy, cx))
                 .child(self.sign_out_button(cx)),
             Screen::Locked => {
                 let soft = matches!(

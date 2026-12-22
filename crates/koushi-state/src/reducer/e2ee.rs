@@ -34,6 +34,7 @@ fn recovery_gate(
             .collect(),
         account_kind: VerificationAccountKind::ExistingIdentity,
         failure,
+        backed_up_keys: None,
     }
 }
 
@@ -635,7 +636,7 @@ pub(crate) fn handle_reset_identity_requested(
     state: &mut AppState,
     request_id: u64,
 ) -> Vec<AppEffect> {
-    if !is_session_ready(state)
+    if !(is_session_ready(state) || state.session.is_existing_identity_gate())
         || matches!(
             state.e2ee_trust.identity_reset,
             IdentityResetState::Resetting { .. } | IdentityResetState::AwaitingAuth { .. }
@@ -655,6 +656,7 @@ pub(crate) fn handle_reset_identity_auth_required(
     state: &mut AppState,
     request_id: u64,
     auth_type: crate::state::IdentityResetAuthType,
+    approval_url: Option<String>,
 ) -> Vec<AppEffect> {
     if state.e2ee_trust.identity_reset != (IdentityResetState::Resetting { request_id }) {
         return Vec::new();
@@ -663,6 +665,7 @@ pub(crate) fn handle_reset_identity_auth_required(
     state.e2ee_trust.identity_reset = IdentityResetState::AwaitingAuth {
         request_id,
         auth_type,
+        approval_url,
     };
     vec![AppEffect::EmitUiEvent(UiEvent::E2eeTrustChanged)]
 }
@@ -786,7 +789,8 @@ pub(crate) fn handle_room_key_import_requested(
     state: &mut AppState,
     request_id: u64,
 ) -> Vec<AppEffect> {
-    if !is_session_ready(state)
+    // At the gate of an existing identity, keys come in before a reset.
+    if !(is_session_ready(state) || state.session.is_existing_identity_gate())
         || matches!(
             state.e2ee_trust.key_management.room_key_import,
             RoomKeyImportState::Importing { .. }
