@@ -2424,7 +2424,9 @@ fn change_homeserver_has_no_speculative_app_projection() {
 }
 
 #[test]
-fn oidc_authorization_start_only_projects_discovery() {
+fn oidc_authorization_start_keeps_the_discovered_methods() {
+    // Nothing answers a discovery that a browser start would begin, so the
+    // sign-in screen would lose its methods and the way to cancel.
     let request_id = RequestId {
         connection_id: RuntimeConnectionId(1),
         sequence: 7,
@@ -2437,9 +2439,7 @@ fn oidc_authorization_start_only_projects_discovery() {
             method: koushi_state::DelegatedAuthMethod::OAuth,
             device_display_name: None,
         }),
-        Some(AppAction::LoginDiscoveryRequested {
-            homeserver: "https://matrix.example.org".to_owned(),
-        })
+        None
     );
 }
 
