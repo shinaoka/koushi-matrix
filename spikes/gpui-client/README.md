@@ -42,6 +42,10 @@ KOUSHI_GPUI_LOGIN=$PWD/../../artifacts/gpui-sandbox/e2e.json cargo test -p koush
   deletion, threads, send retry.
 - Composer: IME-safe Enter, drafts through Core, replies, edits, mentions,
   typing notices, attachments.
+- Keyboard: the shipping client's shortcuts, from one table in
+  `app/src/shortcuts.rs` that also fills the menus and the Keyboard list in
+  Settings. The few that are not ported are listed there with the reason.
+- Avatars, spaces, text zoom, light and dark.
 
 ## Limits
 

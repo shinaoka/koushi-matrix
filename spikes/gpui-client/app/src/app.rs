@@ -859,7 +859,7 @@ fn empty_pane(cx: &App) -> Div {
 
 fn header(cx: &App) -> Div {
     h_flex()
-        .h(px(48.))
+        .h(rems(3.))
         .flex_none()
         .w_full()
         .pl_4()
