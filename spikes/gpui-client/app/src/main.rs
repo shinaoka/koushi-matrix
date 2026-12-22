@@ -3,9 +3,15 @@ extern crate gpui_kit as gpui;
 use std::path::PathBuf;
 
 use gpui_kit::*;
-use koushi_gpui_bridge::accounts::{Accounts, Credentials};
+use koushi_gpui_bridge::{
+    accounts::{Accounts, Credentials},
+    updates::Updates,
+};
 use koushi_gpui_client::{
-    Login, OFFICIAL, accounts::AccountTabs, data_dir, instance, predecessor, resident,
+    Login, OFFICIAL,
+    accounts::AccountTabs,
+    data_dir, instance, predecessor, resident,
+    updates::{self, UpdateCenter},
 };
 
 const USAGE: &str = if LOCAL_QA {
@@ -82,10 +88,18 @@ fn main() {
         koushi_gpui_client::shortcuts::init(cx);
 
         accounts.restore();
+        let version = env!("CARGO_PKG_VERSION");
+        let (updates, messages) = Updates::start(&accounts, updates::PUBLIC_KEY, version);
+        // The build for checks shows the dialog, without a key to update with.
+        let shows_updates = OFFICIAL || cfg!(feature = "driver");
+        let updates = shows_updates.then(|| UpdateCenter::start(updates, messages, cx));
         let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
         cx.on_app_quit({
             let tabs = tabs.clone();
             move |cx| {
+                if let Some(updates) = &updates {
+                    updates.read(cx).stop();
+                }
                 tabs.update(cx, |tabs, _| tabs.shutdown());
                 async {}
             }

@@ -1,0 +1,268 @@
+//! Updates of the application: one dialog that says where they stand, as in the
+//! shipped client. It opens by itself for a version it has not offered yet.
+
+use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver};
+use gpui_kit::{
+    component::{
+        Disableable as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex, v_flex,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use koushi_gpui_bridge::{
+    state::{SettingsPatch, UpdatesSettings},
+    updates::{
+        DesktopUpdateFailureStage as Stage, DesktopUpdateState as State,
+        DesktopUpdateUnsupportedReason as Reason, UpdateMsg, Updates,
+    },
+};
+
+use crate::{
+    i18n::{t, tf},
+    settings::ui::{switch_card, update_settings},
+    store::Store,
+};
+
+/// The key releases are signed with. Only the release build is given one.
+pub const PUBLIC_KEY: Option<&str> = option_env!("KOUSHI_UPDATER_PUBLIC_KEY");
+
+pub struct UpdateCenter {
+    updates: Updates,
+    state: State,
+    _pump: Task<()>,
+}
+
+/// A version not offered before.
+pub struct Offered;
+impl EventEmitter<Offered> for UpdateCenter {}
+
+struct Center(Entity<UpdateCenter>);
+impl Global for Center {}
+
+pub fn center(cx: &App) -> Option<Entity<UpdateCenter>> {
+    cx.try_global::<Center>().map(|center| center.0.clone())
+}
+
+impl UpdateCenter {
+    /// Makes the one of this process.
+    pub fn start(
+        updates: Updates,
+        mut messages: UnboundedReceiver<UpdateMsg>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let center = cx.new(|cx: &mut Context<Self>| Self {
+            state: updates.state(),
+            updates,
+            _pump: cx.spawn(async move |this, cx| {
+                while let Some(message) = messages.next().await {
+                    let told = this.update(cx, |this, cx| match message {
+                        UpdateMsg::State(state) => this.show(state, cx),
+                        UpdateMsg::Restart => cx.restart(),
+                    });
+                    if told.is_err() {
+                        return;
+                    }
+                }
+            }),
+        });
+        cx.set_global(Center(center.clone()));
+        center
+    }
+
+    fn show(&mut self, state: State, cx: &mut Context<Self>) {
+        // Every check makes a new offer: closing the dialog is for today only.
+        if matches!(state, State::Available { ignored: false, .. })
+            && !matches!(self.state, State::Available { .. })
+        {
+            cx.emit(Offered);
+        }
+        self.state = state;
+        cx.notify();
+    }
+
+    pub fn stop(&self) {
+        self.updates.stop();
+    }
+}
+
+/// Opens the dialog and asks for a check, as the menu entry does.
+pub fn check(store: Entity<Store>, window: &mut Window, cx: &mut App) {
+    if let Some(center) = center(cx) {
+        center.read(cx).updates.check();
+        open(store, window, cx);
+    }
+}
+
+pub fn open(store: Entity<Store>, window: &mut Window, cx: &mut App) {
+    let Some(center) = center(cx) else { return };
+    let view = cx.new(|cx| UpdatesView {
+        _observe: [
+            cx.observe(&center, |_, _, cx| cx.notify()),
+            cx.observe(&store, |_, _, cx| cx.notify()),
+        ],
+        center,
+        store,
+    });
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title(t("settings.updateTitle"))
+            .w(px(480.))
+            .on_ok(|_, _, _| false)
+            .child(view.clone())
+    });
+}
+
+struct UpdatesView {
+    center: Entity<UpdateCenter>,
+    store: Entity<Store>,
+    _observe: [Subscription; 2],
+}
+
+fn status(state: &State) -> SharedString {
+    let with = |id, version: &str| tf(id, &[("version", version)]);
+    match state {
+        State::Unsupported {
+            reason: Reason::PackageManaged,
+        } => t("settings.updatePackageManaged"),
+        State::Unsupported {
+            reason: Reason::Build,
+        } => t("settings.updateUnsupported"),
+        State::Idle => t("settings.updateIdle"),
+        State::UpToDate { version } => with("settings.updateUpToDate", version),
+        State::Checking => t("settings.updateChecking"),
+        State::Available { version, .. } => with("settings.updateAvailable", version),
+        State::Downloading { version } => with("settings.updateDownloading", version),
+        State::Ready { version } => with("settings.updateReady", version),
+        State::Installing { version } => with("settings.updateInstalling", version),
+        State::Failed {
+            stage: Stage::Install,
+        } => t("settings.updateInstallFailed"),
+        State::Failed { .. } => t("settings.updateCheckFailed"),
+    }
+}
+
+impl UpdatesView {
+    fn save(
+        &self,
+        change: impl Fn(&mut UpdatesSettings, bool) + 'static,
+        cx: &App,
+    ) -> impl Fn(bool, &mut Window, &mut App) + 'static {
+        let store = self.store.clone();
+        let current = store.read(cx).state().settings.values.updates;
+        move |on, _, cx| {
+            let mut updates = current;
+            change(&mut updates, on);
+            let patch = SettingsPatch {
+                updates: Some(updates),
+                ..Default::default()
+            };
+            update_settings(&store, cx, patch);
+        }
+    }
+
+    fn button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        act: impl Fn(&Updates) + 'static,
+    ) -> Button {
+        let center = self.center.clone();
+        Button::new(id)
+            .label(t(label))
+            .on_click(move |_, _, cx| act(&center.read(cx).updates))
+    }
+}
+
+impl Render for UpdatesView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.center.read(cx).state.clone();
+        let settings = self.store.read(cx).state().settings.values.updates;
+        let unsupported = matches!(state, State::Unsupported { .. });
+        // The channel is settled once a version of it is being fetched.
+        let fetching = matches!(
+            state,
+            State::Downloading { .. } | State::Ready { .. } | State::Installing { .. }
+        );
+        let buttons = match &state {
+            State::Idle | State::UpToDate { .. } | State::Failed { .. } => {
+                vec![self.button("update-check", "settings.updateCheck", Updates::check)]
+            }
+            State::Available {
+                version,
+                generation,
+                ignored,
+                ..
+            } => {
+                let (version, generation) = (version.clone(), *generation);
+                let mut buttons = vec![
+                    self.button(
+                        "update-download",
+                        "settings.updateDownload",
+                        move |updates| updates.download(generation),
+                    )
+                    .primary(),
+                ];
+                if !ignored {
+                    buttons.push(self.button(
+                        "update-ignore",
+                        "settings.updateIgnore",
+                        move |updates| updates.ignore(&version),
+                    ));
+                }
+                buttons
+            }
+            State::Ready { .. } => vec![
+                self.button("update-restart", "settings.updateRestart", Updates::install)
+                    .primary(),
+            ],
+            State::Checking => vec![
+                self.button("update-check", "settings.updateCheck", |_| {})
+                    .disabled(true),
+            ],
+            _ => Vec::new(),
+        };
+        let (ignored, check_failed) = match state {
+            State::Available {
+                ignored,
+                check_failed,
+                ..
+            } => (ignored, check_failed),
+            _ => (false, false),
+        };
+        v_flex()
+            .w_full()
+            .gap_3()
+            .child(switch_card(
+                "update-auto",
+                None,
+                t("settings.autoUpdate"),
+                Some(t("settings.autoUpdateDescription")),
+                settings.auto_check,
+                unsupported,
+                self.save(|updates, on| updates.auto_check = on, cx),
+                cx,
+            ))
+            .child(switch_card(
+                "update-prereleases",
+                None,
+                t("settings.includePrereleases"),
+                Some(t("settings.includePrereleasesDescription")),
+                settings.include_prereleases,
+                unsupported || fetching,
+                self.save(|updates, on| updates.include_prereleases = on, cx),
+                cx,
+            ))
+            .when(check_failed, |this| {
+                this.child(crate::ui::problem(t("settings.updateCheckFailed"), cx))
+            })
+            .child(div().text_sm().child(status(&state)))
+            .when(ignored, |this| {
+                this.child(crate::ui::muted(t("settings.updateIgnored"), cx))
+            })
+            .when(!buttons.is_empty(), |this| {
+                this.child(h_flex().gap_2().flex_wrap().children(buttons))
+            })
+    }
+}

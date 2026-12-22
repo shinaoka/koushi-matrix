@@ -7,13 +7,13 @@
 
 use std::cmp::Ordering;
 
-pub(crate) const STABLE_UPDATE_ENDPOINT: &str =
+pub const STABLE_UPDATE_ENDPOINT: &str =
     "https://github.com/shinaoka/koushi-matrix/releases/latest/download/latest.json";
-pub(crate) const BETA_UPDATE_ENDPOINT: &str =
+pub const BETA_UPDATE_ENDPOINT: &str =
     "https://github.com/shinaoka/koushi-matrix/releases/download/latest-beta/latest-beta.json";
 
 /// Feeds a check consults for the persisted pre-release policy.
-pub(crate) fn update_endpoints(include_prereleases: bool) -> &'static [&'static str] {
+pub fn update_endpoints(include_prereleases: bool) -> &'static [&'static str] {
     if include_prereleases {
         &[STABLE_UPDATE_ENDPOINT, BETA_UPDATE_ENDPOINT]
     } else {
@@ -22,7 +22,7 @@ pub(crate) fn update_endpoints(include_prereleases: bool) -> &'static [&'static 
 }
 
 /// Keeps the greater SemVer candidate when several feeds report one.
-pub(crate) fn select_newer_candidate<C>(
+pub fn select_newer_candidate<C>(
     current: Option<C>,
     candidate: C,
     version: impl Fn(&C) -> &str,
@@ -39,7 +39,7 @@ pub(crate) fn select_newer_candidate<C>(
     }
 }
 
-pub(crate) fn candidate_version_is_newer(current: &str, candidate: &str) -> bool {
+pub fn candidate_version_is_newer(current: &str, candidate: &str) -> bool {
     compare_semver(candidate, current) == Ordering::Greater
 }
 
@@ -86,15 +86,15 @@ fn parse_semver(version: &str) -> ParsedSemVer<'_> {
         core_parts
             .next()
             .and_then(|part| part.parse().ok())
-            .expect("tauri updater returns valid SemVer"),
+            .expect("the feed reader admits only valid SemVer"),
         core_parts
             .next()
             .and_then(|part| part.parse().ok())
-            .expect("tauri updater returns valid SemVer"),
+            .expect("the feed reader admits only valid SemVer"),
         core_parts
             .next()
             .and_then(|part| part.parse().ok())
-            .expect("tauri updater returns valid SemVer"),
+            .expect("the feed reader admits only valid SemVer"),
     ];
     ParsedSemVer { core, prerelease }
 }

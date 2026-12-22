@@ -8,10 +8,12 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
-use super::channel_policy::{candidate_version_is_newer, select_newer_candidate, update_endpoints};
 use super::{
     Backend, Completion, DESKTOP_UPDATE_EVENT_NAME, DesktopUpdateState, PendingUpdate,
     UpdateFuture, Work,
+};
+use koushi_updates::channel_policy::{
+    candidate_version_is_newer, select_newer_candidate, update_endpoints,
 };
 
 const RELEASES_API: &str = "https://api.github.com/repos/shinaoka/koushi-matrix/releases";

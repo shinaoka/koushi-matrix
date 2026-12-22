@@ -573,6 +573,14 @@ the mark itself otherwise. When it cannot tell, it does not start. Two native
 clients are kept apart by a lock in the data folder. A platform without this
 exclusion gets no official build.
 
+Both clients are updated from the same feeds with the same key, so either can be
+followed by the other. The update lifecycle and the channel policy are
+`crates/koushi-updates`; its `native` feature reads the feeds, checks the
+signatures and exchanges the application bundle without Tauri. A bundle is
+installed only when its archive is signed and the bundle inside names the same
+application and the announced version. The native client installs updates on
+macOS arm64 and reports `unsupported` elsewhere.
+
 ## Runtime Model
 
 `AccountRuntimeManager` is the one desktop runtime entry point in `koushi-core`.
@@ -1792,7 +1800,7 @@ decision. The `available` projection carries the `ignored` and `check_failed`
 flags for the renderer.
 
 The updater separates a platform-neutral engine from install backends. The
-engine (`app_updates.rs`: projection, policy watermarks, lifecycle transitions,
+engine (`crates/koushi-updates`: projection, policy watermarks, lifecycle transitions,
 operation generations, the owner loop and 24-hour scheduling, shutdown and
 restart coordination) and the channel policy (feed selection and
 greatest-SemVer choice) compile on every desktop target and are tested on Linux

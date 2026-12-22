@@ -27,7 +27,7 @@ use crate::{
     i18n::{t, tf},
     settings,
     store::Store,
-    theme,
+    theme, updates,
 };
 
 const HEIGHT: f32 = 44.;
@@ -74,7 +74,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe_in(&tabs, window, |this, _, window, cx| {
                 this.follow_sign_out(window, cx);
                 cx.notify()
@@ -91,6 +91,9 @@ impl Shell {
                 this.tabs.read(cx).accounts().set_focused(focused);
             }),
         ];
+        if let Some(updates) = updates::center(cx) {
+            subscriptions.push(cx.subscribe_in(&updates, window, Self::offer_update));
+        }
         tabs.read(cx)
             .accounts()
             .set_focused(window.is_window_active());
@@ -107,6 +110,22 @@ impl Shell {
         }
         this.open_clicked(window, cx);
         this
+    }
+
+    /// Nothing the user is in the middle of is covered: the next check offers
+    /// it again, and the menu shows it at any time.
+    fn offer_update(
+        &mut self,
+        _: &Entity<updates::UpdateCenter>,
+        _: &updates::Offered,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(shown) = &self.shown
+            && !window.has_active_dialog(cx)
+        {
+            updates::open(shown.store.clone(), window, cx);
+        }
     }
 
     fn open_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {

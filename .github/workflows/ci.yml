@@ -654,7 +654,7 @@ jobs:
         run: node --test scripts/windows-updater-package-validation.test.mjs
       - name: Prove Windows updater lifecycle and artifact transfer
         run: |
-          cargo test --profile ci -p koushi-desktop app_updates:: --lib
+          cargo test --profile ci -p koushi-updates
       - name: Prove Core cleanup precedes Windows installer launch
         run: cargo test --profile ci -p koushi-desktop windows_update_shutdown_tests --lib
       # #1344: exercise the Windows-only process/allocator sampler for real.

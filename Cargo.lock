@@ -3383,6 +3383,7 @@ dependencies = [
  "koushi-migration",
  "koushi-protocol",
  "koushi-state",
+ "koushi-updates",
  "ksni",
  "libc",
  "mac-usernotifications",
@@ -3606,6 +3607,26 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zeroize",
+]
+
+[[package]]
+name = "koushi-updates"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "koushi-state",
+ "koushi-updates",
+ "libc",
+ "minisign-verify",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]

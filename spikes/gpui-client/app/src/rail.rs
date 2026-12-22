@@ -375,8 +375,9 @@ pub fn rail(
                     .p_0()
                     .child(picture)
                     .tooltip(t("workspace.userSettings"))
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu(move |menu, _, cx| {
                         let (settings_store, sign_out_store) = (store.clone(), store.clone());
+                        let update_store = store.clone();
                         menu.item(PopupMenuItem::new(t("menu.appSettings")).on_click(
                             move |_, window, cx| {
                                 settings::SettingsDialog::open_app(
@@ -390,6 +391,14 @@ pub fn rail(
                             PopupMenuItem::new(t("menu.help"))
                                 .on_click(|_, window, cx| settings::open_help(window, cx)),
                         )
+                        .when_some(crate::updates::center(cx), |menu, _| {
+                            let store = update_store.clone();
+                            menu.item(PopupMenuItem::new(t("menu.checkForUpdates")).on_click(
+                                move |_, window, cx| {
+                                    crate::updates::check(store.clone(), window, cx)
+                                },
+                            ))
+                        })
                         .separator()
                         .item(
                             PopupMenuItem::new(t("menu.signOut")).on_click(move |_, window, cx| {

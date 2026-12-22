@@ -24,7 +24,7 @@ fn package_managed_marker_is_unsupported_unselected_and_requests_nothing() {
     let marker = root.path().join("package-managed");
     std::fs::write(&marker, b"").expect("write synthetic marker");
 
-    let state = initial_state_for(Some(&marker));
+    let state = initial_state_for(Some(&marker), true);
     assert_eq!(state, PACKAGE_MANAGED);
 
     // The backend constructor is never reached, so no install backend exists
@@ -58,8 +58,11 @@ fn absent_marker_keeps_the_build_capability() {
     let root = tempfile::tempdir().expect("temporary marker root");
     let marker = root.path().join("package-managed");
 
-    assert_eq!(initial_state_for(Some(&marker)), initial_state_for(None));
-    assert_ne!(initial_state_for(None), PACKAGE_MANAGED);
+    for can_update in [false, true] {
+        let state = initial_state_for(Some(&marker), can_update);
+        assert_eq!(state, initial_state_for(None, can_update));
+        assert_ne!(state, PACKAGE_MANAGED);
+    }
 }
 
 #[test]

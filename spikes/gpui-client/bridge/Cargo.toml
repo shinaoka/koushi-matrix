@@ -12,6 +12,7 @@ koushi-migration = { path = "../../../crates/koushi-migration" }
 koushi-protocol = { path = "../../../crates/koushi-protocol" }
 koushi-store = { path = "../../../crates/koushi-store" }
 koushi-state = { path = "../../../crates/koushi-state" }
+koushi-updates = { path = "../../../crates/koushi-updates", features = ["native"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 futures-channel = "0.3"
 serde_json = { version = "1", optional = true }

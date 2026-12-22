@@ -13,6 +13,7 @@ pub mod migration;
 pub mod rooms;
 pub mod sign_in;
 pub mod timeline;
+pub mod updates;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
