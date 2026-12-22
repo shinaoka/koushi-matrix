@@ -116,7 +116,7 @@ async fn cancelling_ends_the_wait_for_the_approval_page() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         handle.cancel().await;
     };
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         tokio::join!(wait, cancel)
     })
     .await

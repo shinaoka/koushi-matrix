@@ -679,6 +679,16 @@ stateDiagram-v2
   gate as well (`ImportMigratedRoomKeys`), so they are in the local store
   before the reset and enter the new backup. They do not verify the device: the
   session stays in `AwaitingVerification`.
+  Nothing is deleted before the server has approved the reset; a refused,
+  cancelled, or timed-out approval returns to `AwaitingVerification` unchanged.
+  Waiting for the approval does not occupy the `AccountActor`, so it can be
+  cancelled at any time. Under OAuth the user approves on the page in
+  `approval_url`, which is `https` or a loopback address.
+  An approved reset makes this device the first verified one of the new
+  identity. The session is promoted as after any proof, and the secure-backup
+  gate then requires a new recovery key to be created and confirmed as kept.
+  That gate is derived from the server and the persisted delivery marker, so a
+  session stopped in between owes the same steps at its next start.
 - **Recovery key question** (`RecoveryKeyQuestion`, `recovery_key_question`):
   a client that sends `Check` is told when to ask the user where the recovery
   key is: four times, each a week after the last answer (at first, after the
@@ -691,16 +701,6 @@ stateDiagram-v2
   `SubmitRecovery` (`RecoverSecureBackup` once signed in) with a key that is
   kept, or was; an entered key is kept only after it worked. A sign-out does not
   remove the entry, only `Forget` does.
-  Nothing is deleted before the server has approved the reset; a refused,
-  cancelled, or timed-out approval returns to `AwaitingVerification` unchanged.
-  Waiting for the approval does not occupy the `AccountActor`, so it can be
-  cancelled at any time. Under OAuth the user approves on the page in
-  `approval_url`, which is `https` or a loopback address.
-  An approved reset makes this device the first verified one of the new
-  identity. The session is promoted as after any proof, and the secure-backup
-  gate then requires a new recovery key to be created and confirmed as kept.
-  That gate is derived from the server and the persisted delivery marker, so a
-  session stopped in between owes the same steps at its next start.
 - Current-device strictness does not create a peer-device send gate. Eligible
   unverified peer devices remain non-blocking; blocked devices and cryptographic
   integrity/key-mismatch failures remain failures.

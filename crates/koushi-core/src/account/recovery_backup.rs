@@ -1729,7 +1729,9 @@ impl AccountActor {
             let result = koushi_sdk::recover_e2ee(&session, &request).await;
             let kept = if keep && result.is_ok() {
                 let user_id = session.info.user_id.clone();
-                Some(super::kept_recovery_key::keep(store, user_id, request.secret).await)
+                Some(Box::new(
+                    super::kept_recovery_key::keep(store, user_id, request.secret).await,
+                ))
             } else {
                 None
             };
@@ -1757,7 +1759,7 @@ impl AccountActor {
         flow_id: u64,
         request_id: RequestId,
         result: Result<(), koushi_sdk::E2eeRecoveryError>,
-        kept: Option<AppAction>,
+        kept: Option<Box<AppAction>>,
     ) {
         let is_current = self.recovery_task.as_ref().is_some_and(|pending| {
             recovery_result_is_current(
@@ -1781,7 +1783,7 @@ impl AccountActor {
         };
         let account_key = AccountKey(session.info.user_id.clone());
         if let Some(kept) = kept {
-            self.send_actions(vec![kept]).await;
+            self.send_actions(vec![*kept]).await;
         }
         match result {
             Ok(()) => {

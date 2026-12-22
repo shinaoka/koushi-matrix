@@ -517,6 +517,7 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         identity_reset_handle: None,
         identity_reset_flow_id: None,
         identity_reset_timeout_task: None,
+        identity_reset_approval_task: None,
         pending_uia_operations: BTreeMap::new(),
         pending_notification_email: None,
         notification_keywords: Vec::new(),

@@ -23,7 +23,7 @@ const OTHER: &[&str] = &[
     "ogg", "opus", "mp4", "m4v", "mov", "mkv", "webm", "avi",
 ];
 
-fn extension(filename: &str) -> Option<String> {
+pub(crate) fn extension(filename: &str) -> Option<String> {
     filename
         .rsplit_once('.')
         .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())

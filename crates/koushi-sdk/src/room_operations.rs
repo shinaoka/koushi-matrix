@@ -464,7 +464,7 @@ async fn upload_room_avatar(
         .media()
         .upload(&mime, bytes, None)
         .await
-        .map_err(|error| MatrixRoomOperationError::from_sdk_error(error.into()))?;
+        .map_err(MatrixRoomOperationError::from_sdk_error)?;
     Ok(uploaded.content_uri.to_string())
 }
 

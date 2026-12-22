@@ -406,4 +406,18 @@ fn a_kept_key_signs_in_again_until_it_is_removed() {
     client.until("nothing to sign in with", |client, state| {
         !client.failures.is_empty() && at_gate(state)
     });
+
+    // As the sign-out dialog does it: the key is gone although the sign-out
+    // follows at once.
+    client.bridge.recover_and_keep(key.0.clone());
+    client.until("kept again", |_, state| {
+        matches!(state.session, SessionState::Ready(_)) && kept(state) == KeptRecoveryKeyState::Kept
+    });
+    client.bridge.kept_recovery_key(Kept::Forget);
+    sign_out(&mut client);
+    sign_in_to_gate(&mut client, &login);
+    client.bridge.kept_recovery_key(Kept::Inspect);
+    client.until("forgotten before the sign-out", |_, state| {
+        kept(state) == KeptRecoveryKeyState::NotKept
+    });
 }

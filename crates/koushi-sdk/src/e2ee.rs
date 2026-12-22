@@ -2624,12 +2624,21 @@ pub async fn discover_current_session_verification_methods(
 }
 
 /// How many message keys the account's backup on the server holds. `None`
-/// when the server did not say.
+/// when the server did not say in time: the number only helps to word a warning,
+/// so it must not hold up the ways to verify.
 async fn backed_up_key_count(session: &MatrixClientSession) -> Option<u64> {
     use matrix_sdk::ruma::api::{
         client::backup::get_latest_backup_info::v3::Request, error::ErrorKind,
     };
-    match session.client().send(Request::new()).await {
+    let quick = matrix_sdk::config::RequestConfig::new()
+        .disable_retry()
+        .timeout(std::time::Duration::from_secs(5));
+    match session
+        .client()
+        .send(Request::new())
+        .with_request_config(quick)
+        .await
+    {
         Ok(backup) => Some(backup.count.into()),
         Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => Some(0),
         Err(_) => None,

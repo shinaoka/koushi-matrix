@@ -3225,6 +3225,10 @@ export interface E2eeKeyManagementState {
   room_key_import: RoomKeyImportState;
   secure_backup_setup: SecureBackupSetupState;
   passphrase_change: SecureBackupPassphraseChangeState;
+  /** Absent until a client asks; this one never does. */
+  kept_recovery_key?: "notKept" | "kept" | "failed";
+  /** Absent unless a client checks whether a question is due. */
+  recovery_key_question?: number;
 }
 
 export type RoomKeyExportState =

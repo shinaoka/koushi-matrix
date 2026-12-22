@@ -10,6 +10,7 @@ use std::{
 use gpui_kit::*;
 use koushi_gpui_bridge::{
     FetchedAttachment,
+    accounts::private_dir,
     documents::{MAX_TEXT_PREVIEW_BYTES, read_text_preview},
 };
 
@@ -33,18 +34,51 @@ const PDFS_KEPT: usize = 24;
 /// The box a first page is shown in, in points, as in the shipped client.
 pub const PDF_THUMBNAIL: (f32, f32) = (160., 200.);
 
-/// A copy of `source` in a fresh directory under the real file name.
-fn named_copy(source: &std::path::Path, filename: &str) -> Option<std::path::PathBuf> {
-    let name = std::path::Path::new(filename).file_name()?;
+/// Files the system may be asked to open: ones an application shows and that
+/// run nothing. Anything else a member of a room can send (a program, a script,
+/// a shortcut, a web page, an office file with macros) can only be saved.
+const OPENS: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "mp3", "m4a",
+    "aac", "wav", "flac", "ogg", "oga", "opus", "mp4", "m4v", "mov", "mkv", "webm", "avi", "txt",
+    "md", "markdown", "log", "csv", "tsv", "docx", "xlsx", "pptx", "odt", "ods", "odp",
+];
+
+/// Whether the system may be asked to open a file of this name. The name
+/// decides, because the system goes by it too.
+pub fn may_open(filename: &str) -> bool {
+    file_text::extension(filename).is_some_and(|ext| OPENS.contains(&ext.as_str()))
+}
+
+/// A copy of `source` in a fresh directory under `root`, with the real file
+/// name.
+fn named_copy(root: &Path, source: &Path, filename: &str) -> Option<PathBuf> {
+    let name = Path::new(filename).file_name()?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("koushi-gpui-open-{}-{nanos:x}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
+    let dir = root.join(format!("{nanos:x}"));
+    private_dir(&dir).ok()?;
     let target = dir.join(name);
     std::fs::copy(source, &target).ok()?;
+    // What a browser puts on a download, so that the opening application is as
+    // careful with it. The type of the file is checked already, so one that
+    // cannot be marked still opens.
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/xattr")
+        .args([
+            "-w",
+            "com.apple.quarantine",
+            &format!("0081;{:x};Koushi;", nanos / 1_000_000_000),
+        ])
+        .arg(&target)
+        .status();
+    // The copy goes away again: an application must not save changes into it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400)).ok()?;
+    }
     Some(target)
 }
 
@@ -182,7 +216,6 @@ pub struct MediaCache {
     open_failed: HashSet<String>,
     /// The last few files handed to the system's app. The app reads them after
     /// we return, so they stay on disk until newer ones push them out.
-    opened: Vec<Arc<FetchedAttachment>>,
     /// The named copies of those files, in their own directories.
     copies: Vec<std::path::PathBuf>,
     /// Attachments whose thumbnail Core could not provide.
@@ -207,7 +240,6 @@ impl MediaCache {
             saves: HashMap::new(),
             opening: HashSet::new(),
             open_failed: HashSet::new(),
-            opened: Vec::new(),
             copies: Vec::new(),
             no_thumbnail: HashSet::new(),
             texts: Vec::new(),
@@ -244,7 +276,7 @@ impl MediaCache {
         filename: &str,
         cx: &mut Context<Self>,
     ) {
-        if !self.opening.insert(event_id.to_owned()) {
+        if !may_open(filename) || !self.opening.insert(event_id.to_owned()) {
             return;
         }
         self.open_failed.remove(event_id);
@@ -259,44 +291,39 @@ impl MediaCache {
             },
         );
         let (event_id, filename) = (event_id.to_owned(), filename.to_owned());
+        let root = self.store.read(cx).bridge().opened_dir().to_owned();
+        // Core's file has no extension, and the system picks an app by it: hand
+        // over a copy under the real name.
+        let copied = cx.background_spawn(async move {
+            let file = rx.await.ok()?.ok()?;
+            named_copy(&root, &file.path, &filename)
+        });
         cx.spawn(async move |this, cx| {
-            let result = rx.await;
+            let copied = copied.await;
             let _ = this.update(cx, |this, cx| {
                 this.opening.remove(&event_id);
-                match result {
-                    Ok(Ok(file)) => {
-                        // Core's file has no extension, and the system picks an
-                        // app by it: hand over a copy under the real name.
-                        let path = named_copy(&file.path, &filename).unwrap_or(file.path.clone());
+                match copied {
+                    Some(path) => {
                         // A QA run names a file to receive the path instead of
                         // starting an application.
-                        match std::env::var_os("KOUSHI_GPUI_OPEN_STUB") {
+                        #[cfg(feature = "driver")]
+                        let stub = std::env::var_os("KOUSHI_GPUI_OPEN_STUB");
+                        #[cfg(not(feature = "driver"))]
+                        let stub: Option<std::ffi::OsString> = None;
+                        match stub {
                             Some(stub) => {
                                 let _ = std::fs::write(stub, path.to_string_lossy().as_bytes());
                             }
                             None => cx.open_with_system(&path),
                         }
-                        this.opened.push(Arc::new(file));
-                        if this.opened.len() > OPENED_KEPT {
-                            this.opened.remove(0);
-                        }
-                        if path
-                            != this
-                                .opened
-                                .last()
-                                .map(|f| f.path.clone())
-                                .unwrap_or_default()
+                        this.copies.push(path);
+                        if this.copies.len() > OPENED_KEPT
+                            && let Some(dir) = this.copies.remove(0).parent()
                         {
-                            this.copies.push(path);
-                            if this.copies.len() > OPENED_KEPT {
-                                let old = this.copies.remove(0);
-                                if let Some(dir) = old.parent() {
-                                    let _ = std::fs::remove_dir_all(dir);
-                                }
-                            }
+                            let _ = std::fs::remove_dir_all(dir);
                         }
                     }
-                    _ => {
+                    None => {
                         this.open_failed.insert(event_id);
                     }
                 }
@@ -538,5 +565,64 @@ impl MediaCache {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Path, may_open, named_copy};
+
+    #[test]
+    fn only_files_that_run_nothing_are_opened() {
+        for name in [
+            "Plan.PDF",
+            "photo.heic",
+            "talk.mp4",
+            "notes.txt",
+            "table.xlsx",
+        ] {
+            assert!(may_open(name), "{name}");
+        }
+        for name in [
+            "report.terminal",
+            "report.command",
+            "report.app",
+            "report.exe",
+            "report.lnk",
+            "report.js",
+            "report.html",
+            "report.svg",
+            "report.docm",
+            "report.pdf.exe",
+            "report.pdf ",
+            "report.pdf.",
+            "report",
+            ".pdf",
+            "report.zip",
+            "report.webloc",
+        ] {
+            assert!(!may_open(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_copy_for_another_application_is_private_and_not_to_be_edited() {
+        let root = std::env::temp_dir().join(format!("koushi-gpui-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source");
+        std::fs::write(&source, b"synthetic").unwrap();
+        let opened = root.join("opened");
+        let copy = named_copy(&opened, &source, "../../notes.txt").unwrap();
+        assert!(copy.starts_with(&opened) && copy.ends_with("notes.txt"));
+        assert_eq!(std::fs::read(&copy).unwrap(), b"synthetic");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&copy), 0o400);
+            assert_eq!(mode(copy.parent().unwrap()), 0o700);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!root.exists());
     }
 }

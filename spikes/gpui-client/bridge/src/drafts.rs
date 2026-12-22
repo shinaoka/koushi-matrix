@@ -148,7 +148,7 @@ impl Drafts {
 
     /// Stores clipboard image bytes in a private file the upload can read.
     pub fn stash_image(&self, bytes: &[u8], extension: &str) -> std::io::Result<PathBuf> {
-        std::fs::create_dir_all(&self.paste_dir)?;
+        crate::accounts::private_dir(&self.paste_dir)?;
         let id = self.conn.next_request_id();
         let path = self.paste_dir.join(format!(
             "Pasted image {}-{}.{extension}",

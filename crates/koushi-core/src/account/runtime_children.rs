@@ -229,6 +229,7 @@ impl AccountActor {
         }
         self.cancel_verification_handles().await;
         self.cancel_identity_reset_handle().await;
+        self.stop_identity_reset_approval().await;
         self.invalidate_account_hydration();
         self.abort_avatar_fetch_tasks();
         self.abort_image_pack_thumbnail_tasks();

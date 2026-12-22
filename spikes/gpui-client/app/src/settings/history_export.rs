@@ -363,11 +363,11 @@ impl ExportDialog {
         self.gave_up = false;
         self.submitted = None;
         // Unattended QA cannot drive a native folder dialog (as in the shipped client).
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "driver")]
         let qa_folder = std::env::var_os("KOUSHI_QA_HISTORY_EXPORT_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(feature = "driver"))]
         let qa_folder: Option<PathBuf> = None;
         let picked = qa_folder.is_none().then(|| {
             cx.prompt_for_paths(PathPromptOptions {

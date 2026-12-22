@@ -129,6 +129,27 @@ enum Change {
     Close(AccountTabId),
 }
 
+const PASTED: &str = "pasted";
+pub(crate) const OPENED: &str = "opened";
+
+/// Files outside the encrypted stores: pictures pasted but not sent, and
+/// attachments another application was asked to show. The caller owns the data
+/// directory, so no other client uses them.
+fn remove_plaintext(data_dir: &Path) {
+    for name in [PASTED, OPENED] {
+        let _ = std::fs::remove_dir_all(data_dir.join(name));
+    }
+}
+
+/// A directory only this user can enter.
+pub fn private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
 impl Accounts {
     /// Opens the stores in `data_dir`. Saved accounts come back with
     /// [`Self::restore`].
@@ -143,6 +164,7 @@ impl Accounts {
             .build()?;
         let local_only = credentials.is_local_only();
         let store = credentials.open(&data_dir)?;
+        remove_plaintext(&data_dir);
         let (tx, rx) = mpsc::unbounded();
         let guard = tokio.enter();
         let manager = AccountRuntimeManager::new(
@@ -163,7 +185,7 @@ impl Accounts {
             sound: Default::default(),
             focused: AtomicBool::new(false),
             focus_generation: AtomicU64::new(0),
-            paste_dir: data_dir.join("pasted"),
+            paste_dir: data_dir.join(PASTED),
         });
         tokio.spawn(publish_tabs(Arc::downgrade(&inner)));
         Ok((
@@ -264,6 +286,9 @@ impl Accounts {
 impl Drop for Accounts {
     fn drop(&mut self) {
         self.shutdown();
+        if let Some(data_dir) = self.inner.paste_dir.parent() {
+            remove_plaintext(data_dir);
+        }
     }
 }
 

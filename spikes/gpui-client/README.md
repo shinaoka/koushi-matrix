@@ -55,7 +55,8 @@ To operate the real window, build with `--features driver` and use
 | `KOUSHI_GPUI_KEY_QUESTION` | Asks where the recovery key is at once (driver builds). |
 | `KOUSHI_GPUI_SAVE` | Folder a new recovery key is saved to without asking (driver builds). |
 | `KOUSHI_GPUI_STRETCH=1` | Every text a third longer, to find layouts that only fit one language. |
-| `KOUSHI_QA_HISTORY_EXPORT_DIR` | Folder a history export is written to without asking. |
+| `KOUSHI_QA_HISTORY_EXPORT_DIR` | Folder a history export is written to without asking (driver builds). |
+| `KOUSHI_GPUI_OPEN_STUB` | File that receives the path of an opened attachment, instead of starting an application (driver builds). |
 
 macOS shows notification banners only for an application bundle:
 `scripts/bundle-macos.sh [BINARY] [OUT.app]`, then

@@ -58,6 +58,10 @@ pub struct Bridge {
     runtime: tokio::runtime::Handle,
     conn: Arc<CoreConnection>,
     commands: CoreCommandHandle,
+    /// To the one task that submits commands, so that they arrive in the order
+    /// they were sent: a key is forgotten before the account signs out.
+    ordered: tokio::sync::mpsc::UnboundedSender<CoreCommand>,
+    opened_dir: PathBuf,
     drafts: Option<drafts::Drafts>,
     pump: tokio::task::JoinHandle<()>,
     open_elsewhere: OpenElsewhere,
@@ -97,6 +101,16 @@ impl Bridge {
     ) -> (Self, mpsc::UnboundedReceiver<BridgeMsg>) {
         let conn = Arc::new(conn);
         let commands = conn.command_handle();
+        let (ordered, mut submitted) = tokio::sync::mpsc::unbounded_channel();
+        let handle = commands.clone();
+        runtime.spawn(async move {
+            while let Some(command) = submitted.recv().await {
+                // A closed runtime means the app is exiting; there is no one
+                // to tell.
+                let _ = handle.command(command).await;
+            }
+        });
+        let opened_dir = paste_dir.with_file_name(accounts::OPENED);
         let drafts = conn
             .begin_composer_draft_renderer_generation()
             .ok()
@@ -118,6 +132,8 @@ impl Bridge {
                 runtime,
                 conn,
                 commands,
+                ordered,
+                opened_dir,
                 drafts,
                 pump,
                 open_elsewhere,
@@ -130,16 +146,18 @@ impl Bridge {
         )
     }
 
-    /// Submits the command built for a fresh request id and returns that id.
+    /// Submits the command built for a fresh request id, after those sent
+    /// before, and returns that id.
     pub fn send(&self, build: impl FnOnce(RequestId) -> CoreCommand) -> RequestId {
         let id = self.conn.next_request_id();
-        let command = build(id);
-        let handle = self.commands.clone();
-        self.spawn(async move {
-            // A closed runtime means the app is exiting; there is no one to tell.
-            let _ = handle.command(command).await;
-        });
+        let _ = self.ordered.send(build(id));
         id
+    }
+
+    /// Where copies of attachments go that another application shows. Emptied
+    /// when the client starts and when it ends.
+    pub fn opened_dir(&self) -> &std::path::Path {
+        &self.opened_dir
     }
 
     pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {

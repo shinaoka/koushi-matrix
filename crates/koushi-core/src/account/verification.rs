@@ -673,6 +673,16 @@ impl AccountActor {
         }
     }
 
+    /// Ends the wait for an approval and lets go of the session it holds. Only
+    /// for a teardown or a new wait: after a mere cancellation the task still
+    /// reports whether the server approved first.
+    pub(super) async fn stop_identity_reset_approval(&mut self) {
+        if let Some(task) = self.identity_reset_approval_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
     pub(super) fn spawn_identity_reset_auth_timeout(&mut self, flow_id: u64) {
         if let Some(task) = self.identity_reset_timeout_task.take() {
             task.abort();
@@ -1933,7 +1943,8 @@ impl AccountActor {
         // The browser approval takes as long as the user does, and the user
         // may still cancel: the wait must not hold up this actor.
         let tx = self.self_tx.clone();
-        executor::spawn(async move {
+        self.stop_identity_reset_approval().await;
+        self.identity_reset_approval_task = Some(executor::spawn(async move {
             let result = koushi_sdk::complete_identity_reset(&session, &handle, &request).await;
             drop(request);
             let _ = tx
@@ -1943,7 +1954,7 @@ impl AccountActor {
                     result,
                 })
                 .await;
-        });
+        }));
     }
 
     pub(super) async fn handle_identity_reset_auth_finished(

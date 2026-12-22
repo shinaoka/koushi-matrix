@@ -16,7 +16,7 @@ use super::{Env, RowEvent, file_text};
 use crate::{
     i18n::{t, tf},
     image_viewer,
-    media::{MediaState, PdfState, SaveState, TextState, Variant},
+    media::{MediaState, PdfState, SaveState, TextState, Variant, may_open},
     pdf::{self, PdfFailure},
     pdf_viewer,
 };
@@ -357,13 +357,14 @@ fn card(
             };
             let markdown = is_markdown(media);
             let shows_pdf = opens_here(media);
+            let opens = shows_pdf || markdown || may_open(&media.filename);
             let view = env.view.clone();
             let thread_root = item.thread_root.clone();
             Some(
                 h_flex()
                     .flex_none()
                     .gap_1()
-                    .child(
+                    .children(opens.then(|| {
                         div().debug_selector(|| "file-open".to_owned()).child(
                             Button::new(SharedString::from(format!("{id}:open")))
                                 .small()
@@ -399,8 +400,8 @@ fn card(
                                         })
                                     }
                                 }),
-                        ),
-                    )
+                        )
+                    }))
                     .child(
                         Button::new(SharedString::from(format!("{id}:save")))
                             .small()

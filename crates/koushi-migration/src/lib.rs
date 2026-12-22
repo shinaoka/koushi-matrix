@@ -70,6 +70,20 @@ pub struct MigrationElementDesktop {
     pub unavailable_reason: Option<&'static str>,
 }
 
+/// What every staging file's name starts with.
+const STAGING_PREFIX: &str = "koushi-migrated-keys-";
+
+impl ElementImport {
+    /// Two clients can run side by side, and one that starts must not delete
+    /// the file the other is about to import.
+    fn staging_prefix(self) -> &'static str {
+        match self {
+            Self::OptIn => "koushi-migrated-keys-desktop-",
+            Self::Offered => "koushi-migrated-keys-offered-",
+        }
+    }
+}
+
 /// Room keys read out of a local source and written to a staging file.
 pub struct StagedRoomKeys {
     pub path: PathBuf,
@@ -147,12 +161,15 @@ pub async fn stage_element_desktop(
         return Err(MigrationError::ImportDisabled);
     }
     let keys = element_desktop::export_room_keys(expected_user_id).await?;
-    stage(keys)
+    stage(keys, import)
 }
 
 /// A private staging file Core reads once and deletes. `tempfile` creates it
 /// with owner-only permissions.
-pub fn stage(keys: Vec<serde_json::Value>) -> Result<StagedRoomKeys, MigrationError> {
+pub fn stage(
+    keys: Vec<serde_json::Value>,
+    import: ElementImport,
+) -> Result<StagedRoomKeys, MigrationError> {
     sweep_stale_staging();
     #[derive(Serialize)]
     struct StagingFile<'a> {
@@ -166,7 +183,7 @@ pub fn stage(keys: Vec<serde_json::Value>) -> Result<StagedRoomKeys, MigrationEr
         .len() as u64;
     let keys_staged = keys.len() as u64;
     let file = tempfile::Builder::new()
-        .prefix("koushi-migrated-keys-")
+        .prefix(import.staging_prefix())
         .suffix(".json")
         .tempfile()
         .map_err(|_| MigrationError::Staging)?;
@@ -186,7 +203,7 @@ pub fn stage(keys: Vec<serde_json::Value>) -> Result<StagedRoomKeys, MigrationEr
     })
 }
 
-/// Deletes every staging file at app start. Core deletes the file it is handed
+/// Deletes every staging file of this client at app start. Core deletes the file it is handed
 /// when it consumes it *and* when it rejects the command (#1879), so this is the
 /// backstop for the one case it cannot cover: a crash or a quit between writing
 /// the file and enqueueing the command.
@@ -194,10 +211,11 @@ pub fn stage(keys: Vec<serde_json::Value>) -> Result<StagedRoomKeys, MigrationEr
 /// Runs on a thread of its own: the temp directory is shared with every other
 /// program and can hold enough entries to keep the window from opening. A file
 /// staged since this call is therefore left alone.
-pub fn sweep_stale_staging_at_startup() {
+pub fn sweep_stale_staging_at_startup(import: ElementImport) {
     let started = std::time::Instant::now();
     std::thread::spawn(move || {
-        sweep_staging_files(&std::env::temp_dir(), |age| {
+        let prefix = import.staging_prefix();
+        sweep_staging_files(&std::env::temp_dir(), prefix, |age| {
             age.is_none_or(|age| age > started.elapsed())
         });
     });
@@ -210,21 +228,22 @@ pub fn sweep_stale_staging_at_startup() {
 /// so two windows importing at once cannot delete each other's staging.
 fn sweep_stale_staging() {
     const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-    sweep_staging_files(&std::env::temp_dir(), |age| {
+    // Of either client: one that is no longer started leaves its files here.
+    sweep_staging_files(&std::env::temp_dir(), STAGING_PREFIX, |age| {
         age.is_none_or(|age| age > MAX_AGE)
     });
 }
 
 fn sweep_staging_files(
     root: &std::path::Path,
+    prefix: &str,
     mut delete: impl FnMut(Option<std::time::Duration>) -> bool,
 ) {
-    const PREFIX: &str = "koushi-migrated-keys-";
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(PREFIX) {
+        if !entry.file_name().to_string_lossy().starts_with(prefix) {
             continue;
         }
         let age = entry

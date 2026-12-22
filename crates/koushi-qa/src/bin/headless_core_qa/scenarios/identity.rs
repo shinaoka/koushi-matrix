@@ -2694,6 +2694,7 @@ fn identity_reset_observation(
         IdentityResetState::AwaitingAuth {
             request_id,
             auth_type,
+            ..
         } if *request_id == request_sequence => {
             Ok(Some(IdentityResetWait::AuthRequired(*auth_type)))
         }

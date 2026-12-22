@@ -122,7 +122,7 @@ impl Bridge {
                         Some((receiving_user(&conn.snapshot())?, conn.next_request_id()))
                     })
                     .ok_or(MigrationError::Rejected)?;
-                let staged = koushi_migration::stage(keys)?;
+                let staged = koushi_migration::stage(keys, IMPORT)?;
                 hand_over(&conn, &commands, &user, request_id, staged).await
             };
             let _ = done.send(import.await);
@@ -182,5 +182,5 @@ async fn hand_over(
 
 /// Deletes key files an import left behind when the client was stopped.
 pub fn sweep_at_startup() {
-    koushi_migration::sweep_stale_staging_at_startup();
+    koushi_migration::sweep_stale_staging_at_startup(IMPORT);
 }

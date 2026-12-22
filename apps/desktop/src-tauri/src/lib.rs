@@ -1311,7 +1311,9 @@ pub fn run() {
             let data_dir = app_data_dir().unwrap_or_else(|_| PathBuf::from("koushi-desktop-data"));
             let _ = cleanup_legacy_plaintext_thumbnail_dirs(&data_dir);
             let _ = cleanup_legacy_media_downloads(&data_dir);
-            koushi_migration::sweep_stale_staging_at_startup();
+            koushi_migration::sweep_stale_staging_at_startup(
+                koushi_migration::ElementImport::OptIn,
+            );
             let mcp_data_dir = data_dir.clone();
             // Enter Tauri's tokio runtime so `executor::spawn` (tokio::task::spawn)
             // can find a runtime handle from this non-tokio-worker thread.
