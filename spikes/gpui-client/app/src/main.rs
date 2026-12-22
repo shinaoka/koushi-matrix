@@ -29,7 +29,7 @@ fn main() {
     let (bridge, events) = Bridge::start(data_dir).unwrap_or_else(|_| fail("could not start Core"));
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             koushi_gpui_client::shortcuts::init(cx);

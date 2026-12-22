@@ -3,7 +3,8 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _,
+        WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         spinner::Spinner,
@@ -29,7 +30,6 @@ use crate::{
     i18n,
     media::MediaCache,
     panels::Panel,
-    room_dialogs::RoomInfo,
     row::RowEvent,
     session::SessionView,
     settings::{SettingsDialog, apply_theme, zoom_in, zoom_out, zoom_reset},
@@ -83,6 +83,8 @@ pub struct KoushiApp {
     panel: Option<(Panel, AnyView)>,
     /// The thread the panel replaced is still closing in Core.
     panel_pending: bool,
+    /// Composer hints of the room and the thread.
+    placeholders: [SharedString; 2],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -161,6 +163,7 @@ impl KoushiApp {
             last_thread: None,
             panel: None,
             panel_pending: false,
+            placeholders: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -277,6 +280,7 @@ impl KoushiApp {
             self.revealed_generation = Some(*generation);
             window.push_notification("That message could not be opened", cx);
         }
+        self.sync_placeholders(window, cx);
         let title = match self.active_room(cx) {
             Some(room) => format!("{} – Koushi GPUI", room.display_label),
             None => "Koushi GPUI".to_owned(),
@@ -312,6 +316,34 @@ impl KoushiApp {
         });
     }
 
+    fn placeholder(&self, in_thread: bool, cx: &App) -> SharedString {
+        if in_thread {
+            return i18n::t("timeline.replyInThread");
+        }
+        let name = self.active_room(cx).map(|room| room.display_label.clone());
+        i18n::tf(
+            "composer.placeholder",
+            &[("roomName", &name.unwrap_or_default())],
+        )
+    }
+
+    /// The room's name and the language arrive, and change, after the pane.
+    fn sync_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let texts = [self.placeholder(false, cx), self.placeholder(true, cx)];
+        if self.placeholders == texts {
+            return;
+        }
+        for (pane, text) in [&self.room, &self.thread].into_iter().zip(&texts) {
+            if let Some(pane) = pane {
+                let input = pane.composer.read(cx).input_state().clone();
+                input.update(cx, |input, cx| {
+                    input.set_placeholder(text.clone(), window, cx)
+                });
+            }
+        }
+        self.placeholders = texts;
+    }
+
     /// `previous` keeps its composer when only the anchor in the room changed.
     fn open_pane(
         &self,
@@ -323,11 +355,7 @@ impl KoushiApp {
         let (store, media) = (self.store.clone(), self.media.clone());
         let in_thread = matches!(key.kind, TimelineKind::Thread { .. });
         let timeline = cx.new(|cx| TimelineView::new(store.clone(), media, key.clone(), cx));
-        let placeholder = if in_thread {
-            "Reply in thread"
-        } else {
-            "Message"
-        };
+        let placeholder = self.placeholder(in_thread, cx);
         let same_room =
             |pane: &Pane, cx: &App| pane.timeline.read(cx).key().room_id() == key.room_id();
         let composer = match previous.filter(|pane| same_room(pane, cx)) {
@@ -339,8 +367,7 @@ impl KoushiApp {
                     }
                     _ => key,
                 };
-                let composer =
-                    cx.new(|cx| Composer::new(store, target, placeholder.into(), window, cx));
+                let composer = cx.new(|cx| Composer::new(store, target, placeholder, window, cx));
                 composer.update(cx, |composer, cx| composer.focus(window, cx));
                 composer
             }
@@ -405,7 +432,11 @@ impl KoushiApp {
             }
         });
         let dismiss = cx.subscribe(&composer, |this, _, _: &DismissRequested, cx| {
-            this.close_thread(cx)
+            if this.panel.is_some() {
+                this.close_panel(cx);
+            } else {
+                this.close_thread(cx);
+            }
         });
         Pane {
             timeline,
@@ -463,6 +494,8 @@ impl KoushiApp {
         let view = panel.build(self.store.clone(), window, cx);
         self.panel_pending = self.thread_shown(cx);
         self.panel = Some((panel, view));
+        // The panel may cover the composer that has the keyboard.
+        window.blur(cx);
         cx.notify();
     }
 
@@ -823,20 +856,59 @@ impl KoushiApp {
                     .ghost()
                     .small()
                     .icon(IconName::Search)
-                    .tooltip("Search")
+                    .tooltip(i18n::t("panel.search"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.sidebar.update(cx, |s, cx| s.open_search(window, cx));
                     })),
             )
-            .child(
-                Button::new("room-info")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Info)
-                    .tooltip("Room details")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        RoomInfo::open(this.store.clone(), room_id.clone(), window, cx);
-                    })),
+            .children(
+                [
+                    (
+                        "room-threads",
+                        "icons/message-square-text.svg",
+                        Panel::Threads {
+                            room_id: room_id.clone(),
+                        },
+                    ),
+                    (
+                        "room-pinned",
+                        "icons/pin.svg",
+                        Panel::Pinned {
+                            room_id: room_id.clone(),
+                        },
+                    ),
+                    (
+                        "room-files",
+                        "icons/paperclip.svg",
+                        Panel::Files {
+                            room_id: room_id.clone(),
+                        },
+                    ),
+                    (
+                        "room-people",
+                        "icons/users.svg",
+                        Panel::People {
+                            room_id: room_id.clone(),
+                        },
+                    ),
+                    ("room-info", "icons/info.svg", Panel::RoomInfo { room_id }),
+                ]
+                .map(|(id, icon, panel)| {
+                    let shown = self.panel.as_ref().is_some_and(|(open, _)| *open == panel);
+                    Button::new(id)
+                        .ghost()
+                        .small()
+                        .icon(Icon::empty().path(icon))
+                        .tooltip(panel.title())
+                        .selected(shown)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if shown {
+                                this.close_panel(cx);
+                            } else {
+                                this.open_panel(panel.clone(), window, cx);
+                            }
+                        }))
+                }),
             )
     }
 
@@ -862,7 +934,7 @@ impl KoushiApp {
                         Button::new("retry-thread")
                             .small()
                             .outline()
-                            .label("Try again")
+                            .label(i18n::t("activity.retryResolution"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_thread(
                                     room_id.clone(),
@@ -910,7 +982,7 @@ impl KoushiApp {
                     .min_w_0()
                     .truncate()
                     .font_semibold()
-                    .child("Thread"),
+                    .child(i18n::t("panel.thread")),
             )
             .child(
                 Button::new("close-thread")
@@ -985,7 +1057,7 @@ impl Render for KoushiApp {
         let (main, thread) = match (&self.room, thread) {
             (_, Some(thread)) if !beside => (thread, None),
             (Some(room), thread) => (pane(self.room_header(cx), room), thread),
-            (None, thread) => (empty_pane(cx).child("Select a conversation"), thread),
+            (None, thread) => (empty_pane(cx).child(i18n::t("room.noRoomSelected")), thread),
         };
         h_flex()
             .size_full()

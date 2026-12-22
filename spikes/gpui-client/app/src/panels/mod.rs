@@ -7,23 +7,69 @@
 
 use gpui_kit::*;
 
-use crate::{shortcuts::Target, store::Store};
+mod people;
+mod room_info;
+mod ui;
+
+use crate::{i18n::t, shortcuts::Target, store::Store};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Panel {}
+pub enum Panel {
+    RoomInfo { room_id: String },
+    People { room_id: String },
+    Member { room_id: String, user_id: String },
+    Pinned { room_id: String },
+    Files { room_id: String },
+    Threads { room_id: String },
+    Activity,
+    Saved,
+    ScheduledSends,
+}
 
 impl Panel {
     /// The room the panel belongs to; `None` for account-wide ones.
     pub fn room_id(&self) -> Option<&str> {
-        match *self {}
+        match self {
+            Panel::RoomInfo { room_id }
+            | Panel::People { room_id }
+            | Panel::Member { room_id, .. }
+            | Panel::Pinned { room_id }
+            | Panel::Files { room_id }
+            | Panel::Threads { room_id } => Some(room_id),
+            Panel::Activity | Panel::Saved | Panel::ScheduledSends => None,
+        }
     }
 
     pub fn title(&self) -> SharedString {
-        match *self {}
+        match self {
+            Panel::RoomInfo { .. } => t("room.roomInfo"),
+            Panel::People { .. } | Panel::Member { .. } => t("room.people"),
+            Panel::Pinned { .. } => t("timeline.pinnedMessages"),
+            Panel::Files { .. } => t("files.title"),
+            Panel::Threads { .. } => t("threads.title"),
+            Panel::Activity => t("workspace.activity"),
+            Panel::Saved => t("savedMessages.title"),
+            Panel::ScheduledSends => t("scheduled.title"),
+        }
     }
 
-    pub fn build(&self, _store: Entity<Store>, _window: &mut Window, _cx: &mut App) -> AnyView {
-        match *self {}
+    pub fn build(&self, store: Entity<Store>, window: &mut Window, cx: &mut App) -> AnyView {
+        let _ = (&store, &window);
+        match self {
+            Panel::RoomInfo { room_id } => {
+                cx.new(|cx| room_info::RoomInfoPanel::new(store, room_id.clone(), window, cx))
+                    .into()
+            }
+            _ => cx.new(|_| Stub).into(),
+        }
+    }
+}
+
+struct Stub;
+
+impl Render for Stub {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().p_3().child("…")
     }
 }
 
