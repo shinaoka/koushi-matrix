@@ -514,6 +514,17 @@ impl fmt::Debug for ContactSecurityRequest {
     clippy::large_enum_variant,
     reason = "public protocol enum: boxing its largest variant changes every producer and consumer across crates (follow-up)"
 )]
+/// A step in asking the user where the recovery key is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveryKeyQuestionStep {
+    /// Say in state whether a question is due. The first check starts the count.
+    Check,
+    /// The user has the key.
+    Answered,
+    /// The key is new, so all questions are ahead again.
+    StartOver,
+}
+
 /// What to do with the recovery key kept on this computer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KeptRecoveryKeyOperation {
@@ -715,6 +726,11 @@ pub enum AccountCommand {
     KeptRecoveryKey {
         request_id: RequestId,
         operation: KeptRecoveryKeyOperation,
+    },
+    /// The client decides when to check; without it nobody is asked.
+    RecoveryKeyQuestion {
+        request_id: RequestId,
+        step: RecoveryKeyQuestionStep,
     },
     ProbeLocalEncryptionHealth {
         request_id: RequestId,
@@ -1119,6 +1135,11 @@ impl fmt::Debug for AccountCommand {
                 .debug_struct("KeptRecoveryKey")
                 .field("request_id", request_id)
                 .field("operation", operation)
+                .finish(),
+            Self::RecoveryKeyQuestion { request_id, step } => formatter
+                .debug_struct("RecoveryKeyQuestion")
+                .field("request_id", request_id)
+                .field("step", step)
                 .finish(),
             Self::ProbeLocalEncryptionHealth { request_id } => formatter
                 .debug_struct("ProbeLocalEncryptionHealth")

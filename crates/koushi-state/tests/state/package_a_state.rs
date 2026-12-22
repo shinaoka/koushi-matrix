@@ -75,6 +75,7 @@ fn package_a_substates_start_secret_free_and_idle() {
             secure_backup_setup: SecureBackupSetupState::Idle,
             passphrase_change: SecureBackupPassphraseChangeState::Idle,
             kept_recovery_key: KeptRecoveryKeyState::Unknown,
+            recovery_key_question: None,
         }
     ));
     assert_eq!(state.account_management_url, None);

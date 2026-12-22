@@ -28,6 +28,7 @@ const NAVIGATION_INFO: &[u8] = b"koushi-desktop:navigation";
 const ROOM_PREFERENCES_INFO: &[u8] = b"koushi-desktop:room-preferences";
 const ROOM_ACTIVITY_INFO: &[u8] = b"koushi-desktop:room-activity";
 const OWN_SESSION_CHECK_INFO: &[u8] = b"koushi-desktop:own-session-check";
+const RECOVERY_KEY_QUESTION_INFO: &[u8] = b"koushi-desktop:recovery-key-question";
 const ACCOUNT_SETTINGS_INFO: &[u8] = b"koushi-desktop:account-settings";
 const READ_STATE_OUTBOX_INFO: &[u8] = b"koushi-desktop:read-state-outbox";
 const SEARCH_PROGRESS_INFO: &[u8] = b"koushi-desktop:search-progress";
@@ -702,6 +703,23 @@ impl fmt::Debug for OwnSessionCheckKey {
     }
 }
 
+/// When the user is next asked where the recovery key is.
+pub struct RecoveryKeyQuestionKey {
+    key: Zeroizing<[u8; LOCAL_UNLOCK_SECRET_LEN]>,
+}
+
+impl RecoveryKeyQuestionKey {
+    pub fn as_bytes(&self) -> &[u8; LOCAL_UNLOCK_SECRET_LEN] {
+        &self.key
+    }
+}
+
+impl fmt::Debug for RecoveryKeyQuestionKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RecoveryKeyQuestionKey(..)")
+    }
+}
+
 pub struct ReadStateOutboxKey {
     key: Zeroizing<[u8; LOCAL_UNLOCK_SECRET_LEN]>,
 }
@@ -960,6 +978,14 @@ impl LocalUnlockSecret {
         RoomActivityKey {
             key: self
                 .derive_key(ROOM_ACTIVITY_INFO)
+                .expect("32-byte HKDF output length is valid"),
+        }
+    }
+
+    pub fn derive_recovery_key_question_key(&self) -> RecoveryKeyQuestionKey {
+        RecoveryKeyQuestionKey {
+            key: self
+                .derive_key(RECOVERY_KEY_QUESTION_INFO)
                 .expect("32-byte HKDF output length is valid"),
         }
     }

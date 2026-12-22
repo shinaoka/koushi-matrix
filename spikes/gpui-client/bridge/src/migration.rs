@@ -64,9 +64,13 @@ impl Bridge {
     /// keys. Looks at no other app's data, so the system asks nothing.
     pub fn element_desktop_found(&self) -> oneshot::Receiver<bool> {
         let (done, found) = oneshot::channel();
-        let look = !self.local_only;
+        // Settled without a thread, so that tests stay deterministic.
+        if self.local_only {
+            let _ = done.send(false);
+            return found;
+        }
         self.runtime.spawn_blocking(move || {
-            let _ = done.send(look && koushi_migration::can_import_element_desktop(IMPORT));
+            let _ = done.send(koushi_migration::can_import_element_desktop(IMPORT));
         });
         found
     }
@@ -75,16 +79,16 @@ impl Bridge {
     /// Element and opens it again: ask the user first.
     pub fn import_element_desktop(&self) -> oneshot::Receiver<Result<Staged, MigrationError>> {
         let (done, result) = oneshot::channel();
+        if self.local_only {
+            let _ = done.send(Err(MigrationError::ImportDisabled));
+            return result;
+        }
         // The export takes up to minutes, and a connection kept alive would
         // hold up the shutdown of Core.
         let conn = Arc::downgrade(&self.conn);
         let commands = self.commands.clone();
-        let local_only = self.local_only;
         self.spawn(async move {
             let import = async {
-                if local_only {
-                    return Err(MigrationError::ImportDisabled);
-                }
                 // The account is settled first: Element must not be restarted
                 // for a session that cannot take the keys.
                 let (user, request_id) = conn

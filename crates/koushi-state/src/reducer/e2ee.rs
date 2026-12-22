@@ -90,6 +90,24 @@ pub(crate) fn handle_gate_sas_presented(
     vec![AppEffect::EmitUiEvent(UiEvent::SessionChanged)]
 }
 
+pub(crate) fn handle_recovery_key_question_changed(
+    state: &mut AppState,
+    user_id: &str,
+    due: Option<u8>,
+) -> Vec<AppEffect> {
+    let keys = &mut state.e2ee_trust.key_management;
+    if state
+        .session
+        .account_info()
+        .is_none_or(|info| info.user_id != user_id)
+        || keys.recovery_key_question == due
+    {
+        return Vec::new();
+    }
+    keys.recovery_key_question = due;
+    vec![AppEffect::EmitUiEvent(UiEvent::E2eeTrustChanged)]
+}
+
 pub(crate) fn handle_kept_recovery_key_changed(
     state: &mut AppState,
     user_id: &str,

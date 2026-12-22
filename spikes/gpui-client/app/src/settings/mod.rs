@@ -5,7 +5,7 @@
 mod account;
 mod appearance;
 mod delivery;
-mod encryption;
+pub(crate) mod encryption;
 mod gif;
 mod help;
 mod history;

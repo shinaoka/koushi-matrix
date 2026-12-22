@@ -7388,9 +7388,7 @@ fn is_verification_gate_command(command: &CoreCommand, session: &SessionState) -
                 SessionState::AwaitingVerification { .. }
                     | SessionState::AwaitingBootstrapConfirmation { .. }
             ),
-            Operation::Inspect
-            | Operation::RecoverAndKeep { .. }
-            | Operation::RecoverWithKept => {
+            Operation::Inspect | Operation::RecoverAndKeep { .. } | Operation::RecoverWithKept => {
                 matches!(session, SessionState::AwaitingVerification { .. })
             }
         };
@@ -7804,6 +7802,7 @@ fn account_command_projected_action(command: &AccountCommand) -> Option<AppActio
         | AccountCommand::RetryCurrentDeviceTrustDiscovery { .. }
         // The actor says what the store holds, and submits a recovery itself.
         | AccountCommand::KeptRecoveryKey { .. }
+        | AccountCommand::RecoveryKeyQuestion { .. }
         // The actor validates the revealed key and settles the save outcome.
         | AccountCommand::SaveSecureBackupRecoveryKey { .. }
         // The actor clears the persisted delivery marker before the reveal

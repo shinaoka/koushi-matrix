@@ -16,10 +16,10 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::command::KeptRecoveryKeyOperation,
+    protocol::command::{KeptRecoveryKeyOperation, RecoveryKeyQuestionStep},
     state::{
         AppState, RecoveryKeyDeliveryState, SecureBackupPassphraseChangeState,
-        SecureBackupSetupState,
+        SecureBackupSetupState, SessionState,
     },
 };
 
@@ -370,6 +370,12 @@ impl Render for RecoveryKeyView {
                         this.store.update(cx, |store, _| {
                             let request = store.bridge().kept_recovery_key(keep);
                             store.watch(request, t("gate.keepKeyHere"));
+                            // Before the first session there is no count yet.
+                            if matches!(store.state().session, SessionState::Ready(_)) {
+                                store
+                                    .bridge()
+                                    .recovery_key_question(RecoveryKeyQuestionStep::StartOver);
+                            }
                         });
                         cx.emit(KeySaved(request_id));
                         cx.notify();

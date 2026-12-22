@@ -21,6 +21,7 @@ pub(crate) mod notification_delivery;
 mod own_session_check;
 mod read_state;
 mod recovery_key;
+mod recovery_key_question;
 mod room_activity;
 mod room_preferences;
 mod scheduled_sends;

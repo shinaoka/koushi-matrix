@@ -4242,6 +4242,9 @@ impl AccountActor {
                 ))
                 .await;
             }
+            AccountCommand::RecoveryKeyQuestion { request_id, step } => {
+                Box::pin(self.handle_recovery_key_question(request_id, step)).await;
+            }
             AccountCommand::KeptRecoveryKey {
                 request_id,
                 operation,

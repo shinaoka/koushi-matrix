@@ -2797,6 +2797,70 @@ fn a_reset_and_its_key_import_are_admitted_only_at_the_gate_of_an_existing_ident
 }
 
 #[test]
+fn a_kept_recovery_key_is_used_at_the_gate_and_kept_while_it_is_revealed() {
+    use koushi_protocol::command::{KeptRecoveryKeyOperation as Kept, RecoveryKeyQuestionStep};
+    let request_id = RequestId {
+        connection_id: RuntimeConnectionId(1),
+        sequence: 81,
+    };
+    let info = SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@me:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+    };
+    let gate = koushi_state::VerificationGateState {
+        methods: vec![],
+        account_kind: koushi_state::VerificationAccountKind::ExistingIdentity,
+        failure: None,
+        backed_up_keys: None,
+    };
+    let verifying = SessionState::AwaitingVerification {
+        info: info.clone(),
+        gate: gate.clone(),
+    };
+    let revealed = SessionState::AwaitingBootstrapConfirmation {
+        info,
+        gate,
+        flow_id: 1,
+    };
+    let request = koushi_state::RecoveryRequest {
+        secret: koushi_state::AuthSecret::new("synthetic key"),
+    };
+    for (operation, while_verifying, while_revealed) in [
+        (Kept::Inspect, true, false),
+        (Kept::RecoverAndKeep { request }, true, false),
+        (Kept::RecoverWithKept, true, false),
+        (
+            Kept::KeepRevealed {
+                reveal_request_id: 1,
+            },
+            false,
+            true,
+        ),
+        (Kept::Forget, true, true),
+    ] {
+        let command = CoreCommand::Account(AccountCommand::KeptRecoveryKey {
+            request_id,
+            operation,
+        });
+        assert!(!format!("{command:?}").contains("synthetic key"));
+        assert_eq!(
+            [&verifying, &revealed, &SessionState::SignedOut]
+                .map(|session| is_verification_gate_command(&command, session)),
+            [while_verifying, while_revealed, false],
+            "{command:?}"
+        );
+    }
+    // Nobody is asked before there is a session.
+    let question = CoreCommand::Account(AccountCommand::RecoveryKeyQuestion {
+        request_id,
+        step: RecoveryKeyQuestionStep::Check,
+    });
+    assert!(!is_verification_gate_command(&question, &verifying));
+}
+
+#[test]
 fn device_cleanup_is_not_admitted_while_verification_owns_the_gate() {
     let command = CoreCommand::Account(AccountCommand::StartDeviceCleanup {
         request_id: RequestId {

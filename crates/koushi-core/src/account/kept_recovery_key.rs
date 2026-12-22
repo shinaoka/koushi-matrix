@@ -63,7 +63,17 @@ impl AccountActor {
                     return;
                 };
                 let action = keep(store, user_id, key).await;
+                let failed = matches!(
+                    action,
+                    AppAction::KeptRecoveryKeyChanged {
+                        state: KeptRecoveryKeyState::Failed,
+                        ..
+                    }
+                );
                 self.send_actions(vec![action]).await;
+                if failed {
+                    self.emit_failure(request_id, CoreFailure::StoreUnavailable);
+                }
             }
             KeptRecoveryKeyOperation::Forget => {
                 let owner = user_id.clone();

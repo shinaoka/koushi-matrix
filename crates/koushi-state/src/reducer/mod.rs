@@ -249,6 +249,9 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             e2ee::handle_e2ee_recovery_submitted(state, flow_id, request)
         }
         AppAction::E2eeRecoverySucceeded => e2ee::handle_e2ee_recovery_succeeded(state),
+        AppAction::RecoveryKeyQuestionChanged { user_id, due } => {
+            e2ee::handle_recovery_key_question_changed(state, &user_id, due)
+        }
         AppAction::KeptRecoveryKeyChanged {
             user_id,
             state: kept,

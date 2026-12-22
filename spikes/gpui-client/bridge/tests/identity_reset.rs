@@ -390,6 +390,10 @@ fn a_kept_key_signs_in_again_until_it_is_removed() {
         matches!(state.session, SessionState::Ready(_))
     });
 
+    use koushi_gpui_bridge::protocol::command::RecoveryKeyQuestionStep as Question;
+    // Recorded without a failure, which would end the test; nothing is due.
+    client.bridge.recovery_key_question(Question::Check);
+    client.bridge.recovery_key_question(Question::Answered);
     client.bridge.kept_recovery_key(Kept::Forget);
     client.until("removed", |_, state| {
         kept(state) == KeptRecoveryKeyState::NotKept

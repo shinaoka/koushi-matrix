@@ -785,6 +785,10 @@ pub enum AppAction {
         request: RecoveryRequest,
     },
     E2eeRecoverySucceeded,
+    RecoveryKeyQuestionChanged {
+        user_id: String,
+        due: Option<u8>,
+    },
     KeptRecoveryKeyChanged {
         user_id: String,
         state: crate::state::KeptRecoveryKeyState,

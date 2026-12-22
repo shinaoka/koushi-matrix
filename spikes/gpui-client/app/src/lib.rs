@@ -18,6 +18,7 @@ pub mod format;
 pub mod i18n;
 pub mod image_viewer;
 pub mod invites_view;
+pub mod key_question;
 #[cfg(not(feature = "local-qa"))]
 pub mod keychain;
 pub mod math;

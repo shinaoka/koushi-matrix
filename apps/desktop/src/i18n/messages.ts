@@ -1893,6 +1893,12 @@ export type MessageId =
   | "settings.keptKeyRemoveTitle"
   | "settings.keptKeyRemoveBody"
   | "settings.signOutKeepKey"
+  | "keyQuestion.title"
+  | "keyQuestion.copy"
+  | "keyQuestion.yes"
+  | "keyQuestion.no"
+  | "keyQuestion.later"
+  | "keyQuestion.count"
   | "gate.startOverTitle"
   | "gate.startOverCopy"
   | "gate.startOverKeys"
@@ -4787,6 +4793,12 @@ const en: Catalog = {
   "settings.keptKeyRemoveTitle": "Remove the recovery key from this computer?",
   "settings.keptKeyRemoveBody": "The key itself keeps working. Make sure that you have it somewhere else: Koushi cannot show it again.",
   "settings.signOutKeepKey": "Leave the recovery key on this computer",
+  "keyQuestion.title": "Do you still know where your recovery key is?",
+  "keyQuestion.copy": "You need it to read past messages if this computer breaks or is lost. A copy kept only on this computer does not help then.",
+  "keyQuestion.yes": "Yes, I have it",
+  "keyQuestion.no": "No, make a new one…",
+  "keyQuestion.later": "Later",
+  "keyQuestion.count": "Asked once a week, {number} of {total}",
   "gate.startOverTitle": "Set up encryption from the beginning",
   "gate.startOverCopy": "Koushi makes a new recovery key for this account. Past encrypted messages may become unreadable, and your other devices must be verified again. Your rooms and people stay.",
   "gate.startOverKeys": "Keys to past messages saved on the server: {count}. They will be deleted. Do you really want to start over?",
@@ -7564,6 +7576,12 @@ const ja: Catalog = {
   "settings.keptKeyRemoveTitle": "このパソコンからリカバリーキーを削除しますか？",
   "settings.keptKeyRemoveBody": "キーそのものは引き続き使えます。ほかの場所に保存してあることを確認してください。Koushi でもう一度表示することはできません。",
   "settings.signOutKeepKey": "リカバリーキーをこのパソコンに残す",
+  "keyQuestion.title": "リカバリーキーの場所は分かりますか？",
+  "keyQuestion.copy": "このパソコンが壊れたりなくなったりしたとき、過去のメッセージを読むために必要です。このパソコンだけに保存していると、そのとき使えません。",
+  "keyQuestion.yes": "はい、分かります",
+  "keyQuestion.no": "分からないので新しく作る…",
+  "keyQuestion.later": "あとで",
+  "keyQuestion.count": "週に 1 回の確認（{number}/{total}）",
   "gate.startOverTitle": "暗号化を最初から設定し直す",
   "gate.startOverCopy": "このアカウントの新しいリカバリーキーを Koushi で作ります。過去の暗号化メッセージは読めなくなることがあり、ほかの端末は確認し直しになります。ルームや連絡先はそのまま残ります。",
   "gate.startOverKeys": "このアカウントには、過去のメッセージの鍵が {count} 件保存されています。続けると削除されます。本当に作り直しますか？",

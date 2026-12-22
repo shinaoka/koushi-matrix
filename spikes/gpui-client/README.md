@@ -52,6 +52,7 @@ To operate the real window, build with `--features driver` and use
 |---|---|
 | `KOUSHI_GPUI_PICK` | Files the next file picker returns, separated by `:` (driver builds). |
 | `KOUSHI_GPUI_ELEMENT` | Shows the sign-in screens as if Element Desktop were installed (driver builds). |
+| `KOUSHI_GPUI_KEY_QUESTION` | Asks where the recovery key is at once (driver builds). |
 | `KOUSHI_GPUI_SAVE` | Folder a new recovery key is saved to without asking (driver builds). |
 | `KOUSHI_GPUI_STRETCH=1` | Every text a third longer, to find layouts that only fit one language. |
 | `KOUSHI_QA_HISTORY_EXPORT_DIR` | Folder a history export is written to without asking. |
@@ -68,6 +69,7 @@ macOS shows notification banners only for an application bundle:
   (macOS), an identity reset, and a new key, all from the sign-in screens.
   The recovery key can stay in the system's credential store (on by default);
   user name and password fields tell macOS what they are, for AutoFill.
+  Once a week, four times, the client asks whether the key is still at hand.
 - Space rail, room list, invitations, activity, saved messages, explore,
   search, spaces with members and settings, room creation and management.
 - Timeline: bounded window over long rooms, formatted text, code, maths,

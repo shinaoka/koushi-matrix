@@ -679,6 +679,11 @@ stateDiagram-v2
   gate as well (`ImportMigratedRoomKeys`), so they are in the local store
   before the reset and enter the new backup. They do not verify the device: the
   session stays in `AwaitingVerification`.
+- **Recovery key question** (`RecoveryKeyQuestion`, `recovery_key_question`):
+  a client that sends `Check` is told when to ask the user where the recovery
+  key is: four times, each a week after the last answer (at first, after the
+  first check of this session). `StartOver` follows a new key. The count is an
+  account-scoped encrypted record. A client that never checks never asks.
 - **Kept recovery key** (`KeptRecoveryKey`, `KeptRecoveryKeyState`): `Unknown`
   until a client sends `Inspect`, then `NotKept`, `Kept` or `Failed` (the store
   did not answer). `KeepRevealed` is admitted while the key is revealed, before

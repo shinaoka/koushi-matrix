@@ -646,25 +646,12 @@ impl Render for EncryptionPage {
                                         .small()
                                         .label(t("settings.createNewRecoveryKey"))
                                         .disabled(backup_busy)
-                                        .on_click(cx.listener(|_, _, window, cx| {
-                                            let page = cx.entity();
-                                            ui::confirm(
-                                                window,
-                                                cx,
-                                                t("gate.secureBackupResetRecoveryKeyTitle"),
-                                                t("gate.secureBackupResetRecoveryKeyWarning"),
-                                                t("gate.secureBackupResetRecoveryKeyConfirm"),
-                                                move |window, cx| {
-                                                    page.update(cx, |this, cx| {
-                                                        this.setup_backup(
-                                                            SecureBackupSetupIntent::ResetRecoveryKey { confirmed: true },
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    })
-                                                },
-                                            );
-                                        })),
+                                        .on_click({
+                                            let store = self.store.clone();
+                                            move |_, window, cx| {
+                                                make_new_key(&store, |_, _| {}, window, cx)
+                                            }
+                                        }),
                                 ),
                             )
                         },
@@ -800,6 +787,36 @@ impl Render for EncryptionPage {
         );
         page
     }
+}
+
+/// Replaces the recovery key once the user agrees; this page then shows it.
+pub(crate) fn make_new_key(
+    store: &Entity<Store>,
+    agreed: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let store = store.clone();
+    ui::confirm(
+        window,
+        cx,
+        t("gate.secureBackupResetRecoveryKeyTitle"),
+        t("gate.secureBackupResetRecoveryKeyWarning"),
+        t("gate.secureBackupResetRecoveryKeyConfirm"),
+        move |window, cx| {
+            ui::send(&store, cx, t("gate.secureBackupSetup"), |request_id| {
+                CoreCommand::Account(AccountCommand::BootstrapSecureBackup {
+                    request_id,
+                    request: SecureBackupSetupRequest {
+                        passphrase: None,
+                        recovery_key_destination_requested: false,
+                        intent: SecureBackupSetupIntent::ResetRecoveryKey { confirmed: true },
+                    },
+                })
+            });
+            agreed(window, cx);
+        },
+    );
 }
 
 /// Whether this computer keeps the recovery key, and the way to remove it.

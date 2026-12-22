@@ -37,6 +37,7 @@ pub(crate) use profile::download_avatar_thumbnail;
 #[cfg(test)]
 mod profile_tests;
 mod recovery_backup;
+mod recovery_key_question;
 mod routing;
 mod runtime_children;
 mod saved_messages;

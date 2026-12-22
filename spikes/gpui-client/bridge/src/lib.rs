@@ -209,6 +209,15 @@ impl Bridge {
         })
     }
 
+    pub fn recovery_key_question(
+        &self,
+        step: koushi_protocol::command::RecoveryKeyQuestionStep,
+    ) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Account(AccountCommand::RecoveryKeyQuestion { request_id, step })
+        })
+    }
+
     /// `recover` and `recover_backup`, keeping the key if it is the right one.
     pub fn recover_and_keep(&self, secret: String) -> RequestId {
         self.kept_recovery_key(

@@ -33,6 +33,7 @@ use crate::{
     avatar,
     composer::{Composer, ComposerEvent, DismissRequested, Format},
     i18n,
+    key_question::KeyQuestion,
     media::MediaCache,
     panels::{Panel, activity::ActivityView, ui::Close},
     rail,
@@ -95,6 +96,7 @@ pub struct KoushiApp {
     store: Entity<Store>,
     media: Entity<MediaCache>,
     session: Entity<SessionView>,
+    key_question: Entity<KeyQuestion>,
     sidebar: Entity<Sidebar>,
     room: Option<Pane>,
     thread: Option<Pane>,
@@ -135,6 +137,7 @@ impl KoushiApp {
     ) -> Self {
         let media = cx.new(|_| MediaCache::new(store.clone()));
         let session = cx.new(|cx| SessionView::new(store.clone(), login, window, cx));
+        let key_question = cx.new(|cx| KeyQuestion::new(store.clone(), cx));
         let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
         cx.set_global(Target {
             window: window.window_handle(),
@@ -196,6 +199,7 @@ impl KoushiApp {
             store,
             media,
             session,
+            key_question,
             sidebar,
             room: None,
             thread: None,
@@ -1825,7 +1829,14 @@ impl Render for KoushiApp {
                         ),
                 )
             })
-            .child(main)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.key_question.clone())
+                    .child(div().flex().w_full().flex_1().min_h_0().child(main)),
+            )
             .children(thread.map(|thread| {
                 div()
                     .flex()
