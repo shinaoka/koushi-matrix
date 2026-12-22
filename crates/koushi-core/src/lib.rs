@@ -70,6 +70,7 @@ pub mod sync;
 pub mod sync_test_support;
 #[cfg(any(test, feature = "test-hooks"))]
 mod test_isolation;
+pub mod text_preview;
 pub mod threads_list;
 mod time;
 pub mod timeline;

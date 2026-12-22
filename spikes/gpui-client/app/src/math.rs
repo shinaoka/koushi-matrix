@@ -98,13 +98,14 @@ fn typeset(uri: &str) -> Option<Formula> {
         embed_glyphs: true,
         ..SvgOptions::default()
     };
-    let inner = catch_unwind(AssertUnwindSafe(|| render_to_svg(&list, &options))).ok()?;
+    let drawn = catch_unwind(AssertUnwindSafe(|| render_to_svg(&list, &options))).ok()?;
+    // Its own frame counts in points, which are larger than pixels.
+    let inner = drawn.split_once('>')?.1.strip_suffix("</svg>")?;
     let (width, height) = (list.width * em, 2. * half * em);
+    let (w, h) = (width * PIXELS, height * PIXELS);
+    let top = (list.height - middle - half) * em * PIXELS;
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}"><svg y="{}" overflow="visible">{inner}</svg></svg>"#,
-        width * PIXELS,
-        height * PIXELS,
-        (half + middle - list.height) * em * PIXELS,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 {top} {w} {h}">{inner}</svg>"#,
     );
     Some(Formula {
         uri: uri.to_owned(),
@@ -182,7 +183,9 @@ fn picture(tex: &str, display: bool, size: f32, colour: u32) -> Option<String> {
     Some(if display {
         format!("<p>{image}</p>")
     } else {
-        image
+        // The text view gives a bare picture, or one that starts a paragraph,
+        // a line of its own; the joiner is invisible.
+        format!("<span>\u{2060}{image}</span>")
     })
 }
 
@@ -247,8 +250,11 @@ mod tests {
     fn formulas_become_pictures_and_faults_stay_text() {
         let html = r#"a <span data-mx-maths="x^2 &lt; 3"><code>x^2 &lt; 3</code></span> b"#;
         let out = formulas(html, 14., 0x112233);
-        assert!(out.starts_with(r#"a <img src="koushi-tex:i:14:112233:x^2 &lt; 3""#));
-        assert!(out.ends_with("> b"), "{out}");
+        assert!(out.contains(r#"<img src="koushi-tex:i:14:112233:x^2 &lt; 3""#));
+        assert!(
+            out.starts_with("a <span>") && out.ends_with("</span> b"),
+            "{out}"
+        );
         assert!(formulas(r#"<div data-mx-maths="x">x</div>"#, 14., 0).starts_with("<p><img"));
 
         for tex in [
@@ -265,6 +271,17 @@ mod tests {
         assert_eq!(formulas(&long, 14., 0), long);
         let deep = format!(r#"<span data-mx-maths="{}">x</span>"#, "{".repeat(1000));
         assert_eq!(formulas(&deep, 14., 0), deep);
+    }
+
+    /// The picture is as large as the text it stands in expects.
+    #[core::prelude::v1::test]
+    fn the_whole_formula_is_inside_its_picture() {
+        let formula = typeset(&uri(r"E=mc^2", false, 16., 0)).unwrap();
+        let svg = std::str::from_utf8(&formula.svg.bytes).unwrap();
+        assert_eq!(svg.matches("<svg").count(), 1);
+        assert!(!svg.contains("pt\""), "sizes are in pixels");
+        let frame = format!(r#"width="{}""#, formula.width * PIXELS);
+        assert!(svg.contains(&frame), "{}", &svg[..200]);
     }
 
     #[core::prelude::v1::test]

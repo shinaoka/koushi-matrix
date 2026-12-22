@@ -1,5 +1,6 @@
 //! Commands that hand Core a file the user chose: room key export and import,
-//! and the optional "save to file" of a recovery key. Core takes the path from
+//! the optional "save to file" of a recovery key, and the folder of a history
+//! export. Core takes the path from
 //! its native-artifact registry exactly once; the bridge never reads or writes
 //! the file, and the passphrase only lives inside the command.
 
@@ -7,7 +8,8 @@ use std::path::PathBuf;
 
 use koushi_core::NativeArtifactKind;
 use koushi_protocol::{
-    AccountCommand, CoreCommand, RequestId, RoomKeyExportRequest, RoomKeyImportRequest,
+    AccountCommand, CoreCommand, HistoryExportRequest, RequestId, RoomKeyExportRequest,
+    RoomKeyImportRequest,
 };
 use koushi_state::AuthSecret;
 
@@ -74,6 +76,21 @@ impl Bridge {
                 CoreCommand::Account(AccountCommand::SaveSecureBackupRecoveryKey {
                     request_id,
                     reveal_request_id,
+                })
+            },
+        )
+    }
+
+    /// Exports message history into a new folder inside `directory`, or
+    /// resumes the export that is there. The files are not encrypted.
+    pub fn export_history(&self, directory: PathBuf, request: HistoryExportRequest) -> RequestId {
+        self.send_with_file(
+            NativeArtifactKind::HistoryExportDirectory,
+            directory,
+            |request_id| {
+                CoreCommand::Account(AccountCommand::ExportHistory {
+                    request_id,
+                    request,
                 })
             },
         )
