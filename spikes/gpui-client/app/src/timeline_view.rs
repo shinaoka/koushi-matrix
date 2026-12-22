@@ -12,7 +12,7 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{
         CoreCommand, PaginationDirection, PaginationState, TimelineBottomArrival, TimelineCommand,
-        TimelineItem, TimelineItemId, TimelineKey, TimelineViewportObservation,
+        TimelineItem, TimelineItemId, TimelineKey, TimelineKind, TimelineViewportObservation,
     },
     timeline::{ListOp, TimelineModel},
 };
@@ -25,7 +25,7 @@ use crate::{
 
 /// Rows left before the edge of the loaded window when the next page is asked for.
 const PREFETCH_ROWS: usize = 15;
-const VIEWPORT_REPORT_DELAY: Duration = Duration::from_millis(150);
+const VIEWPORT_REPORT_DELAY: Duration = Duration::from_millis(100);
 
 pub struct TimelineView {
     store: Entity<Store>,
@@ -39,6 +39,7 @@ pub struct TimelineView {
     last_report: Option<TimelineViewportObservation>,
     report: Option<Task<()>>,
     highlighted: Option<String>,
+    follows_tail: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -89,6 +90,7 @@ impl TimelineView {
             last_report: None,
             report: None,
             highlighted: None,
+            follows_tail: true,
             _subscriptions: subscriptions,
         };
         this.replay(cx);
@@ -112,12 +114,10 @@ impl TimelineView {
         let Some(ix) = self.model.position(event_id) else {
             return false;
         };
-        self.list.set_follow_mode(FollowMode::Normal);
         self.list.scroll_to(ListOffset {
             item_ix: ix.saturating_sub(2),
             offset_in_item: px(0.),
         });
-        self.list.set_follow_mode(FollowMode::Tail);
         self.highlighted = Some(event_id.to_owned());
         cx.notify();
         true
@@ -142,6 +142,9 @@ impl TimelineView {
     }
 
     fn mirror(&mut self, ops: Vec<ListOp>, cx: &mut Context<Self>) {
+        if !ops.is_empty() && !self.follows_tail {
+            self.hold_position();
+        }
         for op in ops {
             match op {
                 ListOp::Reset(count) => self.list.reset(count),
@@ -149,12 +152,54 @@ impl TimelineView {
                 ListOp::Remeasure(range) => self.list.remeasure_items(range),
             }
         }
+        self.sync_follow_mode();
+        let first = self.list.logical_scroll_top().item_ix;
+        self.visible = first..first + self.visible.len();
         if self.model.needs_replay {
             self.model.needs_replay = false;
             self.replay(cx);
         }
         self.schedule_report(cx);
         cx.notify();
+    }
+
+    /// The end of the window is not the end of the room while newer rows are
+    /// left out, so rows appended there must not pull the reader down.
+    fn sync_follow_mode(&mut self) {
+        let follow = self.model.at_live_end();
+        if follow == self.follows_tail {
+            return;
+        }
+        self.follows_tail = follow;
+        let top = self.list.logical_scroll_top();
+        self.list.set_follow_mode(if follow {
+            FollowMode::Tail
+        } else {
+            FollowMode::Normal
+        });
+        // Turning the mode on also starts following; go back to where we were.
+        if top.item_ix < self.model.items.len() {
+            self.list.scroll_to(top);
+        }
+    }
+
+    /// A list resting at its end has no position of its own and would stay at
+    /// the end; pin it to the first row on screen instead.
+    fn hold_position(&self) {
+        if self.list.logical_scroll_top().item_ix < self.list.item_count() {
+            return;
+        }
+        let top = self.list.viewport_bounds().top();
+        let first = (0..self.list.item_count()).find_map(|ix| {
+            let bounds = self.list.bounds_for_item(ix)?;
+            (bounds.bottom() > top).then_some((ix, bounds))
+        });
+        if let Some((item_ix, bounds)) = first {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: (top - bounds.top()).max(px(0.)),
+            });
+        }
     }
 
     fn after_layout(&mut self, cx: &mut Context<Self>) {
@@ -168,7 +213,9 @@ impl TimelineView {
             self.model.back = PaginationState::Paginating;
             bridge.paginate(self.model.key.clone(), PaginationDirection::Backward);
         }
-        if !self.model.at_live_end()
+        // A room window moves with the viewport reports; only a focused timeline
+        // is paged forward.
+        if matches!(self.model.key.kind, TimelineKind::Focused { .. })
             && self.visible.end + PREFETCH_ROWS > self.model.items.len()
             && self.model.forward == PaginationState::Idle
         {
@@ -181,9 +228,17 @@ impl TimelineView {
     /// Tells Core which rows are on screen, once the list settles. Core derives
     /// read receipts and the display window from it.
     fn schedule_report(&mut self, cx: &mut Context<Self>) {
+        // Not restarted by later changes: Core moves its window by these reports,
+        // so they must keep coming during a long scroll.
+        if self.report.is_some() {
+            return;
+        }
         self.report = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(VIEWPORT_REPORT_DELAY).await;
-            let _ = this.update(cx, |this, cx| this.report_viewport(cx));
+            let _ = this.update(cx, |this, cx| {
+                this.report = None;
+                this.report_viewport(cx);
+            });
         }));
     }
 
@@ -271,10 +326,7 @@ impl TimelineView {
         let props = row::RowProps {
             item: item.clone(),
             previous: previous.cloned(),
-            in_thread: matches!(
-                self.model.key.kind,
-                koushi_gpui_bridge::protocol::TimelineKind::Thread { .. }
-            ),
+            in_thread: matches!(self.model.key.kind, TimelineKind::Thread { .. }),
             highlighted,
             unread_divider,
             view: cx.entity(),

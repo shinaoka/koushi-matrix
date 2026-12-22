@@ -1,7 +1,7 @@
 //! Applies Core timeline events to an item list and reports each change as an
 //! operation on a self-measuring virtual list.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use koushi_protocol::{
     PaginationDirection, PaginationState, TimelineDiff, TimelineEvent, TimelineGeneration,
@@ -58,10 +58,14 @@ impl TimelineModel {
                 ..
             } if *key == self.key => {
                 self.generation = Some(*generation);
-                self.loaded = true;
                 self.needs_replay = false;
-                self.items.clone_from(items);
-                vec![ListOp::Reset(self.items.len())]
+                let first = !std::mem::replace(&mut self.loaded, true);
+                let old = std::mem::replace(&mut self.items, items.clone());
+                if first {
+                    vec![ListOp::Reset(self.items.len())]
+                } else {
+                    reconcile(&old, &self.items)
+                }
             }
             TimelineEvent::ItemsUpdated {
                 key,
@@ -69,17 +73,9 @@ impl TimelineModel {
                 diffs,
                 ..
             } if *key == self.key && self.generation == Some(*generation) => {
-                let mut ops = Vec::with_capacity(diffs.len());
-                for diff in diffs {
-                    match self.apply_diff(diff) {
-                        Some(op) => ops.extend(op),
-                        None => {
-                            self.needs_replay = true;
-                            break;
-                        }
-                    }
-                }
-                ops
+                let old = self.items.clone();
+                self.needs_replay |= !diffs.iter().all(|diff| self.apply_diff(diff));
+                reconcile(&old, &self.items)
             }
             TimelineEvent::PaginationStateChanged {
                 key,
@@ -138,60 +134,152 @@ impl TimelineModel {
         )
     }
 
-    /// `None` when the diff does not fit the current list.
-    fn apply_diff(&mut self, diff: &TimelineDiff) -> Option<Option<ListOp>> {
+    /// False when the diff does not fit the current list.
+    fn apply_diff(&mut self, diff: &TimelineDiff) -> bool {
         let len = self.items.len();
-        let insert = |at: usize| {
-            Some(ListOp::Splice {
-                old: at..at,
-                new: 1,
-            })
-        };
-        Some(match diff {
-            TimelineDiff::PushFront { item } => {
-                self.items.insert(0, item.clone());
-                insert(0)
-            }
-            TimelineDiff::PushBack { item } => {
-                self.items.push(item.clone());
-                insert(len)
-            }
-            TimelineDiff::Insert { index, item } => {
-                if *index > len {
-                    return None;
-                }
+        match diff {
+            TimelineDiff::PushFront { item } => self.items.insert(0, item.clone()),
+            TimelineDiff::PushBack { item } => self.items.push(item.clone()),
+            TimelineDiff::Insert { index, item } if *index <= len => {
                 self.items.insert(*index, item.clone());
-                insert(*index)
             }
-            TimelineDiff::Set { index, item } => {
-                *self.items.get_mut(*index)? = item.clone();
-                Some(ListOp::Remeasure(*index..*index + 1))
-            }
-            TimelineDiff::Remove { index } => {
-                if *index >= len {
-                    return None;
-                }
+            TimelineDiff::Set { index, item } if *index < len => self.items[*index] = item.clone(),
+            TimelineDiff::Remove { index } if *index < len => {
                 self.items.remove(*index);
-                Some(ListOp::Splice {
-                    old: *index..*index + 1,
-                    new: 0,
-                })
             }
-            TimelineDiff::Truncate { length } => {
-                self.items.truncate(*length);
-                (*length < len).then_some(ListOp::Splice {
-                    old: *length..len,
-                    new: 0,
-                })
+            TimelineDiff::Insert { .. }
+            | TimelineDiff::Set { .. }
+            | TimelineDiff::Remove { .. } => {
+                return false;
             }
-            TimelineDiff::Clear => {
-                self.items.clear();
-                Some(ListOp::Reset(0))
+            TimelineDiff::Truncate { length } => self.items.truncate(*length),
+            TimelineDiff::Clear => self.items.clear(),
+            TimelineDiff::Reset { items } => self.items.clone_from(items),
+        }
+        true
+    }
+}
+
+/// The list operations that turn `old` into `new` while keeping every row that
+/// is in both. Core moves its bounded window by removing and inserting rows that
+/// stay, so replaying its diffs on the list would lose the row being read.
+fn reconcile(old: &[TimelineItem], new: &[TimelineItem]) -> Vec<ListOp> {
+    let positions: HashMap<&TimelineItemId, usize> = new
+        .iter()
+        .enumerate()
+        .map(|(ix, item)| (&item.id, ix))
+        .collect();
+    let common: Vec<(usize, usize)> = old
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, item)| positions.get(&item.id).map(|new_ix| (ix, *new_ix)))
+        .collect();
+    let kept = longest_increasing(&common);
+    let mut ops = Vec::new();
+    // From the back, so that indices of earlier rows stay valid.
+    let (mut old_end, mut new_end) = (old.len(), new.len());
+    let starts = kept
+        .iter()
+        .rev()
+        .map(|&(o, n)| (o + 1, n + 1))
+        .chain([(0, 0)]);
+    for (old_start, new_start) in starts {
+        if old_start != old_end || new_start != new_end {
+            ops.push(ListOp::Splice {
+                old: old_start..old_end,
+                new: new_end - new_start,
+            });
+        }
+        (old_end, new_end) = (old_start.saturating_sub(1), new_start.saturating_sub(1));
+    }
+    ops.extend(
+        kept.iter()
+            .filter(|&&(o, n)| old[o] != new[n])
+            .map(|&(_, n)| ListOp::Remeasure(n..n + 1)),
+    );
+    ops
+}
+
+/// The longest subsequence of `pairs` (ascending in the first element) that is
+/// also strictly ascending in the second.
+fn longest_increasing(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    // `tails[k]` ends the best run of length k + 1 seen so far.
+    let mut tails: Vec<usize> = Vec::new();
+    let mut previous = vec![None; pairs.len()];
+    for (ix, &(_, value)) in pairs.iter().enumerate() {
+        let at = tails.partition_point(|&tail| pairs[tail].1 < value);
+        previous[ix] = at.checked_sub(1).map(|at| tails[at]);
+        if at == tails.len() {
+            tails.push(ix);
+        } else {
+            tails[at] = ix;
+        }
+    }
+    let mut run = Vec::with_capacity(tails.len());
+    let mut next = tails.last().copied();
+    while let Some(ix) = next {
+        run.push(pairs[ix]);
+        next = previous[ix];
+    }
+    run.reverse();
+    run
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(ids: &[u32]) -> Vec<TimelineItem> {
+        ids.iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": TimelineItemId::Event { event_id: format!("$event-{id}") },
+                    "sender": null, "body": null, "timestamp_ms": null, "in_reply_to_event_id": null,
+                }))
+                .unwrap()
+            })
+            .collect()
+    }
+
+    /// Replays the operations on a list of row identities, as a virtual list
+    /// that keeps measured rows would.
+    fn check(old: &[u32], new: &[u32]) -> usize {
+        let mut list: Vec<Option<u32>> = old.iter().copied().map(Some).collect();
+        for op in reconcile(&rows(old), &rows(new)) {
+            match op {
+                ListOp::Splice { old, new } => {
+                    list.splice(old, std::iter::repeat_n(None, new));
+                }
+                ListOp::Reset(_) | ListOp::Remeasure(_) => panic!("unexpected {op:?}"),
             }
-            TimelineDiff::Reset { items } => {
-                self.items.clone_from(items);
-                Some(ListOp::Reset(items.len()))
-            }
-        })
+        }
+        assert_eq!(list.len(), new.len(), "{old:?} -> {new:?}");
+        for (row, id) in list.iter().zip(new) {
+            assert!(
+                row.is_none_or(|row| row == *id),
+                "{old:?} -> {new:?}: {list:?}"
+            );
+        }
+        list.iter().flatten().count()
+    }
+
+    #[test]
+    fn rows_present_before_and_after_are_kept() {
+        assert_eq!(check(&[], &[1, 2]), 0);
+        assert_eq!(check(&[1, 2], &[]), 0);
+        assert_eq!(check(&[1, 2, 3], &[1, 2, 3, 4]), 3);
+        // A window that slides back behind a day divider that keeps its place.
+        assert_eq!(check(&[0, 5, 6, 7, 8], &[0, 3, 4, 5, 6]), 3);
+        assert_eq!(check(&[1, 2, 3, 4], &[1, 9, 3, 8, 4]), 3);
+        // A moved row cannot be kept, the others can.
+        assert_eq!(check(&[1, 2, 3, 4], &[4, 1, 2, 3]), 3);
+    }
+
+    #[test]
+    fn a_changed_row_is_measured_again() {
+        let old = rows(&[1, 2]);
+        let mut new = old.clone();
+        new[1].is_edited = true;
+        assert_eq!(reconcile(&old, &new), [ListOp::Remeasure(1..2)]);
     }
 }
