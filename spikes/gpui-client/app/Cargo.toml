@@ -18,6 +18,12 @@ jiff = "1"
 # The ICU release GPUI already uses.
 icu_datetime = "2.4"
 icu_locale_core = "2.4"
+# Draws PDF pages in safe Rust, with the 14 standard fonts built in.
+hayro = "0.10"
+# The releases GPUI and hayro already use.
+fontdb = "0.24"
+image = { version = "0.25", default-features = false }
+smallvec = "1"
 # TeX without JavaScript: KaTeX's syntax, metrics and fonts in Rust.
 ratex-layout = { version = "0.1.16", default-features = false }
 ratex-parser = { version = "0.1.16", default-features = false }

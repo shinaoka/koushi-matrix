@@ -77,6 +77,12 @@ pub fn set_locale(settings: &LocaleSettings) -> bool {
         .and_then(|tag| LANGUAGES.iter().position(|own| tag == own.tag))
         .unwrap_or(0);
     let pseudo = locale == CatalogLocale::Pseudo;
+    // The kit's own few words, such as the months of a calendar.
+    gpui_kit::component::set_locale(match LANGUAGES[index].tag {
+        "zh-Hans" => "zh-CN",
+        "zh-Hant" => "zh-HK",
+        tag => tag,
+    });
     let changed = PSEUDO.swap(pseudo, Ordering::Relaxed) != pseudo;
     ACTIVE.swap(index, Ordering::Relaxed) != index || changed
 }

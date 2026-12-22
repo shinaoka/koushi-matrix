@@ -73,7 +73,8 @@ macOS shows notification banners only for an application bundle:
 - Space rail, room list, invitations, activity, saved messages, explore,
   search, spaces with members and settings, room creation and management.
 - Timeline: bounded window over long rooms, formatted text, code, maths,
-  images, files, reactions, quotes, edits, deletion, pins, threads, retry.
+  images, files, reactions, quotes, edits, deletion, pins, threads, retry, a
+  jump to a date. PDFs show their first page and open in a viewer (`hayro`).
 - Composer: rich text and Markdown, IME-safe Enter, drafts through Core,
   mentions, emoji, stickers, GIFs, captions, scheduled messages.
 - Notifications, sounds and the Dock badge, all counted by Core with the same
@@ -85,6 +86,10 @@ macOS shows notification banners only for an application bundle:
 
 ## Limits
 
+- Audio and video open in another application; the shipping client plays them
+  in the timeline.
+- PDFs are drawn in the client's own process, on a thread with limits on time,
+  size and pixels but none on memory.
 - The browser can only return to a bundled application
   (`scripts/bundle-macos.sh`), and the bundle is signed for one machine only.
 - Automatic checks never touch the real keychain or another server; both have
@@ -99,7 +104,8 @@ macOS shows notification banners only for an application bundle:
 
 - Rows measure themselves; the app needs no heights. Rows outside the overdraw
   count as zero height, so one scroll step longer than the overdraw skips them
-  all: keep the overdraw larger than any real step.
+  all: keep the overdraw larger than any real step. Give the list a uniform
+  height estimate as well, or its scrollbar cannot reach undrawn rows.
 - `ListState::bounds_for_item` knows nothing while a bottom-aligned list rests
   at its end. The view records the bounds of painted rows instead.
 - Core moves its window by removing and re-inserting rows that stay. Replaying

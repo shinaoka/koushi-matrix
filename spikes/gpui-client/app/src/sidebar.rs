@@ -15,6 +15,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+        scroll::ScrollableElement as _,
         spinner::Spinner,
         v_flex, v_virtual_list,
     },
@@ -1299,7 +1300,8 @@ impl Render for Sidebar {
                         })
                         .track_scroll(&self.scroll)
                         .pb_2(),
-                    ),
+                    )
+                    .vertical_scrollbar(&self.scroll),
             )
             .children(self.status_line(&state, cx))
     }

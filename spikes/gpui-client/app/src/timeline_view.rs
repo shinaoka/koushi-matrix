@@ -1,11 +1,21 @@
 //! A scrolling timeline (room or thread) over Core's bounded display window.
 
-use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, IconName, Sizable as _, button::Button, h_flex, spinner::Spinner, v_flex,
+        ActiveTheme as _, IconName, Sizable as _,
+        button::Button,
+        h_flex,
+        scroll::{ScrollableElement as _, ScrollbarHandle},
+        spinner::Spinner,
+        v_flex,
     },
     *,
 };
@@ -27,6 +37,9 @@ use crate::{
 
 /// Rows left before the edge of the loaded window when the next page is asked for.
 const PREFETCH_ROWS: usize = 15;
+/// The height a row counts for in the scrollbar until it is drawn. With none,
+/// the bar could not reach rows that were never on screen.
+const ROW_ESTIMATE: Pixels = px(48.);
 const VIEWPORT_REPORT_DELAY: Duration = Duration::from_millis(100);
 
 /// Names and pictures of everyone Core has a profile for, as one number: rows
@@ -47,6 +60,41 @@ fn profile_fingerprint(state: &koushi_gpui_bridge::state::AppState) -> u64 {
     hasher.finish()
 }
 
+/// The list as its scrollbar moves it. The list tells its scroll handler only
+/// about the wheel, so a move by the bar is noted here for the next frame.
+#[derive(Clone)]
+struct Scrolled {
+    list: ListState,
+    moved: Rc<Cell<bool>>,
+}
+
+impl ScrollbarHandle for Scrolled {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        ScrollbarHandle::viewport_bounds(&self.list)
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        ScrollbarHandle::offset(&self.list)
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.moved.set(true);
+        ScrollbarHandle::set_offset(&self.list, offset);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        ScrollbarHandle::content_size(&self.list)
+    }
+
+    fn start_drag(&self) {
+        ScrollbarHandle::start_drag(&self.list);
+    }
+
+    fn end_drag(&self) {
+        ScrollbarHandle::end_drag(&self.list);
+    }
+}
+
 pub struct TimelineView {
     store: Entity<Store>,
     media: Entity<MediaCache>,
@@ -56,11 +104,14 @@ pub struct TimelineView {
     /// The reader moved the list since it opened, so reaching the bottom counts
     /// as reading.
     user_scrolled: bool,
+    moved_by_bar: Rc<Cell<bool>>,
     last_report: Option<TimelineViewportObservation>,
     report: Option<Task<()>>,
     /// The last report found nothing painted yet, as in a hidden window; the
     /// next frame has to report again.
     unmeasured: bool,
+    /// The bar moved the list: which rows are near is known at the next report.
+    page_after_report: bool,
     painted: Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>,
     highlighted: Option<String>,
     pending_reveal: bool,
@@ -129,9 +180,11 @@ impl TimelineView {
             list,
             visible: 0..0,
             user_scrolled: false,
+            moved_by_bar: Rc::default(),
             last_report: None,
             report: None,
             unmeasured: false,
+            page_after_report: false,
             painted: Rc::default(),
             highlighted: None,
             pending_reveal: false,
@@ -152,6 +205,11 @@ impl TimelineView {
 
     pub fn items(&self) -> &[TimelineItem] {
         &self.model.items
+    }
+
+    /// Older messages were asked for and are not here yet.
+    pub fn loads_older(&self) -> bool {
+        self.model.back == PaginationState::Paginating
     }
 
     pub fn list(&self) -> &ListState {
@@ -296,8 +354,14 @@ impl TimelineView {
         }
         for op in ops {
             match op {
-                ListOp::Reset(count) => self.list.reset(count),
-                ListOp::Splice { old, new } => self.list.splice(old, new),
+                ListOp::Reset(count) => self.list.reset_with_uniform_height(count, ROW_ESTIMATE),
+                ListOp::Splice { old, new } => {
+                    self.list.splice(old, new);
+                    if new > 0 {
+                        // Changes the shared list; rows with a known height keep it.
+                        let _ = self.list.clone().with_uniform_item_height(ROW_ESTIMATE);
+                    }
+                }
                 ListOp::Remeasure(range) => self.list.remeasure_items(range),
             }
         }
@@ -385,6 +449,12 @@ impl TimelineView {
         if !self.model.loaded {
             return;
         }
+        self.page_near_edge(cx);
+        self.schedule_report(cx);
+    }
+
+    /// Asks Core for the next page once the reader is near an end of the rows.
+    fn page_near_edge(&mut self, cx: &mut Context<Self>) {
         let bridge = self.store.read(cx).bridge();
         if self.visible.start < PREFETCH_ROWS && self.model.back == PaginationState::Idle {
             // Marked here so one scroll gesture cannot ask twice before Core
@@ -401,7 +471,6 @@ impl TimelineView {
             self.model.forward = PaginationState::Paginating;
             bridge.paginate(self.model.key.clone(), PaginationDirection::Forward);
         }
-        self.schedule_report(cx);
     }
 
     /// Tells Core which rows are on screen, once the list settles. Core derives
@@ -437,6 +506,9 @@ impl TimelineView {
             return;
         };
         self.visible = first..last + 1;
+        if std::mem::take(&mut self.page_after_report) {
+            self.page_near_edge(cx);
+        }
         let event_id = |item: &TimelineItem| match &item.id {
             TimelineItemId::Event { event_id } => Some(event_id.clone()),
             _ => None,
@@ -587,6 +659,11 @@ impl Render for TimelineView {
         if std::mem::take(&mut self.unmeasured) {
             self.schedule_report(cx);
         }
+        if self.moved_by_bar.take() {
+            self.user_scrolled = true;
+            self.page_after_report = true;
+            self.schedule_report(cx);
+        }
         let newer = self
             .model
             .navigation
@@ -620,6 +697,10 @@ impl Render for TimelineView {
                 .size_full()
                 .py_2(),
             )
+            .vertical_scrollbar(&Scrolled {
+                list: self.list.clone(),
+                moved: self.moved_by_bar.clone(),
+            })
             .when(
                 self.model.back == PaginationState::Paginating && self.visible.start == 0,
                 |this| {

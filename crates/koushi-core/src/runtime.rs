@@ -4667,45 +4667,9 @@ impl AppActor {
                                     .await;
                                 }
                                 Box::pin(self.handle_app_effects(request_id, effects)).await;
-                                if let Some(event_id) = self
-                                    .activity_projection
-                                    .event_at_or_after(&room_id, timestamp_ms)
-                                {
-                                    // #161: jump-to-date reuses the focused-context timeline
-                                    // subscription lifecycle but renders it in the MAIN pane
-                                    // (marked by `main_timeline_anchor`), not the right panel.
-                                    let Some(account_key) = self.current_account_key() else {
-                                        self.emit(CoreEvent::OperationFailed {
-                                            request_id,
-                                            failure: CoreFailure::SessionRequired,
-                                        });
-                                        return true;
-                                    };
-                                    self.pending_focused_navigation =
-                                        Some(PendingFocusedNavigation {
-                                            projection_request_id: request_id,
-                                            key: TimelineKey {
-                                                account_key,
-                                                kind: TimelineKind::Focused {
-                                                    room_id: room_id.clone(),
-                                                    event_id: event_id.clone(),
-                                                },
-                                            },
-                                            room_id: room_id.clone(),
-                                            event_id: event_id.clone(),
-                                            allow_live_fallback: true,
-                                            generation: None,
-                                        });
-                                    let effects = Box::pin(self.reduce_app_action(
-                                        AppAction::OpenFocusedContext {
-                                            room_id: room_id.clone(),
-                                            event_id: event_id.clone(),
-                                        },
-                                    ))
-                                    .await;
-                                    Box::pin(self.handle_app_effects(request_id, effects)).await;
-                                    return true;
-                                }
+                                // The server answers, never the rows at hand: they
+                                // have gaps, and an older time would land on the
+                                // oldest row that happens to be loaded.
                                 self.pending_date_navigation_request_id = Some(request_id);
                                 let _ = Box::pin(self.account_actor.send(
                                     AccountMessage::OpenTimelineAtTimestamp {

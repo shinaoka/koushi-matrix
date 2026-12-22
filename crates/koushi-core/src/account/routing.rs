@@ -649,10 +649,14 @@ impl AccountActor {
             }
         };
 
-        let request = Self::timeline_event_by_timestamp_request(parsed_room_id, timestamp_ms);
-        let response = match session.client().send(request).await {
-            Ok(response) => response,
-            Err(_) => {
+        let found = crate::executor::timeout(
+            DATE_JUMP_TIMEOUT,
+            nearest_message(&session.client(), &parsed_room_id, timestamp_ms),
+        )
+        .await;
+        let event_id = match found {
+            Ok(Some(event_id)) => event_id.to_string(),
+            _ => {
                 self.emit_failure(
                     request_id,
                     CoreFailure::TimelineOperationFailed {
@@ -662,7 +666,6 @@ impl AccountActor {
                 return;
             }
         };
-        let event_id = response.event_id.to_string();
         // #161: jump-to-date renders the focused timeline in the MAIN pane
         // (marked by `main_timeline_anchor`), reusing the focused-context
         // subscription lifecycle; it must not open the right panel.
@@ -820,18 +823,95 @@ impl AccountActor {
             }
         }
     }
+}
 
-    fn timeline_event_by_timestamp_request(
-        room_id: matrix_sdk::ruma::OwnedRoomId,
-        timestamp_ms: u64,
-    ) -> matrix_sdk::ruma::api::client::room::get_event_by_timestamp::v1::Request {
-        use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, UInt};
+/// How long a date jump may hold the account's commands.
+const DATE_JUMP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Events looked at around the server's answer: enough to pass over the state
+/// events a room starts with.
+const DATE_JUMP_CONTEXT: u32 = 60;
 
-        matrix_sdk::ruma::api::client::room::get_event_by_timestamp::v1::Request::since(
-            room_id,
-            MilliSecondsSinceUnixEpoch(UInt::new_saturating(timestamp_ms)),
-        )
-    }
+/// The message of a room nearest to a time. The server answers with any kind of
+/// event, which may have no row in a timeline; its own answer is used only when
+/// there is no message around it.
+async fn nearest_message(
+    client: &matrix_sdk::Client,
+    room_id: &matrix_sdk::ruma::RoomId,
+    timestamp_ms: u64,
+) -> Option<matrix_sdk::ruma::OwnedEventId> {
+    use matrix_sdk::ruma::{
+        MilliSecondsSinceUnixEpoch, UInt, api::client::room::get_event_by_timestamp::v1::Request,
+    };
+
+    let at = MilliSecondsSinceUnixEpoch(UInt::new_saturating(timestamp_ms));
+    let after = client.send(Request::since(room_id.to_owned(), at)).await;
+    let before = client.send(Request::until(room_id.to_owned(), at)).await;
+    // At an end of the room only one side has an event.
+    let answer = nearest_event(
+        timestamp_ms,
+        [after, before]
+            .into_iter()
+            .flatten()
+            .map(|r| (u64::from(r.origin_server_ts.get()), r.event_id)),
+    )?;
+    let Some(room) = client.get_room(room_id) else {
+        return Some(answer);
+    };
+    let around = match room
+        .event_with_context(&answer, true, UInt::from(DATE_JUMP_CONTEXT), None)
+        .await
+    {
+        Ok(around) => around,
+        Err(_) => return Some(answer),
+    };
+    let messages = around
+        .event
+        .iter()
+        .chain(&around.events_before)
+        .chain(&around.events_after)
+        .filter(|event| is_message_row(event.raw()))
+        .filter_map(|event| {
+            let at = event.raw().get_field::<u64>("origin_server_ts").ok()??;
+            Some((at, event.event_id()?.to_owned()))
+        });
+    nearest_event(timestamp_ms, messages).or(Some(answer))
+}
+
+/// Whether an event has a row of its own in a room's timeline as a message:
+/// neither an edit, nor a reply inside a thread, nor removed.
+fn is_message_row(
+    event: &matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent>,
+) -> bool {
+    let kind = event.get_field::<String>("type").ok().flatten();
+    let content = event
+        .get_field::<serde_json::Value>("content")
+        .ok()
+        .flatten();
+    let (Some(kind), Some(content)) = (kind, content) else {
+        return false;
+    };
+    let relation = content
+        .get("m.relates_to")
+        .and_then(|relation| relation.get("rel_type"))
+        .and_then(|kind| kind.as_str());
+    matches!(
+        kind.as_str(),
+        "m.room.message"
+            | "m.room.encrypted"
+            | "m.sticker"
+            | "m.poll.start"
+            | "org.matrix.msc3381.poll.start"
+    ) && !matches!(relation, Some("m.replace" | "m.thread" | "m.reference"))
+        && content
+            .as_object()
+            .is_some_and(|content| !content.is_empty())
+}
+
+/// The event nearest to a time; the first one of two that are equally near.
+fn nearest_event<T>(timestamp_ms: u64, events: impl Iterator<Item = (u64, T)>) -> Option<T> {
+    events
+        .min_by_key(|(at, _)| at.abs_diff(timestamp_ms))
+        .map(|(_, event)| event)
 }
 
 fn classify_room_event_lookup_error(

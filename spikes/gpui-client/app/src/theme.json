@@ -51,7 +51,9 @@
         "base.yellow": "#c98a1b",
         "danger.foreground": "#ffffff",
         "selection.background": "#2d6fef40",
-        "scrollbar.background": "#00000000"
+        "scrollbar.background": "#00000000",
+        "scrollbar.thumb.background": "#00000066",
+        "scrollbar.thumb.hover.background": "#00000099"
       }
     },
     {
@@ -104,7 +106,9 @@
         "base.yellow": "#e0a53a",
         "danger.foreground": "#ffffff",
         "selection.background": "#5c8df640",
-        "scrollbar.background": "#00000000"
+        "scrollbar.background": "#00000000",
+        "scrollbar.thumb.background": "#ffffff66",
+        "scrollbar.thumb.hover.background": "#ffffff99"
       }
     }
   ]

@@ -5,7 +5,10 @@ use std::time::Duration;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use tokio::sync::oneshot;
 
-use super::{classify_room_event_lookup_error, composer_timeline_command_targets_active_session};
+use super::{
+    classify_room_event_lookup_error, composer_timeline_command_targets_active_session,
+    is_message_row, nearest_event,
+};
 use crate::account::RoomEventLookupResult;
 use crate::account::actor::AccountMessage;
 use crate::account::test_support::spawn_actor_with_dirs;
@@ -497,4 +500,41 @@ async fn export_time_timeline_residency_sample_answers_the_resident_set() {
             .unwrap(),
         Some(crate::timeline::TimelineResidencyDiagnostics::default())
     );
+}
+
+#[test]
+fn a_date_jump_takes_the_nearest_event_on_either_side() {
+    let nearest = |events: &[(u64, &'static str)]| nearest_event(100, events.iter().copied());
+    assert_eq!(nearest(&[(130, "after"), (90, "before")]), Some("before"));
+    assert_eq!(nearest(&[(105, "after"), (90, "before")]), Some("after"));
+    // At the end of the room only one side has an event.
+    assert_eq!(nearest(&[(3, "last")]), Some("last"));
+    assert_eq!(nearest(&[]), None);
+}
+
+#[test]
+fn a_date_jump_lands_on_messages_that_have_a_row() {
+    let is_row = |kind: &str, content: serde_json::Value| {
+        let event = serde_json::json!({ "type": kind, "content": content });
+        is_message_row(&serde_json::from_value(event).expect("raw event"))
+    };
+    let text = serde_json::json!({ "msgtype": "m.text", "body": "Hello" });
+    assert!(is_row("m.room.message", text.clone()));
+    assert!(is_row(
+        "m.room.encrypted",
+        serde_json::json!({ "algorithm": "a" })
+    ));
+    assert!(!is_row(
+        "m.room.power_levels",
+        serde_json::json!({ "ban": 50 })
+    ));
+    assert!(!is_row("m.reaction", text));
+    // Removed.
+    assert!(!is_row("m.room.message", serde_json::json!({})));
+    for relation in ["m.replace", "m.thread"] {
+        let content = serde_json::json!({
+            "body": "Hello", "m.relates_to": { "rel_type": relation, "event_id": "$e" },
+        });
+        assert!(!is_row("m.room.message", content));
+    }
 }

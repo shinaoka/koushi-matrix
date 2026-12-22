@@ -14,6 +14,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
         spinner::Spinner,
         v_flex, v_virtual_list,
     },
@@ -669,19 +670,25 @@ impl Render for Explore {
                     })
                     .when(has_rooms, |this| {
                         this.child(
-                            div().flex_1().min_h_0().w_full().child(
-                                v_virtual_list(
-                                    cx.entity(),
-                                    "directory-list",
-                                    sizes,
-                                    move |this, range, _, cx| {
-                                        range
-                                            .map(|at| this.result_row(at, &rows, cx))
-                                            .collect::<Vec<_>>()
-                                    },
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .child(
+                                    v_virtual_list(
+                                        cx.entity(),
+                                        "directory-list",
+                                        sizes,
+                                        move |this, range, _, cx| {
+                                            range
+                                                .map(|at| this.result_row(at, &rows, cx))
+                                                .collect::<Vec<_>>()
+                                        },
+                                    )
+                                    .track_scroll(&self.scroll),
                                 )
-                                .track_scroll(&self.scroll),
-                            ),
+                                .vertical_scrollbar(&self.scroll),
                         )
                     })
                     .when_some(next, |this, token| {

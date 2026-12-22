@@ -386,3 +386,35 @@ fn a_revealed_event_inside_a_closed_run_opens_the_run(cx: &mut TestAppContext) {
         "the target stayed folded"
     );
 }
+
+#[gpui_kit::test]
+fn the_scrollbar_moves_the_timeline_and_loads_older_messages(cx: &mut TestAppContext) {
+    use gpui_kit::component::{Theme, scroll::ScrollbarMode};
+    let (h, vcx) = open(cx, "scrollbar", 0..200);
+    // Shown all the time, as on a Mac with a mouse.
+    vcx.update(|_, cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    h.redraw(vcx);
+    assert!(!vcx.read(|cx| h.view.read(cx).loads_older()));
+
+    // The thumb is at the lower right end of the list; drag it to the top.
+    let at = |y: f32| gpui_kit::point(px(790.), px(y));
+    let none = gpui_kit::Modifiers::default();
+    let left = gpui_kit::MouseButton::Left;
+    vcx.simulate_mouse_move(at(580.), None, none);
+    h.redraw(vcx);
+    vcx.simulate_mouse_down(at(580.), left, none);
+    for y in [500., 300., 100., 1.] {
+        vcx.simulate_mouse_move(at(y), left, none);
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        h.redraw(vcx);
+    }
+    vcx.simulate_mouse_up(at(1.), left, none);
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    h.redraw(vcx);
+
+    let (after, _) = h.first_visible(vcx);
+    assert_eq!(after, "$event-00000");
+    assert!(vcx.read(|cx| h.view.read(cx).loads_older()));
+}

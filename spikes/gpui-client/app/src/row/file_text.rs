@@ -23,13 +23,29 @@ const OTHER: &[&str] = &[
     "ogg", "opus", "mp4", "m4v", "mov", "mkv", "webm", "avi",
 ];
 
+fn extension(filename: &str) -> Option<String> {
+    filename
+        .rsplit_once('.')
+        .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+}
+
+/// Whether the shipped card would call this file a PDF, by the same rule.
+pub(crate) fn is_pdf(filename: &str, mimetype: Option<&str>) -> bool {
+    match extension(filename).as_deref() {
+        Some("pdf") => true,
+        Some(known) if TEXT.contains(&known) || OTHER.contains(&known) => false,
+        _ => mimetype.is_some_and(|mime| {
+            let mime = mime.split(';').next().unwrap_or("").trim();
+            mime.eq_ignore_ascii_case("application/pdf")
+        }),
+    }
+}
+
 /// Whether the shipped card would call this file text: its extension decides,
 /// and the MIME type only when the extension is not one it knows.
 fn is_text(filename: &str, mimetype: Option<&str>) -> bool {
-    let extension = filename
-        .rsplit_once('.')
-        .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
-        .map(|(_, ext)| ext.to_ascii_lowercase());
+    let extension = extension(filename);
     if let Some(extension) = extension.as_deref() {
         if TEXT.contains(&extension) {
             return true;
@@ -83,6 +99,15 @@ mod tests {
         assert!(!is_text("photo.png", Some("text/plain")));
         assert!(!is_text("archive", Some("application/zip")));
         assert!(!is_text(".hidden", None));
+    }
+
+    #[test]
+    fn a_pdf_is_told_by_the_same_rule() {
+        assert!(is_pdf("Plan.PDF", None));
+        assert!(is_pdf("plan", Some("application/pdf")));
+        assert!(!is_pdf("plan.txt", Some("application/pdf")));
+        assert!(!is_pdf("plan.docx", Some("application/pdf")));
+        assert!(!is_pdf("plan", None));
     }
 
     #[test]

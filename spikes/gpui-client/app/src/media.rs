@@ -13,7 +13,11 @@ use koushi_gpui_bridge::{
     documents::{MAX_TEXT_PREVIEW_BYTES, read_text_preview},
 };
 
-use crate::{row::file_text, store::Store};
+use crate::{
+    pdf::{self, PdfFailure},
+    row::file_text,
+    store::Store,
+};
 
 /// Attachments kept ready beyond the ones on screen.
 const CAPACITY: usize = 64;
@@ -24,6 +28,10 @@ const DECODED_CAPACITY: usize = 48;
 const OPENED_KEPT: usize = 4;
 /// Text previews kept; one is dropped as the card that showed it scrolls far away.
 const TEXTS_KEPT: usize = 24;
+/// First pages of PDFs kept, by the same rule.
+const PDFS_KEPT: usize = 24;
+/// The box a first page is shown in, in points, as in the shipped client.
+pub const PDF_THUMBNAIL: (f32, f32) = (160., 200.);
 
 /// A copy of `source` in a fresh directory under the real file name.
 fn named_copy(source: &std::path::Path, filename: &str) -> Option<std::path::PathBuf> {
@@ -53,6 +61,18 @@ pub enum TextState {
     Loading,
     Ready(Arc<str>),
     Failed,
+}
+
+/// What a PDF card shows under its name.
+#[derive(Clone)]
+pub enum PdfState {
+    Loading,
+    Ready {
+        page: pdf::Page,
+        /// In points.
+        size: (f32, f32),
+    },
+    Failed(PdfFailure),
 }
 
 #[derive(Clone)]
@@ -170,6 +190,12 @@ pub struct MediaCache {
     /// The first lines of text attachments, least recently drawn first;
     /// `None` for a file that is not shown as text.
     texts: Vec<(String, Option<Arc<str>>)>,
+    /// First pages of PDFs, least recently drawn first.
+    pdfs: Vec<(String, PdfState)>,
+    /// One is drawn at a time, whichever visible card asks first.
+    drawing_pdf: bool,
+    /// Gives the pictures of `pdfs` back when this goes.
+    release: Option<Subscription>,
 }
 
 impl MediaCache {
@@ -185,6 +211,9 @@ impl MediaCache {
             copies: Vec::new(),
             no_thumbnail: HashSet::new(),
             texts: Vec::new(),
+            pdfs: Vec::new(),
+            drawing_pdf: false,
+            release: None,
         }
     }
 
@@ -377,6 +406,74 @@ impl MediaCache {
                 lines.map_or(TextState::Failed, TextState::Ready)
             }
         }
+    }
+
+    /// The first page of a PDF, fetching and drawing it when its card is drawn.
+    pub fn pdf_preview(
+        &mut self,
+        room_id: &str,
+        event_id: &str,
+        cx: &mut Context<Self>,
+    ) -> PdfState {
+        if let Some(ix) = self.pdfs.iter().position(|(id, _)| id == event_id) {
+            let entry = self.pdfs.remove(ix);
+            let state = entry.1.clone();
+            self.pdfs.push(entry);
+            return state;
+        }
+        let path = match self.get(room_id, event_id, Variant::Original, cx) {
+            MediaState::Loading => return PdfState::Loading,
+            MediaState::Failed => return PdfState::Failed(PdfFailure::Unreadable),
+            MediaState::Ready(path) => path,
+        };
+        // The end of the current one redraws the cards, and the next one asks.
+        if std::mem::replace(&mut self.drawing_pdf, true) {
+            return PdfState::Loading;
+        }
+        self.release.get_or_insert_with(|| {
+            cx.on_release(|this, cx| {
+                for (_, state) in this.pdfs.drain(..) {
+                    if let PdfState::Ready { page, .. } = state {
+                        cx.drop_image(page.image, None);
+                    }
+                }
+            })
+        });
+        let file = self
+            .entries
+            .iter()
+            .find(|e| e.key.0 == event_id && e.key.1 == Variant::Original)
+            .and_then(|e| e._file.clone());
+        let drawn = cx.background_spawn(async move {
+            let document = pdf::Document::open(&path)?;
+            // Until here the file must stay on disk.
+            drop(file);
+            let (w, h) = document.pages[0];
+            let scale = (PDF_THUMBNAIL.0 / w).min(PDF_THUMBNAIL.1 / h);
+            let size = (w * scale, h * scale);
+            // Twice as fine, for a dense screen.
+            let page = document.draw(0, size.0 * 2.)?;
+            Ok((page, size))
+        });
+        let event_id = event_id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let state = match drawn.await {
+                Ok((page, size)) => PdfState::Ready { page, size },
+                Err(failure) => PdfState::Failed(failure),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.drawing_pdf = false;
+                if this.pdfs.len() >= PDFS_KEPT
+                    && let (_, PdfState::Ready { page, .. }) = this.pdfs.remove(0)
+                {
+                    cx.drop_image(page.image, None);
+                }
+                this.pdfs.push((event_id, state));
+                cx.notify();
+            });
+        })
+        .detach();
+        PdfState::Loading
     }
 
     /// Forgets a failure so the next `get` asks Core again.

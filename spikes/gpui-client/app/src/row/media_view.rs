@@ -16,7 +16,9 @@ use super::{Env, RowEvent, file_text};
 use crate::{
     i18n::{t, tf},
     image_viewer,
-    media::{MediaState, SaveState, TextState, Variant},
+    media::{MediaState, PdfState, SaveState, TextState, Variant},
+    pdf::{self, PdfFailure},
+    pdf_viewer,
 };
 
 const MAX_W: f32 = 420.;
@@ -354,6 +356,7 @@ fn card(
                 t("timeline.mediaOpenFile")
             };
             let markdown = is_markdown(media);
+            let shows_pdf = opens_here(media);
             let view = env.view.clone();
             let thread_root = item.thread_root.clone();
             Some(
@@ -367,8 +370,17 @@ fn card(
                                 .outline()
                                 .label(open_label)
                                 .disabled(opening && !markdown)
-                                .on_click(move |_, _, cx| {
-                                    if markdown {
+                                .on_click(move |_, window, cx| {
+                                    if shows_pdf {
+                                        pdf_viewer::open(
+                                            open_cache.clone(),
+                                            open_room.clone(),
+                                            open_event.clone(),
+                                            open_name.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    } else if markdown {
                                         let event = RowEvent::OpenDocument {
                                             room_id: open_room.clone(),
                                             event_id: open_event.clone(),
@@ -406,7 +418,8 @@ fn card(
         _ => None,
     };
     let diff_button = diff_button(item, media, id, env);
-    let text_preview = text_preview(item, media, id, env, cx);
+    let preview =
+        text_preview(item, media, id, env, cx).or_else(|| pdf_preview(item, media, id, env, cx));
     let head = h_flex()
         .gap_3()
         .items_center()
@@ -456,8 +469,100 @@ fn card(
         .border_color(theme.border)
         .bg(theme.muted.opacity(0.3))
         .child(head)
-        .children(text_preview)
+        .children(preview)
         .into_any_element()
+}
+
+fn is_pdf(media: &TimelineMedia) -> bool {
+    media.kind == TimelineMediaKind::File
+        && file_text::is_pdf(&media.filename, media.mimetype.as_deref())
+}
+
+/// A PDF small enough to be shown here; a larger one opens in another
+/// application.
+fn opens_here(media: &TimelineMedia) -> bool {
+    is_pdf(media) && media.size.is_none_or(|size| size <= pdf::MAX_BYTES)
+}
+
+/// The first page of a PDF under its card, which opens the whole file.
+fn pdf_preview(
+    item: &TimelineItem,
+    media: &TimelineMedia,
+    id: &str,
+    env: &Env,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let TimelineItemId::Event { event_id } = &item.id else {
+        return None;
+    };
+    if !is_pdf(media) {
+        return None;
+    }
+    let theme = cx.theme().clone();
+    let note = |text: &str| {
+        div()
+            .debug_selector(|| "file-pdf-note".to_owned())
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(t(text))
+            .into_any_element()
+    };
+    if !opens_here(media) {
+        return Some(note("timeline.mediaPdfTooLarge"));
+    }
+    // Neither fetched nor drawn unasked: the reader opens it.
+    if media.size.is_none_or(|size| size > pdf::AUTO_MAX_BYTES) {
+        return None;
+    }
+    let room_id = env.room_id();
+    let state = env
+        .media
+        .update(cx, |cache, cx| cache.pdf_preview(&room_id, event_id, cx));
+    let (page, (w, h)) = match state {
+        PdfState::Loading => return None,
+        PdfState::Failed(PdfFailure::TooLarge) => return Some(note("timeline.mediaPdfTooLarge")),
+        PdfState::Failed(PdfFailure::Unreadable) => {
+            return Some(note("timeline.mediaPdfPreviewFailed"));
+        }
+        PdfState::Ready { page, size } => (page, size),
+    };
+    let label = tf(
+        "timeline.mediaPdfPreviewOpen",
+        &[("filename", &media.filename)],
+    );
+    let (cache, event_id, filename) = (env.media.clone(), event_id.clone(), media.filename.clone());
+    let thumbnail = div()
+        .id(SharedString::from(format!("{id}:pdf-preview")))
+        .debug_selector(|| "file-pdf".to_owned())
+        .flex_none()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(theme.border)
+        .overflow_hidden()
+        .cursor_pointer()
+        .child(img(page.image).w(px(w)).h(px(h)))
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .on_click(move |_, window, cx| {
+            pdf_viewer::open(
+                cache.clone(),
+                room_id.clone(),
+                event_id.clone(),
+                filename.clone(),
+                window,
+                cx,
+            )
+        });
+    Some(
+        v_flex()
+            .pt_1()
+            .gap_1()
+            .items_start()
+            .child(thumbnail)
+            .when(page.partial, |this| {
+                this.child(note("timeline.pdfContentPartial"))
+            })
+            .into_any_element(),
+    )
 }
 
 /// The first lines of a text file under its card; the whole text opens in the

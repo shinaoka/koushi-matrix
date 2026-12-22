@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    component::{ActiveTheme as _, Theme, ThemeMode, ThemeSet},
+    component::{ActiveTheme as _, Theme, ThemeMode, ThemeSet, scroll::ScrollbarMode},
     *,
 };
 
@@ -149,6 +149,16 @@ pub fn init(cx: &mut App) {
     };
     Theme::change(other, None, cx);
     Theme::change(mode, None, cx);
+    // As every scroll area of the system: shown while scrolling, or always
+    // where the system is set to that (a Mac with a mouse).
+    Theme::set_scrollbar_mode(
+        match (cx.should_auto_hide_scrollbars(), cfg!(windows)) {
+            (true, true) => ScrollbarMode::Hover,
+            (true, false) => ScrollbarMode::Scrolling,
+            (false, _) => ScrollbarMode::Always,
+        },
+        cx,
+    );
 }
 
 #[cfg(test)]

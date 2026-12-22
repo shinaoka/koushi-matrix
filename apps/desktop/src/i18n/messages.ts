@@ -1899,6 +1899,9 @@ export type MessageId =
   | "keyQuestion.no"
   | "keyQuestion.later"
   | "keyQuestion.count"
+  | "timeline.jumpToDate"
+  | "timeline.jumpToDateCopy"
+  | "timeline.jumpToDateGo"
   | "gate.startOverTitle"
   | "gate.startOverCopy"
   | "gate.startOverKeys"
@@ -4799,6 +4802,9 @@ const en: Catalog = {
   "keyQuestion.no": "No, make a new one…",
   "keyQuestion.later": "Later",
   "keyQuestion.count": "Asked once a week, {number} of {total}",
+  "timeline.jumpToDate": "Jump to date and time",
+  "timeline.jumpToDateCopy": "Shows the message nearest to this time.",
+  "timeline.jumpToDateGo": "Show",
   "gate.startOverTitle": "Set up encryption from the beginning",
   "gate.startOverCopy": "Koushi makes a new recovery key for this account. Past encrypted messages may become unreadable, and your other devices must be verified again. Your rooms and people stay.",
   "gate.startOverKeys": "Keys to past messages saved on the server: {count}. They will be deleted. Do you really want to start over?",
@@ -7582,6 +7588,9 @@ const ja: Catalog = {
   "keyQuestion.no": "分からないので新しく作る…",
   "keyQuestion.later": "あとで",
   "keyQuestion.count": "週に 1 回の確認（{number}/{total}）",
+  "timeline.jumpToDate": "日時へ移動",
+  "timeline.jumpToDateCopy": "この日時に一番近いメッセージを表示します。",
+  "timeline.jumpToDateGo": "表示",
   "gate.startOverTitle": "暗号化を最初から設定し直す",
   "gate.startOverCopy": "このアカウントの新しいリカバリーキーを Koushi で作ります。過去の暗号化メッセージは読めなくなることがあり、ほかの端末は確認し直しになります。ルームや連絡先はそのまま残ります。",
   "gate.startOverKeys": "このアカウントには、過去のメッセージの鍵が {count} 件保存されています。続けると削除されます。本当に作り直しますか？",

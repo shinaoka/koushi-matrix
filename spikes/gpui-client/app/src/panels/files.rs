@@ -28,6 +28,8 @@ use crate::ui::{list_row, note, problem};
 use crate::{
     i18n::t,
     media::{MediaCache, MediaState, SaveState, Variant},
+    pdf, pdf_viewer,
+    row::file_text::is_pdf,
     sidebar::dispatch,
     store::Store,
 };
@@ -196,6 +198,10 @@ impl FilesPanel {
             item.room_id.clone(),
             item.event_id.clone(),
         );
+        let pdf = (item.kind == AttachmentKind::File
+            && is_pdf(&item.filename, item.mimetype.as_deref())
+            && item.size.is_none_or(|size| size <= pdf::MAX_BYTES))
+        .then(|| (self.media.clone(), item.filename.clone()));
         let (media, save_room, save_event, name) = (
             self.media.clone(),
             item.room_id.clone(),
@@ -216,6 +222,18 @@ impl FilesPanel {
         .border_b_1()
         .border_color(theme.border)
         .on_click(move |_, window, cx| {
+            // As in the shipped panel, a file the client can show opens.
+            if let Some((media, name)) = &pdf {
+                pdf_viewer::open(
+                    media.clone(),
+                    room.clone(),
+                    event.clone(),
+                    name.clone(),
+                    window,
+                    cx,
+                );
+                return;
+            }
             jump(
                 &store,
                 room.clone(),

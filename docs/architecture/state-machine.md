@@ -3179,7 +3179,7 @@ stateDiagram-v2
   - the reducer always emits `CancelPendingMainTimelineNavigation { room_id }`.
     Core then cancels every main-pane navigation for that room that the
     reducer cannot observe: a Focused navigation awaiting its projection ACK
-    (cached date jump, `OpenAnchoredTimeline`, or a located event navigation)
+    (`OpenAnchoredTimeline`, or a located event navigation)
     closes its focused context, is dropped, and settles `Superseded` when it
     has no event-navigation owner; an event-navigation owner for the room is
     cancelled (`Superseded`); and a date jump still awaiting the server is
@@ -3266,8 +3266,11 @@ that tolerance; the observation consumer treats the edges as +-1 row.
   updates are emitted after the corresponding `ItemsUpdated` event so the GUI
   has the referenced rows before it renders or scrolls to an anchor.
 - Jump-to-date is `AppCommand::OpenTimelineAtTimestamp`. Core resolves
-  `timestamp_to_event` through the active Matrix session and then opens the
-  existing focused-context timeline. React must not call raw Matrix APIs or
+  `timestamp_to_event` through the active Matrix session, in both directions,
+  takes the message nearest to the requested time among the events around the
+  answer (a time past either end of the room gives the message at that end) and
+  then opens the existing focused-context timeline. Rows that happen to be
+  loaded never answer: they have gaps. React must not call raw Matrix APIs or
   convert dates to event ids itself.
 - The local core `timeline` QA stage proves this contract with token-only
   stdout `timeline_nav=ok`. Do not print Matrix room ids, event ids, user ids,

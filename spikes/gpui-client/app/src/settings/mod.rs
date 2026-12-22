@@ -28,7 +28,7 @@ pub(crate) mod uia;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Theme, ThemeMode, WindowExt as _, button::ButtonVariant,
-        checkbox::Checkbox, h_flex, v_flex,
+        checkbox::Checkbox, h_flex, scroll::ScrollableElement as _, v_flex,
     },
     prelude::FluentBuilder as _,
     *,
@@ -511,7 +511,7 @@ impl Render for SettingsDialog {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             // The scroll area clips what sticks out of it, and a focus ring is
             // drawn outside its control: leave room on every side.
             .pl(px(4.))

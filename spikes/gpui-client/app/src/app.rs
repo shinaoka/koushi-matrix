@@ -1493,6 +1493,15 @@ impl KoushiApp {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.run_command(Command::JumpToLatestMessage, window, cx)
             }));
+        let date_room = room_id.clone();
+        let date = Button::new("room-date")
+            .ghost()
+            .small()
+            .icon(Icon::empty().path("icons/calendar-days.svg"))
+            .tooltip(i18n::t("timeline.jumpToDate"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                crate::date_jump::open(this.store.clone(), date_room.clone(), window, cx)
+            }));
         let people = panel_button(
             "room-people",
             "icons/users.svg",
@@ -1607,6 +1616,7 @@ impl KoushiApp {
                     .gap(px(6.))
                     .items_center()
                     .child(latest)
+                    .child(date)
                     .child(people)
                     .child(files)
                     .child(threads)
