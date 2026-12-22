@@ -1246,18 +1246,17 @@ pub async fn finish_oidc_login(
             crate::SavedCryptoStorePreflight::IdentityMismatch,
         ));
     }
-    if let Some(saved_identity) = saved_identity.as_ref() {
-        if crate::login_store::compare_server_device_keys_with_saved_identity(
+    if let Some(saved_identity) = saved_identity.as_ref()
+        && crate::login_store::compare_server_device_keys_with_saved_identity(
             &client,
             saved_identity,
         )
         .await
             != crate::LocalServerDeviceKeyComparison::Match
-        {
-            return Err(PasswordLoginError::SavedCryptoStore(
-                crate::SavedCryptoStorePreflight::IdentityMismatch,
-            ));
-        }
+    {
+        return Err(PasswordLoginError::SavedCryptoStore(
+            crate::SavedCryptoStorePreflight::IdentityMismatch,
+        ));
     }
     client
         .send_queue()
