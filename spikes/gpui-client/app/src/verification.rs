@@ -9,7 +9,6 @@ use gpui_kit::{
         dialog::DialogId,
         h_flex, v_flex,
     },
-    prelude::FluentBuilder as _,
     *,
 };
 use koushi_gpui_bridge::{

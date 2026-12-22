@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{Bridge, protocol::TimelineKey};
 use koushi_gpui_client::{
-    composer::{Composer, ComposerEvent},
+    composer::{Composer, ComposerEvent, Format},
     store::Store,
 };
 
@@ -83,4 +83,113 @@ fn up_in_an_empty_composer_asks_to_edit_the_last_message(cx: &mut TestAppContext
     vcx.update(|window, cx| input(&composer, window, cx).commit_text("x", cx));
     vcx.update(|window, cx| window.press("up", cx));
     assert_eq!(asked.get(), 1, "Up with text must move the caret instead");
+}
+
+fn select_all(vcx: &mut VisualTestContext) {
+    vcx.update(|window, cx| window.press("secondary-a", cx));
+}
+
+fn mentions_in_document(composer: &Entity<Composer>, vcx: &mut VisualTestContext) -> usize {
+    use koushi_gpui_bridge::state::ComposerInline;
+    composer.read_with(vcx, |c, cx| {
+        koushi_gpui_client::composer::document::to_document(&c.input_state().read(cx).content())
+            .inlines
+            .iter()
+            .filter(|inline| matches!(inline, ComposerInline::Mention { .. }))
+            .count()
+    })
+}
+
+#[gpui_kit::test]
+fn a_format_command_is_one_undo_step(cx: &mut TestAppContext) {
+    let (composer, vcx) = open(cx);
+    vcx.update(|window, cx| input(&composer, window, cx).commit_text("hello", cx));
+    select_all(vcx);
+    vcx.update(|window, cx| {
+        composer.update(cx, |c, cx| c.format(Format::Bold, window, cx));
+    });
+    assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "**hello**");
+    // Bold puts two marks round the text; one undo takes both away.
+    vcx.update(|window, cx| window.press("secondary-z", cx));
+    assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "hello");
+}
+
+#[gpui_kit::test]
+fn formatting_across_a_mention_keeps_the_mention(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::InputContent;
+    use koushi_gpui_bridge::state::MentionTarget;
+    let (composer, vcx) = open(cx);
+    let token = koushi_gpui_client::composer::document::mention_token(&MentionTarget::User {
+        user_id: "@ann:example.invalid".into(),
+        display_label: "Ann".into(),
+    });
+    let content = InputContent::new("hi @Ann there")
+        .with_token(3..7, token)
+        .expect("a token inside the text");
+    vcx.update(|window, cx| {
+        composer.update(cx, |c, cx| {
+            c.input_state()
+                .update(cx, |input, cx| input.set_value(content, window, cx));
+        });
+    });
+    assert_eq!(mentions_in_document(&composer, vcx), 1);
+
+    // The whole line, token included.
+    select_all(vcx);
+    vcx.update(|window, cx| {
+        composer.update(cx, |c, cx| c.format(Format::Bold, window, cx));
+    });
+    assert_eq!(
+        composer.read_with(vcx, |c, cx| c.text(cx)),
+        "**hi @Ann there**"
+    );
+    assert_eq!(
+        mentions_in_document(&composer, vcx),
+        1,
+        "the mention stays a mention"
+    );
+
+    // Only the token.
+    vcx.update(|window, cx| {
+        composer.update(cx, |c, cx| {
+            c.input_state()
+                .update(cx, |input, cx| input.set_selected_range(5..9, cx));
+            c.format(Format::Italic, window, cx);
+        });
+    });
+    assert_eq!(
+        composer.read_with(vcx, |c, cx| c.text(cx)),
+        "**hi _@Ann_ there**"
+    );
+    assert_eq!(mentions_in_document(&composer, vcx), 1);
+}
+
+#[gpui_kit::test]
+fn choosing_a_shortcode_puts_the_emoji_in_the_text(cx: &mut TestAppContext) {
+    let (composer, vcx) = open(cx);
+    vcx.update(|window, cx| input(&composer, window, cx).commit_text(":tada", cx));
+    vcx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "🎉");
+    assert_eq!(
+        composer.read_with(vcx, |c, _| c.submit_attempts()),
+        0,
+        "Enter chose the suggestion instead of sending"
+    );
+}
+
+#[gpui_kit::test]
+fn the_completion_list_leaves_an_ime_composition_alone(cx: &mut TestAppContext) {
+    let (composer, vcx) = open(cx);
+    vcx.update(|window, cx| input(&composer, window, cx).compose_text(None, ":tada", None, cx));
+    assert!(composer.read_with(vcx, |c, cx| c.is_composing(cx)));
+    vcx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(
+        composer.read_with(vcx, |c, cx| c.text(cx)),
+        ":tada",
+        "Enter belongs to the IME while it composes, not to the list"
+    );
+    assert_eq!(composer.read_with(vcx, |c, _| c.submit_attempts()), 0);
+    vcx.update(|window, cx| input(&composer, window, cx).commit_text(":tada", cx));
+    vcx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "🎉");
 }

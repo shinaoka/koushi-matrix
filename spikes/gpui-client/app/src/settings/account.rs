@@ -312,7 +312,10 @@ impl Render for AccountPage {
                         ),
                     )
                     .when(self.avatar_error, |this| {
-                        this.child(crate::ui::problem(t("settings.accountManagementFailed"), cx))
+                        this.child(crate::ui::problem(
+                            t("settings.accountManagementFailed"),
+                            cx,
+                        ))
                     })
                     .child(
                         h_flex()
@@ -397,32 +400,34 @@ impl Render for AccountPage {
                 },
             )
             .child(
-                crate::ui::section(t("settings.dangerZone"), cx).gap_2().child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            Button::new("sign-out")
-                                .danger()
-                                .label(t("settings.signOut"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    confirm_sign_out(this.store.clone(), window, cx)
-                                })),
-                        )
-                        .when(
-                            capabilities.deactivate_account == CapabilityState::Enabled,
-                            |this| {
-                                this.child(
-                                    Button::new("deactivate")
-                                        .outline()
-                                        .label(t("settings.deactivateAccount"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_deactivate(window, cx)
-                                        })),
-                                )
-                            },
-                        ),
-                ),
+                crate::ui::section(t("settings.dangerZone"), cx)
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                Button::new("sign-out")
+                                    .danger()
+                                    .label(t("settings.signOut"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        confirm_sign_out(this.store.clone(), window, cx)
+                                    })),
+                            )
+                            .when(
+                                capabilities.deactivate_account == CapabilityState::Enabled,
+                                |this| {
+                                    this.child(
+                                        Button::new("deactivate")
+                                            .outline()
+                                            .label(t("settings.deactivateAccount"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_deactivate(window, cx)
+                                            })),
+                                    )
+                                },
+                            ),
+                    ),
             )
     }
 }
@@ -550,7 +555,9 @@ impl Render for DeactivateDialog {
                 &self.password,
                 working,
             ))
-            .when_some(failed, |this, text| this.child(crate::ui::problem(text, cx)))
+            .when_some(failed, |this, text| {
+                this.child(crate::ui::problem(text, cx))
+            })
             .child(
                 h_flex().justify_end().child(
                     Button::new("deactivate-confirm")

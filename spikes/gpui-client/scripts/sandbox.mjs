@@ -256,7 +256,8 @@ async function seed(hs) {
   extra.lounge = await publicRoom("Public Lounge", "lounge");
   extra.library = await publicRoom("Public Library", "library");
   const { room_id: navSpace } = await createRoom(hs, a, {
-    preset: "private_chat", name: "Navigation space", creation_content: { type: "m.space" }
+    preset: "public_chat", name: "Navigation space", room_alias_name: "navspace",
+    creation_content: { type: "m.space" }
   });
   rooms.navSpace = navSpace;
   const navJoined = await make("navJoined", { name: "Nav joined" });

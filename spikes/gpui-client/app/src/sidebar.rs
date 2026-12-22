@@ -108,6 +108,7 @@ pub struct Sidebar {
     filter: Entity<InputState>,
     filter_text: String,
     last_scope: Option<String>,
+    children_requested: Option<String>,
     /// The row the arrow keys act on.
     cursor: Option<Key>,
     focus: FocusHandle,
@@ -115,6 +116,7 @@ pub struct Sidebar {
     focused: bool,
     /// An invitation Enter asked to preview; opened at the next draw.
     pending_invite: Option<String>,
+    offer_shown: Rc<std::cell::Cell<bool>>,
     scroll: VirtualListScrollHandle,
     frame: Rc<Frame>,
     search_subscription: Option<Subscription>,
@@ -123,10 +125,18 @@ pub struct Sidebar {
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
-fn row_height(row: &Row) -> Rems {
+fn row_height(row: &Row, model: &SidebarModel) -> Rems {
     rems(match row {
         Row::Header(_) => 1.875,
         Row::Invite(_) => 2.75,
+        // A suggested room carries a second line.
+        Row::Room { section, index }
+            if rows::items(model, *section)
+                .get(*index)
+                .is_some_and(|room| *section == Section::NotJoined && room.suggested) =>
+        {
+            2.75
+        }
         Row::Room { .. } => 2.0,
         Row::More(_) => 1.5,
         Row::NoMatches => 2.5,
@@ -153,10 +163,12 @@ impl Sidebar {
             filter,
             filter_text: String::new(),
             last_scope: None,
+            children_requested: None,
             cursor: None,
             focus: cx.focus_handle(),
             focused: false,
             pending_invite: None,
+            offer_shown: Rc::default(),
             scroll: VirtualListScrollHandle::new(),
             frame: Rc::new(Frame {
                 state: state.clone(),
@@ -842,7 +854,7 @@ impl Sidebar {
         .role(Role::Button)
         .aria_label(room.display_name.clone())
         .aria_selected(selected)
-        .h(rems(2.0))
+        .h(rems(if suggested { 2.75 } else { 2.0 }))
         .border_1()
         .border_color(if cursor {
             cx.theme().ring
@@ -1089,6 +1101,46 @@ impl Render for Sidebar {
                 invite::open(store, invite, window, cx)
             });
         }
+        // The selected space's advertised children back the not-joined and
+        // suggested rows. Core fences the answer by generation, so ask once
+        // per generation.
+        {
+            use koushi_gpui_bridge::state::SpaceChildrenLoadState;
+            let children = &state.space_children;
+            match &children.selected_space_id {
+                Some(space_id)
+                    if children.load == SpaceChildrenLoadState::Idle
+                        && children.children.is_empty() =>
+                {
+                    let key = format!("{space_id}:{}", children.generation);
+                    if self.children_requested.as_deref() != Some(key.as_str()) {
+                        self.children_requested = Some(key);
+                        let (space_id, generation) = (space_id.clone(), children.generation);
+                        dispatch(&self.store, cx, "load the space's rooms", |request_id| {
+                            CoreCommand::Room(RoomCommand::LoadSpaceChildren {
+                                request_id,
+                                space_id,
+                                generation,
+                            })
+                        });
+                    }
+                }
+                None => self.children_requested = None,
+                _ => {}
+            }
+        }
+        // Core's one-time offer of a new space's suggested rooms.
+        if !matches!(
+            state.space_children.suggested_offer,
+            koushi_gpui_bridge::state::SuggestedRoomsOffer::None
+        ) && !self.offer_shown.get()
+        {
+            self.offer_shown.set(true);
+            let (store, shown) = (self.store.clone(), self.offer_shown.clone());
+            cx.defer_in(window, move |_, window, cx| {
+                crate::spaces::open_suggested_offer(store, shown, window, cx)
+            });
+        }
         let model = compose_sidebar_for_state(&state);
 
         // The text filter belongs to the space it was typed in.
@@ -1121,7 +1173,7 @@ impl Render for Sidebar {
         let rem = window.rem_size();
         let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
             rows.iter()
-                .map(|row| size(px(1.), row_height(row).to_pixels(rem)))
+                .map(|row| size(px(1.), row_height(row, &model).to_pixels(rem)))
                 .collect(),
         );
         self.frame = Rc::new(Frame {

@@ -47,7 +47,9 @@ pub fn switch_row(
                 .min_w_0()
                 .gap_0p5()
                 .child(div().text_sm().child(label.clone()))
-                .when_some(description, |this, text| this.child(crate::ui::muted(text, cx))),
+                .when_some(description, |this, text| {
+                    this.child(crate::ui::muted(text, cx))
+                }),
         )
         .child(
             Switch::new(id)

@@ -71,8 +71,9 @@ impl Bridge {
         let core = CoreRuntime::start_with_data_dir_and_file_credentials(data_dir, credentials);
         let events = core.attach();
         let conn = Arc::new(core.attach_without_events());
-        // Preparing an upload needs a connection of its own for its duration.
-        let staging = Arc::new(tokio::sync::Mutex::new(core.attach_without_events()));
+        // Preparing an upload needs a connection of its own, and one that sees
+        // events: staging waits for its commands' outcomes.
+        let staging = Arc::new(tokio::sync::Mutex::new(core.attach()));
         drop(guard);
         let commands = conn.command_handle();
         let (tx, rx) = mpsc::unbounded();

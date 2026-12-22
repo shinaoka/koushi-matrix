@@ -364,12 +364,17 @@ impl Render for PeoplePanel {
 
 /// The invite dialog: search people, pick some, send.
 pub fn open_invite(store: Entity<Store>, room_id: String, window: &mut Window, cx: &mut App) {
+    let name = store
+        .read(cx)
+        .state()
+        .rooms
+        .iter()
+        .find(|room| room.room_id == room_id)
+        .map(|room| room.display_label.to_string())
+        .unwrap_or_default();
     let view = cx.new(|cx| InviteDialog::new(store, room_id, window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let title = tf("dialog.invitePeopleTitle", &[("name", "")])
-            .trim()
-            .to_owned();
-        let _ = cx;
+    window.open_dialog(cx, move |dialog, _, _| {
+        let title = tf("dialog.invitePeopleTitle", &[("name", name.as_str())]);
         dialog
             .title(title)
             .w(px(460.))

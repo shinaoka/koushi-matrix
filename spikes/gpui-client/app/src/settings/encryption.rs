@@ -516,11 +516,21 @@ impl EncryptionPage {
             )
             .when(
                 reveal.delivery == RecoveryKeyDeliveryState::Written,
-                |this| this.child(crate::ui::muted(t("gate.secureBackupRecoveryKeySavedToFile"), cx)),
+                |this| {
+                    this.child(crate::ui::muted(
+                        t("gate.secureBackupRecoveryKeySavedToFile"),
+                        cx,
+                    ))
+                },
             )
             .when(
                 reveal.delivery == RecoveryKeyDeliveryState::WriteFailed,
-                |this| this.child(crate::ui::problem(t("gate.secureBackupRecoveryKeySaveFailed"), cx)),
+                |this| {
+                    this.child(crate::ui::problem(
+                        t("gate.secureBackupRecoveryKeySaveFailed"),
+                        cx,
+                    ))
+                },
             )
             .when(reveal.confirmation_failed, |this| {
                 this.child(crate::ui::problem(
@@ -646,7 +656,9 @@ impl Render for EncryptionPage {
 
         let reset_view = match &trust.identity_reset {
             IdentityResetState::Idle => None,
-            IdentityResetState::Resetting { .. } => Some(crate::ui::muted(t("trust.statusResetting"), cx)),
+            IdentityResetState::Resetting { .. } => {
+                Some(crate::ui::muted(t("trust.statusResetting"), cx))
+            }
             IdentityResetState::AwaitingAuth { .. } => {
                 Some(crate::ui::muted(t("trust.statusAwaitingAuth"), cx))
             }

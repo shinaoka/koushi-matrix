@@ -548,7 +548,13 @@ impl Render for MemberPanel {
                 && !me
                 && member.power_level.is_some()
                 && !options.is_empty();
-            let selected = options.iter().position(|o| Some(o.power_level) == current);
+            // Core lists only the roles one may assign; the person's present
+            // role is shown first, selected, when it is not among them.
+            let lead = usize::from(!options.iter().any(|o| Some(o.power_level) == current));
+            let selected = Some(match options.iter().position(|o| Some(o.power_level) == current) {
+                Some(at) => at,
+                None => 0,
+            });
             let role_name = name.clone();
             view = view.child(
                 section(t("room.memberRole"), cx)
@@ -559,13 +565,21 @@ impl Render for MemberPanel {
                     ))
                     .child(if can_roles {
                         RadioGroup::new("member-role")
-                            .children(options.iter().map(|o| role_label(o.role)))
+                            .children(
+                                (lead == 1)
+                                    .then(|| role_label(member.role))
+                                    .into_iter()
+                                    .chain(options.iter().map(|o| role_label(o.role))),
+                            )
                             .selected_index(selected)
                             .disabled(busy)
                             .on_change({
                                 let options = options.clone();
                                 cx.listener(move |this, index: &usize, window, cx| {
-                                    let option = &options[*index];
+                                    let Some(at) = index.checked_sub(lead) else {
+                                        return;
+                                    };
+                                    let option = &options[at];
                                     this.set_role(
                                         option.power_level,
                                         option.requires_confirmation,
@@ -621,6 +635,9 @@ impl Render for MemberPanel {
             let ignore_store = store.clone();
             let kick_name = name.clone();
             let ban_name = name.clone();
+            // Core's snapshot lists only people still in or invited to the
+            // room; someone missing from it has left or been banned.
+            let gone = member.is_none();
             let (can_kick, can_ban) = permissions
                 .map(|p| (p.can_kick, p.can_ban))
                 .unwrap_or_default();
@@ -677,7 +694,17 @@ impl Render for MemberPanel {
                                         cx.listener(|this, _, window, cx| this.report(window, cx)),
                                     ),
                             )
-                            .when(can_kick, |this| {
+                            .when(gone && can_ban, |this| {
+                                this.child(
+                                    Button::new("member-unban")
+                                        .label(tf("room.unbanMember", &[("name", &name)]))
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.moderate(RoomModerationAction::Unban, cx)
+                                        })),
+                                )
+                            })
+                            .when(!gone && can_kick, |this| {
                                 this.child(
                                     Button::new("member-kick")
                                         .danger()
@@ -693,7 +720,7 @@ impl Render for MemberPanel {
                                         })),
                                 )
                             })
-                            .when(can_ban, |this| {
+                            .when(!gone && can_ban, |this| {
                                 this.child(
                                     Button::new("member-ban")
                                         .danger()

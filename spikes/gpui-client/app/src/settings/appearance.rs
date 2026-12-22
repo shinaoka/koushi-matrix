@@ -345,12 +345,18 @@ impl Render for AppearancePage {
                         cx,
                     ))
                     .when(display.encrypted_url_previews_enabled, |this| {
-                        this.child(crate::ui::muted(t("settings.urlPreviewsEncryptedNotice"), cx))
+                        this.child(crate::ui::muted(
+                            t("settings.urlPreviewsEncryptedNotice"),
+                            cx,
+                        ))
                     }),
             )
             .child(
                 crate::ui::section(t("settings.quickReactions"), cx)
-                    .child(crate::ui::muted(t("settings.quickReactionsDescription"), cx))
+                    .child(crate::ui::muted(
+                        t("settings.quickReactionsDescription"),
+                        cx,
+                    ))
                     .child(crate::ui::muted(
                         t(if custom {
                             "settings.quickReactionsStatusCustom"

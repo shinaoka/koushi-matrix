@@ -88,47 +88,37 @@ fn drop_files(vcx: &mut VisualTestContext, paths: &[&Path]) {
     });
 }
 
-/// How many pending attachment chips the composer shows.
-fn chips(vcx: &mut VisualTestContext) -> usize {
-    vcx.update(|window, cx| {
-        window.draw(cx).clear(cx);
-        (0..64usize)
-            .take_while(|index| window.try_find(("remove-attachment", *index)).is_some())
-            .count()
-    })
+/// Files that passed the limits. Without a session no room is open, so none is
+/// handed to Core's staging (the bridge tests stage them for real); the
+/// composer says so instead.
+fn handed(composer: &Entity<Composer>, vcx: &mut VisualTestContext) -> u64 {
+    vcx.update(|_, cx| composer.read(cx).files_handed_to_staging())
 }
 
-fn remove(vcx: &mut VisualTestContext, index: usize) {
-    vcx.update(|window, cx| window.click(("remove-attachment", index), cx));
-    vcx.update(|window, cx| window.draw(cx).clear(cx));
+fn notice(composer: &Entity<Composer>, vcx: &mut VisualTestContext) -> Option<String> {
+    vcx.update(|_, cx| composer.read(cx).notice().map(|n| n.to_string()))
 }
 
 #[gpui_kit::test]
-fn dropped_files_become_pending_items_that_can_be_removed(cx: &mut TestAppContext) {
+fn dropped_files_pass_the_limits_and_are_never_deleted(cx: &mut TestAppContext) {
     let scratch = Scratch::new("attach-drop");
     let (first, second) = (scratch.file("a.txt", b"one"), scratch.file("b.txt", b"two"));
-    let (_composer, vcx) = open(cx, &scratch);
-    assert_eq!(chips(vcx), 0);
+    let (composer, vcx) = open(cx, &scratch);
+    assert_eq!(handed(&composer, vcx), 0);
 
     drop_files(vcx, &[&first, &second]);
-    assert_eq!(chips(vcx), 2);
-
-    remove(vcx, 0);
-    assert_eq!(chips(vcx), 1);
-    remove(vcx, 0);
-    assert_eq!(chips(vcx), 0);
-    assert!(
-        first.exists() && second.exists(),
-        "removing must not delete the user's file"
-    );
+    assert_eq!(handed(&composer, vcx), 2);
+    // Staging reads the files; it must leave the user's own files alone.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(first.exists() && second.exists());
 }
 
 #[gpui_kit::test]
-fn pasted_files_and_images_are_pending_items(cx: &mut TestAppContext) {
+fn pasted_files_and_images_pass_the_limits_and_the_private_copy_goes(cx: &mut TestAppContext) {
     use gpui_kit::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
     let scratch = Scratch::new("attach-paste");
     let file = scratch.file("c.txt", b"three");
-    let (_composer, vcx) = open(cx, &scratch);
+    let (composer, vcx) = open(cx, &scratch);
 
     vcx.update(|_, cx| {
         cx.write_to_clipboard(ClipboardItem {
@@ -138,7 +128,7 @@ fn pasted_files_and_images_are_pending_items(cx: &mut TestAppContext) {
         })
     });
     vcx.update(|window, cx| window.press("secondary-v", cx));
-    assert_eq!(chips(vcx), 1);
+    assert_eq!(handed(&composer, vcx), 1);
 
     vcx.update(|_, cx| {
         cx.write_to_clipboard(ClipboardItem {
@@ -149,20 +139,24 @@ fn pasted_files_and_images_are_pending_items(cx: &mut TestAppContext) {
         })
     });
     vcx.update(|window, cx| window.press("secondary-v", cx));
-    assert_eq!(chips(vcx), 2);
-    let stashed = scratch.0.join("data/pasted");
-    assert_eq!(std::fs::read_dir(&stashed).unwrap().count(), 1);
+    assert_eq!(handed(&composer, vcx), 2);
 
-    // Removing a pasted image deletes the copy Koushi made, never a real file.
-    remove(vcx, 1);
-    assert_eq!(std::fs::read_dir(&stashed).unwrap().count(), 0);
-    remove(vcx, 0);
+    // Core's staging reads the pasted copy and Koushi deletes it; a real file
+    // is never deleted.
+    let stashed = scratch.0.join("data/pasted");
+    let start = std::time::Instant::now();
+    while std::fs::read_dir(&stashed).unwrap().count() > 0 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "the pasted copy was not released"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     assert!(file.exists());
-    assert_eq!(chips(vcx), 0);
 }
 
 #[gpui_kit::test]
-fn files_over_the_limits_are_refused(cx: &mut TestAppContext) {
+fn files_over_the_limits_are_refused_before_staging(cx: &mut TestAppContext) {
     let scratch = Scratch::new("attach-limits");
     let too_big = scratch.sparse("huge.bin", MAX_LOCAL_UPLOAD_FILE_BYTES + 1);
     let empty = scratch.file("empty.txt", b"");
@@ -170,19 +164,22 @@ fn files_over_the_limits_are_refused(cx: &mut TestAppContext) {
     let folder = scratch.0.join("folder");
     std::fs::create_dir(&folder).unwrap();
     let fine = scratch.file("fine.txt", b"ok");
-    let (_composer, vcx) = open(cx, &scratch);
+    let (composer, vcx) = open(cx, &scratch);
 
     drop_files(vcx, &[&too_big, &empty, &missing, &folder]);
-    assert_eq!(chips(vcx), 0, "none of these can be sent");
+    assert_eq!(handed(&composer, vcx), 0, "none of these can be sent");
+    assert!(notice(&composer, vcx).is_some());
     drop_files(vcx, &[&too_big, &fine]);
-    assert_eq!(chips(vcx), 1, "a refused file must not stop the others");
-    remove(vcx, 0);
+    assert_eq!(
+        handed(&composer, vcx),
+        1,
+        "a refused file must not stop the others"
+    );
 
     // A file at exactly the limit is fine.
     let at_limit = scratch.sparse("limit.bin", MAX_LOCAL_UPLOAD_FILE_BYTES);
     drop_files(vcx, &[&at_limit]);
-    assert_eq!(chips(vcx), 1);
-    remove(vcx, 0);
+    assert_eq!(handed(&composer, vcx), 2);
 
     // The total is limited as well: each file fits, the third pushes it over.
     let each = MAX_LOCAL_UPLOAD_TOTAL_BYTES / 5 * 2;
@@ -191,9 +188,11 @@ fn files_over_the_limits_are_refused(cx: &mut TestAppContext) {
         .map(|n| scratch.sparse(&format!("t{n}.bin"), each))
         .collect();
     drop_files(vcx, &[&three[0], &three[1], &three[2]]);
-    assert_eq!(chips(vcx), 2, "the third file would exceed the total");
-    remove(vcx, 1);
-    remove(vcx, 0);
+    assert_eq!(
+        handed(&composer, vcx),
+        4,
+        "the third file would exceed the total"
+    );
 
     // And so is their number.
     let many: Vec<PathBuf> = (0..MAX_LOCAL_UPLOAD_FILES + 2)
@@ -201,5 +200,5 @@ fn files_over_the_limits_are_refused(cx: &mut TestAppContext) {
         .collect();
     let refs: Vec<&Path> = many.iter().map(PathBuf::as_path).collect();
     drop_files(vcx, &refs);
-    assert_eq!(chips(vcx), MAX_LOCAL_UPLOAD_FILES);
+    assert_eq!(handed(&composer, vcx), 4 + MAX_LOCAL_UPLOAD_FILES as u64);
 }

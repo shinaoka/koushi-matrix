@@ -18,7 +18,10 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     protocol::{CoreCommand, RoomCommand},
-    state::{SidebarModel, SpaceAddRoomStatus, SpaceRailItem},
+    state::{
+        SidebarModel, SpaceAddRoomStatus, SpaceRailItem, SuggestedRoomsOffer,
+        compose_sidebar_for_state,
+    },
 };
 
 use crate::{
@@ -350,6 +353,7 @@ pub fn confirm_leave_space(
 ) {
     let space_id = space.space_id.clone();
     let name = space.display_name.clone();
+    let has_candidates = !space.leave_candidates.is_empty();
     let rooms: Vec<String> = if with_rooms {
         space
             .leave_candidates
@@ -365,10 +369,10 @@ pub fn confirm_leave_space(
         dialog
             .title(tf("space.leaveConfirmTitle", &values))
             .description(tf(
-                if rooms.is_empty() {
-                    "space.leaveConfirmCopyNoRooms"
-                } else {
+                if has_candidates {
                     "space.leaveConfirmCopy"
+                } else {
+                    "space.leaveConfirmCopyNoRooms"
                 },
                 &values,
             ))
@@ -576,4 +580,217 @@ mod tests {
         assert!(moved_order(&order, "c", 1).is_none());
         assert!(moved_order(&order, "x", 1).is_none());
     }
+}
+
+/// Core's one-time offer to join a newly joined space's suggested rooms
+/// (#1410). The rooms are Core's; the join command carries none, so this view
+/// can neither widen nor narrow what is joined. Nothing is joined until the
+/// user chooses Join all.
+pub fn open_suggested_offer(
+    store: Entity<Store>,
+    shown: Rc<std::cell::Cell<bool>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    shown.set(true);
+    let view = cx.new(|cx| SuggestedOffer::new(store, shown, cx));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        dialog
+            .title(view.read(cx).title(cx))
+            .w(px(440.))
+            .on_ok(|_, _, _| false)
+            .child(view.clone())
+    });
+}
+
+struct SuggestedOffer {
+    store: Entity<Store>,
+    shown: Rc<std::cell::Cell<bool>>,
+    _observe: Subscription,
+}
+
+impl Drop for SuggestedOffer {
+    fn drop(&mut self) {
+        self.shown.set(false);
+    }
+}
+
+impl SuggestedOffer {
+    fn new(store: Entity<Store>, shown: Rc<std::cell::Cell<bool>>, cx: &mut Context<Self>) -> Self {
+        let _observe = cx.observe(&store, |_, _, cx| cx.notify());
+        Self {
+            store,
+            shown,
+            _observe,
+        }
+    }
+
+    fn space_name(&self, space_id: &str, cx: &App) -> String {
+        compose_sidebar_for_state(self.store.read(cx).state())
+            .space_rail
+            .iter()
+            .find(|space| space.space_id == space_id)
+            .map(|space| space.display_name.clone())
+            .unwrap_or_else(|| space_id.to_string())
+    }
+
+    fn title(&self, cx: &App) -> SharedString {
+        match &self.store.read(cx).state().space_children.suggested_offer {
+            SuggestedRoomsOffer::Completed { .. } => t("suggestedRooms.resultTitle"),
+            SuggestedRoomsOffer::Offered { space_id, .. }
+            | SuggestedRoomsOffer::Joining { space_id, .. } => tf(
+                "suggestedRooms.offerTitle",
+                &[("space", &self.space_name(space_id, cx))],
+            ),
+            SuggestedRoomsOffer::None => SharedString::default(),
+        }
+    }
+}
+
+impl Render for SuggestedOffer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.store.read(cx).state().clone();
+        let muted = cx.theme().muted_foreground;
+        let offer = state.space_children.suggested_offer.clone();
+        let (space_id, copy, joining, entries, done): (
+            String,
+            SharedString,
+            bool,
+            Vec<(String, Option<SharedString>)>,
+            bool,
+        ) = match &offer {
+            SuggestedRoomsOffer::None => {
+                window.close_dialog(cx);
+                return div().into_any_element();
+            }
+            SuggestedRoomsOffer::Offered { space_id, rooms } => (
+                space_id.clone(),
+                t("suggestedRooms.offerCopy"),
+                false,
+                rooms
+                    .iter()
+                    .map(|r| (r.display_name.clone(), None))
+                    .collect(),
+                false,
+            ),
+            SuggestedRoomsOffer::Joining {
+                space_id, rooms, ..
+            } => (
+                space_id.clone(),
+                t("suggestedRooms.offerCopy"),
+                true,
+                rooms
+                    .iter()
+                    .map(|r| (r.display_name.clone(), None))
+                    .collect(),
+                false,
+            ),
+            SuggestedRoomsOffer::Completed { space_id, results } => (
+                space_id.clone(),
+                t("suggestedRooms.resultCopy"),
+                false,
+                results
+                    .iter()
+                    .map(|r| {
+                        let note = match &r.failure {
+                            Some(failure) => tf(
+                                "suggestedRooms.failed",
+                                &[("reason", &format!("{failure:?}"))],
+                            ),
+                            None => t("suggestedRooms.joined"),
+                        };
+                        (r.display_name.clone(), Some(note))
+                    })
+                    .collect(),
+                true,
+            ),
+        };
+        let list = v_flex()
+            .id("suggested-offer-list")
+            .gap_1()
+            .max_h(rems(14.))
+            .overflow_y_scroll()
+            .children(
+                entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (name, note))| {
+                        h_flex()
+                            .id(("suggested-offer-room", index))
+                            .gap_2()
+                            .justify_between()
+                            .child(div().min_w_0().truncate().child(name))
+                            .children(note.map(|note| {
+                                div().flex_none().text_xs().text_color(muted).child(note)
+                            }))
+                    }),
+            );
+        let buttons = if done {
+            let id = space_id.clone();
+            let this = self.store.clone();
+            h_flex().gap_2().justify_end().child(
+                Button::new("suggested-done")
+                    .primary()
+                    .label(t("suggestedRooms.done"))
+                    .on_click(move |_, window, cx| {
+                        dismiss_offer(&this, id.clone(), cx);
+                        window.close_dialog(cx);
+                    }),
+            )
+        } else {
+            let (skip_id, join_id) = (space_id.clone(), space_id.clone());
+            let (skip, join) = (self.store.clone(), self.store.clone());
+            h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("suggested-skip")
+                        .label(t("suggestedRooms.skip"))
+                        .disabled(joining)
+                        .on_click(move |_, window, cx| {
+                            dismiss_offer(&skip, skip_id.clone(), cx);
+                            window.close_dialog(cx);
+                        }),
+                )
+                .child(
+                    Button::new("suggested-join-all")
+                        .primary()
+                        .label(if joining {
+                            t("suggestedRooms.joining")
+                        } else {
+                            t("suggestedRooms.joinAll")
+                        })
+                        .disabled(joining)
+                        .on_click(move |_, _, cx| {
+                            let space_id = join_id.clone();
+                            join_offer(&join, space_id, cx);
+                        }),
+                )
+        };
+        v_flex()
+            .gap_3()
+            .child(div().text_sm().text_color(muted).child(copy))
+            .child(list)
+            .child(buttons)
+            .into_any_element()
+    }
+}
+
+fn dismiss_offer(store: &Entity<Store>, space_id: String, cx: &mut App) {
+    dispatch(store, cx, "dismiss the suggested rooms", |request_id| {
+        CoreCommand::Room(RoomCommand::DismissSuggestedSpaceRooms {
+            request_id,
+            space_id,
+        })
+    });
+}
+
+fn join_offer(store: &Entity<Store>, space_id: String, cx: &mut App) {
+    dispatch(store, cx, "join the suggested rooms", |request_id| {
+        CoreCommand::Room(RoomCommand::JoinSuggestedSpaceRooms {
+            request_id,
+            space_id,
+            room_ids: Vec::new(),
+        })
+    });
 }

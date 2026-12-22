@@ -5,9 +5,12 @@ pub mod document;
 pub mod poll;
 pub mod schedule;
 pub mod shortcode;
+pub mod sticker;
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -16,7 +19,9 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{InlineToken, InputContent, InputEvent, Textarea, TextareaState},
+        input::{
+            InlineToken, Input, InputContent, InputEvent, InputState, Textarea, TextareaState,
+        },
         popover::Popover,
         text::{TextView, TextViewStyle},
         v_flex,
@@ -27,14 +32,17 @@ use koushi_gpui_bridge::{
     account_key,
     drafts::{
         DraftLease, Drafts, MAX_LOCAL_UPLOAD_FILE_BYTES, MAX_LOCAL_UPLOAD_FILES,
-        MAX_LOCAL_UPLOAD_TOTAL_BYTES, SendFailure, composer_target,
+        MAX_LOCAL_UPLOAD_TOTAL_BYTES, StageFailure, composer_target,
     },
     protocol::{
         RequestId, TimelineItem, TimelineItemId, TimelineKey, TimelineKind, event::ComposerPreview,
     },
     state::{
-        ComposerDocument, ComposerDraftRevision, ComposerTarget, MentionSurface, MentionTarget,
-        RoomMentionPermission,
+        ComposerDocument, ComposerDraftRevision, ComposerTarget, ImageUploadCompressionMode,
+        MediaPreparationFailureKind, MentionSurface, MentionTarget, RoomMentionPermission,
+        StagedUploadCompressionChoice, StagedUploadItem, StagedUploadKind,
+        StagedUploadOutputSelection, StagedUploadPreparation, StagedUploadResizeChoice,
+        ThreadPaneState, staged_uploads_are_sendable,
     },
 };
 
@@ -79,12 +87,20 @@ pub enum Format {
     Quote,
 }
 
-struct Attachment {
-    path: PathBuf,
-    name: SharedString,
-    size: u64,
-    /// A file this composer wrote (pasted image); deleted once it is not needed.
-    temporary: bool,
+/// What the composer keeps for one file Core has staged: the caption the user
+/// is typing and the thumbnail it decoded. Everything else is Core's state.
+struct StagedView {
+    caption: Entity<InputState>,
+    thumb: Thumb,
+}
+
+enum Thumb {
+    /// Not asked for yet.
+    None,
+    Asked,
+    Ready(Arc<RenderImage>),
+    /// The bytes are not a picture this app can draw.
+    Failed,
 }
 
 enum SuggestionKind {
@@ -132,7 +148,12 @@ pub struct Composer {
     typing_task: Option<Task<()>>,
     notice: Option<SharedString>,
     in_flight: Option<InFlight>,
-    attachments: Vec<Attachment>,
+    /// Per staged file, by Core's staged id.
+    staged: HashMap<String, StagedView>,
+    /// Ids and positions of files this composer asked Core to stage.
+    staged_seq: u64,
+    /// Staging calls that have not answered yet.
+    staging_pending: usize,
     /// The completion list under the caret: mentions, or `:shortcode` emoji
     /// when `completing_emoji`.
     mention: Option<MentionState>,
@@ -184,6 +205,7 @@ impl Composer {
         });
         let store_sub = cx.observe_in(&store, window, |this, _, window, cx| {
             this.hydrate(window, cx);
+            this.sync_staged(window, cx);
             cx.notify();
         });
         let failed_sub = cx.subscribe_in(&store, window, |this, _, event, window, cx| {
@@ -224,7 +246,9 @@ impl Composer {
             typing_task: None,
             notice: None,
             in_flight: None,
-            attachments: Vec::new(),
+            staged: HashMap::new(),
+            staged_seq: 0,
+            staging_pending: 0,
             mention: None,
             completing_emoji: false,
             preview: None,
@@ -234,6 +258,7 @@ impl Composer {
             _keys: keys,
         };
         this.hydrate(window, cx);
+        this.sync_staged(window, cx);
         this
     }
 
@@ -269,6 +294,16 @@ impl Composer {
         if self.send_admitted(cx) {
             self.browse(window, cx);
         }
+    }
+
+    /// How many files passed the limits and were meant for Core's staging.
+    pub fn files_handed_to_staging(&self) -> u64 {
+        self.staged_seq
+    }
+
+    /// The problem line above the input, if any.
+    pub fn notice(&self) -> Option<SharedString> {
+        self.notice.clone()
     }
 
     pub fn input_state(&self) -> &Entity<TextareaState> {
@@ -673,7 +708,7 @@ impl Composer {
         if key == "up"
             && plain
             && matches!(self.mode, ComposerMode::Message)
-            && self.attachments.is_empty()
+            && self.staged_items(cx).is_empty()
             && self.input.read(cx).value().is_empty()
         {
             cx.emit(ComposerEvent::EditLast);
@@ -893,7 +928,13 @@ impl Composer {
 
     fn can_send(&self, cx: &App) -> bool {
         let has_content = !document::to_document(&self.input.read(cx).content()).is_empty();
-        self.send_admitted(cx) && (has_content || !self.attachments.is_empty())
+        let staged = self.staged_items(cx);
+        self.send_admitted(cx)
+            && if staged.is_empty() {
+                has_content
+            } else {
+                self.staging_pending == 0 && staged_uploads_are_sendable(&staged)
+            }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -904,7 +945,8 @@ impl Composer {
             return;
         }
         let document = document::to_document(&self.input.read(cx).content());
-        if document.is_empty() && self.attachments.is_empty() {
+        let staged = !self.staged_items(cx).is_empty();
+        if document.is_empty() && !staged {
             return;
         }
         self.mention = None;
@@ -936,8 +978,8 @@ impl Composer {
             cx.notify();
             return;
         }
-        if !self.attachments.is_empty() {
-            self.submit_files(document, window, cx);
+        if staged && !matches!(self.mode, ComposerMode::Edit(_)) {
+            self.submit_staged(document, window, cx);
             return;
         }
         let in_reply_to = match &self.mode {
@@ -991,72 +1033,211 @@ impl Composer {
         cx.notify();
     }
 
-    fn submit_files(
+    /// Whether Core has this composer's room or thread open, which staging
+    /// needs.
+    fn target_open(&self, cx: &App) -> bool {
+        let state = self.store.read(cx).state();
+        match &self.key.kind {
+            TimelineKind::Room { room_id } => {
+                state.timeline.room_id.as_deref() == Some(room_id.as_str())
+            }
+            TimelineKind::Thread {
+                room_id,
+                root_event_id,
+            } => matches!(
+                &state.thread,
+                ThreadPaneState::Open { room_id: r, root_event_id: e, .. }
+                    if r == room_id && e == root_event_id
+            ),
+            TimelineKind::Focused { .. } => false,
+        }
+    }
+
+    /// The files Core has staged for this composer's room or thread.
+    fn staged_items(&self, cx: &App) -> Vec<StagedUploadItem> {
+        let state = self.store.read(cx).state();
+        match &self.key.kind {
+            TimelineKind::Room { room_id } => {
+                if state.timeline.room_id.as_deref() == Some(room_id.as_str()) {
+                    state.timeline.staged_uploads.clone()
+                } else {
+                    Vec::new()
+                }
+            }
+            TimelineKind::Thread {
+                room_id,
+                root_event_id,
+            } => match &state.thread {
+                ThreadPaneState::Open {
+                    room_id: open_room,
+                    root_event_id: open_root,
+                    staged_uploads,
+                    ..
+                } if open_room == room_id && open_root == root_event_id => staged_uploads.clone(),
+                _ => Vec::new(),
+            },
+            TimelineKind::Focused { .. } => Vec::new(),
+        }
+    }
+
+    /// Keeps the per-file views in step with Core's staged list: a caption box
+    /// for each new file, a thumbnail asked for once a picture is prepared, and
+    /// nothing for files that are gone.
+    fn sync_staged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.staged_items(cx);
+        self.staged
+            .retain(|id, _| items.iter().any(|item| &item.staged_id == id));
+        for item in &items {
+            if !self.staged.contains_key(&item.staged_id) {
+                let caption = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(tf(
+                        "upload.captionForFile",
+                        &[("filename", item.filename.as_str())],
+                    ))
+                });
+                if let Some(text) = item.caption.as_ref().map(|c| c.plain_body()) {
+                    caption.update(cx, |input, cx| input.set_value(text, window, cx));
+                }
+                self.staged.insert(
+                    item.staged_id.clone(),
+                    StagedView {
+                        caption,
+                        thumb: Thumb::None,
+                    },
+                );
+            }
+            let (Some(target), Some(drafts)) = (self.target.clone(), self.drafts.clone()) else {
+                continue;
+            };
+            let StagedUploadPreparation::Ready {
+                variants,
+                selected,
+                pending: None,
+                ..
+            } = &item.preparation
+            else {
+                continue;
+            };
+            if !matches!(item.kind, StagedUploadKind::Image { .. }) {
+                continue;
+            }
+            let Some(view) = self.staged.get_mut(&item.staged_id) else {
+                continue;
+            };
+            if !matches!(view.thumb, Thumb::None) {
+                continue;
+            }
+            let Some(variant) = variants
+                .iter()
+                .find(|v| v.resize == selected.resize && v.format_choice == selected.format)
+                .or_else(|| variants.first())
+            else {
+                continue;
+            };
+            view.thumb = Thumb::Asked;
+            let (id, mime) = (item.staged_id.clone(), variant.mime_type.clone());
+            let bytes = drafts.staged_preview(target, id.clone(), variant.variant_id.clone());
+            cx.spawn(async move |this, cx| {
+                let image = match bytes.await {
+                    Ok(Some(bytes)) => this
+                        .update(cx, |_, cx| {
+                            let format = match mime.as_str() {
+                                "image/jpeg" => ImageFormat::Jpeg,
+                                "image/webp" => ImageFormat::Webp,
+                                "image/gif" => ImageFormat::Gif,
+                                _ => ImageFormat::Png,
+                            };
+                            Image::from_bytes(format, bytes)
+                                .to_image_data(cx.svg_renderer())
+                                .ok()
+                        })
+                        .ok()
+                        .flatten(),
+                    _ => None,
+                };
+                this.update(cx, |this, cx| {
+                    if let Some(view) = this.staged.get_mut(&id) {
+                        view.thumb = match image {
+                            Some(image) => Thumb::Ready(image),
+                            None => Thumb::Failed,
+                        };
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// Sends the staged files. The text in the input stays where it is, unless
+    /// Core used it as the caption of a single file.
+    fn submit_staged(
         &mut self,
-        caption: ComposerDocument,
+        document: ComposerDocument,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(drafts) = self.drafts.clone() else {
+        if !self.ensure_lease() {
+            self.notice = Some("The files were not sent.".into());
+            cx.notify();
+            return;
+        }
+        let items = self.staged_items(cx);
+        let captions: Vec<(String, Option<ComposerDocument>)> = items
+            .iter()
+            .map(|item| {
+                let text = self
+                    .staged
+                    .get(&item.staged_id)
+                    .map(|view| view.caption.read(cx).value().to_string())
+                    .unwrap_or_default();
+                let caption =
+                    (!text.trim().is_empty()).then(|| ComposerDocument::from_plain_text(&text));
+                (item.staged_id.clone(), caption)
+            })
+            .collect();
+        let revision = self.stored_revision(cx);
+        let draft = (!document.is_empty()).then_some(document);
+        let Some(lease) = self.lease.as_ref() else {
             return;
         };
-        let items = std::mem::take(&mut self.attachments);
-        let paths = items.iter().map(|a| a.path.clone()).collect();
-        let temporary = items
-            .iter()
-            .filter(|a| a.temporary)
-            .map(|a| a.path.clone())
-            .collect();
-        let has_caption = !caption.is_empty();
-        let done = drafts.send_files(
-            self.key.clone(),
-            paths,
-            temporary,
-            has_caption.then(|| caption.clone()),
-        );
+        let done = lease.send_staged(revision, draft, captions);
         self.stop_typing(cx);
-        self.unsaved = Some(ComposerDocument::default());
-        self.flush_draft(cx);
-        self.set_content(InputContent::new(""), window, cx);
+        self.notice = None;
         cx.spawn_in(window, async move |this, cx| {
-            let failure = match done.await {
-                Ok(Ok(())) => None,
-                Ok(Err(failure)) => Some(failure),
-                Err(_) => Some(SendFailure::Closed),
-            };
-            if let Some(failure) = failure {
-                this.update_in(cx, |this, window, cx| {
-                    this.restore_files(items, caption, failure, window, cx)
-                })
-                .ok();
-            }
+            let result = done.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(Ok(true)) => {
+                    // Core used the text as the caption: the box is emptied.
+                    this.unsaved = Some(ComposerDocument::default());
+                    this.flush_draft(cx);
+                    this.set_content(InputContent::new(""), window, cx);
+                }
+                Ok(Ok(false)) => {}
+                _ => {
+                    // The files are still staged: nothing is lost, the user
+                    // can try again.
+                    this.notice = Some("The files were not sent.".into());
+                }
+            })
+            .ok();
+            this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
         cx.notify();
     }
 
-    fn restore_files(
-        &mut self,
-        items: Vec<Attachment>,
-        caption: ComposerDocument,
-        failure: SendFailure,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Pasted copies were deleted when read; only real files can be retried.
-        self.attachments
-            .extend(items.into_iter().filter(|a| !a.temporary));
-        if self.input.read(cx).value().is_empty() && !caption.is_empty() {
-            self.set_content(document::to_content(&caption), window, cx);
+    /// The revision of the draft Core holds, which a staged send settles against.
+    fn stored_revision(&self, cx: &App) -> ComposerDraftRevision {
+        let drafts = &self.store.read(cx).state().composer_drafts;
+        match &self.key.kind {
+            TimelineKind::Thread {
+                room_id,
+                root_event_id,
+            } => drafts.thread_revision(room_id, root_event_id),
+            _ => drafts.room_revision(self.key.room_id()),
         }
-        self.notice = Some(
-            match failure {
-                SendFailure::Upload(_) => "The files could not be read, so nothing was sent.",
-                _ => "The files were not sent.",
-            }
-            .into(),
-        );
-        cx.notify();
     }
 
     /// A send did not go out: the text goes back into the input.
@@ -1076,7 +1257,16 @@ impl Composer {
         cx.notify();
     }
 
+    /// Hands `paths` to Core's staging, after the limits that spare the user
+    /// a long read of a file Core would refuse anyway.
     fn add_paths(&mut self, paths: Vec<PathBuf>, temporary: bool, cx: &mut Context<Self>) {
+        let (Some(drafts), Some(target)) = (self.drafts.clone(), self.target.clone()) else {
+            return;
+        };
+        let staged = self.staged_items(cx);
+        let mut count = staged.len();
+        let mut total: u64 = staged.iter().map(|item| item.byte_count).sum();
+        let mut accepted: Vec<(String, PathBuf)> = Vec::new();
         for path in paths {
             let name: SharedString = path
                 .file_name()
@@ -1095,7 +1285,6 @@ impl Composer {
                     continue;
                 }
             };
-            let total: u64 = self.attachments.iter().map(|a| a.size).sum::<u64>() + size;
             let message = if size == 0 {
                 Some(format!("“{name}” is empty."))
             } else if size > MAX_LOCAL_UPLOAD_FILE_BYTES {
@@ -1104,12 +1293,12 @@ impl Composer {
                     crate::format::size(size),
                     crate::format::size(MAX_LOCAL_UPLOAD_FILE_BYTES)
                 ))
-            } else if total > MAX_LOCAL_UPLOAD_TOTAL_BYTES {
+            } else if total + size > MAX_LOCAL_UPLOAD_TOTAL_BYTES {
                 Some(format!(
                     "Attachments may total {} at most.",
                     crate::format::size(MAX_LOCAL_UPLOAD_TOTAL_BYTES)
                 ))
-            } else if self.attachments.len() >= MAX_LOCAL_UPLOAD_FILES {
+            } else if count >= MAX_LOCAL_UPLOAD_FILES {
                 Some(format!(
                     "You can attach {MAX_LOCAL_UPLOAD_FILES} files at once."
                 ))
@@ -1124,24 +1313,80 @@ impl Composer {
                 continue;
             }
             self.notice = None;
-            self.attachments.push(Attachment {
-                path,
-                name,
-                size,
-                temporary,
-            });
+            count += 1;
+            total += size;
+            self.staged_seq += 1;
+            accepted.push((format!("gpui-{}", self.staged_seq), path));
+        }
+        if !accepted.is_empty() && !self.target_open(cx) {
+            // Core would refuse: its staging works on the room that is open.
+            if temporary {
+                for (_, path) in &accepted {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            self.notice = Some("The files were not sent.".into());
+        } else if !accepted.is_empty() {
+            let temporary_paths = if temporary {
+                accepted.iter().map(|(_, path)| path.clone()).collect()
+            } else {
+                Vec::new()
+            };
+            // Positions follow the ids, so they stay unique across batches.
+            let first = self.staged_seq - accepted.len() as u64;
+            let done = drafts.stage_files(target, first as usize, accepted, temporary_paths, None);
+            self.staging_pending += 1;
+            cx.spawn(async move |this, cx| {
+                let result = done.await;
+                this.update(cx, |this, cx| {
+                    this.staging_pending = this.staging_pending.saturating_sub(1);
+                    if !matches!(result, Ok(Ok(()))) {
+                        this.notice = Some(
+                            match result {
+                                Ok(Err(StageFailure::Read)) => {
+                                    "The files could not be read, so nothing was sent."
+                                }
+                                _ => "The files were not sent.",
+                            }
+                            .into(),
+                        );
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
         }
         cx.notify();
     }
 
-    fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.attachments.len() {
-            let item = self.attachments.remove(index);
-            if item.temporary {
-                let _ = std::fs::remove_file(item.path);
-            }
-            cx.notify();
+    /// Drops one staged file. Core keeps the rest; with none left, it frees
+    /// everything it prepared.
+    fn remove_staged(&mut self, staged_id: &str, cx: &mut Context<Self>) {
+        let (Some(drafts), Some(target)) = (self.drafts.clone(), self.target.clone()) else {
+            return;
+        };
+        let remaining: Vec<StagedUploadItem> = self
+            .staged_items(cx)
+            .into_iter()
+            .filter(|item| item.staged_id != staged_id)
+            .collect();
+        self.staged.remove(staged_id);
+        if remaining.is_empty() {
+            drafts.clear_staging(target);
+        } else {
+            drafts.set_staged_items(target, remaining);
         }
+        cx.notify();
+    }
+
+    /// Cancels the staging: nothing is sent and Core frees what it prepared.
+    fn clear_staged(&mut self, cx: &mut Context<Self>) {
+        if let (Some(drafts), Some(target)) = (self.drafts.clone(), self.target.clone()) {
+            drafts.clear_staging(target);
+        }
+        self.staged.clear();
+        cx.notify();
     }
 
     fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
@@ -1304,64 +1549,319 @@ impl Composer {
         )
     }
 
+    /// The files staged for sending: a card for each, with its thumbnail,
+    /// caption, size choice and a way to take it out, then a way to drop all.
     fn attachment_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.attachments.is_empty() {
+        let items = self.staged_items(cx);
+        if items.is_empty() && self.staging_pending == 0 {
             return None;
         }
         let theme = cx.theme();
-        let chips = self.attachments.iter().enumerate().map(|(index, item)| {
-            h_flex()
-                .id(("attachment", index))
-                .max_w(px(260.))
+        let (border, muted) = (theme.border, theme.muted_foreground);
+        let cards: Vec<AnyElement> = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| self.staged_card(index, item, cx))
+            .collect();
+        let preparing = self.staging_pending > 0;
+        Some(
+            v_flex()
+                .id("staged-uploads")
+                .w_full()
                 .gap_1()
-                .items_center()
-                .pl_2()
-                .pr_1()
-                .py_0p5()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.muted)
                 .child(
-                    Icon::new(IconName::File)
-                        .size_4()
-                        .text_color(theme.muted_foreground),
+                    v_flex()
+                        .id("staged-list")
+                        .w_full()
+                        .max_h(rems(14.))
+                        .overflow_y_scroll()
+                        .gap_1()
+                        .children(cards),
                 )
                 .child(
-                    div()
-                        .min_w_0()
-                        .text_sm()
-                        .truncate()
-                        .child(item.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(crate::format::size(item.size)),
-                )
-                .child(
-                    Button::new(("remove-attachment", index))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .tooltip(t("composer.removeAttachment"))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)),
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            crate::ui::label(if preparing {
+                                t("upload.preparing")
+                            } else {
+                                SharedString::default()
+                            })
+                            .text_xs()
+                            .text_color(muted),
+                        )
+                        .child(
+                            Button::new("staged-clear")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Delete)
+                                .label(t("upload.clear"))
+                                .on_click(cx.listener(|this, _, _, cx| this.clear_staged(cx))),
                         ),
                 )
-        });
-        Some(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .gap_2()
-                .children(chips)
+                .border_b_1()
+                .border_color(border)
+                .pb_1()
                 .into_any_element(),
         )
     }
 
+    fn staged_card(
+        &self,
+        index: usize,
+        item: &StagedUploadItem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (border, muted, danger) = (theme.border, theme.muted_foreground, theme.danger);
+        let id = item.staged_id.clone();
+        let view = self.staged.get(&id);
+        let thumb: AnyElement = match view.map(|v| &v.thumb) {
+            Some(Thumb::Ready(image)) => img(ImageSource::Render(image.clone()))
+                .size(px(40.))
+                .flex_none()
+                .rounded_md()
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            _ => div()
+                .size(px(40.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::File).size_5().text_color(muted))
+                .into_any_element(),
+        };
+        let remove_id = id.clone();
+        let top = crate::ui::list_row(("staged-row", index), false, cx)
+            .child(thumb)
+            .child(crate::ui::label(item.filename.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(crate::format::size(item.byte_count)),
+            )
+            .child(
+                Button::new(("remove-attachment", index))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Close)
+                    .tooltip(t("composer.removeAttachment"))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.remove_staged(&remove_id, cx)),
+                    ),
+            );
+        let status: Option<AnyElement> = match &item.preparation {
+            StagedUploadPreparation::Preparing => Some(
+                crate::ui::label(t("upload.preparing"))
+                    .text_xs()
+                    .text_color(muted)
+                    .into_any_element(),
+            ),
+            StagedUploadPreparation::Ready {
+                pending: Some(_), ..
+            } => Some(
+                crate::ui::label(t("upload.recompressing"))
+                    .text_xs()
+                    .text_color(muted)
+                    .into_any_element(),
+            ),
+            StagedUploadPreparation::Failed {
+                failure_kind,
+                can_use_original,
+            } => {
+                let reason = match failure_kind {
+                    MediaPreparationFailureKind::Empty => "upload.preparationFailure.empty",
+                    MediaPreparationFailureKind::Unsupported => {
+                        "upload.preparationFailure.unsupported"
+                    }
+                    MediaPreparationFailureKind::Decode => "upload.preparationFailure.decode",
+                    MediaPreparationFailureKind::Encode => "upload.preparationFailure.encode",
+                    MediaPreparationFailureKind::MissingPreparedBytes => {
+                        "upload.preparationFailure.missingPreparedBytes"
+                    }
+                };
+                let (retry_id, original_id, can_use_original) =
+                    (id.clone(), id.clone(), *can_use_original);
+                Some(
+                    h_flex()
+                        .w_full()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            crate::ui::label(format!(
+                                "{} {}",
+                                t("upload.preparationFailed"),
+                                t(reason)
+                            ))
+                            .text_xs()
+                            .text_color(danger),
+                        )
+                        .child(
+                            Button::new(("staged-retry", index))
+                                .ghost()
+                                .xsmall()
+                                .label(t("upload.retryPreparation"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.with_staging(cx, |drafts, target| {
+                                        drafts.retry_staged(target, retry_id.clone())
+                                    })
+                                })),
+                        )
+                        .when(can_use_original, |row| {
+                            row.child(
+                                Button::new(("staged-original", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(t("upload.useOriginal"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.with_staging(cx, |drafts, target| {
+                                            drafts.use_original_staged(target, original_id.clone())
+                                        })
+                                    })),
+                            )
+                        })
+                        .into_any_element(),
+                )
+            }
+            _ => None,
+        };
+        let caption = view.map(|v| Input::new(&v.caption).into_any_element());
+        let choice = self.compression_choice_row(index, item, cx);
+        v_flex()
+            .id(("staged", index))
+            .w_full()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(border)
+            .child(top)
+            .children(status)
+            .children(caption)
+            .children(choice)
+            .into_any_element()
+    }
+
+    /// Runs `call` with the bridge's draft handle and this composer's target.
+    fn with_staging(&mut self, cx: &mut Context<Self>, call: impl FnOnce(&Drafts, ComposerTarget)) {
+        if let (Some(drafts), Some(target)) = (&self.drafts, &self.target) {
+            call(drafts, target.clone());
+        }
+        cx.notify();
+    }
+
+    /// How an image is uploaded: as it is, or compressed to a fraction of its
+    /// size. Core owns the choice; these buttons only ask for it.
+    fn compression_choice_row(
+        &self,
+        index: usize,
+        item: &StagedUploadItem,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !matches!(item.kind, StagedUploadKind::Image { .. })
+            || matches!(
+                item.compression_choice,
+                StagedUploadCompressionChoice::NotApplicable
+            )
+            || !matches!(item.preparation, StagedUploadPreparation::Ready { .. })
+        {
+            return None;
+        }
+        let muted = cx.theme().muted_foreground;
+        let compressed = matches!(
+            item.compression_choice,
+            StagedUploadCompressionChoice::Compressed { .. }
+        );
+        let original = matches!(
+            item.compression_choice,
+            StagedUploadCompressionChoice::Original
+        );
+        let selected = match &item.preparation {
+            StagedUploadPreparation::Ready { selected, .. } => *selected,
+            _ => StagedUploadOutputSelection::default(),
+        };
+        let (original_id, compressed_id) = (item.staged_id.clone(), item.staged_id.clone());
+        let mut row = h_flex()
+            .id(("staged-choice", index))
+            .w_full()
+            .flex_wrap()
+            .gap_1()
+            .items_center()
+            .child(
+                Button::new(("staged-use-original", index))
+                    .ghost()
+                    .xsmall()
+                    .selected(original)
+                    .label(t("upload.original"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.with_staging(cx, |drafts, target| {
+                            drafts.use_original_staged(target, original_id.clone())
+                        })
+                    })),
+            )
+            .child(
+                Button::new(("staged-compress", index))
+                    .ghost()
+                    .xsmall()
+                    .selected(compressed)
+                    .label(t("upload.compressed"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.with_staging(cx, |drafts, target| {
+                            drafts.update_staged_compression(
+                                target,
+                                compressed_id.clone(),
+                                StagedUploadCompressionChoice::Compressed {
+                                    mode: ImageUploadCompressionMode::Always,
+                                },
+                            )
+                        })
+                    })),
+            );
+        if compressed {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(t("upload.resizeChoice")),
+            );
+            for (n, (resize, label)) in [
+                (StagedUploadResizeChoice::Original, "upload.resizeOriginal"),
+                (StagedUploadResizeChoice::Half, "upload.resizeHalf"),
+                (StagedUploadResizeChoice::Quarter, "upload.resizeQuarter"),
+                (StagedUploadResizeChoice::Eighth, "upload.resizeEighth"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let staged_id = item.staged_id.clone();
+                row = row.child(
+                    Button::new(("staged-resize", index * 8 + n))
+                        .ghost()
+                        .xsmall()
+                        .selected(selected.resize == resize)
+                        .label(t(label))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.with_staging(cx, |drafts, target| {
+                                drafts.select_staged_output(
+                                    target,
+                                    staged_id.clone(),
+                                    StagedUploadOutputSelection {
+                                        resize,
+                                        format: selected.format,
+                                    },
+                                )
+                            })
+                        })),
+                );
+            }
+        }
+        Some(row.into_any_element())
+    }
     fn suggestion_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let suggestions = self.suggestions(cx);
         if suggestions.is_empty() {
@@ -1417,10 +1917,11 @@ impl Drop for Composer {
             });
             lease.close(last);
         }
-        for item in self.attachments.drain(..) {
-            if item.temporary {
-                let _ = std::fs::remove_file(item.path);
-            }
+        // Files staged for a room or thread that closes are released with it.
+        if let (Some(drafts), Some(target)) = (&self.drafts, &self.target)
+            && !self.staged.is_empty()
+        {
+            drafts.clear_staging(target.clone());
         }
     }
 }
@@ -1461,7 +1962,7 @@ fn escape_html(text: &str) -> String {
 impl Composer {
     fn can_schedule(&self, cx: &App) -> bool {
         self.can_send(cx)
-            && self.attachments.is_empty()
+            && self.staged_items(cx).is_empty()
             && matches!(self.mode, ComposerMode::Message)
             && self.preview.is_none()
     }
@@ -1593,6 +2094,12 @@ impl Composer {
             .into_any_element()
     }
 
+    fn open_stickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_admitted(cx) && !matches!(self.key.kind, TimelineKind::Focused { .. }) {
+            sticker::open(self.store.clone(), self.key.clone(), window, cx);
+        }
+    }
+
     /// "+" opens the less used actions: attach, poll, preview. Keeps the row
     /// narrow so the input keeps most of the width.
     fn plus_menu(&self, polls: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1618,6 +2125,7 @@ impl Composer {
                 let (w1, p1) = (weak.clone(), popover.clone());
                 let (w2, p2) = (weak.clone(), popover.clone());
                 let (w3, p3) = (weak.clone(), popover.clone());
+                let (w4, p4) = (weak.clone(), popover.clone());
                 v_flex()
                     .gap_1()
                     .min_w(px(180.))
@@ -1647,6 +2155,19 @@ impl Composer {
                             }),
                         )
                     })
+                    .child(
+                        item(
+                            "stickers",
+                            Icon::new(IconName::Inbox),
+                            t("composer.sticker"),
+                            previewing,
+                        )
+                        .on_click(move |_, window, cx| {
+                            p4.update(cx, |state, cx| state.dismiss(window, cx));
+                            w4.update(cx, |this, cx| this.open_stickers(window, cx))
+                                .ok();
+                        }),
+                    )
                     .child(
                         item(
                             "preview",

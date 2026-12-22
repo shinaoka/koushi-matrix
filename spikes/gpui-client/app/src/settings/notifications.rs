@@ -75,7 +75,10 @@ impl Render for NotificationsPage {
             .child(
                 crate::ui::section(t("settings.notificationsOs"), cx)
                     .gap_3()
-                    .child(crate::ui::muted(t("settings.notificationsOsDescription"), cx))
+                    .child(crate::ui::muted(
+                        t("settings.notificationsOsDescription"),
+                        cx,
+                    ))
                     .child(row(
                         "notify-desktop",
                         "settings.notificationDesktop",

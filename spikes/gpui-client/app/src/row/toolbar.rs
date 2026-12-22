@@ -275,7 +275,6 @@ fn confirm_delete(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) 
         alert
             .title(t("timeline.redactMessage"))
             // No catalogue text for this sentence.
-            .description("This removes the message for everyone in the room.")
             .confirm()
             .ok_text(t("timeline.redactMessage"))
             .ok_variant(ButtonVariant::Danger)

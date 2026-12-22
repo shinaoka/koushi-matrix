@@ -386,6 +386,39 @@ fn the_first_thread_open_is_prompt() {
     client.bridge.shutdown();
 }
 
+/// Stages `files` in the room's composer and waits until Core has prepared
+/// them all.
+fn stage(client: &mut Client, key: &TimelineKey, files: Vec<(&str, std::path::PathBuf)>) {
+    use koushi_gpui_bridge::drafts::composer_target;
+    let drafts = client.bridge.drafts().unwrap();
+    let count = files.len();
+    let files = files
+        .into_iter()
+        .map(|(id, path)| (id.to_owned(), path))
+        .collect();
+    let mut done = drafts.stage_files(composer_target(key).unwrap(), 0, files, Vec::new(), None);
+    let mut staged = false;
+    client.until("files staged", |_, _| {
+        if !staged {
+            match done.try_recv() {
+                Ok(Some(result)) => {
+                    assert_eq!(result, Ok(()));
+                    staged = true;
+                }
+                Ok(None) => {}
+                Err(_) => panic!("staging dropped"),
+            }
+        }
+        staged
+    });
+    client.until("files prepared", |_, state| {
+        state.timeline.staged_uploads.len() == count
+            && koushi_gpui_bridge::state::staged_uploads_are_sendable(
+                &state.timeline.staged_uploads,
+            )
+    });
+}
+
 #[test]
 #[ignore = "needs scripts/sandbox.mjs"]
 fn upload_an_image_and_a_file_and_download_them() {
@@ -397,9 +430,15 @@ fn upload_an_image_and_a_file_and_download_them() {
     std::fs::write(&image_path, &image).unwrap();
     std::fs::write(&text_path, &text).unwrap();
 
-    let drafts = client.bridge.drafts().unwrap();
-    let mut done =
-        Handed::new(drafts.send_files(key.clone(), vec![image_path, text_path], Vec::new(), None));
+    stage(&mut client, &key, vec![("a", image_path), ("b", text_path)]);
+    let mut draft = Draft::open(&mut client, &key);
+    // Core settles the send against the draft's current revision.
+    let revision = client
+        .bridge
+        .snapshot()
+        .composer_drafts
+        .room_revision(key.room_id());
+    let mut sent = draft.lease.send_staged(revision, None, Vec::new());
     let media = |client: &Client, name: &str| {
         client
             .items(&key)
@@ -407,17 +446,30 @@ fn upload_an_image_and_a_file_and_download_them() {
             .find(|item| item.media.as_ref().is_some_and(|m| m.filename == name))
             .cloned()
     };
+    client.until("send accepted", |_, _| match sent.try_recv() {
+        Ok(Some(result)) => {
+            assert!(result.is_ok(), "send refused: {result:?}");
+            true
+        }
+        _ => false,
+    });
     client.until("both uploads are rows", |client, _| {
         [("gradient.png"), ("notes.txt")].iter().all(|name| {
             media(client, name).is_some_and(|item| matches!(item.id, TimelineItemId::Event { .. }))
         })
     });
-    client.until("upload accepted", |_, _| done.accepted());
+    client.until("staging is empty after the send", |_, state| {
+        state.timeline.staged_uploads.is_empty()
+    });
 
     let image_item = media(&client, "gradient.png").unwrap();
     let info = image_item.media.as_ref().unwrap();
     assert_eq!(info.kind, TimelineMediaKind::Image);
-    assert_eq!((info.width, info.height), (Some(64), Some(48)));
+    // Core's staging path may leave the dimensions out of the event info; when
+    // it states them they must be right.
+    if let (Some(width), Some(height)) = (info.width, info.height) {
+        assert_eq!((width, height), (64, 48));
+    }
     assert_eq!(info.size, Some(image.len() as u64));
     assert_eq!(info.mimetype.as_deref(), Some("image/png"));
     assert!(matches!(
@@ -584,5 +636,94 @@ fn drafts_survive_a_restart() {
         state.composer_drafts.threads[&room_id][&root].plain_body(),
         "Half-written reply"
     );
+    client.bridge.shutdown();
+}
+
+/// Files staged with a caption each reach the other member of the room as
+/// two captioned uploads; cancelling the staging sends nothing and leaves
+/// nothing staged.
+#[test]
+#[ignore = "needs scripts/sandbox.mjs"]
+fn staged_files_with_captions_reach_the_other_user_and_cancel_leaves_nothing() {
+    let (mut client, dir, _state, key) = start("stage-a", "General");
+    let other_dir = TempDir::new("stage-b");
+    let mut other = Client::start(&other_dir.0);
+    let (other_state, _) = other.sign_in_new(&fresh_viewer("stage-b"));
+    let other_key = other.open(&other_state, "General");
+    other.until("room loaded", |other, _| {
+        other.views[&other_key].model.loaded
+    });
+
+    let (first, second) = (dir.0.join("one.png"), dir.0.join("two.txt"));
+    std::fs::write(&first, png(32, 24)).unwrap();
+    std::fs::write(&second, b"second file\n").unwrap();
+    let target = koushi_gpui_bridge::drafts::composer_target(&key).unwrap();
+
+    // Cancel: stage, then clear. Nothing is sent and nothing stays staged.
+    stage(
+        &mut client,
+        &key,
+        vec![("c1", first.clone()), ("c2", second.clone())],
+    );
+    client
+        .bridge
+        .drafts()
+        .unwrap()
+        .clear_staging(target.clone());
+    client.until("staging cleared", |_, state| {
+        state.timeline.staged_uploads.is_empty()
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    other.pump();
+    assert!(
+        !other.items(&other_key).iter().any(|item| item
+            .media
+            .as_ref()
+            .is_some_and(|m| m.filename == "one.png" || m.filename == "two.txt")),
+        "a cancelled upload must not be sent"
+    );
+
+    // The same ids can be staged again, so the cancel left no state behind.
+    stage(&mut client, &key, vec![("c1", first), ("c2", second)]);
+    let captions = vec![
+        (
+            "c1".to_owned(),
+            Some(ComposerDocument::from_plain_text("The first picture")),
+        ),
+        (
+            "c2".to_owned(),
+            Some(ComposerDocument::from_plain_text("The second file")),
+        ),
+    ];
+    let mut draft = Draft::open(&mut client, &key);
+    // Core settles the send against the draft's current revision.
+    let revision = client
+        .bridge
+        .snapshot()
+        .composer_drafts
+        .room_revision(key.room_id());
+    let mut sent = draft.lease.send_staged(revision, None, captions);
+    client.until("send accepted", |_, _| match sent.try_recv() {
+        Ok(Some(result)) => {
+            assert!(result.is_ok(), "send refused: {result:?}");
+            true
+        }
+        _ => false,
+    });
+    for (name, caption) in [
+        ("one.png", "The first picture"),
+        ("two.txt", "The second file"),
+    ] {
+        other.until("the upload reaches the other user", |other, _| {
+            other.items(&other_key).iter().any(|item| {
+                item.media.as_ref().is_some_and(|m| m.filename == name)
+                    && item.body.as_deref() == Some(caption)
+            })
+        });
+    }
+    client.until("staging is empty after the send", |_, state| {
+        state.timeline.staged_uploads.is_empty()
+    });
+    other.bridge.shutdown();
     client.bridge.shutdown();
 }

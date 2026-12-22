@@ -195,7 +195,14 @@ impl MediaCache {
                 this.opening.remove(&event_id);
                 match result {
                     Ok(Ok(file)) => {
-                        cx.open_with_system(&file.path);
+                        // A QA run names a file to receive the path instead of
+                        // starting an application.
+                        match std::env::var_os("KOUSHI_GPUI_OPEN_STUB") {
+                            Some(stub) => {
+                                let _ = std::fs::write(stub, file.path.to_string_lossy().as_bytes());
+                            }
+                            None => cx.open_with_system(&file.path),
+                        }
                         this.opened.push(Arc::new(file));
                         if this.opened.len() > OPENED_KEPT {
                             this.opened.remove(0);

@@ -443,7 +443,9 @@ impl Render for SignOutDialog {
             } else {
                 crate::ui::muted(t("ownSessions.signOutNoPassword"), cx)
             })
-            .when_some(failed, |this, text| this.child(crate::ui::problem(text, cx)))
+            .when_some(failed, |this, text| {
+                this.child(crate::ui::problem(text, cx))
+            })
             .when(working, |this| {
                 this.child(crate::ui::muted(t("ownSessions.signOutWorking"), cx))
             })

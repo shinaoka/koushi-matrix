@@ -602,9 +602,16 @@ impl Render for Explore {
                 .collect::<Vec<_>>(),
         );
         let has_rooms = !self.rooms.is_empty();
+        // The dialog's own chrome (title, padding) takes about 8rem; the body
+        // scrolls inside what is left of a small window.
+        let room =
+            (window.viewport_size().height - rems(8.).to_pixels(rem)).max(rems(10.).to_pixels(rem));
         v_flex()
+            .id("explore-body")
             .w_full()
             .min_w_0()
+            .max_h(room)
+            .overflow_y_scroll()
             .gap_3()
             .child(
                 v_flex()

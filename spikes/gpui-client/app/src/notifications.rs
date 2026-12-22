@@ -170,12 +170,13 @@ impl Attention {
         self.dispatching = minted;
     }
 
-    /// Core admitted (or refused) the sound it was asked about.
+    /// Core admitted (or refused) the sound it was asked about. The outcome
+    /// reported back is what the player really did.
     fn admitted(
         &mut self,
         id: NativeAttentionDispatchId,
         accepted: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.dispatching != Some(id) {
@@ -185,17 +186,26 @@ impl Attention {
         if !accepted {
             return;
         }
-        window.play_system_bell();
-        let outcome = NativeAttentionSoundOutcome::Played;
-        self.store.update(cx, |store, _| {
-            store.bridge().send(|request_id| {
-                CoreCommand::App(AppCommand::SettleNativeAttentionDispatch {
-                    request_id,
-                    dispatch_id: id,
-                    outcome,
-                })
-            });
+        let (done, result) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(platform::play_sound());
         });
+        cx.spawn(async move |this, cx| {
+            let outcome = result.await.unwrap_or(NativeAttentionSoundOutcome::Failed);
+            this.update(cx, |this, cx| {
+                this.store.update(cx, |store, _| {
+                    store.bridge().send(|request_id| {
+                        CoreCommand::App(AppCommand::SettleNativeAttentionDispatch {
+                            request_id,
+                            dispatch_id: id,
+                            outcome,
+                        })
+                    });
+                });
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn show_banner(&mut self, payload: NativeNotificationPayload, cx: &mut Context<Self>) {
@@ -238,6 +248,23 @@ mod platform {
         tile.setBadgeLabel(label.as_deref());
     }
 
+    /// Plays a system sound and reports whether it did: `Unsupported` when the
+    /// player is missing, `Failed` when it exited with an error.
+    pub fn play_sound() -> super::NativeAttentionSoundOutcome {
+        use super::NativeAttentionSoundOutcome as Outcome;
+        match std::process::Command::new("/usr/bin/afplay")
+            .arg("/System/Library/Sounds/Glass.aiff")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Ok(status) if status.success() => Outcome::Played,
+            Ok(_) => Outcome::Failed,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Outcome::Unsupported,
+            Err(_) => Outcome::Failed,
+        }
+    }
+
     /// Posts a banner from a helper thread; `done(true)` when it was clicked.
     pub fn banner(title: String, body: String, done: impl FnOnce(bool) + Send + 'static) {
         std::thread::spawn(move || {
@@ -256,6 +283,11 @@ mod platform {
 #[cfg(not(target_os = "macos"))]
 mod platform {
     pub fn set_badge(_count: u64) {}
+
+    /// No sound is played here; Core is told so.
+    pub fn play_sound() -> super::NativeAttentionSoundOutcome {
+        super::NativeAttentionSoundOutcome::Unsupported
+    }
 
     pub fn banner(_title: String, _body: String, done: impl FnOnce(bool) + Send + 'static) {
         done(false);

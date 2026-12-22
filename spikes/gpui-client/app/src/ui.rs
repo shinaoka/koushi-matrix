@@ -56,7 +56,8 @@ pub fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>, cx: &
         .text_sm()
         .child(
             div()
-                .w(rems(7.))
+                // Wide enough for the longest Japanese label.
+                .w(rems(9.))
                 .flex_none()
                 .text_color(cx.theme().muted_foreground)
                 .child(name.into()),
