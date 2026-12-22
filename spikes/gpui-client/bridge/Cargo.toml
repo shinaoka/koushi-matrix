@@ -10,6 +10,7 @@ license.workspace = true
 # homeservers. This spike never signs in to a non-loopback server.
 koushi-core = { path = "../../../crates/koushi-core", features = ["test-hooks"] }
 koushi-protocol = { path = "../../../crates/koushi-protocol" }
+koushi-store = { path = "../../../crates/koushi-store", features = ["test-hooks"] }
 koushi-state = { path = "../../../crates/koushi-state" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 futures-channel = "0.3"

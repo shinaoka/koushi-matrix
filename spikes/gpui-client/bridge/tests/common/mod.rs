@@ -151,6 +151,10 @@ pub struct Client {
 impl Client {
     pub fn start(dir: &Path) -> Self {
         let (bridge, rx) = Bridge::start(dir.to_owned()).unwrap();
+        Self::over(bridge, rx)
+    }
+
+    pub fn over(bridge: Bridge, rx: UnboundedReceiver<BridgeMsg>) -> Self {
         Self {
             bridge,
             rx,

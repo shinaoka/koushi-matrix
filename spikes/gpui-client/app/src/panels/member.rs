@@ -504,6 +504,7 @@ impl Render for MemberPanel {
                     &self.store,
                     picture.as_ref(),
                     &name,
+                    &self.user_id,
                     72.,
                     cx,
                 ))

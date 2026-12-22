@@ -90,6 +90,30 @@ pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// A count in a coloured pill.
+pub fn badge(count: u64, colour: u32) -> Div {
+    let text = if count > 99 {
+        SharedString::from("99+")
+    } else {
+        count.to_string().into()
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px(px(5.))
+        .rounded_full()
+        .bg(rgb(colour))
+        .text_color(white())
+        .text_size(px(11.))
+        .line_height(relative(1.))
+        .font_weight(FontWeight::BOLD)
+        .child(text)
+}
+
 /// What went wrong, next to where it did.
 pub fn problem(text: impl Into<SharedString>, cx: &App) -> Div {
     muted(text, cx).text_color(cx.theme().danger)

@@ -3,6 +3,7 @@
 //! turns Core events into messages a single-threaded UI can drain. It holds no
 //! product semantics: every decision stays in `koushi-state`/`koushi-core`.
 
+pub mod accounts;
 pub mod drafts;
 pub mod keys;
 pub mod timeline;
@@ -13,12 +14,12 @@ use futures_channel::mpsc;
 pub use koushi_core::{
     AttachmentFetchFailure, FetchedAttachment, renderable_thumbnail::lookup_renderable_thumbnail,
 };
-use koushi_core::{CoreCommandHandle, CoreConnection, CoreRuntime};
+use koushi_core::{CoreCommandHandle, CoreConnection};
 pub use koushi_protocol as protocol;
 use koushi_protocol::{
-    AccountCommand, AccountKey, AppCommand, CoreCommand, CoreEvent, CoreFailure,
-    InitialBackfillPolicy, PaginationDirection, RequestId, RoomCommand, TimelineCommand,
-    TimelineEvent, TimelineKey, TimelineKind,
+    AccountCommand, AccountKey, CoreCommand, CoreEvent, CoreFailure, InitialBackfillPolicy,
+    PaginationDirection, RequestId, RoomCommand, TimelineCommand, TimelineEvent, TimelineKey,
+    TimelineKind,
 };
 pub use koushi_state as state;
 use koushi_state::{AppState, AuthSecret, ComposerDocument, DisplayPlatform, LoginRequest};
@@ -45,63 +46,76 @@ pub enum BridgeMsg {
 pub enum LoginRefusal {
     /// This experiment only talks to disposable local homeservers.
     NotLoopback,
+    /// The account has a tab already, which is shown instead.
+    SignedInAlready,
 }
 
+type Attach = Arc<dyn Fn() -> Option<CoreConnection> + Send + Sync>;
+type OpenElsewhere = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+/// The way to one account. See [`accounts::Accounts`] for all of them.
 pub struct Bridge {
-    tokio: Option<tokio::runtime::Runtime>,
-    core: Option<Arc<CoreRuntime>>,
+    runtime: tokio::runtime::Handle,
     conn: Arc<CoreConnection>,
     commands: CoreCommandHandle,
     drafts: Option<drafts::Drafts>,
+    pump: tokio::task::JoinHandle<()>,
+    open_elsewhere: OpenElsewhere,
+    /// Set when this bridge is the whole client.
+    owner: Option<accounts::Accounts>,
 }
 
 impl Bridge {
-    /// Starts Core over `data_dir`. Credentials go to a file store inside it,
-    /// which is why sign-in is restricted to loopback homeservers.
+    /// Core over `data_dir` for a single account, without the others saved
+    /// there. The bridge stops Core when it is dropped.
     pub fn start(data_dir: PathBuf) -> std::io::Result<(Self, mpsc::UnboundedReceiver<BridgeMsg>)> {
-        let tokio = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .thread_name("koushi-core")
-            .thread_stack_size(8 * 1024 * 1024)
-            .build()?;
-        let credentials = data_dir.join("credentials");
-        let paste_dir = data_dir.join("pasted");
-        std::fs::create_dir_all(&credentials)?;
-        let guard = tokio.enter();
-        let core = Arc::new(CoreRuntime::start_with_data_dir_and_file_credentials(
-            data_dir,
-            credentials,
-        ));
-        let events = core.attach();
-        let conn = Arc::new(core.attach_without_events());
-        // Upload staging attaches its own connection when it first has a file.
-        let staging = Arc::new(tokio::sync::Mutex::new(None));
-        drop(guard);
+        let (accounts, _) = accounts::Accounts::start(data_dir)?;
+        let (mut bridge, rx) = accounts.open();
+        bridge.owner = Some(accounts);
+        Ok((bridge, rx))
+    }
+
+    /// `conn` and `events` are connections of the account, `events` the one
+    /// that receives them; `attach` makes further ones.
+    /// `open_elsewhere` shows the tab of an account that is signed in already.
+    fn over(
+        runtime: tokio::runtime::Handle,
+        conn: CoreConnection,
+        events: CoreConnection,
+        attach: Attach,
+        open_elsewhere: OpenElsewhere,
+        paste_dir: PathBuf,
+    ) -> (Self, mpsc::UnboundedReceiver<BridgeMsg>) {
+        let conn = Arc::new(conn);
         let commands = conn.command_handle();
-        let (tx, rx) = mpsc::unbounded();
-        tokio.spawn(pump(events, tx));
         let drafts = conn
             .begin_composer_draft_renderer_generation()
             .ok()
             .map(|generation| drafts::Drafts {
                 conn: Arc::clone(&conn),
-                staging,
-                core: Arc::downgrade(&core),
+                // Upload staging attaches its own connection when it first
+                // has a file.
+                staging: Default::default(),
+                attach,
                 commands: commands.clone(),
                 generation,
-                runtime: tokio.handle().clone(),
+                runtime: runtime.clone(),
                 paste_dir,
             });
-        Ok((
+        let (tx, rx) = mpsc::unbounded();
+        let pump = runtime.spawn(pump(events, tx));
+        (
             Self {
-                tokio: Some(tokio),
-                core: Some(core),
+                runtime,
                 conn,
                 commands,
                 drafts,
+                pump,
+                open_elsewhere,
+                owner: None,
             },
             rx,
-        ))
+        )
     }
 
     /// Submits the command built for a fresh request id and returns that id.
@@ -117,9 +131,7 @@ impl Bridge {
     }
 
     pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
-        if let Some(tokio) = &self.tokio {
-            tokio.spawn(task);
-        }
+        self.runtime.spawn(task);
     }
 
     pub fn snapshot(&self) -> AppState {
@@ -134,6 +146,9 @@ impl Bridge {
     ) -> Result<RequestId, LoginRefusal> {
         if !is_loopback(&homeserver) {
             return Err(LoginRefusal::NotLoopback);
+        }
+        if (self.open_elsewhere)(&homeserver, &username) {
+            return Err(LoginRefusal::SignedInAlready);
         }
         Ok(self.send(|request_id| {
             CoreCommand::Account(AccountCommand::LoginPassword {
@@ -346,29 +361,18 @@ impl Bridge {
         self.spawn(async move { done(conn.fetch_attachment(room_id, event_id, thumbnail).await) });
     }
 
-    /// Stops Core and waits for its stores to close.
+    /// Stops Core, if this bridge started it, and waits for its stores to close.
     pub fn shutdown(&mut self) {
-        let (Some(tokio), Some(core)) = (self.tokio.take(), self.core.take()) else {
-            return;
-        };
-        // `Drafts` only holds a weak reference, so this is the last owner.
-        let core = Arc::try_unwrap(core).ok();
-        tokio.block_on(async {
-            // Core closes its stores once told to; it would otherwise wait for
-            // every connection of this process to be dropped.
-            let request_id = self.conn.next_request_id();
-            let stop = CoreCommand::App(AppCommand::Shutdown { request_id });
-            let _ = self.commands.command(stop).await;
-            if let Some(core) = core {
-                let _ = tokio::time::timeout(Duration::from_secs(10), core.shutdown()).await;
-            }
-        });
-        tokio.shutdown_timeout(Duration::from_secs(2));
+        if let Some(mut accounts) = self.owner.take() {
+            accounts.shutdown();
+        }
     }
 }
 
 impl Drop for Bridge {
     fn drop(&mut self) {
+        // A closing account waits for every connection to it.
+        self.pump.abort();
         self.shutdown();
     }
 }

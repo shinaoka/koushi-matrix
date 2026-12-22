@@ -45,6 +45,7 @@ pub fn open(store: Entity<Store>, invite: InvitePreview, window: &mut Window, cx
                         &store,
                         invite.avatar.as_ref(),
                         &invite.display_name,
+                        &invite.room_id,
                         40.,
                         cx,
                     ))

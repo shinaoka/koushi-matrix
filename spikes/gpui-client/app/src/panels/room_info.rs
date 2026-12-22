@@ -335,6 +335,7 @@ impl Render for RoomInfoPanel {
                         &self.store,
                         summary.and_then(|room| room.avatar.as_ref()),
                         &name,
+                        &avatar::room_seed(self.store.read(cx).state(), &self.room_id),
                         48.,
                         cx,
                     ))

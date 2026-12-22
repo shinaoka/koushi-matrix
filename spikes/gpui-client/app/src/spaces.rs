@@ -285,6 +285,7 @@ impl Render for AddExisting {
                                                 &store,
                                                 room.avatar.as_ref(),
                                                 &room.display_name,
+                                                &room.room_id,
                                                 22.,
                                                 cx,
                                             ))
@@ -478,10 +479,11 @@ pub fn rail(
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
                 })
-                .child(avatar::avatar(
+                .child(avatar::space_avatar(
                     store,
                     space.avatar.as_ref(),
                     &space.display_name,
+                    &space.space_id,
                     20.,
                     cx,
                 ))

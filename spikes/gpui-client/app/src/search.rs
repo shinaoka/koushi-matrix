@@ -363,6 +363,7 @@ impl Render for SearchDialog {
                         children += 1;
                     }
                     let name = self.room_name(room_id, cx);
+                    let seed = avatar::room_seed(self.store.read(cx).state(), room_id);
                     let picture = self
                         .store
                         .read(cx)
@@ -383,6 +384,7 @@ impl Render for SearchDialog {
                                     &self.store,
                                     picture.as_ref(),
                                     &name,
+                                    &seed,
                                     22.,
                                     cx,
                                 ))

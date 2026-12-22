@@ -647,6 +647,7 @@ fn receipts_view(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Opti
                     &env.store,
                     reader.avatar.as_ref(),
                     &name,
+                    &reader.user_id,
                     16.,
                     cx,
                 ))
@@ -1089,6 +1090,7 @@ fn message_row(
             &env.store,
             picture.as_ref(),
             &name,
+            item.sender.as_deref().unwrap_or(&name),
             GUTTER,
             cx,
         ))

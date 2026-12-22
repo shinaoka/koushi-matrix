@@ -11,6 +11,7 @@
 
 pub mod account;
 pub mod account_runtime_manager;
+pub mod attention_delivery;
 
 /// Inter-actor command/message inboxes (AppActor -> AccountActor ->
 /// Room/Timeline actors). Sized so that forwarding a command under heavy sync

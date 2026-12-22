@@ -55,7 +55,7 @@ use crate::window_state::{
 // operations go through CoreCommand/CoreEvent; the adapter never touches the
 // credential store or SDK directly.
 use koushi_core::account_runtime_manager::{
-    AccountRuntimeManager, AccountTabId, OidcCallbackCorrelation,
+    AccountRuntimeManager, AccountTabId, OidcCallbackCorrelation, TabSessionConflict,
 };
 use koushi_core::renderable_thumbnail::{
     cleanup_legacy_media_downloads, cleanup_legacy_plaintext_thumbnail_dirs,
@@ -66,7 +66,7 @@ use koushi_core::{
     ReaderSubscriptionCloser, settings::SettingsStore, store::StoreActor,
 };
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
-use koushi_protocol::{CoreCommand, command::AccountCommand, view::ViewScopeId};
+use koushi_protocol::view::ViewScopeId;
 
 // Must stay in sync with `OIDC_REDIRECT_URI` in koushi-core. The scheme is
 // reverse-DNS per RFC 8252 §7.1 because MAS deployments reject bare schemes.
@@ -220,83 +220,6 @@ impl SelectedCoreConnection {
 pub const ACCOUNT_TABS_EVENT_NAME: &str = "koushi-desktop://account-tabs-update";
 const ACCOUNT_TAB_IDENTITY_MISMATCH_EVENT: &str = "koushi-desktop://account-identity-mismatch";
 
-async fn retire_rejected_login(connection: &mut CoreConnection) -> bool {
-    let request_id = connection.next_request_id();
-    if connection
-        .command(CoreCommand::Account(AccountCommand::ChangeHomeserver {
-            request_id,
-        }))
-        .await
-        .is_err()
-    {
-        return false;
-    }
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            if matches!(
-                connection.snapshot().session,
-                koushi_state::SessionState::SignedOut
-            ) {
-                return true;
-            }
-            if connection.next_versioned_snapshot().await.is_none() {
-                return false;
-            }
-        }
-    })
-    .await
-    .unwrap_or(false)
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum AccountTabStatus {
-    AddAccount,
-    Restoring,
-    Authenticating,
-    NeedsVerification,
-    Ready,
-    SignedOut,
-    LoggingOut,
-    Error,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AccountTabSummary {
-    pub id: String,
-    pub account_key: Option<String>,
-    pub homeserver: Option<String>,
-    pub display_name: Option<String>,
-    pub device_id: Option<String>,
-    pub device_display_name: Option<String>,
-    /// The account's own avatar media resource, independent of whether a
-    /// thumbnail has been fetched yet (#2059).
-    pub avatar_mxc_uri: Option<String>,
-    pub avatar_source_ref: Option<String>,
-    pub status: AccountTabStatus,
-    pub unread_count: u64,
-    pub invite_count: u64,
-    /// Whether the strip draws the unread and invite counts for this tab. An
-    /// agent account (#2110) raises no badge or banner, so it draws neither: an
-    /// invite is a count of the same owner-facing kind and the core already
-    /// zeroes the badge that includes it. The counts themselves stay accurate
-    /// and the invites remain in the account's own room list.
-    pub shows_counts: bool,
-    /// The strip hides this tab while it is not selected: an agent account that
-    /// asked for it and is `Ready`. A tab that needs the owner (verification,
-    /// error, restoring, signing in or out) stays visible with its signal.
-    pub hidden: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AccountTabsSnapshot {
-    pub selected_tab_id: String,
-    pub tabs: Vec<AccountTabSummary>,
-    pub badge_count: u64,
-}
-
 pub struct CoreRuntimeState {
     pub(crate) runtime: Arc<AccountRuntimeManager>,
     /// Resolves to the selected account's independent CoreConnection at each
@@ -398,56 +321,32 @@ impl CoreRuntimeState {
                 let mut previous_previews = initial.settings.values.notifications.message_previews;
                 let mut previous_attention = initial.native_attention;
                 while let Some(snapshot) = connection.next_versioned_snapshot().await {
-                    if let Some(info) = session_info_for_account(&snapshot.state.session)
-                        && !runtime.is_session_binding_current(&tab_id, &info)
+                    match runtime
+                        .settle_tab_session(&tab_id, &mut connection, &snapshot.state.session)
+                        .await
                     {
-                            match runtime.bind_authenticated_session(&tab_id, &info).await {
-                                Ok(
-                                    koushi_core::account_runtime_manager::BindAccountOutcome::Bound(
-                                        _,
-                                    ),
-                                ) => {}
-                                Ok(
-                                    koushi_core::account_runtime_manager::BindAccountOutcome::Duplicate(
-                                        existing,
-                                    ),
-                                ) => {
-                                    // This provisional login may have reused the existing
-                                    // account's stored device; retire it without revoking or
-                                    // deleting shared account persistence.
-                                    if retire_rejected_login(&mut connection).await {
-                                        let previous_tab = runtime.selected_tab_id();
-                                        if runtime.select_tab(&existing).await.unwrap_or(false) {
-                                            let state = app.state::<CoreRuntimeState>();
-                                            state.close_reader_subscriptions().await;
-                                            commands::native_attention::transfer_native_window_focus(
-                                                &state.runtime,
-                                                &state.native_window_focus_generation,
-                                                &previous_tab,
-                                                &existing,
-                                                state.native_window_focused.load(Ordering::Relaxed),
-                                            )
-                                            .await;
-                                            state.stop_selected_forwarder().await;
-                                            state.restart_selected_forwarder(app.clone());
-                                            emit_account_tabs_changed(&app, &runtime);
-                                        }
-                                    }
-                                }
-                                Ok(
-                                    koushi_core::account_runtime_manager::BindAccountOutcome::IdentityMismatch {
-                                        ..
-                                    },
-                                ) => {
-                                    if retire_rejected_login(&mut connection).await {
-                                        let _ = app.emit(
-                                            ACCOUNT_TAB_IDENTITY_MISMATCH_EVENT,
-                                            tab_id.as_str(),
-                                        );
-                                    }
-                                }
-                                Err(_) => {}
+                        Some(TabSessionConflict::SignedInElsewhere(existing)) => {
+                            let previous_tab = runtime.selected_tab_id();
+                            if runtime.select_tab(&existing).await.unwrap_or(false) {
+                                let state = app.state::<CoreRuntimeState>();
+                                state.close_reader_subscriptions().await;
+                                commands::native_attention::transfer_native_window_focus(
+                                    &state.runtime,
+                                    &state.native_window_focus_generation,
+                                    &previous_tab,
+                                    &existing,
+                                    state.native_window_focused.load(Ordering::Relaxed),
+                                )
+                                .await;
+                                state.stop_selected_forwarder().await;
+                                state.restart_selected_forwarder(app.clone());
+                                emit_account_tabs_changed(&app, &runtime);
                             }
+                        }
+                        Some(TabSessionConflict::IdentityMismatch) => {
+                            let _ = app.emit(ACCOUNT_TAB_IDENTITY_MISMATCH_EVENT, tab_id.as_str());
+                        }
+                        None => {}
                     }
                     let previews = snapshot.state.settings.values.notifications.message_previews;
                     commands::native_attention::notification::reconcile_notifications_for_tab(
@@ -497,134 +396,8 @@ impl CoreRuntimeState {
     }
 }
 
-fn session_info_for_account(
-    session: &koushi_state::SessionState,
-) -> Option<koushi_state::SessionInfo> {
-    match session {
-        koushi_state::SessionState::Ready(info)
-        | koushi_state::SessionState::Provisional { info, .. }
-        | koushi_state::SessionState::AwaitingVerification { info, .. }
-        | koushi_state::SessionState::Verifying { info, .. }
-        | koushi_state::SessionState::AwaitingBootstrapConfirmation { info, .. }
-        | koushi_state::SessionState::Rejecting { info, .. }
-        | koushi_state::SessionState::Locked(info)
-        | koushi_state::SessionState::CapabilityBlocked { info, .. }
-        | koushi_state::SessionState::SwitchingAccount { info } => Some(info.clone()),
-        _ => None,
-    }
-}
-
-pub(crate) fn account_tabs_snapshot(runtime: &AccountRuntimeManager) -> AccountTabsSnapshot {
-    let selected_tab_id = runtime.selected_tab_id().as_str().to_owned();
-    let tab_states = runtime
-        .tab_connections_without_events()
-        .into_iter()
-        .map(|(tab, connection)| (tab, connection.snapshot()))
-        .collect::<Vec<_>>();
-    account_tabs_snapshot_from_states(selected_tab_id, tab_states)
-}
-
-fn account_tabs_snapshot_from_states(
-    selected_tab_id: String,
-    tab_states: impl IntoIterator<
-        Item = (
-            koushi_core::account_runtime_manager::AccountTabDescriptor,
-            koushi_state::AppState,
-        ),
-    >,
-) -> AccountTabsSnapshot {
-    let tab_states = tab_states.into_iter().collect::<Vec<_>>();
-    let badge_count = aggregate_account_badge_count(
-        tab_states
-            .iter()
-            .map(|(_, state)| state.native_attention.summary.badge_count),
-    );
-    let tabs = tab_states
-        .into_iter()
-        .map(|(tab, state)| {
-            let status = match &state.session {
-                koushi_state::SessionState::SignedOut => {
-                    if tab.account_key.is_none() {
-                        AccountTabStatus::AddAccount
-                    } else {
-                        AccountTabStatus::SignedOut
-                    }
-                }
-                koushi_state::SessionState::Restoring
-                | koushi_state::SessionState::SwitchingAccount { .. } => {
-                    AccountTabStatus::Restoring
-                }
-                koushi_state::SessionState::Authenticating { .. }
-                | koushi_state::SessionState::Provisional { .. } => {
-                    AccountTabStatus::Authenticating
-                }
-                koushi_state::SessionState::AwaitingVerification { .. }
-                | koushi_state::SessionState::Verifying { .. }
-                | koushi_state::SessionState::AwaitingBootstrapConfirmation { .. } => {
-                    AccountTabStatus::NeedsVerification
-                }
-                koushi_state::SessionState::Ready(_) => AccountTabStatus::Ready,
-                koushi_state::SessionState::LoggingOut => AccountTabStatus::LoggingOut,
-                koushi_state::SessionState::Rejecting { .. }
-                | koushi_state::SessionState::Locked(_)
-                | koushi_state::SessionState::CapabilityBlocked { .. } => AccountTabStatus::Error,
-            };
-            let avatar_mxc_uri = state
-                .profile
-                .own
-                .avatar
-                .as_ref()
-                .map(|avatar| avatar.mxc_uri.clone());
-            let avatar_source_ref =
-                state
-                    .profile
-                    .own
-                    .avatar
-                    .as_ref()
-                    .and_then(|avatar| match &avatar.thumbnail {
-                        koushi_state::AvatarThumbnailState::Ready { source_ref, .. } => {
-                            Some(source_ref.clone())
-                        }
-                        _ => None,
-                    });
-            let attention = koushi_state::account_attention_summary_for_state(&state);
-            let agent_role = state.agent_role();
-            let device_id = session_info_for_account(&state.session).map(|info| info.device_id);
-            let device_display_name = state
-                .current_session_status
-                .device_display_name()
-                .map(str::to_owned);
-            AccountTabSummary {
-                id: tab.id.as_str().to_owned(),
-                account_key: tab.account_key.map(|key| key.0),
-                homeserver: tab.homeserver,
-                display_name: state.profile.own.display_name,
-                device_id,
-                device_display_name,
-                avatar_mxc_uri,
-                avatar_source_ref,
-                status,
-                unread_count: attention.unread_count,
-                invite_count: attention.invite_count,
-                shows_counts: agent_role.is_none(),
-                hidden: status == AccountTabStatus::Ready
-                    && agent_role.is_some_and(|role| role.hide_tab),
-            }
-        })
-        .collect();
-    AccountTabsSnapshot {
-        selected_tab_id,
-        tabs,
-        badge_count,
-    }
-}
-
-fn aggregate_account_badge_count(counts: impl IntoIterator<Item = u64>) -> u64 {
-    counts.into_iter().fold(0, u64::saturating_add)
-}
-
 fn emit_account_tabs_changed(app: &tauri::AppHandle, runtime: &AccountRuntimeManager) {
-    let _ = app.emit(ACCOUNT_TABS_EVENT_NAME, account_tabs_snapshot(runtime));
+    let _ = app.emit(ACCOUNT_TABS_EVENT_NAME, runtime.tabs_snapshot());
 }
 
 fn allow_account_media_cache_dirs(app: &tauri::AppHandle, runtime: &AccountRuntimeManager) {

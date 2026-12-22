@@ -57,6 +57,25 @@ pub enum SessionState {
     LoggingOut,
 }
 
+impl SessionState {
+    /// The account this session belongs to, from the moment its identity is
+    /// known until it is signed out.
+    pub fn account_info(&self) -> Option<&SessionInfo> {
+        match self {
+            Self::Ready(info)
+            | Self::Provisional { info, .. }
+            | Self::AwaitingVerification { info, .. }
+            | Self::Verifying { info, .. }
+            | Self::AwaitingBootstrapConfirmation { info, .. }
+            | Self::Rejecting { info, .. }
+            | Self::Locked(info)
+            | Self::CapabilityBlocked { info, .. }
+            | Self::SwitchingAccount { info } => Some(info),
+            _ => None,
+        }
+    }
+}
+
 // #1985: `Authenticating` carries the homeserver the reader typed, and every
 // other variant carries `SessionInfo`, which redacts itself.
 impl fmt::Debug for SessionState {

@@ -4,6 +4,8 @@
 // GPUI Kit's macros name the crate `gpui`.
 extern crate gpui_kit as gpui;
 
+pub mod access;
+pub mod accounts;
 pub mod app;
 pub mod avatar;
 pub mod composer;
@@ -20,10 +22,12 @@ pub mod row;
 pub mod search;
 pub mod session;
 pub mod settings;
+pub mod shell;
 pub mod shortcuts;
 pub mod sidebar;
 pub mod spaces;
 pub mod store;
+pub mod theme;
 pub mod timeline_view;
 pub mod ui;
 pub mod verification;

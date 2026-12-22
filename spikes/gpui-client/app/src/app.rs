@@ -20,8 +20,8 @@ use koushi_gpui_bridge::{
         TimelineKind,
     },
     state::{
-        EventNavigationSource, EventNavigationState, MissingTargetPolicy, RoomSummary,
-        SessionState, ThemePreference, ThreadOpenIntent, ThreadPaneState,
+        EventNavigationSource, EventNavigationState, MissingTargetPolicy, NativeNotificationTarget,
+        RoomSummary, SessionState, ThemePreference, ThreadOpenIntent, ThreadPaneState,
     },
 };
 
@@ -115,7 +115,6 @@ impl KoushiApp {
             }
         });
         crate::verification::init(store.clone(), window, cx);
-        crate::notifications::init(store.clone(), window, cx);
         let subscriptions = vec![
             keys,
             cx.observe_in(&store, window, |this, _, window, cx| {
@@ -863,6 +862,71 @@ impl KoushiApp {
                 }
             }
         }
+    }
+
+    /// Opens what a banner announced.
+    pub fn open_notified(
+        &mut self,
+        target: NativeNotificationTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let room_id = target.room_id;
+        match target.event_id {
+            Some(event_id) => crate::panels::ui::jump(
+                &self.store,
+                room_id.clone(),
+                event_id,
+                EventNavigationSource::Notification,
+                window,
+                cx,
+            ),
+            None => {
+                self.store.read(cx).bridge().select_room(room_id.clone());
+            }
+        }
+        if let Some(root) = target.thread_root_event_id {
+            self.open_thread(room_id, root, ThreadOpenIntent::ExistingThread, cx);
+        }
+    }
+
+    /// What the title bar offers for this account, once it is signed in.
+    pub fn title_tools(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !matches!(self.store.read(cx).state().session, SessionState::Ready(_)) {
+            return None;
+        }
+        let store = self.store.clone();
+        Some(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("title-search")
+                        .outline()
+                        .flex_1()
+                        .max_w(px(420.))
+                        .h(px(30.))
+                        .justify_start()
+                        .icon(IconName::Search)
+                        .label(i18n::t("workspace.search"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sidebar.update(cx, |s, cx| s.open_search(window, cx));
+                        })),
+                )
+                .child(
+                    Button::new("title-settings")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Settings)
+                        .tooltip(i18n::t("settings.appSettings"))
+                        .on_click(move |_, window, cx| {
+                            SettingsDialog::open(store.clone(), window, cx);
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn active_room<'a>(&self, cx: &'a App) -> Option<&'a RoomSummary> {

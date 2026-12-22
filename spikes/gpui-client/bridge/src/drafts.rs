@@ -114,7 +114,7 @@ pub struct Drafts {
     /// queue is not held for the life of the app. The lock is only ever held
     /// inside spawned tasks.
     pub(crate) staging: Arc<tokio::sync::Mutex<Option<CoreConnection>>>,
-    pub(crate) core: std::sync::Weak<koushi_core::CoreRuntime>,
+    pub(crate) attach: crate::Attach,
 }
 
 impl Drafts {
@@ -383,11 +383,11 @@ type StagingSlot = tokio::sync::Mutex<Option<CoreConnection>>;
 
 /// The staging connection, attached on first use.
 fn staging_connection<'a>(
-    core: &std::sync::Weak<koushi_core::CoreRuntime>,
+    attach: &crate::Attach,
     slot: &'a mut Option<CoreConnection>,
 ) -> Option<&'a mut CoreConnection> {
     if slot.is_none() {
-        *slot = core.upgrade().map(|core| core.attach());
+        *slot = attach();
     }
     slot.as_mut()
 }
@@ -406,10 +406,11 @@ impl Drafts {
         + 'static,
         done: impl FnOnce(Option<R>) + Send + 'static,
     ) {
-        let (staging, core): (Arc<StagingSlot>, _) = (Arc::clone(&self.staging), self.core.clone());
+        let (staging, attach): (Arc<StagingSlot>, _) =
+            (Arc::clone(&self.staging), Arc::clone(&self.attach));
         self.runtime.spawn(async move {
             let mut slot = staging.lock().await;
-            let result = match staging_connection(&core, &mut slot) {
+            let result = match staging_connection(&attach, &mut slot) {
                 Some(conn) => Some(call(conn).await),
                 None => None,
             };

@@ -208,22 +208,8 @@ fn pending_notification(
     state: &AppState,
     account_tab_id: AccountTabId,
 ) -> Result<PendingNotification, &'static str> {
-    if !matches!(state.session, SessionState::Ready(_)) {
-        return Err("session_unavailable");
-    }
-    if state.is_agent_account() {
-        return Err("agent_account");
-    }
-    if !state.settings.values.notifications.desktop_notifications {
-        return Err("desktop_notifications_off");
-    }
-    let Some(payload) = state.native_attention.notification.clone() else {
-        return Err("no_candidate");
-    };
+    let payload = koushi_core::attention_delivery::deliverable_notification(state)?.clone();
     let account_key = account_key_from_app_state(state);
-    if account_key.0.is_empty() {
-        return Err("session_unavailable");
-    }
     Ok(PendingNotification {
         message_previews: state.settings.values.notifications.message_previews,
         payload,

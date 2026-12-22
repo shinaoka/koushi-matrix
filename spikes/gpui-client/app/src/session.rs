@@ -18,6 +18,7 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
+    LoginRefusal,
     protocol::{
         AccountCommand, CoreCommand, CoreFailure, LoginFailureKind, RecoveryFailureKind, RequestId,
     },
@@ -232,7 +233,9 @@ impl SessionView {
                     password,
                 ) {
                     Ok(request) => request,
-                    Err(_) => {
+                    // The other tab comes to the front; this one is left as it is.
+                    Err(LoginRefusal::SignedInAlready) => return,
+                    Err(LoginRefusal::NotLoopback) => {
                         self.error = Some(
                             "This experiment only signs in to a server on this computer, such as http://127.0.0.1:8008."
                                 .into(),

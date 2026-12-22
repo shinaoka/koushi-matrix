@@ -169,7 +169,7 @@ impl PeoplePanel {
                     cx,
                 )
             })
-            .child(avatar::avatar(&store, picture.as_ref(), &name, 32., cx))
+            .child(avatar::avatar(&store, picture.as_ref(), &name, &member.user_id, 32., cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -583,6 +583,7 @@ impl Render for InviteDialog {
                                 &store,
                                 picture.as_ref(),
                                 &c.display_label,
+                                &c.user_id,
                                 28.,
                                 cx,
                             ))

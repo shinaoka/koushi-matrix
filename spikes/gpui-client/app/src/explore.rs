@@ -400,7 +400,14 @@ impl Explore {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(avatar::avatar(&self.store, None, &name, 32., cx))
+                            .child(avatar::avatar(
+                                &self.store,
+                                None,
+                                &name,
+                                room_id_or_alias,
+                                32.,
+                                cx,
+                            ))
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -524,7 +531,14 @@ impl Explore {
         .role(Role::Button)
         .aria_label(tf("directory.joinRoom", &[("name", &name)]))
         .h(rems(3.5))
-        .child(avatar::avatar(&self.store, None, &name, 32., cx))
+        .child(avatar::avatar(
+            &self.store,
+            None,
+            &name,
+            &room.room_id,
+            32.,
+            cx,
+        ))
         .child(
             v_flex()
                 .flex_1()

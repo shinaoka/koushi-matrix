@@ -258,6 +258,7 @@ impl Render for AccountPage {
             &self.store,
             state.profile.own.avatar.as_ref(),
             &shown_name,
+            &user,
             48.,
             cx,
         );

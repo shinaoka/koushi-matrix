@@ -123,6 +123,7 @@ impl ActivityPanel {
                 &self.store,
                 picture.as_ref(),
                 who.as_deref().unwrap_or(&item.room_label),
+                item.sender_id.as_deref().unwrap_or(&item.room_id),
                 32.,
                 cx,
             ))

@@ -12,10 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{
-    component::{Sizable as _, Size, avatar::Avatar},
-    *,
-};
+use gpui_kit::*;
 use koushi_gpui_bridge::{
     lookup_renderable_thumbnail,
     protocol::{AccountCommand, CoreCommand},
@@ -66,6 +63,13 @@ impl AvatarHub {
         });
         cx.set_global(HubGlobal(hub.clone()));
         hub
+    }
+
+    /// Gives every decoded picture back.
+    fn release(&mut self, cx: &mut App) {
+        for slot in self.slots.drain(..) {
+            cx.drop_image(slot.image, None);
+        }
     }
 
     /// Decoded pictures currently held.
@@ -300,52 +304,117 @@ fn collect(state: &AppState) -> HashMap<String, AvatarThumbnailState> {
     map
 }
 
-/// The text the kit derives initials from. A Matrix id contributes its
-/// localpart, and a name that starts with a CJK character contributes that one
-/// character: two are cramped in a small circle.
-fn initials_source(name: &str) -> String {
-    let name = name.trim();
-    let name = match name.strip_prefix(['@', '#', '!']) {
-        Some(id) => id.split(':').next().unwrap_or(id),
-        None => name,
-    };
-    match name.chars().next() {
-        Some(first) if is_cjk(first) => first.to_string(),
-        _ => name.to_owned(),
+/// The letter in the circle of someone without a picture: the first character
+/// of the name, without the sign of a Matrix id.
+fn initial(name: &str) -> SharedString {
+    let name = name.trim_start();
+    let name = name.strip_prefix(['@', '#', '+']).unwrap_or(name);
+    match name.trim_start().chars().next() {
+        Some(first) => first.to_uppercase().collect::<String>().into(),
+        None => "?".into(),
     }
 }
 
-fn is_cjk(c: char) -> bool {
-    matches!(c as u32,
-        0x3040..=0x30ff   // kana
-        | 0x3400..=0x4dbf // CJK extension A
-        | 0x4e00..=0x9fff // CJK ideographs
-        | 0xac00..=0xd7af // hangul syllables
-        | 0xf900..=0xfaff // compatibility ideographs
-        | 0x20000..=0x2ffff)
+/// What the colour of a room's circle comes from. A conversation with one
+/// person stands for that person (#2199).
+pub fn room_seed(state: &AppState, room_id: &str) -> String {
+    let peer = state
+        .rooms
+        .iter()
+        .find(|room| room.room_id == room_id && room.is_dm && room.dm_user_ids.len() == 1)
+        .map(|room| room.dm_user_ids[0].clone());
+    peer.unwrap_or_else(|| room_id.to_owned())
 }
 
-/// An avatar of `size` points. `image` is the avatar Core knows for the
-/// person or room, if any; `name` supplies the initials and colour.
+/// The circle of a person or room, `size` points wide. `image` is the avatar
+/// Core knows, if any; without one it shows the first letter of `name` in the
+/// colours of `id`, which are the same wherever that person or room appears.
 pub fn avatar(
     store: &Entity<Store>,
     image: Option<&AvatarImage>,
     name: &str,
+    id: &str,
     size: f32,
     cx: &mut App,
-) -> Avatar {
-    let element = Avatar::new()
-        .name(initials_source(name))
-        .with_size(Size::Size(px(size)));
-    let Some(image) = image.filter(|image| !image.mxc_uri.is_empty()) else {
-        return element;
-    };
+) -> Div {
+    let colours = crate::theme::tokens(cx).avatar(id);
+    let circle = div().size(px(size)).flex_none().rounded_full();
+    match picture(store, image, cx) {
+        Some(picture) => circle.child(filling(picture).rounded_full()),
+        None => lettered(circle, initial(name), size, colours),
+    }
+}
+
+/// The circle of an account whose picture, if any, is the thumbnail
+/// `source_ref`. It works for accounts other than the shown one.
+pub fn known(source_ref: Option<&str>, name: &str, id: &str, size: f32, cx: &mut App) -> Div {
+    let hub = cx.try_global::<HubGlobal>().map(|hub| hub.0.clone());
+    let picture = source_ref.zip(hub).and_then(|(source_ref, hub)| {
+        hub.update(cx, |hub, cx| hub.decode_source(source_ref, None, cx))
+    });
+    let circle = div().size(px(size)).flex_none().rounded_full();
+    match picture {
+        Some(picture) => circle.child(filling(picture).rounded_full()),
+        None => {
+            let colours = crate::theme::tokens(cx).avatar(id);
+            lettered(circle, initial(name), size, colours)
+        }
+    }
+}
+
+/// Forgets the pictures of the account that was shown.
+pub fn reset(cx: &mut App) {
+    if cx.has_global::<HubGlobal>() {
+        let hub = cx.remove_global::<HubGlobal>().0;
+        hub.update(cx, |hub, cx| hub.release(cx));
+    }
+}
+
+/// The rounded square of a space. Without a picture it shows its short name.
+pub fn space_avatar(
+    store: &Entity<Store>,
+    image: Option<&AvatarImage>,
+    name: &str,
+    id: &str,
+    size: f32,
+    cx: &mut App,
+) -> Div {
+    let colours = crate::theme::tokens(cx).space(id);
+    let square = div().size(px(size)).flex_none().rounded(px(6.));
+    match picture(store, image, cx) {
+        Some(picture) => square.child(filling(picture).rounded(px(6.))),
+        None => lettered(square, initial(name), size, colours),
+    }
+}
+
+fn filling(picture: Arc<RenderImage>) -> Img {
+    img(ImageSource::Render(picture))
+        .size_full()
+        .object_fit(ObjectFit::Cover)
+}
+
+fn lettered(shape: Div, text: SharedString, size: f32, (back, letter): (Rgba, Rgba)) -> Div {
+    shape
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(back)
+        .text_color(letter)
+        .font_weight(FontWeight::BOLD)
+        .text_size(px((size * 0.44).max(9.)))
+        .line_height(relative(1.))
+        .child(text)
+}
+
+fn picture(
+    store: &Entity<Store>,
+    image: Option<&AvatarImage>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let image = image.filter(|image| !image.mxc_uri.is_empty())?;
     let hub = AvatarHub::shared(store, cx);
     let state = Arc::clone(store.read(cx).state());
-    match hub.update(cx, |hub, cx| hub.resolve(&state, image, cx)) {
-        Some(picture) => element.src(ImageSource::Render(picture)),
-        None => element,
-    }
+    hub.update(cx, |hub, cx| hub.resolve(&state, image, cx))
 }
 
 /// The picture of a thumbnail Core has ready, if it is.
@@ -401,14 +470,14 @@ pub fn user_avatar(state: &AppState, user_id: &str) -> Option<AvatarImage> {
 
 #[cfg(test)]
 mod tests {
-    use super::initials_source;
+    use super::initial;
 
     #[core::prelude::v1::test]
-    fn initials_come_from_names_ids_and_cjk() {
-        assert_eq!(initials_source("Viewer v2"), "Viewer v2");
-        assert_eq!(initials_source("@member2:localhost"), "member2");
-        assert_eq!(initials_source("山田 太郎"), "山");
-        assert_eq!(initials_source("김민수"), "김");
-        assert_eq!(initials_source(""), "");
+    fn the_letter_is_the_first_of_the_name() {
+        assert_eq!(initial("viewer"), "V");
+        assert_eq!(initial("@member2:localhost"), "M");
+        assert_eq!(initial("山田 太郎"), "山");
+        assert_eq!(initial("김민수"), "김");
+        assert_eq!(initial(" "), "?");
     }
 }

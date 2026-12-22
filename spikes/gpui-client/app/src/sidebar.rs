@@ -412,6 +412,7 @@ impl Sidebar {
                             &self.store,
                             state.profile.own.avatar.as_ref(),
                             &name,
+                            &account_id(state),
                             24.,
                             cx,
                         ))
@@ -723,6 +724,7 @@ impl Sidebar {
             &self.store,
             invite.avatar.as_ref(),
             &invite.display_name,
+            &invite.room_id,
             24.,
             cx,
         ))
@@ -872,6 +874,7 @@ impl Sidebar {
             &self.store,
             room.avatar.as_ref(),
             &room.display_name,
+            &avatar::room_seed(self.store.read(cx).state(), &room.room_id),
             22.,
             cx,
         ))
@@ -1028,6 +1031,14 @@ fn core_kind(section: Section) -> Option<SidebarSectionKind> {
         Section::LowPriority => Some(SidebarSectionKind::LowPriority),
         _ => None,
     }
+}
+
+fn account_id(state: &AppState) -> String {
+    state
+        .session
+        .account_info()
+        .map(|info| info.user_id.clone())
+        .unwrap_or_default()
 }
 
 fn account_name(state: &AppState) -> String {

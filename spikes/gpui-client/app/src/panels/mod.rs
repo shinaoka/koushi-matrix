@@ -14,7 +14,7 @@ mod member;
 mod people;
 mod room_info;
 mod scheduled;
-mod ui;
+pub(crate) mod ui;
 
 use crate::{i18n::t, shortcuts::Target, store::Store};
 

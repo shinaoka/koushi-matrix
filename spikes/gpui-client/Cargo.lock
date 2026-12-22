@@ -5285,6 +5285,7 @@ dependencies = [
  "koushi-core",
  "koushi-protocol",
  "koushi-state",
+ "koushi-store",
  "serde_json",
  "tokio",
 ]
