@@ -3,7 +3,7 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, button::Button, h_flex,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button, h_flex,
         spinner::Spinner, v_flex,
     },
     *,
@@ -14,6 +14,7 @@ use koushi_gpui_bridge::protocol::{
 
 use super::Env;
 use crate::{
+    i18n::t,
     image_viewer,
     media::{MediaState, SaveState, Variant},
 };
@@ -125,12 +126,12 @@ fn picture(
                 centered()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Could not load image")
+                    .child(t("timeline.mediaDownloadFailed"))
                     .child(
                         Button::new(SharedString::from(format!("{id}:retry-image")))
                             .xsmall()
                             .outline()
-                            .label("Retry")
+                            .label(t("timeline.mediaDownloadRetry"))
                             .on_click(move |_, _, cx| {
                                 cache.update(cx, |cache, cx| cache.retry(&event_id, cx))
                             }),
@@ -184,6 +185,60 @@ fn picture(
     frame.into_any_element()
 }
 
+/// The small preview of a video, when Core has one.
+fn poster(
+    item: &TimelineItem,
+    media: &TimelineMedia,
+    id: &str,
+    env: &Env,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let TimelineItemId::Event { event_id } = &item.id else {
+        return None;
+    };
+    if media.kind != TimelineMediaKind::Video || media.thumbnail.is_none() {
+        return None;
+    }
+    let room_id = env.room_id();
+    let state = env
+        .media
+        .update(cx, |cache, cx| cache.get(&room_id, event_id, Variant::Thumbnail, cx));
+    let MediaState::Ready(path) = state else {
+        return None;
+    };
+    let images = env.media.update(cx, |cache, cx| cache.images(cx));
+    Some(
+        div()
+            .id(SharedString::from(format!("{id}:poster")))
+            .relative()
+            .w(px(96.))
+            .h(px(60.))
+            .flex_none()
+            .rounded_md()
+            .overflow_hidden()
+            .child(
+                img(path)
+                    .image_cache(&images)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::empty()
+                            .path("icons/play.svg")
+                            .text_color(gpui_kit::white()),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
 fn card(
     item: &TimelineItem,
     media: &TimelineMedia,
@@ -193,12 +248,12 @@ fn card(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let kind = match media.kind {
-        TimelineMediaKind::Audio => "Audio",
-        TimelineMediaKind::Video => "Video",
-        _ => "File",
+        TimelineMediaKind::Audio => t("timeline.replyQuoteKindAudio"),
+        TimelineMediaKind::Video => t("timeline.replyQuoteKindVideo"),
+        _ => t("timeline.replyQuoteKindFile"),
     };
     let detail = [
-        Some(kind.to_owned()),
+        Some(kind.to_string()),
         media.size.map(human_size),
         media.mimetype.clone(),
     ]
@@ -206,14 +261,27 @@ fn card(
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ");
-    let action = match &item.id {
+    let poster = poster(item, media, id, env, cx);
+    let glyph = match media.kind {
+        TimelineMediaKind::Audio => "music",
+        TimelineMediaKind::Video => "video",
+        _ => "file",
+    };
+    let actions = match &item.id {
         TimelineItemId::Event { event_id } => {
-            let state = env.media.read(cx).save_state(event_id);
+            let (state, opening, open_failed) = {
+                let cache = env.media.read(cx);
+                (
+                    cache.save_state(event_id),
+                    cache.is_opening(event_id),
+                    cache.open_failed(event_id),
+                )
+            };
             let label = match state {
-                Some(SaveState::Saving) => "Saving…",
-                Some(SaveState::Saved) => "Saved",
-                Some(SaveState::Failed) => "Retry save",
-                None => "Save",
+                Some(SaveState::Saving) => t("timeline.mediaDownloadPending"),
+                Some(SaveState::Saved) => t("settings.propertySaved"),
+                Some(SaveState::Failed) => t("timeline.mediaDownloadRetry"),
+                None => t("settings.propertySave"),
             };
             let (cache, room_id, event_id, name) = (
                 env.media.clone(),
@@ -221,22 +289,50 @@ fn card(
                 event_id.clone(),
                 media.filename.clone(),
             );
+            let (open_cache, open_room, open_event) =
+                (cache.clone(), room_id.clone(), event_id.clone());
+            let open_label = if opening {
+                t("timeline.mediaDownloadPending")
+            } else if open_failed {
+                t("timeline.mediaDownloadRetry")
+            } else {
+                t("timeline.mediaOpenFile")
+            };
             Some(
-                Button::new(SharedString::from(format!("{id}:save")))
-                    .small()
-                    .outline()
-                    .label(label)
-                    .disabled(state == Some(SaveState::Saving))
-                    .on_click(move |_, _, cx| {
-                        cache.update(cx, |cache, cx| cache.save(&room_id, &event_id, &name, cx))
-                    }),
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .child(
+                        Button::new(SharedString::from(format!("{id}:open")))
+                            .small()
+                            .outline()
+                            .label(open_label)
+                            .disabled(opening)
+                            .on_click(move |_, _, cx| {
+                                open_cache.update(cx, |cache, cx| {
+                                    cache.open_external(&open_room, &open_event, cx)
+                                })
+                            }),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("{id}:save")))
+                            .small()
+                            .outline()
+                            .label(label)
+                            .disabled(state == Some(SaveState::Saving))
+                            .on_click(move |_, _, cx| {
+                                cache.update(cx, |cache, cx| {
+                                    cache.save(&room_id, &event_id, &name, cx)
+                                })
+                            }),
+                    ),
             )
         }
         _ => None,
     };
     h_flex()
         .w_full()
-        .max_w(px(380.))
+        .max_w(px(460.))
         .p_2()
         .gap_3()
         .items_center()
@@ -244,8 +340,9 @@ fn card(
         .border_1()
         .border_color(theme.border)
         .bg(theme.muted.opacity(0.3))
-        .child(
-            div()
+        .child(match poster {
+            Some(poster) => poster,
+            None => div()
                 .size_9()
                 .flex_none()
                 .flex()
@@ -253,8 +350,13 @@ fn card(
                 .justify_center()
                 .rounded_md()
                 .bg(theme.muted)
-                .child(Icon::new(IconName::File).text_color(theme.muted_foreground)),
-        )
+                .child(
+                    Icon::empty()
+                        .path(format!("icons/{glyph}.svg"))
+                        .text_color(theme.muted_foreground),
+                )
+                .into_any_element(),
+        })
         .child(
             v_flex()
                 .flex_1()
@@ -274,6 +376,6 @@ fn card(
                         .child(detail),
                 ),
         )
-        .children(action)
+        .children(actions)
         .into_any_element()
 }

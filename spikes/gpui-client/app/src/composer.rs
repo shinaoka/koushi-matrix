@@ -2,6 +2,9 @@
 //! and edit modes, typing notices, and drafts kept by Core.
 
 pub mod document;
+pub mod poll;
+pub mod schedule;
+pub mod shortcode;
 
 use std::{
     path::PathBuf,
@@ -10,10 +13,12 @@ use std::{
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+        ActiveTheme as _, Disableable as _, Selectable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{InlineToken, InputContent, InputEvent, Textarea, TextareaState},
+        popover::Popover,
+        text::{TextView, TextViewStyle},
         v_flex,
     },
     *,
@@ -24,7 +29,10 @@ use koushi_gpui_bridge::{
         DraftLease, Drafts, MAX_LOCAL_UPLOAD_FILE_BYTES, MAX_LOCAL_UPLOAD_FILES,
         MAX_LOCAL_UPLOAD_TOTAL_BYTES, SendFailure, composer_target,
     },
-    protocol::{RequestId, TimelineItem, TimelineItemId, TimelineKey, TimelineKind},
+    protocol::{
+        RequestId, TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
+        event::ComposerPreview,
+    },
     state::{
         ComposerDocument, ComposerDraftRevision, ComposerTarget, MentionSurface, MentionTarget,
         RoomMentionPermission,
@@ -33,7 +41,11 @@ use koushi_gpui_bridge::{
 
 use gpui_kit::prelude::FluentBuilder as _;
 
-use crate::store::{Store, StoreEvent};
+use crate::{
+    emoji_picker::{PickedEmoji, emoji_picker},
+    i18n::{t, tf, tn},
+    store::{Store, StoreEvent},
+};
 
 const DRAFT_DEBOUNCE: Duration = Duration::from_millis(350);
 const TYPING_RESEND: Duration = Duration::from_secs(4);
@@ -76,8 +88,14 @@ struct Attachment {
     temporary: bool,
 }
 
+enum SuggestionKind {
+    Mention(MentionTarget),
+    /// The text that replaces `:query`.
+    Emoji(String),
+}
+
 struct Suggestion {
-    target: MentionTarget,
+    kind: SuggestionKind,
     label: SharedString,
     detail: SharedString,
 }
@@ -116,7 +134,12 @@ pub struct Composer {
     notice: Option<SharedString>,
     in_flight: Option<InFlight>,
     attachments: Vec<Attachment>,
+    /// The completion list under the caret: mentions, or `:shortcode` emoji
+    /// when `completing_emoji`.
     mention: Option<MentionState>,
+    completing_emoji: bool,
+    /// The draft as the timeline will draw it, while the preview is shown.
+    preview: Option<ComposerPreview>,
     mention_asked: Option<String>,
     submit_attempts: usize,
     _subscriptions: Vec<Subscription>,
@@ -144,9 +167,8 @@ fn human_size(bytes: u64) -> String {
 fn plural_names(names: &[String]) -> String {
     match names {
         [] => String::new(),
-        [a] => format!("{a} is typing…"),
-        [a, b] => format!("{a} and {b} are typing…"),
-        [a, rest @ ..] => format!("{a} and {} others are typing…", rest.len()),
+        [a] => tf("timeline.typingOne", &[("user", a)]).to_string(),
+        many => tn("timeline.typingMany", many.len() as u64).to_string(),
     }
 }
 
@@ -220,6 +242,8 @@ impl Composer {
             in_flight: None,
             attachments: Vec::new(),
             mention: None,
+            completing_emoji: false,
+            preview: None,
             mention_asked: None,
             submit_attempts: 0,
             _subscriptions: vec![input_sub, store_sub, failed_sub],
@@ -454,16 +478,35 @@ impl Composer {
             .tokens()
             .iter()
             .any(|span| span.range().start < cursor && cursor <= span.range().end);
-        let found = if inside_token {
+        let mention = if inside_token {
             None
         } else {
             document::mention_query(content.text(), cursor)
         };
-        let Some((range, query)) = found else {
+        let emoji = if inside_token || mention.is_some() {
+            None
+        } else {
+            shortcode::shortcode_query(content.text(), cursor)
+        };
+        self.completing_emoji = mention.is_none() && emoji.is_some();
+        let Some((range, query)) = mention.or(emoji) else {
             self.mention = None;
             self.mention_asked = None;
             return;
         };
+        if self.completing_emoji {
+            let selected = self
+                .mention
+                .as_ref()
+                .filter(|m| m.query == query)
+                .map_or(0, |m| m.selected);
+            self.mention = Some(MentionState {
+                range,
+                query,
+                selected,
+            });
+            return;
+        }
         if self.mention_asked.as_deref() != Some(&query) {
             self.mention_asked = Some(query.clone());
             let state = self.store.read(cx).state().clone();
@@ -484,10 +527,37 @@ impl Composer {
         });
     }
 
+    /// The custom emoji (shortcode, body) the room's packs offer.
+    fn custom_emoji(&self, cx: &App) -> Vec<(String, String)> {
+        let state = self.store.read(cx).state();
+        let view = koushi_gpui_bridge::state::resolve_image_packs_view(&state.image_packs);
+        let packs = view
+            .by_room
+            .get(self.key.room_id())
+            .cloned()
+            .unwrap_or(view.default);
+        packs
+            .emoticon_sections
+            .iter()
+            .flat_map(|section| section.items.iter())
+            .map(|item| (item.shortcode.clone(), item.body.clone()))
+            .collect()
+    }
+
     fn suggestions(&self, cx: &App) -> Vec<Suggestion> {
         let Some(mention) = &self.mention else {
             return Vec::new();
         };
+        if self.completing_emoji {
+            return shortcode::suggestions(&mention.query, &self.custom_emoji(cx), MAX_SUGGESTIONS)
+                .into_iter()
+                .map(|found| Suggestion {
+                    kind: SuggestionKind::Emoji(found.insert),
+                    label: found.glyph.into(),
+                    detail: format!(":{}:", found.name).into(),
+                })
+                .collect();
+        }
         let state = self.store.read(cx).state();
         let Some(target) = state
             .mention_candidates
@@ -500,11 +570,11 @@ impl Composer {
             && "room".starts_with(&mention.query.to_lowercase())
         {
             out.push(Suggestion {
-                target: MentionTarget::RoomMention {
+                kind: SuggestionKind::Mention(MentionTarget::RoomMention {
                     display_label: "room".into(),
-                },
+                }),
                 label: "@room".into(),
-                detail: "Notify everyone".into(),
+                detail: t("composer.mentionRoomNotificationDescription"),
             });
         }
         for candidate in &target.candidates {
@@ -514,10 +584,10 @@ impl Composer {
                 .or_else(|| candidate.original_display_label.clone())
                 .unwrap_or_else(|| candidate.user_id.clone());
             out.push(Suggestion {
-                target: MentionTarget::User {
+                kind: SuggestionKind::Mention(MentionTarget::User {
                     user_id: candidate.user_id.clone(),
                     display_label: label.clone(),
-                },
+                }),
                 label: label.into(),
                 detail: candidate.user_id.clone().into(),
             });
@@ -532,15 +602,27 @@ impl Composer {
         else {
             return;
         };
-        let token: InlineToken = document::mention_token(&suggestion.target);
-        self.input.update(cx, |input, cx| {
-            if input
-                .replace_range_with_token(mention.range, token, window, cx)
-                .is_ok()
-            {
-                input.insert(" ", window, cx);
+        match &suggestion.kind {
+            SuggestionKind::Mention(target) => {
+                let token: InlineToken = document::mention_token(target);
+                self.input.update(cx, |input, cx| {
+                    if input
+                        .replace_range_with_token(mention.range, token, window, cx)
+                        .is_ok()
+                    {
+                        input.insert(" ", window, cx);
+                    }
+                });
             }
-        });
+            SuggestionKind::Emoji(text) => {
+                let text = text.clone();
+                self.input.update(cx, |input, cx| {
+                    input.set_selected_range(mention.range, cx);
+                    input.replace(text, window, cx);
+                });
+            }
+        }
+        self.completing_emoji = false;
         self.mention_asked = None;
         self.focus(window, cx);
         cx.notify();
@@ -620,9 +702,16 @@ impl Composer {
     /// already surround it. Only the marks are inserted, so mentions inside
     /// the selection stay tokens, and every step is an undoable edit.
     pub fn format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_composing(cx) {
+        if self.is_composing(cx) || self.preview.is_some() {
             return;
         }
+        // One command is one undo step, however many edits it makes.
+        self.input.update(cx, |input, _| input.begin_undo_group());
+        self.apply_format(format, window, cx);
+        self.input.update(cx, |input, _| input.end_undo_group());
+    }
+
+    fn apply_format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
         let (range, text) = {
             let input = self.input.read(cx);
             (input.selected_range(), input.value().to_string())
@@ -757,6 +846,49 @@ impl Composer {
         self.focus(window, cx);
     }
 
+    /// Whether the preview of the draft is shown instead of the input.
+    pub fn previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// Shows the draft as the timeline will draw it, or goes back to writing.
+    /// Core renders it with the send path's own builder, so it cannot differ
+    /// from the sent message.
+    pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.is_composing(cx) {
+            return;
+        }
+        let document = document::to_document(&self.input.read(cx).content());
+        let state = self.store.read(cx).state().clone();
+        self.preview = Some(if document.is_empty() {
+            ComposerPreview::Empty
+        } else {
+            koushi_gpui_bridge::drafts::render_preview(document, &state, self.key.room_id())
+        });
+        self.mention = None;
+        cx.notify();
+    }
+
+    /// Puts a picked emoji at the caret. A custom emoji goes in as `:name:`,
+    /// which Core resolves against the image packs when the message is sent.
+    pub fn insert_emoji(&mut self, pick: &PickedEmoji, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.is_some() {
+            return;
+        }
+        let text = match pick {
+            PickedEmoji::Unicode(text) => text.clone(),
+            PickedEmoji::Custom { shortcode, .. } => format!(":{shortcode}:"),
+        };
+        self.input.update(cx, |input, cx| input.insert(text, window, cx));
+        self.changed(cx);
+        self.focus(window, cx);
+    }
+
     fn mode_is_active(&self) -> bool {
         !matches!(self.mode, ComposerMode::Message)
     }
@@ -777,7 +909,7 @@ impl Composer {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.submit_attempts += 1;
         if !self.send_admitted(cx) {
-            self.notice = Some("Sending is paused until encryption is set up.".into());
+            self.notice = Some(t("composer.sendBlockedSecureBackup"));
             cx.notify();
             return;
         }
@@ -1097,7 +1229,7 @@ impl Composer {
     }
 
     fn mode_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (icon, title, item) = match &self.mode {
+        let (icon, title, who, item) = match &self.mode {
             ComposerMode::Message => return None,
             ComposerMode::Reply(item) => {
                 let who = item
@@ -1105,11 +1237,16 @@ impl Composer {
                     .clone()
                     .or_else(|| item.sender.clone())
                     .unwrap_or_default();
-                (IconName::Undo2, format!("Replying to {who}"), item)
+                (IconName::Undo2, t("composer.replying").to_string(), Some(who), item)
             }
-            ComposerMode::Edit(item) => (IconName::FileText, "Editing message".to_owned(), item),
+            ComposerMode::Edit(item) => (
+                IconName::FileText,
+                t("timeline.editMessage").to_string(),
+                None,
+                item,
+            ),
         };
-        let snippet = item
+        let first_line = item
             .body
             .clone()
             .unwrap_or_default()
@@ -1117,6 +1254,15 @@ impl Composer {
             .next()
             .unwrap_or_default()
             .to_owned();
+        let snippet = match who {
+            Some(who) if !who.is_empty() => format!("{who}: {first_line}"),
+            _ => first_line,
+        };
+        let cancel_label = if matches!(self.mode, ComposerMode::Edit(_)) {
+            t("action.cancel")
+        } else {
+            t("composer.cancelReply")
+        };
         let theme = cx.theme();
         Some(
             h_flex()
@@ -1156,7 +1302,7 @@ impl Composer {
                         .ghost()
                         .small()
                         .icon(IconName::Close)
-                        .tooltip("Cancel (Esc)")
+                        .tooltip(cancel_label)
                         .on_click(cx.listener(|this, _, window, cx| this.cancel_mode(window, cx))),
                 )
                 .into_any_element(),
@@ -1205,7 +1351,7 @@ impl Composer {
                         .ghost()
                         .xsmall()
                         .icon(IconName::Close)
-                        .tooltip("Remove")
+                        .tooltip(t("composer.removeAttachment"))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)),
                         ),
@@ -1295,17 +1441,247 @@ impl Drop for Composer {
     }
 }
 
+/// Draft HTML made safe to draw: no images (a custom emoji would fetch on
+/// view) and no reply fallback.
+fn preview_html(html: &str) -> String {
+    fn remove_between(text: &str, open: &str, close: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        loop {
+            let lower = rest.to_ascii_lowercase();
+            let Some(start) = lower.find(open) else {
+                out.push_str(rest);
+                return out;
+            };
+            out.push_str(&rest[..start]);
+            match lower[start..].find(close) {
+                Some(end) => rest = &rest[start + end + close.len()..],
+                None => return out,
+            }
+        }
+    }
+    remove_between(&remove_between(html, "<mx-reply>", "</mx-reply>"), "<img", ">")
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\n', "<br>")
+}
+
+impl Composer {
+    fn can_schedule(&self, cx: &App) -> bool {
+        self.can_send(cx)
+            && self.attachments.is_empty()
+            && matches!(self.mode, ComposerMode::Message)
+            && self.preview.is_none()
+    }
+
+    fn scheduled_count(&self, cx: &App) -> usize {
+        schedule::items_for_room(self.store.read(cx).state(), self.key.room_id()).len()
+    }
+
+    pub fn open_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_schedule(cx) {
+            return;
+        }
+        let capability = self.store.read(cx).state().scheduled_sends.capability.clone();
+        let weak = cx.weak_entity();
+        schedule::ask_time(
+            t("scheduled.schedule"),
+            schedule::now_ms() + schedule::DEFAULT_DELAY_MS,
+            capability,
+            move |at, window, cx| {
+                weak.update(cx, |this, cx| this.schedule_at(at, window, cx))
+                    .ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub fn open_scheduled_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        schedule::open_list(
+            self.store.clone(),
+            self.key.room_id().to_owned(),
+            window,
+            cx,
+        );
+    }
+
+    pub fn open_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_admitted(cx) && matches!(self.key.kind, TimelineKind::Room { .. }) {
+            poll::open(self.store.clone(), self.key.clone(), window, cx);
+        }
+    }
+
+    /// Hands the draft to Core to send at `send_at_ms`; the text goes back
+    /// into the input if Core does not take it.
+    fn schedule_at(&mut self, send_at_ms: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_schedule(cx) {
+            return;
+        }
+        let document = document::to_document(&self.input.read(cx).content());
+        let revision = self.next_revision(cx);
+        let Some((request, done)) = self
+            .ensure_lease()
+            .then(|| self.lease.as_ref())
+            .flatten()
+            .map(|lease| lease.schedule(document.clone(), send_at_ms, revision))
+        else {
+            return;
+        };
+        self.revision = revision;
+        cx.spawn_in(window, async move |this, cx| {
+            if !matches!(done.await, Ok(Ok(()))) {
+                this.update_in(cx, |this, window, cx| this.restore_failed(window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+        self.store
+            .update(cx, |s, _| s.watch(request, "schedule the message"));
+        self.unsaved = None;
+        self.flush_task = None;
+        self.stop_typing(cx);
+        self.in_flight = Some(InFlight {
+            request,
+            document,
+            mode: ComposerMode::Message,
+        });
+        self.set_content(InputContent::new(""), window, cx);
+        cx.notify();
+    }
+
+    fn preview_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let note = |text: SharedString| {
+            div()
+                .p_2()
+                .text_sm()
+                .italic()
+                .text_color(theme.muted_foreground)
+                .child(text)
+                .into_any_element()
+        };
+        let body = match &self.preview {
+            Some(ComposerPreview::Message {
+                body, formatted, ..
+            }) => {
+                let html = match (formatted, body) {
+                    (Some(formatted), _) => preview_html(&formatted.html),
+                    (None, Some(body)) => escape_html(body),
+                    (None, None) => String::new(),
+                };
+                TextView::html("composer-preview-text", html)
+                    .selectable(true)
+                    .style(TextViewStyle::default())
+                    .into_any_element()
+            }
+            Some(ComposerPreview::NotPreviewable) => note(t("composer.previewNotAvailable")),
+            _ => note(t("composer.previewEmpty")),
+        };
+        div()
+            .id("composer-preview")
+            .flex_1()
+            .min_w_0()
+            .min_h(rems(2.5))
+            .max_h(px(240.))
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn emoji_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.clone();
+        let weak = cx.weak_entity();
+        Popover::new("emoji-popover")
+            .anchor(Anchor::BottomLeft)
+            .trigger(
+                Button::new("emoji")
+                    .ghost()
+                    .label("😊")
+                    .disabled(self.preview.is_some())
+                    .tooltip(t("composer.emoji")),
+            )
+            .content(move |_, _, cx| {
+                let popover = cx.entity();
+                let weak = weak.clone();
+                emoji_picker("emoji-picker", store.clone(), move |pick, window, cx| {
+                    weak.update(cx, |this, cx| this.insert_emoji(&pick, window, cx))
+                        .ok();
+                    popover.update(cx, |state, cx| state.dismiss(window, cx));
+                })
+            })
+            .into_any_element()
+    }
+
+    fn send_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let count = self.scheduled_count(cx);
+        let can_schedule = self.can_schedule(cx);
+        let weak = cx.weak_entity();
+        let list_label = if count > 0 {
+            tn("scheduled.sendLaterWithCount", count as u64)
+        } else {
+            t("scheduled.sendLater")
+        };
+        Popover::new("send-menu")
+            .anchor(Anchor::BottomRight)
+            .trigger(
+                Button::new("send-menu-button")
+                    .ghost()
+                    .icon(IconName::ChevronDown)
+                    .tooltip(list_label.clone()),
+            )
+            .content(move |_, _, cx| {
+                let popover = cx.entity();
+                let (w1, p1) = (weak.clone(), popover.clone());
+                let (w2, p2) = (weak.clone(), popover.clone());
+                v_flex()
+                    .gap_1()
+                    .min_w(px(200.))
+                    .child(
+                        Button::new("schedule-send")
+                            .ghost()
+                            .icon(IconName::Calendar)
+                            .label(t("scheduled.schedule"))
+                            .disabled(!can_schedule)
+                            .on_click(move |_, window, cx| {
+                                p1.update(cx, |state, cx| state.dismiss(window, cx));
+                                w1.update(cx, |this, cx| this.open_schedule(window, cx)).ok();
+                            }),
+                    )
+                    .child(
+                        Button::new("scheduled-list")
+                            .ghost()
+                            .icon(IconName::Inbox)
+                            .label(list_label.clone())
+                            .on_click(move |_, window, cx| {
+                                p2.update(cx, |state, cx| state.dismiss(window, cx));
+                                w2.update(cx, |this, cx| this.open_scheduled_list(window, cx))
+                                    .ok();
+                            }),
+                    )
+            })
+            .into_any_element()
+    }
+}
+
 impl Render for Composer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let admitted = self.send_admitted(cx);
-        let can_send = self.can_send(cx);
+        let can_send = self.can_send(cx) && self.preview.is_none();
         let status: Option<(SharedString, bool)> = if let Some(notice) = &self.notice {
             Some((notice.clone(), true))
         } else if !admitted {
-            Some((
-                "You can't send messages until encryption is set up.".into(),
-                true,
-            ))
+            Some((t("composer.sendBlockedSecureBackup"), true))
         } else {
             self.typing_line(cx).map(|line| (line.into(), false))
         };
@@ -1315,6 +1691,23 @@ impl Render for Composer {
         let mode_bar = self.mode_bar(cx);
         let attachments = self.attachment_row(cx);
         let suggestions = self.suggestion_list(cx);
+        let previewing = self.preview.is_some();
+        let editing = self.editing();
+        let polls = admitted && matches!(self.key.kind, TimelineKind::Room { .. }) && !editing;
+        let emoji = self.emoji_button(cx);
+        let send_menu = (!editing).then(|| self.send_menu(cx));
+        let editor = if previewing {
+            self.preview_pane(cx)
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Textarea::new(&self.input).on_paste(move |item, _, cx| {
+                    weak.update(cx, |this, cx| this.paste(item, cx))
+                        .unwrap_or(false)
+                }))
+                .into_any_element()
+        };
         let theme = cx.theme();
         v_flex()
             .id("composer")
@@ -1348,31 +1741,48 @@ impl Render for Composer {
             .child(
                 h_flex()
                     .items_end()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         Button::new("attach")
                             .ghost()
                             .icon(IconName::Plus)
-                            .tooltip("Attach files")
+                            .disabled(previewing)
+                            .tooltip(t("composer.attachFile"))
                             .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                     )
+                    .child(emoji)
+                    .when(polls, |row| {
+                        row.child(
+                            Button::new("poll")
+                                .ghost()
+                                .icon(IconName::ChartPie)
+                                .disabled(previewing)
+                                .tooltip(t("poll.createAction"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_poll(window, cx)
+                                })),
+                        )
+                    })
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Textarea::new(&self.input).on_paste(move |item, _, cx| {
-                                weak.update(cx, |this, cx| this.paste(item, cx))
-                                    .unwrap_or(false)
-                            })),
+                        Button::new("preview")
+                            .ghost()
+                            .icon(IconName::Eye)
+                            .selected(previewing)
+                            .tooltip(t("composer.preview"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)),
+                            ),
                     )
+                    .child(editor)
                     .child(
                         Button::new("send")
                             .primary()
                             .icon(IconName::ArrowUp)
-                            .tooltip("Send (Enter)")
+                            .tooltip(t("action.send"))
                             .disabled(!can_send)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
+                    )
+                    .children(send_menu),
             )
     }
 }

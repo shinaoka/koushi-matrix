@@ -153,7 +153,7 @@ pub fn mention_query(text: &str, cursor: usize) -> Option<(Range<usize>, String)
 mod tests {
     use super::*;
 
-    #[test]
+    #[core::prelude::v1::test]
     fn mention_query_needs_a_word_start() {
         assert_eq!(mention_query("hi @ab", 6), Some((3..6, "ab".into())));
         assert_eq!(mention_query("@", 1), Some((0..1, String::new())));
@@ -161,7 +161,7 @@ mod tests {
         assert_eq!(mention_query("@ab cd", 6), None);
     }
 
-    #[test]
+    #[core::prelude::v1::test]
     fn mentions_round_trip_through_the_input() {
         let target = MentionTarget::User {
             user_id: "@m:example.invalid".into(),

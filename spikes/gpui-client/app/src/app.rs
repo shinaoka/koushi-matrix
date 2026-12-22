@@ -174,6 +174,7 @@ impl KoushiApp {
         let account = account_key(&state);
         self.record_visit(state.navigation.active_room_id.clone());
         if i18n::set_locale(&state.settings.values.locale) {
+            crate::shortcuts::refresh_menus(cx);
             window.refresh();
         }
         let closed = matches!(state.thread, ThreadPaneState::Closed);
@@ -574,6 +575,14 @@ impl KoushiApp {
         self.room.as_ref().or(self.thread.as_ref())
     }
 
+    fn focused_composer(&self, window: &Window, cx: &App) -> Option<Entity<Composer>> {
+        [&self.room, &self.thread]
+            .into_iter()
+            .flatten()
+            .find(|pane| pane.composer.read(cx).input_focused(window, cx))
+            .map(|pane| pane.composer.clone())
+    }
+
     /// Keys that no widget owns: an Escape that closes the thread, and a
     /// character typed with nothing to receive it. True when handled.
     fn on_keystroke(
@@ -678,7 +687,10 @@ impl KoushiApp {
             None => landmarks.len() - 1,
         };
         match landmarks[next] {
-            Landmark::Sidebar => window.focus(&self.sidebar_focus, cx),
+            Landmark::Sidebar => {
+                let handle = self.sidebar.read(cx).focus_handle().clone();
+                window.focus(&handle, cx);
+            }
             Landmark::Timeline { thread } => {
                 let handle = pane(thread)
                     .as_ref()
@@ -800,6 +812,23 @@ impl KoushiApp {
                         .update(cx, |c, cx| c.attach(window, cx));
                 }
             }
+            Command::RoomListPrevious => self.sidebar.update(cx, |s, cx| s.move_cursor(-1, cx)),
+            Command::RoomListNext => self.sidebar.update(cx, |s, cx| s.move_cursor(1, cx)),
+            Command::RoomListOpen => self.sidebar.update(cx, |s, cx| s.activate_cursor(cx)),
+            Command::RoomListCollapse => self
+                .sidebar
+                .update(cx, |s, cx| s.set_cursor_section_collapsed(true, cx)),
+            Command::RoomListExpand => self
+                .sidebar
+                .update(cx, |s, cx| s.set_cursor_section_collapsed(false, cx)),
+            // The input is not focused while its preview covers it.
+            Command::TogglePreview => {
+                if let Some(pane) = self.active_pane(window, cx) {
+                    pane.composer
+                        .clone()
+                        .update(cx, |c, cx| c.toggle_preview(window, cx));
+                }
+            }
             Command::NextLandmark => self.move_landmark(1, window, cx),
             Command::PreviousLandmark => self.move_landmark(-1, window, cx),
             Command::FormatBold
@@ -814,12 +843,7 @@ impl KoushiApp {
                     Command::FormatCode => Format::Code,
                     _ => Format::Quote,
                 };
-                let focused = [&self.room, &self.thread]
-                    .into_iter()
-                    .flatten()
-                    .find(|pane| pane.composer.read(cx).input_focused(window, cx))
-                    .map(|pane| pane.composer.clone());
-                if let Some(composer) = focused {
+                if let Some(composer) = self.focused_composer(window, cx) {
                     composer.update(cx, |c, cx| c.format(format, window, cx));
                 }
             }

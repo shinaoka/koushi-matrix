@@ -1,0 +1,670 @@
+//! Members of a room: a virtualised list with search, join requests and an
+//! invite dialog with user search.
+
+use std::sync::Arc;
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        v_flex,
+    },
+    *,
+};
+use koushi_gpui_bridge::{
+    protocol::{AppCommand, CoreCommand, RoomCommand},
+    state::{
+        RoomModerationAction,
+        AppState, InviteOperationState, InviteScopeSelection, InviteTargetCandidate,
+        InviteTargetCandidateStatus, RoomMemberMembership, RoomMemberRole, RoomMemberSummary,
+        SessionState,
+    },
+};
+
+use super::{
+    Panel,
+    ui::{error_note, note},
+};
+use crate::{
+    avatar,
+    i18n::{t, tf, tn},
+    sidebar::dispatch,
+    store::Store,
+};
+
+/// `@local:server` with no whitespace.
+pub fn valid_user_id(text: &str) -> bool {
+    text.strip_prefix('@')
+        .and_then(|rest| rest.split_once(':'))
+        .is_some_and(|(local, server)| {
+            !local.is_empty() && !server.is_empty() && !text.contains(char::is_whitespace)
+        })
+}
+
+pub fn role_label(role: RoomMemberRole) -> SharedString {
+    t(match role {
+        RoomMemberRole::Creator => "room.roleCreator",
+        RoomMemberRole::Administrator => "room.roleAdministrator",
+        RoomMemberRole::Moderator => "room.roleModerator",
+        RoomMemberRole::User => "room.roleUser",
+    })
+}
+
+pub fn membership_label(membership: RoomMemberMembership) -> SharedString {
+    t(match membership {
+        RoomMemberMembership::Joined => "people.membershipJoined",
+        RoomMemberMembership::Invited => "people.membershipInvited",
+        RoomMemberMembership::Knocked => "people.membershipKnocked",
+        RoomMemberMembership::Unknown => "people.membershipUnknown",
+    })
+}
+
+pub fn own_user_id(state: &AppState) -> Option<&str> {
+    match &state.session {
+        SessionState::Ready(info) | SessionState::Locked(info) => Some(info.user_id.as_str()),
+        _ => None,
+    }
+}
+
+/// Indices of the members that match `query` (name, original name or id),
+/// in Core's order. Join requests are listed separately.
+pub fn matching(members: &[RoomMemberSummary], query: &str) -> Vec<usize> {
+    let needle = query.trim().to_lowercase();
+    members
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.membership != RoomMemberMembership::Knocked)
+        .filter(|(_, m)| {
+            needle.is_empty()
+                || m.display_label.to_lowercase().contains(&needle)
+                || m.original_display_label.to_lowercase().contains(&needle)
+                || m.user_id.to_lowercase().contains(&needle)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+const ROW_HEIGHT: f32 = 3.25;
+
+pub struct PeoplePanel {
+    store: Entity<Store>,
+    room_id: String,
+    search: Entity<InputState>,
+    scroll: UniformListScrollHandle,
+    /// The snapshot the list was last laid out from, and the members shown.
+    state: Arc<AppState>,
+    shown: Vec<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl PeoplePanel {
+    pub fn new(
+        store: Entity<Store>,
+        room_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let load = room_id.clone();
+        dispatch(&store, cx, "load the members", |request_id| {
+            CoreCommand::Room(RoomCommand::LoadRoomSettings {
+                request_id,
+                room_id: load,
+            })
+        });
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t("people.searchMembers"))
+        });
+        let observe = cx.observe(&store, |_, _, cx| cx.notify());
+        let typing = cx.subscribe(&search, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let state = store.read(cx).state().clone();
+        Self {
+            store,
+            room_id,
+            search,
+            scroll: UniformListScrollHandle::new(),
+            state,
+            shown: Vec::new(),
+            _subscriptions: vec![observe, typing],
+        }
+    }
+
+    fn members(&self) -> &[RoomMemberSummary] {
+        self.state
+            .room_management
+            .settings
+            .as_ref()
+            .filter(|settings| settings.room_id == self.room_id)
+            .map(|settings| settings.members.as_slice())
+            .unwrap_or_default()
+    }
+
+    fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(member) = self.shown.get(index).and_then(|i| self.members().get(*i)) else {
+            return div().into_any_element();
+        };
+        let me = own_user_id(&self.state) == Some(member.user_id.as_str());
+        let picture = avatar::user_avatar(&self.state, &member.user_id);
+        let name = member.display_label.clone();
+        let user_id = member.user_id.clone();
+        let (room_id, dm_user) = (self.room_id.clone(), member.user_id.clone());
+        let store = self.store.clone();
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .id(SharedString::from(format!("member-{}", member.user_id)))
+            .h(rems(ROW_HEIGHT))
+            .w_full()
+            .px_3()
+            .gap_3()
+            .items_center()
+            .cursor_pointer()
+            .hover(|this| this.bg(cx.theme().accent))
+            .on_click(move |_, _, cx| {
+                super::open(
+                    Panel::Member {
+                        room_id: room_id.clone(),
+                        user_id: user_id.clone(),
+                    },
+                    cx,
+                )
+            })
+            .child(avatar::avatar(&store, picture.as_ref(), &name, 32., cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().truncate().text_sm().child(name))
+                            .when(me, |this| {
+                                this.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(t("people.you")),
+                                )
+                            }),
+                    )
+                    .child(
+                        div().truncate().text_xs().text_color(muted).child(format!(
+                            "{} · {}",
+                            membership_label(member.membership),
+                            role_label(member.role)
+                        )),
+                    ),
+            )
+            .when(!me, |this| {
+                this.child(
+                    Button::new(SharedString::from(format!("dm-{dm_user}")))
+                        .ghost()
+                        .small()
+                        .icon(gpui_kit::component::IconName::ArrowRight)
+                        .tooltip(t("people.sendMessage"))
+                        .on_click(move |_, _, cx| {
+                            let user_id = dm_user.clone();
+                            dispatch(&store, cx, "start the conversation", |request_id| {
+                                CoreCommand::Room(RoomCommand::StartDirectMessage {
+                                    request_id,
+                                    user_id,
+                                    missing: koushi_gpui_bridge::protocol::DirectMessageMissingPolicy::Create,
+                                })
+                            });
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn resolve_knock(&self, user_id: String, accept: bool, cx: &mut Context<Self>) {
+        let room_id = self.room_id.clone();
+        if accept {
+            dispatch(&self.store, cx, "accept the request", |request_id| {
+                CoreCommand::Room(RoomCommand::InviteUser {
+                    request_id,
+                    room_id,
+                    user_id,
+                })
+            });
+        } else {
+            dispatch(&self.store, cx, "decline the request", |request_id| {
+                CoreCommand::Room(RoomCommand::ModerateRoomMember {
+                    request_id,
+                    room_id,
+                    target_user_id: user_id,
+                    action: RoomModerationAction::Kick,
+                    reason: None,
+                })
+            });
+        }
+    }
+}
+
+impl Render for PeoplePanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.state = self.store.read(cx).state().clone();
+        let query = self.search.read(cx).value().to_string();
+        self.shown = matching(self.members(), &query);
+        let settings = self
+            .state
+            .room_management
+            .settings
+            .as_ref()
+            .filter(|settings| settings.room_id == self.room_id);
+        let loading = settings.is_none();
+        let (can_invite, can_accept, can_decline) = settings
+            .map(|s| {
+                (
+                    s.permissions.can_invite,
+                    s.permissions.can_invite,
+                    s.permissions.can_kick,
+                )
+            })
+            .unwrap_or_default();
+        let knocks: Vec<(String, String)> = self
+            .members()
+            .iter()
+            .filter(|m| m.membership == RoomMemberMembership::Knocked)
+            .map(|m| (m.user_id.clone(), m.display_label.clone()))
+            .collect();
+        let total = self.shown.len();
+        let muted = cx.theme().muted_foreground;
+        let (store, room_id) = (self.store.clone(), self.room_id.clone());
+
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .child(
+                v_flex()
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_sm().text_color(muted).child(tn(
+                                "people.memberCount",
+                                total as u64,
+                            )))
+                            .when(can_invite, |this| {
+                                this.child(
+                                    Button::new("people-invite")
+                                        .label(t("room.invitePeople"))
+                                        .on_click(move |_, window, cx| {
+                                            open_invite(
+                                                store.clone(),
+                                                room_id.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        }),
+                                )
+                            }),
+                    )
+                    .child(Input::new(&self.search)),
+            )
+            .when(!knocks.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .px_3()
+                        .pb_2()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted)
+                                .child(t("people.knockRequests")),
+                        )
+                        .children(knocks.into_iter().map(|(user_id, label)| {
+                            let (accept, decline) = (user_id.clone(), user_id.clone());
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().flex_1().min_w_0().truncate().text_sm().child(label))
+                                .child(
+                                    Button::new(SharedString::from(format!("accept-{user_id}")))
+                                        .small()
+                                        .label(t("people.knockAccept"))
+                                        .disabled(!can_accept)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.resolve_knock(accept.clone(), true, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("decline-{user_id}")))
+                                        .small()
+                                        .label(t("people.knockDecline"))
+                                        .disabled(!can_decline)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.resolve_knock(decline.clone(), false, cx)
+                                        })),
+                                )
+                        })),
+                )
+            })
+            .child(if loading {
+                note(t("room.settingsLoading"), cx).into_any_element()
+            } else if total == 0 {
+                note(t("people.noSearchResults"), cx).into_any_element()
+            } else {
+                uniform_list(
+                    "member-list",
+                    total,
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|ix| this.row(ix, cx)).collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .flex_1()
+                .min_h_0()
+                .into_any_element()
+            })
+    }
+}
+
+/// The invite dialog: search people, pick some, send.
+pub fn open_invite(store: Entity<Store>, room_id: String, window: &mut Window, cx: &mut App) {
+    let view = cx.new(|cx| InviteDialog::new(store, room_id, window, cx));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let title = tf("dialog.invitePeopleTitle", &[("name", "")])
+            .trim()
+            .to_owned();
+        let _ = cx;
+        dialog
+            .title(title)
+            .w(px(460.))
+            .on_ok(|_, _, _| false)
+            .child(view.clone())
+    });
+}
+
+struct InviteDialog {
+    store: Entity<Store>,
+    room_id: String,
+    search: Entity<InputState>,
+    focus_pending: bool,
+    debounce: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+
+impl InviteDialog {
+    fn new(
+        store: Entity<Store>,
+        room_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let open = room_id.clone();
+        dispatch(&store, cx, "open the invitation", |request_id| {
+            CoreCommand::App(AppCommand::OpenInviteWorkflow {
+                request_id,
+                room_id: open,
+            })
+        });
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("dialog.inviteSearch")));
+        let observe = cx.observe(&store, |_, _, cx| cx.notify());
+        let typing = cx.subscribe(&search, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.debounce = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DEBOUNCE).await;
+                    let _ = this.update(cx, |this, cx| this.run_search(cx));
+                }));
+            }
+        });
+        let release = cx.on_release(|this, cx| {
+            dispatch(&this.store, cx, "close the invitation", |request_id| {
+                CoreCommand::App(AppCommand::CloseInviteWorkflow { request_id })
+            });
+        });
+        Self {
+            store,
+            room_id,
+            search,
+            focus_pending: true,
+            debounce: None,
+            _subscriptions: vec![observe, typing, release],
+        }
+    }
+
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value().trim().to_owned();
+        let room_id = self.room_id.clone();
+        dispatch(&self.store, cx, "search for people", |request_id| {
+            CoreCommand::App(AppCommand::SearchInviteTargets {
+                request_id,
+                room_id,
+                query,
+            })
+        });
+    }
+
+    fn select(&self, user_id: String, cx: &mut Context<Self>) {
+        let room_id = self.room_id.clone();
+        dispatch(&self.store, cx, "select the person", |request_id| {
+            CoreCommand::App(AppCommand::SelectInviteTarget {
+                request_id,
+                room_id,
+                user_id,
+            })
+        });
+    }
+
+    fn remove(&self, user_id: String, cx: &mut Context<Self>) {
+        dispatch(&self.store, cx, "remove the person", |request_id| {
+            CoreCommand::App(AppCommand::RemoveInviteTarget {
+                request_id,
+                user_id,
+            })
+        });
+    }
+
+    fn send(&self, cx: &mut Context<Self>) {
+        let state = self.store.read(cx).state().clone();
+        let user_ids: Vec<String> = state
+            .invite_workflow
+            .selected_targets
+            .iter()
+            .map(|target| target.user_id.clone())
+            .collect();
+        if user_ids.is_empty() {
+            return;
+        }
+        let scope = state
+            .invite_workflow
+            .selected_scope
+            .clone()
+            .unwrap_or(InviteScopeSelection::RoomOnly);
+        let room_id = self.room_id.clone();
+        dispatch(&self.store, cx, "send the invitations", |request_id| {
+            CoreCommand::Room(RoomCommand::InviteTargets {
+                request_id,
+                room_id,
+                user_ids,
+                scope,
+            })
+        });
+    }
+}
+
+impl Render for InviteDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_pending) {
+            self.search.update(cx, |input, cx| input.focus(window, cx));
+        }
+        let state = self.store.read(cx).state().clone();
+        let workflow = &state.invite_workflow;
+        let mine = workflow.query.room_id.as_deref() == Some(self.room_id.as_str());
+        let mut candidates: Vec<InviteTargetCandidate> = Vec::new();
+        if mine {
+            candidates.extend(workflow.query.explicit_user_id.clone());
+            candidates.extend(workflow.query.candidates.iter().cloned());
+        }
+        let (pending, failed, done) = match &workflow.operation {
+            InviteOperationState::Pending { room_id, .. } => (*room_id == self.room_id, false, false),
+            InviteOperationState::Failed { room_id, .. } => (false, *room_id == self.room_id, false),
+            InviteOperationState::Completed { room_id, .. } => (false, false, *room_id == self.room_id),
+            _ => (false, false, false),
+        };
+        let selected = workflow.selected_targets.clone();
+        let muted = cx.theme().muted_foreground;
+        let store = self.store.clone();
+        let has_query = !self.search.read(cx).value().trim().is_empty();
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .child(Input::new(&self.search))
+            .when(!selected.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted)
+                                .child(t("dialog.inviteSelectedTargets")),
+                        )
+                        .child(h_flex().flex_wrap().gap_1().children(selected.iter().map(
+                            |target| {
+                                let user_id = target.user_id.clone();
+                                Button::new(SharedString::from(format!("sel-{user_id}")))
+                                    .small()
+                                    .label(format!("{} ×", target.display_label))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove(user_id.clone(), cx)
+                                    }))
+                            },
+                        ))),
+                )
+            })
+            .child(
+                v_flex()
+                    .id("invite-candidates")
+                    .max_h(rems(14.))
+                    .overflow_y_scroll()
+                    .children(candidates.iter().map(|c| {
+                        let selectable = c.status == InviteTargetCandidateStatus::Selectable;
+                        let user_id = c.user_id.clone();
+                        let picture = c.avatar.clone();
+                        let note = match c.status {
+                            InviteTargetCandidateStatus::AlreadyInDestination => {
+                                Some(t("dialog.inviteAlreadyInSpace"))
+                            }
+                            InviteTargetCandidateStatus::InvalidMatrixId => {
+                                Some(t("dialog.inviteInvalidMatrixId"))
+                            }
+                            _ => None,
+                        };
+                        h_flex()
+                            .gap_2()
+                            .py_1()
+                            .items_center()
+                            .child(avatar::avatar(&store, picture.as_ref(), &c.display_label, 28., cx))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().text_sm().child(c.display_label.clone()))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(c.user_id.clone()),
+                                    ),
+                            )
+                            .when_some(note, |this, note| {
+                                this.child(div().text_xs().text_color(muted).child(note))
+                            })
+                            .child(
+                                Button::new(SharedString::from(format!("pick-{user_id}")))
+                                    .small()
+                                    .label(t("action.add"))
+                                    .disabled(!selectable)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select(user_id.clone(), cx)
+                                    })),
+                            )
+                    })),
+            )
+            .when(candidates.is_empty() && has_query, |this| {
+                this.child(note(t("dialog.inviteNoResults"), cx))
+            })
+            .when(failed, |this| {
+                this.child(error_note(t("room.operationFailed"), cx))
+            })
+            .when(done, |this| {
+                this.child(div().text_sm().text_color(muted).child(t("action.done")))
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("invite-cancel")
+                            .label(t("action.cancel"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("invite-send")
+                            .primary()
+                            .label(t(if pending { "action.sending" } else { "action.invite" }))
+                            .disabled(selected.is_empty() || pending)
+                            .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(id: &str, label: &str, membership: RoomMemberMembership) -> RoomMemberSummary {
+        RoomMemberSummary {
+            membership,
+            user_id: id.into(),
+            display_name: None,
+            display_label: label.into(),
+            original_display_label: label.into(),
+            avatar_url: None,
+            power_level: Some(0),
+            role: RoomMemberRole::User,
+            role_options: Vec::new(),
+            user_trust: None,
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn search_matches_name_and_id_and_skips_join_requests() {
+        let members = [
+            member("@a:x", "Alice", RoomMemberMembership::Joined),
+            member("@b:x", "Bob", RoomMemberMembership::Invited),
+            member("@c:x", "Carol", RoomMemberMembership::Knocked),
+        ];
+        assert_eq!(matching(&members, ""), vec![0, 1]);
+        assert_eq!(matching(&members, " ALI "), vec![0]);
+        assert_eq!(matching(&members, "@b:"), vec![1]);
+        assert!(matching(&members, "carol").is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn user_ids_need_a_localpart_and_server() {
+        assert!(valid_user_id("@a:b"));
+        assert!(!valid_user_id("a:b"));
+        assert!(!valid_user_id("@a:"));
+        assert!(!valid_user_id("@a b:c"));
+    }
+}

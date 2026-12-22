@@ -1,0 +1,464 @@
+//! This account's sessions: which are trusted, verifying another session,
+//! signing others out (with the password step when the server wants it).
+
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::InputState,
+        v_flex,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use koushi_gpui_bridge::{
+    protocol::{AccountCommand, CoreCommand},
+    state::{
+        AccountManagementOperation, AccountManagementState, AppState, AuthSecret,
+        DeviceTrustLevel, DeviceTrustSummary, OtherSessionsSignOutAuth,
+        OtherSessionsSignOutCapability, SessionStatusRefreshTrigger, VerificationTarget,
+    },
+};
+
+use super::{ui, uia};
+use crate::{i18n::{t, tf}, store::Store};
+
+/// Asks Core for what the Sessions page shows. Called when Settings opens.
+pub fn refresh(store: &Entity<Store>, cx: &mut App) {
+    ui::send(store, cx, t("sessionStatus.recheck"), |request_id| {
+        CoreCommand::Account(AccountCommand::RefreshCurrentSessionStatus {
+            request_id,
+            trigger: SessionStatusRefreshTrigger::Open,
+        })
+    });
+    ui::send(store, cx, t("sessionStatus.recheck"), |request_id| {
+        CoreCommand::Account(AccountCommand::LoadAccountManagementCapabilities { request_id })
+    });
+}
+
+fn trust_text(level: DeviceTrustLevel) -> SharedString {
+    t(match level {
+        DeviceTrustLevel::Verified => "trust.deviceVerified",
+        DeviceTrustLevel::Unverified => "trust.deviceUnverified",
+        DeviceTrustLevel::Blocked => "trust.deviceBlocked",
+        DeviceTrustLevel::Unknown => "trust.deviceUnknown",
+    })
+}
+
+/// "2026-01-31 14:05" in the local time zone.
+pub(crate) fn when(ms: u64) -> Option<String> {
+    let timestamp = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
+    Some(
+        timestamp
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string(),
+    )
+}
+
+/// The sessions other than this one that are not verified.
+pub(crate) fn unverified_others(devices: &[DeviceTrustSummary]) -> Vec<&DeviceTrustSummary> {
+    devices
+        .iter()
+        .filter(|d| !d.is_current && d.trust_level != DeviceTrustLevel::Verified)
+        .collect()
+}
+
+fn device_title(device: &DeviceTrustSummary) -> String {
+    device
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("{name} ({})", device.device_id))
+        .unwrap_or_else(|| device.device_id.clone())
+}
+
+pub struct SessionsPage {
+    store: Entity<Store>,
+    uia: Entity<uia::UiaPrompt>,
+    _observe: Subscription,
+}
+
+impl SessionsPage {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&store, |_, _, cx| cx.notify());
+        let uia = cx.new(|cx| uia::UiaPrompt::new(store.clone(), window, cx));
+        Self {
+            store,
+            uia,
+            _observe: observe,
+        }
+    }
+
+    fn verify(&mut self, device: &DeviceTrustSummary, cx: &mut Context<Self>) {
+        let target = VerificationTarget {
+            user_id: device.user_id.clone(),
+            device_id: device.device_id.clone(),
+        };
+        ui::send(&self.store, cx, t("trust.verification"), |request_id| {
+            CoreCommand::Account(AccountCommand::RequestVerification { request_id, target })
+        });
+    }
+
+    fn verify_this_session(&mut self, cx: &mut Context<Self>) {
+        ui::send(&self.store, cx, t("trust.verification"), |request_id| {
+            CoreCommand::Account(AccountCommand::StartOwnUserSas {
+                request_id,
+                flow_id: request_id.sequence,
+            })
+        });
+    }
+
+    fn sign_out(&mut self, devices: Vec<DeviceTrustSummary>, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let view = cx.new(|cx| SignOutDialog::new(store, devices, window, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(t("ownSessions.signOutAction"))
+                .w(px(440.))
+                .on_ok(|_, _, _| false)
+                .child(view.clone())
+        });
+    }
+}
+
+impl Render for SessionsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.store.read(cx).state().clone();
+        let devices = &state.e2ee_trust.devices;
+        let current = devices.iter().find(|d| d.is_current).cloned();
+        let others: Vec<DeviceTrustSummary> = devices.iter().filter(|d| !d.is_current).cloned().collect();
+        let can_sign_out = matches!(
+            state.account_management_capabilities.sign_out_other_sessions,
+            OtherSessionsSignOutCapability::Enabled { .. }
+        );
+        let unverified: Vec<DeviceTrustSummary> =
+            unverified_others(devices).into_iter().cloned().collect();
+        let this_trust = current.as_ref().map(|d| d.trust_level);
+        let this_name = state
+            .current_session_status
+            .device_display_name()
+            .map(str::to_owned);
+
+        let rows = others.iter().enumerate().map(|(index, device)| {
+            let verified = device.trust_level == DeviceTrustLevel::Verified;
+            let subtitle = device
+                .last_seen_ts
+                .and_then(when)
+                .map(|time| tf("ownSessions.lastSeen", &[("time", &time)]));
+            let (for_verify, for_out) = (device.clone(), device.clone());
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .id(("session-title", index))
+                                .text_sm()
+                                .truncate()
+                                .child(device_title(device)),
+                        )
+                        .child(ui::muted(
+                            match subtitle {
+                                Some(text) => format!("{} · {text}", trust_text(device.trust_level)),
+                                None => trust_text(device.trust_level).to_string(),
+                            },
+                            cx,
+                        )),
+                )
+                .when(!verified, |this| {
+                    this.child(
+                        Button::new(("verify-session", index))
+                            .outline()
+                            .small()
+                            .label(t("trust.verification"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.verify(&for_verify, cx))),
+                    )
+                })
+                .when(can_sign_out, |this| {
+                    this.child(
+                        Button::new(("sign-out-session", index))
+                            .ghost()
+                            .small()
+                            .label(t("ownSessions.signOut"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.sign_out(vec![for_out.clone()], window, cx)
+                            })),
+                    )
+                })
+        });
+
+        v_flex()
+            .gap_5()
+            .child(
+                ui::section(t("sessionStatus.title"), cx)
+                    .gap_2()
+                    .child(ui::fact(
+                        t("sessionStatus.deviceName"),
+                        this_name.unwrap_or_default(),
+                        cx,
+                    ))
+                    .child(ui::fact(
+                        t("settings.device"),
+                        match &state.session {
+                            koushi_gpui_bridge::state::SessionState::Ready(info)
+                            | koushi_gpui_bridge::state::SessionState::Locked(info) => info.device_id.clone(),
+                            _ => String::new(),
+                        },
+                        cx,
+                    ))
+                    .child(ui::fact(
+                        t("sessionStatus.verification"),
+                        this_trust.map(trust_text).unwrap_or_else(|| t("trust.deviceUnknown")),
+                        cx,
+                    ))
+                    .when(this_trust != Some(DeviceTrustLevel::Verified), |this| {
+                        this.child(
+                            h_flex().child(
+                                Button::new("verify-this-session")
+                                    .outline()
+                                    .small()
+                                    .label(t("gate.otherDevice"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.verify_this_session(cx))),
+                            ),
+                        )
+                    }),
+            )
+            .child(self.uia.clone())
+            .child(
+                ui::section(t("ownSessions.otherSessions"), cx)
+                    .gap_3()
+                    .when(others.is_empty(), |this| {
+                        this.child(ui::muted(t("ownSessions.none"), cx))
+                    })
+                    .children(rows)
+                    .when(can_sign_out && !unverified.is_empty(), |this| {
+                        let count = unverified.len().to_string();
+                        this.child(
+                            h_flex().child(
+                                Button::new("sign-out-unverified")
+                                    .danger()
+                                    .small()
+                                    .label(tn_unverified(&count))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.sign_out(unverified.clone(), window, cx)
+                                    })),
+                            ),
+                        )
+                    })
+                    .child(ui::muted(
+                        t(if can_sign_out {
+                            "ownSessions.signOutHintInKoushi"
+                        } else {
+                            "ownSessions.signOutHintOtherClient"
+                        }),
+                        cx,
+                    )),
+            )
+            .child(self.status_note(&state, cx))
+    }
+}
+
+fn tn_unverified(count: &str) -> SharedString {
+    tf("ownSessions.signOutUnverified", &[("count", count)])
+}
+
+impl SessionsPage {
+    fn status_note(&self, state: &AppState, cx: &App) -> Div {
+        match &state.account_management {
+            AccountManagementState::Failed {
+                operation: AccountManagementOperation::SignOutOtherSessions,
+                kind,
+                ..
+            } => ui::problem(uia::failure_text(*kind), cx),
+            _ => div(),
+        }
+    }
+}
+
+/// Confirms signing out some sessions and asks for the password when the
+/// server needs it.
+struct SignOutDialog {
+    store: Entity<Store>,
+    devices: Vec<DeviceTrustSummary>,
+    password: Entity<InputState>,
+    started: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SignOutDialog {
+    fn new(
+        store: Entity<Store>,
+        devices: Vec<DeviceTrustSummary>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let password = ui::secret_input(t("ownSessions.signOutPassword"), window, cx);
+        let observe = cx.observe_in(&store, window, |this, store, window, cx| {
+            // The dialog ends with the operation it started.
+            if this.started
+                && matches!(
+                    store.read(cx).state().account_management,
+                    AccountManagementState::Succeeded {
+                        operation: AccountManagementOperation::SignOutOtherSessions,
+                        ..
+                    }
+                )
+            {
+                window.close_dialog(cx);
+            }
+            cx.notify();
+        });
+        let typing = ui::watch_input(&password, window, cx, |_, _| {}, |this, window, cx| {
+            this.submit(window, cx)
+        });
+        Self {
+            store,
+            devices,
+            password,
+            started: false,
+            _subscriptions: vec![observe, typing],
+        }
+    }
+
+    fn needs_password(&self, cx: &App) -> bool {
+        matches!(
+            self.store.read(cx).state().account_management_capabilities.sign_out_other_sessions,
+            OtherSessionsSignOutCapability::Enabled { auth: OtherSessionsSignOutAuth::Password }
+        )
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let needs_password = self.needs_password(cx);
+        let password = needs_password.then(|| ui::take(&self.password, window, cx));
+        if password.as_ref().is_some_and(|p| p.is_empty()) {
+            return;
+        }
+        let device_ids: Vec<String> = self.devices.iter().map(|d| d.device_id.clone()).collect();
+        self.started = true;
+        ui::send(
+            &self.store,
+            cx,
+            t("ownSessions.signOutAction"),
+            |request_id| {
+                CoreCommand::Account(AccountCommand::SignOutOtherSessions {
+                    request_id,
+                    device_ids,
+                    password: password.map(AuthSecret::new),
+                })
+            },
+        );
+        cx.notify();
+    }
+}
+
+impl Render for SignOutDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.store.read(cx).state().clone();
+        let working = self.started
+            && matches!(
+                state.account_management,
+                AccountManagementState::Working {
+                    operation: AccountManagementOperation::SignOutOtherSessions,
+                    ..
+                } | AccountManagementState::AwaitingUia {
+                    operation: AccountManagementOperation::SignOutOtherSessions,
+                    ..
+                }
+            );
+        let failed = match &state.account_management {
+            AccountManagementState::Failed {
+                operation: AccountManagementOperation::SignOutOtherSessions,
+                kind,
+                ..
+            } if self.started => Some(match kind {
+                koushi_gpui_bridge::state::AuthFailureKind::InvalidCredentials
+                | koushi_gpui_bridge::state::AuthFailureKind::Forbidden => {
+                    t("ownSessions.signOutWrongPassword")
+                }
+                koushi_gpui_bridge::state::AuthFailureKind::Unsupported => t("ownSessions.signOutUnsupported"),
+                koushi_gpui_bridge::state::AuthFailureKind::RateLimited => t("ownSessions.signOutRateLimited"),
+                other => uia::failure_text(*other),
+            }),
+            _ => None,
+        };
+        let needs_password = self.needs_password(cx);
+        let empty = needs_password && self.password.read(cx).value().is_empty();
+        v_flex()
+            .gap_3()
+            .child(div().text_sm().child(tf(
+                "ownSessions.signOutIntro",
+                &[("count", &self.devices.len().to_string())],
+            )))
+            .child(
+                v_flex().gap_1().children(self.devices.iter().enumerate().map(|(i, d)| {
+                    div()
+                        .id(("sign-out-device", i))
+                        .text_sm()
+                        .truncate()
+                        .child(format!("• {}", device_title(d)))
+                })),
+            )
+            .child(ui::muted(t("ownSessions.signOutConsequence"), cx))
+            .child(if needs_password {
+                ui::labelled(t("ownSessions.signOutPassword"), &self.password, working)
+            } else {
+                ui::muted(t("ownSessions.signOutNoPassword"), cx)
+            })
+            .when_some(failed, |this, text| this.child(ui::problem(text, cx)))
+            .when(working, |this| {
+                this.child(ui::muted(t("ownSessions.signOutWorking"), cx))
+            })
+            .child(
+                h_flex().justify_end().child(
+                    Button::new("sign-out-confirm")
+                        .danger()
+                        .label(t("ownSessions.signOutAction"))
+                        .loading(working)
+                        .disabled(working || empty)
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(id: &str, trust: DeviceTrustLevel, current: bool) -> DeviceTrustSummary {
+        DeviceTrustSummary {
+            user_id: "@a:b".into(),
+            device_id: id.into(),
+            trust_level: trust,
+            display_name: None,
+            last_seen_ts: None,
+            is_current: current,
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn only_other_unverified_sessions_are_offered_for_sign_out() {
+        let devices = [
+            device("ME", DeviceTrustLevel::Unverified, true),
+            device("A", DeviceTrustLevel::Verified, false),
+            device("B", DeviceTrustLevel::Unverified, false),
+            device("C", DeviceTrustLevel::Unknown, false),
+        ];
+        let ids: Vec<_> = unverified_others(&devices).iter().map(|d| d.device_id.as_str()).collect();
+        assert_eq!(ids, ["B", "C"]);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_session_is_titled_by_name_and_id() {
+        let mut d = device("X1", DeviceTrustLevel::Verified, false);
+        assert_eq!(device_title(&d), "X1");
+        d.display_name = Some(" Laptop ".into());
+        assert_eq!(device_title(&d), "Laptop (X1)");
+    }
+}

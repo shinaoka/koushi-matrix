@@ -1,6 +1,6 @@
 //! A scrolling timeline (room or thread) over Core's bounded display window.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -19,6 +19,7 @@ use koushi_gpui_bridge::{
 };
 
 use crate::{
+    i18n::t,
     media::MediaCache,
     row::{self, RowEvent},
     store::{Store, StoreEvent},
@@ -46,6 +47,10 @@ pub struct TimelineView {
     highlighted: Option<String>,
     pending_reveal: bool,
     follows_tail: bool,
+    /// Notice groups the reader opened; forgotten with the view.
+    open_groups: HashSet<String>,
+    /// Events whose link previews were asked for and are still pending.
+    previews_requested: HashSet<String>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -103,6 +108,8 @@ impl TimelineView {
             highlighted: None,
             pending_reveal: false,
             follows_tail: true,
+            open_groups: HashSet::new(),
+            previews_requested: HashSet::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -131,11 +138,53 @@ impl TimelineView {
             return false;
         };
         self.pending_reveal = false;
+        // A target inside a folded run must exist to be scrolled to.
+        if let Some(group) = row::notice_group(&self.model.items[ix]).map(|g| g.id.to_owned()) {
+            self.set_group_open(&group, true);
+        }
         self.list.scroll_to(ListOffset {
             item_ix: ix.saturating_sub(2),
             offset_in_item: px(0.),
         });
         cx.notify();
+        true
+    }
+
+    /// Opens or closes one run of notices and measures its rows again; the
+    /// row the reader looks at stays where it is.
+    pub fn toggle_notice_group(&mut self, group_id: &str, cx: &mut Context<Self>) {
+        let open = !self.open_groups.contains(group_id);
+        if self.set_group_open(group_id, open) {
+            self.schedule_report(cx);
+            cx.notify();
+        }
+    }
+
+    /// False when nothing changed.
+    fn set_group_open(&mut self, group_id: &str, open: bool) -> bool {
+        if self.open_groups.contains(group_id) == open {
+            return false;
+        }
+        if open {
+            self.open_groups.insert(group_id.to_owned());
+        } else {
+            self.open_groups.remove(group_id);
+        }
+        let rows: Vec<usize> = self
+            .model
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| row::notice_group(item).is_some_and(|g| g.id == group_id))
+            .map(|(ix, _)| ix)
+            .collect();
+        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+            if !self.follows_tail {
+                self.hold_position();
+            }
+            self.painted.borrow_mut().clear();
+            self.list.remeasure_items(*first..*last + 1);
+        }
         true
     }
 
@@ -363,7 +412,10 @@ impl TimelineView {
             TimelineItemId::Event { event_id } => Some(event_id.clone()),
             _ => None,
         };
-        let rows = &self.model.items[first..=last];
+        let rows: Vec<&TimelineItem> = self.model.items[first..=last]
+            .iter()
+            .filter(|item| !row::is_folded(item, self.group_is_open(item)))
+            .collect();
         let at_bottom = self.is_at_bottom();
         let fits = first == 0 && at_bottom && self.model.back == PaginationState::EndReached;
         let observation = TimelineViewportObservation {
@@ -373,8 +425,8 @@ impl TimelineView {
                 .as_ref()
                 .and_then(|n| n.display_window.as_ref())
                 .map(|w| w.revision),
-            first_visible_event_id: rows.iter().find_map(event_id),
-            last_visible_event_id: rows.iter().rev().find_map(event_id),
+            first_visible_event_id: rows.iter().copied().find_map(event_id),
+            last_visible_event_id: rows.iter().rev().copied().find_map(event_id),
             at_bottom,
             bottom_arrival: match (fits, self.user_scrolled) {
                 (true, _) => TimelineBottomArrival::ContentFits,
@@ -383,6 +435,7 @@ impl TimelineView {
             },
             ..Default::default()
         };
+        self.request_previews(first, last, cx);
         if self.last_report.as_ref() != Some(&observation) {
             self.last_report = Some(observation.clone());
             let key = self.model.key.clone();
@@ -399,6 +452,43 @@ impl TimelineView {
         if first < PREFETCH_ROWS && back == PaginationState::Idle {
             self.after_layout(cx);
         }
+    }
+
+    /// Link previews are fetched for the rows on screen only.
+    fn request_previews(&mut self, first: usize, last: usize, cx: &mut Context<Self>) {
+        row::link_preview::settled(&self.model.items, &mut self.previews_requested);
+        let plan = {
+            let visible: Vec<&TimelineItem> = self.model.items[first..=last]
+                .iter()
+                .filter(|item| !row::is_folded(item, self.group_is_open(item)))
+                .collect();
+            row::link_preview::plan(&visible, &self.model.items, &self.previews_requested)
+        };
+        if plan.cancel {
+            self.previews_requested.clear();
+        }
+        let bridge = self.store.read(cx).bridge();
+        if plan.cancel {
+            let key = self.model.key.clone();
+            bridge.send(|request_id| {
+                CoreCommand::Timeline(TimelineCommand::CancelLinkPreviews { request_id, key })
+            });
+        }
+        for event_id in plan.load {
+            let key = self.model.key.clone();
+            self.previews_requested.insert(event_id.clone());
+            bridge.send(|request_id| {
+                CoreCommand::Timeline(TimelineCommand::LoadLinkPreviews {
+                    request_id,
+                    key,
+                    event_id,
+                })
+            });
+        }
+    }
+
+    fn group_is_open(&self, item: &TimelineItem) -> bool {
+        row::notice_group(item).is_some_and(|g| self.open_groups.contains(g.id))
     }
 
     fn is_at_bottom(&self) -> bool {
@@ -426,6 +516,7 @@ impl TimelineView {
             in_thread: matches!(self.model.key.kind, TimelineKind::Thread { .. }),
             highlighted,
             unread_divider,
+            group_open: self.group_is_open(item),
             key: self.model.key.clone(),
             view: cx.entity(),
             store: self.store.clone(),
@@ -461,7 +552,7 @@ impl Render for TimelineView {
             .map_or(0, |n| n.newer_event_count);
         let can_jump = self.model.loaded
             && (self.is_focused() || !self.is_at_bottom() || !self.model.at_live_end());
-        let status = |text: &'static str| {
+        let status = |text: SharedString| {
             div()
                 .absolute()
                 .inset_0()
@@ -501,19 +592,20 @@ impl Render for TimelineView {
                 },
             )
             .when(!self.model.loaded, |this| {
-                this.child(status("Loading messages…"))
+                this.child(status(t("timeline.loading")))
             })
             .when(self.model.loaded && self.model.items.is_empty(), |this| {
+                // No catalogue text for these two.
                 this.child(status(match self.model.key.kind {
-                    TimelineKind::Thread { .. } => "Write the first reply to start this thread",
-                    _ => "No messages yet",
+                    TimelineKind::Thread { .. } => "Write the first reply to start this thread".into(),
+                    _ => "No messages yet".into(),
                 }))
             })
             .when(can_jump, |this| {
                 let label = if newer > 0 {
-                    format!("{newer} new")
+                    format!("{} · {newer}", t("timeline.latest"))
                 } else {
-                    "Latest".to_owned()
+                    t("timeline.latest").to_string()
                 };
                 this.child(
                     div().absolute().bottom_3().right_4().occlude().child(

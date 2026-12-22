@@ -17,6 +17,8 @@ const CAPACITY: usize = 64;
 /// Decoded images kept in memory. More than a screenful, so the ones being
 /// drawn are never the ones evicted.
 const DECODED_CAPACITY: usize = 48;
+/// Files kept on disk for the system's app after it was asked to open them.
+const OPENED_KEPT: usize = 4;
 
 /// Which file of an attachment: the small preview, or the original.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -126,6 +128,13 @@ pub struct MediaCache {
     entries: Vec<Entry>,
     images: Option<Entity<ImageStore>>,
     saves: HashMap<String, SaveState>,
+    /// Attachments being fetched to open in the system's app, and those that
+    /// failed to.
+    opening: HashSet<String>,
+    open_failed: HashSet<String>,
+    /// The last few files handed to the system's app. The app reads them after
+    /// we return, so they stay on disk until newer ones push them out.
+    opened: Vec<Arc<FetchedAttachment>>,
     /// Attachments whose thumbnail Core could not provide.
     no_thumbnail: HashSet<String>,
 }
@@ -137,6 +146,9 @@ impl MediaCache {
             entries: Vec::new(),
             images: None,
             saves: HashMap::new(),
+            opening: HashSet::new(),
+            open_failed: HashSet::new(),
+            opened: Vec::new(),
             no_thumbnail: HashSet::new(),
         }
     }
@@ -150,6 +162,53 @@ impl MediaCache {
 
     pub fn save_state(&self, event_id: &str) -> Option<SaveState> {
         self.saves.get(event_id).copied()
+    }
+
+    pub fn is_opening(&self, event_id: &str) -> bool {
+        self.opening.contains(event_id)
+    }
+
+    pub fn open_failed(&self, event_id: &str) -> bool {
+        self.open_failed.contains(event_id)
+    }
+
+    /// Downloads the original and opens it with the system's default app.
+    pub fn open_external(&mut self, room_id: &str, event_id: &str, cx: &mut Context<Self>) {
+        if !self.opening.insert(event_id.to_owned()) {
+            return;
+        }
+        self.open_failed.remove(event_id);
+        cx.notify();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.store.read(cx).bridge().fetch_attachment(
+            room_id.to_owned(),
+            event_id.to_owned(),
+            false,
+            move |result| {
+                let _ = tx.send(result);
+            },
+        );
+        let event_id = event_id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                this.opening.remove(&event_id);
+                match result {
+                    Ok(Ok(file)) => {
+                        cx.open_with_system(&file.path);
+                        this.opened.push(Arc::new(file));
+                        if this.opened.len() > OPENED_KEPT {
+                            this.opened.remove(0);
+                        }
+                    }
+                    _ => {
+                        this.open_failed.insert(event_id);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The current state of an attachment, starting its download on first use.

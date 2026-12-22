@@ -37,6 +37,17 @@ impl From<CommandSubmitError> for SendFailure {
     }
 }
 
+/// The draft as the timeline will draw it once sent: Core builds it with the
+/// send path's own builder (#2341), so the preview cannot drift from the
+/// message.
+pub fn render_preview(
+    document: ComposerDocument,
+    state: &koushi_state::AppState,
+    room_id: &str,
+) -> koushi_protocol::event::ComposerPreview {
+    koushi_core::timeline::render_composer_preview_for_state(document, state, Some(room_id))
+}
+
 /// The target a timeline key's composer writes its draft to.
 pub fn composer_target(key: &TimelineKey) -> Option<ComposerTarget> {
     match &key.kind {
@@ -61,6 +72,9 @@ pub struct Drafts {
     pub(crate) generation: ComposerRendererGeneration,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) paste_dir: PathBuf,
+    /// A connection of its own for Core's upload staging, whose calls need
+    /// `&mut`. The lock is only ever held inside spawned tasks.
+    pub(crate) staging: Arc<tokio::sync::Mutex<CoreConnection>>,
 }
 
 impl Drafts {
@@ -265,6 +279,45 @@ impl DraftLease {
         (request_id, rx)
     }
 
+    /// Schedules the draft to send at `send_at_ms` (milliseconds since the Unix
+    /// epoch). Core accepts it on the same terms as a send: `revision` must be
+    /// newer than anything written, and the draft is settled once accepted.
+    pub fn schedule(
+        &self,
+        document: ComposerDocument,
+        send_at_ms: u64,
+        revision: ComposerDraftRevision,
+    ) -> (RequestId, oneshot::Receiver<Result<(), SendFailure>>) {
+        let request_id = self.drafts.conn.next_request_id();
+        let (room_id, thread_root_event_id) = match &self.target {
+            ComposerTarget::Main { room_id } => (room_id.clone(), None),
+            ComposerTarget::Thread {
+                room_id,
+                root_event_id,
+            } => (room_id.clone(), Some(root_event_id.clone())),
+        };
+        let command = CoreCommand::App(AppCommand::ScheduleSend {
+            request_id,
+            expected_account: self.account.clone(),
+            room_id,
+            thread_root_event_id,
+            document,
+            send_at_ms,
+            draft_revision: revision,
+        });
+        let (tx, rx) = oneshot::channel();
+        let (drafts, id) = (self.drafts.clone(), self.id);
+        self.drafts.runtime.spawn(async move {
+            let result = drafts
+                .commands
+                .command_with_composer_lease(drafts.generation, id, command)
+                .await
+                .map_err(SendFailure::from);
+            let _ = tx.send(result);
+        });
+        (request_id, rx)
+    }
+
     /// Writes the last unsent text, then releases the lease.
     pub fn close(mut self, last: Option<(ComposerDocument, ComposerDraftRevision)>) {
         self.open = false;
@@ -297,6 +350,188 @@ impl Drop for DraftLease {
                     .release_composer_draft_lease(drafts.generation, id);
             });
         }
+    }
+}
+
+/// Why a staging operation did not happen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StageFailure {
+    /// A file could not be read.
+    Read,
+    /// Core refused: the target is not open, or the batch is too large.
+    Refused,
+}
+
+/// The image types Core prepares for upload (compression applies to them);
+/// anything else is a plain file.
+fn mime_of(path: &std::path::Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "avif" | "heic" | "heif" => "image/avif",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+impl Drafts {
+    /// Hands local files to Core's staging, which prepares them (and the
+    /// compressed variants of images) off the UI thread. `staged_ids` name the
+    /// items, in order, after `existing` already staged ones. Files in
+    /// `temporary` are deleted once read.
+    pub fn stage_files(
+        &self,
+        target: ComposerTarget,
+        existing: usize,
+        files: Vec<(String, PathBuf)>,
+        temporary: Vec<PathBuf>,
+        caption: Option<ComposerDocument>,
+    ) -> oneshot::Receiver<Result<(), StageFailure>> {
+        let (tx, rx) = oneshot::channel();
+        let staging = Arc::clone(&self.staging);
+        self.runtime.spawn(async move {
+            let read = tokio::task::spawn_blocking(move || {
+                let mut items = Vec::new();
+                for (index, (staged_id, path)) in files.into_iter().enumerate() {
+                    let bytes = std::fs::read(&path).map_err(|_| StageFailure::Read)?;
+                    items.push(koushi_core::media_preparation::StageUploadBytesInput {
+                        staged_id,
+                        position: (existing + index + 1) as u64,
+                        filename: path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "attachment".to_owned()),
+                        mime_type: mime_of(&path).to_owned(),
+                        bytes,
+                    });
+                }
+                Ok::<_, StageFailure>(items)
+            })
+            .await;
+            for path in temporary {
+                let _ = std::fs::remove_file(path);
+            }
+            let result = match read {
+                Ok(Ok(items)) => staging
+                    .lock()
+                    .await
+                    .stage_upload_bytes(target, items, caption)
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| StageFailure::Refused),
+                Ok(Err(failure)) => Err(failure),
+                Err(_) => Err(StageFailure::Read),
+            };
+            let _ = tx.send(result);
+        });
+        rx
+    }
+
+    pub fn update_staged_caption(
+        &self,
+        target: ComposerTarget,
+        staged_id: String,
+        caption: Option<ComposerDocument>,
+    ) {
+        let staging = Arc::clone(&self.staging);
+        self.runtime.spawn(async move {
+            let _ = staging
+                .lock()
+                .await
+                .update_staged_upload_caption(target, staged_id, caption)
+                .await;
+        });
+    }
+
+    pub fn update_staged_compression(
+        &self,
+        target: ComposerTarget,
+        staged_id: String,
+        choice: koushi_state::StagedUploadCompressionChoice,
+    ) {
+        let staging = Arc::clone(&self.staging);
+        self.runtime.spawn(async move {
+            let _ = staging
+                .lock()
+                .await
+                .update_staged_upload_compression(target, staged_id, choice)
+                .await;
+        });
+    }
+
+    /// Drops every staged file of `target` and the bytes Core prepared for them.
+    pub fn clear_staging(&self, target: ComposerTarget) {
+        let staging = Arc::clone(&self.staging);
+        self.runtime.spawn(async move {
+            let _ = staging.lock().await.clear_upload_staging(target).await;
+        });
+    }
+
+    /// Keeps only `items` staged (removing one file keeps the rest).
+    pub fn set_staged_items(
+        &self,
+        target: ComposerTarget,
+        items: Vec<koushi_state::StagedUploadItem>,
+    ) -> RequestId {
+        let request_id = self.conn.next_request_id();
+        let commands = self.commands.clone();
+        self.runtime.spawn(async move {
+            let _ = commands
+                .command(CoreCommand::App(AppCommand::SetUploadStaging {
+                    request_id,
+                    target,
+                    items,
+                }))
+                .await;
+        });
+        request_id
+    }
+}
+
+impl DraftLease {
+    /// Sends the staged files of this lease's target. The draft text stays
+    /// unless Core uses it as the caption of a single file.
+    pub fn send_staged(
+        &self,
+        revision: ComposerDraftRevision,
+        draft_document: Option<ComposerDocument>,
+    ) -> oneshot::Receiver<Result<bool, SendFailure>> {
+        let (tx, rx) = oneshot::channel();
+        let (drafts, id) = (self.drafts.clone(), self.id);
+        let (account, target) = (self.account.clone(), self.target.clone());
+        self.drafts.runtime.spawn(async move {
+            let result = drafts
+                .staging
+                .lock()
+                .await
+                .send_prepared_uploads(
+                    account,
+                    drafts.generation,
+                    id,
+                    target,
+                    revision,
+                    draft_document,
+                )
+                .await
+                .map(|sent| sent.consumed_draft)
+                .map_err(|_| SendFailure::Refused);
+            let _ = tx.send(result);
+        });
+        rx
     }
 }
 

@@ -18,7 +18,7 @@ use koushi_gpui_bridge::{
     state::{SearchResult, SearchRoomFilter, SearchState, TextRange, search_query_too_short},
 };
 
-use crate::{avatar, sidebar::dispatch, store::Store};
+use crate::{avatar, i18n::t, sidebar::dispatch, store::Store};
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const QUICK_SWITCH_ROWS: usize = 12;
@@ -37,6 +37,8 @@ pub struct SearchDialog {
     store: Entity<Store>,
     input: Entity<InputState>,
     current_room_only: bool,
+    /// The room a search is limited to; the open room when `None`.
+    room: Option<String>,
     selected: usize,
     submitted: bool,
     focus_pending: bool,
@@ -51,12 +53,17 @@ impl EventEmitter<SearchEvent> for SearchDialog {}
 
 impl SearchDialog {
     /// Opens the dialog and returns the view, whose events the caller handles.
-    pub fn open(store: Entity<Store>, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        let view = cx.new(|cx| Self::new(store, window, cx));
+    pub fn open(
+        store: Entity<Store>,
+        room_id: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let view = cx.new(|cx| Self::new(store, room_id, window, cx));
         let content = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("Search")
+                .title(t("workspace.search"))
                 .w(px(560.))
                 .margin_top(px(72.))
                 .child(content.clone())
@@ -64,8 +71,14 @@ impl SearchDialog {
         view
     }
 
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a room or message"));
+    pub fn new(
+        store: Entity<Store>,
+        room_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("workspace.searchEverywhere")));
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe_in(
             &input,
@@ -114,7 +127,8 @@ impl SearchDialog {
         Self {
             store,
             input,
-            current_room_only: false,
+            current_room_only: room_id.is_some(),
+            room: room_id,
             selected: 0,
             submitted: false,
             focus_pending: true,
@@ -143,12 +157,14 @@ impl SearchDialog {
         }
         let scope = match (
             self.current_room_only,
-            self.store
-                .read(cx)
-                .state()
-                .navigation
-                .active_room_id
-                .clone(),
+            self.room.clone().or_else(|| {
+                self.store
+                    .read(cx)
+                    .state()
+                    .navigation
+                    .active_room_id
+                    .clone()
+            }),
         ) {
             (true, Some(room_id)) => SearchScope::CurrentRoom { room_id },
             _ => SearchScope::AllRooms,
@@ -210,7 +226,10 @@ impl SearchDialog {
                 event_id: result.event_id,
             },
         };
-        window.close_dialog(cx);
+        // In-room search keeps its hits open while you step through them.
+        if !(self.current_room_only && matches!(event, SearchEvent::OpenEvent { .. })) {
+            window.close_dialog(cx);
+        }
         cx.emit(event);
     }
 
@@ -246,17 +265,17 @@ impl SearchDialog {
         }
     }
 
-    fn status(&self, cx: &App) -> Option<&'static str> {
+    fn status(&self, cx: &App) -> Option<SharedString> {
         let query = self.query(cx);
         if query.is_empty() {
             return None;
         }
         if search_query_too_short(&query).is_some() {
-            return Some("Keep typing to search messages");
+            return Some(t("search.tooShort"));
         }
         match &self.store.read(cx).state().search {
-            SearchState::Searching { .. } => Some("Searching messages…"),
-            SearchState::Failed { .. } => Some("Message search failed"),
+            SearchState::Searching { .. } => Some(t("search.searching")),
+            SearchState::Failed { .. } => Some("Message search failed".into()),
             _ => None,
         }
     }
@@ -310,7 +329,7 @@ fn relative_time(timestamp_ms: u64) -> String {
     }
 }
 
-fn label(text: &'static str, cx: &App) -> AnyElement {
+fn label(text: SharedString, cx: &App) -> AnyElement {
     div()
         .px_3()
         .pt_2()
@@ -370,7 +389,7 @@ impl Render for SearchDialog {
             match hit {
                 Hit::Room(room_id) => {
                     if !std::mem::replace(&mut seen_rooms, true) {
-                        list = list.child(label("Rooms", cx));
+                        list = list.child(label(t("workspace.rooms"), cx));
                         children += 1;
                     }
                     let name = self.room_name(room_id, cx);
@@ -403,7 +422,7 @@ impl Render for SearchDialog {
                 }
                 Hit::Message(result) => {
                     if !std::mem::replace(&mut seen_messages, true) {
-                        list = list.child(label("Messages", cx));
+                        list = list.child(label(t("search.matchMessage"), cx));
                         children += 1;
                     }
                     let room = result
@@ -477,7 +496,7 @@ impl Render for SearchDialog {
                     .py_4()
                     .text_sm()
                     .text_color(muted)
-                    .child("No matching rooms or messages"),
+                    .child(t("search.noExactMatches")),
             );
         }
         let status = self.status(cx);
@@ -496,12 +515,17 @@ impl Render for SearchDialog {
                     h_flex()
                         .gap_1()
                         .items_center()
-                        .child(div().text_xs().text_color(muted).child("Messages in"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(t("workspace.searchScope")),
+                        )
                         .child(
                             Button::new("scope-all")
                                 .ghost()
                                 .xsmall()
-                                .label("All rooms")
+                                .label(t("search.scopeAll"))
                                 .selected(!self.current_room_only)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.current_room_only = false;
@@ -513,7 +537,7 @@ impl Render for SearchDialog {
                             Button::new("scope-room")
                                 .ghost()
                                 .xsmall()
-                                .label("This room")
+                                .label(t("search.scopeRoom"))
                                 .selected(self.current_room_only)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.current_room_only = true;

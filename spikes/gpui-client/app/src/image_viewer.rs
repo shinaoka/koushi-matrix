@@ -8,6 +8,7 @@ use gpui_kit::{
     *,
 };
 
+use crate::i18n::t;
 use crate::media::{ImageStore, MediaCache, MediaState, Variant};
 
 struct Viewer {
@@ -52,12 +53,12 @@ impl Render for Viewer {
                     .flex_col()
                     .gap_2()
                     .text_color(muted)
-                    .child("Could not load image")
+                    .child(t("timeline.mediaDownloadFailed"))
                     .child(
                         Button::new("viewer-retry")
                             .outline()
                             .small()
-                            .label("Retry")
+                            .label(t("timeline.mediaDownloadRetry"))
                             .on_click(move |_, _, cx| media.update(cx, |m, cx| m.retry(&id, cx))),
                     )
             }
@@ -85,9 +86,11 @@ impl Render for Viewer {
                         .small()
                         .outline()
                         .label(match save {
-                            Some(crate::media::SaveState::Saving) => "Saving…",
-                            Some(crate::media::SaveState::Saved) => "Saved",
-                            _ => "Save",
+                            Some(crate::media::SaveState::Saving) => {
+                                t("timeline.mediaDownloadPending")
+                            }
+                            Some(crate::media::SaveState::Saved) => t("settings.propertySaved"),
+                            _ => t("settings.propertySave"),
                         })
                         .on_click(move |_, _, cx| {
                             media.update(cx, |m, cx| m.save(&room_id, &event_id, &name, cx))

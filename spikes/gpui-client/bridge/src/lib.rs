@@ -4,6 +4,7 @@
 //! product semantics: every decision stays in `koushi-state`/`koushi-core`.
 
 pub mod drafts;
+pub mod keys;
 pub mod timeline;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -70,6 +71,8 @@ impl Bridge {
         let core = CoreRuntime::start_with_data_dir_and_file_credentials(data_dir, credentials);
         let events = core.attach();
         let conn = Arc::new(core.attach_without_events());
+        // Preparing an upload needs a connection of its own for its duration.
+        let staging = Arc::new(tokio::sync::Mutex::new(core.attach_without_events()));
         drop(guard);
         let commands = conn.command_handle();
         let (tx, rx) = mpsc::unbounded();
@@ -79,6 +82,7 @@ impl Bridge {
             .ok()
             .map(|generation| drafts::Drafts {
                 conn: Arc::clone(&conn),
+                staging,
                 commands: commands.clone(),
                 generation,
                 runtime: tokio.handle().clone(),

@@ -2,18 +2,21 @@
 //!
 //! Sections, row bounds and counts come from Core's `SidebarModel`; this view
 //! only lays them out and dispatches the commands the shipping client uses.
+//! The sections are one flat, virtualised list (`rows`) that the keyboard
+//! walks with a cursor.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariant, ButtonVariants as _},
+        ActiveTheme as _, Icon, IconName, Sizable as _, VirtualListScrollHandle,
+        button::{Button, ButtonVariants as _},
         h_flex,
-        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+        input::{Input, InputEvent, InputState},
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
         spinner::Spinner,
-        v_flex,
+        v_flex, v_virtual_list,
     },
     *,
 };
@@ -23,18 +26,29 @@ use koushi_gpui_bridge::{
         RoomCommand, SyncCommand,
     },
     state::{
-        AppState, EventNavigationSource, RoomListItem, RoomNotificationMode, RoomTagKind,
-        SIDEBAR_HOME_SCOPE_KEY, SessionState, SettingsPatch, SidebarModel, SidebarSectionBound,
-        SidebarSectionKind, SidebarSectionPatch, SyncState, compose_sidebar_for_state,
+        AppState, EventNavigationSource, RoomListItem, RoomListSort, SIDEBAR_HOME_SCOPE_KEY,
+        SessionState, SettingsPatch, SidebarModel, SidebarSectionBound, SidebarSectionKind,
+        SidebarSectionPatch, SpaceChildMembership, SyncState, compose_sidebar_for_state,
     },
 };
 
 use crate::{
-    avatar, room_dialogs,
+    avatar,
+    i18n::{t, tf},
+    panels::{self, Panel},
+    room_dialogs,
     search::{SearchDialog, SearchEvent},
     settings,
     store::Store,
 };
+
+mod invite;
+mod menu;
+mod rows;
+
+pub use menu::room_link;
+use menu::{RoomMenu, room_menu};
+use rows::{Inputs, Key, Row, Section};
 
 /// `OpenSearch` and `OpenSettings` are never emitted: the sidebar opens both
 /// dialogs itself and routes their results.
@@ -57,70 +71,133 @@ pub fn dispatch(
     });
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
-    Invitations,
-    Favourites,
-    Rooms,
-    People,
-    LowPriority,
+/// Asks before leaving a room, since a private room cannot be rejoined without
+/// an invitation.
+pub fn confirm_leave(
+    store: Entity<Store>,
+    room_id: String,
+    name: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    menu::confirm_leave_room(store, room_id, name, false, window, cx);
 }
 
-impl Section {
-    fn id(self) -> &'static str {
-        match self {
-            Self::Invitations => "invitations",
-            Self::Favourites => "favourites",
-            Self::Rooms => "rooms",
-            Self::People => "people",
-            Self::LowPriority => "low-priority",
-        }
-    }
+/// Core's add-existing-rooms rows for the selected space.
+pub(crate) fn space_add_rooms(
+    store: &Entity<Store>,
+    cx: &App,
+) -> Option<koushi_gpui_bridge::state::SpaceAddRoomsModel> {
+    compose_sidebar_for_state(store.read(cx).state()).space_add_rooms
+}
 
-    fn title(self) -> &'static str {
-        match self {
-            Self::Invitations => "Invitations",
-            Self::Favourites => "Favourites",
-            Self::Rooms => "Rooms",
-            Self::People => "People",
-            Self::LowPriority => "Low priority",
-        }
-    }
-
-    /// The sections whose collapse and row bound Core persists.
-    fn core_kind(self) -> Option<SidebarSectionKind> {
-        match self {
-            Self::Rooms => Some(SidebarSectionKind::Rooms),
-            Self::People => Some(SidebarSectionKind::Dms),
-            Self::LowPriority => Some(SidebarSectionKind::LowPriority),
-            _ => None,
-        }
-    }
+/// What one render laid out, kept for the rows that draw themselves later.
+struct Frame {
+    state: Arc<AppState>,
+    model: SidebarModel,
+    rows: Vec<Row>,
+    keys: Vec<Option<Key>>,
 }
 
 pub struct Sidebar {
     store: Entity<Store>,
-    /// Favourites and invitations have no persisted collapse in Core.
-    collapsed_locally: HashSet<&'static str>,
+    /// Favourites, invitations and not-joined have no persisted collapse in
+    /// Core.
+    collapsed_locally: HashSet<Section>,
+    filter: Entity<InputState>,
+    filter_text: String,
+    last_scope: Option<String>,
+    /// The row the arrow keys act on.
+    cursor: Option<Key>,
+    focus: FocusHandle,
+    /// Whether the list had the focus when it was last drawn.
+    focused: bool,
+    /// An invitation Enter asked to preview; opened at the next draw.
+    pending_invite: Option<String>,
+    scroll: VirtualListScrollHandle,
+    frame: Rc<Frame>,
     search_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
+fn row_height(row: &Row) -> Rems {
+    rems(match row {
+        Row::Header(_) => 1.875,
+        Row::Invite(_) => 2.75,
+        Row::Room { .. } => 2.0,
+        Row::More(_) => 1.5,
+        Row::NoMatches => 2.5,
+    })
+}
+
 impl Sidebar {
-    pub fn new(store: Entity<Store>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t("roomList.filterConversationsPlaceholder"))
+        });
+        let typing = cx.subscribe_in(&filter, window, |this, input, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.filter_text = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        let state = store.read(cx).state().clone();
+        let model = compose_sidebar_for_state(&state);
         Self {
             store,
             collapsed_locally: HashSet::new(),
+            filter,
+            filter_text: String::new(),
+            last_scope: None,
+            cursor: None,
+            focus: cx.focus_handle(),
+            focused: false,
+            pending_invite: None,
+            scroll: VirtualListScrollHandle::new(),
+            frame: Rc::new(Frame {
+                state: state.clone(),
+                model,
+                rows: Vec::new(),
+                keys: Vec::new(),
+            }),
             search_subscription: None,
-            _subscriptions: vec![observe],
+            _subscriptions: vec![observe, typing],
         }
     }
 
+    /// The handle of the room list, for the window's landmark navigation.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    pub fn focus_list(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = SearchDialog::open(self.store.clone(), window, cx);
+        self.open_search_in(None, window, cx);
+    }
+
+    /// The same, with the search limited to one room.
+    pub fn open_search_in_room(
+        &mut self,
+        room_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_search_in(Some(room_id), window, cx);
+    }
+
+    fn open_search_in(
+        &mut self,
+        room_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = SearchDialog::open(self.store.clone(), room_id, window, cx);
         self.search_subscription = Some(cx.subscribe(&dialog, |this, _, event, cx| match event {
             SearchEvent::OpenRoom(room_id) => cx.emit(SidebarEvent::OpenRoom(room_id.clone())),
             SearchEvent::OpenEvent { room_id, event_id } => {
@@ -151,7 +228,14 @@ impl Sidebar {
             Section::LowPriority,
         ]
         .into_iter()
-        .flat_map(|section| self.visible_rows(&model, section))
+        .filter(|section| !rows::is_collapsed(&model, &self.collapsed_locally, *section))
+        .flat_map(|section| {
+            let list = rows::items(&model, section);
+            rows::visible_indices(&model, section, "")
+                .into_iter()
+                .map(move |index| &list[index])
+                .collect::<Vec<_>>()
+        })
         .filter(|row| {
             !unread_only || row.has_unread_content || Some(row.room_id.as_str()) == active
         })
@@ -169,63 +253,97 @@ impl Sidebar {
         cx.emit(SidebarEvent::OpenRoom(order[next].to_owned()));
     }
 
-    fn is_collapsed(&self, model: &SidebarModel, section: Section) -> bool {
-        match section {
-            Section::Rooms => model.rooms_collapsed,
-            Section::People => model.dms_collapsed,
-            Section::LowPriority => model.low_priority_collapsed,
-            other => self.collapsed_locally.contains(other.id()),
+    // The keyboard cursor of the room list.
+
+    /// Moves the cursor one row; it starts at the open room.
+    pub fn move_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
+        let current = self.cursor.clone().or_else(|| {
+            self.frame
+                .state
+                .navigation
+                .active_room_id
+                .clone()
+                .map(Key::Room)
+        });
+        if let Some(next) = rows::move_cursor(&self.frame.keys, current.as_ref(), step) {
+            self.set_cursor(next, cx);
         }
     }
 
-    fn bound(model: &SidebarModel, section: Section) -> Option<SidebarSectionBound> {
-        match section {
-            Section::Rooms => model.section_bounds.rooms,
-            Section::People => model.section_bounds.dms,
-            Section::LowPriority => model.section_bounds.low_priority,
-            _ => None,
+    fn set_cursor(&mut self, key: Key, cx: &mut Context<Self>) {
+        if let Some(at) = self
+            .frame
+            .keys
+            .iter()
+            .position(|k| k.as_ref() == Some(&key))
+        {
+            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
+        self.cursor = Some(key);
+        cx.notify();
+    }
+
+    /// Enter: opens the room, folds the section, or shows more.
+    pub fn activate_cursor(&mut self, cx: &mut Context<Self>) {
+        // An invitation opens its preview, which needs the window.
+        if let Some(Key::Invite(room_id)) = self.cursor.clone() {
+            self.pending_invite = Some(room_id);
+            cx.notify();
+            return;
+        }
+        let Some(key) = self.cursor.clone() else {
+            return;
+        };
+        match key {
+            Key::Room(room_id) => cx.emit(SidebarEvent::OpenRoom(room_id)),
+            Key::Header(section) => {
+                let model = self.frame.model.clone();
+                self.toggle_section(section, &model, cx);
+            }
+            Key::More(section) => {
+                let model = self.frame.model.clone();
+                self.toggle_expanded(section, &model, cx);
+            }
+            Key::Invite(_) => {}
         }
     }
 
-    /// The rows the section shows: Core's bound, then the pinned open room.
-    /// Favourites are listed on their own, so Rooms leaves them out.
-    fn visible_rows<'a>(&self, model: &'a SidebarModel, section: Section) -> Vec<&'a RoomListItem> {
-        if self.is_collapsed(model, section) {
-            return Vec::new();
-        }
-        let items: &[RoomListItem] = match section {
-            Section::Favourites => &model.sections.favourites,
-            Section::Rooms => &model.sections.rooms,
-            Section::People => &model.sections.people,
-            Section::LowPriority => &model.sections.low_priority,
-            Section::Invitations => return Vec::new(),
+    /// Left and Right: fold or unfold the section the cursor is in; the cursor
+    /// goes to its header.
+    pub fn set_cursor_section_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        let at = match &self.cursor {
+            Some(key) => self.frame.keys.iter().position(|k| k.as_ref() == Some(key)),
+            None => None,
         };
-        let mut rows: Vec<&RoomListItem> = match Self::bound(model, section) {
-            Some(bound) => items
-                .iter()
-                .take(bound.visible_count)
-                .chain(bound.pinned_row_index.and_then(|index| items.get(index)))
-                .collect(),
-            None => items.iter().collect(),
+        let Some(section) = at.and_then(|at| rows::section_of(&self.frame.rows, at)) else {
+            return;
         };
-        if section == Section::Rooms {
-            rows.retain(|row| row.tags.favourite.is_none());
+        let model = self.frame.model.clone();
+        if rows::is_collapsed(&model, &self.collapsed_locally, section) != collapsed {
+            self.toggle_section(section, &model, cx);
         }
-        rows
+        self.set_cursor(Key::Header(section), cx);
     }
 
     fn toggle_section(&mut self, section: Section, model: &SidebarModel, cx: &mut Context<Self>) {
-        match section.core_kind() {
+        match core_kind(section) {
             Some(kind) => {
-                let collapsed = !self.is_collapsed(model, section);
+                let collapsed = !rows::is_collapsed(model, &self.collapsed_locally, section);
                 self.patch_section(kind, model, cx, |patch| patch.collapsed = Some(collapsed));
             }
             None => {
-                if !self.collapsed_locally.remove(section.id()) {
-                    self.collapsed_locally.insert(section.id());
+                if !self.collapsed_locally.remove(&section) {
+                    self.collapsed_locally.insert(section);
                 }
                 cx.notify();
             }
+        }
+    }
+
+    fn toggle_expanded(&mut self, section: Section, model: &SidebarModel, cx: &mut Context<Self>) {
+        if let (Some(kind), Some(bound)) = (core_kind(section), rows::bound(model, section)) {
+            let expanded = !bound.expanded;
+            self.patch_section(kind, model, cx, |patch| patch.expanded = Some(expanded));
         }
     }
 
@@ -294,7 +412,7 @@ impl Sidebar {
                         .dropdown_menu(move |menu, _, _| {
                             let settings_store = store.clone();
                             let sign_out_store = store.clone();
-                            menu.item(PopupMenuItem::new("Settings").on_click(
+                            menu.item(PopupMenuItem::new(t("menu.appSettings")).on_click(
                                 move |_, window, cx| {
                                     settings::SettingsDialog::open(
                                         settings_store.clone(),
@@ -305,9 +423,15 @@ impl Sidebar {
                             ))
                             .separator()
                             .item(
-                                PopupMenuItem::new("Sign out").on_click(move |_, window, cx| {
-                                    settings::confirm_sign_out(sign_out_store.clone(), window, cx);
-                                }),
+                                PopupMenuItem::new(t("menu.signOut")).on_click(
+                                    move |_, window, cx| {
+                                        settings::confirm_sign_out(
+                                            sign_out_store.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ),
                             )
                         }),
                 ),
@@ -317,7 +441,7 @@ impl Sidebar {
                     .ghost()
                     .small()
                     .icon(IconName::Search)
-                    .tooltip("Search")
+                    .tooltip(t("workspace.search"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx))),
             )
             .child(
@@ -325,169 +449,194 @@ impl Sidebar {
                     .ghost()
                     .small()
                     .icon(IconName::Plus)
-                    .tooltip("Add")
+                    .tooltip(t("action.add"))
                     .dropdown_menu(move |menu, _, _| {
-                        let (a, b, c) = (add_store.clone(), add_store.clone(), add_store.clone());
-                        menu.item(
-                            PopupMenuItem::new("New room").on_click(move |_, window, cx| {
+                        let (a, b, c, d, e) = (
+                            add_store.clone(),
+                            add_store.clone(),
+                            add_store.clone(),
+                            add_store.clone(),
+                            add_store.clone(),
+                        );
+                        menu.item(PopupMenuItem::new(t("dialog.createRoomTitle")).on_click(
+                            move |_, window, cx| {
                                 room_dialogs::open_create_room(a.clone(), window, cx)
-                            }),
-                        )
-                        .item(PopupMenuItem::new("New direct message").on_click(
+                            },
+                        ))
+                        .item(PopupMenuItem::new(t("workspace.newDm")).on_click(
                             move |_, window, cx| room_dialogs::open_start_dm(b.clone(), window, cx),
                         ))
                         .item(
-                            PopupMenuItem::new("Join room").on_click(move |_, window, cx| {
-                                room_dialogs::open_join_room(c.clone(), window, cx)
-                            }),
+                            PopupMenuItem::new(t("directory.joinSectionTitle")).on_click(
+                                move |_, window, cx| {
+                                    crate::explore::open_join(c.clone(), window, cx)
+                                },
+                            ),
+                        )
+                        .separator()
+                        .item(PopupMenuItem::new(t("workspace.explore")).on_click(
+                            move |_, window, cx| crate::explore::open(d.clone(), window, cx),
+                        ))
+                        .item(PopupMenuItem::new(t("workspace.createSpace")).on_click(
+                            move |_, window, cx| crate::spaces::open_create(e.clone(), window, cx),
+                        ))
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(t("workspace.activity"))
+                                .on_click(move |_, _, cx| panels::open(Panel::Activity, cx)),
+                        )
+                        .item(
+                            PopupMenuItem::new(t("savedMessages.title"))
+                                .on_click(move |_, _, cx| panels::open(Panel::Saved, cx)),
+                        )
+                        .item(
+                            PopupMenuItem::new(t("scheduled.title"))
+                                .on_click(move |_, _, cx| panels::open(Panel::ScheduledSends, cx)),
                         )
                     }),
             )
     }
 
     fn space_switcher(&self, model: &SidebarModel, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
-        let primary = cx.theme().primary;
-        let store = self.store.clone();
-        let select = move |space_id: Option<String>, cx: &mut App| {
-            dispatch(&store, cx, "switch the space", |request_id| {
-                CoreCommand::Room(RoomCommand::SelectSpace {
-                    request_id,
-                    space_id,
-                })
-            });
-        };
-        let home = {
-            let select = select.clone();
-            let active = model.account_home.is_active;
-            let attention = model.account_home.attention_count;
-            div()
-                .id("space-home")
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Home")
-                .relative()
-                .h(rems(1.75))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded_md()
-                .text_sm()
-                .border_1()
-                .border_color(if active { primary } else { border })
-                .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
-                .hover(|this| this.bg(cx.theme().list_hover))
-                .cursor_pointer()
-                .child("Home")
-                .when(attention > 0, |this| this.child(attention_dot(cx)))
-                .on_click(move |_, _, cx| select(None, cx))
-        };
-        h_flex()
-            .flex_none()
-            .w_full()
-            .flex_wrap()
-            .gap_1()
-            .px_2()
-            .pb_2()
-            .child(home)
-            .children(model.space_rail.iter().map(|space| {
-                let id = space.space_id.clone();
-                let select = select.clone();
-                let tooltip: SharedString = space.display_name.clone().into();
-                div()
-                    .id(SharedString::from(format!("space-{id}")))
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(tooltip.clone())
-                    .relative()
-                    .size(rems(1.75))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if space.is_active { primary } else { border })
-                    .hover(|this| this.bg(cx.theme().list_hover))
-                    .cursor_pointer()
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                            .build(window, cx)
-                    })
-                    .child(avatar::avatar(
-                        &self.store,
-                        space.avatar.as_ref(),
-                        &space.display_name,
-                        20.,
-                        cx,
-                    ))
-                    .when(space.unread_count > 0, |this| this.child(attention_dot(cx)))
-                    .on_click(move |_, _, cx| select(Some(id.clone()), cx))
-            }))
+        crate::spaces::rail(&self.store, model, cx)
     }
 
     fn section_header(
         &self,
         section: Section,
-        model: &SidebarModel,
+        frame: &Frame,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let collapsed = self.is_collapsed(model, section);
+        let model = &frame.model;
+        let collapsed = rows::is_collapsed(model, &self.collapsed_locally, section);
+        let cursor = self.cursor_on(&Key::Header(section), cx);
         // A collapsed section keeps Core's unread count on its header.
         let (unread, highlight) = match section {
             Section::Rooms => (model.space_unread_count, model.space_highlight_count),
             Section::People => (model.dm_unread_count, model.dm_highlight_count),
             _ => (0, 0),
         };
+        let title = t(section.title_id());
+        let sort = match section {
+            Section::Rooms => Some(model.rooms_sort),
+            Section::People => Some(model.dms_sort),
+            _ => None,
+        };
         let model_for_click = model.clone();
+        let weak = cx.entity().downgrade();
+        let sort_model = model.clone();
         h_flex()
             .id(SharedString::from(format!("section-{}", section.id())))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(section.title())
-            .h(rems(1.625))
             .flex_none()
             .w_full()
-            .px_3()
-            .mt_1()
+            .h(rems(1.875))
+            .px_2()
+            .pt_1()
             .gap_1()
             .items_center()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(cx.theme().muted_foreground)
-            .cursor_pointer()
-            .hover(|this| this.text_color(cx.theme().foreground))
             .child(
-                Icon::new(if collapsed {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .size_3(),
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "section-toggle-{}",
+                        section.id()
+                    )))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(title.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px_1()
+                    .gap_1()
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if cursor {
+                        cx.theme().ring
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(cx.theme().foreground))
+                    .child(
+                        Icon::new(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size_3(),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                    .when(collapsed && unread > 0, |this| {
+                        this.child(count_pill(unread, highlight > 0, false, cx))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.cursor = Some(Key::Header(section));
+                        this.toggle_section(section, &model_for_click, cx)
+                    })),
             )
-            .child(div().flex_1().min_w_0().truncate().child(section.title()))
-            .when(collapsed && unread > 0, |this| {
-                this.child(count_pill(unread, highlight > 0, false, cx))
+            .when_some(sort, move |this, selected| {
+                let section_title = title.clone();
+                this.child(
+                    Button::new(SharedString::from(format!("sort-{}", section.id())))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Ellipsis)
+                        .tooltip(tf(
+                            "roomList.sectionOptions",
+                            &[("section", &section_title)],
+                        ))
+                        .dropdown_menu(move |menu, _, _| {
+                            let kind = core_kind(section);
+                            [
+                                ("roomList.sortRecent", RoomListSort::RecentFirst),
+                                ("roomList.sortName", RoomListSort::NormalLocale),
+                            ]
+                            .into_iter()
+                            .fold(
+                                menu.label(t("roomList.sort")),
+                                |menu, (label, choice)| {
+                                    let (weak, model) = (weak.clone(), sort_model.clone());
+                                    menu.item(
+                                        PopupMenuItem::new(t(label))
+                                            .checked(selected == choice)
+                                            .on_click(move |_, _, cx| {
+                                                let model = model.clone();
+                                                let Some(kind) = kind else { return };
+                                                let _ = weak.update(cx, |this, cx| {
+                                                    this.patch_section(kind, &model, cx, |patch| {
+                                                        patch.sort = Some(choice)
+                                                    })
+                                                });
+                                            }),
+                                    )
+                                },
+                            )
+                        }),
+                )
             })
-            .on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.toggle_section(section, &model_for_click, cx)
-                }),
-            )
     }
 
     fn show_more(
         &self,
         section: Section,
         bound: SidebarSectionBound,
-        model: &SidebarModel,
+        frame: &Frame,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let kind = section.core_kind();
-        let model = model.clone();
+        let model = frame.model.clone();
+        let cursor = self.cursor_on(&Key::More(section), cx);
         let label = if bound.expanded {
-            "Show less".to_owned()
+            t("roomList.showFewer")
         } else {
-            format!("Show {} more", bound.hidden_count)
+            tf(
+                "roomList.showMore",
+                &[("count", &bound.hidden_count.to_string())],
+            )
         };
         h_flex()
             .id(SharedString::from(format!("more-{}", section.id())))
@@ -500,16 +649,21 @@ impl Sidebar {
             .px_3()
             .items_center()
             .rounded_md()
+            .border_1()
+            .border_color(if cursor {
+                cx.theme().ring
+            } else {
+                gpui_kit::transparent_black()
+            })
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .cursor_pointer()
             .hover(|this| this.bg(cx.theme().list_hover))
             .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(kind) = kind {
-                    let expanded = !bound.expanded;
-                    this.patch_section(kind, &model, cx, |patch| patch.expanded = Some(expanded));
-                }
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.cursor = Some(Key::More(section));
+                this.toggle_expanded(section, &model, cx);
             }))
     }
 
@@ -520,12 +674,20 @@ impl Sidebar {
     ) -> impl IntoElement {
         let (accept, decline) = (invite.room_id.clone(), invite.room_id.clone());
         let (accept_store, decline_store) = (self.store.clone(), self.store.clone());
+        let cursor = self.cursor_on(&Key::Invite(invite.room_id.clone()), cx);
+        let inviter = invite
+            .inviter_display_name
+            .clone()
+            .map(|inviter| tf("invite.fromInviter", &[("inviter", &inviter)]));
         h_flex()
             .id(SharedString::from(format!("invite-{}", invite.room_id)))
             .test_support()
-            .aria_label(format!("Invitation to {}", invite.display_name))
+            .aria_label(tf(
+                "activity.openItem",
+                &[("room", invite.display_name.as_str())],
+            ))
             .text_sm()
-            .h(rems(2.25))
+            .h(rems(2.75))
             .flex_none()
             .mx_1()
             .pl_2()
@@ -533,6 +695,22 @@ impl Sidebar {
             .gap_2()
             .items_center()
             .rounded_md()
+            .border_1()
+            .border_color(if cursor {
+                cx.theme().ring
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .cursor_pointer()
+            .hover(|this| this.bg(cx.theme().list_hover))
+            .on_click({
+                let (store, invite) = (self.store.clone(), invite.clone());
+                cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.cursor = Some(Key::Invite(invite.room_id.clone()));
+                    invite::open(store.clone(), invite.clone(), window, cx);
+                })
+            })
             .child(avatar::avatar(
                 &self.store,
                 invite.avatar.as_ref(),
@@ -551,13 +729,13 @@ impl Sidebar {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(invite.display_name.clone()),
                     )
-                    .when_some(invite.inviter_display_name.clone(), |this, inviter| {
+                    .when_some(inviter, |this, inviter| {
                         this.child(
                             div()
                                 .truncate()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("from {inviter}")),
+                                .child(inviter),
                         )
                     }),
             )
@@ -566,7 +744,7 @@ impl Sidebar {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Check)
-                    .tooltip("Accept")
+                    .tooltip(t("invite.accept"))
                     .on_click(move |_, _, cx| {
                         let room_id = accept.clone();
                         dispatch(&accept_store, cx, "accept the invitation", |request_id| {
@@ -582,7 +760,7 @@ impl Sidebar {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Close)
-                    .tooltip("Decline")
+                    .tooltip(t("invite.decline"))
                     .on_click(move |_, _, cx| {
                         let room_id = decline.clone();
                         dispatch(&decline_store, cx, "decline the invitation", |request_id| {
@@ -595,6 +773,10 @@ impl Sidebar {
             )
     }
 
+    fn cursor_on(&self, key: &Key, _: &App) -> bool {
+        self.focused && self.cursor.as_ref() == Some(key)
+    }
+
     fn room_row(
         &self,
         section: Section,
@@ -603,14 +785,25 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected = state.navigation.active_room_id.as_deref() == Some(room.room_id.as_str());
+        let not_joined = section == Section::NotJoined;
         let unread = !room.is_muted && (room.display_count > 0 || room.has_unread_content);
         let mention = room.has_unread_mention || room.highlight_count > 0;
         let id = room.room_id.clone();
         let (fg, muted_fg) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let cursor = self.cursor_on(&Key::Room(room.room_id.clone()), cx);
+        let summary = state.rooms.iter().find(|r| r.room_id == room.room_id);
         let info = RoomMenu {
             room_id: room.room_id.clone(),
             name: room.display_name.clone(),
-            unread: room.display_count > 0 || room.has_unread_content,
+            dm: section == Section::People,
+            main_unread: room.main_unread_count > 0
+                || summary.is_some_and(|summary| summary.marked_unread),
+            latest_event_id: summary
+                .and_then(|summary| summary.latest_event.as_ref())
+                .map(|event| event.event_id.clone()),
+            any_unread: room.display_count > 0
+                || room.has_unread_content
+                || room.thread_unread_count > 0,
             favourite: room.tags.favourite.is_some(),
             low_priority: room.tags.low_priority.is_some(),
             mode: state
@@ -618,9 +811,35 @@ impl Sidebar {
                 .get(&room.room_id)
                 .map(|settings| settings.mode)
                 .unwrap_or_default(),
+            this: cx.entity().downgrade(),
         };
         let store = self.store.clone();
-        h_flex()
+        let join = (not_joined && room.can_join).then(|| {
+            let (store, room_id) = (self.store.clone(), room.room_id.clone());
+            Button::new(SharedString::from(format!("join-{}", room.room_id)))
+                .xsmall()
+                .label(t("directory.join"))
+                .on_click(move |_, _, cx| {
+                    let room_id = room_id.clone();
+                    dispatch(&store, cx, "join the room", |request_id| {
+                        CoreCommand::Room(RoomCommand::JoinRoom {
+                            request_id,
+                            room_id,
+                        })
+                    });
+                })
+        });
+        let status = (not_joined && join.is_none()).then(|| {
+            t(match room.membership {
+                SpaceChildMembership::Invited => "roomList.membershipInvited",
+                SpaceChildMembership::Knocked => "roomList.membershipKnocked",
+                SpaceChildMembership::Unknown => "roomList.membershipUnknown",
+                _ => "roomList.membershipNotJoined",
+            })
+        });
+        let suggested = not_joined && room.suggested;
+        let key = Key::Room(room.room_id.clone());
+        let row = h_flex()
             .id(SharedString::from(format!(
                 "room-{}-{}",
                 section.id(),
@@ -638,9 +857,19 @@ impl Sidebar {
             .gap_2()
             .items_center()
             .rounded_md()
+            .border_1()
+            .border_color(if cursor {
+                cx.theme().ring
+            } else {
+                gpui_kit::transparent_black()
+            })
             .cursor_pointer()
             .text_sm()
-            .text_color(if room.is_muted { muted_fg } else { fg })
+            .text_color(if room.is_muted || not_joined {
+                muted_fg
+            } else {
+                fg
+            })
             .when(selected, |this| this.bg(cx.theme().accent))
             .when(!selected, |this| {
                 this.hover(|this| this.bg(cx.theme().list_hover))
@@ -653,17 +882,29 @@ impl Sidebar {
                 cx,
             ))
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .when(unread, |this| this.font_weight(FontWeight::BOLD))
-                    .child(room.display_name.clone()),
+                    .child(
+                        div()
+                            .truncate()
+                            .when(unread, |this| this.font_weight(FontWeight::BOLD))
+                            .child(room.display_name.clone()),
+                    )
+                    .when(suggested, |this| {
+                        this.child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(t("roomList.suggested")),
+                        )
+                    }),
             )
-            .when(room.display_count > 0, |this| {
+            .when(room.display_count > 0 && !not_joined, |this| {
                 this.child(count_pill(room.display_count, mention, room.is_muted, cx))
             })
-            .when(room.display_count == 0 && unread, |this| {
+            .when(room.display_count == 0 && unread && !not_joined, |this| {
                 this.child(
                     div()
                         .flex_none()
@@ -676,17 +917,74 @@ impl Sidebar {
                         }),
                 )
             })
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::OpenRoom(id.clone()))))
-            .context_menu(move |menu, window, cx| room_menu(menu, window, cx, &store, &info))
+            .when_some(status, |this, status| {
+                this.child(div().flex_none().text_xs().child(status))
+            })
+            .when_some(join, |this, join| this.child(join));
+        if not_joined {
+            return row.into_any_element();
+        }
+        row.on_click(cx.listener(move |this, _, window, cx| {
+            window.focus(&this.focus, cx);
+            this.cursor = Some(key.clone());
+            cx.emit(SidebarEvent::OpenRoom(id.clone()))
+        }))
+        .context_menu(move |menu, window, cx| room_menu(menu, window, cx, &store, &info))
+        .into_any_element()
+    }
+
+    fn row_element(&self, frame: &Frame, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        // The virtual list sizes rows by what they hold; this keeps long names
+        // inside the column.
+        div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .child(self.row_content(frame, at, cx))
+            .into_any_element()
+    }
+
+    fn row_content(&self, frame: &Frame, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        match &frame.rows[at] {
+            Row::Header(Section::Invitations) => self
+                .section_header(Section::Invitations, frame, cx)
+                .into_any_element(),
+            Row::Header(section) => self.section_header(*section, frame, cx).into_any_element(),
+            Row::Invite(index) => match frame.state.invites.get(*index) {
+                Some(invite) => self.invite_row(invite, cx).into_any_element(),
+                None => div().into_any_element(),
+            },
+            Row::Room { section, index } => match rows::items(&frame.model, *section).get(*index) {
+                Some(room) => self
+                    .room_row(*section, room, &frame.state, cx)
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
+            Row::More(section) => match rows::bound(&frame.model, *section) {
+                Some(bound) => self
+                    .show_more(*section, bound, frame, cx)
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
+            Row::NoMatches => div()
+                .h(rems(2.5))
+                .px_3()
+                .flex()
+                .items_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(t("roomList.noMatchingConversations"))
+                .into_any_element(),
+        }
     }
 
     fn status_line(&self, state: &AppState, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (text, retry) = match &state.sync {
             SyncState::Running => return None,
-            SyncState::Starting => ("Connecting…", false),
-            SyncState::Reconnecting { .. } => ("Reconnecting…", false),
-            SyncState::Failed { .. } => ("Connection lost", true),
-            SyncState::Stopped => ("Not connected", true),
+            SyncState::Starting => (t("sync.starting"), false),
+            SyncState::Reconnecting { .. } => (t("sync.reconnecting"), false),
+            SyncState::Failed { .. } => (t("sync.failed"), true),
+            SyncState::Stopped => (t("sync.stopped"), true),
         };
         Some(
             h_flex()
@@ -705,165 +1003,36 @@ impl Sidebar {
                 .when(!retry, |this| this.child(Spinner::new().small()))
                 .child(div().flex_1().min_w_0().truncate().child(text))
                 .when(retry, |this| {
-                    this.child(Button::new("sync-retry").small().label("Retry").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            dispatch(&this.store, cx, "reconnect", |request_id| {
-                                CoreCommand::Sync(SyncCommand::Restart { request_id })
-                            });
-                        }),
-                    ))
-                }),
-        )
-    }
-}
-
-struct RoomMenu {
-    room_id: String,
-    name: String,
-    unread: bool,
-    favourite: bool,
-    low_priority: bool,
-    mode: RoomNotificationMode,
-}
-
-fn room_menu(
-    menu: PopupMenu,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-    store: &Entity<Store>,
-    info: &RoomMenu,
-) -> PopupMenu {
-    let read = {
-        let (store, room_id, unread) = (store.clone(), info.room_id.clone(), info.unread);
-        PopupMenuItem::new(if unread {
-            "Mark as read"
-        } else {
-            "Mark as unread"
-        })
-        .on_click(move |_, _, cx| {
-            let room_id = room_id.clone();
-            dispatch(&store, cx, "update the room", |request_id| {
-                CoreCommand::Room(if unread {
-                    RoomCommand::MarkRoomAndThreadsAsRead {
-                        request_id,
-                        room_id,
-                    }
-                } else {
-                    RoomCommand::MarkRoomAsUnread {
-                        request_id,
-                        room_id,
-                        unread: true,
-                    }
-                })
-            });
-        })
-    };
-    let tag_item = |label: &'static str, tag: RoomTagKind, on: bool| {
-        let (store, room_id) = (store.clone(), info.room_id.clone());
-        PopupMenuItem::new(label)
-            .checked(on)
-            .on_click(move |_, _, cx| {
-                let room_id = room_id.clone();
-                dispatch(&store, cx, "update the room", |request_id| {
-                    CoreCommand::Room(if on {
-                        RoomCommand::RemoveTag {
-                            request_id,
-                            room_id,
-                            tag,
-                        }
-                    } else {
-                        RoomCommand::SetTag {
-                            request_id,
-                            room_id,
-                            tag,
-                            order: None,
-                        }
-                    })
-                });
-            })
-    };
-    let (notify_store, notify_room, mode) = (store.clone(), info.room_id.clone(), info.mode);
-    let (leave_store, leave_room, leave_name) =
-        (store.clone(), info.room_id.clone(), info.name.clone());
-    menu.item(read)
-        .item(tag_item(
-            "Favourite",
-            RoomTagKind::Favourite,
-            info.favourite,
-        ))
-        .item(tag_item(
-            "Low priority",
-            RoomTagKind::LowPriority,
-            info.low_priority,
-        ))
-        .separator()
-        .submenu("Notifications", window, cx, move |menu, _, _| {
-            [
-                ("All messages", RoomNotificationMode::All),
-                ("Mentions only", RoomNotificationMode::Mentions),
-                ("Muted", RoomNotificationMode::Mute),
-            ]
-            .into_iter()
-            .fold(menu, |menu, (label, choice)| {
-                let (store, room_id) = (notify_store.clone(), notify_room.clone());
-                menu.item(PopupMenuItem::new(label).checked(mode == choice).on_click(
-                    move |_, _, cx| {
-                        let room_id = room_id.clone();
-                        dispatch(&store, cx, "change notifications", |request_id| {
-                            CoreCommand::Room(RoomCommand::SetRoomNotificationMode {
-                                request_id,
-                                room_id,
-                                mode: choice,
-                            })
-                        });
-                    },
-                ))
-            })
-        })
-        .separator()
-        .item(
-            PopupMenuItem::new("Leave room…")
-                .danger()
-                .on_click(move |_, window, cx| {
-                    confirm_leave(
-                        leave_store.clone(),
-                        leave_room.clone(),
-                        leave_name.clone(),
-                        window,
-                        cx,
+                    this.child(
+                        Button::new("sync-retry")
+                            .small()
+                            .label(t("action.restartSync"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                dispatch(&this.store, cx, "reconnect", |request_id| {
+                                    CoreCommand::Sync(SyncCommand::Restart { request_id })
+                                });
+                            })),
                     )
                 }),
         )
+    }
+
+    /// Core's status of the list as a line above it, if it is not settled.
+    fn list_status(&self, state: &AppState, cx: &App) -> Option<SharedString> {
+        let _ = cx;
+        let authoritative = state.conversation_access().list_authoritative;
+        (!authoritative && state.rooms.is_empty()).then(|| t("roomList.loading"))
+    }
 }
 
-/// Asks before leaving, since a private room cannot be rejoined without an
-/// invitation.
-pub fn confirm_leave(
-    store: Entity<Store>,
-    room_id: String,
-    name: String,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.open_alert_dialog(cx, move |dialog, _, _| {
-        let (store, room_id) = (store.clone(), room_id.clone());
-        dialog
-            .title(format!("Leave “{name}”?"))
-            .description("You may need an invitation to join again.")
-            .ok_text("Leave")
-            .ok_variant(ButtonVariant::Danger)
-            .show_cancel(true)
-            .on_ok(move |_, _, cx| {
-                let room_id = room_id.clone();
-                dispatch(&store, cx, "leave the room", |request_id| {
-                    CoreCommand::Room(RoomCommand::LeaveRoom {
-                        request_id,
-                        room_id,
-                    })
-                });
-                true
-            })
-    });
+/// The sections whose collapse and row bound Core persists.
+fn core_kind(section: Section) -> Option<SidebarSectionKind> {
+    match section {
+        Section::Rooms => Some(SidebarSectionKind::Rooms),
+        Section::People => Some(SidebarSectionKind::Dms),
+        Section::LowPriority => Some(SidebarSectionKind::LowPriority),
+        _ => None,
+    }
 }
 
 fn account_name(state: &AppState) -> String {
@@ -888,7 +1057,7 @@ fn account_name(state: &AppState) -> String {
     }
 }
 
-fn count_pill(count: u64, mention: bool, muted: bool, cx: &App) -> impl IntoElement {
+pub(crate) fn count_pill(count: u64, mention: bool, muted: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let (bg, fg) = if mention {
         (theme.danger, theme.danger_foreground)
@@ -917,7 +1086,7 @@ fn count_pill(count: u64, mention: bool, muted: bool, cx: &App) -> impl IntoElem
         })
 }
 
-fn attention_dot(cx: &App) -> impl IntoElement {
+pub(crate) fn attention_dot(cx: &App) -> impl IntoElement {
     div()
         .absolute()
         .top(px(2.))
@@ -928,50 +1097,54 @@ fn attention_dot(cx: &App) -> impl IntoElement {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focused = self.focus.contains_focused(window, cx);
         let state = self.store.read(cx).state().clone();
+        if let Some(room_id) = self.pending_invite.take()
+            && let Some(invite) = state.invites.iter().find(|i| i.room_id == room_id)
+        {
+            let (store, invite) = (self.store.clone(), invite.clone());
+            cx.defer_in(window, move |_, window, cx| {
+                invite::open(store, invite, window, cx)
+            });
+        }
         let model = compose_sidebar_for_state(&state);
 
-        let mut body = v_flex().w_full().pb_2();
-        if !state.invites.is_empty() {
-            body = body.child(self.section_header(Section::Invitations, &model, cx));
-            if !self.is_collapsed(&model, Section::Invitations) {
-                for invite in &state.invites {
-                    body = body.child(self.invite_row(invite, cx));
-                }
+        // The text filter belongs to the space it was typed in.
+        if self.last_scope != model.active_space_id {
+            self.last_scope = model.active_space_id.clone();
+            if !self.filter_text.is_empty() {
+                self.filter_text.clear();
+                self.filter
+                    .update(cx, |input, cx| input.set_value("", window, cx));
             }
         }
-        for section in [
-            Section::Favourites,
-            Section::Rooms,
-            Section::People,
-            Section::LowPriority,
-        ] {
-            let total = match section {
-                Section::Favourites => model.sections.favourites.len(),
-                Section::Rooms => model
-                    .sections
-                    .rooms
-                    .iter()
-                    .filter(|room| room.tags.favourite.is_none())
-                    .count(),
-                Section::People => model.sections.people.len(),
-                _ => model.sections.low_priority.len(),
-            };
-            if total == 0 {
-                continue;
-            }
-            body = body.child(self.section_header(section, &model, cx));
-            for row in self.visible_rows(&model, section) {
-                body = body.child(self.room_row(section, row, &state, cx));
-            }
-            if !self.is_collapsed(&model, section)
-                && let Some(bound) = Self::bound(&model, section)
-                && bound.shows_expand_control
-            {
-                body = body.child(self.show_more(section, bound, &model, cx));
-            }
-        }
+
+        let rows = rows::flatten(&Inputs {
+            model: &model,
+            invites: state.invites.len(),
+            filter: &self.filter_text,
+            collapsed_locally: &self.collapsed_locally,
+        });
+        let invite_ids: Vec<String> = state.invites.iter().map(|i| i.room_id.clone()).collect();
+        let keys = rows
+            .iter()
+            .map(|row| rows::key_of(row, &model, &invite_ids))
+            .collect();
+        let rem = window.rem_size();
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            rows.iter()
+                .map(|row| size(px(1.), row_height(row).to_pixels(rem)))
+                .collect(),
+        );
+        self.frame = Rc::new(Frame {
+            state: state.clone(),
+            model: model.clone(),
+            rows,
+            keys,
+        });
+        let status = self.list_status(&state, cx);
+        let muted = cx.theme().muted_foreground;
 
         v_flex()
             .size_full()
@@ -982,13 +1155,35 @@ impl Render for Sidebar {
                 this.child(self.space_switcher(&model, cx))
             })
             .child(
+                div().flex_none().w_full().px_2().pb_2().child(
+                    Input::new(&self.filter)
+                        .small()
+                        .prefix(Icon::new(IconName::Search).small())
+                        .cleanable(true),
+                ),
+            )
+            .when_some(status, |this, text| {
+                this.child(div().px_3().pb_1().text_xs().text_color(muted).child(text))
+            })
+            .child(
                 div()
-                    .id("sidebar-scroll")
+                    .id("sidebar-list-region")
+                    .key_context("RoomList")
+                    .track_focus(&self.focus)
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
-                    .child(body),
+                    .child(
+                        v_virtual_list(cx.entity(), "sidebar-list", sizes, |this, range, _, cx| {
+                            let frame = this.frame.clone();
+                            range
+                                .filter(|at| *at < frame.rows.len())
+                                .map(|at| this.row_element(&frame, at, cx))
+                                .collect::<Vec<_>>()
+                        })
+                        .track_scroll(&self.scroll)
+                        .pb_2(),
+                    ),
             )
             .children(self.status_line(&state, cx))
     }

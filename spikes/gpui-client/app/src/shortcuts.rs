@@ -8,6 +8,8 @@ use gpui_kit::{
     *,
 };
 
+use crate::i18n::t;
+
 /// Where a shortcut belongs in the Keyboard list; the shipping client's groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
@@ -29,15 +31,15 @@ impl Category {
         Self::Accessibility,
     ];
 
-    fn title(self) -> &'static str {
-        match self {
-            Self::Composer => "Composer",
-            Self::Room => "Room",
-            Self::RoomList => "Room list",
-            Self::Navigation => "Navigation",
-            Self::Autocomplete => "Autocomplete",
-            Self::Accessibility => "Accessibility",
-        }
+    fn title(self) -> SharedString {
+        t(match self {
+            Self::Composer => "shortcut.categoryComposer",
+            Self::Room => "shortcut.categoryRoom",
+            Self::RoomList => "shortcut.categoryRoomList",
+            Self::Navigation => "shortcut.categoryNavigation",
+            Self::Autocomplete => "shortcut.categoryAutocomplete",
+            Self::Accessibility => "shortcut.categoryAccessibility",
+        })
     }
 }
 
@@ -112,6 +114,12 @@ commands!(
     FormatLink,
     FormatCode,
     FormatQuote,
+    TogglePreview,
+    RoomListPrevious,
+    RoomListNext,
+    RoomListOpen,
+    RoomListCollapse,
+    RoomListExpand,
 );
 
 /// How a shortcut is carried out.
@@ -127,13 +135,15 @@ pub struct Shortcut {
     /// The id of the shipping client's `domain/shortcuts.ts`.
     pub id: &'static str,
     pub category: Category,
-    pub label: &'static str,
     /// Alternatives separated by `|`; the first one is shown. Empty: none here.
     pub mac: &'static str,
     pub other: &'static str,
     pub binding: Binding,
     pub scope: Scope,
     pub menu: Option<MenuArea>,
+    /// The key context the binding is limited to (`RoomList`: the focused room
+    /// list). `None`: everywhere.
+    pub context: Option<&'static str>,
     /// Also bound inside text inputs. False where the input's own meaning of
     /// the key (Ctrl+Home to the start of the text) has to stay.
     pub in_input: bool,
@@ -142,7 +152,6 @@ pub struct Shortcut {
 const fn command(
     id: &'static str,
     category: Category,
-    label: &'static str,
     mac: &'static str,
     other: &'static str,
     command: Command,
@@ -150,31 +159,26 @@ const fn command(
     Shortcut {
         id,
         category,
-        label,
         mac,
         other,
         binding: Binding::Command(command),
         scope: Scope::Window,
         menu: None,
+        context: None,
         in_input: true,
     }
 }
 
-const fn builtin(
-    id: &'static str,
-    category: Category,
-    label: &'static str,
-    keys: &'static str,
-) -> Shortcut {
+const fn builtin(id: &'static str, category: Category, keys: &'static str) -> Shortcut {
     Shortcut {
         id,
         category,
-        label,
         mac: keys,
         other: keys,
         binding: Binding::Builtin,
         scope: Scope::Window,
         menu: None,
+        context: None,
         in_input: false,
     }
 }
@@ -191,9 +195,34 @@ impl Shortcut {
         self
     }
 
+    /// Bound only inside the key context `name`, and not in text inputs.
+    const fn within(mut self, name: &'static str) -> Self {
+        self.context = Some(name);
+        self.in_input = false;
+        self
+    }
+
     const fn text_keys(mut self) -> Self {
         self.in_input = false;
         self
+    }
+
+    /// The label in the language in use: the shipping client's message of the
+    /// same id, or the menu wording where the menu has its own.
+    pub fn text(&self) -> SharedString {
+        let menu = match self.id {
+            "zoomIn" => Some("menu.zoomIn"),
+            "zoomOut" => Some("menu.zoomOut"),
+            "resetZoom" => Some("menu.actualSize"),
+            "toggleFullscreen" => Some("menu.toggleFullscreen"),
+            "openAppSettings" => Some("menu.appSettings"),
+            "quit" => Some("menu.quit"),
+            _ => None,
+        };
+        match menu {
+            Some(id) => t(id),
+            None => t(&format!("shortcut.{}", self.id)),
+        }
     }
 
     fn keys(&self, mac: bool) -> &'static str {
@@ -256,12 +285,11 @@ use Category::*;
 
 /// Every shortcut of the shipping client that this client has.
 pub const SHORTCUTS: &[Shortcut] = &[
-    builtin("sendMessage", Composer, "Send message", "enter"),
-    builtin("newLine", Composer, "New line", "shift-enter"),
+    builtin("sendMessage", Composer, "enter"),
+    builtin("newLine", Composer, "shift-enter"),
     command(
         "formatBold",
         Composer,
-        "Bold",
         "cmd-b",
         "ctrl-b",
         Command::FormatBold,
@@ -269,7 +297,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "formatItalics",
         Composer,
-        "Italic",
         "cmd-i",
         "ctrl-i",
         Command::FormatItalic,
@@ -277,7 +304,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "formatLink",
         Composer,
-        "Link",
         "cmd-shift-l",
         "ctrl-shift-l",
         Command::FormatLink,
@@ -285,7 +311,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "formatCode",
         Composer,
-        "Code",
         "cmd-e",
         "ctrl-e",
         Command::FormatCode,
@@ -293,21 +318,14 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "formatQuote",
         Composer,
-        "Quote",
         "cmd-shift->|cmd-shift-.",
         "ctrl-shift->|ctrl-shift-.",
         Command::FormatQuote,
     ),
-    builtin(
-        "cancelReplyOrEdit",
-        Composer,
-        "Cancel reply or edit",
-        "escape",
-    ),
+    builtin("cancelReplyOrEdit", Composer, "escape"),
     command(
         "uploadFile",
         Room,
-        "Upload file",
         "cmd-shift-u",
         "ctrl-shift-u",
         Command::UploadFile,
@@ -315,7 +333,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "searchInRoom",
         Room,
-        "Search",
         "cmd-f",
         "ctrl-f",
         Command::SearchInRoom,
@@ -323,7 +340,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "jumpToOldestUnread",
         Room,
-        "Jump to oldest unread message",
         "shift-pageup",
         "shift-pageup",
         Command::JumpToOldestUnread,
@@ -331,7 +347,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "scrollTimelineUp",
         Room,
-        "Scroll timeline up",
         "pageup",
         "pageup",
         Command::PageUp,
@@ -339,7 +354,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "scrollTimelineDown",
         Room,
-        "Scroll timeline down",
         "pagedown",
         "pagedown",
         Command::PageDown,
@@ -347,7 +361,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "jumpToFirstMessage",
         Room,
-        "Jump to first loaded message",
         "ctrl-home",
         "ctrl-home",
         Command::JumpToFirstMessage,
@@ -356,22 +369,54 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "jumpToLatestMessage",
         Room,
-        "Jump to latest message",
         "ctrl-end",
         "ctrl-end",
         Command::JumpToLatestMessage,
     )
     .text_keys(),
-    builtin(
+    command(
         "selectRoomInRoomList",
         RoomList,
-        "Open the focused room",
         "enter",
-    ),
+        "enter",
+        Command::RoomListOpen,
+    )
+    .within("RoomList"),
+    command(
+        "previousRoomInList",
+        RoomList,
+        "up",
+        "up",
+        Command::RoomListPrevious,
+    )
+    .within("RoomList"),
+    command(
+        "nextRoomInList",
+        RoomList,
+        "down",
+        "down",
+        Command::RoomListNext,
+    )
+    .within("RoomList"),
+    command(
+        "collapseRoomListSection",
+        RoomList,
+        "left",
+        "left",
+        Command::RoomListCollapse,
+    )
+    .within("RoomList"),
+    command(
+        "expandRoomListSection",
+        RoomList,
+        "right",
+        "right",
+        Command::RoomListExpand,
+    )
+    .within("RoomList"),
     command(
         "filterRooms",
         Navigation,
-        "Filter rooms",
         "cmd-k",
         "ctrl-k",
         Command::FilterRooms,
@@ -379,7 +424,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "toggleRightPanel",
         Navigation,
-        "Toggle right panel",
         "cmd-.",
         "ctrl-.",
         Command::ToggleRightPanel,
@@ -388,7 +432,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "toggleSpacePanel",
         Navigation,
-        "Toggle sidebar",
         "cmd-shift-d",
         "ctrl-shift-d",
         Command::ToggleSpacePanel,
@@ -397,7 +440,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "toggleFullscreen",
         Navigation,
-        "Toggle full screen",
         "ctrl-cmd-f",
         "f11",
         Command::ToggleFullscreen,
@@ -406,25 +448,15 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "zoomIn",
         Navigation,
-        "Zoom in",
         "cmd-=|cmd-+|cmd-shift-=",
         "ctrl-=|ctrl-+|ctrl-shift-=",
         Command::ZoomIn,
     )
     .app(MenuArea::View),
-    command(
-        "zoomOut",
-        Navigation,
-        "Zoom out",
-        "cmd--",
-        "ctrl--",
-        Command::ZoomOut,
-    )
-    .app(MenuArea::View),
+    command("zoomOut", Navigation, "cmd--", "ctrl--", Command::ZoomOut).app(MenuArea::View),
     command(
         "resetZoom",
         Navigation,
-        "Actual size",
         "cmd-0",
         "ctrl-0",
         Command::ResetZoom,
@@ -433,7 +465,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "openAppSettings",
         Navigation,
-        "Settings",
         "cmd-,",
         "ctrl-,",
         Command::OpenSettings,
@@ -442,7 +473,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "goHome",
         Navigation,
-        "Go home",
         "ctrl-alt-h",
         "ctrl-alt-h",
         Command::GoHome,
@@ -451,7 +481,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "selectPreviousRoom",
         Navigation,
-        "Previous room",
         "alt-up",
         "alt-up",
         Command::PreviousRoom,
@@ -460,7 +489,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "selectNextRoom",
         Navigation,
-        "Next room",
         "alt-down",
         "alt-down",
         Command::NextRoom,
@@ -469,7 +497,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "selectPreviousUnreadRoom",
         Navigation,
-        "Previous unread room",
         "alt-shift-up",
         "alt-shift-up",
         Command::PreviousUnreadRoom,
@@ -478,7 +505,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "selectNextUnreadRoom",
         Navigation,
-        "Next unread room",
         "alt-shift-down",
         "alt-shift-down",
         Command::NextUnreadRoom,
@@ -487,7 +513,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "previousVisitedRoomOrSpace",
         Navigation,
-        "Back",
         "cmd-[",
         "",
         Command::VisitedBack,
@@ -496,41 +521,19 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "nextVisitedRoomOrSpace",
         Navigation,
-        "Forward",
         "cmd-]",
         "",
         Command::VisitedForward,
     )
     .menu(MenuArea::View),
-    builtin(
-        "cancelAutocomplete",
-        Autocomplete,
-        "Close suggestions",
-        "escape",
-    ),
-    builtin(
-        "nextAutocompleteSelection",
-        Autocomplete,
-        "Next suggestion",
-        "down",
-    ),
-    builtin(
-        "previousAutocompleteSelection",
-        Autocomplete,
-        "Previous suggestion",
-        "up",
-    ),
-    builtin(
-        "closeDialogOrMenu",
-        Accessibility,
-        "Close dialog or menu",
-        "escape",
-    ),
-    builtin("activateButton", Accessibility, "Activate button", "enter"),
+    builtin("cancelAutocomplete", Autocomplete, "escape"),
+    builtin("nextAutocompleteSelection", Autocomplete, "down"),
+    builtin("previousAutocompleteSelection", Autocomplete, "up"),
+    builtin("closeDialogOrMenu", Accessibility, "escape"),
+    builtin("activateButton", Accessibility, "enter"),
     command(
         "nextLandmark",
         Accessibility,
-        "Next area",
         "f6",
         "f6",
         Command::NextLandmark,
@@ -538,38 +541,15 @@ pub const SHORTCUTS: &[Shortcut] = &[
     command(
         "previousLandmark",
         Accessibility,
-        "Previous area",
         "shift-f6",
         "shift-f6",
         Command::PreviousLandmark,
     ),
-    command("quit", Navigation, "Quit", "cmd-q", "ctrl-q", Command::Quit).app(MenuArea::App),
+    command("quit", Navigation, "cmd-q", "ctrl-q", Command::Quit).app(MenuArea::App),
 ];
 
 /// Ids of the shipping client that this client does not have, and why.
-pub const NOT_PORTED: &[(&str, &str)] = &[
-    (
-        "togglePreview",
-        "The shipping client's Markdown preview has no counterpart here.",
-    ),
-    (
-        "previousRoomInList",
-        "Arrow navigation inside the room list belongs to the sidebar; Alt+Up steps rooms.",
-    ),
-    (
-        "nextRoomInList",
-        "Arrow navigation inside the room list belongs to the sidebar; Alt+Down steps rooms.",
-    ),
-    (
-        "collapseRoomListSection",
-        "Sections collapse with their header; there is no row cursor to act on.",
-    ),
-    (
-        "expandRoomListSection",
-        "Sections expand with their header; there is no row cursor to act on.",
-    ),
-    ("toggleMicrophone", "Calls are out of scope."),
-];
+pub const NOT_PORTED: &[(&str, &str)] = &[("toggleMicrophone", "Calls are out of scope.")];
 
 fn is_mac() -> bool {
     cfg!(target_os = "macos")
@@ -584,8 +564,12 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         let Binding::Command(command) = shortcut.binding else {
             continue;
         };
+        let base = shortcut
+            .context
+            .and_then(|name| KeyBindingContextPredicate::parse(name).ok())
+            .map(Rc::new);
         for keys in shortcut.bindings(is_mac()) {
-            let contexts = [None]
+            let contexts = [base.clone()]
                 .into_iter()
                 .chain(shortcut.in_input.then(|| input_context.clone()));
             for context in contexts {
@@ -606,7 +590,7 @@ pub fn menus() -> Vec<Menu> {
             unreachable!("only commands are in menus")
         };
         MenuItem::Action {
-            name: shortcut.label.into(),
+            name: shortcut.text(),
             action: command.action(),
             os_action: None,
             checked: false,
@@ -621,7 +605,7 @@ pub fn menus() -> Vec<Menu> {
             .collect()
     };
     let os = |name: &'static str, action: Box<dyn Action>, os_action: OsAction| MenuItem::Action {
-        name: name.into(),
+        name: t(name),
         action,
         os_action: Some(os_action),
         checked: false,
@@ -629,23 +613,25 @@ pub fn menus() -> Vec<Menu> {
     };
     let mut app = area(MenuArea::App);
     // Settings first, then Quit.
-    app.sort_by_key(|item| matches!(item, MenuItem::Action { name, .. } if name == "Quit"));
+    let quit = t("menu.quit");
+    app.sort_by_key(|item| matches!(item, MenuItem::Action { name, .. } if *name == quit));
     vec![
         Menu::new("Koushi GPUI").items(app),
-        Menu::new("Edit").items([
-            os("Undo", Box::new(input::Undo), OsAction::Undo),
-            os("Redo", Box::new(input::Redo), OsAction::Redo),
+        Menu::new(t("menu.edit")).items([
+            os("menu.undo", Box::new(input::Undo), OsAction::Undo),
+            os("menu.redo", Box::new(input::Redo), OsAction::Redo),
             MenuItem::separator(),
-            os("Cut", Box::new(input::Cut), OsAction::Cut),
-            os("Copy", Box::new(input::Copy), OsAction::Copy),
-            os("Paste", Box::new(input::Paste), OsAction::Paste),
+            os("menu.cut", Box::new(input::Cut), OsAction::Cut),
+            os("menu.copy", Box::new(input::Copy), OsAction::Copy),
+            os("menu.paste", Box::new(input::Paste), OsAction::Paste),
             os(
-                "Select All",
+                "menu.selectAll",
                 Box::new(input::SelectAll),
                 OsAction::SelectAll,
             ),
         ]),
-        Menu::new("View").items(area(MenuArea::View)),
+        Menu::new(t("menu.view")).items(area(MenuArea::View)),
+        // The shipping client has no Window menu; it holds the room steps.
         Menu::new("Window").items(area(MenuArea::Window)),
     ]
 }
@@ -678,6 +664,11 @@ fn dispatch(cx: &mut App, command: Command) {
             })
             .ok();
     });
+}
+
+/// Builds the menu bar again, for when the language changes.
+pub fn refresh_menus(cx: &mut App) {
+    cx.set_menus(menus());
 }
 
 /// Binds the keys, installs the action handlers and the menu bar. Call it once,
@@ -715,7 +706,7 @@ pub fn keyboard_list(cx: &App) -> Div {
                 h_flex()
                     .gap_3()
                     .text_sm()
-                    .child(div().flex_1().min_w_0().truncate().child(shortcut.label))
+                    .child(div().flex_1().min_w_0().truncate().child(shortcut.text()))
                     .child(
                         div()
                             .flex_none()
@@ -780,7 +771,8 @@ mod tests {
                         continue;
                     }
                     let stroke = Keystroke::parse(keys).unwrap();
-                    let parsed = format!("{:?}{}", stroke.modifiers, stroke.key);
+                    let parsed =
+                        format!("{:?}{}{}", shortcut.context, stroke.modifiers, stroke.key);
                     if let Some(other) = owner.insert(parsed, shortcut.id) {
                         panic!("{other} and {} share {keys} (mac: {mac})", shortcut.id);
                     }
@@ -809,6 +801,31 @@ mod tests {
         }
         for (id, reason) in NOT_PORTED {
             assert!(!reason.is_empty(), "{id} needs a reason");
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn every_shortcut_has_a_label_in_the_catalogue() {
+        for shortcut in SHORTCUTS {
+            assert!(!shortcut.text().is_empty(), "{}", shortcut.id);
+        }
+        for category in Category::ALL {
+            assert!(!category.title().is_empty());
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn room_list_keys_only_work_in_the_room_list() {
+        for id in [
+            "selectRoomInRoomList",
+            "previousRoomInList",
+            "nextRoomInList",
+            "collapseRoomListSection",
+            "expandRoomListSection",
+        ] {
+            let shortcut = SHORTCUTS.iter().find(|s| s.id == id).unwrap();
+            assert_eq!(shortcut.context, Some("RoomList"), "{id}");
+            assert!(!shortcut.in_input, "{id}");
         }
     }
 

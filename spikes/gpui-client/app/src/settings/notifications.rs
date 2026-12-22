@@ -1,0 +1,119 @@
+//! What this device does when Core raises attention: banners, sound, the Dock
+//! badge, and whether a banner may show the message text. Core decides what
+//! is worth a notification; these switches only say how it reaches the user.
+
+use gpui_kit::{component::v_flex, *};
+use koushi_gpui_bridge::state::{NotificationSettings, SettingsPatch};
+
+use super::ui;
+use crate::{i18n::t, store::Store};
+
+pub struct NotificationsPage {
+    store: Entity<Store>,
+    _observe: Subscription,
+}
+
+impl NotificationsPage {
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&store, |_, _, cx| cx.notify());
+        Self {
+            store,
+            _observe: observe,
+        }
+    }
+
+    fn save(&self, change: impl FnOnce(&mut NotificationSettings), cx: &mut App) {
+        let mut next = self.store.read(cx).state().settings.values.notifications.clone();
+        change(&mut next);
+        ui::update_settings(
+            &self.store,
+            cx,
+            SettingsPatch {
+                notifications: Some(next),
+                ..Default::default()
+            },
+        );
+    }
+}
+
+impl Render for NotificationsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let values = self.store.read(cx).state().settings.values.notifications.clone();
+        let this = cx.entity();
+        let row = |id: &'static str,
+                   label: &'static str,
+                   description: Option<&'static str>,
+                   checked: bool,
+                   change: fn(&mut NotificationSettings, bool),
+                   cx: &App| {
+            let this = this.clone();
+            ui::switch_row(
+                id,
+                t(label),
+                description.map(t),
+                checked,
+                move |value, _, cx| this.update(cx, |this, cx| this.save(|n| change(n, value), cx)),
+                cx,
+            )
+        };
+        v_flex()
+            .gap_5()
+            .child(
+                ui::section(t("settings.notificationsOs"), cx)
+                    .gap_3()
+                    .child(ui::muted(t("settings.notificationsOsDescription"), cx))
+                    .child(row(
+                        "notify-desktop",
+                        "settings.notificationDesktop",
+                        Some("settings.notificationDesktopDescription"),
+                        values.desktop_notifications,
+                        |n, v| n.desktop_notifications = v,
+                        cx,
+                    ))
+                    .child(row(
+                        "notify-previews",
+                        "settings.notificationMessagePreviews",
+                        Some("settings.notificationMessagePreviewsDescription"),
+                        values.message_previews,
+                        |n, v| n.message_previews = v,
+                        cx,
+                    ))
+                    .child(row(
+                        "notify-sound",
+                        "settings.notificationSound",
+                        None,
+                        values.sound,
+                        |n, v| n.sound = v,
+                        cx,
+                    ))
+                    .child(row(
+                        "notify-badge",
+                        "settings.notificationBadges",
+                        None,
+                        values.badges,
+                        |n, v| n.badges = v,
+                        cx,
+                    )),
+            )
+            .child(
+                ui::section(t("settings.messagingPrivacy"), cx)
+                    .gap_3()
+                    .child(row(
+                        "send-receipts",
+                        "settings.sendReadReceipts",
+                        None,
+                        values.send_read_receipts,
+                        |n, v| n.send_read_receipts = v,
+                        cx,
+                    ))
+                    .child(row(
+                        "send-typing",
+                        "settings.sendTypingNotifications",
+                        None,
+                        values.send_typing_notifications,
+                        |n, v| n.send_typing_notifications = v,
+                        cx,
+                    )),
+            )
+    }
+}

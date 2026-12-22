@@ -1,8 +1,13 @@
 //! Draws one timeline item.
 
+mod actions;
 mod body;
+pub(crate) mod link_preview;
 mod media_view;
+mod poll;
 mod toolbar;
+
+use std::sync::Arc;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -11,16 +16,18 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         text::{TextView, TextViewStyle},
+        tooltip::Tooltip,
         v_flex,
     },
     *,
 };
 use koushi_gpui_bridge::protocol::{
-    CoreCommand, ReactionGroup, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey,
+    CoreCommand, ReactionGroup, RoomKeyRequestStage, RoomKeyRequestStateDto,
+    RoomKeyRequestWithheldCode, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey,
     TimelineMessageKind, TimelineSendFailureReason, TimelineSendState,
 };
 
-use crate::{avatar, media::MediaCache, store::Store, timeline_view::TimelineView};
+use crate::{avatar, i18n::{t, tf}, media::MediaCache, store::Store, timeline_view::TimelineView};
 
 /// Messages from one sender this close together share a header.
 const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
@@ -51,6 +58,8 @@ pub struct RowProps {
     pub in_thread: bool,
     pub highlighted: bool,
     pub unread_divider: bool,
+    /// The notice group this row belongs to is opened.
+    pub group_open: bool,
     pub key: TimelineKey,
     pub view: Entity<TimelineView>,
     pub store: Entity<Store>,
@@ -88,26 +97,73 @@ impl Env {
             return;
         };
         let (key, event_id, emoji) = (self.key.clone(), event_id.clone(), emoji.to_owned());
-        let mine = item
-            .reactions
-            .iter()
-            .find(|g| g.key == emoji && g.reacted_by_me)
-            .and_then(|g| g.my_reaction_event_id.clone());
-        self.command("react", cx, move |request_id| match mine {
-            Some(reaction_event_id) => TimelineCommand::RedactReaction {
+        let Some(toggle) = reaction_toggle(&item.reactions, &emoji) else {
+            return;
+        };
+        self.command("react", cx, move |request_id| match toggle {
+            ReactionToggle::Remove(reaction_event_id) => TimelineCommand::RedactReaction {
                 request_id,
                 key,
                 event_id,
                 reaction_key: emoji,
                 reaction_event_id,
             },
-            None => TimelineCommand::SendReaction {
+            ReactionToggle::Add => TimelineCommand::SendReaction {
                 request_id,
                 key,
                 event_id,
                 reaction_key: emoji,
             },
         });
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReactionToggle {
+    Add,
+    Remove(String),
+}
+
+/// What a click on `emoji` does. `reacted_by_me` is known before the id of my
+/// own reaction event; until it arrives there is nothing to remove, and
+/// sending again would add a second reaction, so nothing is sent.
+pub(crate) fn reaction_toggle(reactions: &[ReactionGroup], emoji: &str) -> Option<ReactionToggle> {
+    match reactions.iter().find(|g| g.key == emoji && g.reacted_by_me) {
+        None => Some(ReactionToggle::Add),
+        Some(group) => group
+            .my_reaction_event_id
+            .clone()
+            .map(ReactionToggle::Remove),
+    }
+}
+
+#[cfg(test)]
+mod reaction_tests {
+    use super::*;
+
+    fn group(key: &str, mine: bool, id: Option<&str>) -> ReactionGroup {
+        serde_json::from_value(serde_json::json!({
+            "key": key, "count": 1, "reacted_by_me": mine,
+            "my_reaction_event_id": id, "sender_preview": [],
+        }))
+        .unwrap()
+    }
+
+    #[core::prelude::v1::test]
+    fn adds_removes_and_waits_for_the_id() {
+        let groups = [
+            group("👍", true, Some("$r")),
+            group("🎉", true, None),
+            group("❤️", false, None),
+        ];
+        assert_eq!(
+            reaction_toggle(&groups, "👍"),
+            Some(ReactionToggle::Remove("$r".into()))
+        );
+        // Mine, but the id has not arrived: no second reaction.
+        assert_eq!(reaction_toggle(&groups, "🎉"), None);
+        assert_eq!(reaction_toggle(&groups, "❤️"), Some(ReactionToggle::Add));
+        assert_eq!(reaction_toggle(&groups, "🚀"), Some(ReactionToggle::Add));
     }
 }
 
@@ -152,6 +208,29 @@ fn is_state_notice(item: &TimelineItem) -> bool {
         && !matches!(item.id, TimelineItemId::Transaction { .. })
 }
 
+/// A run of notices Core folds into one line: its key, size and the row's place.
+pub struct NoticeGroup<'a> {
+    pub id: &'a str,
+    pub count: u32,
+    pub position: u32,
+}
+
+pub fn notice_group(item: &TimelineItem) -> Option<NoticeGroup<'_>> {
+    let meta = item.display_metadata.as_ref()?;
+    let id = meta.group_id.as_deref()?;
+    (meta.group_count > 1).then_some(NoticeGroup {
+        id,
+        count: meta.group_count,
+        position: meta.group_position,
+    })
+}
+
+/// A row of a closed group other than its head: it keeps its list slot but has
+/// no height.
+pub fn is_folded(item: &TimelineItem, group_open: bool) -> bool {
+    !group_open && notice_group(item).is_some_and(|g| g.position > 0)
+}
+
 fn local_zoned(ms: u64) -> Option<jiff::ZonedDateTime> {
     jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?)
         .ok()
@@ -164,20 +243,95 @@ fn clock(ms: Option<u64>) -> String {
         .unwrap_or_default()
 }
 
+const WEEKDAYS_JA: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
+const WEEKDAYS_ZH_HANS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+const WEEKDAYS_ZH_HANT: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+const WEEKDAYS_EN: [&str; 7] = [
+    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+];
+const MONTHS_EN: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+];
+const WEEKDAYS_KO: [&str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
+
+/// The date separator text for `date`, in the language `tag`.
+fn format_day(date: jiff::civil::Date, today: jiff::civil::Date, tag: &str) -> String {
+    if date == today {
+        return t("timeline.timestampToday").to_string();
+    }
+    if today.yesterday().ok() == Some(date) {
+        return t("timeline.timestampYesterday").to_string();
+    }
+    let this_year = date.year() == today.year();
+    let weekday = usize::try_from(date.weekday().to_sunday_zero_offset()).unwrap_or(0) % 7;
+    let (y, m, d) = (date.year(), date.month(), date.day());
+    match tag {
+        "ja" => {
+            let w = WEEKDAYS_JA[weekday];
+            if this_year {
+                format!("{m}月{d}日（{w}）")
+            } else {
+                format!("{y}年{m}月{d}日（{w}）")
+            }
+        }
+        "zh-Hans" | "zh-Hant" => {
+            let w = if tag == "zh-Hans" {
+                WEEKDAYS_ZH_HANS[weekday]
+            } else {
+                WEEKDAYS_ZH_HANT[weekday]
+            };
+            if this_year {
+                format!("{m}月{d}日 星期{w}")
+            } else {
+                format!("{y}年{m}月{d}日")
+            }
+        }
+        "ko" => {
+            let w = WEEKDAYS_KO[weekday];
+            if this_year {
+                format!("{m}월 {d}일 {w}요일")
+            } else {
+                format!("{y}년 {m}월 {d}일")
+            }
+        }
+        _ => {
+            let w = WEEKDAYS_EN[weekday];
+            let month = MONTHS_EN[usize::from(m.unsigned_abs()).saturating_sub(1) % 12];
+            if this_year {
+                format!("{w}, {month} {d}")
+            } else {
+                format!("{month} {d}, {y}")
+            }
+        }
+    }
+}
+
 fn day_label(ms: Option<u64>) -> String {
     let Some(day) = ms.and_then(local_zoned) else {
         return String::new();
     };
-    let today = jiff::ZonedDateTime::now();
-    let date = day.date();
-    if date == today.date() {
-        "Today".into()
-    } else if today.date().yesterday().ok() == Some(date) {
-        "Yesterday".into()
-    } else if date.year() == today.date().year() {
-        day.strftime("%A, %B %-d").to_string()
-    } else {
-        day.strftime("%B %-d, %Y").to_string()
+    format_day(
+        day.date(),
+        jiff::ZonedDateTime::now().date(),
+        crate::i18n::language_tag(),
+    )
+}
+
+#[cfg(test)]
+mod day_tests {
+    use super::format_day;
+    use jiff::civil::date;
+
+    #[core::prelude::v1::test]
+    fn dates_follow_the_language() {
+        let today = date(2026, 12, 22);
+        let day = date(2026, 12, 1); // a Tuesday
+        assert_eq!(format_day(day, today, "ja"), "12月1日（火）");
+        assert_eq!(format_day(day, today, "ko"), "12월 1일 화요일");
+        assert_eq!(format_day(day, today, "zh-Hans"), "12月1日 星期二");
+        assert_eq!(format_day(date(2025, 3, 4), today, "ja"), "2025年3月4日（火）");
+        assert_eq!(format_day(date(2025, 3, 4), today, "ko"), "2025년 3월 4일");
     }
 }
 
@@ -219,7 +373,7 @@ fn divider(label: String, tint: Hsla, cx: &App) -> Div {
 
 pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement {
     let item = &props.item;
-    if item.is_hidden {
+    if item.is_hidden || is_folded(item, props.group_open) {
         return Empty.into_any_element();
     }
     let id = item_id(item);
@@ -239,11 +393,11 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
         media: props.media.clone(),
     };
     let unread = props.unread_divider.then(|| {
-        divider("New messages".into(), cx.theme().danger, cx)
+        divider(t("timeline.unreadMarker").to_string(), cx.theme().danger, cx)
             .id(SharedString::from(format!("{id}:unread")))
     });
     let row = if is_state_notice(item) {
-        notice_row(item, &id, props.highlighted, cx)
+        notice_row(item, &id, props.highlighted, props.group_open, &env, cx)
     } else {
         message_row(&props, &env, &id, unread.is_some(), window, cx)
     };
@@ -257,20 +411,49 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
     }
 }
 
-fn notice_row(item: &TimelineItem, id: &str, highlighted: bool, cx: &App) -> AnyElement {
+fn notice_row(
+    item: &TimelineItem,
+    id: &str,
+    highlighted: bool,
+    group_open: bool,
+    env: &Env,
+    cx: &App,
+) -> AnyElement {
     let body = item.body.clone().unwrap_or_default();
     // Notices Core localises name no one; membership ones already do.
     let text = match &item.notice_i18n {
         Some(_) => format!("{} {body}", sender_name(item)),
         None => body,
     };
-    div()
+    let group = notice_group(item);
+    // An opened group tells each event's own time.
+    let time = group
+        .as_ref()
+        .filter(|_| group_open)
+        .map(|_| clock(item.timestamp_ms))
+        .filter(|t| !t.is_empty());
+    let toggle = group.filter(|g| g.position == 0).map(|g| {
+        let (view, group_id) = (env.view.clone(), g.id.to_owned());
+        let label = tf("timeline.noticeGroupToggle", &[("count", &g.count.to_string())]);
+        Button::new(SharedString::from(format!("{id}:group")))
+            .xsmall()
+            .ghost()
+            .label(format!("· {}", g.count))
+            .tooltip(label)
+            .selected(group_open)
+            .on_click(move |_, _, cx| {
+                let group_id = group_id.clone();
+                view.update(cx, |view, cx| view.toggle_notice_group(&group_id, cx));
+            })
+    });
+    h_flex()
         .id(SharedString::from(id.to_owned()))
         .w_full()
         .px_6()
         .py(px(2.))
-        .flex()
+        .gap_1()
         .justify_center()
+        .items_center()
         .text_xs()
         .text_center()
         .text_color(cx.theme().muted_foreground)
@@ -281,6 +464,8 @@ fn notice_row(item: &TimelineItem, id: &str, highlighted: bool, cx: &App) -> Any
                 .opacity(if cx.theme().is_dark() { 0.22 } else { 0.13 }))
         })
         .child(text.trim().to_owned())
+        .children(time)
+        .children(toggle)
         .into_any_element()
 }
 
@@ -296,12 +481,12 @@ fn quote_view(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyE
             quote
                 .body_preview
                 .clone()
-                .unwrap_or_else(|| "Message unavailable".into()),
+                .unwrap_or_else(|| t("timeline.replyQuoteUnavailable").to_string()),
             quote.can_open.then(|| quote.event_id.clone()),
         ),
         (None, Some(event_id)) => (
             String::new(),
-            "Replying to a message".into(),
+            t("timeline.replyQuoteLoading").to_string(),
             Some(event_id.clone()),
         ),
         _ => return None,
@@ -344,48 +529,186 @@ fn quote_view(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyE
     )
 }
 
-fn reactions_view(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyElement> {
+/// The tooltip of a reaction: who reacted, as far as Core lists them.
+fn reaction_tip(group: &ReactionGroup) -> String {
+    let names: Vec<String> = group
+        .sender_preview
+        .iter()
+        .map(|s| s.display_label.clone().unwrap_or_else(|| s.user_id.clone()))
+        .collect();
+    let more = (group.count as usize).saturating_sub(names.len());
+    let mut tip = names.join(", ");
+    if more > 0 {
+        let more = tf("timeline.reactionSenderOverflow", &[("count", &more.to_string())]);
+        if tip.is_empty() {
+            tip = more.to_string();
+        } else {
+            tip = format!("{tip}, {more}");
+        }
+    }
+    tip
+}
+
+fn reactions_view(
+    item: &TimelineItem,
+    id: &str,
+    env: &Env,
+    cx: &mut App,
+) -> Option<AnyElement> {
     if item.reactions.is_empty() {
         return None;
     }
-    let theme = cx.theme();
-    let chip = |group: &ReactionGroup| {
-        let names: Vec<String> = group
-            .sender_preview
-            .iter()
-            .map(|s| s.display_label.clone().unwrap_or_else(|| s.user_id.clone()))
-            .collect();
-        let more = (group.count as usize).saturating_sub(names.len());
-        let mut tip = names.join(", ");
-        if more > 0 {
-            tip.push_str(&format!(" and {more} more"));
-        }
-        let (env, item, emoji) = (env.clone(), item.clone(), group.key.clone());
-        let mut button = Button::new(SharedString::from(format!("{id}:chip:{}", group.key)))
-            .xsmall()
-            .outline()
-            .selected(group.reacted_by_me)
-            .label(format!("{} {}", group.key, group.count))
-            .on_click(move |_, _, cx| env.toggle_reaction(&item, &emoji, cx));
-        if group.reacted_by_me {
-            button = button
-                .border_color(theme.primary)
-                .bg(theme.primary.opacity(0.18));
-        }
-        if !tip.is_empty() {
-            button = button.tooltip(tip);
-        }
-        button
-    };
+    let theme = cx.theme().clone();
+    let chips: Vec<AnyElement> = item
+        .reactions
+        .iter()
+        .map(|group| {
+            let tip = reaction_tip(group);
+            let tip = if tip.is_empty() {
+                None
+            } else {
+                Some(SharedString::from(format!(
+                    "{}\n{tip}",
+                    tf("timeline.reactionSenders", &[("key", &display_key(&group.key))])
+                )))
+            };
+            let (env, item, emoji) = (env.clone(), item.clone(), group.key.clone());
+            // A custom emoji reacts with its content URI.
+            let glyph = if group.key.starts_with("mxc://") {
+                match avatar::emoji_image(&env.store, &group.key, cx) {
+                    Some(picture) => img(ImageSource::Render(picture))
+                        .size(px(16.))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    None => div().size(px(16.)).rounded_sm().bg(theme.muted).into_any_element(),
+                }
+            } else {
+                div().child(group.key.clone()).into_any_element()
+            };
+            h_flex()
+                .id(SharedString::from(format!("{id}:chip:{}", group.key)))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("{} {}", group.key, group.count)))
+                .h(px(24.))
+                .px_1p5()
+                .gap_1()
+                .items_center()
+                .rounded_md()
+                .border_1()
+                .text_xs()
+                .cursor_pointer()
+                .border_color(if group.reacted_by_me { theme.primary } else { theme.border })
+                .when(group.reacted_by_me, |this| this.bg(theme.primary.opacity(0.18)))
+                .hover(|s| s.bg(theme.muted))
+                .child(glyph)
+                .child(group.count.to_string())
+                .when_some(tip, |this, tip| {
+                    this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                })
+                .on_click(move |_, _, cx| env.toggle_reaction(&item, &emoji, cx))
+                .into_any_element()
+        })
+        .collect();
     Some(
         h_flex()
             .flex_wrap()
             .gap_1()
             .mt_1()
-            .children(item.reactions.iter().map(chip))
+            .children(chips)
             .into_any_element(),
     )
 }
+
+/// A reaction key as text: a custom emoji has no glyph to name.
+fn display_key(key: &str) -> String {
+    if key.starts_with("mxc://") {
+        String::from("emoji")
+    } else {
+        key.to_owned()
+    }
+}
+
+/// Who has read up to this message, as Core's live signals list them.
+fn receipts_view(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<AnyElement> {
+    use koushi_gpui_bridge::protocol::TimelineKind;
+    let TimelineItemId::Event { event_id } = &item.id else {
+        return None;
+    };
+    let state = Arc::clone(env.store.read(cx).state());
+    let signals = state.live_signals.rooms.get(env.key.room_id())?;
+    let summary = match &env.key.kind {
+        TimelineKind::Room { .. } => signals.receipts_by_event.get(event_id),
+        TimelineKind::Thread { root_event_id, .. } => signals
+            .thread_receipts_by_event
+            .get(root_event_id)?
+            .get(event_id),
+        TimelineKind::Focused {
+            event_id: target, ..
+        } => signals.focused_receipts_by_event.get(target)?.get(event_id),
+    }?;
+    if summary.readers.is_empty() {
+        return None;
+    }
+    let theme = cx.theme().clone();
+    let shown = summary.readers.iter().take(MAX_RECEIPT_AVATARS);
+    let names: Vec<String> = summary
+        .readers
+        .iter()
+        .map(|r| r.display_name.clone().unwrap_or_else(|| r.user_id.clone()))
+        .collect();
+    let hidden = summary.total_count.saturating_sub(MAX_RECEIPT_AVATARS as u64);
+    let mut tip = tf(
+        "timeline.readBy",
+        &[("count", &summary.total_count.to_string())],
+    )
+    .to_string();
+    tip.push_str(&format!("\n{}", names.join(", ")));
+    if summary.overflow_count > 0 {
+        tip.push_str(&format!(
+            ", {}",
+            tf(
+                "timeline.readReceiptOverflow",
+                &[("count", &summary.overflow_count.to_string())]
+            )
+        ));
+    }
+    let faces: Vec<AnyElement> = shown
+        .map(|reader| {
+            let name = reader
+                .display_name
+                .clone()
+                .unwrap_or_else(|| reader.user_id.clone());
+            div()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.background)
+                .child(avatar::avatar(&env.store, reader.avatar.as_ref(), &name, 16., cx))
+                .into_any_element()
+        })
+        .collect();
+    Some(
+        h_flex()
+            .id(SharedString::from(format!("{id}:receipts")))
+            .flex_none()
+            .self_end()
+            .gap_0p5()
+            .items_center()
+            .children(faces)
+            .when(hidden > 0, |this| {
+                this.child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("+{hidden}")),
+                )
+            })
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .into_any_element(),
+    )
+}
+
+const MAX_RECEIPT_AVATARS: usize = 3;
 
 fn thread_chip(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyElement> {
     let summary = item.thread_summary.as_ref()?;
@@ -395,9 +718,9 @@ fn thread_chip(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<Any
     let theme = cx.theme();
     let replies = match summary.reply_count {
         // An anchored timeline knows the thread but not its size.
-        0 => "Thread".to_owned(),
-        1 => "1 reply".to_owned(),
-        count => format!("{count} replies"),
+        0 => t("threads.open").to_string(),
+        1 => t("timeline.threadReplyCountOne").to_string(),
+        count => tf("timeline.threadReplyCountMany", &[("count", &count.to_string())]).to_string(),
     };
     let latest = match (&summary.latest_sender_label, &summary.latest_body_preview) {
         (Some(name), Some(text)) => Some(format!("{name}: {text}")),
@@ -484,7 +807,7 @@ fn body_view(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let theme = cx.theme().clone();
-    let muted = |text: &'static str| {
+    let muted = |text: SharedString| {
         div()
             .italic()
             .text_color(theme.muted_foreground)
@@ -492,10 +815,10 @@ fn body_view(
             .into_any_element()
     };
     if item.is_redacted {
-        return Some(muted("Message deleted"));
+        return Some(muted(t("timeline.redactedMessage")));
     }
     if item.unable_to_decrypt.is_some() {
-        return Some(muted("Unable to decrypt this message"));
+        return Some(undecryptable(item, id, env, cx));
     }
     let reveal = ui.read(cx).spoilers;
     let has_spoiler = !item.spoiler_spans.is_empty()
@@ -504,9 +827,9 @@ fn body_view(
             .as_ref()
             .is_some_and(|f| f.html.contains("data-mx-spoiler"));
     let edited = if item.is_edited {
-        " <em>(edited)</em>"
+        format!(" <em>({})</em>", body::escape(&t("timeline.editedMessage")))
     } else {
-        ""
+        String::new()
     };
     let name = escape_name(item);
     let emote = item.message_kind == TimelineMessageKind::Emote;
@@ -540,14 +863,21 @@ fn body_view(
         && !emote
         && item.body.as_deref().is_some_and(body::is_emoji_only);
     if text.is_none() && item.media.is_none() && item.poll.is_none() {
-        return Some(muted("Message deleted"));
+        return Some(muted(t("timeline.redactedMessage")));
     }
     let mut column = v_flex().min_w_0().gap_1();
     if let Some(media) = &item.media {
         column = column.child(media_view::render(item, media, id, env, window, cx));
     }
+    if let Some(poll) = &item.poll {
+        column = column.child(poll::render(item, poll, id, env, cx));
+    }
     if let Some(html) = text {
-        let view = text_view(id, html, ui, cx);
+        let mut view = text_view(id, html, ui, cx);
+        // The view sets its own colour, so a failed message needs it here.
+        if matches!(item.send_state, Some(TimelineSendState::NotSent { .. })) {
+            view = view.text_color(theme.danger);
+        }
         let view = if big {
             div().text_size(px(32.)).line_height(px(40.)).child(view)
         } else if item.message_kind == TimelineMessageKind::Notice {
@@ -564,9 +894,9 @@ fn body_view(
                 .xsmall()
                 .ghost()
                 .label(if reveal {
-                    "Hide spoiler"
+                    t("accessToken.hide")
                 } else {
-                    "Reveal spoiler"
+                    t("timeline.revealSpoiler")
                 })
                 .on_click(move |_, _, cx| {
                     ui.update(cx, |ui, cx| {
@@ -577,6 +907,69 @@ fn body_view(
         );
     }
     Some(column.into_any_element())
+}
+
+/// A message that could not be decrypted: why, where the key hunt stands, and
+/// the request Core allows.
+fn undecryptable(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let can_request = item
+        .unable_to_decrypt
+        .as_ref()
+        .is_some_and(|u| u.can_request_keys);
+    let status = item
+        .request_state
+        .as_ref()
+        .map(|state| t(request_status_id(state)));
+    let event_id = match &item.id {
+        TimelineItemId::Event { event_id } => Some(event_id.clone()),
+        _ => None,
+    };
+    let button = can_request.then_some(event_id).flatten().map(|event_id| {
+        let env = env.clone();
+        Button::new(SharedString::from(format!("{id}:request-keys")))
+            .xsmall()
+            .outline()
+            .label(t("timeline.requestRoomKey"))
+            .on_click(move |_, _, cx| env.request_keys(&event_id, cx))
+    });
+    v_flex()
+        .gap_1()
+        .items_start()
+        .child(
+            h_flex()
+                .gap_1p5()
+                .items_center()
+                .italic()
+                .text_color(theme.muted_foreground)
+                .child(actions::icon("lock").size_3p5())
+                .child(t("timeline.pinnedEventUnableToDecrypt")),
+        )
+        .children(status.map(|text| {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        }))
+        .children(button)
+        .into_any_element()
+}
+
+/// The catalogue text for how a key request stands.
+fn request_status_id(state: &RoomKeyRequestStateDto) -> &'static str {
+    match state.stage {
+        RoomKeyRequestStage::Sent | RoomKeyRequestStage::Automatic => "timeline.keyRequestAwaiting",
+        RoomKeyRequestStage::StillWaiting => "timeline.keyRequestStillWaiting",
+        RoomKeyRequestStage::DecryptionRecovered => "timeline.keyRequestRecovered",
+        RoomKeyRequestStage::SendFailed => "timeline.keyRequestWithheld",
+        RoomKeyRequestStage::Withheld => match state.withheld_code {
+            Some(RoomKeyRequestWithheldCode::Blacklisted) => "timeline.keyRequestBlacklisted",
+            Some(RoomKeyRequestWithheldCode::Unverified) => "timeline.keyRequestUnverified",
+            Some(RoomKeyRequestWithheldCode::Unauthorised) => "timeline.keyRequestUnauthorised",
+            Some(RoomKeyRequestWithheldCode::Unavailable) => "timeline.keyRequestUnavailable",
+            None => "timeline.keyRequestWithheld",
+        },
+    }
 }
 
 fn escape_name(item: &TimelineItem) -> String {
@@ -600,13 +993,13 @@ fn send_failure(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<An
             .items_center()
             .text_xs()
             .text_color(cx.theme().danger)
-            .child("Not sent")
+            .child(t("timeline.notSent"))
             .when(recoverable, |this| {
                 this.child(
                     Button::new(SharedString::from(format!("{id}:retry")))
                         .xsmall()
                         .outline()
-                        .label("Retry")
+                        .label(t("timeline.resendSend"))
                         .on_click(move |_, _, cx| {
                             let key = retry_env.key.clone();
                             let transaction_id = retry_txn.clone();
@@ -624,7 +1017,7 @@ fn send_failure(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<An
                 Button::new(SharedString::from(format!("{id}:cancel")))
                     .xsmall()
                     .outline()
-                    .label("Cancel")
+                    .label(t("timeline.cancelSend"))
                     .on_click(move |_, _, cx| {
                         let key = cancel_env.key.clone();
                         let transaction_id = cancel_txn.clone();
@@ -637,6 +1030,32 @@ fn send_failure(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<An
                         });
                     }),
             )
+            .into_any_element(),
+    )
+}
+
+/// The mark beside a sender who has devices they never confirmed.
+fn advisory_mark(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyElement> {
+    let sender = item.sender.as_deref()?;
+    let state = env.store.read(cx).state();
+    state
+        .sender_device_advisories
+        .rooms
+        .get(env.key.room_id())
+        .filter(|senders| senders.contains(sender))?;
+    let name = sender_name(item);
+    let text = format!(
+        "{}\n{}",
+        t("people.unverifiedDevices.tooltipTitle"),
+        tf("people.unverifiedDevices.tooltipBody", &[("name", &name)])
+    );
+    Some(
+        div()
+            .id(SharedString::from(format!("{id}:advisory")))
+            .flex_none()
+            .text_color(cx.theme().warning)
+            .child(actions::icon("shield-alert").size_3p5())
+            .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
             .into_any_element(),
     )
 }
@@ -710,6 +1129,7 @@ fn message_row(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name),
                 )
+                .children(advisory_mark(item, id, env, cx))
                 .child(
                     div()
                         .flex_none()
@@ -726,6 +1146,7 @@ fn message_row(
                 .when(not_sent, |this| this.text_color(theme.danger))
                 .child(body)
         }))
+        .children(link_preview::render(item, id, env, cx))
         .children(send_failure(item, id, env, cx))
         .children(reactions_view(item, id, env, cx))
         .children(if props.in_thread {
@@ -761,7 +1182,14 @@ fn message_row(
                 }
             })
         })
-        .child(h_flex().items_start().gap_3().child(gutter).child(column))
+        .child(
+            h_flex()
+                .items_start()
+                .gap_3()
+                .child(gutter)
+                .child(column)
+                .children(receipts_view(item, id, env, cx)),
+        )
         .when(show_toolbar, |this| {
             this.child(toolbar::render(item, id, props.in_thread, &ui, env, cx))
         })

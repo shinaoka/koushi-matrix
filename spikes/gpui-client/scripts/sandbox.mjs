@@ -189,6 +189,43 @@ async function seed(hs) {
     await send(hs, [b, c][i % 2], main, text(i === 3 ? LONG_JA : `Thread reply ${i}`, { "m.relates_to": { rel_type: "m.thread", event_id: threadRoot } }));
   }
   await send(hs, c, main, text("The newest message."));
+  // Rows: runs of member changes, a poll, audio and video, a link.
+  const rows = await make("rows", { name: "Rows", topic: "Notice runs, polls, media, links" });
+  await send(hs, a, rows, text("Before the run of member changes."));
+  const memberState = `client/v3/rooms/${encodeURIComponent(rows)}/state/m.room.member/${encodeURIComponent(people[2].user_id)}`;
+  for (let i = 1; i <= 4; i += 1) {
+    await api(hs, c, "PUT", memberState, { membership: "join", displayname: `Member 3 v${i}` });
+  }
+  await send(hs, a, rows, text("After the run of member changes."));
+  const pollAnswers = [["yes", "Yes"], ["no", "No"], ["maybe", "Maybe later"]];
+  const poll = await send(hs, a, rows, {
+    "org.matrix.msc1767.text": "Shall we ship it?",
+    "org.matrix.msc3381.poll.start": {
+      kind: "org.matrix.msc3381.poll.disclosed",
+      max_selections: 1,
+      question: { "org.matrix.msc1767.text": "Shall we ship it?" },
+      answers: pollAnswers.map(([id, label]) => ({ id, "org.matrix.msc1767.text": label }))
+    }
+  }, "org.matrix.msc3381.poll.start");
+  for (const [token, answer] of [[b, "yes"], [c, "maybe"]]) {
+    await send(hs, token, rows, {
+      "m.relates_to": { rel_type: "m.reference", event_id: poll },
+      "org.matrix.msc3381.poll.response": { answers: [answer] }
+    }, "org.matrix.msc3381.poll.response");
+  }
+  await send(hs, b, rows, text("A link to read: https://example.invalid/article"));
+  for (const [name, mime, msgtype, args] of [
+    ["tone.wav", "audio/wav", "m.audio", ["-f", "lavfi", "-i", "sine=frequency=440:duration=3"]],
+    ["clip.mp4", "video/mp4", "m.video", ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10:duration=2", "-pix_fmt", "yuv420p"]]
+  ]) {
+    const path = join(root, "media", name);
+    mkdirSync(dirname(path), { recursive: true });
+    const r = spawnSync("ffmpeg", ["-loglevel", "error", "-y", ...args, path], { env: minimalEnvironment(), stdio: "ignore" });
+    if (r.status !== 0 || !existsSync(path)) continue;
+    const bytes = readFileSync(path);
+    const { content_uri: url } = await api(hs, c, "POST", `media/v3/upload?filename=${name}`, bytes, mime);
+    await send(hs, c, rows, { msgtype, body: name, url, info: { mimetype: mime, size: bytes.length, duration: msgtype === "m.audio" ? 3000 : 2000 } });
+  }
   // A space with two rooms, for the space switcher.
   const { room_id: space } = await createRoom(hs, a, {
     preset: "private_chat", name: "Project space", creation_content: { type: "m.space" }

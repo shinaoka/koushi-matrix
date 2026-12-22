@@ -1,0 +1,375 @@
+//! Files and media shared in a room: kind filters, filename search, sorting,
+//! thumbnails for the rows on screen, save, and a jump to the message.
+
+use std::time::Duration;
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, Icon, Selectable as _, Sizable as _, Size,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        spinner::Spinner,
+        v_flex,
+    },
+    *,
+};
+use koushi_gpui_bridge::{
+    protocol::{AppCommand, CoreCommand},
+    state::{
+        AttachmentFilter, AttachmentKind, AttachmentResult, AttachmentScope, AttachmentSort,
+        EventNavigationSource, FilesViewScope, FilesViewState,
+    },
+};
+
+use super::ui::{error_note, format_size, format_time, jump, note};
+use crate::{
+    i18n::t,
+    media::{MediaCache, MediaState, SaveState, Variant},
+    sidebar::dispatch,
+    store::Store,
+};
+
+/// Rows shown at first, and added by each "Load more".
+const PAGE: usize = 40;
+const ROW_HEIGHT: f32 = 4.;
+const DEBOUNCE: Duration = Duration::from_millis(300);
+
+const KINDS: [(AttachmentKind, &str); 5] = [
+    (AttachmentKind::Image, "files.kind.image"),
+    (AttachmentKind::Video, "files.kind.video"),
+    (AttachmentKind::Audio, "files.kind.audio"),
+    (AttachmentKind::File, "files.kind.file"),
+    (AttachmentKind::Sticker, "files.kind.sticker"),
+];
+
+const SORTS: [(AttachmentSort, &str); 4] = [
+    (AttachmentSort::NewestFirst, "files.sort.newestFirst"),
+    (AttachmentSort::OldestFirst, "files.sort.oldestFirst"),
+    (AttachmentSort::Sender, "files.sort.sender"),
+    (AttachmentSort::Filename, "files.sort.filename"),
+];
+
+/// `kinds` with `kind` switched on or off, in the order of `KINDS`.
+pub fn toggled(kinds: &[AttachmentKind], kind: AttachmentKind) -> Vec<AttachmentKind> {
+    KINDS
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| (*k == kind) != kinds.contains(k))
+        .collect()
+}
+
+pub struct FilesPanel {
+    store: Entity<Store>,
+    room_id: String,
+    media: Entity<MediaCache>,
+    query: Entity<InputState>,
+    kinds: Vec<AttachmentKind>,
+    sort: AttachmentSort,
+    shown: usize,
+    scroll: UniformListScrollHandle,
+    debounce: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl FilesPanel {
+    pub fn new(
+        store: Entity<Store>,
+        room_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Its own cache: pictures live only while this panel does.
+        let media = cx.new(|_| MediaCache::new(store.clone()));
+        let query =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("files.filterPlaceholder")));
+        let observe = cx.observe(&store, |_, _, cx| cx.notify());
+        let observe_media = cx.observe(&media, |_, _, cx| cx.notify());
+        let typing = cx.subscribe(&query, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.debounce = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DEBOUNCE).await;
+                    let _ = this.update(cx, |this, cx| this.reopen(cx));
+                }));
+            }
+        });
+        let release = cx.on_release(|this, cx| {
+            dispatch(&this.store, cx, "close the files", |request_id| {
+                CoreCommand::App(AppCommand::CloseFilesView { request_id })
+            });
+        });
+        let this = Self {
+            store,
+            room_id,
+            media,
+            query,
+            kinds: Vec::new(),
+            sort: AttachmentSort::NewestFirst,
+            shown: PAGE,
+            scroll: UniformListScrollHandle::new(),
+            debounce: None,
+            _subscriptions: vec![observe, observe_media, typing, release],
+        };
+        this.reopen(cx);
+        this
+    }
+
+    fn reopen(&self, cx: &mut Context<Self>) {
+        let text = self.query.read(cx).value().trim().to_owned();
+        let filter = AttachmentFilter {
+            kinds: self.kinds.clone(),
+            filename_query: Some(text).filter(|text| !text.is_empty()),
+        };
+        let (scope, sort) = (
+            FilesViewScope::Room {
+                room_id: self.room_id.clone(),
+            },
+            self.sort,
+        );
+        dispatch(&self.store, cx, "load the files", |request_id| {
+            CoreCommand::App(AppCommand::OpenFilesView {
+                request_id,
+                scope,
+                filter,
+                sort,
+            })
+        });
+    }
+
+    fn row(&self, item: &AttachmentResult, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let has_picture = item.thumbnail_mxc.is_some()
+            && matches!(
+                item.kind,
+                AttachmentKind::Image | AttachmentKind::Sticker | AttachmentKind::Video
+            );
+        let picture = if has_picture {
+            match self.media.update(cx, |media, cx| {
+                media.get(&item.room_id, &item.event_id, Variant::Thumbnail, cx)
+            }) {
+                MediaState::Ready(path) => {
+                    let images = self.media.update(cx, |media, cx| media.images(cx));
+                    img(path)
+                        .image_cache(&images)
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .with_fallback(|| div().size_full().into_any_element())
+                        .into_any_element()
+                }
+                MediaState::Loading => Spinner::new().with_size(Size::Small).into_any_element(),
+                MediaState::Failed => Icon::empty()
+                    .path("icons/image-off.svg")
+                    .text_color(muted)
+                    .into_any_element(),
+            }
+        } else {
+            Icon::empty()
+                .path("icons/file-text.svg")
+                .text_color(muted)
+                .into_any_element()
+        };
+        let meta = [
+            item.sender_label
+                .clone()
+                .unwrap_or_else(|| item.sender.clone()),
+            item.size.map(format_size).unwrap_or_default(),
+            format_time(item.timestamp_ms),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let save = self.media.read(cx).save_state(&item.event_id);
+        let (store, room, event) = (
+            self.store.clone(),
+            item.room_id.clone(),
+            item.event_id.clone(),
+        );
+        let (media, save_room, save_event, name) = (
+            self.media.clone(),
+            item.room_id.clone(),
+            item.event_id.clone(),
+            item.filename.clone(),
+        );
+        h_flex()
+            .id(SharedString::from(format!("file-{}", item.event_id)))
+            .h(rems(ROW_HEIGHT))
+            .w_full()
+            .px_3()
+            .gap_3()
+            .items_center()
+            .cursor_pointer()
+            .hover(|this| this.bg(theme.accent))
+            .on_click(move |_, window, cx| {
+                jump(
+                    &store,
+                    room.clone(),
+                    event.clone(),
+                    EventNavigationSource::Search,
+                    window,
+                    cx,
+                )
+            })
+            .child(
+                div()
+                    .size(rems(3.))
+                    .flex_none()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .bg(theme.muted)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(picture),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().truncate().child(item.filename.clone()))
+                    .child(div().text_xs().text_color(muted).truncate().child(meta)),
+            )
+            .child(
+                Button::new(SharedString::from(format!("file-save-{}", item.event_id)))
+                    .small()
+                    .ghost()
+                    .icon(Icon::empty().path("icons/download.svg"))
+                    .tooltip(match save {
+                        Some(SaveState::Saving) => t("action.sending"),
+                        Some(SaveState::Saved) => t("settings.propertySaved"),
+                        _ => t("settings.propertySave"),
+                    })
+                    .selected(save == Some(SaveState::Saved))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        media.update(cx, |media, cx| {
+                            media.save(&save_room, &save_event, &name, cx)
+                        })
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for FilesPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.store.read(cx).state().clone();
+        let mine = |scope: &AttachmentScope| {
+            matches!(scope, AttachmentScope::Room { room_id } if *room_id == self.room_id)
+        };
+        let total = match &state.files_view {
+            FilesViewState::Open { scope, items, .. } if mine(scope) => Some(items.len()),
+            _ => None,
+        };
+        let failed =
+            matches!(&state.files_view, FilesViewState::Failed { scope, .. } if mine(scope));
+        let shown = self.shown.min(total.unwrap_or(0));
+        let more = total.unwrap_or(0) > shown;
+
+        let controls = v_flex()
+            .p_3()
+            .gap_2()
+            .child(Input::new(&self.query))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(KINDS.iter().map(|(kind, id)| {
+                        let kind = *kind;
+                        Button::new(SharedString::from(*id))
+                            .small()
+                            .label(t(id))
+                            .selected(self.kinds.contains(&kind))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.kinds = toggled(&this.kinds, kind);
+                                this.shown = PAGE;
+                                this.reopen(cx);
+                            }))
+                    })),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(SORTS.iter().map(|(sort, id)| {
+                        let sort = *sort;
+                        Button::new(SharedString::from(*id))
+                            .small()
+                            .ghost()
+                            .label(t(id))
+                            .selected(self.sort == sort)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.sort = sort;
+                                this.shown = PAGE;
+                                this.reopen(cx);
+                            }))
+                    })),
+            );
+
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .child(controls)
+            .child(if failed {
+                error_note(t("files.error"), cx).p_3().into_any_element()
+            } else if total.is_none() {
+                note(t("files.loading"), cx).into_any_element()
+            } else if total == Some(0) {
+                note(t("files.empty"), cx).into_any_element()
+            } else {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list(
+                            "files-list",
+                            shown,
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                let state = this.store.read(cx).state().clone();
+                                let FilesViewState::Open { items, .. } = &state.files_view else {
+                                    return Vec::new();
+                                };
+                                range
+                                    .filter_map(|ix| items.get(ix))
+                                    .map(|item| this.row(item, cx))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.scroll)
+                        .flex_1(),
+                    )
+                    .when(more, |this| {
+                        this.child(
+                            div().p_2().child(
+                                Button::new("files-more")
+                                    .label(t("activity.loadMore"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.shown += PAGE;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
+                    .into_any_element()
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn toggling_a_kind_keeps_the_table_order() {
+        let on = toggled(&[], AttachmentKind::Audio);
+        assert_eq!(on, vec![AttachmentKind::Audio]);
+        let two = toggled(&on, AttachmentKind::Image);
+        assert_eq!(two, vec![AttachmentKind::Image, AttachmentKind::Audio]);
+        assert_eq!(
+            toggled(&two, AttachmentKind::Image),
+            vec![AttachmentKind::Audio]
+        );
+    }
+}

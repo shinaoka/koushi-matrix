@@ -7,8 +7,13 @@
 
 use gpui_kit::*;
 
+mod activity;
+mod files;
+mod lists;
+mod member;
 mod people;
 mod room_info;
+mod scheduled;
 mod ui;
 
 use crate::{i18n::t, shortcuts::Target, store::Store};
@@ -43,7 +48,8 @@ impl Panel {
     pub fn title(&self) -> SharedString {
         match self {
             Panel::RoomInfo { .. } => t("room.roomInfo"),
-            Panel::People { .. } | Panel::Member { .. } => t("room.people"),
+            Panel::People { .. } => t("panel.people"),
+            Panel::Member { .. } => t("panel.profile"),
             Panel::Pinned { .. } => t("timeline.pinnedMessages"),
             Panel::Files { .. } => t("files.title"),
             Panel::Threads { .. } => t("threads.title"),
@@ -54,22 +60,35 @@ impl Panel {
     }
 
     pub fn build(&self, store: Entity<Store>, window: &mut Window, cx: &mut App) -> AnyView {
-        let _ = (&store, &window);
         match self {
             Panel::RoomInfo { room_id } => {
                 cx.new(|cx| room_info::RoomInfoPanel::new(store, room_id.clone(), window, cx))
                     .into()
             }
-            _ => cx.new(|_| Stub).into(),
+            Panel::People { room_id } => {
+                cx.new(|cx| people::PeoplePanel::new(store, room_id.clone(), window, cx))
+                    .into()
+            }
+            Panel::Member { room_id, user_id } => cx
+                .new(|cx| {
+                    member::MemberPanel::new(store, room_id.clone(), user_id.clone(), window, cx)
+                })
+                .into(),
+            Panel::Pinned { room_id } => cx
+                .new(|cx| lists::PinnedPanel::new(store, room_id.clone(), cx))
+                .into(),
+            Panel::Files { room_id } => cx
+                .new(|cx| files::FilesPanel::new(store, room_id.clone(), window, cx))
+                .into(),
+            Panel::Threads { room_id } => cx
+                .new(|cx| lists::ThreadsPanel::new(store, room_id.clone(), cx))
+                .into(),
+            Panel::Activity => cx.new(|cx| activity::ActivityPanel::new(store, cx)).into(),
+            Panel::Saved => cx.new(|cx| lists::SavedPanel::new(store, cx)).into(),
+            Panel::ScheduledSends => cx
+                .new(|cx| scheduled::ScheduledPanel::new(store, cx))
+                .into(),
         }
-    }
-}
-
-struct Stub;
-
-impl Render for Stub {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().p_3().child("…")
     }
 }
 

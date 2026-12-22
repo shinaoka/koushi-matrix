@@ -10,6 +10,7 @@ koushi-gpui-bridge = { path = "../bridge" }
 koushi-state = { path = "../../../crates/koushi-state" }
 koushi-protocol = { path = "../../../crates/koushi-protocol" }
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc12a8bdde3567e20a63c012c889ca9" }
+emojis = "0.9"
 futures = "0.3"
 jiff = "1"
 serde = { version = "1", features = ["derive"] }
@@ -24,3 +25,10 @@ driver = ["gpui-kit/driver"]
 
 [dev-dependencies]
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc12a8bdde3567e20a63c012c889ca9", features = ["test-support"] }
+
+# Dock badge and banners on macOS; versions already in the lock file.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+mac-notification-sys = "0.6"

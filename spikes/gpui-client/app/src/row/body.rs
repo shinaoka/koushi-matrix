@@ -113,8 +113,8 @@ fn remove_between(html: &str, open: &str, close: &str) -> String {
 /// (they would fetch on view), no reply fallback, spoilers masked.
 pub fn sanitize_html(html: &str, reveal_spoilers: bool) -> String {
     let mut out = remove_between(html, "<mx-reply>", "</mx-reply>");
-    // Images are dropped by tag, whatever their attributes.
-    out = remove_between(&out, "<img", ">");
+    // Images never load; a custom emoji keeps its shortcode as text.
+    out = images_as_text(&out);
     if reveal_spoilers {
         return out;
     }
@@ -144,6 +144,38 @@ pub fn sanitize_html(html: &str, reveal_spoilers: bool) -> String {
     }
 }
 
+/// Each `<img>` replaced by its `alt` text when it is a custom emoji, and by
+/// nothing otherwise. The text stays escaped as the sender wrote it.
+fn images_as_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut at = 0;
+    while let Some(start) = lower[at..].find("<img").map(|i| i + at) {
+        out.push_str(&html[at..start]);
+        let Some(end) = lower[start..].find('>').map(|i| i + start + 1) else {
+            at = html.len();
+            break;
+        };
+        let tag = &html[start..end];
+        if lower[start..end].contains("data-mx-emoticon")
+            && let Some(alt) = attribute(tag, "alt")
+        {
+            out.push_str(alt);
+        }
+        at = end;
+    }
+    out.push_str(&html[at..]);
+    out
+}
+
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let lower = tag.to_ascii_lowercase();
+    let mark = lower.find(&format!(" {name}="))? + name.len() + 2;
+    let quote = tag[mark..].chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let value = &tag[mark + 1..];
+    Some(&value[..value.find(quote)?])
+}
+
 /// A message made only of a few emoji is drawn large.
 pub fn is_emoji_only(text: &str) -> bool {
     let text = text.trim();
@@ -156,4 +188,15 @@ pub fn is_emoji_only(text: &str) -> bool {
                     && !c.is_alphanumeric()
                     && !matches!(c, '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ffef}'))
         })
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::sanitize_html;
+
+    #[core::prelude::v1::test]
+    fn custom_emoji_keep_their_shortcode_and_other_images_vanish() {
+        let html = r#"hi <img data-mx-emoticon src="mxc://x/y" alt=":party:" height="32"> and <img src="https://e.invalid/a.png" alt="tracker">!"#;
+        assert_eq!(sanitize_html(html, true), "hi :party: and !");
+    }
 }

@@ -166,6 +166,51 @@ impl AvatarHub {
         }
     }
 
+    /// A decoded picture of bytes Core holds under `source_ref`, for pictures
+    /// that are not avatars (link preview images). Held only while some row
+    /// keeps drawing it.
+    fn decode_source(
+        &mut self,
+        source_ref: &str,
+        mime_type: Option<&str>,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        let now = Instant::now();
+        self.release_idle(now, cx);
+        let key = format!("source:{source_ref}");
+        if let Some(ix) = self.slots.iter().position(|s| s.mxc_uri == key) {
+            let mut slot = self.slots.remove(ix);
+            slot.used = now;
+            let image = Arc::clone(&slot.image);
+            self.slots.push(slot);
+            return Some(image);
+        }
+        if self.undecodable.contains(source_ref) {
+            return None;
+        }
+        let content = lookup_renderable_thumbnail(source_ref)?;
+        let format = format_of(mime_type, &content.bytes);
+        match Image::from_bytes(format, content.bytes).to_image_data(cx.svg_renderer()) {
+            Ok(image) => {
+                while self.slots.len() >= CAPACITY {
+                    let old = self.slots.remove(0);
+                    cx.drop_image(old.image, None);
+                }
+                self.slots.push(Slot {
+                    mxc_uri: key,
+                    source_ref: source_ref.to_owned(),
+                    image: Arc::clone(&image),
+                    used: now,
+                });
+                Some(image)
+            }
+            Err(_) => {
+                self.undecodable.insert(source_ref.to_owned());
+                None
+            }
+        }
+    }
+
     fn release_idle(&mut self, now: Instant, cx: &mut App) {
         let mut ix = 0;
         while ix < self.slots.len() {
@@ -178,6 +223,28 @@ impl AvatarHub {
         }
         self.asked
             .retain(|_, at| now.duration_since(*at) < ASK_AGAIN * 4);
+    }
+
+    fn ask_emoji(&mut self, mxc_uri: &str, cx: &mut App) {
+        let now = Instant::now();
+        let key = format!("emoji:{mxc_uri}");
+        if self
+            .asked
+            .get(&key)
+            .is_some_and(|at| now.duration_since(*at) < ASK_AGAIN)
+        {
+            return;
+        }
+        self.asked.insert(key, now);
+        let mxc_uri = mxc_uri.to_owned();
+        self.store.read(cx).bridge().send(|request_id| {
+            CoreCommand::Account(AccountCommand::ImagePacks {
+                request_id,
+                request: koushi_gpui_bridge::protocol::ImagePacksRequest::DownloadThumbnail {
+                    mxc_uri,
+                },
+            })
+        });
     }
 
     fn ask(&mut self, mxc_uri: &str, now: Instant, cx: &mut App) {
@@ -296,6 +363,51 @@ pub fn avatar(
     }
 }
 
+/// The picture of a thumbnail Core has ready, if it is.
+pub fn thumbnail_image(
+    store: &Entity<Store>,
+    thumbnail: &AvatarThumbnailState,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let AvatarThumbnailState::Ready {
+        source_ref,
+        mime_type,
+        ..
+    } = thumbnail
+    else {
+        return None;
+    };
+    let hub = AvatarHub::shared(store, cx);
+    hub.update(cx, |hub, cx| {
+        hub.decode_source(source_ref, mime_type.as_deref(), cx)
+    })
+}
+
+/// The picture of a custom emoji (an `mxc://` reaction key or a pack image),
+/// asked of Core once while some row draws it.
+pub fn emoji_image(
+    store: &Entity<Store>,
+    mxc_uri: &str,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let state = Arc::clone(store.read(cx).state());
+    let thumbnail = state
+        .image_packs
+        .thumbnails
+        .get(mxc_uri)
+        .cloned()
+        .unwrap_or_default();
+    match thumbnail {
+        AvatarThumbnailState::Ready { .. } => thumbnail_image(store, &thumbnail, cx),
+        AvatarThumbnailState::NotRequested => {
+            let hub = AvatarHub::shared(store, cx);
+            hub.update(cx, |hub, cx| hub.ask_emoji(mxc_uri, cx));
+            None
+        }
+        _ => None,
+    }
+}
+
 /// The avatar a user has in Core's profile cache, for rows that only carry a
 /// user id.
 pub fn user_avatar(state: &AppState, user_id: &str) -> Option<AvatarImage> {
@@ -310,7 +422,7 @@ pub fn user_avatar(state: &AppState, user_id: &str) -> Option<AvatarImage> {
 mod tests {
     use super::initials_source;
 
-    #[test]
+    #[core::prelude::v1::test]
     fn initials_come_from_names_ids_and_cjk() {
         assert_eq!(initials_source("Viewer v2"), "Viewer v2");
         assert_eq!(initials_source("@member2:localhost"), "member2");

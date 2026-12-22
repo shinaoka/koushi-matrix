@@ -7,9 +7,12 @@ extern crate gpui_kit as gpui;
 pub mod app;
 pub mod avatar;
 pub mod composer;
+pub mod emoji_picker;
+pub mod explore;
 pub mod i18n;
 pub mod image_viewer;
 pub mod media;
+pub mod notifications;
 pub mod panels;
 pub mod room_dialogs;
 pub mod row;
@@ -18,8 +21,10 @@ pub mod session;
 pub mod settings;
 pub mod shortcuts;
 pub mod sidebar;
+pub mod spaces;
 pub mod store;
 pub mod timeline_view;
+pub mod verification;
 
 /// Values that prefill the sign-in form. Never logged.
 #[derive(Clone, Default, serde::Deserialize)]

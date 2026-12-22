@@ -21,8 +21,8 @@ use koushi_gpui_bridge::{
 };
 
 use crate::{
-    avatar,
-    sidebar::{confirm_leave, dispatch},
+    i18n::t,
+    sidebar::dispatch,
     store::Store,
 };
 
@@ -43,22 +43,22 @@ fn room_target_server(text: &str) -> Option<&str> {
 }
 
 fn input<V: 'static>(
-    placeholder: &'static str,
+    placeholder: impl Into<SharedString>,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Entity<InputState> {
-    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.into()))
 }
 
 fn field(
-    label: &'static str,
+    label: impl Into<SharedString>,
     input: &Entity<InputState>,
     error: Option<&SharedString>,
     cx: &App,
 ) -> impl IntoElement {
     v_flex()
         .gap_1()
-        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
+        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.into()))
         .child(Input::new(input))
         .when_some(error.cloned(), |this, error| {
             this.child(div().text_xs().text_color(cx.theme().danger).child(error))
@@ -66,14 +66,14 @@ fn field(
 }
 
 fn open_dialog<V: Render + 'static>(
-    title: &'static str,
+    title: SharedString,
     view: Entity<V>,
     window: &mut Window,
     cx: &mut App,
 ) {
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
-            .title(title)
+            .title(title.clone())
             .w(px(440.))
             .on_ok(|_, _, _| false)
             .child(view.clone())
@@ -82,17 +82,17 @@ fn open_dialog<V: Render + 'static>(
 
 pub fn open_create_room(store: Entity<Store>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| CreateRoomDialog::new(store, window, cx));
-    open_dialog("New room", view, window, cx);
+    open_dialog(t("dialog.createRoomTitle"), view, window, cx);
 }
 
 pub fn open_start_dm(store: Entity<Store>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| TargetDialog::new(store, TargetKind::DirectMessage, window, cx));
-    open_dialog("New direct message", view, window, cx);
+    open_dialog(t("dialog.newDmTitle"), view, window, cx);
 }
 
 pub fn open_join_room(store: Entity<Store>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| TargetDialog::new(store, TargetKind::JoinRoom, window, cx));
-    open_dialog("Join room", view, window, cx);
+    open_dialog(t("directory.join"), view, window, cx);
 }
 
 pub struct CreateRoomDialog {
@@ -109,7 +109,7 @@ impl CreateRoomDialog {
         let encrypted = compose_sidebar_for_state(store.read(cx).state())
             .create_room_defaults
             .encrypted;
-        let name = input("Room name", window, cx);
+        let name = input(t("dialog.roomName"), window, cx);
         let typing = cx.subscribe_in(
             &name,
             window,
@@ -179,10 +179,10 @@ impl Render for CreateRoomDialog {
             .w_full()
             .min_w_0()
             .gap_4()
-            .child(field("Name", &self.name, self.error.as_ref(), cx))
+            .child(field(t("dialog.roomName"), &self.name, self.error.as_ref(), cx))
             .child(
                 Switch::new("room-encrypted")
-                    .label("End-to-end encryption")
+                    .label(t("dialog.encryptedRoom"))
                     .checked(self.encrypted)
                     .on_change(cx.listener(|this, value: &bool, _, cx| {
                         this.encrypted = *value;
@@ -195,13 +195,13 @@ impl Render for CreateRoomDialog {
                     .gap_2()
                     .child(
                         Button::new("cancel")
-                            .label("Cancel")
+                            .label(t("action.cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("create")
                             .primary()
-                            .label("Create")
+                            .label(t("action.create"))
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
@@ -308,8 +308,8 @@ impl Render for TargetDialog {
             self.target.update(cx, |input, cx| input.focus(window, cx));
         }
         let (label, action) = match self.kind {
-            TargetKind::DirectMessage => ("User ID", "Start"),
-            TargetKind::JoinRoom => ("Room address or ID", "Join"),
+            TargetKind::DirectMessage => (t("dialog.matrixUserId"), t("dialog.startDm")),
+            TargetKind::JoinRoom => (t("dialog.roomAddress"), t("directory.join")),
         };
         v_flex()
             .w_full()
@@ -322,7 +322,7 @@ impl Render for TargetDialog {
                     .gap_2()
                     .child(
                         Button::new("cancel")
-                            .label("Cancel")
+                            .label(t("action.cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
@@ -335,193 +335,11 @@ impl Render for TargetDialog {
     }
 }
 
-/// Details of one room, opened from its header.
-pub struct RoomInfo {
-    store: Entity<Store>,
-    room_id: String,
-    invitee: Entity<InputState>,
-    error: Option<SharedString>,
-    _subscriptions: Vec<Subscription>,
-}
+/// Details of one room, shown in the right column.
+pub struct RoomInfo;
 
 impl RoomInfo {
-    pub fn open(
-        store: Entity<Store>,
-        room_id: String,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Entity<Self> {
-        let view = cx.new(|cx| Self::new(store, room_id, window, cx));
-        let content = view.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Room details")
-                .w(px(460.))
-                .on_ok(|_, _, _| false)
-                .child(content.clone())
-        });
-        view
-    }
-
-    pub fn new(
-        store: Entity<Store>,
-        room_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let load = room_id.clone();
-        dispatch(&store, cx, "load the room details", |request_id| {
-            CoreCommand::Room(RoomCommand::LoadRoomSettings {
-                request_id,
-                room_id: load,
-            })
-        });
-        let invitee = input("@user:example.org", window, cx);
-        let observe = cx.observe(&store, |_, _, cx| cx.notify());
-        let typing = cx.subscribe_in(
-            &invitee,
-            window,
-            |this, input, event, window, cx| match event {
-                InputEvent::Change => {
-                    this.error = None;
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. }
-                    if !input.update(cx, |input, _| input.is_composing()) =>
-                {
-                    this.invite(window, cx)
-                }
-                _ => {}
-            },
-        );
-        Self {
-            store,
-            room_id,
-            invitee,
-            error: None,
-            _subscriptions: vec![observe, typing],
-        }
-    }
-
-    fn invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let user_id = self.invitee.read(cx).value().trim().to_owned();
-        if !valid_user_id(&user_id) {
-            self.error = Some("Enter a user ID such as @name:example.org".into());
-            cx.notify();
-            return;
-        }
-        let room_id = self.room_id.clone();
-        dispatch(&self.store, cx, "invite the user", |request_id| {
-            CoreCommand::Room(RoomCommand::InviteUser {
-                request_id,
-                room_id,
-                user_id,
-            })
-        });
-        self.invitee
-            .update(cx, |input, cx| input.set_value("", window, cx));
-    }
-}
-
-impl Render for RoomInfo {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.store.read(cx).state().clone();
-        let summary = state.rooms.iter().find(|room| room.room_id == self.room_id);
-        let settings = state
-            .room_management
-            .settings
-            .as_ref()
-            .filter(|settings| settings.room_id == self.room_id);
-        let name = summary
-            .map(|room| room.display_label.clone())
-            .or_else(|| settings.and_then(|s| s.name.clone()))
-            .unwrap_or_default();
-        let topic = settings
-            .and_then(|s| s.topic.clone())
-            .filter(|t| !t.is_empty());
-        let alias = settings.and_then(|s| s.canonical_alias.clone());
-        let members = summary.map(|room| room.joined_members).unwrap_or_default();
-        let encrypted = summary.is_some_and(|room| room.is_encrypted);
-        let muted = cx.theme().muted_foreground;
-        let (leave_store, leave_room, leave_name) =
-            (self.store.clone(), self.room_id.clone(), name.clone());
-        let fact = |label: &'static str, value: String| {
-            h_flex()
-                .gap_3()
-                .text_sm()
-                .child(div().w(px(88.)).flex_none().text_color(muted).child(label))
-                .child(div().flex_1().min_w_0().truncate().child(value))
-        };
-
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap_4()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(avatar::avatar(
-                        &self.store,
-                        summary.and_then(|room| room.avatar.as_ref()),
-                        &name,
-                        48.,
-                        cx,
-                    ))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name),
-                            )
-                            .when_some(alias, |this, alias| {
-                                this.child(
-                                    div().truncate().text_sm().text_color(muted).child(alias),
-                                )
-                            }),
-                    ),
-            )
-            .when_some(topic, |this, topic| {
-                this.child(div().text_sm().line_clamp(4).child(topic))
-            })
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(fact("Members", members.to_string()))
-                    .child(fact(
-                        "Encryption",
-                        if encrypted { "On" } else { "Off" }.to_owned(),
-                    )),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(field("Invite", &self.invitee, self.error.as_ref(), cx))
-                    .child(
-                        h_flex().justify_end().child(
-                            Button::new("invite").label("Invite").on_click(
-                                cx.listener(|this, _, window, cx| this.invite(window, cx)),
-                            ),
-                        ),
-                    ),
-            )
-            .child(h_flex().justify_end().child(
-                Button::new("leave").danger().label("Leave room…").on_click(
-                    move |_, window, cx| {
-                        confirm_leave(
-                            leave_store.clone(),
-                            leave_room.clone(),
-                            leave_name.clone(),
-                            window,
-                            cx,
-                        )
-                    },
-                ),
-            ))
+    pub fn open(_store: Entity<Store>, room_id: String, _window: &mut Window, cx: &mut App) {
+        crate::panels::open(crate::panels::Panel::RoomInfo { room_id }, cx);
     }
 }

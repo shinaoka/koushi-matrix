@@ -5134,12 +5134,17 @@ dependencies = [
 name = "koushi-gpui-client"
 version = "0.0.0"
 dependencies = [
+ "emojis",
  "futures",
  "gpui-kit",
  "jiff 1.1.0",
  "koushi-gpui-bridge",
  "koushi-protocol",
  "koushi-state",
+ "mac-notification-sys",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
 ]
