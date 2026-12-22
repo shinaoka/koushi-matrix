@@ -53,6 +53,7 @@ export type MessageId =
   | "accountTabs.signedOut"
   | "accountTabs.loggingOut"
   | "accountTabs.error"
+  | "accountTabs.identityMismatch"
   | "accountTabs.removeFromList"
   | "accountTabs.cancelAddAccount"
   | "accountTabs.menuAccountSettings"
@@ -241,6 +242,9 @@ export type MessageId =
   | "upload.original"
   | "upload.preparing"
   | "upload.preparationFailed"
+  | "upload.totalTooLarge"
+  | "upload.tooManyFiles"
+  | "upload.fileTooLarge"
   | "upload.preparationFailure.empty"
   | "upload.preparationFailure.unsupported"
   | "upload.preparationFailure.decode"
@@ -858,6 +862,7 @@ export type MessageId =
   | "search.resultCountMany"
   | "search.resultCountOne"
   | "search.searching"
+  | "search.failed"
   | "search.searchingFor"
   | "search.tooShort"
   | "search.scopeAll"
@@ -1936,6 +1941,8 @@ export type MessageId =
   | "space.roomMembership"
   | "space.spacePreferences"
   | "space.description"
+  | "space.moveDown"
+  | "space.moveUp"
   | "space.noDescription"
   | "space.descriptionShowMore"
   | "space.descriptionShowLess"
@@ -2248,6 +2255,10 @@ export type MessageId =
   | "timeline.unsent"
   | "timeline.sending"
   | "timeline.notSent"
+  | "timeline.emptyThread"
+  | "timeline.emptyRoom"
+  | "timeline.notSentTextKept"
+  | "timeline.openFailed"
   | "timeline.sendWaiting"
   | "timeline.cancelledSend"
   | "timeline.sent"
@@ -2692,6 +2703,7 @@ const en: Catalog = {
   "accountTabs.inviteCount": "{count} pending invitations",
   "accountTabs.signedOut": "Sign in again",
   "accountTabs.loggingOut": "Signing out",
+  "accountTabs.identityMismatch": "This tab belongs to another account. Add the new one in a tab of its own.",
   "accountTabs.error": "Account error",
   "accountTabs.removeFromList": "Remove {account} from list",
   "accountTabs.cancelAddAccount": "Cancel adding account",
@@ -2887,6 +2899,9 @@ const en: Catalog = {
   "upload.dialogTitle": "Upload attachments",
   "upload.original": "Original",
   "upload.preparing": "Preparing attachment…",
+  "upload.fileTooLarge": "“{name}” is {size}. Each file may be at most {limit}.",
+  "upload.tooManyFiles": "You can attach at most {count} files at once.",
+  "upload.totalTooLarge": "Attachments may be at most {limit} in total.",
   "upload.preparationFailed": "Attachment preparation failed",
   "upload.preparationFailure.empty": "The attachment is empty",
   "upload.preparationFailure.unsupported": "The attachment format is not supported",
@@ -3517,6 +3532,7 @@ const en: Catalog = {
   "search.matchMessage": "message",
   "search.resultCountMany": "{count} results for \"{query}\"",
   "search.resultCountOne": "1 result for \"{query}\"",
+  "search.failed": "Message search failed",
   "search.searching": "Searching...",
   "search.searchingFor": "Searching for \"{query}\"",
   "search.tooShort": "Search term is too short",
@@ -4747,6 +4763,8 @@ const en: Catalog = {
   "space.noUnread": "No unread",
   "space.roomMembership": "Room membership",
   "space.spacePreferences": "Space preferences",
+  "space.moveUp": "Move up",
+  "space.moveDown": "Move down",
   "space.description": "Description",
   "space.noDescription": "No description",
   "space.descriptionShowMore": "Show more",
@@ -5061,6 +5079,10 @@ const en: Catalog = {
   "timeline.threadPlaceholder": "Reply",
   "timeline.unsent": "Unsent",
   "timeline.sending": "Sending",
+  "timeline.openFailed": "That message could not be opened",
+  "timeline.notSentTextKept": "The message was not sent. Your text is back in the box.",
+  "timeline.emptyRoom": "No messages yet",
+  "timeline.emptyThread": "Write the first reply to start this thread",
   "timeline.notSent": "Not sent",
   "timeline.sendWaiting": "Waiting to send",
   "timeline.cancelledSend": "Cancelled",
@@ -5404,6 +5426,7 @@ const ja: Catalog = {
   "accountTabs.inviteCount": "保留中の招待 {count} 件",
   "accountTabs.signedOut": "再サインイン",
   "accountTabs.loggingOut": "サインアウト中",
+  "accountTabs.identityMismatch": "このタブは別のアカウントのものです。新しいアカウントは別のタブで追加してください。",
   "accountTabs.error": "アカウントエラー",
   "accountTabs.removeFromList": "{account}を一覧から削除",
   "accountTabs.cancelAddAccount": "アカウントの追加をキャンセル",
@@ -5595,6 +5618,9 @@ const ja: Catalog = {
   "upload.dialogTitle": "添付をアップロード",
   "upload.original": "オリジナル",
   "upload.preparing": "添付を準備中…",
+  "upload.fileTooLarge": "「{name}」は {size} あります。1 ファイルの上限は {limit} です。",
+  "upload.tooManyFiles": "一度に添付できるのは {count} 件までです。",
+  "upload.totalTooLarge": "添付ファイルの合計の上限は {limit} です。",
   "upload.preparationFailed": "添付の準備に失敗しました",
   "upload.preparationFailure.empty": "添付ファイルが空です",
   "upload.preparationFailure.unsupported": "添付ファイルの形式に対応していません",
@@ -6225,6 +6251,7 @@ const ja: Catalog = {
   "search.matchMessage": "メッセージ",
   "search.resultCountMany": "\"{query}\" の結果 {count} 件",
   "search.resultCountOne": "\"{query}\" の結果 1 件",
+  "search.failed": "メッセージを検索できませんでした",
   "search.searching": "検索中...",
   "search.searchingFor": "\"{query}\" を検索中",
   "search.tooShort": "検索語が短すぎます",
@@ -7444,6 +7471,8 @@ const ja: Catalog = {
   "space.noUnread": "未読なし",
   "space.roomMembership": "ルーム参加状態",
   "space.spacePreferences": "スペース環境設定",
+  "space.moveUp": "上へ移動",
+  "space.moveDown": "下へ移動",
   "space.description": "説明",
   "space.noDescription": "説明なし",
   "space.descriptionShowMore": "すべて表示",
@@ -7757,6 +7786,10 @@ const ja: Catalog = {
   "timeline.threadPlaceholder": "返信",
   "timeline.unsent": "未送信",
   "timeline.sending": "送信中",
+  "timeline.openFailed": "そのメッセージを開けませんでした",
+  "timeline.notSentTextKept": "送信できませんでした。入力した文章は入力欄に戻しました。",
+  "timeline.emptyRoom": "まだメッセージはありません",
+  "timeline.emptyThread": "最初の返信を書いてスレッドを始めましょう",
   "timeline.notSent": "送信されていません",
   "timeline.sendWaiting": "送信待ち",
   "timeline.cancelledSend": "キャンセル済み",
