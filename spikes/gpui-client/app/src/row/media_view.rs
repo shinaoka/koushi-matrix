@@ -24,21 +24,6 @@ const MAX_H: f32 = 320.;
 const STICKER_MAX: f32 = 180.;
 const UNKNOWN: (f32, f32) = (320., 240.);
 
-pub fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut size = bytes as f64;
-    let mut unit = 0;
-    while size >= 1024. && unit < UNITS.len() - 1 {
-        size /= 1024.;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{size:.1} {}", UNITS[unit])
-    }
-}
-
 pub fn render(
     item: &TimelineItem,
     media: &TimelineMedia,
@@ -200,9 +185,9 @@ fn poster(
         return None;
     }
     let room_id = env.room_id();
-    let state = env
-        .media
-        .update(cx, |cache, cx| cache.get(&room_id, event_id, Variant::Thumbnail, cx));
+    let state = env.media.update(cx, |cache, cx| {
+        cache.get(&room_id, event_id, Variant::Thumbnail, cx)
+    });
     let MediaState::Ready(path) = state else {
         return None;
     };
@@ -254,7 +239,7 @@ fn card(
     };
     let detail = [
         Some(kind.to_string()),
-        media.size.map(human_size),
+        media.size.map(crate::format::size),
         media.mimetype.clone(),
     ]
     .into_iter()
@@ -362,11 +347,9 @@ fn card(
                 .flex_1()
                 .min_w_0()
                 .child(
-                    div()
-                        .truncate()
+                    crate::ui::label(media.filename.clone())
                         .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(media.filename.clone()),
+                        .font_weight(FontWeight::MEDIUM),
                 )
                 .child(
                     div()

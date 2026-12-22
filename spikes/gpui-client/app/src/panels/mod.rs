@@ -61,14 +61,12 @@ impl Panel {
 
     pub fn build(&self, store: Entity<Store>, window: &mut Window, cx: &mut App) -> AnyView {
         match self {
-            Panel::RoomInfo { room_id } => {
-                cx.new(|cx| room_info::RoomInfoPanel::new(store, room_id.clone(), window, cx))
-                    .into()
-            }
-            Panel::People { room_id } => {
-                cx.new(|cx| people::PeoplePanel::new(store, room_id.clone(), window, cx))
-                    .into()
-            }
+            Panel::RoomInfo { room_id } => cx
+                .new(|cx| room_info::RoomInfoPanel::new(store, room_id.clone(), window, cx))
+                .into(),
+            Panel::People { room_id } => cx
+                .new(|cx| people::PeoplePanel::new(store, room_id.clone(), window, cx))
+                .into(),
             Panel::Member { room_id, user_id } => cx
                 .new(|cx| {
                     member::MemberPanel::new(store, room_id.clone(), user_id.clone(), window, cx)

@@ -289,3 +289,102 @@ fn a_window_that_stops_short_of_the_live_end_keeps_the_reader_in_place(cx: &mut 
     let (after, _) = h.first_visible(vcx);
     assert_eq!(after, anchor);
 }
+
+/// A state notice Core folded into the run starting at `$event-00030`.
+fn notice(id: u32, position: u32, count: u32) -> TimelineItem {
+    serde_json::from_value(serde_json::json!({
+        "id": TimelineItemId::Event { event_id: format!("$event-{id:05}") },
+        "sender": "@member:example.invalid",
+        "sender_label": "Member",
+        "body": "Member changed their display name",
+        "message_kind": "notice",
+        "timestamp_ms": 1_700_000_000_000u64 + u64::from(id) * 60_000,
+        "in_reply_to_event_id": null,
+        "display_metadata": {
+            "row_id": format!("$event-{id:05}"),
+            "kind": "event",
+            "content_event_id": format!("$event-{id:05}"),
+            "activity_event_id": format!("$event-{id:05}"),
+            "display_timestamp_ms": 1_700_000_000_000u64 + u64::from(id) * 60_000,
+            "group_count": count,
+            "group_position": position,
+            "group_id": "notice-group:$event-00030",
+        },
+    }))
+    .unwrap()
+}
+
+fn with_a_run<'a>(cx: &'a mut TestAppContext, tag: &str) -> (Harness, &'a mut VisualTestContext) {
+    let (mut h, vcx) = open(cx, tag, 0..100);
+    // Rows 30..38 become one run of eight notices.
+    let diffs = (30..38)
+        .map(|id| TimelineDiff::Set {
+            index: id as usize,
+            item: notice(id, id - 30, 8),
+        })
+        .collect();
+    h.diffs(vcx, diffs);
+    (h, vcx)
+}
+
+fn row_height(h: &Harness, vcx: &mut VisualTestContext, event: &str) -> f32 {
+    let ix = h.position(vcx, event);
+    vcx.read(|cx| {
+        h.view
+            .read(cx)
+            .list()
+            .bounds_for_item(ix)
+            .map_or(0., |b| f32::from(b.size.height))
+    })
+}
+
+#[gpui_kit::test]
+fn opening_a_run_above_the_reader_keeps_the_reading_position(cx: &mut TestAppContext) {
+    let (mut h, vcx) = with_a_run(cx, "fold-keep");
+    h.scroll_to(vcx, 45);
+    let (anchor, offset) = h.first_visible(vcx);
+    assert_eq!(anchor, "$event-00045");
+
+    h.view
+        .update(vcx, |view, cx| {
+            view.toggle_notice_group("notice-group:$event-00030", cx)
+        });
+    h.redraw(vcx);
+    let (after, after_offset) = h.first_visible(vcx);
+    assert_eq!(after, anchor, "opening a run moved the reader");
+    assert!(
+        (after_offset - offset).abs() < 1.0,
+        "the row jumped: {offset} -> {after_offset}"
+    );
+
+    h.view
+        .update(vcx, |view, cx| {
+            view.toggle_notice_group("notice-group:$event-00030", cx)
+        });
+    h.redraw(vcx);
+    let (after, after_offset) = h.first_visible(vcx);
+    assert_eq!(after, anchor, "closing a run moved the reader");
+    assert!((after_offset - offset).abs() < 1.0);
+}
+
+#[gpui_kit::test]
+fn a_revealed_event_inside_a_closed_run_opens_the_run(cx: &mut TestAppContext) {
+    let (mut h, vcx) = with_a_run(cx, "fold-reveal");
+    h.scroll_to(vcx, 25);
+    assert_eq!(
+        row_height(&h, vcx, "$event-00033"),
+        0.,
+        "a closed run shows its head only"
+    );
+    assert!(row_height(&h, vcx, "$event-00030") > 0.);
+
+    let revealed = h
+        .view
+        .update(vcx, |view, cx| view.reveal("$event-00033", cx));
+    assert!(revealed);
+    h.redraw(vcx);
+    assert!(
+        row_height(&h, vcx, "$event-00033") > 0.,
+        "the target stayed folded"
+    );
+}

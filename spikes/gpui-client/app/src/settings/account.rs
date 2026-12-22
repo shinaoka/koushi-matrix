@@ -23,7 +23,11 @@ use koushi_gpui_bridge::{
 };
 
 use super::{confirm_sign_out, ui, uia};
-use crate::{avatar, i18n::{t, tf}, store::Store};
+use crate::{
+    avatar,
+    i18n::{t, tf},
+    store::Store,
+};
 
 /// Avatars bigger than this are refused before they are read.
 const MAX_AVATAR_BYTES: u64 = 20 * 1024 * 1024;
@@ -143,25 +147,18 @@ impl AccountPage {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let loaded = cx
-                .background_spawn(async move { read_avatar(&path) })
-                .await;
+            let loaded = cx.background_spawn(async move { read_avatar(&path) }).await;
             this.update(cx, |this, cx| match loaded {
                 Some((mime_type, bytes)) => {
-                    ui::send(
-                        &this.store,
-                        cx,
-                        t("settings.profileAvatar"),
-                        |request_id| {
-                            CoreCommand::Account(AccountCommand::SetAvatar {
-                                request_id,
-                                request: SetAvatarRequest {
-                                    mime_type: mime_type.to_owned(),
-                                    bytes,
-                                },
-                            })
-                        },
-                    );
+                    ui::send(&this.store, cx, t("settings.profileAvatar"), |request_id| {
+                        CoreCommand::Account(AccountCommand::SetAvatar {
+                            request_id,
+                            request: SetAvatarRequest {
+                                mime_type: mime_type.to_owned(),
+                                bytes,
+                            },
+                        })
+                    });
                 }
                 None => {
                     this.avatar_error = true;
@@ -242,8 +239,14 @@ impl Render for AccountPage {
             ),
             _ => Default::default(),
         };
-        let saving_name = matches!(state.profile.update, ProfileUpdateState::SettingDisplayName { .. });
-        let saving_avatar = matches!(state.profile.update, ProfileUpdateState::SettingAvatar { .. });
+        let saving_name = matches!(
+            state.profile.update,
+            ProfileUpdateState::SettingDisplayName { .. }
+        );
+        let saving_avatar = matches!(
+            state.profile.update,
+            ProfileUpdateState::SettingAvatar { .. }
+        );
         let unchanged = self.name.read(cx).value().trim() == self.initial_name;
         let shown_name = state
             .profile
@@ -252,49 +255,64 @@ impl Render for AccountPage {
             .clone()
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| user.clone());
-        let picture = avatar::avatar(&self.store, state.profile.own.avatar.as_ref(), &shown_name, 48., cx);
+        let picture = avatar::avatar(
+            &self.store,
+            state.profile.own.avatar.as_ref(),
+            &shown_name,
+            48.,
+            cx,
+        );
 
         let capabilities = state.account_management_capabilities;
         let management = &state.account_management;
         let password_busy = matches!(
             management,
-            AccountManagementState::Working { operation: AccountManagementOperation::ChangePassword, .. }
-                | AccountManagementState::AwaitingUia { operation: AccountManagementOperation::ChangePassword, .. }
+            AccountManagementState::Working {
+                operation: AccountManagementOperation::ChangePassword,
+                ..
+            } | AccountManagementState::AwaitingUia {
+                operation: AccountManagementOperation::ChangePassword,
+                ..
+            }
         );
         let password_status: Option<(SharedString, bool)> = match management {
-            AccountManagementState::Succeeded { operation: AccountManagementOperation::ChangePassword, .. } => {
-                Some((t("settings.passwordChanged"), false))
-            }
-            AccountManagementState::Failed { operation: AccountManagementOperation::ChangePassword, kind, .. } => {
-                Some((uia::failure_text(*kind), true))
-            }
+            AccountManagementState::Succeeded {
+                operation: AccountManagementOperation::ChangePassword,
+                ..
+            } => Some((t("settings.passwordChanged"), false)),
+            AccountManagementState::Failed {
+                operation: AccountManagementOperation::ChangePassword,
+                kind,
+                ..
+            } => Some((uia::failure_text(*kind), true)),
             _ => None,
         };
         let ignored: Vec<String> = state.profile.ignored_user_ids.iter().cloned().collect();
-        let ignoring = matches!(state.profile.ignored_user_update, IgnoredUserUpdateState::Saving { .. });
+        let ignoring = matches!(
+            state.profile.ignored_user_update,
+            IgnoredUserUpdateState::Saving { .. }
+        );
 
         v_flex()
             .gap_5()
             .child(
-                ui::section(t("settings.profile"), cx)
+                crate::ui::section(t("settings.profile"), cx)
                     .gap_3()
                     .child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .child(picture)
-                            .child(
-                                Button::new("avatar-upload")
-                                    .outline()
-                                    .small()
-                                    .label(t("settings.profileUploadAvatar"))
-                                    .loading(saving_avatar)
-                                    .disabled(saving_avatar)
-                                    .on_click(cx.listener(|this, _, window, cx| this.choose_avatar(window, cx))),
-                            ),
+                        h_flex().gap_3().items_center().child(picture).child(
+                            Button::new("avatar-upload")
+                                .outline()
+                                .small()
+                                .label(t("settings.profileUploadAvatar"))
+                                .loading(saving_avatar)
+                                .disabled(saving_avatar)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_avatar(window, cx)
+                                })),
+                        ),
                     )
                     .when(self.avatar_error, |this| {
-                        this.child(ui::problem(t("settings.accountManagementFailed"), cx))
+                        this.child(crate::ui::problem(t("settings.accountManagementFailed"), cx))
                     })
                     .child(
                         h_flex()
@@ -310,22 +328,29 @@ impl Render for AccountPage {
                     ),
             )
             .child(
-                ui::section(t("settings.matrixAccount"), cx)
-                    .child(ui::fact(t("settings.userId"), user, cx))
-                    .child(ui::fact(t("settings.homeserver"), homeserver, cx))
-                    .child(ui::fact(t("settings.device"), device, cx)),
+                crate::ui::section(t("settings.matrixAccount"), cx)
+                    .child(crate::ui::fact(t("settings.userId"), user, cx))
+                    .child(crate::ui::fact(t("settings.homeserver"), homeserver, cx))
+                    .child(crate::ui::fact(t("settings.device"), device, cx)),
             )
             .child(
-                ui::section("Ignored users", cx)
+                crate::ui::section("Ignored users", cx)
                     .when(ignored.is_empty(), |this| {
-                        this.child(ui::muted("No ignored users", cx))
+                        this.child(crate::ui::muted("No ignored users", cx))
                     })
                     .children(ignored.into_iter().enumerate().map(|(index, id)| {
                         let target = id.clone();
                         h_flex()
                             .gap_2()
                             .text_sm()
-                            .child(div().id(("ignored", index)).flex_1().min_w_0().truncate().child(id))
+                            .child(
+                                div()
+                                    .id(("ignored", index))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(id),
+                            )
                             .child(
                                 Button::new(("unignore", index))
                                     .ghost()
@@ -339,45 +364,54 @@ impl Render for AccountPage {
                     })),
             )
             .child(self.uia.clone())
-            .when(capabilities.change_password == CapabilityState::Enabled, |this| {
-                this.child(
-                    ui::section(t("settings.changePassword"), cx)
-                        .gap_2()
-                        .child(Input::new(&self.new_password).disabled(password_busy))
-                        .child(Input::new(&self.confirm_password).disabled(password_busy))
-                        .when_some(self.password_error.clone(), |this, text| {
-                            this.child(ui::problem(text, cx))
-                        })
-                        .when_some(password_status, |this, (text, failed)| {
-                            this.child(if failed { ui::problem(text, cx) } else { ui::muted(text, cx) })
-                        })
-                        .child(
-                            h_flex().child(
-                                Button::new("change-password")
-                                    .label(t("settings.changePassword"))
-                                    .loading(password_busy)
-                                    .disabled(password_busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.change_password(window, cx)
-                                    })),
-                            ),
-                        ),
-                )
-            })
-            .child(
-                ui::section(t("settings.dangerZone"), cx)
-                    .gap_2()
-                    .child(
-                        h_flex().gap_2().flex_wrap()
+            .when(
+                capabilities.change_password == CapabilityState::Enabled,
+                |this| {
+                    this.child(
+                        crate::ui::section(t("settings.changePassword"), cx)
+                            .gap_2()
+                            .child(Input::new(&self.new_password).disabled(password_busy))
+                            .child(Input::new(&self.confirm_password).disabled(password_busy))
+                            .when_some(self.password_error.clone(), |this, text| {
+                                this.child(crate::ui::problem(text, cx))
+                            })
+                            .when_some(password_status, |this, (text, failed)| {
+                                this.child(if failed {
+                                    crate::ui::problem(text, cx)
+                                } else {
+                                    crate::ui::muted(text, cx)
+                                })
+                            })
                             .child(
-                                Button::new("sign-out")
-                                    .danger()
-                                    .label(t("settings.signOut"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        confirm_sign_out(this.store.clone(), window, cx)
-                                    })),
-                            )
-                            .when(capabilities.deactivate_account == CapabilityState::Enabled, |this| {
+                                h_flex().child(
+                                    Button::new("change-password")
+                                        .label(t("settings.changePassword"))
+                                        .loading(password_busy)
+                                        .disabled(password_busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.change_password(window, cx)
+                                        })),
+                                ),
+                            ),
+                    )
+                },
+            )
+            .child(
+                crate::ui::section(t("settings.dangerZone"), cx).gap_2().child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new("sign-out")
+                                .danger()
+                                .label(t("settings.signOut"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    confirm_sign_out(this.store.clone(), window, cx)
+                                })),
+                        )
+                        .when(
+                            capabilities.deactivate_account == CapabilityState::Enabled,
+                            |this| {
                                 this.child(
                                     Button::new("deactivate")
                                         .outline()
@@ -386,8 +420,9 @@ impl Render for AccountPage {
                                             this.open_deactivate(window, cx)
                                         })),
                                 )
-                            }),
-                    ),
+                            },
+                        ),
+                ),
             )
     }
 }
@@ -403,7 +438,12 @@ struct DeactivateDialog {
 }
 
 impl DeactivateDialog {
-    fn new(store: Entity<Store>, user: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        store: Entity<Store>,
+        user: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let password = ui::secret_input(t("settings.deactivateAccountPassword"), window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         Self {
@@ -421,7 +461,10 @@ impl DeactivateDialog {
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
-                .title(tf("settings.deactivateAccountFinalConfirmTitle", &[("userId", &user)]))
+                .title(tf(
+                    "settings.deactivateAccountFinalConfirmTitle",
+                    &[("userId", &user)],
+                ))
                 .description(t("settings.deactivateAccountFinalConfirm"))
                 .ok_text(t("settings.deactivateAccountFinalAction"))
                 .ok_variant(ButtonVariant::Danger)
@@ -457,40 +500,57 @@ impl Render for DeactivateDialog {
         let state = self.store.read(cx).state().clone();
         let working = matches!(
             state.account_management,
-            AccountManagementState::Working { operation: AccountManagementOperation::DeactivateAccount, .. }
+            AccountManagementState::Working {
+                operation: AccountManagementOperation::DeactivateAccount,
+                ..
+            }
         );
         let failed = match &state.account_management {
-            AccountManagementState::Failed { operation: AccountManagementOperation::DeactivateAccount, kind, .. } => {
-                Some(uia::failure_text(*kind))
-            }
+            AccountManagementState::Failed {
+                operation: AccountManagementOperation::DeactivateAccount,
+                kind,
+                ..
+            } => Some(uia::failure_text(*kind)),
             _ => None,
         };
         let empty = self.password.read(cx).value().is_empty();
         let this = cx.entity();
         v_flex()
             .gap_3()
-            .child(ui::fact(t("settings.deactivateAccountTarget"), self.user.clone(), cx))
+            .child(crate::ui::fact(
+                t("settings.deactivateAccountTarget"),
+                self.user.clone(),
+                cx,
+            ))
             .child(div().text_sm().child(t("settings.deactivateAccountIntro")))
-            .children([
-                "settings.deactivateAccountConsequenceDisable",
-                "settings.deactivateAccountConsequenceRooms",
-                "settings.deactivateAccountConsequenceIdentity",
-                "settings.deactivateAccountConsequenceMessages",
-            ]
-            .map(|id| ui::muted(format!("• {}", t(id)), cx)))
+            .children(
+                [
+                    "settings.deactivateAccountConsequenceDisable",
+                    "settings.deactivateAccountConsequenceRooms",
+                    "settings.deactivateAccountConsequenceIdentity",
+                    "settings.deactivateAccountConsequenceMessages",
+                ]
+                .map(|id| crate::ui::muted(format!("• {}", t(id)), cx)),
+            )
             .child(ui::switch_row(
                 "deactivate-erase",
                 t("settings.deactivateAccountDeleteMessages"),
                 Some(t("settings.deactivateAccountDeleteMessagesNotice")),
                 self.erase,
-                move |value, _, cx| this.update(cx, |this, cx| {
-                    this.erase = value;
-                    cx.notify();
-                }),
+                move |value, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.erase = value;
+                        cx.notify();
+                    })
+                },
                 cx,
             ))
-            .child(ui::labelled(t("settings.deactivateAccountPassword"), &self.password, working))
-            .when_some(failed, |this, text| this.child(ui::problem(text, cx)))
+            .child(ui::labelled(
+                t("settings.deactivateAccountPassword"),
+                &self.password,
+                working,
+            ))
+            .when_some(failed, |this, text| this.child(crate::ui::problem(text, cx)))
             .child(
                 h_flex().justify_end().child(
                     Button::new("deactivate-confirm")
@@ -518,8 +578,14 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn a_new_password_needs_two_equal_entries() {
-        assert_eq!(password_problem("", ""), Some("settings.changePasswordLabel"));
-        assert_eq!(password_problem("a", "b"), Some("settings.changePasswordMismatch"));
+        assert_eq!(
+            password_problem("", ""),
+            Some("settings.changePasswordLabel")
+        );
+        assert_eq!(
+            password_problem("a", "b"),
+            Some("settings.changePasswordMismatch")
+        );
         assert_eq!(password_problem("a", "a"), None);
     }
 }

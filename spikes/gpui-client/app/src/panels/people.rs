@@ -17,17 +17,14 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, RoomCommand},
     state::{
-        RoomModerationAction,
         AppState, InviteOperationState, InviteScopeSelection, InviteTargetCandidate,
         InviteTargetCandidateStatus, RoomMemberMembership, RoomMemberRole, RoomMemberSummary,
-        SessionState,
+        RoomModerationAction, SessionState,
     },
 };
 
-use super::{
-    Panel,
-    ui::{error_note, note},
-};
+use super::Panel;
+use crate::ui::{fact, label, list_row, note, problem, section};
 use crate::{
     avatar,
     i18n::{t, tf, tn},
@@ -114,9 +111,8 @@ impl PeoplePanel {
                 room_id: load,
             })
         });
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t("people.searchMembers"))
-        });
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("people.searchMembers")));
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe(&search, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -156,15 +152,14 @@ impl PeoplePanel {
         let (room_id, dm_user) = (self.room_id.clone(), member.user_id.clone());
         let store = self.store.clone();
         let muted = cx.theme().muted_foreground;
-        h_flex()
-            .id(SharedString::from(format!("member-{}", member.user_id)))
-            .h(rems(ROW_HEIGHT))
-            .w_full()
-            .px_3()
-            .gap_3()
-            .items_center()
-            .cursor_pointer()
-            .hover(|this| this.bg(cx.theme().accent))
+        list_row(
+            SharedString::from(format!("member-{}", member.user_id)),
+            false,
+            cx,
+        )
+        .h(rems(ROW_HEIGHT))
+        .px_3()
+        .gap_3()
             .on_click(move |_, _, cx| {
                 super::open(
                     Panel::Member {
@@ -206,7 +201,7 @@ impl PeoplePanel {
                     Button::new(SharedString::from(format!("dm-{dm_user}")))
                         .ghost()
                         .small()
-                        .icon(gpui_kit::component::IconName::ArrowRight)
+                        .icon(gpui_kit::component::Icon::empty().path("icons/message-square.svg"))
                         .tooltip(t("people.sendMessage"))
                         .on_click(move |_, _, cx| {
                             let user_id = dm_user.clone();
@@ -289,21 +284,18 @@ impl Render for PeoplePanel {
                         h_flex()
                             .justify_between()
                             .items_center()
-                            .child(div().text_sm().text_color(muted).child(tn(
-                                "people.memberCount",
-                                total as u64,
-                            )))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(tn("people.memberCount", total as u64)),
+                            )
                             .when(can_invite, |this| {
                                 this.child(
                                     Button::new("people-invite")
                                         .label(t("room.invitePeople"))
                                         .on_click(move |_, window, cx| {
-                                            open_invite(
-                                                store.clone(),
-                                                room_id.clone(),
-                                                window,
-                                                cx,
-                                            )
+                                            open_invite(store.clone(), room_id.clone(), window, cx)
                                         }),
                                 )
                             }),
@@ -510,9 +502,15 @@ impl Render for InviteDialog {
             candidates.extend(workflow.query.candidates.iter().cloned());
         }
         let (pending, failed, done) = match &workflow.operation {
-            InviteOperationState::Pending { room_id, .. } => (*room_id == self.room_id, false, false),
-            InviteOperationState::Failed { room_id, .. } => (false, *room_id == self.room_id, false),
-            InviteOperationState::Completed { room_id, .. } => (false, false, *room_id == self.room_id),
+            InviteOperationState::Pending { room_id, .. } => {
+                (*room_id == self.room_id, false, false)
+            }
+            InviteOperationState::Failed { room_id, .. } => {
+                (false, *room_id == self.room_id, false)
+            }
+            InviteOperationState::Completed { room_id, .. } => {
+                (false, false, *room_id == self.room_id)
+            }
             _ => (false, false, false),
         };
         let selected = workflow.selected_targets.clone();
@@ -571,12 +569,20 @@ impl Render for InviteDialog {
                             .gap_2()
                             .py_1()
                             .items_center()
-                            .child(avatar::avatar(&store, picture.as_ref(), &c.display_label, 28., cx))
+                            .child(avatar::avatar(
+                                &store,
+                                picture.as_ref(),
+                                &c.display_label,
+                                28.,
+                                cx,
+                            ))
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().truncate().text_sm().child(c.display_label.clone()))
+                                    .child(
+                                        div().truncate().text_sm().child(c.display_label.clone()),
+                                    )
                                     .child(
                                         div()
                                             .truncate()
@@ -603,7 +609,7 @@ impl Render for InviteDialog {
                 this.child(note(t("dialog.inviteNoResults"), cx))
             })
             .when(failed, |this| {
-                this.child(error_note(t("room.operationFailed"), cx))
+                this.child(problem(t("room.operationFailed"), cx))
             })
             .when(done, |this| {
                 this.child(div().text_sm().text_color(muted).child(t("action.done")))
@@ -620,7 +626,11 @@ impl Render for InviteDialog {
                     .child(
                         Button::new("invite-send")
                             .primary()
-                            .label(t(if pending { "action.sending" } else { "action.invite" }))
+                            .label(t(if pending {
+                                "action.sending"
+                            } else {
+                                "action.invite"
+                            }))
                             .disabled(selected.is_empty() || pending)
                             .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                     ),

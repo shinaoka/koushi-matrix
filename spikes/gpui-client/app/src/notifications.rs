@@ -16,8 +16,8 @@ use gpui_kit::*;
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, CoreEvent, NativeAttentionEvent},
     state::{
-        AppState, NativeAttentionCapability, NativeAttentionDispatchId, NativeAttentionSoundOutcome,
-        NativeNotificationPayload,
+        AppState, NativeAttentionCapability, NativeAttentionDispatchId,
+        NativeAttentionSoundOutcome, NativeNotificationPayload,
     },
 };
 
@@ -37,12 +37,19 @@ pub(crate) fn badge_count(state: &AppState) -> u64 {
 
 /// The banner to show for a state, if its alert is new: `seen` is the alert
 /// identity already handled.
-pub(crate) fn fresh_banner(state: &AppState, seen: Option<u64>) -> Option<(u64, NativeNotificationPayload)> {
+pub(crate) fn fresh_banner(
+    state: &AppState,
+    seen: Option<u64>,
+) -> Option<(u64, NativeNotificationPayload)> {
     let alert = state.native_attention.summary.alert_id?;
     if Some(alert) == seen || !state.settings.values.notifications.desktop_notifications {
         return None;
     }
-    state.native_attention.notification.clone().map(|payload| (alert, payload))
+    state
+        .native_attention
+        .notification
+        .clone()
+        .map(|payload| (alert, payload))
 }
 
 /// `Some(alert)` when a new alert should also make a sound.
@@ -52,7 +59,8 @@ pub(crate) fn fresh_sound(state: &AppState, seen: Option<u64>) -> Option<u64> {
     (Some(alert) != seen
         && notifications.sound
         && state.native_attention.summary.candidate.is_some()
-        && state.native_attention.summary.capabilities.sound != NativeAttentionCapability::Unavailable)
+        && state.native_attention.summary.capabilities.sound
+            != NativeAttentionCapability::Unavailable)
         .then_some(alert)
 }
 
@@ -77,15 +85,21 @@ pub fn init(store: Entity<Store>, window: &mut Window, cx: &mut App) {
         let observe = cx.observe_in(&store, window, |this: &mut Attention, _, window, cx| {
             this.state_changed(window, cx)
         });
-        let events = cx.subscribe_in(&store, window, |this: &mut Attention, _, event: &StoreEvent, window, cx| {
-            if let StoreEvent::Core(CoreEvent::NativeAttention(NativeAttentionEvent::DispatchAdmission {
-                dispatch_id,
-                accepted,
-            })) = event
-            {
-                this.admitted(*dispatch_id, *accepted, window, cx);
-            }
-        });
+        let events = cx.subscribe_in(
+            &store,
+            window,
+            |this: &mut Attention, _, event: &StoreEvent, window, cx| {
+                if let StoreEvent::Core(CoreEvent::NativeAttention(
+                    NativeAttentionEvent::DispatchAdmission {
+                        dispatch_id,
+                        accepted,
+                    },
+                )) = event
+                {
+                    this.admitted(*dispatch_id, *accepted, window, cx);
+                }
+            },
+        );
         let focus = cx.observe_window_activation(window, |this: &mut Attention, window, cx| {
             this.report_focus(window.is_window_active(), cx)
         });
@@ -144,16 +158,26 @@ impl Attention {
         let mut minted = None;
         self.store.update(cx, |store, _| {
             store.bridge().send(|request_id| {
-                let id = NativeAttentionDispatchId::new(request_id.connection_id.0, request_id.sequence);
+                let id =
+                    NativeAttentionDispatchId::new(request_id.connection_id.0, request_id.sequence);
                 minted = Some(id);
-                CoreCommand::App(AppCommand::StartNativeAttentionDispatch { request_id, dispatch_id: id })
+                CoreCommand::App(AppCommand::StartNativeAttentionDispatch {
+                    request_id,
+                    dispatch_id: id,
+                })
             });
         });
         self.dispatching = minted;
     }
 
     /// Core admitted (or refused) the sound it was asked about.
-    fn admitted(&mut self, id: NativeAttentionDispatchId, accepted: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn admitted(
+        &mut self,
+        id: NativeAttentionDispatchId,
+        accepted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.dispatching != Some(id) {
             return;
         }
@@ -219,7 +243,8 @@ mod platform {
         std::thread::spawn(move || {
             let mut options = mac_notification_sys::Notification::new();
             options.wait_for_click(true);
-            let response = mac_notification_sys::send_notification(&title, None, &body, Some(&options));
+            let response =
+                mac_notification_sys::send_notification(&title, None, &body, Some(&options));
             done(matches!(
                 response,
                 Ok(mac_notification_sys::NotificationResponse::Click)

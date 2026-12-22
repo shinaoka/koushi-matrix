@@ -113,6 +113,8 @@ impl KoushiApp {
                 cx.stop_propagation();
             }
         });
+        crate::verification::init(store.clone(), window, cx);
+        crate::notifications::init(store.clone(), window, cx);
         let subscriptions = vec![
             keys,
             cx.observe_in(&store, window, |this, _, window, cx| {

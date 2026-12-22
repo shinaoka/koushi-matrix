@@ -135,7 +135,11 @@ impl Env {
 
     pub fn toggle_pin(&self, event_id: &str, pinned: bool, cx: &mut App) {
         let (room_id, event_id) = (self.room_id(), event_id.to_owned());
-        let action = if pinned { "unpin the message" } else { "pin the message" };
+        let action = if pinned {
+            "unpin the message"
+        } else {
+            "pin the message"
+        };
         self.dispatch(action, cx, move |request_id| {
             CoreCommand::Room(if pinned {
                 RoomCommand::UnpinEvent {
@@ -155,7 +159,11 @@ impl Env {
 
     pub fn toggle_saved(&self, event_id: &str, saved: bool, cx: &mut App) {
         let (room_id, event_id) = (self.room_id(), event_id.to_owned());
-        let action = if saved { "remove the message from saved" } else { "save the message" };
+        let action = if saved {
+            "remove the message from saved"
+        } else {
+            "save the message"
+        };
         self.dispatch(action, cx, move |request_id| {
             CoreCommand::Account(AccountCommand::SavedMessages {
                 request_id,
@@ -181,7 +189,13 @@ impl Env {
     }
 }
 
-fn dialog<V: Render + 'static>(title: SharedString, width: f32, view: Entity<V>, window: &mut Window, cx: &mut App) {
+fn dialog<V: Render + 'static>(
+    title: SharedString,
+    width: f32,
+    view: Entity<V>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .title(title.clone())
@@ -225,16 +239,20 @@ impl ForwardDialog {
 
     fn send(&self, destination: String, window: &mut Window, cx: &mut App) {
         let (key, source_event_id) = (self.env.key.clone(), self.event_id.clone());
-        let transaction_id = format!("koushi-gpui-fwd-{:x}", jiff::Timestamp::now().as_nanosecond());
-        self.env.dispatch("forward the message", cx, move |request_id| {
-            CoreCommand::Timeline(TimelineCommand::ForwardMessage {
-                request_id,
-                key,
-                source_event_id,
-                destination_room_id: destination,
-                transaction_id,
-            })
-        });
+        let transaction_id = format!(
+            "koushi-gpui-fwd-{:x}",
+            jiff::Timestamp::now().as_nanosecond()
+        );
+        self.env
+            .dispatch("forward the message", cx, move |request_id| {
+                CoreCommand::Timeline(TimelineCommand::ForwardMessage {
+                    request_id,
+                    key,
+                    source_event_id,
+                    destination_room_id: destination,
+                    transaction_id,
+                })
+            });
         window.close_dialog(cx);
     }
 }
@@ -309,16 +327,19 @@ struct ReportDialog {
 
 impl ReportDialog {
     fn new(env: Env, event_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let reason = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t("dialog.reportReasonPlaceholder"))
-        });
-        let enter = cx.subscribe_in(&reason, window, |this, input, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event
-                && !input.update(cx, |input, _| input.is_composing())
-            {
-                this.submit(window, cx);
-            }
-        });
+        let reason = cx
+            .new(|cx| InputState::new(window, cx).placeholder(t("dialog.reportReasonPlaceholder")));
+        let enter = cx.subscribe_in(
+            &reason,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event
+                    && !input.update(cx, |input, _| input.is_composing())
+                {
+                    this.submit(window, cx);
+                }
+            },
+        );
         Self {
             env,
             event_id,
@@ -331,14 +352,15 @@ impl ReportDialog {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reason = self.reason.read(cx).value().trim().to_owned();
         let (room_id, event_id) = (self.env.room_id(), self.event_id.clone());
-        self.env.dispatch("report the message", cx, move |request_id| {
-            CoreCommand::Room(RoomCommand::ReportContent {
-                request_id,
-                room_id,
-                event_id,
-                reason: (!reason.is_empty()).then_some(reason),
-            })
-        });
+        self.env
+            .dispatch("report the message", cx, move |request_id| {
+                CoreCommand::Room(RoomCommand::ReportContent {
+                    request_id,
+                    room_id,
+                    event_id,
+                    reason: (!reason.is_empty()).then_some(reason),
+                })
+            });
         window.close_dialog(cx);
     }
 }
@@ -411,8 +433,9 @@ impl SourceDialog {
                 })
             })
         });
-        let subscription = cx.subscribe(&env.store, move |this: &mut Self, _, event, cx| {
-            match event {
+        let subscription = cx.subscribe(
+            &env.store,
+            move |this: &mut Self, _, event, cx| match event {
                 StoreEvent::Timeline(TimelineEvent::MessageSourceLoaded {
                     request_id,
                     source,
@@ -426,8 +449,8 @@ impl SourceDialog {
                     cx.notify();
                 }
                 _ => {}
-            }
-        });
+            },
+        );
         Self {
             state: SourceState::Loading,
             _subscription: subscription,
@@ -435,12 +458,16 @@ impl SourceDialog {
     }
 }
 
-fn copy_button(id: &'static str, label: SharedString, text: String) -> Button {
-    Button::new(id)
-        .xsmall()
-        .outline()
-        .label(label)
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+fn copy_button(id: &'static str, label: SharedString, text: String) -> impl IntoElement {
+    h_flex().child(
+        Button::new(id)
+            .xsmall()
+            .outline()
+            .label(label)
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+            }),
+    )
 }
 
 impl Render for SourceDialog {
@@ -523,7 +550,10 @@ impl Render for SourceDialog {
         v_flex().w_full().min_w_0().gap_3().child(body).child(
             h_flex().justify_end().child(
                 Button::new("source-close")
-                    .label(tf("action.close", &[("title", &t("timeline.messageSource"))]))
+                    .label(tf(
+                        "action.close",
+                        &[("title", &t("timeline.messageSource"))],
+                    ))
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             ),
         )
@@ -545,7 +575,10 @@ mod tests {
                 "can_permalink": true, "can_view_source": true,
                 "permalink": "https://matrix.to/#/!r:x/$e" },
         });
-        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         serde_json::from_value(value).unwrap()
     }
 

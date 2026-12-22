@@ -231,7 +231,9 @@ impl Render for PollDialog {
                             .icon(IconName::Plus)
                             .label(t("poll.addOption"))
                             .disabled(!can_add)
-                            .on_click(cx.listener(|this, _, window, cx| this.add_option(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_option(window, cx)),
+                            ),
                     ),
             )
             .child(

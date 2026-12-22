@@ -23,7 +23,8 @@ use koushi_gpui_bridge::{
     },
 };
 
-use super::ui::{error_note, format_size, format_time, jump, note};
+use super::ui::jump;
+use crate::ui::{fact, label, list_row, note, problem, section};
 use crate::{
     i18n::t,
     media::{MediaCache, MediaState, SaveState, Variant},
@@ -33,7 +34,7 @@ use crate::{
 
 /// Rows shown at first, and added by each "Load more".
 const PAGE: usize = 40;
-const ROW_HEIGHT: f32 = 4.;
+const ROW_HEIGHT: f32 = 4.5;
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
 const KINDS: [(AttachmentKind, &str); 5] = [
@@ -140,11 +141,12 @@ impl FilesPanel {
     fn row(&self, item: &AttachmentResult, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
-        let has_picture = item.thumbnail_mxc.is_some()
-            && matches!(
-                item.kind,
-                AttachmentKind::Image | AttachmentKind::Sticker | AttachmentKind::Video
-            );
+        // A missing thumbnail falls back to the original in the cache.
+        let has_picture = match item.kind {
+            AttachmentKind::Image | AttachmentKind::Sticker => true,
+            AttachmentKind::Video => item.thumbnail_mxc.is_some(),
+            _ => false,
+        };
         let picture = if has_picture {
             match self.media.update(cx, |media, cx| {
                 media.get(&item.room_id, &item.event_id, Variant::Thumbnail, cx)
@@ -174,8 +176,7 @@ impl FilesPanel {
             item.sender_label
                 .clone()
                 .unwrap_or_else(|| item.sender.clone()),
-            item.size.map(format_size).unwrap_or_default(),
-            format_time(item.timestamp_ms),
+            item.size.map(crate::format::size).unwrap_or_default(),
         ]
         .into_iter()
         .filter(|part| !part.is_empty())
@@ -193,72 +194,76 @@ impl FilesPanel {
             item.event_id.clone(),
             item.filename.clone(),
         );
-        h_flex()
-            .id(SharedString::from(format!("file-{}", item.event_id)))
-            .h(rems(ROW_HEIGHT))
-            .w_full()
-            .px_3()
-            .gap_3()
-            .items_center()
-            .cursor_pointer()
-            .hover(|this| this.bg(theme.accent))
-            .on_click(move |_, window, cx| {
-                jump(
-                    &store,
-                    room.clone(),
-                    event.clone(),
-                    EventNavigationSource::Search,
-                    window,
-                    cx,
-                )
-            })
-            .child(
-                div()
-                    .size(rems(3.))
-                    .flex_none()
-                    .rounded_md()
-                    .overflow_hidden()
-                    .bg(theme.muted)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(picture),
+        list_row(
+            SharedString::from(format!("file-{}", item.event_id)),
+            false,
+            cx,
+        )
+        .h(rems(ROW_HEIGHT))
+        .px_3()
+        .gap_3()
+        .on_click(move |_, window, cx| {
+            jump(
+                &store,
+                room.clone(),
+                event.clone(),
+                EventNavigationSource::Search,
+                window,
+                cx,
             )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_sm().truncate().child(item.filename.clone()))
-                    .child(div().text_xs().text_color(muted).truncate().child(meta)),
-            )
-            .child(
-                Button::new(SharedString::from(format!("file-save-{}", item.event_id)))
-                    .small()
-                    .ghost()
-                    .icon(Icon::empty().path("icons/download.svg"))
-                    .tooltip(match save {
-                        Some(SaveState::Saving) => t("action.sending"),
-                        Some(SaveState::Saved) => t("settings.propertySaved"),
-                        _ => t("settings.propertySave"),
+        })
+        .child(
+            div()
+                .size(rems(3.))
+                .flex_none()
+                .rounded_md()
+                .overflow_hidden()
+                .bg(theme.muted)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(picture),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_sm().truncate().child(item.filename.clone()))
+                .child(div().text_xs().text_color(muted).truncate().child(meta))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .truncate()
+                        .child(crate::format::moment(item.timestamp_ms)),
+                ),
+        )
+        .child(
+            Button::new(SharedString::from(format!("file-save-{}", item.event_id)))
+                .small()
+                .ghost()
+                .icon(Icon::empty().path("icons/download.svg"))
+                .tooltip(match save {
+                    Some(SaveState::Saving) => t("action.sending"),
+                    Some(SaveState::Saved) => t("settings.propertySaved"),
+                    _ => t("settings.propertySave"),
+                })
+                .selected(save == Some(SaveState::Saved))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    media.update(cx, |media, cx| {
+                        media.save(&save_room, &save_event, &name, cx)
                     })
-                    .selected(save == Some(SaveState::Saved))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        media.update(cx, |media, cx| {
-                            media.save(&save_room, &save_event, &name, cx)
-                        })
-                    }),
-            )
-            .into_any_element()
+                }),
+        )
+        .into_any_element()
     }
 }
 
 impl Render for FilesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.store.read(cx).state().clone();
-        let mine = |scope: &AttachmentScope| {
-            matches!(scope, AttachmentScope::Room { room_id } if *room_id == self.room_id)
-        };
+        let mine = |scope: &AttachmentScope| matches!(scope, AttachmentScope::Room { room_id } if *room_id == self.room_id);
         let total = match &state.files_view {
             FilesViewState::Open { scope, items, .. } if mine(scope) => Some(items.len()),
             _ => None,
@@ -313,7 +318,7 @@ impl Render for FilesPanel {
             .min_w_0()
             .child(controls)
             .child(if failed {
-                error_note(t("files.error"), cx).p_3().into_any_element()
+                problem(t("files.error"), cx).p_3().into_any_element()
             } else if total.is_none() {
                 note(t("files.loading"), cx).into_any_element()
             } else if total == Some(0) {
@@ -344,7 +349,7 @@ impl Render for FilesPanel {
                         this.child(
                             div().p_2().child(
                                 Button::new("files-more")
-                                    .label(t("activity.loadMore"))
+                                    .label(SharedString::from("Load more"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.shown += PAGE;
                                         cx.notify();

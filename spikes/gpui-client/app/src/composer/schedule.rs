@@ -18,9 +18,7 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand},
-    state::{
-        ComposerDocument, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem,
-    },
+    state::{ComposerDocument, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem},
 };
 
 use crate::{
@@ -37,15 +35,17 @@ pub const DEFAULT_DELAY_MS: u64 = 10 * 60 * 1000;
 /// since the Unix epoch.
 pub fn parse_local(text: &str) -> Option<u64> {
     let text = text.trim().replacen(' ', "T", 1);
+    // A date alone would silently become midnight: a time must be typed.
+    if !text.contains('T') {
+        return None;
+    }
     let text = if text.len() == 16 {
         format!("{text}:00")
     } else {
         text
     };
     let local: jiff::civil::DateTime = text.parse().ok()?;
-    let zoned = local
-        .to_zoned_datetime(jiff::tz::TimeZone::system())
-        .ok()?;
+    let zoned = local.to_zoned_datetime(jiff::tz::TimeZone::system()).ok()?;
     u64::try_from(zoned.timestamp().as_millisecond()).ok()
 }
 
@@ -165,7 +165,8 @@ impl TimeDialog {
 
     fn shift(&mut self, minutes: i64, window: &mut Window, cx: &mut Context<Self>) {
         let next = shifted(&self.value(cx), minutes);
-        self.time.update(cx, |input, cx| input.set_value(next, window, cx));
+        self.time
+            .update(cx, |input, cx| input.set_value(next, window, cx));
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -184,12 +185,12 @@ impl Render for TimeDialog {
             self.time.update(cx, |i, cx| i.focus(window, cx));
         }
         let valid = chosen_time(&self.value(cx), now_ms()).is_some();
-        let shift = |id: &'static str, label: SharedString, minutes: i64, cx: &mut Context<Self>| {
-            Button::new(id)
-                .small()
-                .label(label)
-                .on_click(cx.listener(move |this, _, window, cx| this.shift(minutes, window, cx)))
-        };
+        let shift =
+            |id: &'static str, label: SharedString, minutes: i64, cx: &mut Context<Self>| {
+                Button::new(id).small().label(label).on_click(
+                    cx.listener(move |this, _, window, cx| this.shift(minutes, window, cx)),
+                )
+            };
         let notice = capability_notice(&self.capability);
         v_flex()
             .w_full()
@@ -210,7 +211,12 @@ impl Render for TimeDialog {
                 h_flex()
                     .gap_1()
                     .flex_wrap()
-                    .child(shift("earlier-hour", t("scheduled.timeEarlierHour"), -60, cx))
+                    .child(shift(
+                        "earlier-hour",
+                        t("scheduled.timeEarlierHour"),
+                        -60,
+                        cx,
+                    ))
                     .child(shift(
                         "earlier-ten",
                         t("scheduled.timeEarlierTenMinutes"),
@@ -254,7 +260,10 @@ impl Render for TimeDialog {
 }
 
 /// The scheduled messages of `room_id`, newest last, as Core lists them.
-pub fn items_for_room(state: &koushi_gpui_bridge::state::AppState, room_id: &str) -> Vec<ScheduledSendItem> {
+pub fn items_for_room(
+    state: &koushi_gpui_bridge::state::AppState,
+    room_id: &str,
+) -> Vec<ScheduledSendItem> {
     state.scheduled_sends.items_for_room(room_id)
 }
 
@@ -286,16 +295,27 @@ impl ScheduledList {
     }
 
     fn cancel(&mut self, scheduled_id: String, cx: &mut Context<Self>) {
-        dispatch(&self.store, cx, "cancel the scheduled message", |request_id| {
-            CoreCommand::App(AppCommand::CancelScheduledSend {
-                request_id,
-                scheduled_id,
-            })
-        });
+        dispatch(
+            &self.store,
+            cx,
+            "cancel the scheduled message",
+            |request_id| {
+                CoreCommand::App(AppCommand::CancelScheduledSend {
+                    request_id,
+                    scheduled_id,
+                })
+            },
+        );
     }
 
     fn reschedule(&mut self, item: ScheduledSendItem, window: &mut Window, cx: &mut Context<Self>) {
-        let capability = self.store.read(cx).state().scheduled_sends.capability.clone();
+        let capability = self
+            .store
+            .read(cx)
+            .state()
+            .scheduled_sends
+            .capability
+            .clone();
         let store = self.store.clone();
         let document: ComposerDocument = item.composer_document();
         let scheduled_id = item.scheduled_id.clone();
@@ -345,33 +365,24 @@ impl Render for ScheduledList {
                 .rounded_md()
                 .border_1()
                 .border_color(theme.border)
-                .child(
-                    div()
-                        .text_sm()
-                        .line_clamp(3)
-                        .child(body),
-                )
+                .child(div().text_sm().line_clamp(3).child(body))
                 .child(
                     h_flex()
                         .gap_2()
                         .items_center()
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .truncate()
-                                .child(format!(
-                                    "{} · {}{}",
-                                    format_local(item.send_at_ms),
-                                    delivery_label(&item.handle),
-                                    if item.thread_root_event_id.is_some() {
-                                        format!(" · {}", t("scheduled.threadReply"))
-                                    } else {
-                                        String::new()
-                                    }
-                                )),
+                            crate::ui::label(format!(
+                                "{} · {}{}",
+                                crate::format::moment(item.send_at_ms),
+                                delivery_label(&item.handle),
+                                if item.thread_root_event_id.is_some() {
+                                    format!(" · {}", t("scheduled.threadReply"))
+                                } else {
+                                    String::new()
+                                }
+                            ))
+                            .text_xs()
+                            .text_color(theme.muted_foreground),
                         )
                         .child(
                             Button::new(("scheduled-edit", index))
@@ -391,9 +402,9 @@ impl Render for ScheduledList {
                                 .icon(IconName::Delete)
                                 .disabled(busy)
                                 .tooltip(t("scheduled.cancel"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.cancel(id.clone(), cx)
-                                })),
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.cancel(id.clone(), cx)),
+                                ),
                         ),
                 )
         });

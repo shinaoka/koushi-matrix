@@ -27,7 +27,13 @@ use koushi_gpui_bridge::protocol::{
     TimelineMessageKind, TimelineSendFailureReason, TimelineSendState,
 };
 
-use crate::{avatar, i18n::{t, tf}, media::MediaCache, store::Store, timeline_view::TimelineView};
+use crate::{
+    avatar,
+    i18n::{t, tf},
+    media::MediaCache,
+    store::Store,
+    timeline_view::TimelineView,
+};
 
 /// Messages from one sender this close together share a header.
 const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
@@ -231,110 +237,6 @@ pub fn is_folded(item: &TimelineItem, group_open: bool) -> bool {
     !group_open && notice_group(item).is_some_and(|g| g.position > 0)
 }
 
-fn local_zoned(ms: u64) -> Option<jiff::ZonedDateTime> {
-    jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?)
-        .ok()
-        .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()))
-}
-
-fn clock(ms: Option<u64>) -> String {
-    ms.and_then(local_zoned)
-        .map(|t| t.strftime("%H:%M").to_string())
-        .unwrap_or_default()
-}
-
-const WEEKDAYS_JA: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
-const WEEKDAYS_ZH_HANS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
-const WEEKDAYS_ZH_HANT: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
-const WEEKDAYS_EN: [&str; 7] = [
-    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
-];
-const MONTHS_EN: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
-];
-const WEEKDAYS_KO: [&str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
-
-/// The date separator text for `date`, in the language `tag`.
-fn format_day(date: jiff::civil::Date, today: jiff::civil::Date, tag: &str) -> String {
-    if date == today {
-        return t("timeline.timestampToday").to_string();
-    }
-    if today.yesterday().ok() == Some(date) {
-        return t("timeline.timestampYesterday").to_string();
-    }
-    let this_year = date.year() == today.year();
-    let weekday = usize::try_from(date.weekday().to_sunday_zero_offset()).unwrap_or(0) % 7;
-    let (y, m, d) = (date.year(), date.month(), date.day());
-    match tag {
-        "ja" => {
-            let w = WEEKDAYS_JA[weekday];
-            if this_year {
-                format!("{m}月{d}日（{w}）")
-            } else {
-                format!("{y}年{m}月{d}日（{w}）")
-            }
-        }
-        "zh-Hans" | "zh-Hant" => {
-            let w = if tag == "zh-Hans" {
-                WEEKDAYS_ZH_HANS[weekday]
-            } else {
-                WEEKDAYS_ZH_HANT[weekday]
-            };
-            if this_year {
-                format!("{m}月{d}日 星期{w}")
-            } else {
-                format!("{y}年{m}月{d}日")
-            }
-        }
-        "ko" => {
-            let w = WEEKDAYS_KO[weekday];
-            if this_year {
-                format!("{m}월 {d}일 {w}요일")
-            } else {
-                format!("{y}년 {m}월 {d}일")
-            }
-        }
-        _ => {
-            let w = WEEKDAYS_EN[weekday];
-            let month = MONTHS_EN[usize::from(m.unsigned_abs()).saturating_sub(1) % 12];
-            if this_year {
-                format!("{w}, {month} {d}")
-            } else {
-                format!("{month} {d}, {y}")
-            }
-        }
-    }
-}
-
-fn day_label(ms: Option<u64>) -> String {
-    let Some(day) = ms.and_then(local_zoned) else {
-        return String::new();
-    };
-    format_day(
-        day.date(),
-        jiff::ZonedDateTime::now().date(),
-        crate::i18n::language_tag(),
-    )
-}
-
-#[cfg(test)]
-mod day_tests {
-    use super::format_day;
-    use jiff::civil::date;
-
-    #[core::prelude::v1::test]
-    fn dates_follow_the_language() {
-        let today = date(2026, 12, 22);
-        let day = date(2026, 12, 1); // a Tuesday
-        assert_eq!(format_day(day, today, "ja"), "12月1日（火）");
-        assert_eq!(format_day(day, today, "ko"), "12월 1일 화요일");
-        assert_eq!(format_day(day, today, "zh-Hans"), "12月1日 星期二");
-        assert_eq!(format_day(date(2025, 3, 4), today, "ja"), "2025年3月4日（火）");
-        assert_eq!(format_day(date(2025, 3, 4), today, "ko"), "2025년 3월 4일");
-    }
-}
-
 fn continues(previous: &TimelineItem, item: &TimelineItem) -> bool {
     !previous.is_hidden
         && !matches!(previous.id, TimelineItemId::Synthetic { .. })
@@ -379,9 +281,15 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
     let id = item_id(item);
     if let TimelineItemId::Synthetic { synthetic_id } = &item.id {
         return if synthetic_id.starts_with("date-divider") {
-            divider(day_label(item.timestamp_ms), cx.theme().border, cx)
-                .id(SharedString::from(id))
-                .into_any_element()
+            divider(
+                item.timestamp_ms
+                    .map(crate::format::day)
+                    .unwrap_or_default(),
+                cx.theme().border,
+                cx,
+            )
+            .id(SharedString::from(id))
+            .into_any_element()
         } else {
             Empty.into_any_element()
         };
@@ -393,8 +301,12 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
         media: props.media.clone(),
     };
     let unread = props.unread_divider.then(|| {
-        divider(t("timeline.unreadMarker").to_string(), cx.theme().danger, cx)
-            .id(SharedString::from(format!("{id}:unread")))
+        divider(
+            t("timeline.unreadMarker").to_string(),
+            cx.theme().danger,
+            cx,
+        )
+        .id(SharedString::from(format!("{id}:unread")))
     });
     let row = if is_state_notice(item) {
         notice_row(item, &id, props.highlighted, props.group_open, &env, cx)
@@ -430,11 +342,18 @@ fn notice_row(
     let time = group
         .as_ref()
         .filter(|_| group_open)
-        .map(|_| clock(item.timestamp_ms))
+        .map(|_| {
+            item.timestamp_ms
+                .map(crate::format::clock)
+                .unwrap_or_default()
+        })
         .filter(|t| !t.is_empty());
     let toggle = group.filter(|g| g.position == 0).map(|g| {
         let (view, group_id) = (env.view.clone(), g.id.to_owned());
-        let label = tf("timeline.noticeGroupToggle", &[("count", &g.count.to_string())]);
+        let label = tf(
+            "timeline.noticeGroupToggle",
+            &[("count", &g.count.to_string())],
+        );
         Button::new(SharedString::from(format!("{id}:group")))
             .xsmall()
             .ghost()
@@ -539,7 +458,10 @@ fn reaction_tip(group: &ReactionGroup) -> String {
     let more = (group.count as usize).saturating_sub(names.len());
     let mut tip = names.join(", ");
     if more > 0 {
-        let more = tf("timeline.reactionSenderOverflow", &[("count", &more.to_string())]);
+        let more = tf(
+            "timeline.reactionSenderOverflow",
+            &[("count", &more.to_string())],
+        );
         if tip.is_empty() {
             tip = more.to_string();
         } else {
@@ -549,12 +471,7 @@ fn reaction_tip(group: &ReactionGroup) -> String {
     tip
 }
 
-fn reactions_view(
-    item: &TimelineItem,
-    id: &str,
-    env: &Env,
-    cx: &mut App,
-) -> Option<AnyElement> {
+fn reactions_view(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<AnyElement> {
     if item.reactions.is_empty() {
         return None;
     }
@@ -569,7 +486,10 @@ fn reactions_view(
             } else {
                 Some(SharedString::from(format!(
                     "{}\n{tip}",
-                    tf("timeline.reactionSenders", &[("key", &display_key(&group.key))])
+                    tf(
+                        "timeline.reactionSenders",
+                        &[("key", &display_key(&group.key))]
+                    )
                 )))
             };
             let (env, item, emoji) = (env.clone(), item.clone(), group.key.clone());
@@ -580,7 +500,11 @@ fn reactions_view(
                         .size(px(16.))
                         .object_fit(ObjectFit::Contain)
                         .into_any_element(),
-                    None => div().size(px(16.)).rounded_sm().bg(theme.muted).into_any_element(),
+                    None => div()
+                        .size(px(16.))
+                        .rounded_sm()
+                        .bg(theme.muted)
+                        .into_any_element(),
                 }
             } else {
                 div().child(group.key.clone()).into_any_element()
@@ -598,8 +522,14 @@ fn reactions_view(
                 .border_1()
                 .text_xs()
                 .cursor_pointer()
-                .border_color(if group.reacted_by_me { theme.primary } else { theme.border })
-                .when(group.reacted_by_me, |this| this.bg(theme.primary.opacity(0.18)))
+                .border_color(if group.reacted_by_me {
+                    theme.primary
+                } else {
+                    theme.border
+                })
+                .when(group.reacted_by_me, |this| {
+                    this.bg(theme.primary.opacity(0.18))
+                })
                 .hover(|s| s.bg(theme.muted))
                 .child(glyph)
                 .child(group.count.to_string())
@@ -657,7 +587,9 @@ fn receipts_view(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Opti
         .iter()
         .map(|r| r.display_name.clone().unwrap_or_else(|| r.user_id.clone()))
         .collect();
-    let hidden = summary.total_count.saturating_sub(MAX_RECEIPT_AVATARS as u64);
+    let hidden = summary
+        .total_count
+        .saturating_sub(MAX_RECEIPT_AVATARS as u64);
     let mut tip = tf(
         "timeline.readBy",
         &[("count", &summary.total_count.to_string())],
@@ -683,7 +615,13 @@ fn receipts_view(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Opti
                 .rounded_full()
                 .border_1()
                 .border_color(theme.background)
-                .child(avatar::avatar(&env.store, reader.avatar.as_ref(), &name, 16., cx))
+                .child(avatar::avatar(
+                    &env.store,
+                    reader.avatar.as_ref(),
+                    &name,
+                    16.,
+                    cx,
+                ))
                 .into_any_element()
         })
         .collect();
@@ -720,7 +658,11 @@ fn thread_chip(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<Any
         // An anchored timeline knows the thread but not its size.
         0 => t("threads.open").to_string(),
         1 => t("timeline.threadReplyCountOne").to_string(),
-        count => tf("timeline.threadReplyCountMany", &[("count", &count.to_string())]).to_string(),
+        count => tf(
+            "timeline.threadReplyCountMany",
+            &[("count", &count.to_string())],
+        )
+        .to_string(),
     };
     let latest = match (&summary.latest_sender_label, &summary.latest_body_preview) {
         (Some(name), Some(text)) => Some(format!("{name}: {text}")),
@@ -839,6 +781,8 @@ fn body_view(
         String::new()
     };
     let caption = match (&item.media, &item.formatted, &item.body) {
+        // A poll's body is the plain-text fallback of what is drawn.
+        _ if item.poll.is_some() => None,
         (Some(media), None, Some(body)) if *body == media.filename => None,
         (Some(_), None, None) => None,
         _ => Some(()),
@@ -1099,7 +1043,13 @@ fn message_row(
             .justify_end()
             .text_size(px(10.))
             .text_color(theme.muted_foreground)
-            .when(hovered, |this| this.child(clock(item.timestamp_ms)))
+            .when(hovered, |this| {
+                this.child(
+                    item.timestamp_ms
+                        .map(crate::format::clock)
+                        .unwrap_or_default(),
+                )
+            })
     } else {
         let picture = item.sender_avatar.clone().or_else(|| {
             let state = env.store.read(cx).state();
@@ -1135,7 +1085,11 @@ fn message_row(
                         .flex_none()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(clock(item.timestamp_ms)),
+                        .child(
+                            item.timestamp_ms
+                                .map(crate::format::clock)
+                                .unwrap_or_default(),
+                        ),
                 ),
         );
     }

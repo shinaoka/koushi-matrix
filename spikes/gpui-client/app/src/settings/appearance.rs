@@ -19,7 +19,10 @@ use koushi_gpui_bridge::state::{
 };
 
 use super::{apply_theme, ui, zoom_in, zoom_out, zoom_reset};
-use crate::{i18n::{t, tf}, store::Store};
+use crate::{
+    i18n::{t, tf},
+    store::Store,
+};
 
 const THEMES: [(ThemePreference, &str); 3] = [
     (ThemePreference::System, "settings.themeSystem"),
@@ -91,8 +94,20 @@ impl AppearancePage {
         );
     }
 
-    fn set_theme(&mut self, preference: ThemePreference, window: &mut Window, cx: &mut Context<Self>) {
-        let density = self.store.read(cx).state().settings.values.appearance.density;
+    fn set_theme(
+        &mut self,
+        preference: ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let density = self
+            .store
+            .read(cx)
+            .state()
+            .settings
+            .values
+            .appearance
+            .density;
         apply_theme(preference.clone(), window, cx);
         ui::update_settings(
             &self.store,
@@ -108,7 +123,15 @@ impl AppearancePage {
     }
 
     fn set_density(&mut self, density: DisplayDensity, cx: &mut Context<Self>) {
-        let theme = self.store.read(cx).state().settings.values.appearance.theme.clone();
+        let theme = self
+            .store
+            .read(cx)
+            .state()
+            .settings
+            .values
+            .appearance
+            .theme
+            .clone();
         ui::update_settings(
             &self.store,
             cx,
@@ -147,7 +170,8 @@ impl AppearancePage {
         match with_reaction(&current, &text) {
             Ok(next) => {
                 self.save_reactions(Some(next), cx);
-                self.reaction.update(cx, |input, cx| input.set_value("", window, cx));
+                self.reaction
+                    .update(cx, |input, cx| input.set_value("", window, cx));
                 self.reaction_error = None;
             }
             Err("") => {}
@@ -168,7 +192,9 @@ impl Render for AppearancePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.store.read(cx).state().clone();
         let values = &state.settings.values;
-        let theme = THEMES.iter().position(|(p, _)| *p == values.appearance.theme);
+        let theme = THEMES
+            .iter()
+            .position(|(p, _)| *p == values.appearance.theme);
         let density = DENSITIES
             .iter()
             .position(|(d, _)| *d == values.appearance.density);
@@ -199,26 +225,33 @@ impl Render for AppearancePage {
                 cx,
             )
         };
-        let chips = list.iter().enumerate().map(|(index, reaction)| {
-            let label = reaction.clone();
-            Button::new(("quick-reaction", index))
-                .outline()
-                .small()
-                .label(format!("{label} ×"))
-                .accessibility_label(tf("settings.quickReactionsRemove", &[("reaction", &label)]))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let mut next = this.reactions(cx).unwrap_or_default();
-                    if index < next.len() {
-                        next.remove(index);
-                    }
-                    this.save_reactions(Some(next), cx);
-                }))
-        }).collect::<Vec<_>>();
+        let chips = list
+            .iter()
+            .enumerate()
+            .map(|(index, reaction)| {
+                let label = reaction.clone();
+                Button::new(("quick-reaction", index))
+                    .outline()
+                    .small()
+                    .label(format!("{label} ×"))
+                    .accessibility_label(tf(
+                        "settings.quickReactionsRemove",
+                        &[("reaction", &label)],
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut next = this.reactions(cx).unwrap_or_default();
+                        if index < next.len() {
+                            next.remove(index);
+                        }
+                        this.save_reactions(Some(next), cx);
+                    }))
+            })
+            .collect::<Vec<_>>();
 
         v_flex()
             .gap_5()
             .child(
-                ui::section(t("settings.theme"), cx).child(
+                crate::ui::section(t("settings.theme"), cx).child(
                     RadioGroup::new("theme")
                         .children(THEMES.map(|(_, id)| t(id)))
                         .selected_index(theme)
@@ -228,7 +261,7 @@ impl Render for AppearancePage {
                 ),
             )
             .child(
-                ui::section(t("settings.displayDensity"), cx).child(
+                crate::ui::section(t("settings.displayDensity"), cx).child(
                     RadioGroup::new("density")
                         .children(DENSITIES.map(|(_, id)| t(id)))
                         .selected_index(density)
@@ -238,7 +271,7 @@ impl Render for AppearancePage {
                 ),
             )
             .child(
-                ui::section(t("settings.typography"), cx).child(
+                crate::ui::section(t("settings.typography"), cx).child(
                     h_flex()
                         .gap_2()
                         .child(
@@ -265,7 +298,7 @@ impl Render for AppearancePage {
                 ),
             )
             .child(
-                ui::section(t("settings.timeline"), cx)
+                crate::ui::section(t("settings.timeline"), cx)
                     .gap_3()
                     .child(toggle(
                         "show-room-changes",
@@ -293,7 +326,7 @@ impl Render for AppearancePage {
                     )),
             )
             .child(
-                ui::section(t("settings.urlPreviews"), cx)
+                crate::ui::section(t("settings.urlPreviews"), cx)
                     .gap_3()
                     .child(toggle(
                         "url-previews",
@@ -312,13 +345,13 @@ impl Render for AppearancePage {
                         cx,
                     ))
                     .when(display.encrypted_url_previews_enabled, |this| {
-                        this.child(ui::muted(t("settings.urlPreviewsEncryptedNotice"), cx))
+                        this.child(crate::ui::muted(t("settings.urlPreviewsEncryptedNotice"), cx))
                     }),
             )
             .child(
-                ui::section(t("settings.quickReactions"), cx)
-                    .child(ui::muted(t("settings.quickReactionsDescription"), cx))
-                    .child(ui::muted(
+                crate::ui::section(t("settings.quickReactions"), cx)
+                    .child(crate::ui::muted(t("settings.quickReactionsDescription"), cx))
+                    .child(crate::ui::muted(
                         t(if custom {
                             "settings.quickReactionsStatusCustom"
                         } else {
@@ -327,7 +360,7 @@ impl Render for AppearancePage {
                         cx,
                     ))
                     .when(custom && list.is_empty(), |this| {
-                        this.child(ui::muted(t("settings.quickReactionsEmpty"), cx))
+                        this.child(crate::ui::muted(t("settings.quickReactionsEmpty"), cx))
                     })
                     .child(h_flex().flex_wrap().gap_1().children(chips))
                     .child(
@@ -344,7 +377,7 @@ impl Render for AppearancePage {
                             ),
                     )
                     .when_some(self.reaction_error.clone(), |this, text| {
-                        this.child(ui::problem(text, cx))
+                        this.child(crate::ui::problem(text, cx))
                     })
                     .when(custom, |this| {
                         this.child(
@@ -353,9 +386,9 @@ impl Render for AppearancePage {
                                     .ghost()
                                     .small()
                                     .label(t("settings.quickReactionsReset"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_reactions(None, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.save_reactions(None, cx)),
+                                    ),
                             ),
                         )
                     }),
@@ -371,7 +404,10 @@ mod tests {
     fn a_reaction_is_added_once_and_up_to_the_limit() {
         let list = vec!["👍".to_owned()];
         assert_eq!(with_reaction(&list, " 🎉 ").unwrap(), ["👍", "🎉"]);
-        assert_eq!(with_reaction(&list, "👍"), Err("settings.quickReactionsDuplicate"));
+        assert_eq!(
+            with_reaction(&list, "👍"),
+            Err("settings.quickReactionsDuplicate")
+        );
         assert_eq!(with_reaction(&list, "  "), Err(""));
         let full: Vec<String> = (0..MAX_QUICK_REACTIONS).map(|n| n.to_string()).collect();
         assert_eq!(

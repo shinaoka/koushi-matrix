@@ -9,8 +9,8 @@ mod keyboard;
 mod language;
 mod notifications;
 mod sessions;
-mod uia;
 pub mod ui;
+pub(crate) mod uia;
 
 use gpui_kit::{
     component::{
@@ -23,7 +23,11 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::state::{SessionState, ThemePreference};
 
-use crate::{i18n::{t, tf}, sidebar::Sidebar, store::Store};
+use crate::{
+    i18n::{t, tf},
+    sidebar::Sidebar,
+    store::Store,
+};
 
 /// Text scales, with 1.0 at index `DEFAULT_ZOOM`.
 const ZOOM_STEPS: [f32; 6] = [0.8, 0.9, 1.0, 1.15, 1.3, 1.5];
@@ -199,6 +203,7 @@ impl SettingsDialog {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
+        sessions::refresh(&store, cx);
         let view = cx.new(|cx| {
             let mut this = Self::new(store, window, cx);
             this.page = page;
@@ -229,12 +234,15 @@ impl SettingsDialog {
         }
     }
 
-    fn nav_button(&self, page: Page, cx: &mut Context<Self>) -> Button {
-        Button::new(page.id())
-            .ghost()
-            .small()
-            .label(page.title())
-            .selected(self.page == page)
+    /// One entry of the page list: a row, not a Button, so its text sits at the
+    /// left like the room list.
+    fn nav_item(&self, page: Page, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let title = page.title();
+        crate::ui::list_row(page.id(), self.page == page, cx)
+            .test_support()
+            .role(gpui_kit::Role::Button)
+            .aria_label(title.clone())
+            .child(crate::ui::label(title))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.page = page;
                 cx.notify();
@@ -263,14 +271,14 @@ impl Render for SettingsDialog {
                 .w(rems(10.))
                 .flex_none()
                 .gap_0p5()
-                .children(Page::ALL.map(|p| self.nav_button(p, cx).w_full().justify_start()))
+                .children(Page::ALL.map(|p| self.nav_item(p, cx)))
         } else {
             h_flex()
                 .id("settings-nav")
                 .w_full()
                 .flex_wrap()
                 .gap_1()
-                .children(Page::ALL.map(|p| self.nav_button(p, cx)))
+                .children(Page::ALL.map(|p| div().w(rems(9.)).child(self.nav_item(p, cx))))
         };
         let body = div()
             .id("settings-scroll")

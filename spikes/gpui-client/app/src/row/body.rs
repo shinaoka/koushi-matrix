@@ -171,7 +171,10 @@ fn images_as_text(html: &str) -> String {
 fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let lower = tag.to_ascii_lowercase();
     let mark = lower.find(&format!(" {name}="))? + name.len() + 2;
-    let quote = tag[mark..].chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let quote = tag[mark..]
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '"' | '\''))?;
     let value = &tag[mark + 1..];
     Some(&value[..value.find(quote)?])
 }

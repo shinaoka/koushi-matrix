@@ -24,13 +24,13 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use koushi_gpui_bridge::lookup_renderable_thumbnail;
 use koushi_gpui_bridge::{
     protocol::{AccountCommand, AppCommand, CoreCommand, ImagePacksRequest},
     state::{
         ComposerSettings, ImagePackScope, ImagePacksLoadState, SettingsPatch, SettingsPatchScope,
     },
 };
-use koushi_gpui_bridge::lookup_renderable_thumbnail;
 use koushi_state::{AvatarThumbnailState, resolve_image_packs_view};
 
 use crate::{i18n::t, store::Store};
@@ -740,41 +740,43 @@ impl EmojiPickerState {
                     })
                     .collect();
                 h_flex()
-                .id(("emoji-row", ix))
-                .h(px(CELL))
-                .children(range.clone().zip(pictures).map(|(index, picture)| {
-                    let cell = &self.cells[index];
-                    let custom = matches!(cell.pick, PickedEmoji::Custom { .. });
-                    div()
-                        .id(("emoji", index))
-                        .flex_none()
-                        .size(px(CELL))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .overflow_hidden()
-                        .when(custom, |d| d.text_xs())
-                        .when(!custom, |d| d.text_xl())
-                        .when(index == self.selected, |d| d.bg(theme.accent))
-                        .hover(|d| d.bg(theme.accent))
-                        .tooltip({
-                            let label = cell.label.clone();
-                            move |window, cx| Tooltip::new(label.clone()).build(window, cx)
-                        })
-                        .child(match picture {
-                            Some(image) => img(ImageSource::Render(image))
-                                .size(px(24.))
-                                .object_fit(ObjectFit::Contain)
-                                .into_any_element(),
-                            None => cell.glyph.clone().into_any_element(),
-                        })
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.pick(index, window, cx)),
-                        )
-                }))
-                .into_any_element()
+                    .id(("emoji-row", ix))
+                    .h(px(CELL))
+                    .children(range.clone().zip(pictures).map(|(index, picture)| {
+                        let cell = &self.cells[index];
+                        let custom = matches!(cell.pick, PickedEmoji::Custom { .. });
+                        div()
+                            .id(("emoji", index))
+                            .flex_none()
+                            .size(px(CELL))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .overflow_hidden()
+                            .when(custom, |d| d.text_xs())
+                            .when(!custom, |d| d.text_xl())
+                            .when(index == self.selected, |d| d.bg(theme.accent))
+                            .hover(|d| d.bg(theme.accent))
+                            .tooltip({
+                                let label = cell.label.clone();
+                                move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+                            })
+                            .child(match picture {
+                                Some(image) => img(ImageSource::Render(image))
+                                    .size(px(24.))
+                                    .object_fit(ObjectFit::Contain)
+                                    .into_any_element(),
+                                None => cell.glyph.clone().into_any_element(),
+                            })
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.pick(index, window, cx)
+                                }),
+                            )
+                    }))
+                    .into_any_element()
             }
         }
     }

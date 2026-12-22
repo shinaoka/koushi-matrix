@@ -4,7 +4,11 @@ use gpui_kit::{component::radio::RadioGroup, component::v_flex, *};
 use koushi_gpui_bridge::state::{ComposerSendShortcut, KeyboardSettings, SettingsPatch};
 
 use super::ui;
-use crate::{i18n::{t, tf}, shortcuts, store::Store};
+use crate::{
+    i18n::{t, tf},
+    shortcuts,
+    store::Store,
+};
 
 pub struct KeyboardPage {
     store: Entity<Store>,
@@ -31,7 +35,11 @@ impl Render for KeyboardPage {
             .values
             .keyboard
             .composer_send_shortcut;
-        let modifier = if cfg!(target_os = "macos") { "⌘ Enter" } else { "Ctrl Enter" };
+        let modifier = if cfg!(target_os = "macos") {
+            "⌘ Enter"
+        } else {
+            "Ctrl Enter"
+        };
         let choices = [
             (ComposerSendShortcut::Enter, t("shortcut.enterSends")),
             (
@@ -39,11 +47,13 @@ impl Render for KeyboardPage {
                 tf("shortcut.modEnterSends", &[("shortcut", modifier)]),
             ),
         ];
-        let selected = choices.iter().position(|(shortcut, _)| *shortcut == current);
+        let selected = choices
+            .iter()
+            .position(|(shortcut, _)| *shortcut == current);
         v_flex()
             .gap_5()
             .child(
-                ui::section(t("shortcut.composerSendShortcut"), cx).child(
+                crate::ui::section(t("shortcut.composerSendShortcut"), cx).child(
                     RadioGroup::new("send-shortcut")
                         .children(choices.iter().map(|(_, label)| label.clone()))
                         .selected_index(selected)
@@ -53,7 +63,9 @@ impl Render for KeyboardPage {
                                 &this.store,
                                 cx,
                                 SettingsPatch {
-                                    keyboard: Some(KeyboardSettings { composer_send_shortcut }),
+                                    keyboard: Some(KeyboardSettings {
+                                        composer_send_shortcut,
+                                    }),
                                     ..Default::default()
                                 },
                             );
@@ -61,8 +73,8 @@ impl Render for KeyboardPage {
                 ),
             )
             .child(
-                ui::section(t("settings.keyboard"), cx)
-                    .child(ui::muted(t("settings.keyboardDescription"), cx))
+                crate::ui::section(t("settings.keyboard"), cx)
+                    .child(crate::ui::muted(t("settings.keyboardDescription"), cx))
                     .child(shortcuts::keyboard_list(cx)),
             )
     }

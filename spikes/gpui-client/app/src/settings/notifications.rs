@@ -23,7 +23,14 @@ impl NotificationsPage {
     }
 
     fn save(&self, change: impl FnOnce(&mut NotificationSettings), cx: &mut App) {
-        let mut next = self.store.read(cx).state().settings.values.notifications.clone();
+        let mut next = self
+            .store
+            .read(cx)
+            .state()
+            .settings
+            .values
+            .notifications
+            .clone();
         change(&mut next);
         ui::update_settings(
             &self.store,
@@ -38,7 +45,14 @@ impl NotificationsPage {
 
 impl Render for NotificationsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let values = self.store.read(cx).state().settings.values.notifications.clone();
+        let values = self
+            .store
+            .read(cx)
+            .state()
+            .settings
+            .values
+            .notifications
+            .clone();
         let this = cx.entity();
         let row = |id: &'static str,
                    label: &'static str,
@@ -59,9 +73,9 @@ impl Render for NotificationsPage {
         v_flex()
             .gap_5()
             .child(
-                ui::section(t("settings.notificationsOs"), cx)
+                crate::ui::section(t("settings.notificationsOs"), cx)
                     .gap_3()
-                    .child(ui::muted(t("settings.notificationsOsDescription"), cx))
+                    .child(crate::ui::muted(t("settings.notificationsOsDescription"), cx))
                     .child(row(
                         "notify-desktop",
                         "settings.notificationDesktop",
@@ -96,7 +110,7 @@ impl Render for NotificationsPage {
                     )),
             )
             .child(
-                ui::section(t("settings.messagingPrivacy"), cx)
+                crate::ui::section(t("settings.messagingPrivacy"), cx)
                     .gap_3()
                     .child(row(
                         "send-receipts",

@@ -1,0 +1,89 @@
+//! The pieces every view builds its layout from.
+//!
+//! Rows were laid out by hand in each view, and each forgot something else:
+//! a row that does not ask for the full width is only as wide as its text, so
+//! its background stops short, trailing buttons float in the middle and a long
+//! name is cut instead of shortened. Use these instead of a bare `h_flex`.
+
+use gpui_kit::{
+    component::{ActiveTheme as _, h_flex, v_flex},
+    prelude::FluentBuilder as _,
+    *,
+};
+
+/// A row of a list: fills the width, and is marked when selected or hovered.
+/// Put [`label`] in it for the text that gives way, and anything that keeps
+/// its size after it; that ends up at the right edge.
+pub fn list_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let (accent, hover) = (cx.theme().accent, cx.theme().list_hover);
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .min_h(rems(2.))
+        .px_2()
+        .gap_2()
+        .items_center()
+        .rounded_md()
+        .text_sm()
+        .cursor_pointer()
+        .when(selected, |this| this.bg(accent))
+        .when(!selected, |this| this.hover(move |this| this.bg(hover)))
+}
+
+/// One line of text that takes the free width and ends in an ellipsis.
+pub fn label(text: impl Into<SharedString>) -> Div {
+    div().flex_1().min_w_0().truncate().child(text.into())
+}
+
+/// A titled group.
+pub fn section(title: impl Into<SharedString>, cx: &App) -> Div {
+    v_flex().w_full().min_w_0().gap_2().child(
+        div()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(cx.theme().muted_foreground)
+            .child(title.into()),
+    )
+}
+
+/// A name and its value on one line; a long value wraps.
+pub fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .gap_3()
+        .items_baseline()
+        .text_sm()
+        .child(
+            div()
+                .w(rems(7.))
+                .flex_none()
+                .text_color(cx.theme().muted_foreground)
+                .child(name.into()),
+        )
+        .child(div().flex_1().min_w_0().child(value.into()))
+}
+
+/// Quiet small text under or beside something.
+pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+/// What went wrong, next to where it did.
+pub fn problem(text: impl Into<SharedString>, cx: &App) -> Div {
+    muted(text, cx).text_color(cx.theme().danger)
+}
+
+/// Centred quiet text for a list that is loading, empty or failed.
+pub fn note(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .w_full()
+        .p_4()
+        .text_sm()
+        .text_center()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}

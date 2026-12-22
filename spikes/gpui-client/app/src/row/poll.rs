@@ -34,23 +34,36 @@ fn count_text(id_one: &str, id_many: &str, count: u64) -> SharedString {
     )
 }
 
-pub fn render(item: &TimelineItem, poll: &TimelinePoll, id: &str, env: &Env, cx: &App) -> AnyElement {
+pub fn render(
+    item: &TimelineItem,
+    poll: &TimelinePoll,
+    id: &str,
+    env: &Env,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme().clone();
     let event_id = match &item.id {
         TimelineItemId::Event { event_id } => Some(event_id.clone()),
         _ => None,
     };
-    let can_write = env.store.read(cx).state().conversation_access().send_admitted;
+    let can_write = env
+        .store
+        .read(cx)
+        .state()
+        .conversation_access()
+        .send_admitted;
     let voting = can_write && poll.can_vote && event_id.is_some() && !poll.is_ended;
     let total = poll.total_votes.unwrap_or(0);
 
     let options = poll.options.iter().map(|option| {
         let votes = option.vote_count.filter(|_| poll.results_visible);
         let fill = votes.map_or(0, |v| percent(v, total));
-        let (env, poll_event_id, option_id) =
-            (env.clone(), event_id.clone(), option.id.clone());
+        let (env, poll_event_id, option_id) = (env.clone(), event_id.clone(), option.id.clone());
         h_flex()
             .id(SharedString::from(format!("{id}:poll:{}", option.id)))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(SharedString::from(option.text.clone()))
             .relative()
             .w_full()
             .min_h(px(32.))
@@ -67,7 +80,8 @@ pub fn render(item: &TimelineItem, poll: &TimelinePoll, id: &str, env: &Env, cx:
             })
             .overflow_hidden()
             .when(voting, |this| {
-                this.cursor_pointer().hover(|s| s.bg(theme.muted.opacity(0.6)))
+                this.cursor_pointer()
+                    .hover(|s| s.bg(theme.muted.opacity(0.6)))
             })
             .when(!voting, |this| this.opacity(0.9))
             .when(votes.is_some(), |this| {
@@ -78,7 +92,9 @@ pub fn render(item: &TimelineItem, poll: &TimelinePoll, id: &str, env: &Env, cx:
                         .top_0()
                         .bottom_0()
                         .w(relative(fill as f32 / 100.))
-                        .bg(theme.primary.opacity(if option.is_winner { 0.28 } else { 0.14 })),
+                        .bg(theme
+                            .primary
+                            .opacity(if option.is_winner { 0.28 } else { 0.14 })),
                 )
             })
             .child(
@@ -120,16 +136,19 @@ pub fn render(item: &TimelineItem, poll: &TimelinePoll, id: &str, env: &Env, cx:
             })
             .when(voting, |this| {
                 this.on_click(move |_, _, cx| {
-                    let (Some(poll_event_id), option_id) = (poll_event_id.clone(), option_id.clone())
+                    let (Some(poll_event_id), option_id) =
+                        (poll_event_id.clone(), option_id.clone())
                     else {
                         return;
                     };
                     let key = env.key.clone();
-                    env.command("vote", cx, move |request_id| TimelineCommand::TogglePollOption {
-                        request_id,
-                        key,
-                        poll_event_id,
-                        option_id,
+                    env.command("vote", cx, move |request_id| {
+                        TimelineCommand::TogglePollOption {
+                            request_id,
+                            key,
+                            poll_event_id,
+                            option_id,
+                        }
                     });
                 })
             })
@@ -171,7 +190,12 @@ pub fn render(item: &TimelineItem, poll: &TimelinePoll, id: &str, env: &Env, cx:
             h_flex()
                 .gap_2()
                 .items_start()
-                .child(icon("chart-bar").size_4().flex_none().text_color(theme.muted_foreground))
+                .child(
+                    icon("chart-bar")
+                        .size_4()
+                        .flex_none()
+                        .text_color(theme.muted_foreground),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -182,9 +206,10 @@ pub fn render(item: &TimelineItem, poll: &TimelinePoll, id: &str, env: &Env, cx:
                 .when(poll.is_ended, |this| {
                     this.child(badge(t("poll.endedBadge"), &theme))
                 })
-                .when(!poll.is_ended && poll.kind == PollKind::Undisclosed, |this| {
-                    this.child(badge(t("poll.undisclosedBadge"), &theme))
-                }),
+                .when(
+                    !poll.is_ended && poll.kind == PollKind::Undisclosed,
+                    |this| this.child(badge(t("poll.undisclosedBadge"), &theme)),
+                ),
         )
         .child(v_flex().gap_1().children(options))
         .child(
@@ -227,10 +252,12 @@ fn confirm_end(env: &Env, poll_event_id: &str, window: &mut Window, cx: &mut App
             .ok_variant(ButtonVariant::Danger)
             .on_ok(move |_, _, cx| {
                 let (key, poll_event_id) = (env.key.clone(), poll_event_id.clone());
-                env.command("end the poll", cx, move |request_id| TimelineCommand::EndPoll {
-                    request_id,
-                    key,
-                    poll_event_id,
+                env.command("end the poll", cx, move |request_id| {
+                    TimelineCommand::EndPoll {
+                        request_id,
+                        key,
+                        poll_event_id,
+                    }
                 });
                 true
             })

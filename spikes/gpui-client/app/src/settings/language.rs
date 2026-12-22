@@ -55,13 +55,11 @@ impl LanguagePage {
 impl Render for LanguagePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex().gap_5().child(
-            ui::section(t("settings.language"), cx).child(
+            crate::ui::section(t("settings.language"), cx).child(
                 RadioGroup::new("language")
                     .children(LANGUAGES.map(|(_, id)| t(id)))
                     .selected_index(index_of(i18n::language_tag()))
-                    .on_change(
-                        cx.listener(|this, index: &usize, _, cx| this.choose(*index, cx)),
-                    ),
+                    .on_change(cx.listener(|this, index: &usize, _, cx| this.choose(*index, cx))),
             ),
         )
     }

@@ -54,11 +54,7 @@ fn rank(name: &str, query: &str) -> Option<u8> {
 
 /// Up to `limit` completions for `query`: custom emoji (name, pack order)
 /// first when they match at least as well, then Unicode shortcodes.
-pub fn suggestions(
-    query: &str,
-    custom: &[(String, String)],
-    limit: usize,
-) -> Vec<EmojiSuggestion> {
+pub fn suggestions(query: &str, custom: &[(String, String)], limit: usize) -> Vec<EmojiSuggestion> {
     let query = query.to_lowercase();
     let mut ranked: Vec<(u8, usize, EmojiSuggestion)> = Vec::new();
     let mut order = 0;
@@ -77,7 +73,10 @@ pub fn suggestions(
         }
     }
     for emoji in emojis::iter() {
-        if emoji.skin_tone().is_some_and(|t| t != emojis::SkinTone::Default) {
+        if emoji
+            .skin_tone()
+            .is_some_and(|t| t != emojis::SkinTone::Default)
+        {
             continue;
         }
         let best = emoji

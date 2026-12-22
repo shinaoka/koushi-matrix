@@ -80,7 +80,10 @@ pub fn settled(all: &[TimelineItem], requested: &mut HashSet<String>) {
 
 fn shown(preview: &LinkPreview) -> bool {
     preview.state == LinkPreviewState::Ready
-        && (preview.title.as_deref().is_some_and(|t| !t.trim().is_empty())
+        && (preview
+            .title
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty())
             || preview
                 .description
                 .as_deref()
@@ -206,13 +209,20 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn loads_visible_pending_rows_once() {
-        let all = vec![item("$a", "pending"), item("$b", "ready"), item("$c", "pending")];
+        let all = vec![
+            item("$a", "pending"),
+            item("$b", "ready"),
+            item("$c", "pending"),
+        ];
         let mut requested = HashSet::new();
         let first = plan(&[&all[0], &all[1]], &all, &requested);
         assert_eq!(first.load, ["$a"]);
         assert!(!first.cancel);
         requested.extend(first.load);
-        assert_eq!(plan(&[&all[0], &all[1]], &all, &requested), PreviewPlan::default());
+        assert_eq!(
+            plan(&[&all[0], &all[1]], &all, &requested),
+            PreviewPlan::default()
+        );
     }
 
     #[core::prelude::v1::test]

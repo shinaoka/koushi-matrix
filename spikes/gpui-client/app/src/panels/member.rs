@@ -28,8 +28,9 @@ use koushi_gpui_bridge::{
 
 use super::{
     people::{membership_label, own_user_id, role_label},
-    ui::{body, error_note, fact, section},
+    ui::body,
 };
+use crate::ui::{fact, label, list_row, note, problem, section};
 use crate::{
     avatar,
     i18n::{t, tf},
@@ -72,25 +73,24 @@ impl MemberPanel {
         }
         let alias = cx.new(|cx| InputState::new(window, cx).placeholder(t("room.aliasInput")));
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
-        let typing = cx.subscribe_in(
-            &alias,
-            window,
-            |this, input, event, _, cx| match event {
-                InputEvent::PressEnter { .. }
-                    if !input.update(cx, |input, _| input.is_composing()) =>
-                {
-                    this.save_alias(cx)
-                }
-                _ => {}
-            },
-        );
+        let typing = cx.subscribe_in(&alias, window, |this, input, event, _, cx| match event {
+            InputEvent::PressEnter { .. } if !input.update(cx, |input, _| input.is_composing()) => {
+                this.save_alias(cx)
+            }
+            _ => {}
+        });
         let release = cx.on_release(|this, cx| {
-            dispatch(&this.store, cx, "close the security details", |request_id| {
-                CoreCommand::Account(AccountCommand::ContactSecurity {
-                    request_id,
-                    request: ContactSecurityRequest::Close,
-                })
-            });
+            dispatch(
+                &this.store,
+                cx,
+                "close the security details",
+                |request_id| {
+                    CoreCommand::Account(AccountCommand::ContactSecurity {
+                        request_id,
+                        request: ContactSecurityRequest::Close,
+                    })
+                },
+            );
         });
         Self {
             store,
@@ -129,9 +129,19 @@ impl MemberPanel {
         });
     }
 
-    fn set_role(&self, power_level: i64, confirm: bool, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let (store, room_id, target_user_id) =
-            (self.store.clone(), self.room_id.clone(), self.user_id.clone());
+    fn set_role(
+        &self,
+        power_level: i64,
+        confirm: bool,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (store, room_id, target_user_id) = (
+            self.store.clone(),
+            self.room_id.clone(),
+            self.user_id.clone(),
+        );
         let send = move |cx: &mut App| {
             let (room_id, target_user_id) = (room_id.clone(), target_user_id.clone());
             dispatch(&store, cx, "change the role", |request_id| {
@@ -206,7 +216,13 @@ impl MemberPanel {
         });
     }
 
-    fn verify(&self, offer: ContactVerificationDirectChat, again: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn verify(
+        &self,
+        offer: ContactVerificationDirectChat,
+        again: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (store, user_id) = (self.store.clone(), self.user_id.clone());
         let chat = t(match offer {
             ContactVerificationDirectChat::ExistingEncrypted => {
@@ -253,20 +269,24 @@ impl MemberPanel {
         match (&contact.load, &contact.summary) {
             (ContactSecurityLoadState::Failed { .. }, _) => {
                 let user_id = self.user_id.clone();
-                view.child(div().text_sm().child(t("people.security.devicesUnavailable")))
-                    .child(
-                        Button::new("security-retry")
-                            .label(t("people.security.retry"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let user_id = user_id.clone();
-                                dispatch(&this.store, cx, "check their security", |request_id| {
-                                    CoreCommand::Account(AccountCommand::ContactSecurity {
-                                        request_id,
-                                        request: ContactSecurityRequest::Load { user_id },
-                                    })
-                                });
-                            })),
-                    )
+                view.child(
+                    div()
+                        .text_sm()
+                        .child(t("people.security.devicesUnavailable")),
+                )
+                .child(
+                    Button::new("security-retry")
+                        .label(t("people.security.retry"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let user_id = user_id.clone();
+                            dispatch(&this.store, cx, "check their security", |request_id| {
+                                CoreCommand::Account(AccountCommand::ContactSecurity {
+                                    request_id,
+                                    request: ContactSecurityRequest::Load { user_id },
+                                })
+                            });
+                        })),
+                )
             }
             (_, None) => view.child(div().text_sm().child(t("people.security.devicesChecking"))),
             (_, Some(summary)) => {
@@ -340,27 +360,35 @@ impl MemberPanel {
                     &[("count", &counts.owner_signature_invalid.to_string())],
                 )))
             })
-            .children(summary.device_signatures.iter().enumerate().map(|(index, sig)| {
-                fact(
-                    tf(
-                        "people.security.deviceOrdinal",
-                        &[("index", &(index + 1).to_string())],
-                    ),
-                    t(match sig {
-                        ContactDeviceSignature::OwnerSigned => "people.security.deviceOwnerSigned",
-                        ContactDeviceSignature::NotOwnerSigned => {
-                            "people.security.deviceNotOwnerSigned"
-                        }
-                        ContactDeviceSignature::OwnerSignatureInvalid => {
-                            "people.security.deviceSignatureInvalid"
-                        }
-                        ContactDeviceSignature::OwnerIdentityMissing => {
-                            "people.security.deviceNoIdentity"
-                        }
+            .children(
+                summary
+                    .device_signatures
+                    .iter()
+                    .enumerate()
+                    .map(|(index, sig)| {
+                        fact(
+                            tf(
+                                "people.security.deviceOrdinal",
+                                &[("index", &(index + 1).to_string())],
+                            ),
+                            t(match sig {
+                                ContactDeviceSignature::OwnerSigned => {
+                                    "people.security.deviceOwnerSigned"
+                                }
+                                ContactDeviceSignature::NotOwnerSigned => {
+                                    "people.security.deviceNotOwnerSigned"
+                                }
+                                ContactDeviceSignature::OwnerSignatureInvalid => {
+                                    "people.security.deviceSignatureInvalid"
+                                }
+                                ContactDeviceSignature::OwnerIdentityMissing => {
+                                    "people.security.deviceNoIdentity"
+                                }
+                            }),
+                            cx,
+                        )
                     }),
-                    cx,
-                )
-            }))
+            )
             .child(fact(t("people.security.identityLabel"), t(identity), cx))
             .child(div().text_xs().text_color(muted).child(t(identity_explain)))
             .child(match summary.verification {
@@ -418,7 +446,11 @@ impl Render for MemberPanel {
         let profile = state.profile.users.get(&self.user_id);
         let name = member
             .map(|m| m.display_label.clone())
-            .or_else(|| profile.map(|p| p.display_label.clone()).filter(|l| !l.is_empty()))
+            .or_else(|| {
+                profile
+                    .map(|p| p.display_label.clone())
+                    .filter(|l| !l.is_empty())
+            })
             .unwrap_or_else(|| self.user_id.clone());
         let picture = avatar::user_avatar(&state, &self.user_id);
         let permissions = state
@@ -429,21 +461,23 @@ impl Render for MemberPanel {
             .map(|settings| settings.permissions);
         let ignored = state.profile.ignored_user_ids.contains(&self.user_id);
         let (busy, failed) = match &state.room_management.operation {
-            RoomManagementOperationState::Pending { room_id, operation, .. }
-                if *room_id == self.room_id
-                    && matches!(
-                        operation,
-                        RoomManagementOperationKind::Moderation | RoomManagementOperationKind::Roles
-                    ) =>
+            RoomManagementOperationState::Pending {
+                room_id, operation, ..
+            } if *room_id == self.room_id
+                && matches!(
+                    operation,
+                    RoomManagementOperationKind::Moderation | RoomManagementOperationKind::Roles
+                ) =>
             {
                 (true, false)
             }
-            RoomManagementOperationState::Failed { room_id, operation, .. }
-                if *room_id == self.room_id
-                    && matches!(
-                        operation,
-                        RoomManagementOperationKind::Moderation | RoomManagementOperationKind::Roles
-                    ) =>
+            RoomManagementOperationState::Failed {
+                room_id, operation, ..
+            } if *room_id == self.room_id
+                && matches!(
+                    operation,
+                    RoomManagementOperationKind::Moderation | RoomManagementOperationKind::Roles
+                ) =>
             {
                 (false, true)
             }
@@ -452,29 +486,39 @@ impl Render for MemberPanel {
         let muted = cx.theme().muted_foreground;
         let (store, user_id) = (self.store.clone(), self.user_id.clone());
 
-        let mut view = body("member-panel")
-            .child(
-                v_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(avatar::avatar(&self.store, picture.as_ref(), &name, 72., cx))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.clone()),
-                    )
-                    .child(div().text_sm().text_color(muted).child(self.user_id.clone()))
-                    .when_some(
-                        member.filter(|m| m.original_display_label != m.display_label),
-                        |this, m| {
-                            this.child(div().text_xs().text_color(muted).child(tf(
-                                "room.memberOriginalName",
-                                &[("name", &m.original_display_label)],
-                            )))
-                        },
-                    ),
-            );
+        let mut view = body("member-panel").child(
+            v_flex()
+                .gap_2()
+                .items_center()
+                .child(avatar::avatar(
+                    &self.store,
+                    picture.as_ref(),
+                    &name,
+                    72.,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name.clone()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(self.user_id.clone()),
+                )
+                .when_some(
+                    member.filter(|m| m.original_display_label != m.display_label),
+                    |this, m| {
+                        this.child(div().text_xs().text_color(muted).child(tf(
+                            "room.memberOriginalName",
+                            &[("name", &m.original_display_label)],
+                        )))
+                    },
+                ),
+        );
 
         if !me {
             let dm_user = user_id.clone();
@@ -508,7 +552,11 @@ impl Render for MemberPanel {
             let role_name = name.clone();
             view = view.child(
                 section(t("room.memberRole"), cx)
-                    .child(fact(t("people.membership"), membership_label(member.membership), cx))
+                    .child(fact(
+                        t("people.membership"),
+                        membership_label(member.membership),
+                        cx,
+                    ))
                     .child(if can_roles {
                         RadioGroup::new("member-role")
                             .children(options.iter().map(|o| role_label(o.role)))
@@ -592,28 +640,42 @@ impl Render for MemberPanel {
                                     .on_click(move |_, _, cx| {
                                         let user_id = ignore_user.clone();
                                         if ignored {
-                                            dispatch(&ignore_store, cx, "unignore the user", |request_id| {
-                                                CoreCommand::Account(AccountCommand::UnignoreUser {
-                                                    request_id,
-                                                    user_id,
-                                                })
-                                            });
+                                            dispatch(
+                                                &ignore_store,
+                                                cx,
+                                                "unignore the user",
+                                                |request_id| {
+                                                    CoreCommand::Account(
+                                                        AccountCommand::UnignoreUser {
+                                                            request_id,
+                                                            user_id,
+                                                        },
+                                                    )
+                                                },
+                                            );
                                         } else {
-                                            dispatch(&ignore_store, cx, "ignore the user", |request_id| {
-                                                CoreCommand::Account(AccountCommand::IgnoreUser {
-                                                    request_id,
-                                                    user_id,
-                                                })
-                                            });
+                                            dispatch(
+                                                &ignore_store,
+                                                cx,
+                                                "ignore the user",
+                                                |request_id| {
+                                                    CoreCommand::Account(
+                                                        AccountCommand::IgnoreUser {
+                                                            request_id,
+                                                            user_id,
+                                                        },
+                                                    )
+                                                },
+                                            );
                                         }
                                     }),
                             )
                             .child(
                                 Button::new("member-report")
                                     .label(t("context.reportUser"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.report(window, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.report(window, cx)),
+                                    ),
                             )
                             .when(can_kick, |this| {
                                 this.child(
@@ -649,7 +711,7 @@ impl Render for MemberPanel {
                             }),
                     )
                     .when(failed, |this| {
-                        this.child(error_note(t("room.operationFailed"), cx))
+                        this.child(problem(t("room.operationFailed"), cx))
                     }),
             );
         }

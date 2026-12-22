@@ -40,6 +40,7 @@ use crate::{
     search::{SearchDialog, SearchEvent},
     settings,
     store::Store,
+    ui,
 };
 
 mod invite;
@@ -638,33 +639,31 @@ impl Sidebar {
                 &[("count", &bound.hidden_count.to_string())],
             )
         };
-        h_flex()
-            .id(SharedString::from(format!("more-{}", section.id())))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .h(rems(1.5))
-            .flex_none()
-            .mx_1()
-            .px_3()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(if cursor {
-                cx.theme().ring
-            } else {
-                gpui_kit::transparent_black()
-            })
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .cursor_pointer()
-            .hover(|this| this.bg(cx.theme().list_hover))
-            .child(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                window.focus(&this.focus, cx);
-                this.cursor = Some(Key::More(section));
-                this.toggle_expanded(section, &model, cx);
-            }))
+        ui::list_row(
+            SharedString::from(format!("more-{}", section.id())),
+            false,
+            cx,
+        )
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .h(rems(1.5))
+        .min_h(rems(1.5))
+        .px_3()
+        .border_1()
+        .border_color(if cursor {
+            cx.theme().ring
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(ui::label(label))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            window.focus(&this.focus, cx);
+            this.cursor = Some(Key::More(section));
+            this.toggle_expanded(section, &model, cx);
+        }))
     }
 
     fn invite_row(
@@ -679,98 +678,93 @@ impl Sidebar {
             .inviter_display_name
             .clone()
             .map(|inviter| tf("invite.fromInviter", &[("inviter", &inviter)]));
-        h_flex()
-            .id(SharedString::from(format!("invite-{}", invite.room_id)))
-            .test_support()
-            .aria_label(tf(
-                "activity.openItem",
-                &[("room", invite.display_name.as_str())],
-            ))
-            .text_sm()
-            .h(rems(2.75))
-            .flex_none()
-            .mx_1()
-            .pl_2()
-            .pr_1()
-            .gap_2()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(if cursor {
-                cx.theme().ring
-            } else {
-                gpui_kit::transparent_black()
+        ui::list_row(
+            SharedString::from(format!("invite-{}", invite.room_id)),
+            false,
+            cx,
+        )
+        .test_support()
+        .aria_label(tf(
+            "activity.openItem",
+            &[("room", invite.display_name.as_str())],
+        ))
+        .h(rems(2.75))
+        .min_h(rems(2.75))
+        .pr_1()
+        .border_1()
+        .border_color(if cursor {
+            cx.theme().ring
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .on_click({
+            let (store, invite) = (self.store.clone(), invite.clone());
+            cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.cursor = Some(Key::Invite(invite.room_id.clone()));
+                invite::open(store.clone(), invite.clone(), window, cx);
             })
-            .cursor_pointer()
-            .hover(|this| this.bg(cx.theme().list_hover))
-            .on_click({
-                let (store, invite) = (self.store.clone(), invite.clone());
-                cx.listener(move |this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.cursor = Some(Key::Invite(invite.room_id.clone()));
-                    invite::open(store.clone(), invite.clone(), window, cx);
-                })
-            })
-            .child(avatar::avatar(
-                &self.store,
-                invite.avatar.as_ref(),
-                &invite.display_name,
-                24.,
-                cx,
-            ))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
+        })
+        .child(avatar::avatar(
+            &self.store,
+            invite.avatar.as_ref(),
+            &invite.display_name,
+            24.,
+            cx,
+        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(invite.display_name.clone()),
+                )
+                .when_some(inviter, |this, inviter| {
+                    this.child(
                         div()
                             .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(invite.display_name.clone()),
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(inviter),
                     )
-                    .when_some(inviter, |this, inviter| {
-                        this.child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(inviter),
-                        )
-                    }),
-            )
-            .child(
-                Button::new(SharedString::from(format!("accept-{accept}")))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Check)
-                    .tooltip(t("invite.accept"))
-                    .on_click(move |_, _, cx| {
-                        let room_id = accept.clone();
-                        dispatch(&accept_store, cx, "accept the invitation", |request_id| {
-                            CoreCommand::Room(RoomCommand::AcceptInvite {
-                                request_id,
-                                room_id,
-                            })
-                        });
-                    }),
-            )
-            .child(
-                Button::new(SharedString::from(format!("decline-{decline}")))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Close)
-                    .tooltip(t("invite.decline"))
-                    .on_click(move |_, _, cx| {
-                        let room_id = decline.clone();
-                        dispatch(&decline_store, cx, "decline the invitation", |request_id| {
-                            CoreCommand::Room(RoomCommand::DeclineInvite {
-                                request_id,
-                                room_id,
-                            })
-                        });
-                    }),
-            )
+                }),
+        )
+        .child(
+            Button::new(SharedString::from(format!("accept-{accept}")))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Check)
+                .tooltip(t("invite.accept"))
+                .on_click(move |_, _, cx| {
+                    let room_id = accept.clone();
+                    dispatch(&accept_store, cx, "accept the invitation", |request_id| {
+                        CoreCommand::Room(RoomCommand::AcceptInvite {
+                            request_id,
+                            room_id,
+                        })
+                    });
+                }),
+        )
+        .child(
+            Button::new(SharedString::from(format!("decline-{decline}")))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Close)
+                .tooltip(t("invite.decline"))
+                .on_click(move |_, _, cx| {
+                    let room_id = decline.clone();
+                    dispatch(&decline_store, cx, "decline the invitation", |request_id| {
+                        CoreCommand::Room(RoomCommand::DeclineInvite {
+                            request_id,
+                            room_id,
+                        })
+                    });
+                }),
+        )
     }
 
     fn cursor_on(&self, key: &Key, _: &App) -> bool {
@@ -839,88 +833,74 @@ impl Sidebar {
         });
         let suggested = not_joined && room.suggested;
         let key = Key::Room(room.room_id.clone());
-        let row = h_flex()
-            .id(SharedString::from(format!(
-                "room-{}-{}",
-                section.id(),
-                room.room_id
-            )))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(room.display_name.clone())
-            .aria_selected(selected)
-            .h(rems(2.0))
-            .flex_none()
-            .mx_1()
-            .pl_2()
-            .pr_2()
-            .gap_2()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(if cursor {
-                cx.theme().ring
-            } else {
-                gpui_kit::transparent_black()
-            })
-            .cursor_pointer()
-            .text_sm()
-            .text_color(if room.is_muted || not_joined {
-                muted_fg
-            } else {
-                fg
-            })
-            .when(selected, |this| this.bg(cx.theme().accent))
-            .when(!selected, |this| {
-                this.hover(|this| this.bg(cx.theme().list_hover))
-            })
-            .child(avatar::avatar(
-                &self.store,
-                room.avatar.as_ref(),
-                &room.display_name,
-                22.,
-                cx,
-            ))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
+        let row = ui::list_row(
+            SharedString::from(format!("room-{}-{}", section.id(), room.room_id)),
+            selected,
+            cx,
+        )
+        .test_support()
+        .role(Role::Button)
+        .aria_label(room.display_name.clone())
+        .aria_selected(selected)
+        .h(rems(2.0))
+        .border_1()
+        .border_color(if cursor {
+            cx.theme().ring
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .text_color(if room.is_muted || not_joined {
+            muted_fg
+        } else {
+            fg
+        })
+        .child(avatar::avatar(
+            &self.store,
+            room.avatar.as_ref(),
+            &room.display_name,
+            22.,
+            cx,
+        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .when(unread, |this| this.font_weight(FontWeight::BOLD))
+                        .child(room.display_name.clone()),
+                )
+                .when(suggested, |this| {
+                    this.child(
                         div()
                             .truncate()
-                            .when(unread, |this| this.font_weight(FontWeight::BOLD))
-                            .child(room.display_name.clone()),
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(t("roomList.suggested")),
                     )
-                    .when(suggested, |this| {
-                        this.child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child(t("roomList.suggested")),
-                        )
+                }),
+        )
+        .when(room.display_count > 0 && !not_joined, |this| {
+            this.child(count_pill(room.display_count, mention, room.is_muted, cx))
+        })
+        .when(room.display_count == 0 && unread && !not_joined, |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .size(rems(0.5))
+                    .rounded_full()
+                    .bg(if mention {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().primary
                     }),
             )
-            .when(room.display_count > 0 && !not_joined, |this| {
-                this.child(count_pill(room.display_count, mention, room.is_muted, cx))
-            })
-            .when(room.display_count == 0 && unread && !not_joined, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .size(rems(0.5))
-                        .rounded_full()
-                        .bg(if mention {
-                            cx.theme().danger
-                        } else {
-                            cx.theme().primary
-                        }),
-                )
-            })
-            .when_some(status, |this, status| {
-                this.child(div().flex_none().text_xs().child(status))
-            })
-            .when_some(join, |this, join| this.child(join));
+        })
+        .when_some(status, |this, status| {
+            this.child(div().flex_none().text_xs().child(status))
+        })
+        .when_some(join, |this, join| this.child(join));
         if not_joined {
             return row.into_any_element();
         }
@@ -939,6 +919,7 @@ impl Sidebar {
         div()
             .w_full()
             .min_w_0()
+            .px_1()
             .overflow_hidden()
             .child(self.row_content(frame, at, cx))
             .into_any_element()
@@ -1122,7 +1103,13 @@ impl Render for Sidebar {
 
         let rows = rows::flatten(&Inputs {
             model: &model,
-            invites: state.invites.len(),
+            // Like the shipping client, invitations live at Home, not inside a
+            // selected space.
+            invites: if model.active_space_id.is_none() {
+                state.invites.len()
+            } else {
+                0
+            },
             filter: &self.filter_text,
             collapsed_locally: &self.collapsed_locally,
         });

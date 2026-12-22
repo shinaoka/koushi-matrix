@@ -18,7 +18,9 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{AccountCommand, CoreCommand, SecureBackupPassphraseChangeRequest, SecureBackupSetupRequest},
+    protocol::{
+        AccountCommand, CoreCommand, SecureBackupPassphraseChangeRequest, SecureBackupSetupRequest,
+    },
     state::{
         AuthSecret, CrossSigningStatus, IdentityResetAuthRequest, IdentityResetAuthType,
         IdentityResetState, KeyBackupStatus, LocalEncryptionState, RecoveryKeyDeliveryState,
@@ -29,7 +31,10 @@ use koushi_gpui_bridge::{
 };
 
 use super::ui;
-use crate::{i18n::{t, tf}, store::Store};
+use crate::{
+    i18n::{t, tf},
+    store::Store,
+};
 
 fn failure_reason(kind: TrustOperationFailureKind) -> SharedString {
     t(match kind {
@@ -44,7 +49,10 @@ fn failure_reason(kind: TrustOperationFailureKind) -> SharedString {
 }
 
 fn failed(kind: TrustOperationFailureKind) -> SharedString {
-    tf("trust.statusFailedReason", &[("reason", &failure_reason(kind))])
+    tf(
+        "trust.statusFailedReason",
+        &[("reason", &failure_reason(kind))],
+    )
 }
 
 fn cross_signing_text(status: &CrossSigningStatus) -> SharedString {
@@ -71,7 +79,10 @@ fn key_backup_text(status: &KeyBackupStatus) -> SharedString {
         } => match total_rooms {
             Some(total) => tf(
                 "trust.statusRestoringBackup",
-                &[("restored", &restored_rooms.to_string()), ("total", &total.to_string())],
+                &[
+                    ("restored", &restored_rooms.to_string()),
+                    ("total", &total.to_string()),
+                ],
             ),
             None => tf(
                 "trust.statusRestoringBackupOpen",
@@ -121,14 +132,19 @@ fn revealed(state: &koushi_gpui_bridge::state::AppState) -> Option<Revealed> {
             confirmation_failed: *confirmation_failed,
             from_passphrase_change: false,
         }),
-        (_, SecureBackupPassphraseChangeState::Changed { request_id, delivery, .. }) => {
-            Some(Revealed {
-                request_id: *request_id,
-                delivery: delivery.clone(),
-                confirmation_failed: false,
-                from_passphrase_change: true,
-            })
-        }
+        (
+            _,
+            SecureBackupPassphraseChangeState::Changed {
+                request_id,
+                delivery,
+                ..
+            },
+        ) => Some(Revealed {
+            request_id: *request_id,
+            delivery: delivery.clone(),
+            confirmation_failed: false,
+            from_passphrase_change: true,
+        }),
         _ => None,
     }
 }
@@ -242,7 +258,9 @@ impl EncryptionPage {
     }
 
     fn save_key_to_file(&mut self, reveal_request_id: u64, cx: &mut Context<Self>) {
-        let directory = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let directory = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
         let chosen = cx.prompt_for_new_path(&directory, Some("koushi-recovery-key.txt"));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = chosen.await {
@@ -268,7 +286,12 @@ impl EncryptionPage {
         });
     }
 
-    fn setup_backup(&mut self, intent: SecureBackupSetupIntent, window: &mut Window, cx: &mut Context<Self>) {
+    fn setup_backup(
+        &mut self,
+        intent: SecureBackupSetupIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let passphrase = ui::take(&self.setup_passphrase, window, cx);
         ui::send(&self.store, cx, t("gate.secureBackupSetup"), |request_id| {
             CoreCommand::Account(AccountCommand::BootstrapSecureBackup {
@@ -285,15 +308,20 @@ impl EncryptionPage {
     fn change_passphrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let old = ui::take(&self.old_secret, window, cx);
         let new = ui::take(&self.new_passphrase, window, cx);
-        ui::send(&self.store, cx, t("settings.changeSecureBackupPassphrase"), |request_id| {
-            CoreCommand::Account(AccountCommand::ChangeSecureBackupPassphrase {
-                request_id,
-                request: SecureBackupPassphraseChangeRequest {
-                    old_secret: AuthSecret::new(old),
-                    new_passphrase: AuthSecret::new(new),
-                },
-            })
-        });
+        ui::send(
+            &self.store,
+            cx,
+            t("settings.changeSecureBackupPassphrase"),
+            |request_id| {
+                CoreCommand::Account(AccountCommand::ChangeSecureBackupPassphrase {
+                    request_id,
+                    request: SecureBackupPassphraseChangeRequest {
+                        old_secret: AuthSecret::new(old),
+                        new_passphrase: AuthSecret::new(new),
+                    },
+                })
+            },
+        );
     }
 
     fn restore_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -302,12 +330,20 @@ impl EncryptionPage {
             CoreCommand::Account(AccountCommand::RestoreKeyBackup {
                 request_id,
                 version: None,
-                request: RecoveryRequest { secret: AuthSecret::new(secret) },
+                request: RecoveryRequest {
+                    secret: AuthSecret::new(secret),
+                },
             })
         });
     }
 
-    fn reset_identity_auth(&mut self, flow_id: u64, auth_type: IdentityResetAuthType, window: &mut Window, cx: &mut Context<Self>) {
+    fn reset_identity_auth(
+        &mut self,
+        flow_id: u64,
+        auth_type: IdentityResetAuthType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let request = match auth_type {
             IdentityResetAuthType::OAuth => IdentityResetAuthRequest::OAuthApproved,
             _ => {
@@ -315,11 +351,17 @@ impl EncryptionPage {
                 if password.is_empty() {
                     return;
                 }
-                IdentityResetAuthRequest::UiaaPassword { password: AuthSecret::new(password) }
+                IdentityResetAuthRequest::UiaaPassword {
+                    password: AuthSecret::new(password),
+                }
             }
         };
         ui::send(&self.store, cx, t("trust.identityReset"), |request_id| {
-            CoreCommand::Account(AccountCommand::SubmitIdentityResetAuth { request_id, flow_id, request })
+            CoreCommand::Account(AccountCommand::SubmitIdentityResetAuth {
+                request_id,
+                flow_id,
+                request,
+            })
         });
     }
 
@@ -338,7 +380,9 @@ impl EncryptionPage {
     fn choose_file(&mut self, export: bool, passphrase: String, cx: &mut Context<Self>) {
         self.choosing = true;
         cx.notify();
-        let directory = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let directory = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
         let target = if export {
             Some(cx.prompt_for_new_path(&directory, Some("koushi-room-keys.txt")))
         } else {
@@ -374,7 +418,11 @@ impl EncryptionPage {
                         };
                         store.watch(
                             request,
-                            t(if export { "settings.exportRoomKeys" } else { "settings.importRoomKeys" }),
+                            t(if export {
+                                "settings.exportRoomKeys"
+                            } else {
+                                "settings.importRoomKeys"
+                            }),
                         );
                     });
                 }
@@ -385,7 +433,12 @@ impl EncryptionPage {
         .detach();
     }
 
-    fn reveal_view(&self, state: &koushi_gpui_bridge::state::AppState, reveal: &Revealed, cx: &mut Context<Self>) -> Div {
+    fn reveal_view(
+        &self,
+        state: &koushi_gpui_bridge::state::AppState,
+        reveal: &Revealed,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let key = revealed_key(state).unwrap_or_default();
         let shown = if self.show_key { key } else { masked(&key) };
         let request_id = reveal.request_id;
@@ -397,8 +450,13 @@ impl EncryptionPage {
             .rounded_md()
             .border_1()
             .border_color(border)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("gate.secureBackupRecoveryKeyTitle")))
-            .child(ui::muted(t("gate.secureBackupRecoveryKeyCopy"), cx))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t("gate.secureBackupRecoveryKeyTitle")),
+            )
+            .child(crate::ui::muted(t("gate.secureBackupRecoveryKeyCopy"), cx))
             .child(
                 div()
                     .id("encryption-recovery-key")
@@ -419,7 +477,11 @@ impl EncryptionPage {
                         Button::new("key-visibility")
                             .outline()
                             .small()
-                            .icon(if self.show_key { IconName::EyeOff } else { IconName::Eye })
+                            .icon(if self.show_key {
+                                IconName::EyeOff
+                            } else {
+                                IconName::Eye
+                            })
                             .accessibility_label(if self.show_key { "Hide" } else { "Show" })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_key = !this.show_key;
@@ -430,7 +492,11 @@ impl EncryptionPage {
                         Button::new("key-copy")
                             .outline()
                             .small()
-                            .icon(if self.copied { IconName::Check } else { IconName::Copy })
+                            .icon(if self.copied {
+                                IconName::Check
+                            } else {
+                                IconName::Copy
+                            })
                             .label(t(if self.copied {
                                 "gate.secureBackupRecoveryKeyCopied"
                             } else {
@@ -443,24 +509,33 @@ impl EncryptionPage {
                             .outline()
                             .small()
                             .label(t("gate.secureBackupSaveRecoveryKeyToFile"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.save_key_to_file(request_id, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.save_key_to_file(request_id, cx)
+                            })),
                     ),
             )
-            .when(reveal.delivery == RecoveryKeyDeliveryState::Written, |this| {
-                this.child(ui::muted(t("gate.secureBackupRecoveryKeySavedToFile"), cx))
-            })
-            .when(reveal.delivery == RecoveryKeyDeliveryState::WriteFailed, |this| {
-                this.child(ui::problem(t("gate.secureBackupRecoveryKeySaveFailed"), cx))
-            })
+            .when(
+                reveal.delivery == RecoveryKeyDeliveryState::Written,
+                |this| this.child(crate::ui::muted(t("gate.secureBackupRecoveryKeySavedToFile"), cx)),
+            )
+            .when(
+                reveal.delivery == RecoveryKeyDeliveryState::WriteFailed,
+                |this| this.child(crate::ui::problem(t("gate.secureBackupRecoveryKeySaveFailed"), cx)),
+            )
             .when(reveal.confirmation_failed, |this| {
-                this.child(ui::problem(t("gate.secureBackupRecoveryKeyConfirmFailed"), cx))
+                this.child(crate::ui::problem(
+                    t("gate.secureBackupRecoveryKeyConfirmFailed"),
+                    cx,
+                ))
             })
             .child(
                 h_flex().child(
                     Button::new("key-saved")
                         .primary()
                         .label(t("gate.saved"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.confirm_saved(request_id, cx))),
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.confirm_saved(request_id, cx)),
+                        ),
                 ),
             )
             .when(reveal.from_passphrase_change, |this| this)
@@ -481,14 +556,20 @@ impl Render for EncryptionPage {
             SecureBackupSetupState::SettingUp { .. } => t("settings.secureBackupSettingUp"),
             SecureBackupSetupState::RecoveryKeyReady { .. } => t("settings.recoveryKeyReady"),
             SecureBackupSetupState::Enabled { .. } => t("settings.secureBackupEnabled"),
-            SecureBackupSetupState::Failed { kind, .. } => {
-                tf("settings.secureBackupFailed", &[("reason", &failure_reason(*kind))])
-            }
+            SecureBackupSetupState::Failed { kind, .. } => tf(
+                "settings.secureBackupFailed",
+                &[("reason", &failure_reason(*kind))],
+            ),
         };
-        let backup_busy = matches!(keys.secure_backup_setup, SecureBackupSetupState::SettingUp { .. });
+        let backup_busy = matches!(
+            keys.secure_backup_setup,
+            SecureBackupSetupState::SettingUp { .. }
+        );
         let change_text = match &keys.passphrase_change {
             SecureBackupPassphraseChangeState::Idle => None,
-            SecureBackupPassphraseChangeState::Changing { .. } => Some((t("settings.passphraseChangeChanging"), false)),
+            SecureBackupPassphraseChangeState::Changing { .. } => {
+                Some((t("settings.passphraseChangeChanging"), false))
+            }
             SecureBackupPassphraseChangeState::Changed { delivery, .. } => Some((
                 t(if *delivery == RecoveryKeyDeliveryState::Written {
                     "settings.passphraseChangeRecoveryKeySaved"
@@ -498,48 +579,84 @@ impl Render for EncryptionPage {
                 false,
             )),
             SecureBackupPassphraseChangeState::Failed { kind, .. } => Some((
-                tf("settings.passphraseChangeFailed", &[("reason", &failure_reason(*kind))]),
+                tf(
+                    "settings.passphraseChangeFailed",
+                    &[("reason", &failure_reason(*kind))],
+                ),
                 true,
             )),
         };
-        let changing = matches!(keys.passphrase_change, SecureBackupPassphraseChangeState::Changing { .. });
+        let changing = matches!(
+            keys.passphrase_change,
+            SecureBackupPassphraseChangeState::Changing { .. }
+        );
         let export_text = match &keys.room_key_export {
             RoomKeyExportState::Idle => (t("settings.roomKeyExportIdle"), false),
             RoomKeyExportState::Exporting { .. } => (t("settings.roomKeyExporting"), false),
-            RoomKeyExportState::Exported { exported_sessions: Some(n), .. } => {
-                (tf("settings.roomKeyExportedCount", &[("count", &n.to_string())]), false)
-            }
+            RoomKeyExportState::Exported {
+                exported_sessions: Some(n),
+                ..
+            } => (
+                tf(
+                    "settings.roomKeyExportedCount",
+                    &[("count", &n.to_string())],
+                ),
+                false,
+            ),
             RoomKeyExportState::Exported { .. } => (t("settings.roomKeyExportedUnknown"), false),
-            RoomKeyExportState::Failed { kind, .. } => {
-                (tf("settings.roomKeyExportFailed", &[("reason", &failure_reason(*kind))]), true)
-            }
+            RoomKeyExportState::Failed { kind, .. } => (
+                tf(
+                    "settings.roomKeyExportFailed",
+                    &[("reason", &failure_reason(*kind))],
+                ),
+                true,
+            ),
         };
         let exporting = matches!(keys.room_key_export, RoomKeyExportState::Exporting { .. });
         let import_text = match &keys.room_key_import {
             RoomKeyImportState::Idle => (t("settings.roomKeyImportIdle"), false),
             RoomKeyImportState::Importing { .. } => (t("settings.roomKeyImporting"), false),
-            RoomKeyImportState::Imported { imported_count, total_count, .. } => (
+            RoomKeyImportState::Imported {
+                imported_count,
+                total_count,
+                ..
+            } => (
                 tf(
                     "settings.roomKeyImportedCount",
-                    &[("imported", &imported_count.to_string()), ("total", &total_count.to_string())],
+                    &[
+                        ("imported", &imported_count.to_string()),
+                        ("total", &total_count.to_string()),
+                    ],
                 ),
                 false,
             ),
-            RoomKeyImportState::Failed { kind, .. } => {
-                (tf("settings.roomKeyImportFailed", &[("reason", &failure_reason(*kind))]), true)
-            }
+            RoomKeyImportState::Failed { kind, .. } => (
+                tf(
+                    "settings.roomKeyImportFailed",
+                    &[("reason", &failure_reason(*kind))],
+                ),
+                true,
+            ),
         };
         let importing = matches!(keys.room_key_import, RoomKeyImportState::Importing { .. });
-        let restoring = matches!(trust.key_backup, KeyBackupStatus::Restoring { .. } | KeyBackupStatus::Enabling { .. });
+        let restoring = matches!(
+            trust.key_backup,
+            KeyBackupStatus::Restoring { .. } | KeyBackupStatus::Enabling { .. }
+        );
 
         let reset_view = match &trust.identity_reset {
             IdentityResetState::Idle => None,
-            IdentityResetState::Resetting { .. } => Some(ui::muted(t("trust.statusResetting"), cx)),
-            IdentityResetState::AwaitingAuth { .. } => Some(ui::muted(t("trust.statusAwaitingAuth"), cx)),
-            IdentityResetState::Failed { kind, .. } => Some(ui::problem(failed(*kind), cx)),
+            IdentityResetState::Resetting { .. } => Some(crate::ui::muted(t("trust.statusResetting"), cx)),
+            IdentityResetState::AwaitingAuth { .. } => {
+                Some(crate::ui::muted(t("trust.statusAwaitingAuth"), cx))
+            }
+            IdentityResetState::Failed { kind, .. } => Some(crate::ui::problem(failed(*kind), cx)),
         };
         let awaiting = match &trust.identity_reset {
-            IdentityResetState::AwaitingAuth { request_id, auth_type } => Some((*request_id, *auth_type)),
+            IdentityResetState::AwaitingAuth {
+                request_id,
+                auth_type,
+            } => Some((*request_id, *auth_type)),
             _ => None,
         };
         let resetting = matches!(trust.identity_reset, IdentityResetState::Resetting { .. });
@@ -550,10 +667,10 @@ impl Render for EncryptionPage {
         }
         page = page
             .child(
-                ui::section(t("settings.keyManagement"), cx)
-                    .child(ui::fact(t("trust.crossSigning"), cross_signing_text(&trust.cross_signing), cx))
-                    .child(ui::fact(t("trust.keyBackup"), key_backup_text(&trust.key_backup), cx))
-                    .child(ui::fact(t("settings.secureBackup"), backup_text, cx))
+                crate::ui::section(t("settings.keyManagement"), cx)
+                    .child(crate::ui::fact(t("trust.crossSigning"), cross_signing_text(&trust.cross_signing), cx))
+                    .child(crate::ui::fact(t("trust.keyBackup"), key_backup_text(&trust.key_backup), cx))
+                    .child(crate::ui::fact(t("settings.secureBackup"), backup_text, cx))
                     .when(matches!(trust.cross_signing, CrossSigningStatus::Missing), |this| {
                         this.child(
                             h_flex().child(
@@ -574,7 +691,7 @@ impl Render for EncryptionPage {
                     }),
             )
             .child(
-                ui::section(t("settings.secureBackup"), cx)
+                crate::ui::section(t("settings.secureBackup"), cx)
                     .gap_2()
                     .when(matches!(trust.key_backup, KeyBackupStatus::Disabled), |this| {
                         this.child(
@@ -612,7 +729,7 @@ impl Render for EncryptionPage {
                             )
                     })
                     .when(matches!(gate, SecureBackupGateState::ExplicitlyDisabledRequiresSetup), |this| {
-                        this.child(ui::muted(t("gate.secureBackupExplicitDisabledCopy"), cx)).child(
+                        this.child(crate::ui::muted(t("gate.secureBackupExplicitDisabledCopy"), cx)).child(
                             h_flex().child(
                                 Button::new("reenable-secure-backup")
                                     .primary()
@@ -644,7 +761,7 @@ impl Render for EncryptionPage {
                     .when(
                         matches!(gate, SecureBackupGateState::Ready) && reveal.is_none(),
                         |this| {
-                            this.child(ui::muted(t("settings.recoveryKeyShowHint"), cx)).child(
+                            this.child(crate::ui::muted(t("settings.recoveryKeyShowHint"), cx)).child(
                                 h_flex().child(
                                     Button::new("new-recovery-key")
                                         .outline()
@@ -676,12 +793,12 @@ impl Render for EncryptionPage {
                     ),
             )
             .child(
-                ui::section(t("settings.changeSecureBackupPassphrase"), cx)
+                crate::ui::section(t("settings.changeSecureBackupPassphrase"), cx)
                     .gap_2()
                     .child(ui::labelled(t("settings.oldSecureBackupSecret"), &self.old_secret, changing))
                     .child(ui::labelled(t("settings.newSecureBackupPassphrase"), &self.new_passphrase, changing))
                     .when_some(change_text, |this, (text, bad)| {
-                        this.child(if bad { ui::problem(text, cx) } else { ui::muted(text, cx) })
+                        this.child(if bad { crate::ui::problem(text, cx) } else { crate::ui::muted(text, cx) })
                     })
                     .child(
                         h_flex().child(
@@ -700,7 +817,7 @@ impl Render for EncryptionPage {
                     ),
             )
             .child(
-                ui::section(t("trust.keyBackup"), cx)
+                crate::ui::section(t("trust.keyBackup"), cx)
                     .gap_2()
                     .child(ui::labelled(t("auth.recoverySecret"), &self.restore_secret, restoring))
                     .child(
@@ -716,7 +833,7 @@ impl Render for EncryptionPage {
                     ),
             )
             .child(
-                ui::section(t("trust.identityReset"), cx)
+                crate::ui::section(t("trust.identityReset"), cx)
                     .gap_2()
                     .when_some(reset_view, |this, line| this.child(line))
                     .when_some(awaiting, |this, (flow_id, auth_type)| {
@@ -786,10 +903,18 @@ impl Render for EncryptionPage {
                     }),
             );
         page.child(
-            ui::section(t("settings.roomKeyExport"), cx)
+            crate::ui::section(t("settings.roomKeyExport"), cx)
                 .gap_2()
-                .child(ui::labelled(t("settings.roomKeyPassphrasePromptExport"), &self.export_passphrase, exporting))
-                .child(if export_text.1 { ui::problem(export_text.0, cx) } else { ui::muted(export_text.0, cx) })
+                .child(ui::labelled(
+                    t("settings.roomKeyPassphrasePromptExport"),
+                    &self.export_passphrase,
+                    exporting,
+                ))
+                .child(if export_text.1 {
+                    crate::ui::problem(export_text.0, cx)
+                } else {
+                    crate::ui::muted(export_text.0, cx)
+                })
                 .child(
                     h_flex().child(
                         Button::new("export-room-keys")
@@ -797,16 +922,30 @@ impl Render for EncryptionPage {
                             .small()
                             .label(t("settings.exportRoomKeys"))
                             .loading(exporting)
-                            .disabled(exporting || self.choosing || !Self::filled(&self.export_passphrase, cx))
-                            .on_click(cx.listener(|this, _, window, cx| this.export_keys(window, cx))),
+                            .disabled(
+                                exporting
+                                    || self.choosing
+                                    || !Self::filled(&self.export_passphrase, cx),
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.export_keys(window, cx)),
+                            ),
                     ),
                 ),
         )
         .child(
-            ui::section(t("settings.roomKeyImport"), cx)
+            crate::ui::section(t("settings.roomKeyImport"), cx)
                 .gap_2()
-                .child(ui::labelled(t("settings.roomKeyPassphrasePromptImport"), &self.import_passphrase, importing))
-                .child(if import_text.1 { ui::problem(import_text.0, cx) } else { ui::muted(import_text.0, cx) })
+                .child(ui::labelled(
+                    t("settings.roomKeyPassphrasePromptImport"),
+                    &self.import_passphrase,
+                    importing,
+                ))
+                .child(if import_text.1 {
+                    crate::ui::problem(import_text.0, cx)
+                } else {
+                    crate::ui::muted(import_text.0, cx)
+                })
                 .child(
                     h_flex().child(
                         Button::new("import-room-keys")
@@ -814,15 +953,25 @@ impl Render for EncryptionPage {
                             .small()
                             .label(t("settings.importRoomKeys"))
                             .loading(importing)
-                            .disabled(importing || self.choosing || !Self::filled(&self.import_passphrase, cx))
-                            .on_click(cx.listener(|this, _, window, cx| this.import_keys(window, cx))),
+                            .disabled(
+                                importing
+                                    || self.choosing
+                                    || !Self::filled(&self.import_passphrase, cx),
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.import_keys(window, cx)),
+                            ),
                     ),
                 ),
         )
         .child(
-            ui::section(t("settings.localData"), cx)
+            crate::ui::section(t("settings.localData"), cx)
                 .gap_2()
-                .child(ui::fact(t("settings.localEncryption"), local_encryption_text(&state.local_encryption), cx))
+                .child(crate::ui::fact(
+                    t("settings.localEncryption"),
+                    local_encryption_text(&state.local_encryption),
+                    cx,
+                ))
                 .child(
                     h_flex()
                         .gap_2()
@@ -832,9 +981,18 @@ impl Render for EncryptionPage {
                                 .small()
                                 .label(t("settings.checkLocalEncryption"))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    ui::send(&this.store, cx, t("settings.checkLocalEncryption"), |request_id| {
-                                        CoreCommand::Account(AccountCommand::ProbeLocalEncryptionHealth { request_id })
-                                    });
+                                    ui::send(
+                                        &this.store,
+                                        cx,
+                                        t("settings.checkLocalEncryption"),
+                                        |request_id| {
+                                            CoreCommand::Account(
+                                                AccountCommand::ProbeLocalEncryptionHealth {
+                                                    request_id,
+                                                },
+                                            )
+                                        },
+                                    );
                                 })),
                         )
                         .child(
@@ -851,9 +1009,18 @@ impl Render for EncryptionPage {
                                         t("settings.resetLocalDataConfirm"),
                                         t("settings.resetLocalData"),
                                         move |_, cx| {
-                                            ui::send(&store, cx, t("settings.resetLocalData"), |request_id| {
-                                                CoreCommand::Account(AccountCommand::ResetLocalData { request_id })
-                                            });
+                                            ui::send(
+                                                &store,
+                                                cx,
+                                                t("settings.resetLocalData"),
+                                                |request_id| {
+                                                    CoreCommand::Account(
+                                                        AccountCommand::ResetLocalData {
+                                                            request_id,
+                                                        },
+                                                    )
+                                                },
+                                            );
                                         },
                                     );
                                 })),

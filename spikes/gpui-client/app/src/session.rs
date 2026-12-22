@@ -18,16 +18,18 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{CoreFailure, LoginFailureKind, RecoveryFailureKind, RequestId},
+    protocol::{AccountCommand, CoreCommand, CoreFailure, LoginFailureKind, RecoveryFailureKind, RequestId},
     state::{
         AppState, AuthFailureKind, SecureBackupSetupState, SessionLockReason, SessionState,
         SlidingSyncCapabilityFailureKind, SoftLogoutReauthState, VerificationAccountKind,
-        VerificationGateFailureKind, VerificationGateRejectReason,
+        VerificationCancelReason, VerificationGateFailureKind, VerificationGateRejectReason,
     },
 };
 
 use crate::{
     Login,
+    i18n::t,
+    settings::uia,
     store::{Store, StoreEvent},
 };
 
@@ -35,6 +37,8 @@ use crate::{
 enum Screen {
     SignIn,
     Connecting,
+    /// Emoji from another of this account's sessions, to compare.
+    Compare,
     Setup,
     Reveal,
     Verify,
@@ -56,6 +60,7 @@ fn screen_of(state: &AppState) -> Screen {
         SessionState::Locked(_) => Screen::Locked,
         SessionState::CapabilityBlocked { .. } => Screen::Blocked,
         SessionState::Rejecting { .. } => Screen::Rejected,
+        SessionState::Verifying { sas_emojis, .. } if !sas_emojis.is_empty() => Screen::Compare,
         _ => Screen::Connecting,
     }
 }
@@ -63,44 +68,22 @@ fn screen_of(state: &AppState) -> Screen {
 fn failure_message(failure: &CoreFailure) -> SharedString {
     match failure {
         CoreFailure::LoginFailed { kind } => match kind {
-            LoginFailureKind::InvalidCredentials => "Wrong username or password.",
-            LoginFailureKind::Network => {
-                "Could not reach the server. Check the address and that it is running."
-            }
-            LoginFailureKind::RateLimited => "Too many attempts. Wait a moment and try again.",
-            LoginFailureKind::Timeout => "The server took too long to answer. Try again.",
-            LoginFailureKind::Unsupported => "This server does not support password sign-in.",
-            LoginFailureKind::Store => "Could not save the session on this computer.",
-            LoginFailureKind::Server => "The server reported a problem. Try again later.",
+            LoginFailureKind::InvalidCredentials => t("auth.failureInvalidCredentials"),
+            LoginFailureKind::Network => t("auth.failureNetwork"),
+            LoginFailureKind::RateLimited => t("auth.failureRateLimited"),
+            LoginFailureKind::Timeout => t("auth.failureTimeout"),
+            LoginFailureKind::Unsupported => t("auth.passwordSignInUnavailable"),
+            LoginFailureKind::Store => t("auth.failureStore"),
+            LoginFailureKind::Server => "The server reported a problem. Try again later.".into(),
         },
-        CoreFailure::RecoveryFailed { kind } => match kind {
-            RecoveryFailureKind::InvalidRecoveryKey => {
-                "That recovery key does not match this account. Check it and try again."
-            }
-            RecoveryFailureKind::Network | RecoveryFailureKind::Timeout => {
-                "Could not reach the server. Try again."
-            }
-            RecoveryFailureKind::Server => "The server reported a problem. Try again later.",
-        },
-        CoreFailure::AccountOperationFailed { kind } => auth_failure_message(*kind),
-        _ => "Something went wrong. Try again.",
-    }
-    .into()
-}
-
-fn auth_failure_message(kind: AuthFailureKind) -> &'static str {
-    match kind {
-        AuthFailureKind::InvalidCredentials | AuthFailureKind::Forbidden => {
-            "That password was not accepted."
-        }
-        AuthFailureKind::Network | AuthFailureKind::Timeout => {
-            "Could not reach the server. Try again."
-        }
-        AuthFailureKind::RateLimited => "Too many attempts. Wait a moment and try again.",
-        AuthFailureKind::Cancelled => "The request was cancelled.",
-        AuthFailureKind::Unsupported => "The server does not support this.",
-        AuthFailureKind::Store => "Could not save the session on this computer.",
-        AuthFailureKind::Sdk => "Something went wrong. Try again.",
+        CoreFailure::RecoveryFailed { kind } => t(match kind {
+            RecoveryFailureKind::InvalidRecoveryKey => "gate.secureBackupFailureInvalidRecoveryKey",
+            RecoveryFailureKind::Network => "gate.secureBackupFailureNetwork",
+            RecoveryFailureKind::Timeout => "gate.secureBackupFailureTimeout",
+            RecoveryFailureKind::Server => "gate.secureBackupFailureServerResponse",
+        }),
+        CoreFailure::AccountOperationFailed { kind } => uia::failure_text(*kind),
+        _ => t("gate.verificationCommandFailed"),
     }
 }
 
@@ -116,6 +99,7 @@ pub struct SessionView {
     pending: Option<RequestId>,
     screen: Option<Screen>,
     copied: bool,
+    show_key: bool,
     copy_reset: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -128,7 +112,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let login = login.unwrap_or_default();
-        let mut field = |placeholder: &'static str, value: String, masked: bool| {
+        let mut field = |placeholder: SharedString, value: String, masked: bool| {
             cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(placeholder)
@@ -136,11 +120,11 @@ impl SessionView {
                     .masked(masked)
             })
         };
-        let homeserver = field("http://127.0.0.1:8008", login.homeserver, false);
-        let username = field("Username", login.username, false);
-        let password = field("Password", login.password, true);
-        let secret = field("Recovery key", String::new(), true);
-        let reauth = field("Password", String::new(), true);
+        let homeserver = field("http://127.0.0.1:8008".into(), login.homeserver, false);
+        let username = field(t("auth.usernameOrMatrixId"), login.username, false);
+        let password = field(t("auth.password"), login.password, true);
+        let secret = field(t("auth.recoverySecret"), String::new(), true);
+        let reauth = field(t("auth.password"), String::new(), true);
         let mut subscriptions = vec![
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.state_changed(window, cx)
@@ -180,6 +164,7 @@ impl SessionView {
             pending: None,
             screen: None,
             copied: false,
+            show_key: false,
             copy_reset: None,
             _subscriptions: subscriptions,
         };
@@ -291,11 +276,46 @@ impl SessionView {
                 }
             }
             Screen::Blocked => bridge.restore_last_session(),
-            Screen::Connecting | Screen::Rejected => return,
+            Screen::Connecting | Screen::Compare | Screen::Rejected => return,
         };
         self.error = None;
         self.pending = Some(request);
         cx.notify();
+    }
+
+    /// Asks another signed-in session of this account to verify this one.
+    fn verify_with_other_device(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, _| {
+            let request = store.bridge().send(|request_id| {
+                CoreCommand::Account(AccountCommand::StartOwnUserSas {
+                    request_id,
+                    flow_id: request_id.sequence,
+                })
+            });
+            store.watch(request, t("gate.otherDevice"));
+        });
+    }
+
+    /// Answers the emoji comparison of the sign-in gate.
+    fn answer_comparison(&mut self, matches: bool, cx: &mut Context<Self>) {
+        let flow_id = match &self.store.read(cx).state().session {
+            SessionState::Verifying { flow_id, .. } => *flow_id,
+            _ => return,
+        };
+        self.store.update(cx, |store, _| {
+            let request = store.bridge().send(|request_id| {
+                CoreCommand::Account(if matches {
+                    AccountCommand::ConfirmSasVerification { request_id, flow_id }
+                } else {
+                    AccountCommand::CancelVerification {
+                        request_id,
+                        flow_id,
+                        reason: VerificationCancelReason::Mismatch,
+                    }
+                })
+            });
+            store.watch(request, t("gate.title"));
+        });
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
@@ -348,38 +368,33 @@ impl SessionView {
             SessionState::AwaitingVerification { gate, .. } => {
                 gate.failure.map(|failure| match failure {
                     VerificationGateFailureKind::Mismatch => {
-                        "That recovery key does not match this account.".into()
+                        t("gate.secureBackupFailureInvalidRecoveryKey")
                     }
-                    VerificationGateFailureKind::Network | VerificationGateFailureKind::Timeout => {
-                        "Could not reach the server. Try again.".into()
-                    }
-                    VerificationGateFailureKind::NoProofMethod => {
-                        "This account has no way to verify this device here.".into()
-                    }
-                    _ => "Verification did not work. Try again.".into(),
+                    VerificationGateFailureKind::Network => t("gate.secureBackupFailureNetwork"),
+                    VerificationGateFailureKind::Timeout => t("gate.secureBackupFailureTimeout"),
+                    VerificationGateFailureKind::NoProofMethod => t("gate.failureNoProof"),
+                    _ => t("gate.failureSdk"),
                 })
             }
             SessionState::Locked(_) => match state.soft_logout_reauth {
-                SoftLogoutReauthState::Failed { kind, .. } => {
-                    Some(auth_failure_message(kind).into())
-                }
+                SoftLogoutReauthState::Failed { kind, .. } => Some(uia::failure_text(kind)),
                 _ => None,
             },
             _ => None,
         }
     }
 
-    fn field(label: &'static str, input: &Entity<InputState>, disabled: bool) -> impl IntoElement {
+    fn field(label: impl Into<SharedString>, input: &Entity<InputState>, disabled: bool) -> impl IntoElement {
         v_flex()
             .gap_1()
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.into()))
             .child(Input::new(input).disabled(disabled))
     }
 
     fn button(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         busy: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -396,14 +411,14 @@ impl SessionView {
         Button::new("sign-out")
             .ghost()
             .w_full()
-            .label("Sign out")
+            .label(t("gate.signOut"))
             .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
     }
 }
 
 fn heading(
-    title: &'static str,
-    subtitle: &'static str,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
     error: Option<SharedString>,
     muted: Hsla,
 ) -> impl IntoElement {
@@ -423,9 +438,9 @@ fn heading(
                     div()
                         .text_xl()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
+                        .child(title.into()),
                 )
-                .child(div().text_sm().text_color(muted).child(subtitle)),
+                .child(div().text_sm().text_color(muted).child(subtitle.into())),
         )
         .when_some(error, |column, message| {
             column.child(Alert::error("session-error", message))
@@ -439,7 +454,7 @@ impl Render for SessionView {
         let busy = self.busy(&state);
         let error = self.error.clone().or_else(|| self.state_error(&state));
         let muted = cx.theme().muted_foreground;
-        let head = |title: &'static str, subtitle: &'static str| {
+        let head = |title: SharedString, subtitle: SharedString| {
             heading(title, subtitle, error.clone(), muted)
         };
         let mut card = v_flex()
@@ -452,52 +467,106 @@ impl Render for SessionView {
             .border_color(cx.theme().border)
             .bg(cx.theme().popover)
             .text_color(cx.theme().popover_foreground);
+        let other_device = |cx: &mut Context<Self>| {
+            Button::new("verify-other-device")
+                .outline()
+                .w_full()
+                .label(t("gate.otherDevice"))
+                .on_click(cx.listener(|this, _, _, cx| this.verify_with_other_device(cx)))
+        };
         card = match screen {
             Screen::SignIn => card
-                .child(head("Sign in", "Use an account on a server on this computer."))
-                .child(Self::field("Homeserver", &self.homeserver, busy))
-                .child(Self::field("Username", &self.username, busy))
-                .child(Self::field("Password", &self.password, busy))
-                .child(self.button("sign-in", "Sign in", busy, cx)),
+                .child(head(
+                    t("auth.signIn"),
+                    "Use an account on a server on this computer.".into(),
+                ))
+                .child(Self::field(t("settings.homeserver"), &self.homeserver, busy))
+                .child(Self::field(t("auth.usernameOrMatrixId"), &self.username, busy))
+                .child(Self::field(t("auth.password"), &self.password, busy))
+                .child(self.button("sign-in", t("auth.signIn"), busy, cx)),
             Screen::Connecting => {
-                let (title, detail) = match &state.session {
-                    SessionState::Restoring => ("Restoring your session", "Opening your account…"),
-                    SessionState::Authenticating { .. } => ("Signing in", "Contacting the server…"),
-                    SessionState::LoggingOut => ("Signing out", "Closing your session…"),
-                    _ => ("Connecting", "Getting your account ready…"),
+                let title = match &state.session {
+                    SessionState::Restoring => t("gate.preparing"),
+                    SessionState::Authenticating { .. } => t("auth.connecting"),
+                    SessionState::Verifying { .. } => t("gate.verifying"),
+                    SessionState::LoggingOut => t("settings.signOut"),
+                    _ => t("gate.finishing"),
                 };
-                card.child(head(title, detail)).child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(Spinner::new().small())
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("This can take a few seconds."),
-                        ),
+                card.child(head(title, SharedString::default())).child(
+                    h_flex().gap_2().items_center().child(Spinner::new().small()),
                 )
+            }
+            Screen::Compare => {
+                let emojis = match &state.session {
+                    SessionState::Verifying { sas_emojis, .. } => sas_emojis.clone(),
+                    _ => Vec::new(),
+                };
+                let muted_color = cx.theme().muted_foreground;
+                card.child(head(t("gate.title"), t("people.security.verifyCompare")))
+                    .child(
+                        h_flex().flex_wrap().gap_3().justify_center().children(
+                            emojis.into_iter().enumerate().map(|(i, e)| {
+                                v_flex()
+                                    .id(("sas-emoji", i))
+                                    .items_center()
+                                    .w(rems(4.5))
+                                    .child(div().text_2xl().child(e.symbol))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_center()
+                                            .text_color(muted_color)
+                                            .child(e.description),
+                                    )
+                            }),
+                        ),
+                    )
+                    .child(
+                        Button::new("sas-match")
+                            .primary()
+                            .w_full()
+                            .label(t("gate.match"))
+                            .on_click(cx.listener(|this, _, _, cx| this.answer_comparison(true, cx))),
+                    )
+                    .child(
+                        Button::new("sas-mismatch")
+                            .outline()
+                            .w_full()
+                            .label(t("gate.mismatch"))
+                            .on_click(cx.listener(|this, _, _, cx| this.answer_comparison(false, cx))),
+                    )
             }
             Screen::Setup => card
                 .child(head(
-                    "Set up encryption",
-                    "Enter your account password to create the keys that protect your messages. You will then get a recovery key."))
-                .child(Self::field("Account password", &self.password, busy))
-                .child(self.button("bootstrap", "Set up", busy, cx))
+                    t("gate.secureBackupSetupTitle"),
+                    t("gate.secureBackupSetupCopy"),
+                ))
+                .child(Self::field(t("auth.password"), &self.password, busy))
+                .child(self.button("bootstrap", t("gate.bootstrap"), busy, cx))
                 .child(self.sign_out_button(cx)),
             Screen::Reveal => {
+                // Core's state is the only holder of the key; it is drawn as
+                // dots until the user asks to see it, and copying is theirs.
                 let key = match &state.e2ee_trust.key_management.secure_backup_setup {
                     SecureBackupSetupState::RecoveryKeyReady { recovery_key, .. } => {
                         recovery_key.expose_secret().to_owned()
                     }
                     _ => String::new(),
                 };
+                let shown = if self.show_key {
+                    key
+                } else {
+                    key.split(' ')
+                        .map(|group| "•".repeat(group.chars().count()))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
                 let copied = self.copied;
                 let theme = cx.theme();
                 card.child(head(
-                    "Save your recovery key",
-                    "You need it to read your messages on a new device. Store it somewhere safe; it is shown only once."))
+                    t("gate.secureBackupRecoveryKeyTitle"),
+                    t("gate.secureBackupRecoveryKeyCopy"),
+                ))
                 .child(
                     div()
                         .id("recovery-key")
@@ -510,24 +579,41 @@ impl Render for SessionView {
                         .font_family(theme.mono_font_family.clone())
                         .text_sm()
                         .whitespace_normal()
-                        .child(key),
+                        .child(shown),
                 )
                 .child(
-                    Button::new("copy-key")
-                        .outline()
-                        .w_full()
-                        .icon(if copied { IconName::Check } else { IconName::Copy })
-                        .label(if copied { "Copied" } else { "Copy" })
-                        .on_click(cx.listener(|this, _, _, cx| this.copy_key(cx))),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("show-key")
+                                .outline()
+                                .icon(if self.show_key { IconName::EyeOff } else { IconName::Eye })
+                                .accessibility_label(if self.show_key { "Hide recovery key" } else { "Show recovery key" })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_key = !this.show_key;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("copy-key")
+                                .outline()
+                                .flex_1()
+                                .icon(if copied { IconName::Check } else { IconName::Copy })
+                                .label(t(if copied {
+                                    "gate.secureBackupRecoveryKeyCopied"
+                                } else {
+                                    "gate.secureBackupCopyRecoveryKey"
+                                }))
+                                .on_click(cx.listener(|this, _, _, cx| this.copy_key(cx))),
+                        ),
                 )
-                .child(self.button("saved", "I saved it", busy, cx))
+                .child(self.button("saved", t("gate.saved"), busy, cx))
             }
             Screen::Verify => card
-                .child(head(
-                    "Verify this device",
-                    "Enter your recovery key to unlock your encrypted messages here."))
-                .child(Self::field("Recovery key", &self.secret, busy))
-                .child(self.button("recover", "Verify", busy, cx))
+                .child(head(t("gate.title"), t("gate.verifyRecoveryKey")))
+                .child(Self::field(t("auth.recoverySecret"), &self.secret, busy))
+                .child(self.button("recover", t("gate.recover"), busy, cx))
+                .child(other_device(cx))
                 .child(self.sign_out_button(cx)),
             Screen::Locked => {
                 let soft = matches!(
@@ -535,47 +621,39 @@ impl Render for SessionView {
                     Some(SessionLockReason::UnknownToken { soft_logout: true })
                 );
                 if soft {
-                    card.child(head(
-                        "You were signed out",
-                        "The server ended this session. Enter your password to continue where you left off."))
-                    .child(Self::field("Password", &self.reauth, busy))
-                    .child(self.button("reauth", "Sign in again", busy, cx))
-                    .child(self.sign_out_button(cx))
+                    card.child(head(t("auth.sessionLocked"), t("gate.locked")))
+                        .child(Self::field(t("auth.password"), &self.reauth, busy))
+                        .child(self.button("reauth", t("auth.signIn"), busy, cx))
+                        .child(self.sign_out_button(cx))
                 } else {
-                    card.child(head(
-                        "This session has ended",
-                        "The server no longer accepts this session. Sign out, then sign in again."))
-                    .child(self.sign_out_button(cx))
+                    card.child(head(t("gate.sessionExpired"), t("gate.sessionExpiredCopy")))
+                        .child(self.sign_out_button(cx))
                 }
             }
             Screen::Blocked => {
                 let detail = match &state.session {
-                    SessionState::CapabilityBlocked { failure, .. } => match failure {
-                        SlidingSyncCapabilityFailureKind::Unsupported => {
-                            "This server does not offer the sync method Koushi needs."
-                        }
-                        SlidingSyncCapabilityFailureKind::Unreachable => {
-                            "The server could not be reached. Check that it is running."
-                        }
+                    SessionState::CapabilityBlocked { failure, .. } => t(match failure {
+                        SlidingSyncCapabilityFailureKind::Unsupported => "slidingSync.unsupported",
+                        SlidingSyncCapabilityFailureKind::Unreachable => "slidingSync.unreachable",
                         SlidingSyncCapabilityFailureKind::InvalidResponse => {
-                            "The server answered in a way Koushi does not understand."
+                            "slidingSync.invalidResponse"
                         }
-                    },
-                    _ => "",
+                    }),
+                    _ => SharedString::default(),
                 };
-                card.child(head("Cannot use this server", detail))
-                    .child(self.button("retry", "Try again", busy, cx))
+                card.child(head(t("slidingSync.blockedTitle"), detail))
+                    .child(self.button("retry", t("gate.retry"), busy, cx))
                     .child(self.sign_out_button(cx))
             }
             Screen::Rejected => {
-                let detail = match &state.session {
+                let detail = t(match &state.session {
                     SessionState::Rejecting {
                         reason: VerificationGateRejectReason::ExistingIdentityWithoutProof,
                         ..
-                    } => "This account already has encryption keys and this device could not prove it belongs to you.",
-                    _ => "This device was not verified.",
-                };
-                card.child(head("Device not verified", detail))
+                    } => "gate.rejectNoProof",
+                    _ => "gate.rejectUser",
+                });
+                card.child(head(t("gate.title"), detail))
                     .child(self.sign_out_button(cx))
             }
         };

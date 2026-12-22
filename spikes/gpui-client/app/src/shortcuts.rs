@@ -324,6 +324,13 @@ pub const SHORTCUTS: &[Shortcut] = &[
     ),
     builtin("cancelReplyOrEdit", Composer, "escape"),
     command(
+        "togglePreview",
+        Composer,
+        "cmd-shift-p",
+        "ctrl-shift-p",
+        Command::TogglePreview,
+    ),
+    command(
         "uploadFile",
         Room,
         "cmd-shift-u",
@@ -772,7 +779,7 @@ mod tests {
                     }
                     let stroke = Keystroke::parse(keys).unwrap();
                     let parsed =
-                        format!("{:?}{}{}", shortcut.context, stroke.modifiers, stroke.key);
+                        format!("{:?}{:?}{}", shortcut.context, stroke.modifiers, stroke.key);
                     if let Some(other) = owner.insert(parsed, shortcut.id) {
                         panic!("{other} and {} share {keys} (mac: {mac})", shortcut.id);
                     }

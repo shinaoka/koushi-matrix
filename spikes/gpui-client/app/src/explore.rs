@@ -32,6 +32,7 @@ use crate::{
     i18n::{t, tf, tn},
     sidebar::dispatch,
     store::Store,
+    ui,
 };
 
 const PAGE: u32 = 20;
@@ -461,7 +462,7 @@ impl Explore {
                             .child(if joined {
                                 Button::new("preview-open")
                                     .primary()
-                                    .label(t("directory.previewOpen"))
+                                    .label(t("directory.previewOpenRoom"))
                                     .on_click(move |_, window, cx| {
                                         store.read(cx).bridge().select_room(room_id.clone());
                                         window.close_all_dialogs(cx);
@@ -514,63 +515,61 @@ impl Explore {
             .split_once(':')
             .map(|(_, server)| vec![server.to_owned()])
             .unwrap_or_default();
-        h_flex()
-            .id(SharedString::from(format!("directory-{}", room.room_id)))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(tf("directory.joinRoom", &[("name", &name)]))
-            .h(rems(3.5))
-            .w_full()
-            .px_2()
-            .gap_2()
-            .items_center()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(|this| this.bg(cx.theme().list_hover))
-            .child(avatar::avatar(&self.store, None, &name, 32., cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_baseline()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name),
-                            )
-                            .child(div().flex_none().text_xs().text_color(muted).child(t(
-                                if space {
+        ui::list_row(
+            SharedString::from(format!("directory-{}", room.room_id)),
+            false,
+            cx,
+        )
+        .test_support()
+        .role(Role::Button)
+        .aria_label(tf("directory.joinRoom", &[("name", &name)]))
+        .h(rems(3.5))
+        .child(avatar::avatar(&self.store, None, &name, 32., cx))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_baseline()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(t(if space {
                                     "directory.spaceBadge"
                                 } else {
                                     "directory.roomBadge"
-                                },
-                            ))),
-                    )
-                    .child(
-                        div().truncate().text_xs().text_color(muted).child(
-                            room.topic
-                                .clone()
-                                .filter(|t| !t.trim().is_empty())
-                                .or(alias)
-                                .unwrap_or_else(|| t("directory.noAlias").to_string()),
+                                })),
                         ),
+                )
+                .child(
+                    div().truncate().text_xs().text_color(muted).child(
+                        room.topic
+                            .clone()
+                            .filter(|t| !t.trim().is_empty())
+                            .or(alias)
+                            .unwrap_or_else(|| t("directory.noAlias").to_string()),
                     ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tn("directory.memberCount", room.joined_members)),
-            )
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.preview(target.clone(), via.clone(), cx)),
-            )
-            .into_any_element()
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(muted)
+                .child(tn("directory.memberCount", room.joined_members)),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.preview(target.clone(), via.clone(), cx)))
+        .into_any_element()
     }
 }
 

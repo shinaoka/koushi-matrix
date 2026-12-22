@@ -18,7 +18,8 @@ use koushi_gpui_bridge::{
     },
 };
 
-use super::ui::{body, error_note, format_time, jump, note, row};
+use super::ui::{body, jump};
+use crate::ui::{fact, label, list_row, note, problem, section};
 use crate::{
     i18n::{t, tf, tn},
     sidebar::dispatch,
@@ -94,8 +95,9 @@ fn thread_row(item: &ThreadsListItem, store: &Entity<Store>, cx: &App) -> Statef
         parts.push(tn("threads.replyCount", u64::from(item.reply_count)).to_string());
         parts.join(" · ")
     };
-    row(
+    list_row(
         SharedString::from(format!("thread-{}", item.root_event_id)),
+        false,
         cx,
     )
     .on_click(move |_, _, cx| {
@@ -109,7 +111,11 @@ fn thread_row(item: &ThreadsListItem, store: &Entity<Store>, cx: &App) -> Statef
             })
         });
     })
-    .child(Icon::empty().path("icons/message-square-text.svg").text_color(muted))
+    .child(
+        Icon::empty()
+            .path("icons/message-square-text.svg")
+            .text_color(muted),
+    )
     .child(
         v_flex()
             .flex_1()
@@ -146,7 +152,12 @@ impl Render for ThreadsPanel {
         let list = &state.threads_list;
         let mine = list.room_id() == Some(self.room_id.as_str());
         let mut view = body("threads-panel").p_0().gap_0();
-        if !mine || matches!(list, ThreadsListState::Closed | ThreadsListState::Loading { .. }) {
+        if !mine
+            || matches!(
+                list,
+                ThreadsListState::Closed | ThreadsListState::Loading { .. }
+            )
+        {
             return view.child(note(t("threads.loading"), cx));
         }
         let (items, paginating, end) = match list {
@@ -157,7 +168,7 @@ impl Render for ThreadsPanel {
                 ..
             } => (items.as_slice(), *is_paginating, *end_reached),
             ThreadsListState::Failed { items, .. } => {
-                view = view.child(error_note(t("threads.error"), cx).p_3());
+                view = view.child(problem(t("threads.error"), cx).p_3());
                 (items.as_slice(), false, true)
             }
             _ => (&[][..], false, true),
@@ -168,16 +179,18 @@ impl Render for ThreadsPanel {
         for item in items {
             view = view.child(thread_row(item, &self.store, cx));
         }
-        view.when(paginating, |this| this.child(note(t("threads.loading"), cx)))
-            .when(!end && !paginating, |this| {
-                this.child(
-                    div().p_3().child(
-                        Button::new("threads-more")
-                            .label(t("activity.loadMore"))
-                            .on_click(cx.listener(|this, _, _, cx| this.paginate(cx))),
-                    ),
-                )
-            })
+        view.when(paginating, |this| {
+            this.child(note(t("threads.loading"), cx))
+        })
+        .when(!end && !paginating, |this| {
+            this.child(
+                div().p_3().child(
+                    Button::new("threads-more")
+                        .label(SharedString::from("Load more"))
+                        .on_click(cx.listener(|this, _, _, cx| this.paginate(cx))),
+                ),
+            )
+        })
     }
 }
 
@@ -223,7 +236,10 @@ fn pinned_row(
             .clone()
             .or_else(|| event.sender.clone())
             .unwrap_or_default(),
-        event.timestamp_ms.map(format_time).unwrap_or_default(),
+        event
+            .timestamp_ms
+            .map(crate::format::moment)
+            .unwrap_or_default(),
     ]
     .into_iter()
     .filter(|part| !part.is_empty())
@@ -232,45 +248,49 @@ fn pinned_row(
     let (room, event_id) = (room_id.to_owned(), event.event_id.clone());
     let (unpin_room, unpin_event) = (room.clone(), event.event_id.clone());
     let (jump_store, unpin_store) = (store.clone(), store.clone());
-    row(SharedString::from(format!("pin-{}", event.event_id)), cx)
-        .on_click(move |_, window, cx| {
-            jump(
-                &jump_store,
-                room.clone(),
-                event_id.clone(),
-                EventNavigationSource::Pinned,
-                window,
-                cx,
-            )
-        })
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_sm().line_clamp(3).child(text))
-                .when(!meta.is_empty(), |this| {
-                    this.child(div().text_xs().text_color(muted).truncate().child(meta))
-                }),
+    list_row(
+        SharedString::from(format!("pin-{}", event.event_id)),
+        false,
+        cx,
+    )
+    .on_click(move |_, window, cx| {
+        jump(
+            &jump_store,
+            room.clone(),
+            event_id.clone(),
+            EventNavigationSource::Pinned,
+            window,
+            cx,
         )
-        .child(
-            Button::new(SharedString::from(format!("unpin-{}", event.event_id)))
-                .ghost()
-                .small()
-                .icon(IconName::Close)
-                .tooltip(t("timeline.pinnedMessage"))
-                .disabled(busy)
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    let (room_id, event_id) = (unpin_room.clone(), unpin_event.clone());
-                    dispatch(&unpin_store, cx, "unpin the message", |request_id| {
-                        CoreCommand::Room(RoomCommand::UnpinEvent {
-                            request_id,
-                            room_id,
-                            event_id,
-                        })
-                    });
-                }),
-        )
+    })
+    .child(
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(div().text_sm().line_clamp(3).child(text))
+            .when(!meta.is_empty(), |this| {
+                this.child(div().text_xs().text_color(muted).truncate().child(meta))
+            }),
+    )
+    .child(
+        Button::new(SharedString::from(format!("unpin-{}", event.event_id)))
+            .ghost()
+            .small()
+            .icon(IconName::Close)
+            .tooltip(t("timeline.pinnedMessage"))
+            .disabled(busy)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let (room_id, event_id) = (unpin_room.clone(), unpin_event.clone());
+                dispatch(&unpin_store, cx, "unpin the message", |request_id| {
+                    CoreCommand::Room(RoomCommand::UnpinEvent {
+                        request_id,
+                        room_id,
+                        event_id,
+                    })
+                });
+            }),
+    )
 }
 
 impl Render for PinnedPanel {
@@ -283,13 +303,15 @@ impl Render for PinnedPanel {
         let failed = interactions.is_some_and(|i| {
             matches!(&i.pin_operation, PinOperationState::Failed { room_id, .. } if *room_id == self.room_id)
         });
-        let events = interactions.map(|i| i.pinned_events.as_slice()).unwrap_or(&[]);
+        let events = interactions
+            .map(|i| i.pinned_events.as_slice())
+            .unwrap_or(&[]);
         let mut view = body("pinned-panel").p_0().gap_0();
         if events.is_empty() {
             return view.child(note(t("timeline.pinnedMessagesEmpty"), cx));
         }
         if failed {
-            view = view.child(error_note(t("room.operationFailed"), cx).p_3());
+            view = view.child(problem(t("room.operationFailed"), cx).p_3());
         }
         for event in events {
             view = view.child(pinned_row(event, &self.room_id, &self.store, busy, cx));
@@ -360,7 +382,7 @@ impl Render for SavedPanel {
                 v_flex()
                     .p_3()
                     .gap_2()
-                    .child(error_note(t("savedMessages.loadFailed"), cx))
+                    .child(problem(t("savedMessages.loadFailed"), cx))
                     .child(
                         Button::new("saved-retry")
                             .label(t("savedMessages.retry"))
@@ -369,7 +391,7 @@ impl Render for SavedPanel {
             );
         }
         if matches!(saved.operation, SavedMessagesOperationState::Failed { .. }) {
-            view = view.child(error_note(t("savedMessages.operationFailed"), cx).p_3());
+            view = view.child(problem(t("savedMessages.operationFailed"), cx).p_3());
         }
         if saved.items.is_empty() && !loading {
             return view.child(
@@ -398,48 +420,53 @@ impl Render for SavedPanel {
             let (unsave_room, unsave_event) = (room.clone(), event.clone());
             let (jump_store, unsave_store) = (self.store.clone(), self.store.clone());
             view = view.child(
-                row(SharedString::from(format!("saved-{}", item.event_id)), cx)
-                    .on_click(move |_, window, cx| {
-                        jump(
-                            &jump_store,
-                            room.clone(),
-                            event.clone(),
-                            EventNavigationSource::Activity,
-                            window,
-                            cx,
-                        )
-                    })
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().truncate().child(label))
-                            .child(div().text_xs().text_color(muted).child(tf(
-                                "savedMessages.savedAt",
-                                &[("time", &format_time(item.ts))],
-                            ))),
+                list_row(
+                    SharedString::from(format!("saved-{}", item.event_id)),
+                    false,
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    jump(
+                        &jump_store,
+                        room.clone(),
+                        event.clone(),
+                        EventNavigationSource::Activity,
+                        window,
+                        cx,
                     )
-                    .child(
-                        Button::new(SharedString::from(format!("unsave-{}", item.event_id)))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Close)
-                            .tooltip(t("savedMessages.unsaveAction"))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                let (room_id, event_id) =
-                                    (unsave_room.clone(), unsave_event.clone());
-                                dispatch(&unsave_store, cx, "remove the saved message", |request_id| {
+                })
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_sm().truncate().child(label))
+                        .child(div().text_xs().text_color(muted).child(tf(
+                            "savedMessages.savedAt",
+                            &[("time", &crate::format::moment(item.ts))],
+                        ))),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("unsave-{}", item.event_id)))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .tooltip(t("savedMessages.unsaveAction"))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let (room_id, event_id) = (unsave_room.clone(), unsave_event.clone());
+                            dispatch(
+                                &unsave_store,
+                                cx,
+                                "remove the saved message",
+                                |request_id| {
                                     CoreCommand::Account(AccountCommand::SavedMessages {
                                         request_id,
-                                        request: SavedMessagesRequest::Unsave {
-                                            room_id,
-                                            event_id,
-                                        },
+                                        request: SavedMessagesRequest::Unsave { room_id, event_id },
                                     })
-                                });
-                            }),
-                    ),
+                                },
+                            );
+                        }),
+                ),
             );
         }
         view

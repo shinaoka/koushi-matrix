@@ -20,11 +20,7 @@ use koushi_gpui_bridge::{
     state::compose_sidebar_for_state,
 };
 
-use crate::{
-    i18n::t,
-    sidebar::dispatch,
-    store::Store,
-};
+use crate::{i18n::t, sidebar::dispatch, store::Store};
 
 fn valid_user_id(text: &str) -> bool {
     text.strip_prefix('@')
@@ -58,7 +54,12 @@ fn field(
 ) -> impl IntoElement {
     v_flex()
         .gap_1()
-        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.into()))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child(label.into()),
+        )
         .child(Input::new(input))
         .when_some(error.cloned(), |this, error| {
             this.child(div().text_xs().text_color(cx.theme().danger).child(error))
@@ -179,7 +180,12 @@ impl Render for CreateRoomDialog {
             .w_full()
             .min_w_0()
             .gap_4()
-            .child(field(t("dialog.roomName"), &self.name, self.error.as_ref(), cx))
+            .child(field(
+                t("dialog.roomName"),
+                &self.name,
+                self.error.as_ref(),
+                cx,
+            ))
             .child(
                 Switch::new("room-encrypted")
                     .label(t("dialog.encryptedRoom"))

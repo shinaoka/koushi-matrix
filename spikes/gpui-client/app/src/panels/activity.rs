@@ -17,7 +17,8 @@ use koushi_gpui_bridge::{
     },
 };
 
-use super::ui::{body, error_note, format_time, jump, note, row};
+use super::ui::{body, jump};
+use crate::ui::{fact, label, list_row, note, problem, section};
 use crate::{avatar, i18n::t, sidebar::dispatch, store::Store};
 
 pub struct ActivityPanel {
@@ -64,7 +65,12 @@ impl ActivityPanel {
         });
     }
 
-    fn activity_row(&self, item: &ActivityRow, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn activity_row(
+        &self,
+        item: &ActivityRow,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let who = item.sender_label.clone().or_else(|| item.sender_id.clone());
@@ -76,13 +82,20 @@ impl ActivityPanel {
                 .map(SharedString::from)
                 .unwrap_or_else(|| t("activity.noPreview")),
         };
-        let (store, room, event) = (self.store.clone(), item.room_id.clone(), item.event_id.clone());
+        let (store, room, event) = (
+            self.store.clone(),
+            item.room_id.clone(),
+            item.event_id.clone(),
+        );
         let picture = item.sender_avatar.clone();
-        let mark = item.event_id.clone().map(|event| ActivityMarkReadTarget::Room {
-            room_id: item.room_id.clone(),
-            up_to_event_id: event,
-        });
-        row(SharedString::from(format!("activity-{index}")), cx)
+        let mark = item
+            .event_id
+            .clone()
+            .map(|event| ActivityMarkReadTarget::Room {
+                room_id: item.room_id.clone(),
+                up_to_event_id: event,
+            });
+        list_row(SharedString::from(format!("activity-{index}")), false, cx)
             .on_click(move |_, window, cx| match &event {
                 Some(event) => jump(
                     &store,
@@ -137,25 +150,35 @@ impl ActivityPanel {
                                     .flex_none()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child(format_time(item.timestamp_ms)),
+                                    .child(crate::format::moment(item.timestamp_ms)),
                             ),
                     )
                     .child(
-                        div().text_xs().text_color(muted).line_clamp(2).child(
-                            match who {
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .line_clamp(2)
+                            .child(match who {
                                 Some(who) if item.kind == ActivityRowKind::Event => {
                                     format!("{who}: {preview}")
                                 }
                                 _ => preview.to_string(),
-                            },
-                        ),
+                            }),
                     ),
             )
             .when(item.highlight, |this| {
-                this.child(badge(t("activity.highlightBadge"), theme.danger, theme.danger_foreground))
+                this.child(badge(
+                    t("activity.highlightBadge"),
+                    theme.danger,
+                    theme.danger_foreground,
+                ))
             })
             .when(item.unread && !item.highlight, |this| {
-                this.child(badge(t("activity.unreadBadge"), theme.primary, theme.primary_foreground))
+                this.child(badge(
+                    t("activity.unreadBadge"),
+                    theme.primary,
+                    theme.primary_foreground,
+                ))
             })
             .when_some(mark.filter(|_| item.unread), |this, target| {
                 this.child(
@@ -208,37 +231,34 @@ impl Render for ActivityPanel {
                 .gap_2()
                 .items_center()
                 .child(
-                    h_flex()
-                        .flex_1()
-                        .gap_1()
-                        .children(
-                            [
-                                (ActivityTab::Recent, "activity.recent"),
-                                (ActivityTab::Unread, "activity.unread"),
-                            ]
-                            .map(|(tab, id)| {
-                                Button::new(SharedString::from(id))
-                                    .small()
-                                    .label(t(id))
-                                    .selected(active == tab)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_tab(tab, cx)
-                                    }))
-                            }),
-                        ),
+                    h_flex().flex_1().gap_1().children(
+                        [
+                            (ActivityTab::Recent, "activity.recent"),
+                            (ActivityTab::Unread, "activity.unread"),
+                        ]
+                        .map(|(tab, id)| {
+                            Button::new(SharedString::from(id))
+                                .small()
+                                .label(t(id))
+                                .selected(active == tab)
+                                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
+                        }),
+                    ),
                 )
                 .child(
                     Button::new("activity-read-all")
                         .small()
                         .label(t("activity.markAllRead"))
                         .disabled(marking)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.mark(ActivityMarkReadTarget::All, cx)
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.mark(ActivityMarkReadTarget::All, cx)
+                            }),
+                        ),
                 ),
         );
         if matches!(mark_read, ActivityMarkReadState::Failed { .. }) {
-            view = view.child(error_note(t("activity.markReadFailed"), cx).px_3().pb_2());
+            view = view.child(problem(t("activity.markReadFailed"), cx).px_3().pb_2());
         }
         match stream.resolution {
             ActivityResolutionState::Resolving { .. } => {
@@ -250,7 +270,7 @@ impl Render for ActivityPanel {
                         .px_3()
                         .pb_2()
                         .gap_2()
-                        .child(error_note(t("activity.resolveFailed"), cx))
+                        .child(problem(t("activity.resolveFailed"), cx))
                         .child(
                             Button::new("activity-retry")
                                 .small()

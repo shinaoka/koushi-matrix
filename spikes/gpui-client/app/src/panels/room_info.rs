@@ -21,10 +21,8 @@ use koushi_gpui_bridge::{
     },
 };
 
-use super::{
-    Panel,
-    ui::{body, error_note, fact, note, section},
-};
+use super::{Panel, ui::body};
+use crate::ui::{fact, label, list_row, note, problem, section};
 use crate::{
     avatar,
     i18n::{t, tf},
@@ -88,7 +86,6 @@ pub struct RoomInfoPanel {
     room_id: String,
     name: Synced,
     topic: Synced,
-    avatar_url: Synced,
     invitee: Entity<InputState>,
     invite_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -122,7 +119,6 @@ impl RoomInfoPanel {
         });
         let name = text_input(t("dialog.roomName"), false, window, cx);
         let topic = text_input(t("room.topicLabel"), true, window, cx);
-        let avatar_url = text_input(t("room.avatarUrl"), false, window, cx);
         let invitee = text_input("@user:example.org".into(), false, window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe_in(
@@ -141,7 +137,7 @@ impl RoomInfoPanel {
                 _ => {}
             },
         );
-        let edits = [&name, &topic, &avatar_url]
+        let edits = [&name, &topic]
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
             .into_iter();
         Self {
@@ -153,10 +149,6 @@ impl RoomInfoPanel {
             },
             topic: Synced {
                 input: topic,
-                server: None,
-            },
-            avatar_url: Synced {
-                input: avatar_url,
                 server: None,
             },
             invitee,
@@ -238,11 +230,19 @@ impl RoomInfoPanel {
         to_change: fn(Option<String>) -> RoomSettingChange,
         cx: &mut Context<Self>,
     ) -> Div {
+        if !enabled {
+            let text = field.server.clone().unwrap_or_default();
+            return v_flex().child(div().text_sm().child(if text.is_empty() {
+                t("room.noTopic").to_string()
+            } else {
+                text
+            }));
+        }
         let value = field.input.read(cx).value().trim().to_owned();
         let dirty = value != field.server.as_deref().unwrap_or("").trim();
         v_flex()
             .gap_2()
-            .child(Input::new(&field.input).disabled(!enabled))
+            .child(Input::new(&field.input))
             .when(enabled && dirty, |this| {
                 this.child(
                     h_flex().justify_end().child(
@@ -281,12 +281,6 @@ impl Render for RoomInfoPanel {
             window,
             cx,
         );
-        Self::follow(
-            &mut self.avatar_url,
-            settings.and_then(|s| s.avatar_url.as_deref()),
-            window,
-            cx,
-        );
 
         let name = summary
             .map(|room| room.display_label.clone())
@@ -305,20 +299,24 @@ impl Render for RoomInfoPanel {
             .map(|s| s.mode)
             .unwrap_or_default();
         let (busy, failed) = match &state.room_management.operation {
-            RoomManagementOperationState::Pending { room_id, operation, .. }
-                if *room_id == self.room_id
-                    && *operation == RoomManagementOperationKind::Settings =>
+            RoomManagementOperationState::Pending {
+                room_id, operation, ..
+            } if *room_id == self.room_id
+                && *operation == RoomManagementOperationKind::Settings =>
             {
                 (true, false)
             }
-            RoomManagementOperationState::Failed { room_id, operation, .. }
-                if *room_id == self.room_id
-                    && *operation == RoomManagementOperationKind::Settings =>
+            RoomManagementOperationState::Failed {
+                room_id, operation, ..
+            } if *room_id == self.room_id
+                && *operation == RoomManagementOperationKind::Settings =>
             {
                 (false, true)
             }
             _ => (false, false),
         };
+        let has_avatar =
+            settings.is_some_and(|s| s.avatar_url.as_deref().is_some_and(|u| !u.is_empty()));
         let muted = cx.theme().muted_foreground;
         let alias = settings.and_then(|s| s.canonical_alias.clone());
         let (can_name, can_topic, can_join, can_invite) = (
@@ -433,41 +431,40 @@ impl Render for RoomInfoPanel {
         view = match settings {
             None => view.child(note(t("room.settingsLoading"), cx)),
             Some(_) => view
-                .child(
-                    section(t("dialog.roomName"), cx).child(self.edit_row(
-                        "save-name",
-                        &self.name,
-                        can_name,
-                        busy,
-                        t("room.saveName"),
-                        RoomSettingChange::Name,
-                        cx,
-                    )),
-                )
+                .child(section(t("dialog.roomName"), cx).child(self.edit_row(
+                    "save-name",
+                    &self.name,
+                    can_name,
+                    busy,
+                    t("room.saveName"),
+                    RoomSettingChange::Name,
+                    cx,
+                )))
                 .when(!is_dm, |this| {
+                    this.child(section(t("room.topicLabel"), cx).child(self.edit_row(
+                        "save-topic",
+                        &self.topic,
+                        can_topic,
+                        busy,
+                        t("room.saveTopic"),
+                        RoomSettingChange::Topic,
+                        cx,
+                    )))
+                })
+                .when(can_name && has_avatar, |this| {
                     this.child(
-                        section(t("room.topicLabel"), cx).child(self.edit_row(
-                            "save-topic",
-                            &self.topic,
-                            can_topic,
-                            busy,
-                            t("room.saveTopic"),
-                            RoomSettingChange::Topic,
-                            cx,
-                        )),
+                        section(t("room.avatar"), cx).child(
+                            h_flex().justify_start().child(
+                                Button::new("remove-avatar")
+                                    .label("Remove picture")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.change(RoomSettingChange::AvatarUrl(None), cx)
+                                    })),
+                            ),
+                        ),
                     )
                 })
-                .child(
-                    section(t("room.avatarUrl"), cx).child(self.edit_row(
-                        "save-avatar",
-                        &self.avatar_url,
-                        can_name,
-                        busy,
-                        t("room.saveAvatar"),
-                        RoomSettingChange::AvatarUrl,
-                        cx,
-                    )),
-                )
                 .when(
                     can_join
                         && settings.is_some_and(|s| {
@@ -518,7 +515,7 @@ impl Render for RoomInfoPanel {
                     )
                 })
                 .when(failed, |this| {
-                    this.child(error_note(t("room.operationFailed"), cx))
+                    this.child(problem(t("room.operationFailed"), cx))
                 })
                 .when(!can_name && !can_topic && !can_join, |this| {
                     this.child(
@@ -542,20 +539,19 @@ impl Render for RoomInfoPanel {
         );
 
         if can_invite {
-            view = view.child(
-                section(t("room.invitePeople"), cx)
-                    .child(Input::new(&self.invitee))
-                    .when_some(self.invite_error.clone(), |this, error| {
-                        this.child(error_note(error, cx))
-                    })
-                    .child(
-                        h_flex().justify_end().child(
+            view =
+                view.child(
+                    section(t("room.invitePeople"), cx)
+                        .child(Input::new(&self.invitee))
+                        .when_some(self.invite_error.clone(), |this, error| {
+                            this.child(problem(error, cx))
+                        })
+                        .child(h_flex().justify_end().child(
                             Button::new("invite").label(t("action.invite")).on_click(
                                 cx.listener(|this, _, window, cx| this.invite(window, cx)),
                             ),
-                        ),
-                    ),
-            );
+                        )),
+                );
         }
 
         let (leave_store, leave_room, leave_name) =

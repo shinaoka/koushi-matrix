@@ -13,7 +13,7 @@ use std::{
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Icon, IconName, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{InlineToken, InputContent, InputEvent, Textarea, TextareaState},
@@ -30,8 +30,7 @@ use koushi_gpui_bridge::{
         MAX_LOCAL_UPLOAD_TOTAL_BYTES, SendFailure, composer_target,
     },
     protocol::{
-        RequestId, TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
-        event::ComposerPreview,
+        RequestId, TimelineItem, TimelineItemId, TimelineKey, TimelineKind, event::ComposerPreview,
     },
     state::{
         ComposerDocument, ComposerDraftRevision, ComposerTarget, MentionSurface, MentionTarget,
@@ -148,21 +147,6 @@ pub struct Composer {
 
 impl EventEmitter<ComposerEvent> for Composer {}
 impl EventEmitter<DismissRequested> for Composer {}
-
-fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024. && unit < UNITS.len() - 1 {
-        value /= 1024.;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
 
 fn plural_names(names: &[String]) -> String {
     match names {
@@ -876,7 +860,12 @@ impl Composer {
 
     /// Puts a picked emoji at the caret. A custom emoji goes in as `:name:`,
     /// which Core resolves against the image packs when the message is sent.
-    pub fn insert_emoji(&mut self, pick: &PickedEmoji, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn insert_emoji(
+        &mut self,
+        pick: &PickedEmoji,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.preview.is_some() {
             return;
         }
@@ -884,7 +873,8 @@ impl Composer {
             PickedEmoji::Unicode(text) => text.clone(),
             PickedEmoji::Custom { shortcode, .. } => format!(":{shortcode}:"),
         };
-        self.input.update(cx, |input, cx| input.insert(text, window, cx));
+        self.input
+            .update(cx, |input, cx| input.insert(text, window, cx));
         self.changed(cx);
         self.focus(window, cx);
     }
@@ -1111,13 +1101,13 @@ impl Composer {
             } else if size > MAX_LOCAL_UPLOAD_FILE_BYTES {
                 Some(format!(
                     "“{name}” is {}; the limit is {} per file.",
-                    human_size(size),
-                    human_size(MAX_LOCAL_UPLOAD_FILE_BYTES)
+                    crate::format::size(size),
+                    crate::format::size(MAX_LOCAL_UPLOAD_FILE_BYTES)
                 ))
             } else if total > MAX_LOCAL_UPLOAD_TOTAL_BYTES {
                 Some(format!(
                     "Attachments may total {} at most.",
-                    human_size(MAX_LOCAL_UPLOAD_TOTAL_BYTES)
+                    crate::format::size(MAX_LOCAL_UPLOAD_TOTAL_BYTES)
                 ))
             } else if self.attachments.len() >= MAX_LOCAL_UPLOAD_FILES {
                 Some(format!(
@@ -1237,7 +1227,12 @@ impl Composer {
                     .clone()
                     .or_else(|| item.sender.clone())
                     .unwrap_or_default();
-                (IconName::Undo2, t("composer.replying").to_string(), Some(who), item)
+                (
+                    IconName::Undo2,
+                    t("composer.replying").to_string(),
+                    Some(who),
+                    item,
+                )
             }
             ComposerMode::Edit(item) => (
                 IconName::FileText,
@@ -1344,7 +1339,7 @@ impl Composer {
                         .flex_none()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(human_size(item.size)),
+                        .child(crate::format::size(item.size)),
                 )
                 .child(
                     Button::new(("remove-attachment", index))
@@ -1375,23 +1370,12 @@ impl Composer {
         let selected = self.mention.as_ref().map_or(0, |m| m.selected);
         let theme = cx.theme();
         let rows = suggestions.into_iter().enumerate().map(|(index, s)| {
-            h_flex()
-                .id(("mention", index))
-                .w_full()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .items_center()
-                .cursor_pointer()
-                .when(index == selected, |row| row.bg(theme.accent))
-                .child(div().flex_none().text_sm().child(s.label))
+            crate::ui::list_row(("mention", index), index == selected, cx)
+                .child(div().flex_none().child(s.label))
                 .child(
-                    div()
-                        .min_w_0()
+                    crate::ui::label(s.detail)
                         .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .truncate()
-                        .child(s.detail),
+                        .text_color(theme.muted_foreground),
                 )
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.pick_mention(index, window, cx)),
@@ -1460,7 +1444,11 @@ fn preview_html(html: &str) -> String {
             }
         }
     }
-    remove_between(&remove_between(html, "<mx-reply>", "</mx-reply>"), "<img", ">")
+    remove_between(
+        &remove_between(html, "<mx-reply>", "</mx-reply>"),
+        "<img",
+        ">",
+    )
 }
 
 fn escape_html(text: &str) -> String {
@@ -1486,7 +1474,13 @@ impl Composer {
         if !self.can_schedule(cx) {
             return;
         }
-        let capability = self.store.read(cx).state().scheduled_sends.capability.clone();
+        let capability = self
+            .store
+            .read(cx)
+            .state()
+            .scheduled_sends
+            .capability
+            .clone();
         let weak = cx.weak_entity();
         schedule::ask_time(
             t("scheduled.schedule"),
@@ -1599,6 +1593,78 @@ impl Composer {
             .into_any_element()
     }
 
+    /// "+" opens the less used actions: attach, poll, preview. Keeps the row
+    /// narrow so the input keeps most of the width.
+    fn plus_menu(&self, polls: bool, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.weak_entity();
+        let previewing = self.preview.is_some();
+        Popover::new("plus-popover")
+            .anchor(Anchor::BottomLeft)
+            .trigger(
+                Button::new("attach")
+                    .ghost()
+                    .icon(IconName::Plus)
+                    .tooltip(t("composer.attachFile")),
+            )
+            .content(move |_, _, cx| {
+                let popover = cx.entity();
+                let item = |id: &'static str, icon: Icon, label: SharedString, off: bool| {
+                    Button::new(id)
+                        .ghost()
+                        .icon(icon)
+                        .label(label)
+                        .disabled(off)
+                };
+                let (w1, p1) = (weak.clone(), popover.clone());
+                let (w2, p2) = (weak.clone(), popover.clone());
+                let (w3, p3) = (weak.clone(), popover.clone());
+                v_flex()
+                    .gap_1()
+                    .min_w(px(180.))
+                    .child(
+                        item(
+                            "attach-file",
+                            Icon::empty().path("icons/paperclip.svg"),
+                            t("composer.attachFile"),
+                            previewing,
+                        )
+                        .on_click(move |_, window, cx| {
+                            p1.update(cx, |state, cx| state.dismiss(window, cx));
+                            w1.update(cx, |this, cx| this.browse(window, cx)).ok();
+                        }),
+                    )
+                    .when(polls, |menu| {
+                        menu.child(
+                            item(
+                                "poll",
+                                Icon::new(IconName::ChartPie),
+                                t("poll.createAction"),
+                                previewing,
+                            )
+                            .on_click(move |_, window, cx| {
+                                p2.update(cx, |state, cx| state.dismiss(window, cx));
+                                w2.update(cx, |this, cx| this.open_poll(window, cx)).ok();
+                            }),
+                        )
+                    })
+                    .child(
+                        item(
+                            "preview",
+                            Icon::new(IconName::Eye),
+                            t("composer.preview"),
+                            false,
+                        )
+                        .selected(previewing)
+                        .on_click(move |_, window, cx| {
+                            p3.update(cx, |state, cx| state.dismiss(window, cx));
+                            w3.update(cx, |this, cx| this.toggle_preview(window, cx))
+                                .ok();
+                        }),
+                    )
+            })
+            .into_any_element()
+    }
+
     fn emoji_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.clone();
         let weak = cx.weak_entity();
@@ -1607,7 +1673,7 @@ impl Composer {
             .trigger(
                 Button::new("emoji")
                     .ghost()
-                    .label("😊")
+                    .icon(Icon::empty().path("icons/face-slightly-smiling.svg"))
                     .disabled(self.preview.is_some())
                     .tooltip(t("composer.emoji")),
             )
@@ -1655,7 +1721,8 @@ impl Composer {
                             .disabled(!can_schedule)
                             .on_click(move |_, window, cx| {
                                 p1.update(cx, |state, cx| state.dismiss(window, cx));
-                                w1.update(cx, |this, cx| this.open_schedule(window, cx)).ok();
+                                w1.update(cx, |this, cx| this.open_schedule(window, cx))
+                                    .ok();
                             }),
                     )
                     .child(
@@ -1695,6 +1762,7 @@ impl Render for Composer {
         let editing = self.editing();
         let polls = admitted && matches!(self.key.kind, TimelineKind::Room { .. }) && !editing;
         let emoji = self.emoji_button(cx);
+        let plus = self.plus_menu(polls, cx);
         let send_menu = (!editing).then(|| self.send_menu(cx));
         let editor = if previewing {
             self.preview_pane(cx)
@@ -1742,38 +1810,9 @@ impl Render for Composer {
                 h_flex()
                     .items_end()
                     .gap_1()
-                    .child(
-                        Button::new("attach")
-                            .ghost()
-                            .icon(IconName::Plus)
-                            .disabled(previewing)
-                            .tooltip(t("composer.attachFile"))
-                            .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
-                    )
-                    .child(emoji)
-                    .when(polls, |row| {
-                        row.child(
-                            Button::new("poll")
-                                .ghost()
-                                .icon(IconName::ChartPie)
-                                .disabled(previewing)
-                                .tooltip(t("poll.createAction"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_poll(window, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("preview")
-                            .ghost()
-                            .icon(IconName::Eye)
-                            .selected(previewing)
-                            .tooltip(t("composer.preview"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)),
-                            ),
-                    )
+                    .child(plus)
                     .child(editor)
+                    .child(emoji)
                     .child(
                         Button::new("send")
                             .primary()

@@ -385,11 +385,7 @@ pub fn thumbnail_image(
 
 /// The picture of a custom emoji (an `mxc://` reaction key or a pack image),
 /// asked of Core once while some row draws it.
-pub fn emoji_image(
-    store: &Entity<Store>,
-    mxc_uri: &str,
-    cx: &mut App,
-) -> Option<Arc<RenderImage>> {
+pub fn emoji_image(store: &Entity<Store>, mxc_uri: &str, cx: &mut App) -> Option<Arc<RenderImage>> {
     let state = Arc::clone(store.read(cx).state());
     let thumbnail = state
         .image_packs

@@ -28,53 +28,6 @@ pub fn send(
     })
 }
 
-pub fn section(title: impl Into<SharedString>, cx: &App) -> Div {
-    v_flex().gap_2().child(
-        div()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(cx.theme().muted_foreground)
-            .child(title.into()),
-    )
-}
-
-pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(text.into())
-}
-
-pub fn problem(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_xs()
-        .text_color(cx.theme().danger)
-        .child(text.into())
-}
-
-/// A name and its value on one line; the value truncates.
-pub fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {
-    h_flex()
-        .gap_3()
-        .items_baseline()
-        .text_sm()
-        .child(
-            div()
-                .w(rems(6.5))
-                .flex_none()
-                .text_color(cx.theme().muted_foreground)
-                .child(name.into()),
-        )
-        .child(
-            div()
-                .id("fact-value")
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(value.into()),
-        )
-}
-
 /// A labelled switch with an optional explanation under it.
 pub fn switch_row(
     id: &'static str,
@@ -94,7 +47,7 @@ pub fn switch_row(
                 .min_w_0()
                 .gap_0p5()
                 .child(div().text_sm().child(label.clone()))
-                .when_some(description, |this, text| this.child(muted(text, cx))),
+                .when_some(description, |this, text| this.child(crate::ui::muted(text, cx))),
         )
         .child(
             Switch::new(id)
@@ -193,10 +146,7 @@ pub fn confirm(
     ok_text: impl Into<SharedString>,
     on_ok: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    use gpui_kit::component::{
-        WindowExt as _,
-        button::ButtonVariant,
-    };
+    use gpui_kit::component::{WindowExt as _, button::ButtonVariant};
     let (title, body, ok_text) = (title.into(), body.into(), ok_text.into());
     let on_ok = std::rc::Rc::new(on_ok);
     window.open_alert_dialog(cx, move |dialog, _, _| {

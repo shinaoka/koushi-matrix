@@ -18,7 +18,7 @@ use koushi_gpui_bridge::{
     state::{SearchResult, SearchRoomFilter, SearchState, TextRange, search_query_too_short},
 };
 
-use crate::{avatar, i18n::t, sidebar::dispatch, store::Store};
+use crate::{avatar, format, i18n::t, sidebar::dispatch, store::Store, ui};
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const QUICK_SWITCH_ROWS: usize = 12;
@@ -300,35 +300,6 @@ fn byte_range(text: &str, range: &TextRange) -> Option<std::ops::Range<usize>> {
     (start < end).then_some(start..end)
 }
 
-/// Local time: minutes while fresh, then the clock today, then the date.
-fn relative_time(timestamp_ms: u64) -> String {
-    let zone = jiff::tz::TimeZone::system();
-    let Some(then) = i64::try_from(timestamp_ms)
-        .ok()
-        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-    else {
-        return String::new();
-    };
-    let minutes = (jiff::Timestamp::now().as_second() - then.as_second()).max(0) / 60;
-    if minutes < 1 {
-        return "now".to_owned();
-    }
-    if minutes < 60 {
-        return format!("{minutes}m");
-    }
-    let (then, today) = (
-        then.to_zoned_datetime(zone.clone()),
-        jiff::Timestamp::now().to_zoned_datetime(zone),
-    );
-    if then.date() == today.date() {
-        then.strftime("%H:%M").to_string()
-    } else if then.year() == today.year() {
-        then.strftime("%b %-d %H:%M").to_string()
-    } else {
-        then.strftime("%Y-%m-%d").to_string()
-    }
-}
-
 fn label(text: SharedString, cx: &App) -> AnyElement {
     div()
         .px_3()
@@ -355,8 +326,6 @@ impl Render for SearchDialog {
             .navigation
             .active_room_id
             .is_some();
-        let accent = cx.theme().accent;
-        let hover = cx.theme().list_hover;
         let muted = cx.theme().muted_foreground;
         let highlight = HighlightStyle {
             background_color: Some(cx.theme().warning.opacity(0.35)),
@@ -367,6 +336,7 @@ impl Render for SearchDialog {
         let mut list = v_flex()
             .id("search-results")
             .w_full()
+            .px_1()
             .max_h(px(380.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
@@ -376,16 +346,13 @@ impl Render for SearchDialog {
         let mut seen_rooms = false;
         let mut seen_messages = false;
         for (index, hit) in hits.iter().enumerate() {
-            let row = div()
-                .id(SharedString::from(format!("search-hit-{index}")))
-                .mx_1()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .when(index == selected, |this| this.bg(accent))
-                .when(index != selected, |this| this.hover(|this| this.bg(hover)))
-                .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)));
+            let row = ui::list_row(
+                SharedString::from(format!("search-hit-{index}")),
+                index == selected,
+                cx,
+            )
+            .py_1()
+            .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)));
             match hit {
                 Hit::Room(room_id) => {
                     if !std::mem::replace(&mut seen_rooms, true) {
@@ -469,7 +436,7 @@ impl Render for SearchDialog {
                                             div()
                                                 .flex_none()
                                                 .text_color(muted)
-                                                .child(relative_time(result.timestamp_ms)),
+                                                .child(format::moment(result.timestamp_ms)),
                                         ),
                                 )
                                 .child(

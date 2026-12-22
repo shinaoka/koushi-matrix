@@ -19,7 +19,8 @@ use koushi_gpui_bridge::{
     },
 };
 
-use super::ui::{body, error_note, note};
+use super::ui::body;
+use crate::ui::{fact, label, list_row, note, problem, section};
 use crate::{i18n::t, sidebar::dispatch, store::Store};
 
 const FORMAT: &str = "%Y-%m-%d %H:%M";
@@ -71,9 +72,12 @@ impl ScheduledPanel {
         });
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let release = cx.on_release(|this, cx| {
-            dispatch(&this.store, cx, "close the scheduled messages", |request_id| {
-                CoreCommand::App(AppCommand::CloseScheduledSendsList { request_id })
-            });
+            dispatch(
+                &this.store,
+                cx,
+                "close the scheduled messages",
+                |request_id| CoreCommand::App(AppCommand::CloseScheduledSendsList { request_id }),
+            );
         });
         Self {
             store,
@@ -83,12 +87,17 @@ impl ScheduledPanel {
     }
 
     fn cancel(&self, scheduled_id: String, cx: &mut Context<Self>) {
-        dispatch(&self.store, cx, "cancel the scheduled message", |request_id| {
-            CoreCommand::App(AppCommand::CancelScheduledSend {
-                request_id,
-                scheduled_id,
-            })
-        });
+        dispatch(
+            &self.store,
+            cx,
+            "cancel the scheduled message",
+            |request_id| {
+                CoreCommand::App(AppCommand::CancelScheduledSend {
+                    request_id,
+                    scheduled_id,
+                })
+            },
+        );
     }
 
     fn edit(&mut self, item: &ScheduledSendItem, window: &mut Window, cx: &mut Context<Self>) {
@@ -191,7 +200,9 @@ impl Render for ScheduledPanel {
         if items.is_empty() {
             return view.child(note(t("scheduled.panelEmpty"), cx));
         }
-        let local = items.iter().any(|i| matches!(i.handle, ScheduledSendHandle::Local));
+        let local = items
+            .iter()
+            .any(|i| matches!(i.handle, ScheduledSendHandle::Local));
         let mut view = view.p_0().gap_0();
         if local || *capability == ScheduledSendCapability::LocalFallback {
             view = view.child(
@@ -287,7 +298,7 @@ impl Render for ScheduledPanel {
                                 ),
                             )
                             .when(editing.invalid, |this| {
-                                this.child(error_note(t("room.operationFailed"), cx))
+                                this.child(problem(t("room.operationFailed"), cx))
                             })
                             .into_any_element(),
                     })

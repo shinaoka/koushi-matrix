@@ -6,14 +6,15 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
         input::InputState,
+        v_flex,
     },
     *,
 };
 use koushi_gpui_bridge::{
     protocol::{AccountCommand, CoreCommand},
-    state::{AccountManagementState, AuthFailureKind, IdentityResetAuthRequest, AuthSecret},
+    state::{AccountManagementState, AuthFailureKind, AuthSecret, IdentityResetAuthRequest},
 };
 
 use super::ui;
@@ -25,7 +26,9 @@ pub fn failure_text(kind: AuthFailureKind) -> SharedString {
         AuthFailureKind::InvalidCredentials | AuthFailureKind::Forbidden => {
             "settings.notificationFailureAuthRejected"
         }
-        AuthFailureKind::Network | AuthFailureKind::Timeout => "settings.notificationFailureNetwork",
+        AuthFailureKind::Network | AuthFailureKind::Timeout => {
+            "settings.notificationFailureNetwork"
+        }
         AuthFailureKind::RateLimited => "settings.notificationFailureRateLimited",
         AuthFailureKind::Unsupported => "settings.notificationFailureUnsupported",
         AuthFailureKind::Cancelled | AuthFailureKind::Store | AuthFailureKind::Sdk => {
@@ -44,9 +47,13 @@ impl UiaPrompt {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let password = ui::secret_input(t("auth.password"), window, cx);
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
-        let typing = ui::watch_input(&password, window, cx, |_, _| {}, |this, window, cx| {
-            this.submit(window, cx)
-        });
+        let typing = ui::watch_input(
+            &password,
+            window,
+            cx,
+            |_, _| {},
+            |this, window, cx| this.submit(window, cx),
+        );
         Self {
             store,
             password,
@@ -101,7 +108,12 @@ impl Render for UiaPrompt {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(gpui_kit::component::input::Input::new(&self.password)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(gpui_kit::component::input::Input::new(&self.password)),
+                    )
                     .child(
                         Button::new("uia-submit")
                             .primary()

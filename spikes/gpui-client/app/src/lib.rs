@@ -9,6 +9,7 @@ pub mod avatar;
 pub mod composer;
 pub mod emoji_picker;
 pub mod explore;
+pub mod format;
 pub mod i18n;
 pub mod image_viewer;
 pub mod media;
@@ -25,6 +26,7 @@ pub mod spaces;
 pub mod store;
 pub mod timeline_view;
 pub mod verification;
+pub mod ui;
 
 /// Values that prefill the sign-in form. Never logged.
 #[derive(Clone, Default, serde::Deserialize)]

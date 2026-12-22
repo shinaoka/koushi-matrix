@@ -597,7 +597,9 @@ impl Render for TimelineView {
             .when(self.model.loaded && self.model.items.is_empty(), |this| {
                 // No catalogue text for these two.
                 this.child(status(match self.model.key.kind {
-                    TimelineKind::Thread { .. } => "Write the first reply to start this thread".into(),
+                    TimelineKind::Thread { .. } => {
+                        "Write the first reply to start this thread".into()
+                    }
                     _ => "No messages yet".into(),
                 }))
             })

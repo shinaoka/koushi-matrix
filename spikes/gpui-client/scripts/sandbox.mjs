@@ -241,7 +241,37 @@ async function seed(hs) {
     await api(hs, a, "PUT", `client/v3/rooms/${encodeURIComponent(child)}/state/m.space.parent/${encodeURIComponent(space)}`, { via: ["localhost"], canonical: true });
     await send(hs, a, child, text(`Hello from ${name}.`));
   }
-  return { rooms, tokens: [a, b, c], userIds: people.map((p) => p.user_id) };
+  // Navigation fixtures: a public room in the directory (alias #lounge), and a
+  // space with a joined child, an unjoined child and two suggested children.
+  // Unjoined rooms live under `extra` so the viewer does not join them.
+  const extra = {};
+  const publicRoom = async (name, alias) => {
+    const { room_id } = await createRoom(hs, a, {
+      preset: "public_chat", visibility: "public", name, topic: `${name} for the room directory`,
+      ...(alias ? { room_alias_name: alias } : {})
+    });
+    await send(hs, a, room_id, text(`Welcome to ${name}.`));
+    return room_id;
+  };
+  extra.lounge = await publicRoom("Public Lounge", "lounge");
+  extra.library = await publicRoom("Public Library", "library");
+  const { room_id: navSpace } = await createRoom(hs, a, {
+    preset: "private_chat", name: "Navigation space", creation_content: { type: "m.space" }
+  });
+  rooms.navSpace = navSpace;
+  const navJoined = await make("navJoined", { name: "Nav joined" });
+  const child = async (room, suggested) => {
+    await api(hs, a, "PUT", `client/v3/rooms/${encodeURIComponent(navSpace)}/state/m.space.child/${encodeURIComponent(room)}`,
+      { via: ["localhost"], ...(suggested ? { suggested: true } : {}) });
+  };
+  await child(navJoined, false);
+  extra.navUnjoined = await publicRoom("Nav unjoined");
+  await child(extra.navUnjoined, false);
+  extra.navSuggested1 = await publicRoom("Nav suggested one");
+  extra.navSuggested2 = await publicRoom("Nav suggested two");
+  await child(extra.navSuggested1, true);
+  await child(extra.navSuggested2, true);
+  return { rooms, extra, tokens: [a, b, c], userIds: people.map((p) => p.user_id) };
 }
 
 async function serve() {
