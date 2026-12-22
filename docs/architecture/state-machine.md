@@ -6317,7 +6317,9 @@ stateDiagram-v2
 ```
 
 - `LoginDiscoverySucceeded` stores login flow kinds, delegated OIDC
-  compatibility, optional display labels, and a delegated registration link.
+  compatibility, optional display labels, a delegated registration link, and
+  whether the OAuth server lets an attempt start with creating an account
+  (`can_create_account`, from `prompt_values_supported` in its metadata).
   It never owns the authenticated session's account-management destination and
   does not carry access tokens, refresh tokens, or OAuth authorization artifacts.
 - `StartOidcLogin` carries the user's bounded `DelegatedAuthMethod` (`OAuth` or
@@ -6326,7 +6328,10 @@ stateDiagram-v2
   methods as they are, so the sign-in screen keeps them, and the way to cancel,
   while the browser is open; a failed start is a failed request. It also carries
   the redirect URI: each desktop app registers a scheme of its own, so that two
-  apps on one computer never receive each other's callback. The flow is an
+  apps on one computer never receive each other's callback. With
+  `create_account` the OAuth server first shows its page for a new account
+  (`prompt=create`); the attempt and its callback are otherwise the same, so
+  the new account is signed in without a second step. The flow is an
   authorization-code flow with PKCE, or the legacy SSO redirect. The internal
   Tauri waiter receives the full authorization event and opens its exact HTTP(S),
   userinfo-free URL with the native opener; the WebView event projection

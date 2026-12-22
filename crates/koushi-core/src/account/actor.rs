@@ -4023,6 +4023,7 @@ impl AccountActor {
                 homeserver,
                 method,
                 redirect_uri,
+                create_account,
                 device_display_name,
             } => {
                 Box::pin(self.handle_start_oidc_login(
@@ -4030,6 +4031,7 @@ impl AccountActor {
                     homeserver,
                     method,
                     redirect_uri,
+                    create_account,
                     device_display_name,
                 ))
                 .await;

@@ -32,6 +32,7 @@ use koushi_gpui_bridge::protocol::{
     CoreCommand, ReactionGroup, RoomKeyRequestStage, RoomKeyRequestStateDto,
     RoomKeyRequestWithheldCode, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey,
     TimelineMessageKind, TimelineSendFailureReason, TimelineSendState,
+    TimelineUnableToDecryptReason,
 };
 
 use crate::{
@@ -229,6 +230,8 @@ fn sender_name(item: &TimelineItem) -> String {
 fn is_notice_row(item: &TimelineItem) -> bool {
     item.message_kind == TimelineMessageKind::Notice
         && !item.is_redacted
+        // Core words it as a notice, but it is a message with things to do.
+        && item.unable_to_decrypt.is_none()
         && item.media.is_none()
         && item.poll.is_none()
         && (item.notice_i18n.is_some()
@@ -604,6 +607,25 @@ fn undecryptable(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> AnyEleme
         )
         .on_click(move |_, _, cx| env.request_keys(&event_id, cx))
     });
+    // Keys from another client help unless the message itself is broken.
+    let import = item
+        .unable_to_decrypt
+        .as_ref()
+        .is_some_and(|u| u.reason != TimelineUnableToDecryptReason::Malformed)
+        .then(|| {
+            let store = env.store.clone();
+            controls::action(
+                format!("{id}:import-keys"),
+                "key-round",
+                t("timeline.importElementKeys"),
+                false,
+                cx,
+            )
+            .debug_selector(|| "import-keys".to_owned())
+            .on_click(move |_, window, cx| {
+                crate::settings::migration::open(store.clone(), window, cx)
+            })
+        });
     v_flex()
         .gap_1()
         .items_start()
@@ -622,7 +644,12 @@ fn undecryptable(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> AnyEleme
                 .text_color(theme.muted_foreground)
                 .child(text)
         }))
-        .children(button)
+        .child(
+            controls::row()
+                .flex_wrap()
+                .children(button)
+                .children(import),
+        )
         .into_any_element()
 }
 

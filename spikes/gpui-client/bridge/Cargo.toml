@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 koushi-core = { path = "../../../crates/koushi-core" }
 koushi-key = { path = "../../../crates/koushi-key" }
+koushi-migration = { path = "../../../crates/koushi-migration" }
 koushi-protocol = { path = "../../../crates/koushi-protocol" }
 koushi-store = { path = "../../../crates/koushi-store" }
 koushi-state = { path = "../../../crates/koushi-state" }

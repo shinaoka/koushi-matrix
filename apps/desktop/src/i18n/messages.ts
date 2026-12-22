@@ -110,6 +110,7 @@ export type MessageId =
   | "app.versionMismatch.detail"
   | "menu.accountSettings"
   | "menu.appSettings"
+  | "menu.importElementKeys"
   | "menu.aboutKoushi"
   | "menu.signOut"
   | "accountMenu.signOutAccount"
@@ -1850,6 +1851,12 @@ export type MessageId =
   | "gate.secureBackupRecoveryKeyCopy"
   | "gate.secureBackupCopyRecoveryKey"
   | "gate.secureBackupRecoveryKeyCopied"
+  | "gate.recoveryKeyKeepFirst"
+  | "gate.recoveryKeyPasteNow"
+  | "gate.newKeyTitle"
+  | "gate.newKeyCopy"
+  | "gate.createRecoveryKey"
+  | "gate.addPassphrase"
   | "gate.secureBackupRecoveryKeyCopyFailed"
   | "gate.secureBackupSaveRecoveryKeyToFile"
   | "gate.secureBackupRecoveryKeySavedToFile"
@@ -2204,6 +2211,7 @@ export type MessageId =
   | "timeline.keyRequestRecovered"
   | "timeline.keyRequestToast"
   | "timeline.requestRoomKey"
+  | "timeline.importElementKeys"
   | "historyKeys.request"
   | "historyKeys.requestAll"
   | "historyKeys.requested"
@@ -2767,6 +2775,7 @@ const en: Catalog = {
   "menu.aboutKoushi": "About Koushi",
   "menu.accountSettings": "Account Settings…",
   "menu.appSettings": "App Settings…",
+  "menu.importElementKeys": "Import Decryption Keys from Element…",
   "menu.signOut": "Sign Out",
   "accountMenu.signOutAccount": "Sign Out of {account}",
   "accountMenu.accountSettingsFor": "Account Settings for {account}…",
@@ -4677,6 +4686,12 @@ const en: Catalog = {
   "gate.secureBackupRecoveryKeyCopy": "Store this recovery key somewhere safe, such as a password manager. You need it to read encrypted messages on a new device or after signing out.",
   "gate.secureBackupCopyRecoveryKey": "Copy",
   "gate.secureBackupRecoveryKeyCopied": "Copied",
+  "gate.recoveryKeyKeepFirst": "You will need this key when you change computers or reinstall Koushi. Without it, your past encrypted messages may become unreadable. Save it now: it cannot be shown again.",
+  "gate.recoveryKeyPasteNow": "Copied, but not kept yet: paste it into a password manager or another safe place now.",
+  "gate.newKeyTitle": "Create your recovery key",
+  "gate.newKeyCopy": "Your messages are encrypted, and only you hold the key. Koushi makes it now; save it, and you can read your messages on another computer too.",
+  "gate.createRecoveryKey": "Create recovery key",
+  "gate.addPassphrase": "Also set a passphrase (optional)",
   "gate.secureBackupRecoveryKeyCopyFailed": "Could not copy the recovery key. Select it and copy it manually.",
   "gate.secureBackupSaveRecoveryKeyToFile": "Save to file…",
   "gate.secureBackupRecoveryKeySavedToFile": "Recovery key saved to file.",
@@ -5008,6 +5023,7 @@ const en: Catalog = {
   "timeline.viewSource": "View source",
   "timeline.removeMessage": "Remove",
   "timeline.requestRoomKey": "Request keys and retry",
+  "timeline.importElementKeys": "Import keys from Element…",
   "historyKeys.request": "Request decryption keys for past messages",
   "historyKeys.requestAll": "Request keys from everyone",
   "historyKeys.requested": "Requested",
@@ -5502,6 +5518,7 @@ const ja: Catalog = {
   "menu.aboutKoushi": "Koushi について",
   "menu.accountSettings": "アカウント設定…",
   "menu.appSettings": "アプリ設定…",
+  "menu.importElementKeys": "Element から復号鍵を取り込む…",
   "menu.signOut": "サインアウト",
   "accountMenu.signOutAccount": "{account} からサインアウト",
   "accountMenu.accountSettingsFor": "{account} のアカウント設定…",
@@ -7387,6 +7404,12 @@ const ja: Catalog = {
   "gate.secureBackupRecoveryKeyCopy": "このリカバリーキーはパスワードマネージャーなどの安全な場所に保管してください。新しいデバイスやサインアウト後に暗号化メッセージを読むために必要です。",
   "gate.secureBackupCopyRecoveryKey": "コピー",
   "gate.secureBackupRecoveryKeyCopied": "コピーしました",
+  "gate.recoveryKeyKeepFirst": "パソコンの買い替えや Koushi の入れ直しのときに必要です。なくすと、過去の暗号化メッセージを読めなくなることがあります。もう一度表示することはできないので、今すぐ保存してください。",
+  "gate.recoveryKeyPasteNow": "コピーしただけでは残りません。今すぐパスワードマネージャーなどの安全な場所に貼り付けて保存してください。",
+  "gate.newKeyTitle": "リカバリーキーを作りましょう",
+  "gate.newKeyCopy": "メッセージは暗号化され、開く鍵を持つのはあなただけです。今ここでキーを作って保存しておけば、別のパソコンでもメッセージを読めます。",
+  "gate.createRecoveryKey": "リカバリーキーを作成",
+  "gate.addPassphrase": "パスフレーズも設定する（任意）",
   "gate.secureBackupRecoveryKeyCopyFailed": "リカバリーキーをコピーできませんでした。選択して手動でコピーしてください。",
   "gate.secureBackupSaveRecoveryKeyToFile": "ファイルに保存…",
   "gate.secureBackupRecoveryKeySavedToFile": "リカバリーキーをファイルに保存しました。",
@@ -7717,6 +7740,7 @@ const ja: Catalog = {
   "timeline.viewSource": "ソースを表示",
   "timeline.removeMessage": "削除",
   "timeline.requestRoomKey": "鍵を要求して再試行",
+  "timeline.importElementKeys": "Element から鍵を取り込む…",
   "historyKeys.request": "過去のメッセージの復号鍵を要求",
   "historyKeys.requestAll": "全員に鍵を要求",
   "historyKeys.requested": "要求済みです",

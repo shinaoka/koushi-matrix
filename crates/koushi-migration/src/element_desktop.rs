@@ -89,7 +89,7 @@ impl Wait {
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ElementDesktopError {
+pub enum ElementDesktopError {
     NotInstalled,
     ExportUnavailable,
     /// Element Desktop is signed in to a different Matrix account than the
@@ -104,7 +104,7 @@ pub(crate) enum ElementDesktopError {
 }
 
 impl ElementDesktopError {
-    pub(crate) fn code(&self) -> &'static str {
+    pub fn code(&self) -> &'static str {
         match self {
             Self::NotInstalled => "migration_element_desktop_not_installed",
             Self::ExportUnavailable => "migration_element_desktop_export_unavailable",

@@ -529,6 +529,9 @@ pub enum AccountCommand {
         /// its own, so that two of them on one computer never receive each
         /// other's callback.
         redirect_uri: String,
+        /// Start with the server's page for a new account. Only for servers
+        /// whose discovery reports `can_create_account`.
+        create_account: bool,
         /// Optional device display name chosen by the person signing in (#2158).
         /// When `None` (or blank), Core keeps the platform default.
         device_display_name: Option<String>,
@@ -854,6 +857,7 @@ impl fmt::Debug for AccountCommand {
             Self::StartOidcLogin {
                 request_id,
                 method,
+                create_account,
                 device_display_name,
                 ..
             } => formatter
@@ -861,6 +865,7 @@ impl fmt::Debug for AccountCommand {
                 .field("request_id", request_id)
                 .field("homeserver", &"Homeserver(..)")
                 .field("method", method)
+                .field("create_account", create_account)
                 .field(
                     "device_display_name",
                     &device_display_name.as_ref().map(|_| "DeviceName(..)"),

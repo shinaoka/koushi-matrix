@@ -25,13 +25,12 @@ fn first_event(client: &Client, key: &TimelineKey) -> Option<TimelineItemId> {
         .cloned()
 }
 
-fn last_event(client: &Client, key: &TimelineKey) -> Option<TimelineItemId> {
+fn last_event_body(client: &Client, key: &TimelineKey) -> Option<String> {
     client
         .items(key)
         .iter()
-        .map(|item| &item.id)
-        .rfind(|id| matches!(id, TimelineItemId::Event { .. }))
-        .cloned()
+        .rfind(|item| matches!(item.id, TimelineItemId::Event { .. }))
+        .and_then(|item| item.body.clone())
 }
 
 #[test]
@@ -50,10 +49,13 @@ fn sign_in_read_send_and_restore() {
     );
 
     let key = client.open(&state, "Long history");
-    client.until("newest history message", |client, _| {
-        client.has(&key, "History message #400")
-    });
-    let newest = last_event(&client, &key);
+    // The newest line is this viewer's own arrival. Every viewer adds one, so
+    // the seeded messages can be far above it.
+    let at_newest = |client: &Client| {
+        client.views[&key].model.at_live_end()
+            && last_event_body(client, &key).is_some_and(|body| body.contains(&login.username))
+    };
+    client.until("newest line", |client, _| at_newest(client));
     while !client.has(&key, "History message #1") {
         // The window is bounded, so an older page can push out newer rows: only
         // the first event tells that it arrived.
@@ -82,11 +84,7 @@ fn sign_in_read_send_and_restore() {
     );
     assert!(!client.views[&key].model.at_live_end());
     client.bridge.return_to_live(key.clone());
-    // Every viewer who joined since adds a line, so the seeded messages may be
-    // above the window by now.
-    client.until("return to live", |client, _| {
-        client.views[&key].model.at_live_end() && last_event(client, &key) == newest
-    });
+    client.until("return to live", |client, _| at_newest(client));
 
     let body = "Sent by the bridge test 送信テスト";
     client

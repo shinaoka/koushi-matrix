@@ -1785,7 +1785,7 @@ exact shape the reachability guard exists to catch.
 | `migration_detect_sources` | **renderer-less in Phase A** | Reports local Element Desktop / Element X sources. Phase A is engine and IPC only; the settings surface that asks "move keys from another app?" is Phase B and becomes its caller. |
 | `migration_import_element_desktop` | **renderer-less in Phase A** | Drives Element Desktop's own `exportRoomKeys()` over a loopback Chrome DevTools port and hands the staged keys to `AccountCommand::ImportMigratedRoomKeys`. Same Phase B caller. |
 
-Both are exercised by `apps/desktop/src-tauri/src/migration/` tests and by the
+Both are exercised by `koushi-migration` tests and by the
 `koushi-sdk` staging-import test in this change, so they are live code with a
 missing UI, not dead code. Removal condition: the Phase B settings surface calls
 them (then delete these two entries from

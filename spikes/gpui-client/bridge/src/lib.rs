@@ -9,6 +9,7 @@ pub mod diagnostics;
 pub mod documents;
 pub mod drafts;
 pub mod keys;
+pub mod migration;
 pub mod rooms;
 pub mod sign_in;
 pub mod timeline;

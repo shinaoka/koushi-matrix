@@ -87,6 +87,7 @@ macro_rules! commands {
 commands!(
     Quit,
     OpenSettings,
+    ImportElementKeys,
     SearchInRoom,
     FilterRooms,
     PreviousRoom,
@@ -592,7 +593,8 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     out
 }
 
-pub fn menus() -> Vec<Menu> {
+/// The menu bar. `signed_in` says whether the account on show can take keys.
+pub fn menus(signed_in: bool) -> Vec<Menu> {
     let command_item = |shortcut: &Shortcut| {
         let Binding::Command(command) = shortcut.binding else {
             unreachable!("only commands are in menus")
@@ -623,6 +625,18 @@ pub fn menus() -> Vec<Menu> {
     // Settings first, then Quit.
     let quit = t("menu.quit");
     app.sort_by_key(|item| matches!(item, MenuItem::Action { name, .. } if *name == quit));
+    // Just before Quit. It has no key, so it is not among the shortcuts.
+    let last = app.len().saturating_sub(1);
+    app.insert(
+        last,
+        MenuItem::Action {
+            name: t("menu.importElementKeys"),
+            action: Command::ImportElementKeys.action(),
+            os_action: None,
+            checked: false,
+            disabled: !signed_in,
+        },
+    );
     vec![
         Menu::new("Koushi GPUI").items(app),
         Menu::new(t("menu.edit")).items([
@@ -674,9 +688,9 @@ fn dispatch(cx: &mut App, command: Command) {
     });
 }
 
-/// Builds the menu bar again, for when the language changes.
-pub fn refresh_menus(cx: &mut App) {
-    cx.set_menus(menus());
+/// Builds the menu bar again, for when the language or the session changes.
+pub fn refresh_menus(signed_in: bool, cx: &mut App) {
+    cx.set_menus(menus(signed_in));
 }
 
 /// Binds the keys, installs the action handlers and the menu bar. Call it once,
@@ -685,7 +699,7 @@ pub fn init(cx: &mut App) {
     let bindings = key_bindings(cx);
     cx.bind_keys(bindings);
     register_handlers(cx);
-    cx.set_menus(menus());
+    cx.set_menus(menus(false));
 }
 
 /// The key caps of a shown binding such as `Cmd+Shift+L`; the key can be `+`.
@@ -793,6 +807,26 @@ mod tests {
         let mut seen = BTreeSet::new();
         for shortcut in SHORTCUTS {
             assert!(seen.insert(shortcut.id), "{} twice", shortcut.id);
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn the_key_import_stands_before_quit_and_needs_a_session() {
+        for signed_in in [true, false] {
+            let app = menus(signed_in).swap_remove(0);
+            let items: Vec<_> = app
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    MenuItem::Action { name, disabled, .. } => Some((name.clone(), *disabled)),
+                    _ => None,
+                })
+                .collect();
+            let [.., import, quit] = items.as_slice() else {
+                panic!("too few entries")
+            };
+            assert_eq!(*import, (t("menu.importElementKeys"), !signed_in));
+            assert_eq!(quit.0, t("menu.quit"));
         }
     }
 

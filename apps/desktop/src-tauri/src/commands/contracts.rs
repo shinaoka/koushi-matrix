@@ -99,8 +99,10 @@ fn tauri_command_routes_build_expected_core_commands() {
             homeserver,
             method,
             redirect_uri,
+            create_account,
             device_display_name,
         }) => {
+            assert!(!create_account);
             assert_eq!(redirect_uri, crate::OIDC_REDIRECT_URI);
             assert_eq!(request_id, fake_request_id(103));
             assert_eq!(homeserver, "https://matrix.example.org");

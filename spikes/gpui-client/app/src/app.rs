@@ -117,6 +117,8 @@ pub struct KoushiApp {
     main_view: MainView,
     /// A quote from the document viewer, waiting for its thread to open.
     pending_quote: Option<(String, String)>,
+    /// The signed-in state the menu bar was built for.
+    menus_ready: Option<bool>,
     search_scope: SearchScope,
     sidebar_width: f32,
     /// The pointer's x and the width when the sidebar's edge was grabbed.
@@ -213,6 +215,7 @@ impl KoushiApp {
             placeholders: Default::default(),
             main_view: MainView::Room,
             pending_quote: None,
+            menus_ready: None,
             search_scope: SearchScope::Room,
             sidebar_width: DEFAULT_SIDEBAR,
             resizing: None,
@@ -228,8 +231,13 @@ impl KoushiApp {
             self.show_room_view(cx);
         }
         self.record_visit(state.navigation.active_room_id.clone());
-        if i18n::set_locale(&state.settings.values.locale) {
-            crate::shortcuts::refresh_menus(cx);
+        let ready = matches!(state.session, SessionState::Ready(_));
+        let relabelled = i18n::set_locale(&state.settings.values.locale);
+        if relabelled || self.menus_ready != Some(ready) {
+            self.menus_ready = Some(ready);
+            crate::shortcuts::refresh_menus(ready, cx);
+        }
+        if relabelled {
             window.refresh();
         }
         let closed = matches!(state.thread, ThreadPaneState::Closed);
@@ -961,6 +969,7 @@ impl KoushiApp {
         let app_level = matches!(
             command,
             Command::OpenSettings
+                | Command::ImportElementKeys
                 | Command::ZoomIn
                 | Command::ZoomOut
                 | Command::ResetZoom
@@ -977,6 +986,12 @@ impl KoushiApp {
                 if ready {
                     window.close_all_dialogs(cx);
                     SettingsDialog::open_app(self.store.clone(), window, cx);
+                }
+            }
+            Command::ImportElementKeys => {
+                if ready {
+                    window.close_all_dialogs(cx);
+                    crate::settings::migration::open(self.store.clone(), window, cx);
                 }
             }
             Command::ZoomIn => zoom_in(cx),

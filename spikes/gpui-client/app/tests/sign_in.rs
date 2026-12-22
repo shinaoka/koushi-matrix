@@ -87,7 +87,9 @@ fn the_browser_signs_in_the_tab_that_opened_it(cx: &mut TestAppContext) {
     // An attempt that was cancelled no longer counts.
     cx.update(|window, cx| window.click("browser-sign-in", cx));
     until(cx, "the browser", |cx| cx.opened_url().is_some());
-    let abandoned = server.authorize(&cx.opened_url().unwrap()).unwrap();
+    let sign_in = cx.opened_url().unwrap();
+    assert!(!sign_in.contains("prompt="));
+    let abandoned = server.authorize(&sign_in).unwrap();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.update(|window, cx| window.click("cancel-browser", cx));
     cx.run_until_parked();
@@ -115,8 +117,10 @@ fn the_browser_signs_in_the_tab_that_opened_it(cx: &mut TestAppContext) {
 
     let before = cx.opened_url();
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.update(|window, cx| window.click("browser-sign-in", cx));
+    cx.update(|window, cx| window.click("create-account", cx));
     until(cx, "the browser again", |cx| cx.opened_url() != before);
+    // A new account starts with the server's page for one, and comes back here.
+    assert!(cx.opened_url().unwrap().contains("prompt=create"));
     let answer = server.authorize(&cx.opened_url().unwrap()).unwrap();
     assert!(answer.starts_with(REDIRECT_URI));
 

@@ -827,6 +827,7 @@ pub(super) fn build_start_oidc_login_command(
         homeserver,
         method,
         redirect_uri: crate::OIDC_REDIRECT_URI.to_owned(),
+        create_account: false,
         device_display_name,
     })
 }

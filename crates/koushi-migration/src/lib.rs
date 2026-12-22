@@ -27,62 +27,64 @@ mod staging_tests;
 use serde::Serialize;
 use std::{fmt, path::PathBuf};
 
+pub use element_desktop::ElementDesktopError;
+
 /// Staging layout accepted by `koushi_sdk::import_migrated_room_keys`.
-pub(crate) const STAGING_VERSION: u32 = 1;
+pub const STAGING_VERSION: u32 = 1;
 
 /// What the settings surface shows before the user picks a source. Carries
 /// counts and stable codes only: no key material, no filesystem paths.
 #[derive(Clone, Debug, Default, Serialize)]
-pub(crate) struct MigrationSources {
-    pub(crate) element_x: MigrationElementX,
-    pub(crate) element_desktop: MigrationElementDesktop,
+pub struct MigrationSources {
+    pub element_x: MigrationElementX,
+    pub element_desktop: MigrationElementDesktop,
     /// Set when a source could not be inspected at all: the platform has no
     /// detection, or Element X's group container could not be listed. A count of
     /// zero is only trustworthy when this is `None`.
-    pub(crate) unsupported_reason: Option<&'static str>,
+    pub unsupported_reason: Option<&'static str>,
 }
 
 /// Element X never offers an import; detection only says how much is there and
 /// why it stays where it is.
 #[derive(Clone, Debug, Default, Serialize)]
-pub(crate) struct MigrationElementX {
+pub struct MigrationElementX {
     /// Session directories in Element X's machine-wide `Sessions` container that
     /// hold a crypto store — not the number of sessions this account has. The
     /// container is shared by every Element X account on the machine, so the
     /// count can include other people's accounts. Zero means there is no Element X
     /// data on this machine, unless `unsupported_reason` says the container could
     /// not be listed.
-    pub(crate) sessions: u64,
+    pub sessions: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
-pub(crate) struct MigrationElementDesktop {
-    pub(crate) installed: bool,
-    pub(crate) running: bool,
+pub struct MigrationElementDesktop {
+    pub installed: bool,
+    pub running: bool,
     /// The DevTools-protocol export runs on this platform.
-    pub(crate) import_supported: bool,
+    pub import_supported: bool,
     /// The import flag is on. The UI hides the route when it is off, and the
     /// import command refuses as well, so a stale renderer cannot start one.
-    pub(crate) import_enabled: bool,
+    pub import_enabled: bool,
     /// Stable catalog code when Element Desktop is here but cannot be imported.
-    pub(crate) unavailable_reason: Option<&'static str>,
+    pub unavailable_reason: Option<&'static str>,
 }
 
 /// Room keys read out of a local source and written to a staging file.
-pub(crate) struct StagedRoomKeys {
-    pub(crate) path: PathBuf,
+pub struct StagedRoomKeys {
+    pub path: PathBuf,
     /// Keys handed to Core.
-    pub(crate) keys: u64,
+    pub keys: u64,
     /// Distinct rooms those keys cover, as far as the source could tell.
-    pub(crate) rooms: u64,
+    pub rooms: u64,
 }
 
 #[derive(Debug)]
-pub(crate) enum MigrationError {
+pub enum MigrationError {
     /// Detection runs on macOS only in this phase.
     UnsupportedPlatform,
     /// The source application reported its own failure.
-    Source(element_desktop::ElementDesktopError),
+    Source(ElementDesktopError),
     /// The staging file could not be written.
     Staging,
     /// The Element Desktop import flag is off.
@@ -104,13 +106,13 @@ impl fmt::Display for MigrationError {
     }
 }
 
-impl From<element_desktop::ElementDesktopError> for MigrationError {
-    fn from(error: element_desktop::ElementDesktopError) -> Self {
+impl From<ElementDesktopError> for MigrationError {
+    fn from(error: ElementDesktopError) -> Self {
         Self::Source(error)
     }
 }
 
-pub(crate) fn detect_sources() -> MigrationSources {
+pub fn detect_sources() -> MigrationSources {
     sweep_stale_staging();
     // Element Desktop is detected on every platform; Element X is a macOS
     // container, so its detection answers "nothing here" elsewhere.
@@ -126,7 +128,7 @@ pub(crate) fn detect_sources() -> MigrationSources {
     }
 }
 
-pub(crate) async fn stage_element_desktop(
+pub async fn stage_element_desktop(
     expected_user_id: &str,
 ) -> Result<StagedRoomKeys, MigrationError> {
     if !cfg!(target_os = "macos") {
@@ -145,7 +147,7 @@ pub(crate) async fn stage_element_desktop(
 
 /// A private staging file Core reads once and deletes. `tempfile` creates it
 /// with owner-only permissions.
-pub(crate) fn stage(keys: Vec<serde_json::Value>) -> Result<StagedRoomKeys, MigrationError> {
+pub fn stage(keys: Vec<serde_json::Value>) -> Result<StagedRoomKeys, MigrationError> {
     sweep_stale_staging();
     #[derive(Serialize)]
     struct StagingFile<'a> {
@@ -183,7 +185,7 @@ pub(crate) fn stage(keys: Vec<serde_json::Value>) -> Result<StagedRoomKeys, Migr
 /// when it consumes it *and* when it rejects the command (#1879), so this is the
 /// backstop for the one case it cannot cover: a crash or a quit between writing
 /// the file and enqueueing the command.
-pub(crate) fn sweep_stale_staging_at_startup() {
+pub fn sweep_stale_staging_at_startup() {
     sweep_staging_files(&std::env::temp_dir(), |_| true);
 }
 

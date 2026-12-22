@@ -282,6 +282,10 @@ Crate responsibilities:
 - `koushi-media` — pure image decode-limit, resize/format, encoding and byte-kind
   classification helpers. Core owns media/cache lifecycle and state projection;
   adapters own platform delivery.
+- `koushi-migration` — detects other Matrix clients on this computer and drives
+  Element Desktop's own room-key export into a private staging file, for every
+  desktop adapter. Core owns the import and what it means; see
+  [element-key-import](element-key-import.md).
 - `koushi-core-testkit` — non-default, publish-disabled test package for shared
   Core integration fixtures and targets. It may enable Core `test-hooks`; it is
   not a production dependency, QA runtime, or reason to expose private actors.

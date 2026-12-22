@@ -2,17 +2,18 @@
 
 extern crate gpui_kit as gpui;
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
     Styled as _, TestAppContext, VisualTestContext, Window, component::Root, div, px,
 };
 use koushi_gpui_bridge::{
-    Bridge,
+    Bridge, BridgeMsg,
     protocol::{
         AccountKey, TimelineEvent, TimelineGeneration, TimelineItem, TimelineItemId, TimelineKey,
     },
+    state::AppState,
 };
 use koushi_gpui_client::{
     media::MediaCache,
@@ -60,11 +61,22 @@ fn open<'a>(
     tag: &str,
     items: Vec<TimelineItem>,
 ) -> (Room, &'a mut VisualTestContext) {
+    open_as(cx, tag, AppState::default(), items)
+}
+
+fn open_as<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    state: AppState,
+    items: Vec<TimelineItem>,
+) -> (Room, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let dir = std::env::temp_dir().join(format!("koushi-gpui-rows-{tag}-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir.clone()).unwrap();
     drop(rx);
-    let store = cx.new(|cx| Store::new(bridge, futures::stream::pending(), cx));
+    let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    cx.run_until_parked();
     let media = cx.new(|_| MediaCache::new(store.clone()));
     let key = TimelineKey::room(
         AccountKey("@me:example.invalid".into()),
@@ -296,11 +308,53 @@ fn a_deleted_thread_root_keeps_its_thread_pill_as_shipped(cx: &mut TestAppContex
         1,
         serde_json::json!({
             "is_redacted": true,
-            "body": null,
+            "body": "Unable to decrypt message",
+            "message_kind": "notice",
+            "notice_i18n": { "key": "timeline.notice.unableToDecrypt" },
             "thread_summary": { "reply_count": 2, "latest_event_id": null, "latest_sender": null,
                 "latest_body_preview": null, "latest_timestamp_ms": null },
         }),
     );
     let (_room, vcx) = open(cx, "deleted-root", vec![root]);
     assert!(vcx.debug_bounds("thread-summary").is_some());
+}
+
+fn undecryptable(n: u32, reason: &str) -> TimelineItem {
+    message(
+        n,
+        serde_json::json!({
+            "body": "Unable to decrypt message",
+            "message_kind": "notice",
+            "notice_i18n": { "key": "timeline.notice.unableToDecrypt" },
+            "unable_to_decrypt": { "session_id": null, "reason": reason,
+                "can_request_keys": false, "recovery_stage": null, "recovery_guidance": null }
+        }),
+    )
+}
+
+#[gpui_kit::test]
+fn a_message_without_its_key_leads_to_the_import_from_element(cx: &mut TestAppContext) {
+    let mut state = AppState::default();
+    state.session = serde_json::from_value(serde_json::json!({
+        "Ready": {
+            "homeserver": "https://hs.example.invalid",
+            "user_id": "@me:example.invalid",
+            "device_id": "DEVICE1",
+        }
+    }))
+    .unwrap();
+    let items = vec![undecryptable(1, "missingRoomKey")];
+    let (_room, vcx) = open_as(cx, "import", state, items);
+    click(vcx, "import-keys");
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("migration").is_some());
+}
+
+#[gpui_kit::test]
+fn a_broken_message_does_not_promise_that_keys_help(cx: &mut TestAppContext) {
+    let (_room, vcx) = open(cx, "broken", vec![undecryptable(1, "malformed")]);
+    assert!(vcx.debug_bounds("import-keys").is_none());
 }

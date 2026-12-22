@@ -70,7 +70,7 @@ async fn a_rejected_import_deletes_the_staged_keys_and_does_not_return_an_admiss
     let request_id = crate::commands::next_request_id_for(&state, None)
         .await
         .expect("request id for the selected tab");
-    let staged = crate::migration::stage(vec![json!({
+    let staged = koushi_migration::stage(vec![json!({
         "algorithm": "m.megolm.v1.aes-sha2",
         "room_id": "!fixture:example.invalid",
         "sender_key": "Zml4dHVyZS1zZW5kZXIta2V5",

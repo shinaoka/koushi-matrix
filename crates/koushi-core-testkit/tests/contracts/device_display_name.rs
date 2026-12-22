@@ -285,6 +285,7 @@ async fn complete_oidc_with_device_name(
             homeserver: fixture.homeserver.clone(),
             method: DelegatedAuthMethod::OAuth,
             redirect_uri: "com.github.shinaoka.koushi-matrix:/auth/callback".to_owned(),
+            create_account: false,
             device_display_name: chosen_device_name.map(str::to_owned),
         }))
         .await

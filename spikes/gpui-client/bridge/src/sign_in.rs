@@ -102,10 +102,12 @@ impl Bridge {
 
     /// Asks for an authorization. Core answers this request with
     /// `OidcAuthorizationCreated`, which goes to [`Self::expect_browser`].
+    /// With `create_account` the browser starts with the page for a new one.
     pub fn start_browser_sign_in(
         &self,
         homeserver: String,
         method: DelegatedAuthMethod,
+        create_account: bool,
         device_name: Option<String>,
     ) -> Result<RequestId, LoginRefusal> {
         self.admit(&homeserver)?;
@@ -115,6 +117,7 @@ impl Bridge {
                 homeserver,
                 method,
                 redirect_uri: REDIRECT_URI.to_owned(),
+                create_account,
                 device_display_name: device_name,
             })
         }))

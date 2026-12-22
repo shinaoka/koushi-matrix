@@ -18,8 +18,8 @@ action=$1; name=$2; shift 2
 sock=/tmp/koushi-gpui-$name.sock
 drive() { for c in "$@"; do printf '%s\n' "$c"; done | nc -U "$sock"; }
 launch() {
-  mkdir -p "$root/profiles"
-  GPUI_KIT_DRIVER="socket:$sock" GPUI_KIT_DRIVER_SIZE="${1:-1200x800}" \
+  mkdir -p "$root/profiles/$name-saved"
+  KOUSHI_GPUI_SAVE="$root/profiles/$name-saved" GPUI_KIT_DRIVER="socket:$sock" GPUI_KIT_DRIVER_SIZE="${1:-1200x800}" \
     nohup "$bin" --data-dir "$root/profiles/$name" --login "$root/$name.json" \
     > "$root/profiles/$name.log" 2>&1 &
   n=0
@@ -31,7 +31,7 @@ launch() {
 case $action in
   start) node "$here/sandbox.mjs" viewer "$name" --root="$root"; launch "$@" ;;
   restart) launch "$@" ;;
-  signin) drive 'click id:sign-in' 'wait 1500' 'click id:bootstrap' 'wait 2000' 'click id:saved' 'wait 2000' ;;
+  signin) drive 'click id:sign-in' 'wait 1500' 'click id:bootstrap' 'wait 2000' 'click id:save-key' 'wait 500' 'click id:saved' 'wait 2000' ;;
   cmd) drive "$@" ;;
   stop) drive quit ;;
   *) echo "unknown action $action" >&2; exit 2 ;;

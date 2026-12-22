@@ -53,6 +53,7 @@ pub(super) async fn sso_login_gated_actor() -> (AccountActorHandle, mpsc::Receiv
             homeserver,
             method: koushi_state::DelegatedAuthMethod::Sso,
             redirect_uri: "com.github.shinaoka.koushi-matrix:/auth/callback".to_owned(),
+            create_account: false,
             device_display_name: None,
         }))
         .await;

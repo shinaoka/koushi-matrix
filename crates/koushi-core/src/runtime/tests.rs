@@ -2438,6 +2438,7 @@ fn oidc_authorization_start_keeps_the_discovered_methods() {
             homeserver: "https://matrix.example.org".to_owned(),
             method: koushi_state::DelegatedAuthMethod::OAuth,
             redirect_uri: "com.github.shinaoka.koushi-matrix:/auth/callback".to_owned(),
+            create_account: false,
             device_display_name: None,
         }),
         None

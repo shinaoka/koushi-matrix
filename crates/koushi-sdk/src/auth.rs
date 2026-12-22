@@ -5,6 +5,7 @@ use koushi_state::{
     AuthFailureDetail, AuthFailureStage, AuthMatrixErrorKind, AuthMethod, DelegatedAuthLinks,
     DelegatedAuthMethod, LoginFlow, LoginFlowKind, LoginRequest, SessionInfo,
 };
+use matrix_sdk::ruma::api::client::discovery::get_authorization_server_metadata::v1::Prompt as OAuthPrompt;
 use matrix_sdk::utils::UrlOrQuery;
 use serde::Deserialize;
 use std::{fmt, net::IpAddr, time::Duration};
@@ -652,34 +653,43 @@ pub fn discover_login_flows(homeserver: &str) -> Result<LoginDiscovery, LoginDis
     let body = response
         .text()
         .map_err(|error| LoginDiscoveryError::RequestFailed(error.to_string()))?;
-    let flows = match parse_login_discovery_http_response(status, &body) {
-        Ok(flows) => flows,
+    let (flows, oauth_metadata) = match parse_login_discovery_http_response(status, &body) {
+        Ok(flows) => {
+            let oauth = flows.iter().any(|flow| flow.kind == LoginFlowKind::Oidc);
+            let metadata = oauth
+                .then(|| fetch_oauth_metadata(&client, &homeserver))
+                .flatten();
+            (flows, metadata)
+        }
         Err(error @ LoginDiscoveryError::HttpStatus { status: 404, .. }) => {
-            discover_oauth_login_flow(&client, &homeserver).ok_or(error)?
+            let metadata = fetch_oauth_metadata(&client, &homeserver);
+            match metadata.as_ref().and_then(oauth_login_flow) {
+                Some(flows) => (flows, metadata),
+                None => return Err(error),
+            }
         }
         Err(error) => return Err(error),
     };
+    // #475: delegated account-management/registration links come from the
+    // well-known client document; failure to fetch or parse it must never
+    // block login (the links are a nicety, so this fails open to empty).
+    let mut delegated = well_known
+        .as_ref()
+        .map(parse_well_known_client)
+        .unwrap_or_else(|| discover_delegated_auth_links(&homeserver));
+    delegated.can_create_account = oauth_metadata.as_ref().is_some_and(offers_account_creation);
 
     Ok(LoginDiscovery {
         homeserver: homeserver.normalized(),
         flows,
-        // #475: delegated account-management/registration links come from the
-        // well-known client document; failure to fetch or parse it must never
-        // block login (the links are a nicety, so this fails open to empty).
-        delegated: well_known
-            .as_ref()
-            .map(parse_well_known_client)
-            .unwrap_or_else(|| discover_delegated_auth_links(&homeserver)),
+        delegated,
     })
 }
 
-/// OAuth-only homeservers are allowed to reject the legacy `/login` flow
-/// discovery endpoint. Matrix's authorization-server metadata endpoint is the
-/// authoritative fallback in that case (#896).
-fn discover_oauth_login_flow(
+fn fetch_oauth_metadata(
     client: &reqwest::blocking::Client,
     homeserver: &Homeserver,
-) -> Option<Vec<LoginFlow>> {
+) -> Option<serde_json::Value> {
     let response = client
         .get(homeserver.authorization_server_metadata_url())
         .send()
@@ -687,8 +697,21 @@ fn discover_oauth_login_flow(
     if !response.status().is_success() {
         return None;
     }
-    let body = response.text().ok()?;
-    let value = serde_json::from_str::<serde_json::Value>(&body).ok()?;
+    serde_json::from_str(&response.text().ok()?).ok()
+}
+
+/// Whether the browser can be sent straight to creating an account.
+fn offers_account_creation(metadata: &serde_json::Value) -> bool {
+    metadata
+        .get("prompt_values_supported")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|values| values.iter().any(|value| value == "create"))
+}
+
+/// OAuth-only homeservers are allowed to reject the legacy `/login` flow
+/// discovery endpoint. Matrix's authorization-server metadata endpoint is the
+/// authoritative fallback in that case (#896).
+fn oauth_login_flow(value: &serde_json::Value) -> Option<Vec<LoginFlow>> {
     let authorization_endpoint = value.get("authorization_endpoint")?.as_str()?;
     let token_endpoint = value.get("token_endpoint")?.as_str()?;
     if !is_discovered_http_url(authorization_endpoint) || !is_discovered_http_url(token_endpoint) {
@@ -1004,7 +1027,7 @@ pub async fn start_oidc_login(
     redirect_uri: &str,
     method: DelegatedAuthMethod,
 ) -> Result<(PendingOidcLogin, OidcAuthorization), PasswordLoginError> {
-    start_oidc_login_with_store(homeserver, redirect_uri, None, None, false, method).await
+    start_oidc_login_with_store(homeserver, redirect_uri, None, None, false, method, false).await
 }
 
 /// Start OAuth/SSO on one persistent client. The pending value owns that same
@@ -1017,6 +1040,9 @@ pub async fn start_oidc_login(
 /// reports OAuth is not implemented); transport, timeout, metadata-validation,
 /// registration, and server-response failures are surfaced as a typed,
 /// privacy-safe `PasswordLoginError::Auth`, never a silent method switch.
+///
+/// With `create_account`, OAuth starts with the server's page for a new
+/// account. It answers like a sign-in does.
 pub async fn start_oidc_login_with_store(
     homeserver: &str,
     redirect_uri: &str,
@@ -1024,6 +1050,7 @@ pub async fn start_oidc_login_with_store(
     requested_device_id: Option<&str>,
     reuse_saved_device: bool,
     method: DelegatedAuthMethod,
+    create_account: bool,
 ) -> Result<(PendingOidcLogin, OidcAuthorization), PasswordLoginError> {
     let homeserver = Homeserver::parse(homeserver)?;
     let verify_existing_identity = reuse_saved_device
@@ -1092,16 +1119,16 @@ pub async fn start_oidc_login_with_store(
             ))
         }
         DelegatedAuthMethod::OAuth => {
-            let built = client
-                .oauth()
-                .login(
-                    redirect_uri.clone(),
-                    requested_device_id.as_deref().map(Into::into),
-                    Some(oidc_client_registration_data(redirect_uri.clone())),
-                    None,
-                )
-                .build()
-                .await;
+            let mut login = client.oauth().login(
+                redirect_uri.clone(),
+                requested_device_id.as_deref().map(Into::into),
+                Some(oidc_client_registration_data(redirect_uri.clone())),
+                None,
+            );
+            if create_account {
+                login = login.prompt(vec![OAuthPrompt::Create]);
+            }
+            let built = login.build().await;
             match built {
                 Ok(authorization) => Ok((
                     PendingOidcLogin::OAuth {
@@ -1311,6 +1338,7 @@ pub fn parse_well_known_client(value: &serde_json::Value) -> DelegatedAuthLinks 
     };
     DelegatedAuthLinks {
         registration_url: parse_discovered_http_url(authentication.get("registration")),
+        can_create_account: false,
     }
 }
 

@@ -14,6 +14,7 @@ mod homeserver;
 mod image_packs;
 mod keyboard;
 mod language;
+pub mod migration;
 mod notifications;
 mod preferences;
 mod privacy;
@@ -371,7 +372,8 @@ impl SettingsDialog {
             // Wraps: a long translation shows whole instead of being cut.
             .py_1()
             .when(self.page == page, |this| {
-                this.text_color(cx.theme().primary).font_weight(FontWeight::BOLD)
+                this.text_color(cx.theme().primary)
+                    .font_weight(FontWeight::BOLD)
             })
             .child(div().flex_1().min_w_0().child(title))
             .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))

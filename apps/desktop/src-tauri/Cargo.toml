@@ -21,14 +21,12 @@ koushi-core = { path = "../../../crates/koushi-core" }
 koushi-protocol = { path = "../../../crates/koushi-protocol" }
 koushi-diagnostics = { path = "../../../crates/koushi-diagnostics" }
 koushi-key = { path = "../../../crates/koushi-key" }
+koushi-migration = { path = "../../../crates/koushi-migration" }
 koushi-mcp-host = { path = "../../../crates/koushi-mcp-host" }
 koushi-state = { path = "../../../crates/koushi-state" }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 serde_json = "1"
-# Chrome DevTools Protocol client for Element Desktop's own key export (#1871).
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-tokio-tungstenite = "0.30"
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-notification = "2.3.3"
 tauri = { version = "2.13", features = ["protocol-asset", "tray-icon", "linux-ksni"] }
@@ -92,7 +90,7 @@ block2 = "0.6"
 # diagnostic memory audit.
 libc = "0.2"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSWindow", "NSSound", "NSView", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSWindow", "NSSound", "NSView"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSSet", "NSString", "NSUserDefaults"] }
 # Hourly in-memory WebKit website cache clearing (#2394): accesses the main
 # WKWebView's WKWebsiteDataStore and removes only WKWebsiteDataTypeMemoryCache.

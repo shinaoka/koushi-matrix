@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+        ActiveTheme as _, Disableable as _, Sizable as _,
         alert::Alert,
         button::{Button, ButtonVariants as _},
         h_flex,
@@ -32,6 +32,7 @@ use koushi_gpui_bridge::{
 use crate::{
     Login,
     i18n::t,
+    recovery_key::{KeySaved, RecoveryKeyView},
     settings::uia,
     store::{Store, StoreEvent},
 };
@@ -83,15 +84,15 @@ pub struct SessionView {
     password: Entity<InputState>,
     /// Protects the backup besides its recovery key, if the user wants one.
     passphrase: Entity<InputState>,
+    /// Whether the user asked to set one.
+    with_passphrase: bool,
     secret: Entity<InputState>,
     reauth: Entity<InputState>,
     error: Option<SharedString>,
     /// The request this screen is waiting on, while it runs.
     pending: Option<RequestId>,
     screen: Option<Screen>,
-    copied: bool,
-    show_key: bool,
-    copy_reset: Option<Task<()>>,
+    recovery_key: Entity<RecoveryKeyView>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -170,19 +171,24 @@ impl SessionView {
         ] {
             crate::ui::follow_language(input, id, cx);
         }
+        let recovery_key = cx.new(|cx| RecoveryKeyView::new(store.clone(), cx));
+        subscriptions.push(cx.subscribe_in(
+            &recovery_key,
+            window,
+            |this, _, _: &KeySaved, window, cx| this.submit(window, cx),
+        ));
         let mut this = Self {
             store,
             sign_in,
             password,
             passphrase,
+            with_passphrase: false,
             secret,
             reauth,
             error: None,
             pending: None,
             screen: None,
-            copied: false,
-            show_key: false,
-            copy_reset: None,
+            recovery_key,
             _subscriptions: subscriptions,
         };
         this.state_changed(window, cx);
@@ -205,7 +211,6 @@ impl SessionView {
                 Screen::SignIn => [&self.sign_in.username, &self.password]
                     .into_iter()
                     .find(|input| empty(input, cx)),
-                Screen::Setup => Some(&self.passphrase),
                 Screen::Verify => Some(&self.secret),
                 Screen::Locked => Some(&self.reauth),
                 _ => None,
@@ -315,26 +320,6 @@ impl SessionView {
         cx.notify();
     }
 
-    fn copy_key(&mut self, cx: &mut Context<Self>) {
-        let key = match &self.state(cx).e2ee_trust.key_management.secure_backup_setup {
-            SecureBackupSetupState::RecoveryKeyReady { recovery_key, .. } => {
-                recovery_key.expose_secret().to_owned()
-            }
-            _ => return,
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(key));
-        self.copied = true;
-        self.copy_reset = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-            this.update(cx, |this, cx| {
-                this.copied = false;
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
     /// Core-side busy states that the local request does not cover.
     fn busy(&self, state: &AppState) -> bool {
         self.pending.is_some()
@@ -422,6 +407,7 @@ fn heading(
     error: Option<SharedString>,
     muted: Hsla,
 ) -> impl IntoElement {
+    let subtitle = subtitle.into();
     v_flex()
         .gap_3()
         .child(
@@ -440,7 +426,9 @@ fn heading(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title.into()),
                 )
-                .child(div().text_sm().text_color(muted).child(subtitle.into())),
+                .when(!subtitle.is_empty(), |column| {
+                    column.child(div().text_sm().text_color(muted).child(subtitle))
+                }),
         )
         .when_some(error, |column, message| {
             column.child(
@@ -547,90 +535,34 @@ impl Render for SessionView {
                     )
             }
             Screen::Setup => card
-                .child(head(
-                    t("gate.secureBackupSetupTitle"),
-                    t("gate.secureBackupSetupCopy"),
-                ))
-                .child(Self::field(t("gate.passphrase"), &self.passphrase, busy))
-                .child(self.button("bootstrap", t("gate.bootstrap"), busy, cx))
+                .child(head(t("gate.newKeyTitle"), t("gate.newKeyCopy")))
+                .when(self.with_passphrase, |card| {
+                    card.child(Self::field(t("gate.passphrase"), &self.passphrase, busy))
+                })
+                .child(self.button("bootstrap", t("gate.createRecoveryKey"), busy, cx))
+                .when(!self.with_passphrase, |card| {
+                    card.child(
+                        Button::new("add-passphrase")
+                            .link()
+                            .small()
+                            .label(t("gate.addPassphrase"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.with_passphrase = true;
+                                this.passphrase
+                                    .update(cx, |input, cx| input.focus(window, cx));
+                                cx.notify();
+                            })),
+                    )
+                })
                 .child(self.sign_out_button(cx)),
-            Screen::Reveal => {
-                // Core's state is the only holder of the key; it is drawn as
-                // dots until the user asks to see it, and copying is theirs.
-                let key = match &state.e2ee_trust.key_management.secure_backup_setup {
-                    SecureBackupSetupState::RecoveryKeyReady { recovery_key, .. } => {
-                        recovery_key.expose_secret().to_owned()
-                    }
-                    _ => String::new(),
-                };
-                let shown = if self.show_key {
-                    key
-                } else {
-                    key.split(' ')
-                        .map(|group| "•".repeat(group.chars().count()))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                };
-                let copied = self.copied;
-                let theme = cx.theme();
-                card.child(head(
+            Screen::Reveal => card
+                .child(head(
                     t("gate.secureBackupRecoveryKeyTitle"),
-                    t("gate.secureBackupRecoveryKeyCopy"),
+                    // The key's own view says what it is for.
+                    SharedString::default(),
                 ))
-                .child(
-                    div()
-                        .id("recovery-key")
-                        .w_full()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.muted)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_sm()
-                        .whitespace_normal()
-                        .child(shown),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("show-key")
-                                .outline()
-                                .icon(if self.show_key {
-                                    IconName::EyeOff
-                                } else {
-                                    IconName::Eye
-                                })
-                                .accessibility_label(t(if self.show_key {
-                                    "accessToken.hide"
-                                } else {
-                                    "accessToken.reveal"
-                                }))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_key = !this.show_key;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("copy-key")
-                                .outline()
-                                .flex_1()
-                                .icon(if copied {
-                                    IconName::Check
-                                } else {
-                                    IconName::Copy
-                                })
-                                .label(t(if copied {
-                                    "gate.secureBackupRecoveryKeyCopied"
-                                } else {
-                                    "gate.secureBackupCopyRecoveryKey"
-                                }))
-                                .on_click(cx.listener(|this, _, _, cx| this.copy_key(cx))),
-                        ),
-                )
-                .child(self.button("saved", t("gate.saved"), busy, cx))
-            }
+                .child(self.recovery_key.clone()),
             Screen::Verify => card
                 .child(head(t("gate.title"), t("gate.verifyRecoveryKey")))
                 .child(Self::field(t("auth.recoverySecret"), &self.secret, busy))

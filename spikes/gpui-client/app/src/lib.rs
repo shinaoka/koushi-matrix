@@ -26,6 +26,7 @@ pub mod notifications;
 pub mod panels;
 pub mod picture;
 pub mod rail;
+pub mod recovery_key;
 pub mod room_dialogs;
 pub mod room_manage;
 pub mod row;

@@ -663,6 +663,7 @@ impl AccountActor {
         homeserver: String,
         method: DelegatedAuthMethod,
         redirect_uri: String,
+        create_account: bool,
         device_display_name: Option<String>,
     ) {
         let homeserver = match koushi_sdk::resolve_homeserver(&homeserver).await {
@@ -733,6 +734,7 @@ impl AccountActor {
             requested_device_id.as_deref(),
             self.locked_session_record.is_some(),
             method,
+            create_account,
         )
         .await
         {

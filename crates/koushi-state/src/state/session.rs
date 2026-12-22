@@ -673,6 +673,9 @@ impl std::fmt::Debug for AccountManagementUrl {
 #[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DelegatedAuthLinks {
     pub registration_url: Option<String>,
+    /// The OAuth sign-in can start with creating an account.
+    #[serde(default)]
+    pub can_create_account: bool,
 }
 
 /// Redact the URL values from Debug: they cross the snapshot/browser boundary
@@ -685,6 +688,7 @@ impl std::fmt::Debug for DelegatedAuthLinks {
                 "registration_url",
                 &self.registration_url.as_deref().map(|_| "Url(..)"),
             )
+            .field("can_create_account", &self.can_create_account)
             .finish()
     }
 }

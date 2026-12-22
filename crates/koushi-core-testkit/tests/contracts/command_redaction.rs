@@ -254,6 +254,7 @@ fn auth_discovery_and_oidc_commands_redact_debug_and_do_not_require_ready_sessio
             homeserver: homeserver.clone(),
             method: koushi_state::DelegatedAuthMethod::OAuth,
             redirect_uri: "com.github.shinaoka.koushi-matrix:/auth/callback".to_owned(),
+            create_account: false,
             device_display_name: Some(device_name.clone()),
         }),
         CoreCommand::Account(AccountCommand::CompleteOidcLogin {

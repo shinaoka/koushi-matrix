@@ -49,6 +49,8 @@ fn main() {
     let (accounts, events) = Accounts::start(data.path.clone(), credentials())
         .unwrap_or_else(|_| fail("could not start Core"));
 
+    koushi_gpui_bridge::migration::sweep_at_startup();
+
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     let browser = accounts.browser_return();
     application.on_open_urls(move |urls| {

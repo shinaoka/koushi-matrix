@@ -37,6 +37,7 @@ fn auth_discovery_can_store_oidc_and_delegated_links_without_tokens() {
             }],
             delegated: DelegatedAuthLinks {
                 registration_url: Some("https://example.test/register".to_owned()),
+                can_create_account: true,
             },
         },
     );
@@ -57,6 +58,7 @@ fn auth_discovery_can_store_oidc_and_delegated_links_without_tokens() {
             }],
             delegated: DelegatedAuthLinks {
                 registration_url: Some("https://example.test/register".to_owned()),
+                can_create_account: true,
             },
         }
     );

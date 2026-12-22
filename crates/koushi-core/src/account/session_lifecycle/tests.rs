@@ -2641,6 +2641,7 @@ async fn starting_again_does_not_replay_a_retained_authorization() {
                 homeserver,
                 method: DelegatedAuthMethod::Sso,
                 redirect_uri: "com.github.shinaoka.koushi-matrix:/auth/callback".to_owned(),
+                create_account: false,
                 device_display_name: None,
             }))
             .await

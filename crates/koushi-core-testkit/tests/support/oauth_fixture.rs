@@ -444,7 +444,7 @@ fn route(method: &str, target: &str, body: &str, state: &ServerState) -> Option<
 
 fn auth_metadata(origin: &str) -> String {
     format!(
-        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/oauth2/authorize","token_endpoint":"{origin}/oauth2/token","registration_endpoint":"{origin}/oauth2/register","revocation_endpoint":"{origin}/oauth2/revoke","response_types_supported":["code"],"response_modes_supported":["query","fragment"],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"]}}"#
+        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/oauth2/authorize","token_endpoint":"{origin}/oauth2/token","registration_endpoint":"{origin}/oauth2/register","revocation_endpoint":"{origin}/oauth2/revoke","response_types_supported":["code"],"response_modes_supported":["query","fragment"],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"prompt_values_supported":["login","create"]}}"#
     )
 }
 

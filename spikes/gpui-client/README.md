@@ -51,6 +51,7 @@ To operate the real window, build with `--features driver` and use
 | Variable | Effect |
 |---|---|
 | `KOUSHI_GPUI_PICK` | Files the next file picker returns, separated by `:` (driver builds). |
+| `KOUSHI_GPUI_SAVE` | Folder a new recovery key is saved to without asking (driver builds). |
 | `KOUSHI_GPUI_STRETCH=1` | Every text a third longer, to find layouts that only fit one language. |
 | `KOUSHI_QA_HISTORY_EXPORT_DIR` | Folder a history export is written to without asking. |
 

@@ -327,13 +327,18 @@ impl SessionView {
         cx.notify();
     }
 
-    fn open_browser(&mut self, method: DelegatedAuthMethod, cx: &mut Context<Self>) {
+    fn open_browser(
+        &mut self,
+        method: DelegatedAuthMethod,
+        create_account: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(server) = self.server(cx) else {
             return;
         };
         let device_name = self.sign_in.device_name(cx);
         let bridge = self.store.read(cx).bridge();
-        match bridge.start_browser_sign_in(server, method, device_name) {
+        match bridge.start_browser_sign_in(server, method, create_account, device_name) {
             Ok(request) => {
                 self.error = None;
                 self.sign_in.browser = Browser::Asked(request);
@@ -405,10 +410,21 @@ impl SessionView {
         };
         let label = tf("auth.continueWithMethod", &[("method", &way)]);
         let asking = matches!(self.sign_in.browser, Browser::Asked(_));
-        let registration = match auth {
-            AuthDiscoveryState::Ready { delegated, .. } => delegated.registration_url.clone(),
+        // An account that signs in again does not need a new one.
+        let new_account = match auth {
+            AuthDiscoveryState::Ready { delegated, .. } if screen_of(state) == Screen::SignIn => {
+                Some(delegated)
+            }
             _ => None,
         };
+        // Through the sign-in, the new account comes back signed in; a page
+        // of the server alone does not lead back here.
+        let creates = method == DelegatedAuthMethod::OAuth
+            && new_account.is_some_and(|links| links.can_create_account);
+        let page = new_account
+            .filter(|_| !creates)
+            .and_then(|links| links.registration_url.clone())
+            .filter(|url| is_openable(url));
         let part = v_flex()
             .gap_2()
             .child(
@@ -418,8 +434,22 @@ impl SessionView {
                     .label(label)
                     .loading(asking)
                     .disabled(busy || asking)
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_browser(method, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_browser(method, false, cx)),
+                    ),
             )
+            .when(creates, |part| {
+                part.child(
+                    Button::new("create-account")
+                        .outline()
+                        .w_full()
+                        .label(t("auth.createAccount"))
+                        .disabled(busy || asking)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.open_browser(method, true, cx)),
+                        ),
+                )
+            })
             .child(help(t("auth.ssoHelp"), cx))
             .when(self.sign_in.browser == Browser::Waiting, |part| {
                 part.child(
@@ -427,15 +457,12 @@ impl SessionView {
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_browser(cx))),
                 )
             })
-            .when_some(
-                registration.filter(|url| screen_of(state) == Screen::SignIn && is_openable(url)),
-                |part, url| {
-                    part.child(
-                        link("create-account", t("auth.createAccount"))
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    )
-                },
-            );
+            .when_some(page, |part, url| {
+                part.child(
+                    link("create-account", t("auth.createAccount"))
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            });
         Some(part.into_any_element())
     }
 

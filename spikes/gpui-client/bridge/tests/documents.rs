@@ -74,19 +74,22 @@ fn send(client: &mut Client, key: &TimelineKey, name: &str, ordinal: usize) -> S
 fn upload_open_and_compare_markdown_documents() {
     let dir = TempDir::new("document");
     let mut client = Client::start(&dir.0);
-    let (state, _) = client.sign_in_new(&fresh_viewer("document"));
+    let login = fresh_viewer("document");
+    let (state, _) = client.sign_in_new(&login);
+    // The room keeps the files of earlier runs.
+    let name = format!("plan-{}.md", login.username);
     let key = client.open(&state, "General");
     client.until("room loaded", |client, _| client.views[&key].model.loaded);
 
     let first = "# Plan\n\nIntro paragraph.\n\n## Steps\n\nDo the first thing.\n";
     let second = "# Plan\n\nIntro paragraph.\n\n## Steps\n\nDo the second thing.\n";
-    let path = dir.0.join("plan.md");
+    let path = dir.0.join(&name);
     std::fs::write(&path, first).unwrap();
     stage(&mut client, &key, "a", path.clone());
-    let previous = send(&mut client, &key, "plan.md", 0);
+    let previous = send(&mut client, &key, &name, 0);
     std::fs::write(&path, second).unwrap();
     stage(&mut client, &key, "b", path.clone());
-    let current = send(&mut client, &key, "plan.md", 1);
+    let current = send(&mut client, &key, &name, 1);
     let room = key.room_id().to_owned();
 
     // Open: Core's rendering has the headings and the quotable blocks.

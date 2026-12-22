@@ -29,7 +29,7 @@ The work splits along the same boundary as the rest of the desktop app:
 
 | Layer | Owns |
 | --- | --- |
-| `apps/desktop/src-tauri/src/migration/` | Platform capability: locating another app's data, driving Element's own export over the Chrome DevTools Protocol, and staging what it found into a private file |
+| `crates/koushi-migration` | Platform capability: locating another app's data, driving Element's own export over the Chrome DevTools Protocol, and staging what it found into a private file |
 | `koushi-sdk` | SDK knowledge: producing the Element-compatible export envelope and importing it into the crypto store |
 | `koushi-core` | Import semantics: `AccountCommand::ImportMigratedRoomKeys` reads the staged file, imports, deletes it, and settles the existing room-key import state machine (`RoomKeyImportRequested` → `RoomKeyImported` / `RoomKeyImportFailed`). The staged file is its own native-artifact kind, so a command Core rejects before the handler runs deletes the file instead of handing it back |
 | `apps/desktop/src-tauri/src/commands/migration.rs` | IPC: detection, staging, and the admission for the import command |

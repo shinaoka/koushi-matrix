@@ -856,6 +856,7 @@ export type AuthDiscoveryState =
 
 export interface DelegatedAuthLinks {
   registration_url: string | null;
+  can_create_account: boolean;
 }
 
 export interface CommandAdmission {
