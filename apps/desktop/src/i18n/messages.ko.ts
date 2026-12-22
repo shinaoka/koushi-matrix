@@ -181,6 +181,8 @@ export const ko: Catalog = {
   "auth.server": "서버",
   "auth.ssoHelp": "브라우저를 열어 서버 페이지에서 로그인합니다.",
   "auth.useServerFromMatrixId": "내 Matrix ID의 서버 사용",
+  "auth.useOtherServer": "다른 서버 사용",
+  "auth.useDefaultServer": "{server} 사용",
   "composer.attachedFile": "첨부된 파일",
   "composer.attachmentFallback": "첨부 파일",
   "composer.attachFile": "파일 첨부",

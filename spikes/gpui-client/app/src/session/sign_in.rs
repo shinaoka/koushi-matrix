@@ -1,6 +1,7 @@
-//! The sign-in form. The Matrix ID comes first and names the server; the ways
-//! to sign in follow from what that server offers. Core resolves the server
-//! and owns the browser attempt.
+//! The sign-in form. It starts with the default server and asks nothing about
+//! servers. With another one, the Matrix ID comes first and names the server.
+//! The ways to sign in follow from what the server offers. Core resolves the
+//! server and owns the browser attempt.
 
 use koushi_gpui_bridge::{
     protocol::{AccountEvent, CoreEvent},
@@ -12,7 +13,7 @@ use crate::{i18n::tf, row::body::is_openable};
 
 /// A pause in typing before the server is asked.
 const DISCOVERY_PAUSE: Duration = Duration::from_millis(400);
-/// As in the shipped client, for a name without a server.
+/// Most people's server: the form is about this one until told otherwise.
 const DEFAULT_SERVER: &str = "matrix.org";
 
 const DEVICE_NAME: &str = if cfg!(target_os = "macos") {
@@ -34,12 +35,25 @@ pub(super) enum Browser {
     Waiting,
 }
 
+/// Which server the form is about.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Server {
+    /// The default one; nothing about servers is shown.
+    Default,
+    /// The one the Matrix ID names.
+    FromMatrixId,
+    /// The one typed in.
+    Typed,
+}
+
 pub(super) struct SignIn {
-    /// Used only while `other_server` is set.
+    /// Used only with `Server::Typed`.
     pub(super) homeserver: Entity<InputState>,
     pub(super) username: Entity<InputState>,
     device_name: Entity<InputState>,
-    other_server: bool,
+    server: Server,
+    /// Not every build may talk to one.
+    default_server: Option<String>,
     browser: Browser,
     /// The server last asked how to sign in, and the wait before asking.
     asked: Option<String>,
@@ -83,6 +97,28 @@ fn shown_server(server: &str) -> SharedString {
         .or_else(|| server.strip_prefix("http://"))
         .unwrap_or(server);
     rest.trim_end_matches('/').to_owned().into()
+}
+
+fn is_server(named: &str, server: Option<&str>) -> bool {
+    server.is_some_and(|server| shown_server(server).eq_ignore_ascii_case(&shown_server(named)))
+}
+
+/// Where the form starts: an account that signs in again keeps its server.
+fn first_server(login: &Login, default: Option<&str>) -> Server {
+    let of_default = is_server(&login.homeserver, default)
+        || server_of(&login.username).is_some_and(|named| is_server(named, default));
+    if login.homeserver.is_empty() {
+        let foreign = server_of(&login.username).is_some() && !of_default;
+        if default.is_some() && !foreign {
+            Server::Default
+        } else {
+            Server::FromMatrixId
+        }
+    } else if of_default {
+        Server::Default
+    } else {
+        Server::Typed
+    }
 }
 
 fn flow_label(flow: &LoginFlow) -> SharedString {
@@ -133,7 +169,12 @@ fn takes_password(auth: &AuthDiscoveryState) -> bool {
 }
 
 impl SignIn {
-    pub(super) fn new(login: &Login, window: &mut Window, cx: &mut App) -> Self {
+    pub(super) fn new(login: &Login, local_only: bool, window: &mut Window, cx: &mut App) -> Self {
+        let default_server = if local_only {
+            login.default_server.clone()
+        } else {
+            Some(DEFAULT_SERVER.to_owned())
+        };
         let given = |value: &str, placeholder: SharedString, window: &mut Window, cx: &mut App| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -147,7 +188,8 @@ impl SignIn {
             homeserver: given(&login.homeserver, "".into(), window, cx),
             username,
             device_name: given("", DEVICE_NAME.into(), window, cx),
-            other_server: !login.homeserver.is_empty(),
+            server: first_server(login, default_server.as_deref()),
+            default_server,
             browser: Browser::default(),
             asked: None,
             asking: None,
@@ -173,8 +215,12 @@ impl SessionView {
             return Some(info.homeserver.clone());
         }
         let form = &self.sign_in;
-        let typed = form.other_server.then(|| Self::value(&form.homeserver, cx));
-        let default = (!self.store.read(cx).bridge().is_local_only()).then_some(DEFAULT_SERVER);
+        let typed = match form.server {
+            Server::Default => return form.default_server.clone(),
+            Server::FromMatrixId => None,
+            Server::Typed => Some(Self::value(&form.homeserver, cx)),
+        };
+        let default = form.default_server.as_deref();
         login_server(&Self::value(&form.username, cx), typed.as_deref(), default)
     }
 
@@ -219,14 +265,35 @@ impl SessionView {
         self.discover(Duration::ZERO, cx);
     }
 
-    fn use_other_server(&mut self, other: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if other && let Some(server) = self.server(cx) {
-            self.sign_in
-                .homeserver
-                .update(cx, |input, cx| input.set_value(server, window, cx));
-        }
-        self.sign_in.other_server = other;
+    fn use_server(&mut self, server: Server, cx: &mut Context<Self>) {
+        self.sign_in.server = server;
+        self.error = None;
         self.sign_in_edited(cx);
+    }
+
+    fn type_server(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.sign_in.homeserver.update(cx, |input, cx| {
+            input.set_value(value, window, cx);
+            input.focus(window, cx);
+        });
+        self.use_server(Server::Typed, cx);
+    }
+
+    /// From the default server to the form with all its details.
+    fn use_other_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.names_other_server(cx) {
+            self.use_server(Server::FromMatrixId, cx);
+        } else {
+            self.type_server(String::new(), window, cx);
+        }
+    }
+
+    /// Whether the form is about the default server, but the Matrix ID is not.
+    fn names_other_server(&self, cx: &App) -> bool {
+        let form = &self.sign_in;
+        form.server == Server::Default
+            && server_of(&Self::value(&form.username, cx))
+                .is_some_and(|named| !is_server(named, form.default_server.as_deref()))
     }
 
     /// The request to sign in with the password, if everything is there.
@@ -235,6 +302,11 @@ impl SessionView {
         let username = Self::value(&self.sign_in.username, cx).trim().to_owned();
         let password = Self::value(&self.password, cx);
         if username.is_empty() || password.is_empty() {
+            return None;
+        }
+        // The password is for the server in the Matrix ID: show that one first.
+        if self.names_other_server(cx) {
+            self.use_server(Server::FromMatrixId, cx);
             return None;
         }
         let device_name = self.sign_in.device_name(cx);
@@ -326,7 +398,12 @@ impl SessionView {
         let server = self.server(cx)?;
         let auth = discovered(&state.auth, &server);
         let (flow, method) = browser_flow(auth)?;
-        let label = tf("auth.continueWithMethod", &[("method", &flow_label(flow))]);
+        let way = if screen_of(state) == Screen::SignIn && self.sign_in.server == Server::Default {
+            shown_server(&server)
+        } else {
+            flow_label(flow)
+        };
+        let label = tf("auth.continueWithMethod", &[("method", &way)]);
         let asking = matches!(self.sign_in.browser, Browser::Asked(_));
         let registration = match auth {
             AuthDiscoveryState::Ready { delegated, .. } => delegated.registration_url.clone(),
@@ -373,7 +450,10 @@ impl SessionView {
         let auth = server
             .as_deref()
             .map_or(&AuthDiscoveryState::Unknown, |s| discovered(&state.auth, s));
-        let password = takes_password(auth);
+        let simple = form.server == Server::Default;
+        // The simple form does not guess: what it shows stays.
+        let answered = matches!(auth, AuthDiscoveryState::Ready { .. });
+        let password = takes_password(auth) && (answered || !simple);
         let browser = self.browser_part(state, busy, cx);
         let filled = server.is_some()
             && !Self::value(&form.username, cx).trim().is_empty()
@@ -395,15 +475,22 @@ impl SessionView {
             .when(login_failure(state).is_some(), |column| {
                 column.child(help(t("auth.loginFailureMatrixIdHint"), cx))
             })
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(Self::field(t("auth.matrixId"), &form.username, busy))
-                    .child(help(t("auth.matrixIdHelp"), cx)),
-            )
-            .child(self.server_part(server.as_deref(), busy, cx))
-            .child(self.methods(auth, server.is_some(), cx))
-            .child(Self::field(t("auth.deviceName"), &form.device_name, busy))
+            .when(!simple, |column| {
+                column
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(Self::field(t("auth.matrixId"), &form.username, busy))
+                            .child(help(t("auth.matrixIdHelp"), cx)),
+                    )
+                    .child(self.server_part(server.as_deref(), busy, cx))
+            })
+            .when(!simple || (browser.is_none() && !password), |column| {
+                column.child(self.methods(auth, server.is_some(), cx))
+            })
+            .when(!simple, |column| {
+                column.child(Self::field(t("auth.deviceName"), &form.device_name, busy))
+            })
             .children(browser.map(|browser| {
                 v_flex().gap_4().child(browser).when(password, |column| {
                     column.child(
@@ -418,18 +505,39 @@ impl SessionView {
             .map(|column| {
                 if password {
                     column
+                        .when(simple, |column| {
+                            let label = t("auth.usernameOrMatrixId");
+                            column.child(Self::field(label, &form.username, busy))
+                        })
                         .child(Self::field(t("auth.password"), &self.password, busy))
                         .child(sign_in)
+                } else if simple {
+                    column
                 } else {
                     column.child(help(t("auth.passwordSignInUnavailable"), cx))
                 }
+            })
+            .when_some(form.default_server.as_deref(), |column, default| {
+                column.child(if simple {
+                    link("other-server", t("auth.useOtherServer")).on_click(
+                        cx.listener(|this, _, window, cx| this.use_other_server(window, cx)),
+                    )
+                } else {
+                    let label = tf(
+                        "auth.useDefaultServer",
+                        &[("server", &shown_server(default))],
+                    );
+                    link("default-server", label).on_click(
+                        cx.listener(|this, _, _, cx| this.use_server(Server::Default, cx)),
+                    )
+                })
             })
             .into_any_element()
     }
 
     /// The server in use, or the input for another one.
     fn server_part(&self, server: Option<&str>, busy: bool, cx: &mut Context<Self>) -> AnyElement {
-        if self.sign_in.other_server {
+        if self.sign_in.server == Server::Typed {
             return v_flex()
                 .gap_1()
                 .child(Self::field(
@@ -439,7 +547,7 @@ impl SessionView {
                 ))
                 .child(
                     link("server-from-id", t("auth.useServerFromMatrixId")).on_click(
-                        cx.listener(|this, _, window, cx| this.use_other_server(false, window, cx)),
+                        cx.listener(|this, _, _, cx| this.use_server(Server::FromMatrixId, cx)),
                     ),
                 )
                 .into_any_element();
@@ -463,9 +571,14 @@ impl SessionView {
                             .child(shown_server(server.unwrap_or_default())),
                     ),
             )
-            .child(link("change-server", t("auth.changeServer")).on_click(
-                cx.listener(|this, _, window, cx| this.use_other_server(true, window, cx)),
-            ))
+            .child(
+                link("change-server", t("auth.changeServer")).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        let server = this.server(cx).unwrap_or_default();
+                        this.type_server(server, window, cx);
+                    },
+                )),
+            )
             .into_any_element()
     }
 
@@ -536,6 +649,32 @@ mod tests {
         assert_eq!(server("@a:example.invalid", Some(" ")), None);
         // Nor is there one where only this computer is allowed.
         assert_eq!(login_server("a", None, None), None);
+    }
+
+    #[core::prelude::v1::test]
+    fn the_form_starts_with_the_default_server_unless_the_account_has_another() {
+        let first = |homeserver: &str, username: &str, default| {
+            let login = Login {
+                homeserver: homeserver.into(),
+                username: username.into(),
+                ..Login::default()
+            };
+            first_server(&login, default)
+        };
+        let default = Some(DEFAULT_SERVER);
+        assert_eq!(first("", "", default), Server::Default);
+        assert_eq!(first("https://matrix.org/", "a", default), Server::Default);
+        // The address behind the name is another one.
+        let behind = "https://matrix-client.example.invalid/";
+        assert_eq!(first(behind, "@a:matrix.org", default), Server::Default);
+        let other = "https://example.invalid/";
+        assert_eq!(first(other, "@a:example.invalid", default), Server::Typed);
+        assert_eq!(
+            first("", "@a:example.invalid", default),
+            Server::FromMatrixId
+        );
+        // Nothing to start with where only this computer is allowed.
+        assert_eq!(first("", "", None), Server::FromMatrixId);
     }
 
     #[core::prelude::v1::test]

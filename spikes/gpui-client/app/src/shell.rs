@@ -413,7 +413,7 @@ fn sign_in_again(tab: &AccountTabSummary) -> Option<Login> {
     Some(Login {
         homeserver: tab.homeserver.clone()?,
         username: tab.account_key.clone()?,
-        password: String::new(),
+        ..Login::default()
     })
 }
 

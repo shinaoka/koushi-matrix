@@ -181,6 +181,8 @@ export const zhHans: Catalog = {
   "auth.server": "服务器",
   "auth.ssoHelp": "将打开浏览器，在你的服务器页面上登录。",
   "auth.useServerFromMatrixId": "使用我的 Matrix ID 所在的服务器",
+  "auth.useOtherServer": "使用其他服务器",
+  "auth.useDefaultServer": "使用 {server}",
   "composer.attachedFile": "已附加的文件",
   "composer.attachmentFallback": "附件",
   "composer.attachFile": "附加文件",

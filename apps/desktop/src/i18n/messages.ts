@@ -183,6 +183,8 @@ export type MessageId =
   | "auth.server"
   | "auth.ssoHelp"
   | "auth.useServerFromMatrixId"
+  | "auth.useOtherServer"
+  | "auth.useDefaultServer"
   | "composer.attachedFile"
   | "composer.attachmentFallback"
   | "composer.attachFile"
@@ -2839,6 +2841,8 @@ const en: Catalog = {
   "auth.server": "Server",
   "auth.ssoHelp": "Opens your browser to sign in on your server's page.",
   "auth.useServerFromMatrixId": "Use the server from my Matrix ID",
+  "auth.useOtherServer": "Use another server",
+  "auth.useDefaultServer": "Use {server}",
   "composer.attachedFile": "Attached file",
   "composer.attachmentFallback": "Attachment",
   "composer.attachFile": "Attach file",
@@ -5558,6 +5562,8 @@ const ja: Catalog = {
   "auth.server": "サーバー",
   "auth.ssoHelp": "ブラウザーが開き、サーバーのページでサインインします。",
   "auth.useServerFromMatrixId": "Matrix IDのサーバーを使う",
+  "auth.useOtherServer": "他のサーバーを使う",
+  "auth.useDefaultServer": "{server} を使う",
   "composer.attachedFile": "添付ファイル",
   "composer.attachmentFallback": "添付",
   "composer.attachFile": "ファイルを添付",

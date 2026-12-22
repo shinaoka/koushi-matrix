@@ -10,15 +10,16 @@ pub mod app;
 pub mod avatar;
 pub mod composer;
 pub mod data_dir;
-#[cfg(not(feature = "local-qa"))]
-pub mod keychain;
 pub mod diagnostics;
 pub mod emoji_picker;
 pub mod explore;
+pub mod failure;
 pub mod format;
 pub mod i18n;
 pub mod image_viewer;
 pub mod invites_view;
+#[cfg(not(feature = "local-qa"))]
+pub mod keychain;
 pub mod math;
 pub mod media;
 pub mod notifications;
@@ -29,7 +30,6 @@ pub mod room_dialogs;
 pub mod room_manage;
 pub mod row;
 pub mod search;
-pub mod failure;
 pub mod session;
 pub mod settings;
 pub mod shell;
@@ -49,4 +49,7 @@ pub struct Login {
     pub homeserver: String,
     pub username: String,
     pub password: String,
+    /// The default server of a build that only reaches this computer.
+    #[serde(default)]
+    pub default_server: Option<String>,
 }

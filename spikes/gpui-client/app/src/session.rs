@@ -103,7 +103,8 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let login = login.unwrap_or_default();
-        let sign_in = sign_in::SignIn::new(&login, window, cx);
+        let sign_in =
+            sign_in::SignIn::new(&login, store.read(cx).bridge().is_local_only(), window, cx);
         let mut field = |placeholder: SharedString, value: String, masked: bool| {
             cx.new(|cx| {
                 InputState::new(window, cx)

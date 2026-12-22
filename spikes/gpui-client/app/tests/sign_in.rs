@@ -61,7 +61,7 @@ fn the_browser_signs_in_the_tab_that_opened_it(cx: &mut TestAppContext) {
     let (bridge, rx) = accounts.open();
     let store = cx.new(|cx| Store::new(bridge, rx, cx));
     let login = Login {
-        homeserver: server.homeserver.clone(),
+        default_server: Some(server.homeserver.clone()),
         ..Login::default()
     };
     let shared = store.clone();
@@ -70,11 +70,19 @@ fn the_browser_signs_in_the_tab_that_opened_it(cx: &mut TestAppContext) {
         Root::new(view, window, cx)
     });
 
-    // The server only signs in through the browser, and the form says so.
+    // The server only signs in through the browser: nothing else is asked.
     until(cx, "the server's answer", |cx| {
         exists(cx, "browser-sign-in")
     });
     assert!(!exists(cx, "sign-in"));
+
+    // The details are there for another server only, and can be left again.
+    assert!(!exists(cx, "default-server") && !exists(cx, "server-from-id"));
+    cx.update(|window, cx| window.click("other-server", cx));
+    until(cx, "the details", |cx| exists(cx, "server-from-id"));
+    assert!(!exists(cx, "browser-sign-in") && !exists(cx, "other-server"));
+    cx.update(|window, cx| window.click("default-server", cx));
+    until(cx, "the short form", |cx| exists(cx, "browser-sign-in"));
 
     // An attempt that was cancelled no longer counts.
     cx.update(|window, cx| window.click("browser-sign-in", cx));
