@@ -64,7 +64,8 @@ pub(crate) fn fresh_sound(state: &AppState, seen: Option<u64>) -> Option<u64> {
         .then_some(alert)
 }
 
-struct Handle(Entity<Attention>);
+/// Keeps the watcher alive for as long as the app runs.
+struct Handle(#[allow(dead_code)] Entity<Attention>);
 impl Global for Handle {}
 
 struct Attention {

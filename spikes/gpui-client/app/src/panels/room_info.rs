@@ -22,7 +22,7 @@ use koushi_gpui_bridge::{
 };
 
 use super::{Panel, ui::body};
-use crate::ui::{fact, label, list_row, note, problem, section};
+use crate::ui::{fact, note, problem, section};
 use crate::{
     avatar,
     i18n::{t, tf},

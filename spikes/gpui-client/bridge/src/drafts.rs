@@ -25,6 +25,45 @@ pub enum SendFailure {
     Closed,
 }
 
+/// The caption Core holds for a staged file.
+fn staged_caption(
+    state: &koushi_state::AppState,
+    target: &ComposerTarget,
+    staged_id: &str,
+) -> Option<ComposerDocument> {
+    let items = match (target, &state.thread) {
+        (ComposerTarget::Main { .. }, _) => &state.timeline.staged_uploads,
+        (
+            ComposerTarget::Thread { .. },
+            koushi_state::ThreadPaneState::Open { staged_uploads, .. },
+        ) => staged_uploads,
+        _ => return None,
+    };
+    let item = items.iter().find(|item| item.staged_id == staged_id)?;
+    item.caption.clone()
+}
+
+fn stored_revision(
+    state: &koushi_state::AppState,
+    target: &ComposerTarget,
+) -> ComposerDraftRevision {
+    match target {
+        ComposerTarget::Main { room_id } => state.composer_drafts.room_revision(room_id),
+        ComposerTarget::Thread {
+            room_id,
+            root_event_id,
+        } => state
+            .composer_drafts
+            .thread_revision(room_id, root_event_id),
+    }
+}
+
+/// Core's reason goes to the log: these errors name a kind, never content.
+fn refused(step: &str, error: impl std::fmt::Debug) -> SendFailure {
+    eprintln!("[koushi] gpui.staged_send step={step} error={error:?}");
+    SendFailure::Refused
+}
+
 impl From<CommandSubmitError> for SendFailure {
     fn from(error: CommandSubmitError) -> Self {
         match error {
@@ -556,7 +595,6 @@ impl DraftLease {
     /// once the files are sent.
     pub fn send_staged(
         &self,
-        revision: ComposerDraftRevision,
         draft_document: Option<ComposerDocument>,
         captions: Vec<(String, Option<ComposerDocument>)>,
     ) -> oneshot::Receiver<Result<bool, SendFailure>> {
@@ -569,10 +607,18 @@ impl DraftLease {
             move |conn| {
                 Box::pin(async move {
                     for (staged_id, caption) in captions {
+                        // Core waits for the state to change, so a caption that
+                        // stays as it is must not be sent.
+                        if staged_caption(&conn.snapshot(), &target, &staged_id) == caption {
+                            continue;
+                        }
                         conn.update_staged_upload_caption(target.clone(), staged_id, caption)
                             .await
-                            .map_err(|_| SendFailure::Refused)?;
+                            .map_err(|error| refused("caption", error))?;
                     }
+                    // The draft Core holds now: a send against an older one is
+                    // refused. The composer writes none while files go out.
+                    let revision = stored_revision(&conn.snapshot(), &target);
                     conn.send_prepared_uploads(
                         account,
                         generation,
@@ -583,7 +629,7 @@ impl DraftLease {
                     )
                     .await
                     .map(|sent| sent.consumed_draft)
-                    .map_err(|_| SendFailure::Refused)
+                    .map_err(|error| refused("send", error))
                 })
             },
             move |result| {

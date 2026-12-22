@@ -1,6 +1,23 @@
-//! Dates, times and sizes as text, in the language of the interface.
+//! Dates, times and sizes as text, in the language of the interface, and the
+//! format of a picture.
+
+use gpui_kit::ImageFormat;
 
 use crate::i18n::{language_tag, t};
+
+/// The format of a picture, from its bytes. A declared type is only a claim: a
+/// server may call a PNG a JPEG, and a preview may be encoded unlike its file.
+pub fn image(declared: Option<&str>, bytes: &[u8]) -> ImageFormat {
+    match bytes {
+        [0xff, 0xd8, ..] => ImageFormat::Jpeg,
+        [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
+        [b'G', b'I', b'F', b'8', ..] => ImageFormat::Gif,
+        [b'R', b'I', b'F', b'F', ..] => ImageFormat::Webp,
+        [b'B', b'M', ..] => ImageFormat::Bmp,
+        _ if declared == Some("image/svg+xml") => ImageFormat::Svg,
+        _ => ImageFormat::Png,
+    }
+}
 
 fn local(ms: u64) -> Option<jiff::ZonedDateTime> {
     let ms = i64::try_from(ms).ok()?;
@@ -137,7 +154,18 @@ fn format_day(date: jiff::civil::Date, today: jiff::civil::Date, tag: &str) -> S
 
 #[cfg(test)]
 mod tests {
-    use super::{format_day, size};
+    use super::{ImageFormat, format_day, image, size};
+
+    #[core::prelude::v1::test]
+    fn a_pictures_bytes_win_over_its_declared_type() {
+        assert_eq!(
+            image(Some("image/png"), &[0xff, 0xd8, 0xff]),
+            ImageFormat::Jpeg
+        );
+        assert_eq!(image(Some("image/jpeg"), b"\x89PNG\r\n"), ImageFormat::Png);
+        assert_eq!(image(Some("image/svg+xml"), b"<svg/>"), ImageFormat::Svg);
+        assert_eq!(image(None, b""), ImageFormat::Png);
+    }
     use jiff::civil::date;
 
     #[core::prelude::v1::test]

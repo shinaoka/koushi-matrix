@@ -30,7 +30,7 @@ use super::{
     people::{membership_label, own_user_id, role_label},
     ui::body,
 };
-use crate::ui::{fact, label, list_row, note, problem, section};
+use crate::ui::{fact, problem, section};
 use crate::{
     avatar,
     i18n::{t, tf},

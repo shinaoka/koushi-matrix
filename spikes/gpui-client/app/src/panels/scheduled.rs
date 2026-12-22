@@ -20,7 +20,7 @@ use koushi_gpui_bridge::{
 };
 
 use super::ui::body;
-use crate::ui::{fact, label, list_row, note, problem, section};
+use crate::ui::{note, problem};
 use crate::{i18n::t, sidebar::dispatch, store::Store};
 
 const FORMAT: &str = "%Y-%m-%d %H:%M";

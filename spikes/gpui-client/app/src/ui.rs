@@ -38,6 +38,21 @@ pub fn label(text: impl Into<SharedString>) -> Div {
     div().flex_1().min_w_0().truncate().child(text.into())
 }
 
+/// A place for a picture `width` by `height`; `picture` fills it. In a narrower
+/// column it shrinks in both directions and takes no more height than it shows.
+///
+/// Two boxes, because a ratio on a box with limits is applied to the size
+/// before the limits: the outer one limits, the inner one has the ratio.
+pub fn picture_frame(width: f32, height: f32, picture: impl IntoElement) -> Div {
+    div().flex_none().w_full().max_w(px(width)).child(
+        div()
+            .relative()
+            .w_full()
+            .aspect_ratio(width / height)
+            .child(picture),
+    )
+}
+
 /// A titled group.
 pub fn section(title: impl Into<SharedString>, cx: &App) -> Div {
     v_flex().w_full().min_w_0().gap_2().child(

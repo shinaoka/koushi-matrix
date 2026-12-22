@@ -1,14 +1,13 @@
 //! Profile, ignored users, password, deactivation and signing out.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+        Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
         h_flex,
         input::{Input, InputState},
-        switch::Switch,
         v_flex,
     },
     prelude::FluentBuilder as _,

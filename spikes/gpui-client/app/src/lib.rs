@@ -25,8 +25,8 @@ pub mod sidebar;
 pub mod spaces;
 pub mod store;
 pub mod timeline_view;
-pub mod verification;
 pub mod ui;
+pub mod verification;
 
 /// Values that prefill the sign-in form. Never logged.
 #[derive(Clone, Default, serde::Deserialize)]

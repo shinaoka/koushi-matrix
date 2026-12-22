@@ -24,7 +24,7 @@ use koushi_gpui_bridge::{
 };
 
 use super::ui::jump;
-use crate::ui::{fact, label, list_row, note, problem, section};
+use crate::ui::{list_row, note, problem};
 use crate::{
     i18n::t,
     media::{MediaCache, MediaState, SaveState, Variant},
@@ -349,7 +349,7 @@ impl Render for FilesPanel {
                         this.child(
                             div().p_2().child(
                                 Button::new("files-more")
-                                    .label(SharedString::from("Load more"))
+                                    .label(t("composer.gifLoadMore"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.shown += PAGE;
                                         cx.notify();

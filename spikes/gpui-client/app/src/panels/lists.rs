@@ -19,7 +19,7 @@ use koushi_gpui_bridge::{
 };
 
 use super::ui::{body, jump};
-use crate::ui::{fact, label, list_row, note, problem, section};
+use crate::ui::{list_row, note, problem};
 use crate::{
     i18n::{t, tf, tn},
     sidebar::dispatch,
@@ -187,7 +187,7 @@ impl Render for ThreadsPanel {
             this.child(
                 div().p_3().child(
                     Button::new("threads-more")
-                        .label(SharedString::from("Load more"))
+                        .label(t("composer.gifLoadMore"))
                         .on_click(cx.listener(|this, _, _, cx| this.paginate(cx))),
                 ),
             )

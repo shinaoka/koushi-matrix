@@ -3,7 +3,7 @@
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+        Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::InputState,

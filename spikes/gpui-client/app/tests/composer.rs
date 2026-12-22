@@ -5,7 +5,7 @@ use std::{cell::Cell, rc::Rc};
 use gpui_kit::{
     AppContext as _, Entity, TestAppContext, VisualTestContext,
     component::Root,
-    test::{TestEventExt as _, TestInput, TestWindowExt as _},
+    test::{TestInput, TestWindowExt as _},
 };
 use koushi_gpui_bridge::{Bridge, protocol::TimelineKey};
 use koushi_gpui_client::{

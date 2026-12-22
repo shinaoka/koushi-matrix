@@ -22,6 +22,7 @@ use gpui_kit::{
         input::{
             InlineToken, Input, InputContent, InputEvent, InputState, Textarea, TextareaState,
         },
+        menu::{DropdownMenu as _, PopupMenuItem},
         popover::Popover,
         text::{TextView, TextViewStyle},
         v_flex,
@@ -38,11 +39,10 @@ use koushi_gpui_bridge::{
         RequestId, TimelineItem, TimelineItemId, TimelineKey, TimelineKind, event::ComposerPreview,
     },
     state::{
-        ComposerDocument, ComposerDraftRevision, ComposerTarget, ImageUploadCompressionMode,
-        MediaPreparationFailureKind, MentionSurface, MentionTarget, RoomMentionPermission,
-        StagedUploadCompressionChoice, StagedUploadItem, StagedUploadKind,
-        StagedUploadOutputSelection, StagedUploadPreparation, StagedUploadResizeChoice,
-        ThreadPaneState, staged_uploads_are_sendable,
+        ComposerDocument, ComposerDraftRevision, ComposerTarget, MediaPreparationFailureKind,
+        MentionSurface, MentionTarget, RoomMentionPermission, StagedUploadFormatChoice,
+        StagedUploadItem, StagedUploadKind, StagedUploadOutputSelection, StagedUploadPreparation,
+        StagedUploadResizeChoice, ThreadPaneState, staged_uploads_are_sendable,
     },
 };
 
@@ -452,6 +452,11 @@ impl Composer {
     }
 
     fn flush_draft(&mut self, cx: &mut Context<Self>) {
+        if self.sending_staged {
+            // Core settles the send against the draft it holds. What is typed
+            // meanwhile is written when the files are out.
+            return;
+        }
         let Some(document) = self.unsaved.take() else {
             return;
         };
@@ -1141,18 +1146,13 @@ impl Composer {
                 continue;
             };
             view.thumb = Thumb::Asked;
-            let (id, mime) = (item.staged_id.clone(), variant.mime_type.clone());
+            let id = item.staged_id.clone();
             let bytes = drafts.staged_preview(target, id.clone(), variant.variant_id.clone());
             cx.spawn(async move |this, cx| {
                 let image = match bytes.await {
                     Ok(Some(bytes)) => this
                         .update(cx, |_, cx| {
-                            let format = match mime.as_str() {
-                                "image/jpeg" => ImageFormat::Jpeg,
-                                "image/webp" => ImageFormat::Webp,
-                                "image/gif" => ImageFormat::Gif,
-                                _ => ImageFormat::Png,
-                            };
+                            let format = crate::format::image(None, &bytes);
                             Image::from_bytes(format, bytes)
                                 .to_image_data(cx.svg_renderer())
                                 .ok()
@@ -1203,13 +1203,12 @@ impl Composer {
                 (item.staged_id.clone(), caption)
             })
             .collect();
-        let revision = self.stored_revision(cx);
         let draft = (!document.is_empty()).then_some(document);
         let Some(lease) = self.lease.as_ref() else {
             return;
         };
         let sent_text = self.input.read(cx).value().to_string();
-        let done = lease.send_staged(revision, draft, captions);
+        let done = lease.send_staged(draft, captions);
         self.sending_staged = true;
         self.stop_typing(cx);
         self.notice = None;
@@ -1227,8 +1226,9 @@ impl Composer {
                         this.flush_draft(cx);
                         this.set_content(InputContent::new(rest), window, cx);
                     }
-                    Ok(Ok(false)) => {}
+                    Ok(Ok(false)) => this.flush_draft(cx),
                     _ => {
+                        this.flush_draft(cx);
                         // The files are still staged: nothing is lost, the
                         // user can try again.
                         this.notice = Some("The files were not sent.".into());
@@ -1240,18 +1240,6 @@ impl Composer {
         })
         .detach();
         cx.notify();
-    }
-
-    /// The revision of the draft Core holds, which a staged send settles against.
-    fn stored_revision(&self, cx: &App) -> ComposerDraftRevision {
-        let drafts = &self.store.read(cx).state().composer_drafts;
-        match &self.key.kind {
-            TimelineKind::Thread {
-                room_id,
-                root_event_id,
-            } => drafts.thread_revision(room_id, root_event_id),
-            _ => drafts.room_revision(self.key.room_id()),
-        }
     }
 
     /// A send did not go out: the text goes back into the input.
@@ -1755,6 +1743,7 @@ impl Composer {
         v_flex()
             .id(("staged", index))
             .w_full()
+            .flex_none()
             .gap_1()
             .p_1()
             .rounded_md()
@@ -1775,113 +1764,114 @@ impl Composer {
         cx.notify();
     }
 
-    /// How an image is uploaded: as it is, or compressed to a fraction of its
-    /// size. Core owns the choice; these buttons only ask for it.
+    /// Size and format an image is uploaded in, and what comes out of it. Core
+    /// owns the selection and prepares each pair when it is first asked for.
     fn compression_choice_row(
         &self,
         index: usize,
         item: &StagedUploadItem,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !matches!(item.kind, StagedUploadKind::Image { .. })
-            || matches!(
-                item.compression_choice,
-                StagedUploadCompressionChoice::NotApplicable
-            )
-            || !matches!(item.preparation, StagedUploadPreparation::Ready { .. })
-        {
+        let StagedUploadPreparation::Ready {
+            variants, selected, ..
+        } = &item.preparation
+        else {
+            return None;
+        };
+        if !matches!(item.kind, StagedUploadKind::Image { .. }) {
             return None;
         }
-        let muted = cx.theme().muted_foreground;
-        let compressed = matches!(
-            item.compression_choice,
-            StagedUploadCompressionChoice::Compressed { .. }
-        );
-        let original = matches!(
-            item.compression_choice,
-            StagedUploadCompressionChoice::Original
-        );
-        let selected = match &item.preparation {
-            StagedUploadPreparation::Ready { selected, .. } => *selected,
-            _ => StagedUploadOutputSelection::default(),
+        let selected = *selected;
+        let group = |name: &'static str| {
+            h_flex()
+                .flex_none()
+                .gap_0p5()
+                .items_center()
+                .child(crate::ui::muted(t(name), cx).pr_1())
         };
-        let (original_id, compressed_id) = (item.staged_id.clone(), item.staged_id.clone());
-        let mut row = h_flex()
+        let option = |id: &'static str,
+                      n: usize,
+                      label: &'static str,
+                      chosen: bool,
+                      selection: StagedUploadOutputSelection| {
+            let staged_id = item.staged_id.clone();
+            Button::new((id, index * 8 + n))
+                .ghost()
+                .xsmall()
+                .selected(chosen)
+                .label(t(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if chosen {
+                        return;
+                    }
+                    this.with_staging(cx, |drafts, target| {
+                        drafts.select_staged_output(target, staged_id.clone(), selection)
+                    })
+                }))
+        };
+        let row = h_flex()
             .id(("staged-choice", index))
             .w_full()
+            .flex_none()
             .flex_wrap()
-            .gap_1()
-            .items_center()
-            .child(
-                Button::new(("staged-use-original", index))
-                    .ghost()
-                    .xsmall()
-                    .selected(original)
-                    .label(t("upload.original"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.with_staging(cx, |drafts, target| {
-                            drafts.use_original_staged(target, original_id.clone())
-                        })
-                    })),
+            .gap_x_3()
+            .gap_y_1()
+            .items_center();
+        let row = if item.mime_type == "image/gif" {
+            row.child(crate::ui::muted(t("upload.gifAnimationPreserved"), cx))
+        } else {
+            type F = StagedUploadFormatChoice;
+            type R = StagedUploadResizeChoice;
+            let sizes = [
+                (R::Original, "upload.resizeOriginal"),
+                (R::Half, "upload.resizeHalf"),
+                (R::Quarter, "upload.resizeQuarter"),
+                (R::Eighth, "upload.resizeEighth"),
+            ];
+            let formats = [
+                (F::Keep, "upload.formatKeep"),
+                (F::Webp, "upload.formatWebp"),
+                (F::Jpeg, "upload.formatJpeg"),
+                (F::Png, "upload.formatPng"),
+            ];
+            row.child(
+                group("upload.resizeChoice").children(sizes.into_iter().enumerate().map(
+                    |(n, (resize, label))| {
+                        let chosen = selected.resize == resize;
+                        let to = StagedUploadOutputSelection { resize, ..selected };
+                        option("staged-resize", n, label, chosen, to)
+                    },
+                )),
             )
-            .child(
-                Button::new(("staged-compress", index))
-                    .ghost()
-                    .xsmall()
-                    .selected(compressed)
-                    .label(t("upload.compressed"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.with_staging(cx, |drafts, target| {
-                            drafts.update_staged_compression(
-                                target,
-                                compressed_id.clone(),
-                                StagedUploadCompressionChoice::Compressed {
-                                    mode: ImageUploadCompressionMode::Always,
-                                },
-                            )
-                        })
-                    })),
-            );
-        if compressed {
-            row = row.child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(t("upload.resizeChoice")),
-            );
-            for (n, (resize, label)) in [
-                (StagedUploadResizeChoice::Original, "upload.resizeOriginal"),
-                (StagedUploadResizeChoice::Half, "upload.resizeHalf"),
-                (StagedUploadResizeChoice::Quarter, "upload.resizeQuarter"),
-                (StagedUploadResizeChoice::Eighth, "upload.resizeEighth"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let staged_id = item.staged_id.clone();
-                row = row.child(
-                    Button::new(("staged-resize", index * 8 + n))
-                        .ghost()
-                        .xsmall()
-                        .selected(selected.resize == resize)
-                        .label(t(label))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.with_staging(cx, |drafts, target| {
-                                drafts.select_staged_output(
-                                    target,
-                                    staged_id.clone(),
-                                    StagedUploadOutputSelection {
-                                        resize,
-                                        format: selected.format,
-                                    },
-                                )
-                            })
-                        })),
-                );
-            }
-        }
-        Some(row.into_any_element())
+            .child(group("upload.formatChoice").children(
+                formats.into_iter().enumerate().map(|(n, (format, label))| {
+                    let chosen = selected.format == format;
+                    let to = StagedUploadOutputSelection { format, ..selected };
+                    option("staged-format", n, label, chosen, to)
+                }),
+            ))
+        };
+        let result = variants
+            .iter()
+            .find(|v| v.resize == selected.resize && v.format_choice == selected.format)
+            .map(|v| {
+                let mut parts = Vec::new();
+                if let (Some(w), Some(h)) = (v.width, v.height) {
+                    parts.push(format!("{w} × {h}"));
+                }
+                parts.push(crate::format::size(v.byte_count));
+                if v.savings_percent > 0 {
+                    let percent = v.savings_percent.to_string();
+                    parts.push(tf("upload.savings", &[("percent", percent.as_str())]).to_string());
+                }
+                parts.join(" · ")
+            });
+        Some(
+            row.children(result.map(|text| crate::ui::muted(text, cx)))
+                .into_any_element(),
+        )
     }
+
     fn suggestion_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let suggestions = self.suggestions(cx);
         if suggestions.is_empty() {
@@ -2128,84 +2118,45 @@ impl Composer {
     /// "+" opens the less used actions: attach, poll, preview. Keeps the row
     /// narrow so the input keeps most of the width.
     fn plus_menu(&self, polls: bool, cx: &mut Context<Self>) -> AnyElement {
+        type Run = fn(&mut Composer, &mut Window, &mut Context<Composer>);
         let weak = cx.weak_entity();
         let previewing = self.preview.is_some();
-        Popover::new("plus-popover")
-            .anchor(Anchor::BottomLeft)
-            .trigger(
-                Button::new("attach")
-                    .ghost()
-                    .icon(IconName::Plus)
-                    .tooltip(t("composer.attachFile")),
-            )
-            .content(move |_, _, cx| {
-                let popover = cx.entity();
-                let item = |id: &'static str, icon: Icon, label: SharedString, off: bool| {
-                    Button::new(id)
-                        .ghost()
+        Button::new("attach")
+            .ghost()
+            .icon(IconName::Plus)
+            .tooltip(t("action.add"))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                let item = |icon: Icon, label: &'static str, run: Run| {
+                    let weak = weak.clone();
+                    PopupMenuItem::new(t(label))
                         .icon(icon)
-                        .label(label)
-                        .disabled(off)
-                };
-                let (w1, p1) = (weak.clone(), popover.clone());
-                let (w2, p2) = (weak.clone(), popover.clone());
-                let (w3, p3) = (weak.clone(), popover.clone());
-                let (w4, p4) = (weak.clone(), popover.clone());
-                v_flex()
-                    .gap_1()
-                    .min_w(px(180.))
-                    .child(
-                        item(
-                            "attach-file",
-                            Icon::empty().path("icons/paperclip.svg"),
-                            t("composer.attachFile"),
-                            previewing,
-                        )
                         .on_click(move |_, window, cx| {
-                            p1.update(cx, |state, cx| state.dismiss(window, cx));
-                            w1.update(cx, |this, cx| this.browse(window, cx)).ok();
-                        }),
-                    )
+                            weak.update(cx, |this, cx| run(this, window, cx)).ok();
+                        })
+                };
+                let clip = Icon::empty().path("icons/paperclip.svg");
+                menu.item(item(clip, "composer.attachFile", Self::browse).disabled(previewing))
                     .when(polls, |menu| {
-                        menu.child(
-                            item(
-                                "poll",
-                                Icon::new(IconName::ChartPie),
-                                t("poll.createAction"),
-                                previewing,
-                            )
-                            .on_click(move |_, window, cx| {
-                                p2.update(cx, |state, cx| state.dismiss(window, cx));
-                                w2.update(cx, |this, cx| this.open_poll(window, cx)).ok();
-                            }),
+                        let pie = Icon::new(IconName::ChartPie);
+                        menu.item(
+                            item(pie, "poll.createAction", Self::open_poll).disabled(previewing),
                         )
                     })
-                    .child(
+                    .item(
                         item(
-                            "stickers",
                             Icon::new(IconName::Inbox),
-                            t("composer.sticker"),
-                            previewing,
+                            "composer.sticker",
+                            Self::open_stickers,
                         )
-                        .on_click(move |_, window, cx| {
-                            p4.update(cx, |state, cx| state.dismiss(window, cx));
-                            w4.update(cx, |this, cx| this.open_stickers(window, cx))
-                                .ok();
-                        }),
+                        .disabled(previewing),
                     )
-                    .child(
+                    .item(
                         item(
-                            "preview",
                             Icon::new(IconName::Eye),
-                            t("composer.preview"),
-                            false,
+                            "composer.preview",
+                            Self::toggle_preview,
                         )
-                        .selected(previewing)
-                        .on_click(move |_, window, cx| {
-                            p3.update(cx, |state, cx| state.dismiss(window, cx));
-                            w3.update(cx, |this, cx| this.toggle_preview(window, cx))
-                                .ok();
-                        }),
+                        .checked(previewing),
                     )
             })
             .into_any_element()
@@ -2244,44 +2195,30 @@ impl Composer {
         } else {
             t("scheduled.sendLater")
         };
-        Popover::new("send-menu")
-            .anchor(Anchor::BottomRight)
-            .trigger(
-                Button::new("send-menu-button")
-                    .ghost()
-                    .icon(IconName::ChevronDown)
-                    .tooltip(list_label.clone()),
-            )
-            .content(move |_, _, cx| {
-                let popover = cx.entity();
-                let (w1, p1) = (weak.clone(), popover.clone());
-                let (w2, p2) = (weak.clone(), popover.clone());
-                v_flex()
-                    .gap_1()
-                    .min_w(px(200.))
-                    .child(
-                        Button::new("schedule-send")
-                            .ghost()
-                            .icon(IconName::Calendar)
-                            .label(t("scheduled.schedule"))
-                            .disabled(!can_schedule)
-                            .on_click(move |_, window, cx| {
-                                p1.update(cx, |state, cx| state.dismiss(window, cx));
-                                w1.update(cx, |this, cx| this.open_schedule(window, cx))
-                                    .ok();
-                            }),
-                    )
-                    .child(
-                        Button::new("scheduled-list")
-                            .ghost()
-                            .icon(IconName::Inbox)
-                            .label(list_label.clone())
-                            .on_click(move |_, window, cx| {
-                                p2.update(cx, |state, cx| state.dismiss(window, cx));
-                                w2.update(cx, |this, cx| this.open_scheduled_list(window, cx))
-                                    .ok();
-                            }),
-                    )
+        Button::new("send-menu-button")
+            .ghost()
+            .icon(IconName::ChevronDown)
+            .tooltip(list_label.clone())
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                let (schedule, list) = (weak.clone(), weak.clone());
+                menu.item(
+                    PopupMenuItem::new(t("scheduled.schedule"))
+                        .icon(IconName::Calendar)
+                        .disabled(!can_schedule)
+                        .on_click(move |_, window, cx| {
+                            schedule
+                                .update(cx, |this, cx| this.open_schedule(window, cx))
+                                .ok();
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(list_label.clone())
+                        .icon(IconName::Inbox)
+                        .on_click(move |_, window, cx| {
+                            list.update(cx, |this, cx| this.open_scheduled_list(window, cx))
+                                .ok();
+                        }),
+                )
             })
             .into_any_element()
     }

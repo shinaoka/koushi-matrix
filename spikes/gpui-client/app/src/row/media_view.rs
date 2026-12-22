@@ -63,23 +63,19 @@ fn picture(
 
     let mut frame = div()
         .id(SharedString::from(format!("{id}:picture")))
-        .relative()
-        .flex_none()
-        .w(px(frame_w))
-        .max_w_full()
-        .aspect_ratio(frame_w / frame_h)
         .rounded_md()
         .overflow_hidden()
         .when(!sticker, |this| this.bg(theme.muted));
 
     let TimelineItemId::Event { event_id } = &item.id else {
         // A local echo is not downloadable yet.
-        return frame
+        let frame = frame
             .flex()
             .items_center()
             .justify_center()
             .child(Spinner::new().small())
-            .into_any_element();
+            .size_full();
+        return crate::ui::picture_frame(frame_w, frame_h, frame).into_any_element();
     };
     let animated = media.mimetype.as_deref() == Some("image/gif");
     let variant = if media.thumbnail.is_some() && !animated && !sticker {
@@ -167,7 +163,7 @@ fn picture(
             });
         }
     }
-    frame.into_any_element()
+    crate::ui::picture_frame(frame_w, frame_h, frame.size_full()).into_any_element()
 }
 
 /// The small preview of a video, when Core has one.

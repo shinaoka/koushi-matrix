@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, h_flex,
+        h_flex,
         input::{Input, InputEvent, InputState},
         switch::Switch,
         v_flex,
@@ -60,7 +60,6 @@ pub fn switch_row(
 }
 
 pub fn labelled(label: impl Into<SharedString>, input: &Entity<InputState>, disabled: bool) -> Div {
-    use gpui_kit::component::Disableable as _;
     v_flex()
         .gap_1()
         .child(

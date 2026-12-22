@@ -124,7 +124,7 @@ impl AvatarHub {
                 if !self.undecodable.contains(&source_ref)
                     && let Some(content) = lookup_renderable_thumbnail(&source_ref)
                 {
-                    let format = format_of(mime_type.as_deref(), &content.bytes);
+                    let format = crate::format::image(mime_type.as_deref(), &content.bytes);
                     match Image::from_bytes(format, content.bytes).to_image_data(cx.svg_renderer())
                     {
                         Ok(image) => {
@@ -189,7 +189,7 @@ impl AvatarHub {
             return None;
         }
         let content = lookup_renderable_thumbnail(source_ref)?;
-        let format = format_of(mime_type, &content.bytes);
+        let format = crate::format::image(mime_type, &content.bytes);
         match Image::from_bytes(format, content.bytes).to_image_data(cx.svg_renderer()) {
             Ok(image) => {
                 while self.slots.len() >= CAPACITY {
@@ -298,21 +298,6 @@ fn collect(state: &AppState) -> HashMap<String, AvatarThumbnailState> {
         }
     }
     map
-}
-
-fn format_of(mime: Option<&str>, bytes: &[u8]) -> ImageFormat {
-    match mime {
-        Some("image/png") => ImageFormat::Png,
-        Some("image/jpeg") => ImageFormat::Jpeg,
-        Some("image/webp") => ImageFormat::Webp,
-        Some("image/gif") => ImageFormat::Gif,
-        Some("image/bmp") => ImageFormat::Bmp,
-        Some("image/svg+xml") => ImageFormat::Svg,
-        _ if bytes.starts_with(&[0xff, 0xd8]) => ImageFormat::Jpeg,
-        _ if bytes.starts_with(b"GIF8") => ImageFormat::Gif,
-        _ if bytes.starts_with(b"RIFF") => ImageFormat::Webp,
-        _ => ImageFormat::Png,
-    }
 }
 
 /// The text the kit derives initials from. A Matrix id contributes its

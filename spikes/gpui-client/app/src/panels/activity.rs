@@ -18,7 +18,7 @@ use koushi_gpui_bridge::{
 };
 
 use super::ui::{body, jump};
-use crate::ui::{fact, label, list_row, note, problem, section};
+use crate::ui::{list_row, note, problem};
 use crate::{avatar, i18n::t, sidebar::dispatch, store::Store};
 
 pub struct ActivityPanel {

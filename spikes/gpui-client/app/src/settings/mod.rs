@@ -14,9 +14,7 @@ pub(crate) mod uia;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Selectable as _, Sizable as _, Theme, ThemeMode, WindowExt as _,
-        button::{Button, ButtonVariant, ButtonVariants as _},
-        h_flex, v_flex,
+        ActiveTheme as _, Theme, ThemeMode, WindowExt as _, button::ButtonVariant, h_flex, v_flex,
     },
     prelude::FluentBuilder as _,
     *,

@@ -18,7 +18,10 @@ use koushi_gpui_bridge::{
         RoomCommand, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
         TimelineMediaKind, TimelineMessageKind, TimelineSendState,
     },
-    state::{AppState, ComposerDocument, SessionState, ThreadOpenIntent, ThreadPaneState},
+    state::{
+        AppState, ComposerDocument, SessionState, StagedUploadKind, StagedUploadPreparation,
+        ThreadOpenIntent, ThreadPaneState,
+    },
 };
 
 /// Signs in a fresh viewer and opens a room, ready to send.
@@ -254,7 +257,9 @@ fn open_thread(
             .model
             .items
             .iter()
-            .filter(|item| item.thread_root.is_some() && item.body.is_some())
+            .filter(|item| {
+                item.thread_root.is_some() && (item.body.is_some() || item.media.is_some())
+            })
             .count();
         seen = (count, view.model.items.len());
         if all.is_none() && count >= replies {
@@ -322,8 +327,14 @@ fn open_a_thread_read_and_reply() {
     for n in [1, 2, 4, 5] {
         assert!(bodies.contains(&format!("Thread reply {n}")), "reply {n}");
     }
-    // Tests run side by side may have replied since the summary was read.
-    assert!(bodies.len() >= before as usize);
+    // Tests run side by side may have replied since the summary was read. Not
+    // every reply has a text: some are files.
+    let replies = client
+        .items(&key)
+        .iter()
+        .filter(|item| item.thread_root.is_some())
+        .count();
+    assert!(replies >= before as usize, "{replies} of {before}");
 
     // Reply inside the thread through the composer.
     let mut draft = Draft::open(&mut client, &key);
@@ -438,14 +449,30 @@ fn upload_an_image_and_a_file_and_download_them() {
     std::fs::write(&text_path, &text).unwrap();
 
     stage(&mut client, &key, vec![("a", image_path), ("b", text_path)]);
-    let mut draft = Draft::open(&mut client, &key);
-    // Core settles the send against the draft's current revision.
-    let revision = client
-        .bridge
-        .snapshot()
-        .composer_drafts
-        .room_revision(key.room_id());
-    let mut sent = draft.lease.send_staged(revision, None, Vec::new());
+    // The picture is a picture to Core, and its bytes can be shown.
+    let item = client.bridge.snapshot().timeline.staged_uploads[0].clone();
+    assert!(
+        matches!(item.kind, StagedUploadKind::Image { .. }),
+        "{:?}",
+        item.kind
+    );
+    let StagedUploadPreparation::Ready { variants, .. } = &item.preparation else {
+        panic!("not prepared");
+    };
+    let mut preview = client.bridge.drafts().unwrap().staged_preview(
+        koushi_gpui_bridge::drafts::composer_target(&key).unwrap(),
+        item.staged_id.clone(),
+        variants[0].variant_id.clone(),
+    );
+    client.until("preview of the picture", |_, _| match preview.try_recv() {
+        Ok(Some(bytes)) => {
+            assert!(bytes.is_some_and(|b| !b.is_empty()), "no preview");
+            true
+        }
+        _ => false,
+    });
+    let draft = Draft::open(&mut client, &key);
+    let mut sent = draft.lease.send_staged(None, Vec::new());
     let media = |client: &Client, name: &str| {
         client
             .items(&key)
@@ -661,7 +688,10 @@ fn staged_files_with_captions_reach_the_other_user_and_cancel_leaves_nothing() {
         other.views[&other_key].model.loaded
     });
 
-    let (first, second) = (dir.0.join("one.png"), dir.0.join("two.txt"));
+    // Names of this run only: the room keeps what earlier runs sent.
+    let run = std::process::id();
+    let (one, two) = (format!("one-{run}.png"), format!("two-{run}.txt"));
+    let (first, second) = (dir.0.join(&one), dir.0.join(&two));
     std::fs::write(&first, png(32, 24)).unwrap();
     std::fs::write(&second, b"second file\n").unwrap();
     let target = koushi_gpui_bridge::drafts::composer_target(&key).unwrap();
@@ -690,7 +720,7 @@ fn staged_files_with_captions_reach_the_other_user_and_cancel_leaves_nothing() {
         !other.items(&other_key).iter().any(|item| item
             .media
             .as_ref()
-            .is_some_and(|m| m.filename == "one.png" || m.filename == "two.txt")),
+            .is_some_and(|m| m.filename == one || m.filename == two)),
         "a cancelled upload must not be sent"
     );
 
@@ -715,14 +745,8 @@ fn staged_files_with_captions_reach_the_other_user_and_cancel_leaves_nothing() {
             Some(ComposerDocument::from_plain_text("The second file")),
         ),
     ];
-    let mut draft = Draft::open(&mut client, &key);
-    // Core settles the send against the draft's current revision.
-    let revision = client
-        .bridge
-        .snapshot()
-        .composer_drafts
-        .room_revision(key.room_id());
-    let mut sent = draft.lease.send_staged(revision, None, captions);
+    let draft = Draft::open(&mut client, &key);
+    let mut sent = draft.lease.send_staged(None, captions);
     client.until("send accepted", |_, _| match sent.try_recv() {
         Ok(Some(result)) => {
             assert!(result.is_ok(), "send refused: {result:?}");
@@ -730,13 +754,10 @@ fn staged_files_with_captions_reach_the_other_user_and_cancel_leaves_nothing() {
         }
         _ => false,
     });
-    for (name, caption) in [
-        ("one.png", "The first picture"),
-        ("two.txt", "The second file"),
-    ] {
+    for (name, caption) in [(&one, "The first picture"), (&two, "The second file")] {
         other.until("the upload reaches the other user", |other, _| {
             other.items(&other_key).iter().any(|item| {
-                item.media.as_ref().is_some_and(|m| m.filename == name)
+                item.media.as_ref().is_some_and(|m| m.filename == *name)
                     && item.body.as_deref() == Some(caption)
             })
         });
@@ -745,5 +766,61 @@ fn staged_files_with_captions_reach_the_other_user_and_cancel_leaves_nothing() {
         state.timeline.staged_uploads.is_empty()
     });
     other.bridge.shutdown();
+    client.bridge.shutdown();
+}
+
+/// The usual upload: a picture made smaller, no captions, and words typed in
+/// the message box. The send ends, and the words are still there to send.
+#[test]
+#[ignore = "needs scripts/sandbox.mjs"]
+fn files_without_captions_are_sent_beside_a_half_written_message() {
+    use koushi_gpui_bridge::state::{StagedUploadOutputSelection, StagedUploadResizeChoice};
+    let (mut client, dir, _state, key) = start("stage-plain", "General");
+    let (first, second) = (dir.0.join("plain.png"), dir.0.join("plain.txt"));
+    std::fs::write(&first, png(64, 48)).unwrap();
+    std::fs::write(&second, b"second file\n").unwrap();
+    stage(&mut client, &key, vec![("c1", first), ("c2", second)]);
+    let drafts = client.bridge.drafts().unwrap();
+    drafts.select_staged_output(
+        koushi_gpui_bridge::drafts::composer_target(&key).unwrap(),
+        "c1".into(),
+        StagedUploadOutputSelection {
+            resize: StagedUploadResizeChoice::Half,
+            ..Default::default()
+        },
+    );
+    client.until("the smaller picture is ready", |_, state| {
+        let items = &state.timeline.staged_uploads;
+        matches!(
+            &items[0].preparation,
+            StagedUploadPreparation::Ready { selected, pending: None, .. }
+                if selected.resize == StagedUploadResizeChoice::Half
+        )
+    });
+    let mut draft = Draft::open(&mut client, &key);
+    draft.write(&client, "half-written");
+    client.until("the words are stored", |_, state| {
+        draft.stored(state).as_deref() == Some("half-written")
+    });
+    // Nothing else happens in the room: Core announces a step only when it
+    // changes the state, so a step that changes nothing would never end.
+    let quiet = Instant::now();
+    while quiet.elapsed() < Duration::from_secs(3) {
+        client.pump();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let words = Some(ComposerDocument::from_plain_text("half-written"));
+    let captions = vec![("c1".to_owned(), None), ("c2".to_owned(), None)];
+    let mut sent = draft.lease.send_staged(words, captions);
+    client.until("send accepted", |_, _| match sent.try_recv() {
+        Ok(Some(result)) => {
+            assert_eq!(result, Ok(false), "the words are not a caption here");
+            true
+        }
+        _ => false,
+    });
+    client.until("staging is empty after the send", |_, state| {
+        state.timeline.staged_uploads.is_empty()
+    });
     client.bridge.shutdown();
 }

@@ -401,13 +401,7 @@ impl EmojiPickerState {
                     return None;
                 }
                 let content = lookup_renderable_thumbnail(&source_ref)?;
-                let format = match mime_type.as_deref() {
-                    Some("image/jpeg") => ImageFormat::Jpeg,
-                    Some("image/webp") => ImageFormat::Webp,
-                    Some("image/gif") => ImageFormat::Gif,
-                    Some("image/svg+xml") => ImageFormat::Svg,
-                    _ => ImageFormat::Png,
-                };
+                let format = crate::format::image(mime_type.as_deref(), &content.bytes);
                 match Image::from_bytes(format, content.bytes).to_image_data(cx.svg_renderer()) {
                     Ok(image) => {
                         if self.images.len() >= 128 {

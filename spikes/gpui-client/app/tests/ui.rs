@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::{
     AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, Styled as _, TestAppContext, Window,
-    component::{Root, v_virtual_list},
+    component::{Root, h_flex, v_flex, v_virtual_list},
     div, px, size,
 };
 use koushi_gpui_client::ui;
@@ -70,4 +70,52 @@ fn rows_fill_the_list_and_keep_their_trailing_part(cx: &mut TestAppContext) {
         assert_eq!(end.size.width, px(20.), "never squeezed");
         assert!(label.right() <= end.left(), "the name gives way");
     }
+}
+
+/// A message row as the timeline builds it: an avatar, then a column.
+struct Picture(f32);
+
+impl Render for Picture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let column = v_flex().min_w_0().gap_1().child(ui::picture_frame(
+            400.,
+            200.,
+            div().size_full().debug_selector(|| "picture".into()),
+        ));
+        div().w(px(self.0)).child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .debug_selector(|| "row".into())
+                .child(div().w(px(40.)).h(px(10.)).flex_none())
+                .child(v_flex().flex_1().min_w_0().child(column)),
+        )
+    }
+}
+
+fn picture_in(width: f32, cx: &mut TestAppContext) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    cx.update(gpui_kit::init);
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let picture = cx.new(|_| Picture(width));
+        Root::new(picture, window, cx)
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    (
+        cx.debug_bounds("row").unwrap(),
+        cx.debug_bounds("picture").unwrap(),
+    )
+}
+
+#[gpui::test]
+fn a_picture_wider_than_its_column_leaves_no_empty_space(cx: &mut TestAppContext) {
+    let (row, picture) = picture_in(240., cx);
+    assert_eq!(picture.size, size(px(200.), px(100.)));
+    assert_eq!(row.size.height, px(100.));
+}
+
+#[gpui::test]
+fn a_picture_keeps_its_size_where_there_is_room(cx: &mut TestAppContext) {
+    let (row, picture) = picture_in(700., cx);
+    assert_eq!(picture.size, size(px(400.), px(200.)));
+    assert_eq!(row.size.height, px(200.));
 }

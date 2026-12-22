@@ -18,9 +18,11 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{AccountCommand, CoreCommand, CoreFailure, LoginFailureKind, RecoveryFailureKind, RequestId},
+    protocol::{
+        AccountCommand, CoreCommand, CoreFailure, LoginFailureKind, RecoveryFailureKind, RequestId,
+    },
     state::{
-        AppState, AuthFailureKind, SecureBackupSetupState, SessionLockReason, SessionState,
+        AppState, SecureBackupSetupState, SessionLockReason, SessionState,
         SlidingSyncCapabilityFailureKind, SoftLogoutReauthState, VerificationAccountKind,
         VerificationCancelReason, VerificationGateFailureKind, VerificationGateRejectReason,
     },
@@ -305,7 +307,10 @@ impl SessionView {
         self.store.update(cx, |store, _| {
             let request = store.bridge().send(|request_id| {
                 CoreCommand::Account(if matches {
-                    AccountCommand::ConfirmSasVerification { request_id, flow_id }
+                    AccountCommand::ConfirmSasVerification {
+                        request_id,
+                        flow_id,
+                    }
                 } else {
                     AccountCommand::CancelVerification {
                         request_id,
@@ -384,10 +389,19 @@ impl SessionView {
         }
     }
 
-    fn field(label: impl Into<SharedString>, input: &Entity<InputState>, disabled: bool) -> impl IntoElement {
+    fn field(
+        label: impl Into<SharedString>,
+        input: &Entity<InputState>,
+        disabled: bool,
+    ) -> impl IntoElement {
         v_flex()
             .gap_1()
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.into()))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label.into()),
+            )
             .child(Input::new(input).disabled(disabled))
     }
 
@@ -480,8 +494,16 @@ impl Render for SessionView {
                     t("auth.signIn"),
                     "Use an account on a server on this computer.".into(),
                 ))
-                .child(Self::field(t("settings.homeserver"), &self.homeserver, busy))
-                .child(Self::field(t("auth.usernameOrMatrixId"), &self.username, busy))
+                .child(Self::field(
+                    t("settings.homeserver"),
+                    &self.homeserver,
+                    busy,
+                ))
+                .child(Self::field(
+                    t("auth.usernameOrMatrixId"),
+                    &self.username,
+                    busy,
+                ))
                 .child(Self::field(t("auth.password"), &self.password, busy))
                 .child(self.button("sign-in", t("auth.signIn"), busy, cx)),
             Screen::Connecting => {
@@ -493,7 +515,10 @@ impl Render for SessionView {
                     _ => t("gate.finishing"),
                 };
                 card.child(head(title, SharedString::default())).child(
-                    h_flex().gap_2().items_center().child(Spinner::new().small()),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(Spinner::new().small()),
                 )
             }
             Screen::Compare => {
@@ -503,37 +528,39 @@ impl Render for SessionView {
                 };
                 let muted_color = cx.theme().muted_foreground;
                 card.child(head(t("gate.title"), t("people.security.verifyCompare")))
-                    .child(
-                        h_flex().flex_wrap().gap_3().justify_center().children(
-                            emojis.into_iter().enumerate().map(|(i, e)| {
-                                v_flex()
-                                    .id(("sas-emoji", i))
-                                    .items_center()
-                                    .w(rems(4.5))
-                                    .child(div().text_2xl().child(e.symbol))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_center()
-                                            .text_color(muted_color)
-                                            .child(e.description),
-                                    )
-                            }),
-                        ),
-                    )
+                    .child(h_flex().flex_wrap().gap_3().justify_center().children(
+                        emojis.into_iter().enumerate().map(|(i, e)| {
+                            v_flex()
+                                .id(("sas-emoji", i))
+                                .items_center()
+                                .w(rems(4.5))
+                                .child(div().text_2xl().child(e.symbol))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_center()
+                                        .text_color(muted_color)
+                                        .child(e.description),
+                                )
+                        }),
+                    ))
                     .child(
                         Button::new("sas-match")
                             .primary()
                             .w_full()
                             .label(t("gate.match"))
-                            .on_click(cx.listener(|this, _, _, cx| this.answer_comparison(true, cx))),
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.answer_comparison(true, cx)),
+                            ),
                     )
                     .child(
                         Button::new("sas-mismatch")
                             .outline()
                             .w_full()
                             .label(t("gate.mismatch"))
-                            .on_click(cx.listener(|this, _, _, cx| this.answer_comparison(false, cx))),
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.answer_comparison(false, cx)),
+                            ),
                     )
             }
             Screen::Setup => card
@@ -587,8 +614,16 @@ impl Render for SessionView {
                         .child(
                             Button::new("show-key")
                                 .outline()
-                                .icon(if self.show_key { IconName::EyeOff } else { IconName::Eye })
-                                .accessibility_label(if self.show_key { "Hide recovery key" } else { "Show recovery key" })
+                                .icon(if self.show_key {
+                                    IconName::EyeOff
+                                } else {
+                                    IconName::Eye
+                                })
+                                .accessibility_label(if self.show_key {
+                                    "Hide recovery key"
+                                } else {
+                                    "Show recovery key"
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_key = !this.show_key;
                                     cx.notify();
@@ -598,7 +633,11 @@ impl Render for SessionView {
                             Button::new("copy-key")
                                 .outline()
                                 .flex_1()
-                                .icon(if copied { IconName::Check } else { IconName::Copy })
+                                .icon(if copied {
+                                    IconName::Check
+                                } else {
+                                    IconName::Copy
+                                })
                                 .label(t(if copied {
                                     "gate.secureBackupRecoveryKeyCopied"
                                 } else {

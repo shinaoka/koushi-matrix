@@ -340,7 +340,7 @@ fn row_height(h: &Harness, vcx: &mut VisualTestContext, event: &str) -> f32 {
 
 #[gpui_kit::test]
 fn opening_a_run_above_the_reader_keeps_the_reading_position(cx: &mut TestAppContext) {
-    let (mut h, vcx) = with_a_run(cx, "fold-keep");
+    let (h, vcx) = with_a_run(cx, "fold-keep");
     h.scroll_to(vcx, 45);
     let (anchor, offset) = h.first_visible(vcx);
     assert_eq!(anchor, "$event-00045");
@@ -367,7 +367,7 @@ fn opening_a_run_above_the_reader_keeps_the_reading_position(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn a_revealed_event_inside_a_closed_run_opens_the_run(cx: &mut TestAppContext) {
-    let (mut h, vcx) = with_a_run(cx, "fold-reveal");
+    let (h, vcx) = with_a_run(cx, "fold-reveal");
     h.scroll_to(vcx, 25);
     assert_eq!(
         row_height(&h, vcx, "$event-00033"),
