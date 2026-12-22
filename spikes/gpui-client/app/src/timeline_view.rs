@@ -11,8 +11,9 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     protocol::{
-        CoreCommand, PaginationDirection, PaginationState, TimelineBottomArrival, TimelineCommand,
-        TimelineItem, TimelineItemId, TimelineKey, TimelineKind, TimelineViewportObservation,
+        AppCommand, CoreCommand, PaginationDirection, PaginationState, TimelineBottomArrival,
+        TimelineCommand, TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
+        TimelineViewportObservation,
     },
     timeline::{ListOp, TimelineModel},
 };
@@ -39,6 +40,7 @@ pub struct TimelineView {
     last_report: Option<TimelineViewportObservation>,
     report: Option<Task<()>>,
     highlighted: Option<String>,
+    pending_reveal: bool,
     follows_tail: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -90,6 +92,7 @@ impl TimelineView {
             last_report: None,
             report: None,
             highlighted: None,
+            pending_reveal: false,
             follows_tail: true,
             _subscriptions: subscriptions,
         };
@@ -109,29 +112,52 @@ impl TimelineView {
         &self.list
     }
 
-    /// Scrolls to an event if it is loaded and marks it; false otherwise.
+    /// Scrolls to an event and marks it, now or as soon as it is loaded.
+    /// False when it is not loaded yet.
     pub fn reveal(&mut self, event_id: &str, cx: &mut Context<Self>) -> bool {
+        self.highlighted = Some(event_id.to_owned());
         let Some(ix) = self.model.position(event_id) else {
+            self.pending_reveal = true;
             return false;
         };
+        self.pending_reveal = false;
         self.list.scroll_to(ListOffset {
             item_ix: ix.saturating_sub(2),
             offset_in_item: px(0.),
         });
-        self.highlighted = Some(event_id.to_owned());
         cx.notify();
         true
     }
 
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).bridge();
+        if self.is_focused() {
+            // Closing the anchored view brings the live room back.
+            bridge.send(|request_id| {
+                CoreCommand::App(AppCommand::CloseFocusedContext { request_id })
+            });
+            return;
+        }
         if !self.model.at_live_end() {
-            let key = self.model.key.clone();
-            self.store.read(cx).bridge().return_to_live(key);
+            bridge.return_to_live(self.model.key.clone());
         }
         self.list.scroll_to_end();
         self.highlighted = None;
         self.schedule_report(cx);
         cx.notify();
+    }
+
+    pub fn page(&mut self, pages: f32, cx: &mut Context<Self>) {
+        let height = self.list.viewport_bounds().size.height;
+        self.list.scroll_by(height * pages);
+        self.user_scrolled = true;
+        self.schedule_report(cx);
+        cx.notify();
+    }
+
+    /// Whether this shows the surroundings of one old event.
+    fn is_focused(&self) -> bool {
+        matches!(self.model.key.kind, TimelineKind::Focused { .. })
     }
 
     fn replay(&self, cx: &App) {
@@ -153,6 +179,11 @@ impl TimelineView {
             }
         }
         self.sync_follow_mode();
+        if self.pending_reveal
+            && let Some(event_id) = self.highlighted.clone()
+        {
+            self.reveal(&event_id, cx);
+        }
         let first = self.list.logical_scroll_top().item_ix;
         self.visible = first..first + self.visible.len();
         if self.model.needs_replay {
@@ -166,7 +197,7 @@ impl TimelineView {
     /// The end of the window is not the end of the room while newer rows are
     /// left out, so rows appended there must not pull the reader down.
     fn sync_follow_mode(&mut self) {
-        let follow = self.model.at_live_end();
+        let follow = self.model.at_live_end() && !self.is_focused();
         if follow == self.follows_tail {
             return;
         }
@@ -215,7 +246,7 @@ impl TimelineView {
         }
         // A room window moves with the viewport reports; only a focused timeline
         // is paged forward.
-        if matches!(self.model.key.kind, TimelineKind::Focused { .. })
+        if self.is_focused()
             && self.visible.end + PREFETCH_ROWS > self.model.items.len()
             && self.model.forward == PaginationState::Idle
         {
@@ -344,7 +375,8 @@ impl Render for TimelineView {
             .navigation
             .as_ref()
             .map_or(0, |n| n.newer_event_count);
-        let can_jump = self.model.loaded && (!self.is_at_bottom() || !self.model.at_live_end());
+        let can_jump = self.model.loaded
+            && (self.is_focused() || !self.is_at_bottom() || !self.model.at_live_end());
         let status = |text: &'static str| {
             div()
                 .absolute()

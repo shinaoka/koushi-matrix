@@ -10,8 +10,11 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     account_key,
-    protocol::{AppCommand, CoreCommand, TimelineKey, TimelineKind},
-    state::{SessionState, ThreadOpenIntent, ThreadPaneState},
+    protocol::{AppCommand, CoreCommand, TimelineItemId, TimelineKey, TimelineKind},
+    state::{
+        EventNavigationSource, EventNavigationState, MissingTargetPolicy, SessionState,
+        ThreadOpenIntent, ThreadPaneState,
+    },
 };
 
 use crate::{
@@ -39,6 +42,7 @@ pub struct KoushiApp {
     sidebar: Entity<Sidebar>,
     room: Option<Pane>,
     thread: Option<Pane>,
+    revealed_generation: Option<u64>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -80,18 +84,33 @@ impl KoushiApp {
             sidebar,
             room: None,
             thread: None,
+            revealed_generation: None,
             _subscriptions: subscriptions,
         }
     }
 
-    /// Core decides which room and thread are open; the panes follow it.
+    /// Core decides which room, anchor and thread are open; the panes follow it.
     fn sync_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.store.read(cx).state().clone();
         let account = account_key(&state);
+        let anchor = state
+            .navigation
+            .main_timeline_anchor
+            .as_ref()
+            .map(|a| a.event_id.clone());
         let room = account
             .clone()
             .zip(state.navigation.active_room_id.clone())
-            .map(|(account, room)| TimelineKey::room(account, room));
+            .map(|(account_key, room_id)| TimelineKey {
+                account_key,
+                kind: match &anchor {
+                    Some(event_id) => TimelineKind::Focused {
+                        room_id,
+                        event_id: event_id.clone(),
+                    },
+                    None => TimelineKind::Room { room_id },
+                },
+            });
         let thread = match (&state.thread, account) {
             (
                 ThreadPaneState::Open {
@@ -110,15 +129,58 @@ impl KoushiApp {
             _ => None,
         };
         if self.room.as_ref().map(|p| p.timeline.read(cx).key()) != room.as_ref() {
-            self.room = room.map(|key| self.open_pane(key, window, cx));
+            let previous = self.room.take();
+            self.room = room.map(|key| self.open_pane(key, previous, window, cx));
+            if let (Some(pane), Some(event_id)) = (&self.room, anchor) {
+                pane.timeline
+                    .update(cx, |timeline, cx| timeline.reveal(&event_id, cx));
+            }
         }
         if self.thread.as_ref().map(|p| p.timeline.read(cx).key()) != thread.as_ref() {
-            self.thread = thread.map(|key| self.open_pane(key, window, cx));
+            self.thread = thread.map(|key| self.open_pane(key, None, window, cx));
+        }
+        if let EventNavigationState::InPlace {
+            generation,
+            event_id,
+            ..
+        } = &state.navigation.event_navigation
+            && self.revealed_generation != Some(*generation)
+        {
+            self.revealed_generation = Some(*generation);
+            if let Some(pane) = &self.room {
+                pane.timeline
+                    .update(cx, |timeline, cx| timeline.reveal(event_id, cx));
+            }
         }
         cx.notify();
     }
 
-    fn open_pane(&self, key: TimelineKey, window: &mut Window, cx: &mut Context<Self>) -> Pane {
+    fn navigate_to(
+        &self,
+        room_id: String,
+        event_id: String,
+        source: EventNavigationSource,
+        cx: &App,
+    ) {
+        self.store.read(cx).bridge().send(|request_id| {
+            CoreCommand::App(AppCommand::NavigateToEvent {
+                request_id,
+                room_id,
+                event_id,
+                source,
+                missing_target_policy: MissingTargetPolicy::Fail,
+            })
+        });
+    }
+
+    /// `previous` keeps its composer when only the anchor in the room changed.
+    fn open_pane(
+        &self,
+        key: TimelineKey,
+        previous: Option<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Pane {
         let (store, media) = (self.store.clone(), self.media.clone());
         let in_thread = matches!(key.kind, TimelineKind::Thread { .. });
         let timeline = cx.new(|cx| TimelineView::new(store.clone(), media, key.clone(), cx));
@@ -127,8 +189,23 @@ impl KoushiApp {
         } else {
             "Message"
         };
-        let composer = cx.new(|cx| Composer::new(store, key, placeholder.into(), window, cx));
-        composer.update(cx, |composer, cx| composer.focus(window, cx));
+        let same_room =
+            |pane: &Pane, cx: &App| pane.timeline.read(cx).key().room_id() == key.room_id();
+        let composer = match previous.filter(|pane| same_room(pane, cx)) {
+            Some(pane) => pane.composer,
+            None => {
+                let target = match &key.kind {
+                    TimelineKind::Focused { room_id, .. } => {
+                        TimelineKey::room(key.account_key.clone(), room_id.clone())
+                    }
+                    _ => key,
+                };
+                let composer =
+                    cx.new(|cx| Composer::new(store, target, placeholder.into(), window, cx));
+                composer.update(cx, |composer, cx| composer.focus(window, cx));
+                composer
+            }
+        };
         let subscription = cx.subscribe_in(&timeline, window, {
             let composer = composer.clone();
             move |this, timeline, event, window, cx| match event {
@@ -143,7 +220,7 @@ impl KoushiApp {
                     let root_event_id = root_event_id.clone();
                     let known = timeline.read(cx).items().iter().any(|item| {
                         item.thread_summary.is_some()
-                            && matches!(&item.id, koushi_gpui_bridge::protocol::TimelineItemId::Event { event_id } if *event_id == root_event_id)
+                            && matches!(&item.id, TimelineItemId::Event { event_id } if *event_id == root_event_id)
                     });
                     let intent = if known {
                         ThreadOpenIntent::ExistingThread
@@ -160,7 +237,20 @@ impl KoushiApp {
                     });
                 }
                 RowEvent::Reveal { event_id } => {
-                    timeline.update(cx, |t, cx| t.reveal(event_id, cx));
+                    let loaded = timeline.read(cx).items().iter().any(|item| {
+                        matches!(&item.id, TimelineItemId::Event { event_id: id } if id == event_id)
+                    });
+                    if loaded || in_thread {
+                        timeline.update(cx, |t, cx| t.reveal(event_id, cx));
+                    } else {
+                        let room_id = timeline.read(cx).key().room_id().to_owned();
+                        this.navigate_to(
+                            room_id,
+                            event_id.clone(),
+                            EventNavigationSource::ReplyQuote,
+                            cx,
+                        );
+                    }
                 }
                 RowEvent::OpenImage { .. } => {}
             }
