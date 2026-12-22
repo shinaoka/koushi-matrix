@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
-    state::{AppState, RoomSummary},
+    state::{AppState, RoomSummary, SIDEBAR_HOME_SCOPE_KEY},
 };
 use koushi_gpui_client::{sidebar::Sidebar, store::Store};
 
@@ -86,4 +86,59 @@ fn every_row_fills_the_column(cx: &mut TestAppContext) {
         kinds += 1;
     }
     assert_eq!(kinds, 3);
+}
+
+/// The control that folds a section back is beside its title, not below its
+/// last room; the row at the end is only for showing more.
+#[gpui::test]
+fn an_unfolded_section_folds_from_its_header(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-fold-{}", std::process::id()));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let mut state = AppState::default();
+    state.rooms = (0..8).map(|i| room(i, "Short", false)).collect();
+    let mut unfolded = state.clone();
+    unfolded
+        .settings
+        .values
+        .sidebar
+        .scope_preferences
+        .entry(SIDEBAR_HOME_SCOPE_KEY.to_owned())
+        .or_default()
+        .rooms
+        .expanded = true;
+    let (states, msgs) = futures::channel::mpsc::unbounded();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
+        let column = cx.new(|_| Column(sidebar));
+        Root::new(column, window, cx)
+    });
+    let mut show = |state: &AppState, cx: &mut gpui_kit::VisualTestContext| {
+        states
+            .unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+            .unwrap();
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        }
+    };
+    let there = |cx: &mut gpui_kit::VisualTestContext, id: &'static str| {
+        cx.update(|window, _| window.try_find(id).is_some())
+    };
+    show(&state, cx);
+    assert!(there(cx, "more-rooms") && !there(cx, "fold-rooms"));
+
+    show(&unfolded, cx);
+    assert!(there(cx, "fold-rooms") && !there(cx, "more-rooms"));
+    let (title, fold, add) = cx
+        .update(|window, _| {
+            ["section-toggle-rooms", "fold-rooms", "add-room"].map(|id| window.find(id).bounds())
+        })
+        .into();
+    assert!(fold.left() >= title.right() && fold.left() - title.right() < px(16.));
+    assert!(fold.right() < add.left() && fold.top() < title.bottom());
 }

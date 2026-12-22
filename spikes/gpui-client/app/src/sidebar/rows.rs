@@ -80,6 +80,17 @@ pub fn bound(model: &SidebarModel, section: Section) -> Option<SidebarSectionBou
     }
 }
 
+/// Whether the section ends in a row that shows the rest of it.
+pub fn can_unfold(model: &SidebarModel, section: Section) -> bool {
+    bound(model, section).is_some_and(|bound| bound.shows_expand_control && !bound.expanded)
+}
+
+/// Whether the section's header offers to go back to its first rooms. It is
+/// there and not at the end of the list, which can be a long way down.
+pub fn can_fold(model: &SidebarModel, section: Section) -> bool {
+    bound(model, section).is_some_and(|bound| bound.shows_expand_control && bound.expanded)
+}
+
 pub fn is_collapsed(model: &SidebarModel, local: &HashSet<Section>, section: Section) -> bool {
     match section {
         Section::Rooms => model.rooms_collapsed,
@@ -179,7 +190,7 @@ pub fn flatten(inputs: &Inputs) -> Vec<Row> {
                 .into_iter()
                 .map(|index| Row::Room { section, index }),
         );
-        if !filtering && bound(model, section).is_some_and(|bound| bound.shows_expand_control) {
+        if !filtering && can_unfold(model, section) {
             rows.push(Row::More(section));
         }
     }
