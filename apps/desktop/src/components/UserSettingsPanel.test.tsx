@@ -1975,6 +1975,73 @@ describe("UserSettingsPanel", () => {
     expect(onSignOutOtherSessions).toHaveBeenLastCalledWith(["STALEOTHER"], "synthetic-password");
   });
 
+  test("never asks for a password after an SSO-only challenge, also on retry (#2634)", () => {
+    const onSignOutOtherSessions = vi.fn();
+    const panel = (accountManagement: typeof idleAccountManagement | {
+      kind: "failed";
+      request_id: number;
+      operation: "signOutOtherSessions";
+      failureKind: "unsupported";
+    }) => (
+      <UserSettingsPanel
+        initialCategory="sessions"
+        currentSession={{
+          homeserver: "https://matrix.example.invalid",
+          user_id: "@demo-user:example.invalid",
+          device_id: "CURRENTSSO"
+        }}
+        e2eeTrust={{
+          ...idleE2eeTrust,
+          devices: [
+            {
+              user_id: "@demo-user:example.invalid",
+              device_id: "STALEOTHER",
+              trust_level: "unverified",
+              display_name: "Old session",
+              last_seen_ts: 1_000,
+              is_current: false
+            }
+          ]
+        }}
+        localEncryption={{ kind: "healthy" }}
+        platform="linux"
+        accountManagement={accountManagement}
+        accountManagementCapabilities={{
+          change_password: { kind: "disabled" },
+          deactivate_account: { kind: "disabled" },
+          sign_out_other_sessions: { kind: "enabled", auth: "noPassword" }
+        }}
+        savedSessions={[]}
+        profile={profile}
+        settings={settings}
+        {...handlers}
+        onSignOutOtherSessions={onSignOutOtherSessions}
+      />
+    );
+    const { rerender } = render(panel(idleAccountManagement));
+    fireEvent.click(screen.getByTestId("own-session-sign-out"));
+
+    for (const [attempt, requestId] of [[1, 2], [2, 3]]) {
+      fireEvent.click(screen.getByTestId("sign-out-own-sessions-confirm"));
+      rerender(
+        panel({
+          kind: "failed",
+          request_id: requestId,
+          operation: "signOutOtherSessions",
+          failureKind: "unsupported"
+        })
+      );
+
+      expect(screen.getByTestId("sign-out-own-sessions-error").textContent).toBe(
+        "These sessions can't be signed out here."
+      );
+      expect(screen.queryByTestId("sign-out-own-sessions-password")).toBeNull();
+      // One request per click: the failure triggers no automatic resend.
+      expect(onSignOutOtherSessions).toHaveBeenCalledTimes(attempt);
+      expect(onSignOutOtherSessions).toHaveBeenLastCalledWith(["STALEOTHER"]);
+    }
+  });
+
   test("renders UIA password prompt when account management awaits UIA", () => {
     const onSubmitAccountManagementUia = vi.fn();
     const markup = renderToStaticMarkup(

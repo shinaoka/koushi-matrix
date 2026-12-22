@@ -740,6 +740,30 @@ async fn sso_session_reports_forbidden_when_server_asks_for_a_password() {
     let _ = handle.send(AccountMessage::Shutdown).await;
 }
 
+/// #2634 item 5: a password-less SSO account is challenged with
+/// `m.login.sso` only. That is `Unsupported`, not `Forbidden`, on the first
+/// request and on a repeated one, so the dialog never asks for a password.
+#[tokio::test]
+async fn sso_session_reports_unsupported_for_an_sso_only_challenge() {
+    let (handle, mut action_rx) = sso_sign_out_ready_actor(&["SSOONLYBARE1"]).await;
+    for attempt in 1..=2 {
+        assert!(
+            handle
+                .send(sign_out_command(&["SSOONLYBARE1"], None))
+                .await
+        );
+        let outcome = next_account_management_outcome(&mut action_rx).await;
+        assert!(
+            sign_out_failed(koushi_state::AuthFailureKind::Unsupported)(&outcome),
+            "attempt {attempt}: expected Unsupported, got {outcome:?}"
+        );
+    }
+    let bodies = delete_devices_bodies_naming("SSOONLYBARE1");
+    assert_eq!(bodies.len(), 2, "one bare request per submission");
+    assert!(bodies.iter().all(|body| body.get("auth").is_none()));
+    let _ = handle.send(AccountMessage::Shutdown).await;
+}
+
 #[tokio::test]
 async fn sso_session_answers_a_password_challenge_with_the_supplied_password() {
     let (handle, mut action_rx) = sso_sign_out_ready_actor(&["SSOPWANSWER1"]).await;

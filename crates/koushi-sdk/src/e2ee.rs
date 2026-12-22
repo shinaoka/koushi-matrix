@@ -2434,8 +2434,11 @@ pub async fn sign_out_devices(
 /// - `Some(Password)`: native Matrix session logged in with a password (or a
 ///   legacy persisted Matrix session whose login method was not recorded).
 /// - `Some(NoPassword)`: native Matrix session created without a password (SSO
-///   or token login); goes straight to `/delete_devices` without asking for a
-///   password.
+///   or token login); the first `/delete_devices` request is sent without one.
+///   The prompt is then challenge-driven (#2634): a challenge with an
+///   `m.login.password` flow makes the UI ask for the password, while a
+///   challenge without one (such as `m.login.sso` only) is unsupported and is
+///   never answered with a password field.
 /// - `None`: delegated OAuth/MAS session or unauthenticated client; Koushi does
 ///   not sign out other devices in-app.
 pub fn other_sessions_sign_out_auth(
