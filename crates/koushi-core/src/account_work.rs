@@ -22,6 +22,7 @@ use crate::executor::Instant;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
 use koushi_state::SearchCrawlerSpeed;
@@ -294,6 +295,8 @@ struct SchedulerState {
     parked_room_repair_waiters: HashMap<(Option<String>, String), usize>,
     search_crawler_speed: SearchCrawlerSpeed,
     last_background_completed: Option<Instant>,
+    /// When the last automatic crawl page ended and how long it took (#2645).
+    last_crawl_page: Option<(Instant, Duration)>,
 }
 
 #[derive(Debug)]
@@ -318,6 +321,8 @@ struct WaitingWork {
     kind: AccountWorkKind,
     account_tab_id: Option<String>,
     seq: u64,
+    /// Requested by the user, so the background budget does not space it.
+    manual: bool,
 }
 
 #[derive(Debug)]
@@ -335,6 +340,7 @@ pub(crate) struct AccountWorkPermit {
     id: u64,
     kind: AccountWorkKind,
     cancel: Arc<Notify>,
+    manual: bool,
     started: Instant,
     repair_settlement: Option<watch::Sender<bool>>,
 }
@@ -370,6 +376,9 @@ impl Drop for AccountWorkPermit {
             state.active.retain(|active| active.id != self.id);
             if self.kind.uses_shared_background_budget() {
                 state.last_background_completed = Some(Instant::now());
+            }
+            if self.kind == AccountWorkKind::SearchCrawl && !self.manual {
+                state.last_crawl_page = Some((Instant::now(), self.started.elapsed()));
             }
             state.preempt_locked();
         }
@@ -686,7 +695,15 @@ impl AccountWorkScheduler {
     /// only the free foreground slot, and background work also waits while
     /// that foreground demand is pending or running (#2323).
     pub(crate) async fn acquire(&self, kind: AccountWorkKind) -> AccountWorkPermit {
-        self.acquire_inner(kind, self.repair_room_id.clone(), false)
+        self.acquire_inner(kind, self.repair_room_id.clone(), false, false)
+            .await
+            .expect("unconditional acquire always returns a permit")
+    }
+
+    /// Wait for a slot for one page of a history crawl. Automatic pages are
+    /// spaced by the speed setting; one the user asked for is not (#2645).
+    pub(crate) async fn acquire_crawl_page(&self, manual: bool) -> AccountWorkPermit {
+        self.acquire_inner(AccountWorkKind::SearchCrawl, None, false, manual)
             .await
             .expect("unconditional acquire always returns a permit")
     }
@@ -698,7 +715,7 @@ impl AccountWorkScheduler {
         &self,
         kind: AccountWorkKind,
     ) -> Option<AccountWorkPermit> {
-        self.acquire_inner(kind, None, true).await
+        self.acquire_inner(kind, None, true, false).await
     }
 
     /// Wait for any in-flight gap repair on `room_id` (within this account) to
@@ -777,6 +794,7 @@ impl AccountWorkScheduler {
         kind: AccountWorkKind,
         room_id: Option<String>,
         withdraw_on_stale_claim: bool,
+        manual: bool,
     ) -> Option<AccountWorkPermit> {
         debug_assert!(
             !kind.is_interactive(),
@@ -795,6 +813,7 @@ impl AccountWorkScheduler {
                 kind,
                 account_tab_id: self.account_tab_id.clone(),
                 seq: self.next_seq(),
+                manual,
             },
         ));
         record_stage("queued", id, kind, None, None, None, None);
@@ -816,17 +835,8 @@ impl AccountWorkScheduler {
                     .map(|slot| &slot.work)
                     .expect("waiting slot is retained until admission");
                 let now = Instant::now();
-                let uses_budget = kind.uses_shared_background_budget();
-                let paused = state.paused_budget_waiter(kind);
-                let rate_limit = uses_budget
-                    .then(|| {
-                        state
-                            .last_background_completed
-                            .map(|last| last + background_interval(state.search_crawler_speed))
-                    })
-                    .flatten();
-                let rate_limit_elapsed = rate_limit.is_none_or(|deadline| deadline <= now);
-                if !paused && rate_limit_elapsed && state.can_admit_locked(kind, policy, waiting) {
+                let rate_limit = state.budget_deadline(waiting);
+                if !state.held_by_budget(waiting) && state.can_admit_locked(kind, policy, waiting) {
                     let cancel = Arc::new(Notify::new());
                     let repair_settlement = (room_id.is_some()
                         && matches!(
@@ -864,6 +874,7 @@ impl AccountWorkScheduler {
                         id,
                         kind,
                         cancel,
+                        manual,
                         started: Instant::now(),
                         repair_settlement,
                     });
@@ -967,7 +978,7 @@ impl SchedulerState {
         );
         let outranked = self.waiting.iter().any(|other| {
             if other.id == waiting.id
-                || self.paused_budget_waiter(other.kind)
+                || self.held_by_budget(other)
                 || other.kind.uses_foreground_slot()
             {
                 return false;
@@ -1080,9 +1091,7 @@ impl SchedulerState {
     fn best_pending_rank(&self) -> Option<(u8, u8, u8)> {
         self.waiting
             .iter()
-            .filter(|waiting| {
-                !self.paused_budget_waiter(waiting.kind) && !waiting.kind.uses_foreground_slot()
-            })
+            .filter(|waiting| !self.held_by_budget(waiting) && !waiting.kind.uses_foreground_slot())
             .map(|waiting| {
                 work_rank(
                     self.selected_account_tab_id.as_deref(),
@@ -1100,13 +1109,32 @@ impl SchedulerState {
             .min()
     }
 
-    /// A shared-budget waiter that the paused budget currently refuses to
-    /// admit. It stays queued so resuming wakes it, but it must not rank above
-    /// work the budget does not gate: otherwise one paused crawler request
-    /// starves unrelated maintenance and preempts it on every re-evaluation.
-    fn paused_budget_waiter(&self, kind: AccountWorkKind) -> bool {
-        kind.uses_shared_background_budget()
-            && self.search_crawler_speed == SearchCrawlerSpeed::Paused
+    /// A shared-budget waiter that the budget currently refuses to admit,
+    /// because it is paused or the pause after the last page has not ended. It
+    /// stays queued so resuming wakes it, but it must not rank above work the
+    /// budget does not gate: otherwise one held crawler request starves
+    /// unrelated maintenance and preempts it on every re-evaluation.
+    fn held_by_budget(&self, waiting: &WaitingWork) -> bool {
+        waiting.kind.uses_shared_background_budget()
+            && (self.search_crawler_speed == SearchCrawlerSpeed::Paused
+                || self
+                    .budget_deadline(waiting)
+                    .is_some_and(|deadline| deadline > Instant::now()))
+    }
+
+    /// When the budget admits this waiter, if it has to wait at all.
+    fn budget_deadline(&self, waiting: &WaitingWork) -> Option<Instant> {
+        if waiting.manual || !waiting.kind.uses_shared_background_budget() {
+            return None;
+        }
+        let interval = self
+            .last_background_completed
+            .map(|last| last + background_interval(self.search_crawler_speed));
+        let pause = self
+            .last_crawl_page
+            .filter(|_| waiting.kind == AccountWorkKind::SearchCrawl)
+            .map(|(ended, took)| ended + crawl_pause(self.search_crawler_speed, took));
+        interval.max(pause)
     }
 
     /// Active counts strictly better and strictly worse than `priority`.
@@ -1127,13 +1155,28 @@ impl SchedulerState {
 
 /// Minimum gap after a background permit completes. Paused is handled as a
 /// closed gate in `acquire`; its interval is therefore unused.
-fn background_interval(speed: SearchCrawlerSpeed) -> std::time::Duration {
+fn background_interval(speed: SearchCrawlerSpeed) -> Duration {
     match speed {
-        SearchCrawlerSpeed::Fast => std::time::Duration::ZERO,
-        SearchCrawlerSpeed::Standard => std::time::Duration::from_millis(100),
-        SearchCrawlerSpeed::Slow => std::time::Duration::from_millis(500),
-        SearchCrawlerSpeed::Paused => std::time::Duration::ZERO,
+        SearchCrawlerSpeed::Fast => Duration::ZERO,
+        SearchCrawlerSpeed::Standard => Duration::from_millis(100),
+        SearchCrawlerSpeed::Slow => Duration::from_millis(500),
+        SearchCrawlerSpeed::Paused => Duration::ZERO,
     }
+}
+
+/// Longest pause between two crawl pages, so that a page that hung on the
+/// network does not stop indexing for minutes.
+const MAX_CRAWL_PAUSE: Duration = Duration::from_secs(30);
+
+/// Pause after a crawl page that keeps crawling at a share of the time: a
+/// quarter at the standard speed and a tenth when slow (#2645).
+fn crawl_pause(speed: SearchCrawlerSpeed, took: Duration) -> Duration {
+    let factor = match speed {
+        SearchCrawlerSpeed::Fast | SearchCrawlerSpeed::Paused => 0,
+        SearchCrawlerSpeed::Standard => 3,
+        SearchCrawlerSpeed::Slow => 9,
+    };
+    took.saturating_mul(factor).min(MAX_CRAWL_PAUSE)
 }
 
 fn work_rank(
@@ -1192,6 +1235,7 @@ impl WaitingSlot {
                 kind: work.kind,
                 account_tab_id: work.account_tab_id.clone(),
                 seq: work.seq,
+                manual: false,
             });
             state.preempt_locked();
         }

@@ -788,6 +788,19 @@ pub async fn index_room_events_now(
         .map_err(|error| matrix_search_error_from_index(&error))
 }
 
+/// Merge a room's index into one segment, once its history is indexed (#2645).
+pub async fn merge_room_index(
+    session: &MatrixClientSession,
+    room_id: &str,
+) -> Result<(), MatrixSearchError> {
+    let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    let client = session.client();
+    let mut guard = client.search_index().lock().await;
+    guard
+        .merge_segments(&room_id)
+        .map_err(|error| matrix_search_error_from_index(&error))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

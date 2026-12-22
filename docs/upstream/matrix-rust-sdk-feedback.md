@@ -2082,3 +2082,32 @@ holds a gap with a token is unchanged.
 Test: `event_cache::threads::test_first_pagination_of_an_empty_thread_does_not_wait_for_a_token`
 (integration; fails with a timeout after one second without the change).
 Upstreaming intent: propose as is; it adds no API.
+
+## 2026-12-23: indexing a room's history no longer rewrites it for every page
+
+`RoomIndex` merged as soon as two segments were in one layer, and the smallest
+layer holds 10,000 documents, so every page of history was merged with
+everything indexed before it (Koushi #2645). The patch returns to Tantivy's
+default of eight segments and adds `RoomIndex::merge_segments` and
+`SearchIndexGuard::merge_segments`, which the embedder calls once when a room's
+history is indexed. A global search therefore still opens one segment per
+settled room; an interrupted crawl leaves at most eight.
+
+The receipts that recognise an event delivered by two indexers covered 32
+messages and only batches without an edit, a redaction, a sticker or a poll,
+which is rare for a whole page. They now cover 256 events and all of these
+operations, and keep short hashes instead of identifiers.
+
+Synthetic benchmark (encrypted, ngram 2-4, pages of 100 delivered twice, 6 %
+edits and redactions; one run each, not a controlled comparison):
+
+| Index | CPU before | CPU after | Segments per room | Search before/after |
+|---|---|---|---|---|
+| 1 room, 3,000 events | 3.2 s | 0.8 s | 1 / 1 | 3.6 / 3.7 ms |
+| 1 room, 10,000 events | 33.4 s | 4.2 s | 1 / 1 | 6.5 / 6.4 ms |
+| 200 rooms, 700 events each | 115.6 s | 31.4 s | 1 / 1 | 473 / 448 ms |
+| the same, crawls interrupted | 115.6 s | 18.5 s | 1 / 7 | 473 / 765 ms |
+
+Peak memory of the process did not grow (54 MB before, 41 MB after for 200
+rooms). Upstreaming intent: propose the merge policy with an explicit final
+merge; the receipts belong to the fork's own indexing path.

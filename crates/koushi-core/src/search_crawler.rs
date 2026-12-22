@@ -27,14 +27,13 @@ use koushi_state::{
 };
 use serde_json::Value;
 
-use crate::account_work::{AccountWorkKind, AccountWorkPermit, AccountWorkScheduler};
+use crate::account_work::{AccountWorkPermit, AccountWorkScheduler};
 use crate::executor;
 use crate::search::SearchIndexMessage;
 use crate::startup_trace::{self, StartupPhase};
 
 const BATCH_SIZE_FAST: u32 = 200;
 const BATCH_SIZE_STANDARD: u32 = 100;
-const BATCH_SIZE_SLOW: u32 = 50;
 
 /// Where one crawl reads its history from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -285,7 +284,7 @@ async fn run_history_crawl_page(
     // room's history resident. History the local store does not hold (a gap) is
     // still fetched through SDK back-pagination, which is what reaches
     // `/messages`.
-    let work_permit = account_work.acquire(AccountWorkKind::SearchCrawl).await;
+    let work_permit = account_work.acquire_crawl_page(checkpoint.manual).await;
     // #2614: a network crawl continues from the resident back-pagination
     // position; an unload between pages (a sync update, a budget release)
     // would restart it at the stored tail and re-read the same page forever.
@@ -538,6 +537,25 @@ async fn run_history_crawl_page(
         );
         return HistoryCrawlPageResult::Failed { checkpoint, kind };
     }
+    // The room's history is indexed: leave one segment for searches to open
+    // (#2645). A catch-up only added a few events, and rewriting the room for
+    // them would cost more than it saves.
+    if completed
+        && catch_up_after.is_none()
+        && koushi_sdk::merge_room_index(&session, &checkpoint.room_id)
+            .await
+            .is_err()
+    {
+        // The events are committed and searchable all the same.
+        trace_crawler_page(
+            DiagnosticLevel::Warn,
+            "merge_failed",
+            checkpoint.history_source,
+            checkpoint.processed,
+            checkpoint.indexed,
+            chunk_len,
+        );
+    }
 
     HistoryCrawlPageResult::Success {
         checkpoint,
@@ -572,12 +590,13 @@ async fn index_page_events(
 }
 
 /// The shared scheduler controls work rate; this controls one admitted page's
-/// bounded size.
+/// bounded size. A slower speed does not shrink it: every page costs a commit.
 fn crawl_batch_size(speed: SearchCrawlerSpeed) -> u32 {
     match speed {
         SearchCrawlerSpeed::Fast => BATCH_SIZE_FAST,
-        SearchCrawlerSpeed::Slow => BATCH_SIZE_SLOW,
-        SearchCrawlerSpeed::Paused | SearchCrawlerSpeed::Standard => BATCH_SIZE_STANDARD,
+        SearchCrawlerSpeed::Paused | SearchCrawlerSpeed::Slow | SearchCrawlerSpeed::Standard => {
+            BATCH_SIZE_STANDARD
+        }
     }
 }
 

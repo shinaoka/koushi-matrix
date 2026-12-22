@@ -810,6 +810,16 @@ Each account remains an in-process actor system in `koushi-core`:
   holding the shared slot; while it is queued or running, the next background
   batch is deferred, and a batch already running finishes and publishes. Same-room
   ordering stays with the SDK's per-room pagination lock.
+  First-time indexing favours low CPU use over finishing early (#2645). The
+  index merges its segments every few commits while a room is crawled and into
+  one segment when the crawl of its history completes, and an event that both
+  the crawler and the SDK's own indexer deliver is written once. After each
+  automatic page, all accounts together pause in proportion to the time that
+  page took, so the speed setting is a share of time: about a quarter for
+  `Standard`, a tenth for `Slow`, no pause for `Fast`. A slower speed lengthens
+  the pause and never shrinks the page, because each page costs a commit. A
+  pausing crawl holds no slot and does not delay other work. Manual crawls and
+  the indexing of live messages do not pause.
 - `StoreActor` — credential store access, store/search keys, per-account
   paths, cleanup, debug/test secret injection policy. All account runtimes use
   the manager's shared credential-store handle. The credential backend
