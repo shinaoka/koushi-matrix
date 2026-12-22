@@ -2062,3 +2062,23 @@ reloads its last chunk and the full chunk metadata transiently, so cold-room
 sync costs one extra store read per update. Upstreaming intent: propose an
 embedder-controlled residency hook (retain/unload) next to auto-shrink; the
 policy belongs to the embedder, the mechanism to the event cache.
+
+## 2026-12-22: the first pagination of a thread no longer waits for a sync token
+
+A thread the event cache knows nothing about has no gap to resolve, so
+`ThreadEventCacheWrapper::load_more_events_backwards` answers with a gap
+without a token. It also reported `waited_for_initial_prev_token` from the
+state, which starts as false, so the shared pagination code waited up to three
+seconds (`DEFAULT_WAIT_FOR_TOKEN_DURATION`) for sync to provide a token. The
+wait is right for a room, where `/messages` from the end may miss a limited
+sync's gap. It is not needed for a thread: `/relations` starts from the end
+without a token, sync may never provide one for that thread, and events that
+are already known are deduplicated. Opening such a thread therefore always
+took about three seconds longer than the request.
+
+The patch reports the wait as already done in that one branch. A thread that
+holds a gap with a token is unchanged.
+
+Test: `event_cache::threads::test_first_pagination_of_an_empty_thread_does_not_wait_for_a_token`
+(integration; fails with a timeout after one second without the change).
+Upstreaming intent: propose as is; it adds no API.

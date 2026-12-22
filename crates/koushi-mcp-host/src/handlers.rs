@@ -682,7 +682,8 @@ fn required_argument<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, Wi
 /// breaks, so it cannot smuggle a multi-line body into a reaction.
 fn reaction_key(arguments: &Value) -> Result<&str, WireError> {
     let key = required_argument(arguments, "key")?;
-    let invalid = key.len() > 128 || key.chars().any(|character| character.is_control());
+    let invalid = key.len() > koushi_mcp::tools::MAX_REACTION_KEY_BYTES
+        || key.chars().any(koushi_mcp::tools::is_control_or_line_break);
     if invalid {
         return Err(WireError::new(
             ErrorCode::Unsupported,
@@ -1091,6 +1092,9 @@ async fn draft_message(
         .filter(|body| !body.trim().is_empty())
         .ok_or_else(|| WireError::new(ErrorCode::Unsupported, "body is empty"))?
         .to_owned();
+    const _: () = assert!(
+        koushi_mcp::tools::MAX_DRAFT_BODY_BYTES == koushi_state::MAX_PERSISTED_COMPOSER_DRAFT_BYTES
+    );
     if body.len() > koushi_state::MAX_PERSISTED_COMPOSER_DRAFT_BYTES {
         return Err(WireError::with_reason(
             ErrorCode::Unsupported,

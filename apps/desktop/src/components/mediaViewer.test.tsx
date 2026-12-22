@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
 import { StrictMode } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import * as linkMediaRuntime from "../backend/linkMediaRuntime";
 
 import {
   MediaViewer,
@@ -291,6 +293,74 @@ describe("media viewer media kinds (#1810)", () => {
 
     const video = document.querySelector<HTMLVideoElement>(".media-viewer-video");
     expect(video?.src).toContain("data:image/png;base64,320");
+  });
+
+  // #2633: WebKitGTK refuses `koushi-media:` in <video> (MEDIA_ERR_SRC_NOT_SUPPORTED).
+  const videoRef = "download/1234567890123456/6543210987654321";
+  const protocolVideo: Partial<Parameters<typeof MediaViewer>[0]> = {
+    items: [{ ...items[0], kind: "Video", mimetype: "video/mp4" }],
+    mediaDownloads: {
+      [items[0].eventId]: {
+        kind: "ready",
+        source_ref: videoRef,
+        width: 320,
+        height: 200,
+        mime_type: "video/mp4"
+      }
+    }
+  };
+  const viewerVideo = () => document.querySelector<HTMLVideoElement>(".media-viewer-video");
+  const refuse = (video: HTMLVideoElement) => {
+    Object.defineProperty(video, "error", { value: { code: 4 } });
+    fireEvent.error(video);
+  };
+
+  it("replays a video the media stack refuses from a blob built over IPC", async () => {
+    const readBytes = vi
+      .spyOn(linkMediaRuntime, "readDownloadedMediaBytes")
+      .mockResolvedValue(new Uint8Array([1, 2, 3]));
+    const revokeObjectURL = vi.fn();
+    class StubURL extends URL {
+      static override createObjectURL = vi.fn(() => "blob:viewer-video");
+      static override revokeObjectURL = revokeObjectURL;
+    }
+    vi.stubGlobal("URL", StubURL);
+    const view = renderViewer(0, protocolVideo);
+
+    const refused = viewerVideo()!;
+    expect(refused.getAttribute("src")).toMatch(/^koushi-media:/);
+    refuse(refused);
+
+    await waitFor(() => expect(viewerVideo()?.getAttribute("src")).toBe("blob:viewer-video"));
+    expect(document.querySelectorAll("video")).toHaveLength(1);
+    expect(refused.hasAttribute("src")).toBe(false);
+    expect(readBytes).toHaveBeenCalledWith(videoRef);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    view.unmount();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:viewer-video");
+  });
+
+  it("keeps the refused video and says so when the blob read fails", async () => {
+    vi.spyOn(linkMediaRuntime, "readDownloadedMediaBytes").mockRejectedValue(new Error("no"));
+    renderViewer(0, protocolVideo);
+
+    const refused = viewerVideo()!;
+    refuse(refused);
+
+    await screen.findByText("This format cannot be played here. Save the file to open it.");
+    expect(viewerVideo()).toBe(refused);
+    expect(refused.getAttribute("src")).toMatch(/^koushi-media:/);
+  });
+
+  it("does not fetch bytes for a failing source outside koushi-media", () => {
+    const readBytes = vi.spyOn(linkMediaRuntime, "readDownloadedMediaBytes");
+    renderViewer(0, { items: [{ ...items[0], kind: "Video", mimetype: "video/mp4" }] });
+
+    const video = viewerVideo()!;
+    refuse(video);
+
+    expect(readBytes).not.toHaveBeenCalled();
+    expect(viewerVideo()).toBe(video);
   });
 
   it("keeps a not-ready video on the file placeholder instead of downloading it", () => {

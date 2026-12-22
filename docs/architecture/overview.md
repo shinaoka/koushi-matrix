@@ -2693,7 +2693,9 @@ listings.
   bounds and flags, so they always take one. `required` is enforced, types are
   checked by
   `tools::validate_arguments`, and the schema's `minimum`, `maximum`,
-  `minLength`, and `maxItems` bounds are checked locally as usage errors. `--args-stdin` instead reads the complete MCP argument object as JSON
+  `minLength`, and `maxItems` bounds—along with the tool table's declared
+  string bounds (UTF-8 byte limits and forbidden control or line-break
+  characters)—are checked locally as usage errors. `--args-stdin` instead reads the complete MCP argument object as JSON
   from stdin and cannot be combined with tool options. There is no other
   method than `tools/call`, no credential input, client-name override, or
   implicit GUI target; account-scoped tools require `--account-id` because

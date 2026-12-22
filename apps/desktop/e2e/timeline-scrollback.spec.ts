@@ -861,6 +861,12 @@ test("scrollback prepend keeps the anchor item visually stable and gates auto-ba
     )
     .toBe(1);
 
+  // Interval BEFORE Core broadcasts Paginating (#2611): the renderer must not
+  // fabricate a local loading label before Core acknowledges the boundary page,
+  // which is why Core broadcasts Paginating before waiting on scheduler admission.
+  await afterNextPaint(page);
+  await expect(page.locator("[data-testid=timeline-spinner]")).toHaveCount(0);
+
   // Core acknowledges: Backward pagination is now running (spinner shows).
   await page.evaluate(
     ({ key }) => {
@@ -880,6 +886,7 @@ test("scrollback prepend keeps the anchor item visually stable and gates auto-ba
     { key: timelineKey() }
   );
   await expect(page.locator("[data-testid=timeline-spinner]")).toBeVisible();
+  await expect(page.locator("[data-testid=timeline-spinner]")).toHaveText("Loading");
   // The 32px spinner pushes the rows down until the frame's compensation runs;
   // read the painted frame, or the anchor is the row above, 32px off.
   await afterNextPaint(page);
@@ -1040,6 +1047,204 @@ test("scrollback prepend keeps the anchor item visually stable and gates auto-ba
     () => window.__harness.invocationsOf("paginate_timeline_backwards").length
   );
   expect(countAfterEndReached).toBe(1);
+});
+
+test("oldest loaded boundary verifies pre-notification silence and shows loading label as soon as Core broadcasts Paginating (#2611)", async ({
+  page
+}) => {
+  await page.goto("/harness.html");
+  await page.waitForSelector("[data-testid=timeline-view]");
+  await pushInitialTimelineItems(page, 30);
+
+  const container = page.locator("[data-testid=timeline-view]");
+  const spinner = page.locator("[data-testid=timeline-spinner]");
+  await expect(container).toHaveAttribute("data-total-items", "30");
+
+  // Start at the live bottom edge, then scroll up to the oldest loaded boundary.
+  await container.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await container.evaluate((node) => {
+    node.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -80 }));
+    node.scrollTop = 0;
+    node.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__harness.invocationsOf("paginate_timeline_backwards").length
+      )
+    )
+    .toBe(1);
+
+  // Pre-notification interval: before Core broadcasts Paginating, no loading
+  // label is rendered even after a full paint frame at the oldest boundary.
+  await afterNextPaint(page);
+  await expect(spinner).toHaveCount(0);
+
+  // Core broadcasts Paginating immediately upon reaching the oldest boundary
+  // (before scheduler admission / older rows arrive). The loading label must
+  // appear and stay present while the older page is still pending.
+  await page.evaluate(
+    ({ key }) => {
+      window.__harness.pushCoreEvent({
+        kind: "Timeline",
+        event: {
+          PaginationStateChanged: {
+            request_id: null,
+            key,
+            direction: "Backward",
+            state: "Paginating"
+          }
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+    },
+    { key: timelineKey() }
+  );
+  await expect(spinner).toBeVisible();
+  await expect(spinner).toHaveText("Loading");
+  await afterNextPaint(page);
+  await expect(spinner).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => window.__harness.invocationsOf("paginate_timeline_backwards").length
+    )
+  ).toBe(1);
+
+  // Deliver the first older page and settle to Idle: the loading label clears.
+  await page.evaluate(
+    ({ key, items }) => {
+      window.__harness.pushCoreEvent({
+        kind: "Timeline",
+        event: {
+          ItemsUpdated: {
+            key,
+            generation: 1,
+            batch_id: 1,
+            diffs: items.map((item) => ({ PushFront: { item } }))
+          }
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+      window.__harness.pushCoreEvent({
+        kind: "Timeline",
+        event: {
+          PaginationStateChanged: {
+            request_id: null,
+            key,
+            direction: "Backward",
+            state: "Idle",
+            prepend_expected: true
+          }
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+    },
+    {
+      key: timelineKey(),
+      // Prepend 25 items (1200px > 2 * 400px prefetch window) so anchor
+      // restoration moves scrollTop past the prefetch threshold and page 2
+      // only starts when the reader explicitly scrolls back to the boundary.
+      items: Array.from({ length: 25 }, (_, i) =>
+        makeItem(`$page1-${String(i).padStart(2, "0")}`, `older page 1 message ${i}`)
+      )
+    }
+  );
+  await expect(container).toHaveAttribute("data-total-items", "55");
+  await expect(spinner).toHaveCount(0);
+  await afterNextPaint(page);
+  expect(
+    await page.evaluate(
+      () => window.__harness.invocationsOf("paginate_timeline_backwards").length
+    )
+  ).toBe(1);
+
+  // Wire paginate_timeline_backwards to mirror Core's immediate pre-permit
+  // Paginating broadcast without delivering older rows yet. Reaching the new
+  // oldest loaded boundary must transition straight to the loading label
+  // without manual Paginating injection from the test.
+  await page.evaluate(
+    ({ key }) => {
+      window.__harness.setCommandResponse("paginate_timeline_backwards", () => {
+        window.__harness.pushCoreEvent({
+          kind: "Timeline",
+          event: {
+            PaginationStateChanged: {
+              request_id: null,
+              key,
+              direction: "Backward",
+              state: "Paginating"
+            }
+          }
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any);
+        return {};
+      });
+    },
+    { key: timelineKey() }
+  );
+
+  await container.evaluate((node) => {
+    node.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -80 }));
+    node.scrollTop = 0;
+    node.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__harness.invocationsOf("paginate_timeline_backwards").length
+      )
+    )
+    .toBe(2);
+  await expect(spinner).toBeVisible();
+  await expect(spinner).toHaveText("Loading");
+
+  // Failure clears the loading label without implying the start of history.
+  await page.evaluate(
+    ({ key }) => {
+      window.__harness.pushCoreEvent({
+        kind: "Timeline",
+        event: {
+          PaginationStateChanged: {
+            request_id: null,
+            key,
+            direction: "Backward",
+            state: { Failed: { kind: "Sdk" } }
+          }
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+    },
+    { key: timelineKey() }
+  );
+  await expect(spinner).toHaveCount(0);
+  await expect(page.locator("[data-testid=timeline-start]")).toHaveCount(0);
+
+  // Switching rooms while Paginating clears the indicator with no stale label.
+  await page.evaluate(
+    ({ key }) => {
+      window.__harness.pushCoreEvent({
+        kind: "Timeline",
+        event: {
+          PaginationStateChanged: {
+            request_id: null,
+            key,
+            direction: "Backward",
+            state: "Paginating"
+          }
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+    },
+    { key: timelineKey() }
+  );
+  await expect(spinner).toBeVisible();
+  await page.evaluate((otherRoomId) => {
+    window.__harness.showRoom(otherRoomId);
+  }, OTHER_ROOM_ID);
+  await expect(spinner).toHaveCount(0);
 });
 
 test("underfilled timeline automatically loads history without scrolling (#1573)", async ({ page }) => {

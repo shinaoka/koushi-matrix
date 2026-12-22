@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::args::{item_property, option_name};
 use super::argv_option;
-use crate::tools::{ToolDefinition, definitions};
+use crate::tools::{StringBound, ToolDefinition, definitions};
 
 const WIDTH: usize = 78;
 
@@ -347,7 +347,7 @@ pub(super) fn tool(tool: &ToolDefinition) -> String {
         if required.contains(&name.as_str()) {
             facts.push("required".to_owned());
         }
-        facts.extend(bounds(property));
+        facts.extend(bounds(property, tool.string_bound(name)));
         if argv_option(name, property) {
             if property["type"] == "array" {
                 facts.push("repeat once per element".to_owned());
@@ -574,7 +574,7 @@ fn value_form(property: &Value) -> String {
     }
 }
 
-fn bounds(property: &Value) -> Vec<String> {
+fn bounds(property: &Value, string_bound: Option<&StringBound>) -> Vec<String> {
     let mut facts = Vec::new();
     match (property["minimum"].as_i64(), property["maximum"].as_i64()) {
         (Some(low), Some(high)) => facts.push(format!("{low}-{high}")),
@@ -590,10 +590,28 @@ fn bounds(property: &Value) -> Vec<String> {
         };
         facts.push(format!("at least {length} {unit}"));
     }
+    if let Some(bound) = string_bound {
+        if let Some(bytes) = bound.max_utf8_bytes {
+            facts.push(format_utf8_limit(bytes));
+        }
+        if bound.forbid_control_chars {
+            facts.push("no control characters or line breaks".to_owned());
+        }
+    }
     if let Some(items) = property["maxItems"].as_u64() {
         facts.push(format!("at most {items} elements"));
     }
     facts
+}
+
+fn format_utf8_limit(bytes: usize) -> String {
+    if bytes >= 1024 && bytes.is_multiple_of(1024) {
+        format!("at most {} KiB of UTF-8", bytes / 1024)
+    } else if bytes == 1 {
+        "at most 1 UTF-8 byte".to_owned()
+    } else {
+        format!("at most {bytes} UTF-8 bytes")
+    }
 }
 
 /// A shell command wrapped like `wrap_tokens`, with a `\` ending every line
@@ -640,13 +658,21 @@ fn wrap_tokens<'a>(
 mod tests {
     use serde_json::json;
 
-    use crate::tools::ToolDefinition;
+    use crate::tools::{StringBound, ToolDefinition};
 
     fn synthetic_tool(properties: serde_json::Value) -> ToolDefinition {
+        synthetic_tool_with_bounds(properties, &[])
+    }
+
+    fn synthetic_tool_with_bounds(
+        properties: serde_json::Value,
+        string_bounds: &'static [StringBound],
+    ) -> ToolDefinition {
         ToolDefinition {
             name: "synthetic_tool",
             description: "Synthetic tool.",
             input_schema: json!({"type":"object","properties":properties}),
+            string_bounds,
             read_only: true,
             output_schema: None,
         }
@@ -677,6 +703,37 @@ mod tests {
             "cursor": {"type":"string","minLength":1}
         })));
         assert!(help.contains("--cursor <value>  (string, at least 1 character)"));
+    }
+
+    #[test]
+    fn help_names_declared_string_bounds() {
+        const BOUNDS: &[StringBound] = &[
+            StringBound {
+                property: "key",
+                max_utf8_bytes: Some(128),
+                forbid_control_chars: true,
+            },
+            StringBound {
+                property: "body",
+                max_utf8_bytes: Some(16 * 1024),
+                forbid_control_chars: false,
+            },
+        ];
+        let help = super::tool(&synthetic_tool_with_bounds(
+            json!({
+                "key": {"type":"string","minLength":1},
+                "body": {"type":"string","minLength":1}
+            }),
+            BOUNDS,
+        ));
+        assert!(help.contains(
+            "key  (string, at least 1 character, at most 128 UTF-8 bytes, \
+             no control characters or line breaks, only through --args-stdin)"
+        ));
+        assert!(help.contains(
+            "body  (string, at least 1 character, at most 16 KiB of UTF-8, \
+             only through --args-stdin)"
+        ));
     }
 
     #[test]
