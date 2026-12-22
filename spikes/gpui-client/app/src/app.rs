@@ -12,7 +12,9 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     account_key,
-    protocol::{AppCommand, CoreCommand, TimelineItemId, TimelineKey, TimelineKind},
+    protocol::{
+        AppCommand, CoreCommand, CoreEvent, RoomEvent, TimelineItemId, TimelineKey, TimelineKind,
+    },
     state::{
         EventNavigationSource, EventNavigationState, MissingTargetPolicy, RoomSummary,
         SessionState, ThemePreference, ThreadOpenIntent, ThreadPaneState,
@@ -47,6 +49,8 @@ pub struct KoushiApp {
     room: Option<Pane>,
     thread: Option<Pane>,
     revealed_generation: Option<u64>,
+    room_to_open: Option<String>,
+    thread_opening: bool,
     title: String,
     theme: Option<ThemePreference>,
     _subscriptions: Vec<Subscription>,
@@ -67,6 +71,15 @@ impl KoushiApp {
                 this.sync_panes(window, cx)
             }),
             cx.subscribe_in(&store, window, |this, _, event, window, cx| {
+                if let StoreEvent::Core(CoreEvent::Room(
+                    RoomEvent::RoomCreated { room_id, .. }
+                    | RoomEvent::RoomJoined { room_id, .. }
+                    | RoomEvent::DirectMessageStarted { room_id, .. },
+                )) = event
+                {
+                    this.room_to_open = Some(room_id.clone());
+                    this.sync_panes(window, cx);
+                }
                 if let StoreEvent::Failed {
                     request_id,
                     failure,
@@ -91,6 +104,8 @@ impl KoushiApp {
             room: None,
             thread: None,
             revealed_generation: None,
+            room_to_open: None,
+            thread_opening: false,
             title: String::new(),
             theme: None,
             _subscriptions: subscriptions,
@@ -147,6 +162,21 @@ impl KoushiApp {
         if self.thread.as_ref().map(|p| p.timeline.read(cx).key()) != thread.as_ref() {
             self.thread = thread.map(|key| self.open_pane(key, None, window, cx));
         }
+        // A new room is announced before the sync that lists it, and Core only
+        // opens listed rooms.
+        if let Some(room_id) = self
+            .room_to_open
+            .take_if(|id| state.rooms.iter().any(|room| room.room_id == *id))
+        {
+            self.store.read(cx).bridge().select_room(room_id);
+        }
+        let opening = matches!(state.thread, ThreadPaneState::Opening { .. });
+        if opening && !self.thread_opening {
+            // What is typed while the thread loads is meant for the thread, so
+            // it must not land in, and be sent from, the room's composer.
+            window.blur(cx);
+        }
+        self.thread_opening = opening;
         if let EventNavigationState::InPlace {
             generation,
             event_id,

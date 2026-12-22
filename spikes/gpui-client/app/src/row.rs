@@ -308,6 +308,9 @@ fn quote_view(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyE
     Some(
         h_flex()
             .id(SharedString::from(format!("{id}:quote")))
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Show the quoted message")
             .max_w(px(560.))
             .mb_1()
             .gap_2()
@@ -402,6 +405,9 @@ fn thread_chip(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<Any
     Some(
         h_flex()
             .id(SharedString::from(format!("{id}:thread")))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("Open thread, {replies}")))
             .mt_1()
             .max_w(px(480.))
             .px_2()

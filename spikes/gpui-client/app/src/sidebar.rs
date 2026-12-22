@@ -112,38 +112,11 @@ impl EventEmitter<SidebarEvent> for Sidebar {}
 impl Sidebar {
     pub fn new(store: Entity<Store>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
-        let this = cx.weak_entity();
-        // Interceptors run before text inputs see the key, so the shortcuts
-        // also work while the composer has focus.
-        let keys = cx.intercept_keystrokes(move |event, window, cx| {
-            let key = &event.keystroke;
-            let m = key.modifiers;
-            let search = m.platform && !m.alt && !m.shift && !m.control && key.key == "k";
-            let step = match key.key.as_str() {
-                "up" if m.alt && !m.platform && !m.shift => Some(-1),
-                "down" if m.alt && !m.platform && !m.shift => Some(1),
-                _ => None,
-            };
-            if !search && step.is_none() || window.has_active_dialog(cx) {
-                return;
-            }
-            let _ = this.update(cx, |this, cx| {
-                if !matches!(this.store.read(cx).state().session, SessionState::Ready(_)) {
-                    return;
-                }
-                if search {
-                    this.open_search(window, cx);
-                } else if let Some(step) = step {
-                    this.step_room(step, cx);
-                }
-                cx.stop_propagation();
-            });
-        });
         Self {
             store,
             collapsed_locally: HashSet::new(),
             search_subscription: None,
-            _subscriptions: vec![observe, keys],
+            _subscriptions: vec![observe],
         }
     }
 
@@ -166,26 +139,29 @@ impl Sidebar {
         }));
     }
 
-    /// Moves to the previous or next room in the order the sidebar shows.
-    fn step_room(&mut self, step: isize, cx: &mut Context<Self>) {
+    /// Opens the previous or next room in the order the sidebar shows,
+    /// optionally skipping rooms without anything unread.
+    pub fn step_room(&mut self, step: isize, unread_only: bool, cx: &mut Context<Self>) {
         let state = self.store.read(cx).state().clone();
         let model = compose_sidebar_for_state(&state);
-        let order: Vec<&str> = self
-            .visible_rows(&model, Section::Favourites)
-            .into_iter()
-            .chain(self.visible_rows(&model, Section::Rooms))
-            .chain(self.visible_rows(&model, Section::People))
-            .chain(self.visible_rows(&model, Section::LowPriority))
-            .map(|row| row.room_id.as_str())
-            .collect();
+        let active = state.navigation.active_room_id.as_deref();
+        let order: Vec<&str> = [
+            Section::Favourites,
+            Section::Rooms,
+            Section::People,
+            Section::LowPriority,
+        ]
+        .into_iter()
+        .flat_map(|section| self.visible_rows(&model, section))
+        .filter(|row| {
+            !unread_only || row.has_unread_content || Some(row.room_id.as_str()) == active
+        })
+        .map(|row| row.room_id.as_str())
+        .collect();
         if order.is_empty() {
             return;
         }
-        let current = state
-            .navigation
-            .active_room_id
-            .as_deref()
-            .and_then(|id| order.iter().position(|room| *room == id));
+        let current = active.and_then(|id| order.iter().position(|room| *room == id));
         let next = match current {
             Some(at) => (at as isize + step).rem_euclid(order.len() as isize) as usize,
             None if step > 0 => 0,
