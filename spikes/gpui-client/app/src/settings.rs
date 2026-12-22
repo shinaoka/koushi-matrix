@@ -70,7 +70,11 @@ impl SettingsDialog {
         let view = cx.new(|cx| Self::new(store, window, cx));
         let content = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("Settings").w(px(460.)).child(content.clone())
+            dialog
+                .title("Settings")
+                .w(px(460.))
+                .on_ok(|_, _, _| false)
+                .child(content.clone())
         });
         view
     }

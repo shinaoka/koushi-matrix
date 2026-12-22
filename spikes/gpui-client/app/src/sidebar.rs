@@ -382,6 +382,9 @@ impl Sidebar {
             let attention = model.account_home.attention_count;
             div()
                 .id("space-home")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Home")
                 .relative()
                 .h(px(28.))
                 .px_2()
@@ -412,6 +415,9 @@ impl Sidebar {
                 let tooltip: SharedString = space.display_name.clone().into();
                 div()
                     .id(SharedString::from(format!("space-{id}")))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(tooltip.clone())
                     .relative()
                     .size(px(28.))
                     .flex()
@@ -452,6 +458,9 @@ impl Sidebar {
         let model_for_click = model.clone();
         h_flex()
             .id(SharedString::from(format!("section-{}", section.id())))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(section.title())
             .h(px(26.))
             .flex_none()
             .w_full()
@@ -499,6 +508,9 @@ impl Sidebar {
         };
         h_flex()
             .id(SharedString::from(format!("more-{}", section.id())))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label.clone())
             .h(px(24.))
             .flex_none()
             .mx_1()
@@ -527,6 +539,8 @@ impl Sidebar {
         let (accept_store, decline_store) = (self.store.clone(), self.store.clone());
         h_flex()
             .id(SharedString::from(format!("invite-{}", invite.room_id)))
+            .test_support()
+            .aria_label(format!("Invitation to {}", invite.display_name))
             .text_sm()
             .h(px(36.))
             .flex_none()
@@ -627,6 +641,10 @@ impl Sidebar {
                 section.id(),
                 room.room_id
             )))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(room.display_name.clone())
+            .aria_selected(selected)
             .h(px(32.))
             .flex_none()
             .mx_1()

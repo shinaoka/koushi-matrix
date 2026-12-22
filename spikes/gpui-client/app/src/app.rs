@@ -4,7 +4,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        spinner::Spinner,
+        v_flex,
     },
     *,
 };
@@ -252,14 +254,7 @@ impl KoushiApp {
                     } else {
                         ThreadOpenIntent::NewThreadDraft
                     };
-                    this.store.read(cx).bridge().send(|request_id| {
-                        CoreCommand::App(AppCommand::OpenThread {
-                            request_id,
-                            room_id,
-                            root_event_id,
-                            intent,
-                        })
-                    });
+                    this.open_thread(room_id, root_event_id, intent, cx);
                 }
                 RowEvent::Reveal { event_id } => {
                     let loaded = timeline.read(cx).items().iter().any(|item| {
@@ -351,6 +346,68 @@ impl KoushiApp {
             )
     }
 
+    /// The thread as Core reports it: opening takes a server round trip.
+    fn thread_pane(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(thread) = &self.thread {
+            return Some(pane(self.thread_header(cx), thread));
+        }
+        let state = self.store.read(cx).state().clone();
+        let body = match &state.thread {
+            ThreadPaneState::Opening { .. } => empty_pane(cx).child(Spinner::new()),
+            ThreadPaneState::Failed {
+                room_id,
+                root_event_id,
+                intent,
+                ..
+            } => {
+                let (room_id, root_event_id, intent) =
+                    (room_id.clone(), root_event_id.clone(), intent.clone());
+                empty_pane(cx)
+                    .child("The thread could not be loaded")
+                    .child(
+                        Button::new("retry-thread")
+                            .small()
+                            .outline()
+                            .label("Try again")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_thread(
+                                    room_id.clone(),
+                                    root_event_id.clone(),
+                                    intent.clone(),
+                                    cx,
+                                );
+                            })),
+                    )
+            }
+            _ => return None,
+        };
+        Some(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(self.thread_header(cx))
+                .child(body.min_h_0()),
+        )
+    }
+
+    fn open_thread(
+        &self,
+        room_id: String,
+        root_event_id: String,
+        intent: ThreadOpenIntent,
+        cx: &App,
+    ) {
+        self.store.read(cx).bridge().send(|request_id| {
+            CoreCommand::App(AppCommand::OpenThread {
+                request_id,
+                room_id,
+                root_event_id,
+                intent,
+            })
+        });
+    }
+
     fn thread_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         header(cx)
             .child(
@@ -374,6 +431,17 @@ impl KoushiApp {
                     })),
             )
     }
+}
+
+fn empty_pane(cx: &App) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .gap_3()
+        .items_center()
+        .justify_center()
+        .text_color(cx.theme().muted_foreground)
 }
 
 fn header(cx: &App) -> Div {
@@ -415,16 +483,11 @@ impl Render for KoushiApp {
         let sidebar_width = (width * 0.25).clamp(px(200.), px(280.));
         // A thread needs room beside the conversation, or it takes its place.
         let beside = width >= px(960.);
-        let main = match (&self.room, &self.thread) {
-            (_, Some(thread)) if !beside => pane(self.thread_header(cx), thread),
-            (Some(room), _) => pane(self.room_header(cx), room),
-            (None, _) => v_flex()
-                .flex_1()
-                .h_full()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().muted_foreground)
-                .child("Select a conversation"),
+        let thread = self.thread_pane(cx);
+        let (main, thread) = match (&self.room, thread) {
+            (_, Some(thread)) if !beside => (thread, None),
+            (Some(room), thread) => (pane(self.room_header(cx), room), thread),
+            (None, thread) => (empty_pane(cx).child("Select a conversation"), thread),
         };
         h_flex()
             .size_full()
@@ -441,7 +504,7 @@ impl Render for KoushiApp {
                     .child(self.sidebar.clone()),
             )
             .child(main)
-            .children(self.thread.as_ref().filter(|_| beside).map(|thread| {
+            .children(thread.map(|thread| {
                 div()
                     .flex()
                     .w((width * 0.32).clamp(px(320.), px(460.)))
@@ -449,7 +512,7 @@ impl Render for KoushiApp {
                     .h_full()
                     .border_l_1()
                     .border_color(border)
-                    .child(pane(self.thread_header(cx), thread))
+                    .child(thread)
             }))
             .into_any_element()
     }

@@ -431,7 +431,10 @@ impl Render for TimelineView {
                 this.child(status("Loading messages…"))
             })
             .when(self.model.loaded && self.model.items.is_empty(), |this| {
-                this.child(status("No messages yet"))
+                this.child(status(match self.model.key.kind {
+                    TimelineKind::Thread { .. } => "Write the first reply to start this thread",
+                    _ => "No messages yet",
+                }))
             })
             .when(can_jump, |this| {
                 let label = if newer > 0 {

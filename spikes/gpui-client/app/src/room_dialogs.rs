@@ -72,7 +72,11 @@ fn open_dialog<V: Render + 'static>(
     cx: &mut App,
 ) {
     window.open_dialog(cx, move |dialog, _, _| {
-        dialog.title(title).w(px(440.)).child(view.clone())
+        dialog
+            .title(title)
+            .w(px(440.))
+            .on_ok(|_, _, _| false)
+            .child(view.clone())
     });
 }
 
@@ -353,6 +357,7 @@ impl RoomInfo {
             dialog
                 .title("Room details")
                 .w(px(460.))
+                .on_ok(|_, _, _| false)
                 .child(content.clone())
         });
         view
