@@ -786,8 +786,8 @@ async fn live_tuwunel_signout_other_sessions() {
 
     // Exercise SignOutOtherSessions from the Token (NoPassword) session.
     // Must send ONE unauthenticated /delete_devices request, NEVER emit
-    // AwaitingUia (no password prompt), and fail closed as Unsupported when
-    // Tuwunel 2.0.0 responds with HTTP 401 UIAA.
+    // AwaitingUia, and report Forbidden when Tuwunel 2.0.0 responds with a
+    // password challenge; a second command then carries the password (#2634).
     post_marker(&marker_url, "scenario_3_token_session_sign_out").await;
     let s3_signout_id = s3_conn.next_request_id();
     s3_conn
@@ -814,7 +814,7 @@ async fn live_tuwunel_signout_other_sessions() {
             AccountManagementState::Failed {
                 request_id,
                 operation: AccountManagementOperation::SignOutOtherSessions,
-                kind: AuthFailureKind::Unsupported,
+                kind: AuthFailureKind::Forbidden,
             } if request_id == s3_signout_id.sequence
         ) {
             break;
@@ -827,7 +827,7 @@ async fn live_tuwunel_signout_other_sessions() {
         }
         tokio::time::timeout_at(deadline, s3_conn.recv_event())
             .await
-            .expect("timed out waiting for scenario 3 Unsupported outcome")
+            .expect("timed out waiting for scenario 3 Forbidden outcome")
             .expect("event stream closed during scenario 3");
     }
     assert!(
@@ -835,10 +835,43 @@ async fn live_tuwunel_signout_other_sessions() {
         "NoPassword token session must never enter AwaitingUia"
     );
 
+    s3_tok2_client
+        .whoami()
+        .await
+        .expect("Token Session 2 remains valid after the bare /delete_devices");
+
+    post_marker(&marker_url, "scenario_3_token_session_password_retry").await;
+    let s3_retry_id = s3_conn.next_request_id();
+    s3_conn
+        .command(CoreCommand::Account(AccountCommand::SignOutOtherSessions {
+            request_id: s3_retry_id,
+            device_ids: vec![s3_token2_device_id.clone()],
+            password: Some(AuthSecret::new(tok_pass.clone())),
+        }))
+        .await
+        .expect("resubmit SignOutOtherSessions with the password");
+    wait_for_state(
+        &mut s3_conn,
+        "scenario 3 password retry Succeeded",
+        |state| {
+            matches!(
+                state.account_management,
+                AccountManagementState::Succeeded { request_id, .. }
+                    if request_id == s3_retry_id.sequence
+            ) && !state
+                .e2ee_trust
+                .devices
+                .iter()
+                .any(|d| d.device_id == s3_token2_device_id)
+        },
+    )
+    .await;
+
     post_marker(&marker_url, "scenario_3_token_session2_observation").await;
-    let s3_tok2_after = s3_tok2_client.whoami().await.expect(
-        "Token Session 2 remains valid when Tuwunel refuses unauthenticated /delete_devices",
-    );
+    let s3_tok2_after = s3_tok2_client
+        .whoami()
+        .await
+        .expect_err("Token Session 2 is signed out after the password retry");
 
     drop(s3_conn);
     s3_runtime.shutdown().await;
@@ -874,13 +907,9 @@ async fn live_tuwunel_signout_other_sessions() {
             "session_1_authentication_method": "Token",
             "capability_resolved": "Enabled(NoPassword)",
             "saw_uia_prompt": saw_uia_prompt,
-            "outcome": "Failed(SignOutOtherSessions, Unsupported)",
+            "outcome": "Failed(SignOutOtherSessions, Forbidden) -> password retry -> Succeeded",
             "inventory_before": s3_inventory_before,
-            "token_session_2_whoami_after": {
-                "status": 200,
-                "user_id": s3_tok2_after.user_id.to_string(),
-                "device_id": s3_tok2_after.device_id.as_deref().map(|d| d.as_str()),
-            },
+            "token_session_2_whoami_after": format_sdk_error_summary(&s3_tok2_after),
         },
     });
 

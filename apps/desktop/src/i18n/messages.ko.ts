@@ -1431,6 +1431,7 @@ export const ko: Catalog = {
   "ownSessions.signOutAction": "세션 로그아웃",
   "ownSessions.signOutWorking": "세션에서 로그아웃하는 중…",
   "ownSessions.signOutWrongPassword": "비밀번호가 올바르지 않습니다. 로그아웃된 세션이 없습니다.",
+  "ownSessions.signOutPasswordRequired": "이 세션에서 로그아웃하려면 서버에서 계정 비밀번호를 요구합니다. 비밀번호를 입력하고 다시 시도하세요.",
   "ownSessions.signOutUnsupported": "여기서는 이 세션에서 로그아웃할 수 없습니다. 목록이 바뀌었거나 서버가 Koushi에서 완료할 수 없는 단계를 요구합니다. 세션을 다시 열어 시도하거나 다른 Matrix 클라이언트를 사용하세요.",
   "ownSessions.signOutRateLimited": "서버가 요청을 제한하고 있습니다. 잠시 후 다시 시도하세요.",
   "settings.manageAccountHint": "브라우저에서 이 서버의 계정 및 기기 관리 페이지를 엽니다.",

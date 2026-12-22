@@ -1431,6 +1431,7 @@ export const zhHans: Catalog = {
   "ownSessions.signOutAction": "登出会话",
   "ownSessions.signOutWorking": "正在登出会话…",
   "ownSessions.signOutWrongPassword": "密码不正确。没有会话被登出。",
+  "ownSessions.signOutPasswordRequired": "服务器要求输入账户密码才能登出这些会话。请输入密码后重试。",
   "ownSessions.signOutUnsupported": "无法在此登出这些会话。列表可能已变化，或服务器要求 Koushi 无法完成的步骤。请重新打开“会话”后重试，或使用其他 Matrix 客户端。",
   "ownSessions.signOutRateLimited": "服务器正在限制请求。请稍后重试。",
   "settings.manageAccountHint": "在浏览器中打开此服务器的账号和设备管理页面。",

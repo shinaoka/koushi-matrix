@@ -960,8 +960,9 @@ sessions and a popup can warn about unverified ones. Signing them out stays
 with the server destination; only an eligible Matrix session whose server offers
 no destination signs other sessions out in Koushi, routing from the session's
 auth capability (the shared password UIA operation when password-capable, or a
-direct `/delete_devices` call with no password prompt for SSO/token-only
-sessions), never the current session (#2304 / #2307).
+direct `/delete_devices` call for SSO/token-only sessions that prompts for the
+password only when the server challenges for it), never the current session
+(#2304 / #2307 / #2634).
 Login discovery never owns this active-session capability. Ambiguous legacy
 `M_UNKNOWN_TOKEN` and generic `M_NOT_FOUND` errors are not
 proof of target-device absence and therefore remain retryable. Starting a new

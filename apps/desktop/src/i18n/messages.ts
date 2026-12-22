@@ -1421,6 +1421,7 @@ export type MessageId =
   | "ownSessions.signOutAction"
   | "ownSessions.signOutWorking"
   | "ownSessions.signOutWrongPassword"
+  | "ownSessions.signOutPasswordRequired"
   | "ownSessions.signOutUnsupported"
   | "ownSessions.signOutRateLimited"
   | "settings.manageAccountHint"
@@ -4319,6 +4320,7 @@ const en: Catalog = {
   "ownSessions.signOutAction": "Sign out sessions",
   "ownSessions.signOutWorking": "Signing out sessions…",
   "ownSessions.signOutWrongPassword": "Incorrect password. No session was signed out.",
+  "ownSessions.signOutPasswordRequired": "The server asks for your account password to sign these sessions out. Enter it and try again.",
   "ownSessions.signOutUnsupported": "These sessions can't be signed out here. The list may have changed, or the server needs a step Koushi can't complete. Reopen Sessions and try again, or use another Matrix client.",
   "ownSessions.signOutRateLimited": "The server is limiting requests. Wait a moment and try again.",
   "settings.manageAccountHint": "Opens this server's account and device management page in your browser.",
@@ -7105,6 +7107,7 @@ const ja: Catalog = {
   "ownSessions.signOutAction": "サインアウトする",
   "ownSessions.signOutWorking": "セッションをサインアウトしています…",
   "ownSessions.signOutWrongPassword": "パスワードが正しくありません。セッションはサインアウトされていません。",
+  "ownSessions.signOutPasswordRequired": "これらのセッションをサインアウトするには、サーバーがアカウントのパスワードを求めています。入力してもう一度お試しください。",
   "ownSessions.signOutUnsupported": "これらのセッションはここではサインアウトできません。一覧が変わったか、Koushi では完了できない手順をサーバーが求めています。「セッション」を開き直して再度お試しいただくか、別の Matrix クライアントを使ってください。",
   "ownSessions.signOutRateLimited": "サーバーがリクエストを制限しています。しばらく待ってから再度お試しください。",
   "settings.manageAccountHint": "このサーバーのアカウントとデバイスの管理ページをブラウザで開きます。",
