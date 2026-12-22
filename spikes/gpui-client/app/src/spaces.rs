@@ -1,34 +1,30 @@
-//! Spaces: creating one, the rail with its menu, adding existing rooms,
+//! Spaces: the menu of the rail, adding existing rooms,
 //! leaving. The space's own rooms (joined, not joined, suggested) are the
 //! sections of the room list while it is selected.
 
 use std::rc::Rc;
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, VirtualListScrollHandle, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
-        menu::{ContextMenuExt as _, PopupMenuItem},
+        menu::PopupMenuItem,
         v_flex, v_virtual_list,
     },
     *,
 };
 use koushi_gpui_bridge::{
     protocol::{CoreCommand, RoomCommand},
-    state::{
-        SidebarModel, SpaceAddRoomStatus, SpaceRailItem, SuggestedRoomsOffer,
-        compose_sidebar_for_state,
-    },
+    state::{SpaceAddRoomStatus, SpaceRailItem, SuggestedRoomsOffer, compose_sidebar_for_state},
 };
 
 use crate::{
     avatar,
     i18n::{t, tf, tn},
     panels::{self, Panel},
-    sidebar::{Sidebar, attention_dot, dispatch},
+    sidebar::dispatch,
     store::Store,
 };
 
@@ -42,96 +38,6 @@ pub fn moved_order(order: &[String], id: &str, step: isize) -> Option<Vec<String
     let mut out = order.to_vec();
     out.swap(at as usize, to as usize);
     Some(out)
-}
-
-/// Asks for a name and creates the space.
-pub fn open_create(store: Entity<Store>, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| CreateSpace::new(store, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title(t("dialog.createSpaceTitle"))
-            .w(px(420.))
-            .on_ok(|_, _, _| false)
-            .child(view.clone())
-    });
-}
-
-struct CreateSpace {
-    store: Entity<Store>,
-    name: Entity<InputState>,
-    error: bool,
-    focus_pending: bool,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl CreateSpace {
-    fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("room.namePlaceholderEmpty")));
-        let typing = cx.subscribe_in(
-            &name,
-            window,
-            |this, input, event, window, cx| match event {
-                InputEvent::Change => {
-                    this.error = false;
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. }
-                    if !input.update(cx, |input, _| input.is_composing()) =>
-                {
-                    this.submit(window, cx)
-                }
-                _ => {}
-            },
-        );
-        Self {
-            store,
-            name,
-            error: false,
-            focus_pending: true,
-            _subscriptions: vec![typing],
-        }
-    }
-
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).value().trim().to_owned();
-        if name.is_empty() {
-            self.error = true;
-            cx.notify();
-            return;
-        }
-        dispatch(&self.store, cx, "create the space", |request_id| {
-            CoreCommand::Room(RoomCommand::CreateSpace { request_id, name })
-        });
-        window.close_dialog(cx);
-    }
-}
-
-impl Render for CreateSpace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.focus_pending) {
-            self.name.update(cx, |input, cx| input.focus(window, cx));
-        }
-        v_flex()
-            .gap_3()
-            .child(Input::new(&self.name))
-            .when(self.error, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(t("dialog.roomAddressEmpty")),
-                )
-            })
-            .child(
-                h_flex().justify_end().child(
-                    Button::new("create-space")
-                        .primary()
-                        .label(t("action.create"))
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                ),
-            )
-    }
 }
 
 /// Lists the joined rooms the selected space does not hold yet.
@@ -399,101 +305,8 @@ pub fn confirm_leave_space(
     });
 }
 
-/// The Home button and one button per space.
-pub fn rail(
-    store: &Entity<Store>,
-    model: &SidebarModel,
-    cx: &mut Context<Sidebar>,
-) -> impl IntoElement {
-    let border = cx.theme().border;
-    let primary = cx.theme().primary;
-    let select_store = store.clone();
-    let select = move |space_id: Option<String>, cx: &mut App| {
-        dispatch(&select_store, cx, "switch the space", |request_id| {
-            CoreCommand::Room(RoomCommand::SelectSpace {
-                request_id,
-                space_id,
-            })
-        });
-    };
-    let home = {
-        let select = select.clone();
-        let active = model.account_home.is_active;
-        let attention = model.account_home.attention_count;
-        let label = t("workspace.home");
-        div()
-            .id("space-home")
-            .test_support()
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .relative()
-            .h(rems(1.75))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .text_sm()
-            .border_1()
-            .border_color(if active { primary } else { border })
-            .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
-            .hover(|this| this.bg(cx.theme().list_hover))
-            .cursor_pointer()
-            .child(label)
-            .when(attention > 0, |this| this.child(attention_dot(cx)))
-            .on_click(move |_, _, cx| select(None, cx))
-    };
-    let order: Vec<String> = model
-        .space_rail
-        .iter()
-        .map(|s| s.space_id.clone())
-        .collect();
-    h_flex()
-        .flex_none()
-        .w_full()
-        .flex_wrap()
-        .gap_1()
-        .px_2()
-        .pb_2()
-        .child(home)
-        .children(model.space_rail.iter().map(|space| {
-            let (menu_store, item) = (store.clone(), space.clone());
-            let order = order.clone();
-            let id = space.space_id.clone();
-            let select = select.clone();
-            let tooltip: SharedString = space.display_name.clone().into();
-            div()
-                .id(SharedString::from(format!("space-{id}")))
-                .test_support()
-                .role(Role::Button)
-                .aria_label(tooltip.clone())
-                .relative()
-                .size(rems(1.75))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .border_1()
-                .border_color(if space.is_active { primary } else { border })
-                .hover(|this| this.bg(cx.theme().list_hover))
-                .cursor_pointer()
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-                })
-                .child(avatar::space_avatar(
-                    store,
-                    space.avatar.as_ref(),
-                    &space.display_name,
-                    &space.space_id,
-                    20.,
-                    cx,
-                ))
-                .when(space.unread_count > 0, |this| this.child(attention_dot(cx)))
-                .on_click(move |_, _, cx| select(Some(id.clone()), cx))
-                .context_menu(move |menu, _, _| space_menu(menu, &menu_store, &item, &order))
-        }))
-}
-
-fn space_menu(
+/// The menu of a space's tile: info, people, order and leaving.
+pub(crate) fn space_menu(
     menu: gpui_kit::component::menu::PopupMenu,
     store: &Entity<Store>,
     space: &SpaceRailItem,

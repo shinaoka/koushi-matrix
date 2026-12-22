@@ -229,24 +229,31 @@ pub fn room_menu(
         info.name.clone(),
         info.dm,
     );
-    menu.separator().item(
-        PopupMenuItem::new(t(if info.dm {
-            "context.leaveConversation"
-        } else {
-            "context.leaveRoom"
-        }))
-        .danger()
-        .on_click(move |_, window, cx| {
-            confirm_leave_room(
-                leave_store.clone(),
-                leave_room.clone(),
-                leave_name.clone(),
-                dm,
-                window,
-                cx,
-            )
-        }),
-    )
+    let (report_store, report_id) = (store.clone(), info.room_id.clone());
+    menu.separator()
+        .item(
+            PopupMenuItem::new(t("context.reportRoom")).on_click(move |_, window, cx| {
+                crate::room_manage::report_room(report_store.clone(), report_id.clone(), window, cx)
+            }),
+        )
+        .item(
+            PopupMenuItem::new(t(if info.dm {
+                "context.leaveConversation"
+            } else {
+                "context.leaveRoom"
+            }))
+            .danger()
+            .on_click(move |_, window, cx| {
+                confirm_leave_room(
+                    leave_store.clone(),
+                    leave_room.clone(),
+                    leave_name.clone(),
+                    dm,
+                    window,
+                    cx,
+                )
+            }),
+        )
 }
 
 /// Asks before leaving, since a private room cannot be rejoined without an

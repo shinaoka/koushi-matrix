@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     component::{
-        h_flex,
+        Disableable as _, h_flex,
         input::{Input, InputEvent, InputState},
         switch::Switch,
         v_flex,
@@ -37,6 +37,19 @@ pub fn switch_row(
     on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
+    switch_row_when(id, label, description, checked, false, on_change, cx)
+}
+
+/// [`switch_row`] that can be switched off while Core is busy or cannot do it.
+pub fn switch_row_when(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    description: Option<SharedString>,
+    checked: bool,
+    disabled: bool,
+    on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
     let label = label.into();
     h_flex()
         .gap_3()
@@ -54,6 +67,7 @@ pub fn switch_row(
         .child(
             Switch::new(id)
                 .checked(checked)
+                .disabled(disabled)
                 .accessibility_label(label)
                 .on_click(move |checked, window, cx| on_change(*checked, window, cx)),
         )

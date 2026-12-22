@@ -510,10 +510,23 @@ impl TimelineView {
             .and_then(|n| n.first_unread_display_event_id.as_deref());
         let unread_divider = matches!(&item.id, TimelineItemId::Event { event_id }
             if first_unread == Some(event_id.as_str()));
+        let in_thread = matches!(self.model.key.kind, TimelineKind::Thread { .. });
+        // A reply to a thread in the room's timeline names the thread's root.
+        let root = item
+            .thread_root
+            .as_deref()
+            .filter(|_| !in_thread)
+            .and_then(|root| {
+                self.model.items.iter().find(|candidate| {
+                    matches!(&candidate.id, TimelineItemId::Event { event_id } if event_id == root)
+                })
+            })
+            .cloned();
         let props = row::RowProps {
             item: item.clone(),
             previous: previous.cloned(),
-            in_thread: matches!(self.model.key.kind, TimelineKind::Thread { .. }),
+            in_thread,
+            root,
             highlighted,
             unread_divider,
             group_open: self.group_is_open(item),

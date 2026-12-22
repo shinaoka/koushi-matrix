@@ -14,13 +14,25 @@ use koushi_gpui_client::{
 };
 
 fn open(cx: &mut TestAppContext) -> (Entity<Composer>, &mut VisualTestContext) {
+    open_with(cx, |_| {})
+}
+
+fn open_with(
+    cx: &mut TestAppContext,
+    setup: impl FnOnce(&mut koushi_gpui_bridge::state::AppState),
+) -> (Entity<Composer>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let dir = std::env::temp_dir().join(format!("koushi-gpui-composer-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     // Core runs on its own threads; a receiver that nothing wakes keeps the
     // test scheduler deterministic.
     drop(rx);
-    let store = cx.new(|cx| Store::new(bridge, futures::stream::pending(), cx));
+    let mut state = bridge.snapshot();
+    setup(&mut state);
+    let msgs = futures::stream::iter(vec![koushi_gpui_bridge::BridgeMsg::State(
+        std::sync::Arc::new(state),
+    )]);
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
     let key = TimelineKey::room(
         koushi_gpui_bridge::protocol::AccountKey("@me:example.invalid".into()),
         "!room:example.invalid",
@@ -192,4 +204,106 @@ fn the_completion_list_leaves_an_ime_composition_alone(cx: &mut TestAppContext) 
     vcx.update(|window, cx| input(&composer, window, cx).commit_text(":tada", cx));
     vcx.update(|window, cx| window.press("enter", cx));
     assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "🎉");
+}
+
+#[gpui_kit::test]
+fn the_list_button_marks_every_selected_line_once(cx: &mut TestAppContext) {
+    let (composer, vcx) = open(cx);
+    vcx.update(|window, cx| input(&composer, window, cx).commit_text("a\n- b\nc", cx));
+    select_all(vcx);
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.format(Format::List, window, cx)));
+    assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "- a\n- b\n- c");
+}
+
+#[gpui_kit::test]
+fn escape_leaves_the_preview_and_keeps_the_text(cx: &mut TestAppContext) {
+    let (composer, vcx) = open(cx);
+    vcx.update(|window, cx| input(&composer, window, cx).commit_text("**hi**", cx));
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.toggle_preview(window, cx)));
+    assert!(composer.read_with(vcx, |c, _| c.previewing()));
+    vcx.update(|window, cx| window.press("escape", cx));
+    assert!(!composer.read_with(vcx, |c, _| c.previewing()));
+    assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "**hi**");
+}
+
+fn settle(vcx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+}
+
+#[gpui_kit::test]
+fn a_custom_emoji_of_a_pack_shows_as_a_chip(cx: &mut TestAppContext) {
+    let (composer, vcx) = open_with(cx, |state| {
+        state.image_packs = serde_json::from_value(serde_json::json!({
+            "account_pack": {
+                "scope": {"kind": "account"},
+                "images": {"party": {"url": "mxc://example.invalid/party", "body": "party"}},
+            },
+        }))
+        .unwrap();
+    });
+    settle(vcx);
+    vcx.update(|window, cx| input(&composer, window, cx).commit_text("hi :party: and :nope:", cx));
+    settle(vcx);
+    assert_eq!(
+        composer.read_with(vcx, |c, cx| c.resolved_emoji_codes(cx)),
+        vec!["party".to_owned()]
+    );
+    vcx.update(|window, _| {
+        window.find("composer-resolved-emojis");
+    });
+}
+
+#[gpui_kit::test]
+fn the_preview_draws_a_formula_and_leaving_keeps_the_draft(cx: &mut TestAppContext) {
+    let (composer, vcx) = open(cx);
+    let draft = "energy $x^2$ here";
+    vcx.update(|window, cx| input(&composer, window, cx).commit_text(draft, cx));
+    vcx.update(|window, cx| {
+        composer.update(cx, |c, cx| c.toggle_preview(window, cx));
+    });
+    settle(vcx);
+    assert!(composer.read_with(vcx, |c, _| c.previewing()));
+    let html = composer
+        .read_with(vcx, |c, _| c.preview_html())
+        .expect("formatted");
+    assert!(html.contains("data-mx-maths"), "{html}");
+    // The shared text function turns the formula into a picture.
+    let drawn = koushi_gpui_client::math::formulas(&html, 16., 0x111111);
+    assert!(drawn.contains("<img src=\"koushi-tex:"), "{drawn}");
+    vcx.update(|window, _| {
+        window.find("composer-preview");
+    });
+    vcx.update(|window, cx| window.press("escape", cx));
+    settle(vcx);
+    assert!(!composer.read_with(vcx, |c, _| c.previewing()));
+    assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), draft);
+}
+
+#[gpui_kit::test]
+fn dragging_a_selection_in_the_preview_keeps_it_open(cx: &mut TestAppContext) {
+    use gpui_kit::{MouseButton, point, px};
+    let (composer, vcx) = open(cx);
+    vcx.update(|window, cx| input(&composer, window, cx).commit_text("some words to select", cx));
+    vcx.update(|window, cx| {
+        composer.update(cx, |c, cx| c.toggle_preview(window, cx));
+    });
+    settle(vcx);
+    let bounds = vcx.update(|window, _| window.find("composer-preview").bounds());
+    let from = point(bounds.origin.x + px(20.), bounds.origin.y + px(20.));
+    let to = point(from.x + px(80.), from.y);
+    vcx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+    vcx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    vcx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+    settle(vcx);
+    assert!(
+        composer.read_with(vcx, |c, _| c.previewing()),
+        "a drag selection must not leave the preview"
+    );
+    // A plain click, with no drag, leaves as the shipped pane does.
+    vcx.simulate_click(from, Default::default());
+    settle(vcx);
+    assert!(!composer.read_with(vcx, |c, _| c.previewing()));
 }

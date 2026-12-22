@@ -7,6 +7,7 @@ use gpui_kit::{
         h_flex,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         popover::{Popover, PopoverState},
+        v_flex,
     },
     *,
 };
@@ -21,7 +22,14 @@ use crate::{
     i18n::{t, tf},
 };
 
-const QUICK: [&str; 3] = ["👍", "❤️", "🎉"];
+/// The entries of the "…" menu: what the bar does not offer as a button.
+fn menu_plan(item: &TimelineItem, env: &Env, cx: &App) -> actions::MenuPlan {
+    let mut plan = actions::plan(item, &env.room_id(), env.store.read(cx).state());
+    plan.edit = false;
+    plan.pin = None;
+    plan.delete = false;
+    plan
+}
 
 pub fn render(
     item: &TimelineItem,
@@ -40,36 +48,57 @@ pub fn render(
             .ghost()
             .xsmall()
     };
+    // The shipped bar: top right of the row, half above it.
     let mut bar = h_flex()
         .absolute()
-        .top(px(-2.))
-        .right(px(12.))
-        .gap_0p5()
-        .p_0p5()
-        .rounded_md()
+        .top(px(-10.))
+        .right(px(8.))
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(6.))
         .border_1()
         .border_color(theme.border)
         .bg(theme.background)
         .shadow_sm();
+    let full = actions::plan(item, &env.room_id(), env.store.read(cx).state());
 
     if item.can_react {
-        for emoji in QUICK {
-            let (env, item) = (env.clone(), item.clone());
-            bar = bar.child(
-                button(&format!("react:{emoji}"))
-                    .label(emoji)
-                    .tooltip(tf("timeline.reactionOption", &[("emoji", emoji)]))
-                    .on_click(move |_, _, cx| env.toggle_reaction(&item, emoji, cx)),
-            );
-        }
+        let quick = koushi_gpui_bridge::state::resolve_quick_reactions_profile(
+            &env.store.read(cx).state().settings.values,
+        )
+        .reactions;
         let change_ui = ui.clone();
         let open = ui.read(cx).more_open;
         let picks = {
             let (env, item, ui, id) = (env.clone(), item.clone(), ui.clone(), id.to_owned());
             move |_: &mut PopoverState, _: &mut Window, cx: &mut Context<PopoverState>| {
                 let popover = cx.entity();
-                let (env, item, ui) = (env.clone(), item.clone(), ui.clone());
-                emoji_picker(
+                let react = {
+                    let (env, item, ui, popover) =
+                        (env.clone(), item.clone(), ui.clone(), popover.clone());
+                    move |key: String, window: &mut Window, cx: &mut App| {
+                        env.toggle_reaction(&item, &key, cx);
+                        ui.update(cx, |ui, cx| {
+                            ui.more_open = false;
+                            cx.notify();
+                        });
+                        popover.update(cx, |state, cx| state.dismiss(window, cx));
+                    }
+                };
+                let quick_row =
+                    h_flex()
+                        .gap(px(2.))
+                        .p(px(4.))
+                        .children(quick.iter().map(|emoji| {
+                            let (emoji, react) = (emoji.clone(), react.clone());
+                            Button::new(SharedString::from(format!("{id}:quick:{emoji}")))
+                                .ghost()
+                                .xsmall()
+                                .label(emoji.clone())
+                                .tooltip(tf("timeline.reactionOption", &[("emoji", &emoji)]))
+                                .on_click(move |_, window, cx| react(emoji.clone(), window, cx))
+                        }));
+                let picker = emoji_picker(
                     SharedString::from(format!("{id}:picker")),
                     env.store.clone(),
                     move |picked, window, cx| {
@@ -78,14 +107,10 @@ pub fn render(
                             // A custom emoji reacts with its content URI.
                             PickedEmoji::Custom { mxc_uri, .. } => mxc_uri,
                         };
-                        env.toggle_reaction(&item, &key, cx);
-                        ui.update(cx, |ui, cx| {
-                            ui.more_open = false;
-                            cx.notify();
-                        });
-                        popover.update(cx, |state, cx| state.dismiss(window, cx));
+                        react(key, window, cx);
                     },
-                )
+                );
+                v_flex().child(quick_row).child(picker)
             }
         };
         bar = bar.child(
@@ -101,8 +126,8 @@ pub fn render(
                 })
                 .trigger(
                     button("more")
-                        .icon(IconName::Plus)
-                        .tooltip(t("timeline.moreReactions")),
+                        .icon(icon("face-slightly-smiling-plus"))
+                        .tooltip(t("timeline.addReaction")),
                 )
                 .content(picks),
         );
@@ -111,7 +136,7 @@ pub fn render(
         let (view, item) = (env.view.clone(), item.clone());
         bar = bar.child(
             button("reply")
-                .icon(IconName::Undo2)
+                .icon(icon("reply"))
                 .tooltip(t("timeline.replyToMessage"))
                 .on_click(move |_, _, cx| {
                     let item = item.clone();
@@ -126,7 +151,7 @@ pub fn render(
         );
         bar = bar.child(
             button("thread")
-                .icon(IconName::GalleryVerticalEnd)
+                .icon(icon("message-circle"))
                 .tooltip(t("timeline.replyInThread"))
                 .on_click(move |_, _, cx| {
                     let root_event_id = root.clone();
@@ -134,9 +159,34 @@ pub fn render(
                 }),
         );
     }
+    if full.edit {
+        let (view, item) = (env.view.clone(), item.clone());
+        bar = bar.child(
+            button("edit")
+                .icon(icon("pen-line"))
+                .tooltip(t("timeline.editMessage"))
+                .on_click(move |_, _, cx| {
+                    let item = item.clone();
+                    view.update(cx, |_, cx| cx.emit(RowEvent::Edit(item)));
+                }),
+        );
+    }
+    if let Some(pinned) = full.pin {
+        let (env, event_id) = (env.clone(), event_id.clone());
+        bar = bar.child(
+            button("pin")
+                .icon(icon(if pinned { "pin-off" } else { "pin" }))
+                .tooltip(t(if pinned {
+                    "timeline.unpinMessage"
+                } else {
+                    "timeline.pinMessage"
+                }))
+                .on_click(move |_, _, cx| env.toggle_pin(&event_id, pinned, cx)),
+        );
+    }
 
     // Whether there is a menu at all is decided now; what is in it, when it opens.
-    if !actions::plan(item, &env.room_id(), env.store.read(cx).state()).is_empty() {
+    if !menu_plan(item, env, cx).is_empty() {
         let (menu_ui, env, item, event_id) =
             (ui.clone(), env.clone(), item.clone(), event_id.clone());
         bar = bar.child(
@@ -144,7 +194,7 @@ pub fn render(
                 .icon(IconName::Ellipsis)
                 .tooltip(t("timeline.messageActions"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                    let plan = actions::plan(&item, &env.room_id(), env.store.read(cx).state());
+                    let plan = menu_plan(&item, &env, cx);
                     build_menu(menu, plan, &env, &item, &event_id)
                 })
                 .on_open_change(move |open, _, cx| {
@@ -154,6 +204,15 @@ pub fn render(
                         cx.notify();
                     });
                 }),
+        );
+    }
+    if full.delete {
+        let (env, event_id) = (env.clone(), event_id.clone());
+        bar = bar.child(
+            button("delete")
+                .icon(icon("trash"))
+                .tooltip(t("timeline.redactMessage"))
+                .on_click(move |_, window, cx| confirm_delete(&env, &event_id, window, cx)),
         );
     }
     bar.into_any_element()

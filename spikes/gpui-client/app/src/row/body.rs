@@ -146,6 +146,32 @@ pub fn sanitize_html(html: &str, reveal_spoilers: bool) -> String {
 
 /// Each `<img>` replaced by its `alt` text when it is a custom emoji, and by
 /// nothing otherwise. The text stays escaped as the sender wrote it.
+/// Links to people and rooms, the way Matrix writes a mention, get a pill
+/// background behind their text.
+pub(crate) fn mention_pills(html: &str, colour: u32) -> String {
+    const OPEN: &str = "<a href=\"https://matrix.to/#/";
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find(OPEN) {
+        let Some(tag_end) = rest[start..].find('>').map(|i| i + start + 1) else {
+            break;
+        };
+        let Some(close) = rest[tag_end..].find("</a>").map(|i| i + tag_end) else {
+            break;
+        };
+        out.push_str(&rest[..tag_end]);
+        out.push_str(&format!("<mark color=\"#{colour:06x}\">"));
+        out.push_str(&rest[tag_end..close]);
+        out.push_str("</mark>");
+        rest = &rest[close..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The address a custom emoji's picture is asked for by in message HTML.
+pub(crate) const EMOJI_SCHEME: &str = "koushi-emoji:";
+
 fn images_as_text(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
@@ -160,7 +186,13 @@ fn images_as_text(html: &str) -> String {
         if lower[start..end].contains("data-mx-emoticon")
             && let Some(alt) = attribute(tag, "alt")
         {
-            out.push_str(alt);
+            match attribute(tag, "src").filter(|src| src.starts_with("mxc://")) {
+                // U+2060 first, or the text view gives the picture its own line.
+                Some(src) => out.push_str(&format!(
+                    "<span>\u{2060}<img src=\"{EMOJI_SCHEME}{src}\" alt=\"{alt}\" width=\"20\" height=\"20\" align=\"middle\"></span>"
+                )),
+                None => out.push_str(alt),
+            }
         }
         at = end;
     }
@@ -195,11 +227,33 @@ pub fn is_emoji_only(text: &str) -> bool {
 
 #[cfg(test)]
 mod image_tests {
-    use super::sanitize_html;
+    use super::{mention_pills, sanitize_html};
 
     #[core::prelude::v1::test]
-    fn custom_emoji_keep_their_shortcode_and_other_images_vanish() {
+    fn custom_emoji_become_inline_pictures_and_other_images_vanish() {
         let html = r#"hi <img data-mx-emoticon src="mxc://x/y" alt=":party:" height="32"> and <img src="https://e.invalid/a.png" alt="tracker">!"#;
-        assert_eq!(sanitize_html(html, true), "hi :party: and !");
+        let out = sanitize_html(html, true);
+        // U+2060 first keeps the picture in the line; the address is private.
+        assert!(
+            out.contains("<span>\u{2060}<img src=\"koushi-emoji:mxc://x/y\""),
+            "{out}"
+        );
+        assert!(!out.contains("e.invalid"), "{out}");
+        let no_source = r#"<img data-mx-emoticon alt=":party:">"#;
+        assert_eq!(sanitize_html(no_source, true), ":party:");
+    }
+
+    #[core::prelude::v1::test]
+    fn mentions_get_a_pill_and_other_links_do_not() {
+        let html = r#"<a href="https://matrix.to/#/@a:x">Ann</a> and <a href="https://e.invalid/">site</a>"#;
+        let out = mention_pills(html, 0x112233);
+        assert!(
+            out.contains(r##"<mark color="#112233">Ann</mark></a>"##),
+            "{out}"
+        );
+        assert!(
+            out.ends_with(r#"<a href="https://e.invalid/">site</a>"#),
+            "{out}"
+        );
     }
 }

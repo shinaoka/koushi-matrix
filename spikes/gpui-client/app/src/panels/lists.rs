@@ -36,9 +36,7 @@ pub struct ThreadsPanel {
 
 impl ThreadsPanel {
     pub fn new(store: Entity<Store>, room_id: String, cx: &mut Context<Self>) -> Self {
-        let scope = ThreadsListScope::Room {
-            room_id: room_id.clone(),
-        };
+        let scope = scope_from_key(&room_id);
         dispatch(&store, cx, "load the threads", |request_id| {
             CoreCommand::App(AppCommand::OpenThreadsList { request_id, scope })
         });
@@ -56,12 +54,26 @@ impl ThreadsPanel {
     }
 
     fn paginate(&self, cx: &mut Context<Self>) {
-        let scope = ThreadsListScope::Room {
-            room_id: self.room_id.clone(),
-        };
+        let scope = scope_from_key(&self.room_id);
         dispatch(&self.store, cx, "load more threads", |request_id| {
             CoreCommand::App(AppCommand::PaginateThreadsList { request_id, scope })
         });
+    }
+}
+
+/// The list's scope from the key `Panel::Threads` carries: `home`,
+/// `space:<id>`, or a room id (as the shipped `threadsListScopeFromKey`).
+pub(crate) fn scope_from_key(key: &str) -> ThreadsListScope {
+    if key == "home" {
+        ThreadsListScope::Home
+    } else if let Some(space_id) = key.strip_prefix("space:") {
+        ThreadsListScope::Space {
+            space_id: space_id.to_owned(),
+        }
+    } else {
+        ThreadsListScope::Room {
+            room_id: key.to_owned(),
+        }
     }
 }
 
@@ -473,5 +485,27 @@ impl Render for SavedPanel {
             );
         }
         view
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn the_key_names_home_a_space_or_a_room() {
+        assert_eq!(scope_from_key("home"), ThreadsListScope::Home);
+        assert_eq!(
+            scope_from_key("space:!s:example.invalid"),
+            ThreadsListScope::Space {
+                space_id: "!s:example.invalid".into()
+            }
+        );
+        assert_eq!(
+            scope_from_key("!r:example.invalid"),
+            ThreadsListScope::Room {
+                room_id: "!r:example.invalid".into()
+            }
+        );
     }
 }

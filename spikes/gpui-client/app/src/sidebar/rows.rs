@@ -152,7 +152,8 @@ pub fn flatten(inputs: &Inputs) -> Vec<Row> {
     } = *inputs;
     let filtering = !filter.trim().is_empty();
     let mut rows = Vec::new();
-    if invites > 0 && !filtering {
+    // Invitations live in the bell's main-pane view, not in the list.
+    if false && invites > 0 && !filtering {
         rows.push(Row::Header(Section::Invitations));
         if !is_collapsed(model, collapsed_locally, Section::Invitations) {
             rows.extend((0..invites).map(Row::Invite));

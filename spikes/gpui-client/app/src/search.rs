@@ -39,6 +39,8 @@ pub struct SearchDialog {
     current_room_only: bool,
     /// The room a search is limited to; the open room when `None`.
     room: Option<String>,
+    /// A space the search is limited to, unless the room or everything is chosen.
+    space: Option<String>,
     selected: usize,
     submitted: bool,
     focus_pending: bool,
@@ -59,7 +61,19 @@ impl SearchDialog {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
+        Self::open_in(store, room_id, None, window, cx)
+    }
+
+    /// The same, limited to `space_id` when no room is named.
+    pub fn open_in(
+        store: Entity<Store>,
+        room_id: Option<String>,
+        space_id: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let view = cx.new(|cx| Self::new(store, room_id, window, cx));
+        view.update(cx, |this, _| this.space = space_id);
         let content = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
@@ -129,6 +143,7 @@ impl SearchDialog {
             input,
             current_room_only: room_id.is_some(),
             room: room_id,
+            space: None,
             selected: 0,
             submitted: false,
             focus_pending: true,
@@ -167,7 +182,10 @@ impl SearchDialog {
             }),
         ) {
             (true, Some(room_id)) => SearchScope::CurrentRoom { room_id },
-            _ => SearchScope::AllRooms,
+            _ => match self.space.clone() {
+                Some(space_id) => SearchScope::CurrentSpace { space_id },
+                None => SearchScope::AllRooms,
+            },
         };
         self.submitted = true;
         dispatch(&self.store, cx, "search", |request_id| {
@@ -498,9 +516,10 @@ impl Render for SearchDialog {
                                 .ghost()
                                 .xsmall()
                                 .label(t("search.scopeAll"))
-                                .selected(!self.current_room_only)
+                                .selected(!self.current_room_only && self.space.is_none())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.current_room_only = false;
+                                    this.space = None;
                                     this.run_query(cx);
                                     cx.notify();
                                 })),
@@ -513,6 +532,7 @@ impl Render for SearchDialog {
                                 .selected(self.current_room_only)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.current_room_only = true;
+                                    this.space = None;
                                     this.run_query(cx);
                                     cx.notify();
                                 })),

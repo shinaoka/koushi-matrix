@@ -26,26 +26,29 @@ use koushi_gpui_bridge::{
         RoomCommand, SyncCommand,
     },
     state::{
-        AppState, EventNavigationSource, RoomListItem, RoomListSort, SIDEBAR_HOME_SCOPE_KEY,
-        SessionState, SettingsPatch, SidebarModel, SidebarSectionBound, SidebarSectionKind,
-        SidebarSectionPatch, SpaceChildMembership, SyncState, compose_sidebar_for_state,
+        AppState, DisplayDensity, EventNavigationSource, RoomListItem, RoomListSort,
+        SIDEBAR_HOME_SCOPE_KEY, SettingsPatch, SidebarModel, SidebarSectionBound,
+        SidebarSectionKind, SidebarSectionPatch, SpaceChildMembership, SyncState,
+        compose_sidebar_for_state,
     },
 };
 
 use crate::{
+    access::Access,
     avatar,
     i18n::{t, tf},
-    panels::{self, Panel},
     room_dialogs,
     search::{SearchDialog, SearchEvent},
-    settings,
     store::Store,
-    ui,
+    theme, ui,
 };
 
+mod header;
 mod invite;
 mod menu;
 mod rows;
+
+pub(crate) use header::tip as header_tip;
 
 pub use menu::room_link;
 use menu::{RoomMenu, room_menu};
@@ -55,6 +58,10 @@ use rows::{Inputs, Key, Row, Section};
 /// dialogs itself and routes their results.
 pub enum SidebarEvent {
     OpenRoom(String),
+    /// The activity button: the window shows it in its main pane.
+    OpenActivity,
+    OpenInvites,
+    OpenExplore,
     OpenSearch,
     OpenSettings,
 }
@@ -98,6 +105,42 @@ struct Frame {
     model: SidebarModel,
     rows: Vec<Row>,
     keys: Vec<Option<Key>>,
+    density: Density,
+}
+
+/// Row sizes of the display density, from `styles.css`: font, row, picture.
+#[derive(Clone, Copy)]
+pub(crate) struct Density {
+    font: f32,
+    row: f32,
+    avatar: f32,
+}
+
+impl Density {
+    fn of(density: DisplayDensity) -> Self {
+        match density {
+            DisplayDensity::Compact => Self {
+                font: 12.,
+                row: 32.,
+                avatar: 20.,
+            },
+            DisplayDensity::Default => Self {
+                font: 13.,
+                row: 34.,
+                avatar: 22.,
+            },
+            DisplayDensity::Comfortable => Self {
+                font: 16.,
+                row: 39.,
+                avatar: 26.,
+            },
+        }
+    }
+}
+
+/// `px` pixels at the default text size; they grow with the zoom.
+pub(crate) fn r(px: f32) -> Rems {
+    rems(px / 16.)
 }
 
 pub struct Sidebar {
@@ -121,27 +164,31 @@ pub struct Sidebar {
     scroll: VirtualListScrollHandle,
     frame: Rc<Frame>,
     search_subscription: Option<Subscription>,
+    /// Whether the window's main pane shows the activity list.
+    activity_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
-fn row_height(row: &Row, model: &SidebarModel) -> Rems {
-    rems(match row {
-        Row::Header(_) => 1.875,
-        Row::Invite(_) => 2.75,
+fn row_height(row: &Row, model: &SidebarModel, density: Density) -> Rems {
+    // A suggested room carries a second line.
+    let room = r(density.row + 2.);
+    match row {
+        Row::Header(_) => r(44.),
+        Row::Invite(_) => rems(2.75),
         // A suggested room carries a second line.
         Row::Room { section, index }
             if rows::items(model, *section)
                 .get(*index)
                 .is_some_and(|room| *section == Section::NotJoined && room.suggested) =>
         {
-            2.75
+            rems(2.75)
         }
-        Row::Room { .. } => 2.0,
-        Row::More(_) => 1.5,
-        Row::NoMatches => 2.5,
-    })
+        Row::Room { .. } => room,
+        Row::More(_) => rems(1.75),
+        Row::NoMatches => rems(2.5),
+    }
 }
 
 impl Sidebar {
@@ -177,8 +224,10 @@ impl Sidebar {
                 model,
                 rows: Vec::new(),
                 keys: Vec::new(),
+                density: Density::of(DisplayDensity::Default),
             }),
             search_subscription: None,
+            activity_open: false,
             _subscriptions: vec![observe, typing],
         }
     }
@@ -188,12 +237,29 @@ impl Sidebar {
         &self.focus
     }
 
+    pub fn set_activity_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.activity_open != open {
+            self.activity_open = open;
+            cx.notify();
+        }
+    }
+
     pub fn focus_list(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
     }
 
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_search_in(None, window, cx);
+        self.open_search_in(None, None, window, cx);
+    }
+
+    /// The same, limited to the selected space.
+    pub fn open_search_in_space(
+        &mut self,
+        space_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_search_in(None, Some(space_id), window, cx);
     }
 
     /// The same, with the search limited to one room.
@@ -203,16 +269,17 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_search_in(Some(room_id), window, cx);
+        self.open_search_in(Some(room_id), None, window, cx);
     }
 
     fn open_search_in(
         &mut self,
         room_id: Option<String>,
+        space_id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dialog = SearchDialog::open(self.store.clone(), room_id, window, cx);
+        let dialog = SearchDialog::open_in(self.store.clone(), room_id, space_id, window, cx);
         self.search_subscription = Some(cx.subscribe(&dialog, |this, _, event, cx| match event {
             SearchEvent::OpenRoom(room_id) => cx.emit(SidebarEvent::OpenRoom(room_id.clone())),
             SearchEvent::OpenEvent { room_id, event_id } => {
@@ -391,132 +458,6 @@ impl Sidebar {
         });
     }
 
-    fn header(&self, state: &AppState, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = account_name(state);
-        let store = self.store.clone();
-        let add_store = self.store.clone();
-        h_flex()
-            .h(rems(3.0))
-            .flex_none()
-            .w_full()
-            .px_2()
-            .gap_1()
-            .items_center()
-            .child(
-                div().flex_1().min_w_0().child(
-                    Button::new("account-menu")
-                        .ghost()
-                        .w_full()
-                        .justify_start()
-                        .child(avatar::avatar(
-                            &self.store,
-                            state.profile.own.avatar.as_ref(),
-                            &name,
-                            &account_id(state),
-                            24.,
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_left()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(name),
-                        )
-                        .dropdown_menu(move |menu, _, _| {
-                            let settings_store = store.clone();
-                            let sign_out_store = store.clone();
-                            menu.item(PopupMenuItem::new(t("menu.appSettings")).on_click(
-                                move |_, window, cx| {
-                                    settings::SettingsDialog::open(
-                                        settings_store.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            ))
-                            .separator()
-                            .item(
-                                PopupMenuItem::new(t("menu.signOut")).on_click(
-                                    move |_, window, cx| {
-                                        settings::confirm_sign_out(
-                                            sign_out_store.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                ),
-                            )
-                        }),
-                ),
-            )
-            .child(
-                Button::new("search")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Search)
-                    .tooltip(t("workspace.search"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx))),
-            )
-            .child(
-                Button::new("add")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Plus)
-                    .tooltip(t("action.add"))
-                    .dropdown_menu(move |menu, _, _| {
-                        let (a, b, c, d, e) = (
-                            add_store.clone(),
-                            add_store.clone(),
-                            add_store.clone(),
-                            add_store.clone(),
-                            add_store.clone(),
-                        );
-                        menu.item(PopupMenuItem::new(t("dialog.createRoomTitle")).on_click(
-                            move |_, window, cx| {
-                                room_dialogs::open_create_room(a.clone(), window, cx)
-                            },
-                        ))
-                        .item(PopupMenuItem::new(t("workspace.newDm")).on_click(
-                            move |_, window, cx| room_dialogs::open_start_dm(b.clone(), window, cx),
-                        ))
-                        .item(
-                            PopupMenuItem::new(t("directory.joinSectionTitle")).on_click(
-                                move |_, window, cx| {
-                                    crate::explore::open_join(c.clone(), window, cx)
-                                },
-                            ),
-                        )
-                        .separator()
-                        .item(PopupMenuItem::new(t("workspace.explore")).on_click(
-                            move |_, window, cx| crate::explore::open(d.clone(), window, cx),
-                        ))
-                        .item(PopupMenuItem::new(t("workspace.createSpace")).on_click(
-                            move |_, window, cx| crate::spaces::open_create(e.clone(), window, cx),
-                        ))
-                        .separator()
-                        .item(
-                            PopupMenuItem::new(t("workspace.activity"))
-                                .on_click(move |_, _, cx| panels::open(Panel::Activity, cx)),
-                        )
-                        .item(
-                            PopupMenuItem::new(t("savedMessages.title"))
-                                .on_click(move |_, _, cx| panels::open(Panel::Saved, cx)),
-                        )
-                        .item(
-                            PopupMenuItem::new(t("scheduled.title"))
-                                .on_click(move |_, _, cx| panels::open(Panel::ScheduledSends, cx)),
-                        )
-                    }),
-            )
-    }
-
-    fn space_switcher(&self, model: &SidebarModel, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::spaces::rail(&self.store, model, cx)
-    }
-
     fn section_header(
         &self,
         section: Section,
@@ -527,10 +468,10 @@ impl Sidebar {
         let collapsed = rows::is_collapsed(model, &self.collapsed_locally, section);
         let cursor = self.cursor_on(&Key::Header(section), cx);
         // A collapsed section keeps Core's unread count on its header.
-        let (unread, highlight) = match section {
-            Section::Rooms => (model.space_unread_count, model.space_highlight_count),
-            Section::People => (model.dm_unread_count, model.dm_highlight_count),
-            _ => (0, 0),
+        let unread = match section {
+            Section::Rooms => model.space_unread_count,
+            Section::People => model.dm_unread_count,
+            _ => 0,
         };
         let title = t(section.title_id());
         let sort = match section {
@@ -541,14 +482,15 @@ impl Sidebar {
         let model_for_click = model.clone();
         let weak = cx.entity().downgrade();
         let sort_model = model.clone();
+        let add = self.section_add(section, model, cx);
         h_flex()
             .id(SharedString::from(format!("section-{}", section.id())))
             .flex_none()
             .w_full()
-            .h(rems(1.875))
-            .px_2()
-            .pt_1()
-            .gap_1()
+            .h(r(44.))
+            .px(r(8.))
+            .pt(r(12.))
+            .gap(r(8.))
             .items_center()
             .child(
                 h_flex()
@@ -562,8 +504,7 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .px_1()
-                    .gap_1()
+                    .gap(r(5.))
                     .items_center()
                     .rounded_md()
                     .border_1()
@@ -572,22 +513,22 @@ impl Sidebar {
                     } else {
                         gpui_kit::transparent_black()
                     })
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(r(13.))
+                    .font_weight(FontWeight::BOLD)
                     .text_color(cx.theme().muted_foreground)
                     .cursor_pointer()
                     .hover(|this| this.text_color(cx.theme().foreground))
+                    .child(div().min_w_0().truncate().child(title.clone()))
                     .child(
                         Icon::new(if collapsed {
                             IconName::ChevronRight
                         } else {
                             IconName::ChevronDown
                         })
-                        .size_3(),
+                        .size_4(),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(title.clone()))
                     .when(collapsed && unread > 0, |this| {
-                        this.child(count_pill(unread, highlight > 0, false, cx))
+                        this.child(count_pill(unread, theme::tokens(cx), false, cx))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.focus, cx);
@@ -595,6 +536,8 @@ impl Sidebar {
                         this.toggle_section(section, &model_for_click, cx)
                     })),
             )
+            .child(div().flex_1())
+            .children(add)
             .when_some(sort, move |this, selected| {
                 let section_title = title.clone();
                 this.child(
@@ -635,6 +578,70 @@ impl Sidebar {
                         }),
                 )
             })
+    }
+
+    /// The "+" of Rooms and DMs; in a space, Rooms can also add an existing room.
+    fn section_add(
+        &self,
+        section: Section,
+        model: &SidebarModel,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let store = self.store.clone();
+        let button = |id: &'static str, label: SharedString| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(IconName::Plus)
+                .tooltip(label)
+        };
+        match section {
+            Section::People => Some(
+                button("add-dm", t("workspace.newDm"))
+                    .on_click(move |_, window, cx| {
+                        room_dialogs::open_start_dm(store.clone(), window, cx)
+                    })
+                    .into_any_element(),
+            ),
+            Section::Rooms => {
+                let space = model.active_space_id.clone();
+                let label = t("action.createRoom");
+                Some(match space {
+                    Some(space_id) => button("add-room", label)
+                        .dropdown_menu(move |menu, _, _| {
+                            let (create, add) = (store.clone(), store.clone());
+                            let space_id = space_id.clone();
+                            menu.item(PopupMenuItem::new(t("dialog.createRoomTitle")).on_click(
+                                move |_, window, cx| {
+                                    room_dialogs::open_create_room(create.clone(), window, cx)
+                                },
+                            ))
+                            .item(
+                                PopupMenuItem::new(t("spaceAddRooms.action")).on_click(
+                                    move |_, window, cx| {
+                                        crate::spaces::open_add_existing(
+                                            add.clone(),
+                                            space_id.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                ),
+                            )
+                        })
+                        .into_any_element(),
+                    None => button("add-room", label)
+                        .on_click(move |_, window, cx| {
+                            room_dialogs::open_create_room(store.clone(), window, cx)
+                        })
+                        .into_any_element(),
+                })
+            }
+            _ => {
+                let _ = cx;
+                None
+            }
+        }
     }
 
     fn show_more(
@@ -792,14 +799,18 @@ impl Sidebar {
         section: Section,
         room: &RoomListItem,
         state: &AppState,
+        density: Density,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected = state.navigation.active_room_id.as_deref() == Some(room.room_id.as_str());
+        let tokens = theme::tokens(cx);
+        let low_priority = room.is_muted || room.tags.low_priority.is_some();
+        let access = Access::of_room(room, section == Section::People);
         let not_joined = section == Section::NotJoined;
         let unread = !room.is_muted && (room.display_count > 0 || room.has_unread_content);
         let mention = room.has_unread_mention || room.highlight_count > 0;
         let id = room.room_id.clone();
-        let (fg, muted_fg) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let muted_fg = cx.theme().muted_foreground;
         let cursor = self.cursor_on(&Key::Room(room.room_id.clone()), cx);
         let summary = state.rooms.iter().find(|r| r.room_id == room.room_id);
         let info = RoomMenu {
@@ -858,24 +869,48 @@ impl Sidebar {
         .role(Role::Button)
         .aria_label(room.display_name.clone())
         .aria_selected(selected)
-        .h(rems(if suggested { 2.75 } else { 2.0 }))
+        .relative()
+        .h(if suggested {
+            rems(2.75)
+        } else {
+            r(density.row)
+        })
+        .min_h(r(density.row))
+        .pl(r(11.))
+        .pr(r(8.))
+        .gap(r(8.))
+        .rounded(px(6.))
         .border_1()
         .border_color(if cursor {
             cx.theme().ring
         } else {
             gpui_kit::transparent_black()
         })
-        .text_color(if room.is_muted || not_joined {
-            muted_fg
+        .text_size(r(density.font))
+        .text_color(if selected {
+            cx.theme().primary
         } else {
-            fg
+            muted_fg
+        })
+        // The blue bar of the open room.
+        .when(selected, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(3.))
+                    .rounded_l(px(6.))
+                    .bg(cx.theme().primary),
+            )
         })
         .child(avatar::avatar(
             &self.store,
             room.avatar.as_ref(),
             &room.display_name,
             &avatar::room_seed(self.store.read(cx).state(), &room.room_id),
-            22.,
+            density.avatar,
             cx,
         ))
         .child(
@@ -883,10 +918,36 @@ impl Sidebar {
                 .flex_1()
                 .min_w_0()
                 .child(
-                    div()
-                        .truncate()
-                        .when(unread, |this| this.font_weight(FontWeight::BOLD))
-                        .child(room.display_name.clone()),
+                    h_flex()
+                        .min_w_0()
+                        .gap(r(6.))
+                        .items_center()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .when(unread, |this| this.font_weight(FontWeight::BOLD))
+                                .child(room.display_name.clone()),
+                        )
+                        // One compact glyph after the name; none for a DM.
+                        .when(section != Section::People, |this| {
+                            let (label, description) =
+                                (access.label.clone(), access.description.clone());
+                            this.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "access-{}-{}",
+                                        section.id(),
+                                        room.room_id
+                                    )))
+                                    .flex_none()
+                                    .text_color(muted_fg)
+                                    .tooltip(header::tip(SharedString::from(format!(
+                                        "{label}: {description}"
+                                    ))))
+                                    .child(access.icon().size(px(13.))),
+                            )
+                        }),
                 )
                 .when(suggested, |this| {
                     this.child(
@@ -899,7 +960,7 @@ impl Sidebar {
                 }),
         )
         .when(room.display_count > 0 && !not_joined, |this| {
-            this.child(count_pill(room.display_count, mention, room.is_muted, cx))
+            this.child(count_pill(room.display_count, tokens, low_priority, cx))
         })
         .when(room.display_count == 0 && unread && !not_joined, |this| {
             this.child(
@@ -936,7 +997,7 @@ impl Sidebar {
         div()
             .w_full()
             .min_w_0()
-            .px_1()
+            .px(r(10.))
             .overflow_hidden()
             .child(self.row_content(frame, at, cx))
             .into_any_element()
@@ -954,7 +1015,7 @@ impl Sidebar {
             },
             Row::Room { section, index } => match rows::items(&frame.model, *section).get(*index) {
                 Some(room) => self
-                    .room_row(*section, room, &frame.state, cx)
+                    .room_row(*section, room, &frame.state, frame.density, cx)
                     .into_any_element(),
                 None => div().into_any_element(),
             },
@@ -1033,58 +1094,32 @@ fn core_kind(section: Section) -> Option<SidebarSectionKind> {
     }
 }
 
-fn account_id(state: &AppState) -> String {
-    state
-        .session
-        .account_info()
-        .map(|info| info.user_id.clone())
-        .unwrap_or_default()
-}
-
-fn account_name(state: &AppState) -> String {
-    if let Some(name) = state
-        .profile
-        .own
-        .display_name
-        .as_deref()
-        .filter(|name| !name.is_empty())
-    {
-        return name.to_owned();
-    }
-    match &state.session {
-        SessionState::Ready(info) | SessionState::Locked(info) => info
-            .user_id
-            .trim_start_matches('@')
-            .split(':')
-            .next()
-            .unwrap_or_default()
-            .to_owned(),
-        _ => String::new(),
-    }
-}
-
-pub(crate) fn count_pill(count: u64, mention: bool, muted: bool, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    let (bg, fg) = if mention {
-        (theme.danger, theme.danger_foreground)
-    } else if muted {
-        (theme.muted, theme.muted_foreground)
+/// The red count of a room; a low-priority room's is neutral.
+pub(crate) fn count_pill(
+    count: u64,
+    tokens: &theme::Tokens,
+    muted: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let bg = if muted {
+        cx.theme().muted_foreground
     } else {
-        (theme.primary, theme.primary_foreground)
+        rgb(tokens.mention).into()
     };
     div()
         .flex_none()
-        .h(rems(1.125))
-        .min_w(rems(1.125))
-        .px_1()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px(px(5.))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
         .bg(bg)
-        .text_color(fg)
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(white())
+        .text_size(px(11.))
+        .line_height(relative(1.))
+        .font_weight(FontWeight::BOLD)
         .child(if count > 99 {
             "99+".to_owned()
         } else {
@@ -1192,9 +1227,10 @@ impl Render for Sidebar {
             .map(|row| rows::key_of(row, &model, &invite_ids))
             .collect();
         let rem = window.rem_size();
+        let density = Density::of(state.settings.values.appearance.density);
         let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
             rows.iter()
-                .map(|row| size(px(1.), row_height(row, &model).to_pixels(rem)))
+                .map(|row| size(px(1.), row_height(row, &model, density).to_pixels(rem)))
                 .collect(),
         );
         self.frame = Rc::new(Frame {
@@ -1202,6 +1238,7 @@ impl Render for Sidebar {
             model: model.clone(),
             rows,
             keys,
+            density,
         });
         let status = self.list_status(&state, cx);
         let muted = cx.theme().muted_foreground;
@@ -1210,20 +1247,30 @@ impl Render for Sidebar {
             .size_full()
             .min_w_0()
             .overflow_hidden()
-            .child(self.header(&state, cx))
-            .when(!model.space_rail.is_empty(), |this| {
-                this.child(self.space_switcher(&model, cx))
-            })
+            .child(self.header(&state, &model, cx))
             .child(
-                div().flex_none().w_full().px_2().pb_2().child(
-                    Input::new(&self.filter)
-                        .small()
-                        .prefix(Icon::new(IconName::Search).small())
-                        .cleanable(true),
-                ),
+                div()
+                    .flex_none()
+                    .w_full()
+                    .px(r(10.))
+                    .pt(r(10.))
+                    .pb(r(6.))
+                    .child(
+                        Input::new(&self.filter)
+                            .small()
+                            .prefix(Icon::new(IconName::Search).small())
+                            .cleanable(true),
+                    ),
             )
             .when_some(status, |this, text| {
-                this.child(div().px_3().pb_1().text_xs().text_color(muted).child(text))
+                this.child(
+                    div()
+                        .px(r(14.))
+                        .pb_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(text),
+                )
             })
             .child(
                 div()

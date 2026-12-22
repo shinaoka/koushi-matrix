@@ -4,8 +4,10 @@
 //! product semantics: every decision stays in `koushi-state`/`koushi-core`.
 
 pub mod accounts;
+pub mod documents;
 pub mod drafts;
 pub mod keys;
+pub mod rooms;
 pub mod timeline;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};

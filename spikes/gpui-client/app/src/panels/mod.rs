@@ -7,28 +7,63 @@
 
 use gpui_kit::*;
 
-mod activity;
+pub mod activity;
+pub mod document;
 mod files;
 mod lists;
 mod member;
 mod people;
 mod room_info;
+pub mod saved;
 mod scheduled;
 pub(crate) mod ui;
 
-use crate::{i18n::t, shortcuts::Target, store::Store};
+use crate::{
+    i18n::{t, tf},
+    shortcuts::Target,
+    store::Store,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Panel {
-    RoomInfo { room_id: String },
-    People { room_id: String },
-    Member { room_id: String, user_id: String },
-    Pinned { room_id: String },
-    Files { room_id: String },
-    Threads { room_id: String },
+    RoomInfo {
+        room_id: String,
+    },
+    People {
+        room_id: String,
+    },
+    Member {
+        room_id: String,
+        user_id: String,
+    },
+    Pinned {
+        room_id: String,
+    },
+    Files {
+        room_id: String,
+    },
+    Threads {
+        room_id: String,
+    },
     Activity,
     Saved,
     ScheduledSends,
+    /// A `.md` attachment shown as a document.
+    Document {
+        room_id: String,
+        event_id: String,
+        filename: String,
+        thread_root_event_id: Option<String>,
+    },
+    /// Two versions of a `.md` attachment compared.
+    DocumentDiff {
+        room_id: String,
+        filename: String,
+        previous_event_id: String,
+        previous_version: u32,
+        current_event_id: String,
+        current_version: u32,
+    },
 }
 
 impl Panel {
@@ -40,7 +75,12 @@ impl Panel {
             | Panel::Member { room_id, .. }
             | Panel::Pinned { room_id }
             | Panel::Files { room_id }
-            | Panel::Threads { room_id } => Some(room_id),
+            | Panel::Document { room_id, .. }
+            | Panel::DocumentDiff { room_id, .. } => Some(room_id),
+            // The key of the threads list may name Home or a space instead.
+            Panel::Threads { room_id } => {
+                (!(room_id == "home" || room_id.starts_with("space:"))).then_some(room_id.as_str())
+            }
             Panel::Activity | Panel::Saved | Panel::ScheduledSends => None,
         }
     }
@@ -56,6 +96,13 @@ impl Panel {
             Panel::Activity => t("workspace.activity"),
             Panel::Saved => t("savedMessages.title"),
             Panel::ScheduledSends => t("scheduled.title"),
+            Panel::Document { filename, .. } => filename.clone().into(),
+            Panel::DocumentDiff {
+                previous_version, ..
+            } => tf(
+                "timeline.mediaDocumentDiffWithPrevious",
+                &[("version", &previous_version.to_string())],
+            ),
         }
     }
 
@@ -64,6 +111,25 @@ impl Panel {
             Panel::RoomInfo { room_id } => cx
                 .new(|cx| room_info::RoomInfoPanel::new(store, room_id.clone(), window, cx))
                 .into(),
+            Panel::People { room_id }
+                if store
+                    .read(cx)
+                    .state()
+                    .spaces
+                    .iter()
+                    .any(|space| space.space_id == *room_id) =>
+            {
+                cx.new(|cx| {
+                    crate::space_members::SpaceMembers::new(
+                        store,
+                        room_id.clone(),
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+                .into()
+            }
             Panel::People { room_id } => cx
                 .new(|cx| people::PeoplePanel::new(store, room_id.clone(), window, cx))
                 .into(),
@@ -81,10 +147,49 @@ impl Panel {
             Panel::Threads { room_id } => cx
                 .new(|cx| lists::ThreadsPanel::new(store, room_id.clone(), cx))
                 .into(),
-            Panel::Activity => cx.new(|cx| activity::ActivityPanel::new(store, cx)).into(),
-            Panel::Saved => cx.new(|cx| lists::SavedPanel::new(store, cx)).into(),
+            Panel::Activity => cx
+                .new(|cx| activity::ActivityView::new(store, window, cx))
+                .into(),
+            Panel::Saved => cx.new(|cx| saved::SavedView::new(store, window, cx)).into(),
             Panel::ScheduledSends => cx
                 .new(|cx| scheduled::ScheduledPanel::new(store, cx))
+                .into(),
+            Panel::Document {
+                room_id,
+                event_id,
+                filename,
+                thread_root_event_id,
+            } => cx
+                .new(|cx| {
+                    document::DocumentPanel::new(
+                        store,
+                        room_id.clone(),
+                        event_id.clone(),
+                        filename.clone(),
+                        thread_root_event_id.clone(),
+                        cx,
+                    )
+                })
+                .into(),
+            Panel::DocumentDiff {
+                room_id,
+                previous_event_id,
+                previous_version,
+                current_event_id,
+                current_version,
+                ..
+            } => cx
+                .new(|cx| {
+                    document::DocumentDiffPanel::new(
+                        store,
+                        room_id.clone(),
+                        previous_event_id.clone(),
+                        *previous_version,
+                        current_event_id.clone(),
+                        *current_version,
+                        cx,
+                    )
+                })
                 .into(),
         }
     }

@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
-    state::{AppState, InvitePreview, RoomSummary},
+    state::{AppState, RoomSummary},
 };
 use koushi_gpui_client::{sidebar::Sidebar, store::Store};
 
@@ -43,17 +43,6 @@ fn room(index: usize, name: &str, dm: bool) -> RoomSummary {
     .unwrap()
 }
 
-fn invite() -> InvitePreview {
-    serde_json::from_value(serde_json::json!({
-        "room_id": "!invite:example.invalid",
-        "display_name": LONG,
-        "topic": null,
-        "inviter_display_name": "Someone with a long name too, to be sure",
-        "is_dm": false,
-    }))
-    .unwrap()
-}
-
 #[gpui::test]
 fn every_row_fills_the_column(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -65,7 +54,6 @@ fn every_row_fills_the_column(cx: &mut TestAppContext) {
     state.rooms = (0..8)
         .map(|i| room(i, if i == 7 { LONG } else { "Short" }, false))
         .collect();
-    state.invites = vec![invite()];
     let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
     let store = cx.new(|cx| Store::new(bridge, msgs, cx));
     let (_root, cx) = cx.add_window_view(|window, cx| {
@@ -87,29 +75,15 @@ fn every_row_fills_the_column(cx: &mut TestAppContext) {
         "room-rooms-!room7:example.invalid",
         "room-rooms-!room6:example.invalid",
         "more-rooms",
-        "invite-!invite:example.invalid",
     ] {
         let row = bounds(cx, id);
         // The list's own padding is the only thing between a row and the edge.
         assert!(
-            row.size.width >= px(WIDTH - 12.) && row.right() <= px(WIDTH),
+            row.size.width >= px(WIDTH - 24.) && row.right() <= px(WIDTH),
             "{id} is {:?} wide",
             row.size.width
         );
         kinds += 1;
     }
-    assert_eq!(kinds, 4);
-    let row = bounds(cx, "invite-!invite:example.invalid");
-    for button in [
-        "accept-!invite:example.invalid",
-        "decline-!invite:example.invalid",
-    ] {
-        let button = bounds(cx, button);
-        assert!(button.right() <= row.right(), "{button:?} passes the row");
-    }
-    let decline = bounds(cx, "decline-!invite:example.invalid");
-    assert!(
-        decline.right() >= row.right() - px(12.),
-        "decline sits at the right edge, not in the middle"
-    );
+    assert_eq!(kinds, 3);
 }

@@ -4,11 +4,23 @@
 
 mod account;
 mod appearance;
+mod delivery;
 mod encryption;
+mod gif;
+mod help;
+mod history;
+mod history_export;
+mod homeserver;
+mod image_packs;
 mod keyboard;
 mod language;
 mod notifications;
+mod preferences;
+mod privacy;
+mod search;
 mod sessions;
+pub use help::open_help;
+pub use history_export::{Target as HistoryExportTarget, open_history_export};
 pub mod ui;
 pub(crate) mod uia;
 
@@ -19,7 +31,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use koushi_gpui_bridge::state::{SessionState, ThemePreference};
+use koushi_gpui_bridge::state::{FontPreference, SessionState, ThemePreference};
 
 use crate::{
     i18n::{t, tf},
@@ -51,6 +63,34 @@ fn zoom_state(cx: &mut App) -> &mut Zoom {
         cx.set_global(zoom);
     }
     cx.global_mut::<Zoom>()
+}
+
+/// The interface face the theme had at the start, for "System".
+struct BaseFont(SharedString);
+
+impl Global for BaseFont {}
+
+/// The UI font the window follows. "Inter" is used only when it is installed;
+/// the client does not bundle it, so otherwise the platform face stays.
+pub fn apply_typography(font: &FontPreference, cx: &mut App) {
+    if !cx.has_global::<BaseFont>() {
+        let base = BaseFont(cx.theme().font_family.clone());
+        cx.set_global(base);
+    }
+    let base = cx.global::<BaseFont>().0.clone();
+    let family = match font {
+        FontPreference::System => base,
+        FontPreference::Inter => {
+            let installed = cx
+                .text_system()
+                .all_font_names()
+                .iter()
+                .any(|name| name == "Inter");
+            if installed { "Inter".into() } else { base }
+        }
+    };
+    Theme::update(cx, |theme| theme.font_family = family);
+    cx.refresh_windows();
 }
 
 /// Sets the text size of the whole window through the theme.
@@ -124,37 +164,73 @@ pub fn confirm_sign_out(store: Entity<Store>, window: &mut Window, cx: &mut App)
     });
 }
 
+/// The two dialogs of the shipped client: what belongs to this account, and
+/// what belongs to this app on this device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scope {
+    Account,
+    App,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Page {
     Account,
     Sessions,
-    Encryption,
-    Notifications,
     Appearance,
-    Language,
+    Notifications,
+    Preferences,
     Keyboard,
+    Privacy,
+    Encryption,
+    Search,
+    Help,
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [
+    /// In the order of the shipped navigation.
+    pub const ALL: [Page; 10] = [
         Page::Account,
         Page::Sessions,
-        Page::Encryption,
-        Page::Notifications,
         Page::Appearance,
-        Page::Language,
+        Page::Notifications,
+        Page::Preferences,
         Page::Keyboard,
+        Page::Privacy,
+        Page::Encryption,
+        Page::Search,
+        Page::Help,
     ];
+
+    pub fn in_scope(self, scope: Scope) -> bool {
+        match scope {
+            Scope::App => matches!(
+                self,
+                Page::Appearance | Page::Preferences | Page::Keyboard | Page::Search | Page::Help
+            ),
+            Scope::Account => matches!(
+                self,
+                Page::Account
+                    | Page::Sessions
+                    | Page::Notifications
+                    | Page::Privacy
+                    | Page::Encryption
+                    | Page::Search
+            ),
+        }
+    }
 
     fn title(self) -> SharedString {
         t(match self {
             Page::Account => "settings.categoryAccount",
             Page::Sessions => "settings.categorySessions",
-            Page::Encryption => "trust.encryption",
-            Page::Notifications => "settings.notifications",
             Page::Appearance => "settings.appearance",
-            Page::Language => "settings.language",
+            Page::Notifications => "settings.notifications",
+            Page::Preferences => "settings.categoryPreferences",
             Page::Keyboard => "settings.keyboard",
+            Page::Privacy => "settings.securityPrivacy",
+            Page::Encryption => "trust.encryption",
+            Page::Search => "settings.searchHistory",
+            Page::Help => "settings.categoryHelp",
         })
     }
 
@@ -162,11 +238,14 @@ impl Page {
         match self {
             Page::Account => "settings-account",
             Page::Sessions => "settings-sessions",
-            Page::Encryption => "settings-encryption",
-            Page::Notifications => "settings-notifications",
             Page::Appearance => "settings-appearance",
-            Page::Language => "settings-language",
+            Page::Notifications => "settings-notifications",
+            Page::Preferences => "settings-preferences",
             Page::Keyboard => "settings-keyboard",
+            Page::Privacy => "settings-privacy",
+            Page::Encryption => "settings-encryption",
+            Page::Search => "settings-search",
+            Page::Help => "settings-help",
         }
     }
 }
@@ -180,14 +259,19 @@ fn side_by_side(window_width: f32) -> bool {
 }
 
 pub struct SettingsDialog {
+    scope: Scope,
     page: Page,
     account: Entity<account::AccountPage>,
     sessions: Entity<sessions::SessionsPage>,
     encryption: Entity<encryption::EncryptionPage>,
     notifications: Entity<notifications::NotificationsPage>,
     appearance: Entity<appearance::AppearancePage>,
-    language: Entity<language::LanguagePage>,
+    preferences: Entity<preferences::PreferencesPage>,
     keyboard: Entity<keyboard::KeyboardPage>,
+    help: Entity<help::HelpPage>,
+    privacy: Entity<privacy::PrivacyPage>,
+    search_account: Entity<search::SearchPage>,
+    search_app: Entity<search::SearchPage>,
 }
 
 impl SettingsDialog {
@@ -202,16 +286,27 @@ impl SettingsDialog {
         cx: &mut App,
     ) -> Entity<Self> {
         sessions::refresh(&store, cx);
+        let scope = if page.in_scope(Scope::Account) {
+            Scope::Account
+        } else {
+            Scope::App
+        };
         let view = cx.new(|cx| {
             let mut this = Self::new(store, window, cx);
+            this.scope = scope;
             this.page = page;
             this
         });
+        view.update(cx, |this, cx| this.on_page_shown(cx));
         let content = view.clone();
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let width = (f32::from(window.viewport_size().width) - 48.).clamp(300., 800.);
+            let title = match content.read(cx).scope {
+                Scope::Account => "settings.accountSettings",
+                Scope::App => "settings.appSettings",
+            };
             dialog
-                .title(t("settings.accountSettings"))
+                .title(t(title))
                 .w(px(width))
                 .on_ok(|_, _, _| false)
                 .child(content.clone())
@@ -221,14 +316,42 @@ impl SettingsDialog {
 
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            scope: Scope::Account,
             page: Page::Account,
             account: cx.new(|cx| account::AccountPage::new(store.clone(), window, cx)),
             sessions: cx.new(|cx| sessions::SessionsPage::new(store.clone(), window, cx)),
             encryption: cx.new(|cx| encryption::EncryptionPage::new(store.clone(), window, cx)),
-            notifications: cx.new(|cx| notifications::NotificationsPage::new(store.clone(), cx)),
+            notifications: cx
+                .new(|cx| notifications::NotificationsPage::new(store.clone(), window, cx)),
             appearance: cx.new(|cx| appearance::AppearancePage::new(store.clone(), window, cx)),
-            language: cx.new(|cx| language::LanguagePage::new(store.clone(), window, cx)),
-            keyboard: cx.new(|cx| keyboard::KeyboardPage::new(store, cx)),
+            preferences: cx.new(|cx| preferences::PreferencesPage::new(store.clone(), window, cx)),
+            keyboard: cx.new(|cx| keyboard::KeyboardPage::new(store.clone(), cx)),
+            help: cx.new(|_| help::HelpPage),
+            privacy: cx.new(|cx| privacy::PrivacyPage::new(store.clone(), cx)),
+            search_account: cx.new(|cx| search::SearchPage::new(store.clone(), Scope::Account, cx)),
+            search_app: cx.new(|cx| search::SearchPage::new(store, Scope::App, cx)),
+        }
+    }
+
+    fn on_page_shown(&self, cx: &mut Context<Self>) {
+        if self.page == Page::Notifications {
+            self.notifications.update(cx, |page, cx| page.on_show(cx));
+        }
+    }
+
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.on_page_shown(cx);
+        cx.notify();
+    }
+
+    fn switch_scope(&mut self, cx: &mut Context<Self>) {
+        self.scope = match self.scope {
+            Scope::Account => Scope::App,
+            Scope::App => Scope::Account,
+        };
+        if let Some(first) = Page::ALL.into_iter().find(|p| p.in_scope(self.scope)) {
+            self.show(first, cx);
         }
     }
 
@@ -241,10 +364,21 @@ impl SettingsDialog {
             .role(gpui_kit::Role::Button)
             .aria_label(title.clone())
             .child(crate::ui::label(title))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.page = page;
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
+    }
+
+    /// The entry that moves to the other dialog, below the pages.
+    fn scope_item(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let title = t(match self.scope {
+            Scope::Account => "settings.appSettings",
+            Scope::App => "settings.accountSettings",
+        });
+        crate::ui::list_row("settings-scope", false, cx)
+            .test_support()
+            .role(gpui_kit::Role::Button)
+            .aria_label(title.clone())
+            .child(crate::ui::label(title))
+            .on_click(cx.listener(|this, _, _, cx| this.switch_scope(cx)))
     }
 }
 
@@ -254,29 +388,44 @@ impl Render for SettingsDialog {
         let wide = side_by_side(f32::from(size.width));
         // The dialog does not scroll, and zoomed text makes pages tall.
         let room = (size.height - px(150.)).clamp(px(240.), px(620.));
-        let page = match self.page {
-            Page::Account => self.account.clone().into_any_element(),
-            Page::Sessions => self.sessions.clone().into_any_element(),
-            Page::Encryption => self.encryption.clone().into_any_element(),
-            Page::Notifications => self.notifications.clone().into_any_element(),
-            Page::Appearance => self.appearance.clone().into_any_element(),
-            Page::Language => self.language.clone().into_any_element(),
-            Page::Keyboard => self.keyboard.clone().into_any_element(),
+        let page = match (self.page, self.scope) {
+            (Page::Account, _) => self.account.clone().into_any_element(),
+            (Page::Sessions, _) => self.sessions.clone().into_any_element(),
+            (Page::Appearance, _) => self.appearance.clone().into_any_element(),
+            (Page::Notifications, _) => self.notifications.clone().into_any_element(),
+            (Page::Preferences, _) => self.preferences.clone().into_any_element(),
+            (Page::Keyboard, _) => self.keyboard.clone().into_any_element(),
+            (Page::Help, _) => self.help.clone().into_any_element(),
+            (Page::Privacy, _) => self.privacy.clone().into_any_element(),
+            (Page::Encryption, _) => self.encryption.clone().into_any_element(),
+            (Page::Search, Scope::Account) => self.search_account.clone().into_any_element(),
+            (Page::Search, Scope::App) => self.search_app.clone().into_any_element(),
         };
+        let pages: Vec<Page> = Page::ALL
+            .into_iter()
+            .filter(|p| p.in_scope(self.scope))
+            .collect();
         let nav = if wide {
             v_flex()
                 .id("settings-nav")
                 .w(rems(10.))
                 .flex_none()
                 .gap_0p5()
-                .children(Page::ALL.map(|p| self.nav_item(p, cx)))
+                .children(pages.iter().map(|p| self.nav_item(*p, cx)))
+                .child(div().h_2())
+                .child(self.scope_item(cx))
         } else {
             h_flex()
                 .id("settings-nav")
                 .w_full()
                 .flex_wrap()
                 .gap_1()
-                .children(Page::ALL.map(|p| div().w(rems(9.)).child(self.nav_item(p, cx))))
+                .children(
+                    pages
+                        .iter()
+                        .map(|p| div().w(rems(9.)).child(self.nav_item(*p, cx))),
+                )
+                .child(div().w(rems(9.)).child(self.scope_item(cx)))
         };
         let body = div()
             .id("settings-scroll")
@@ -306,6 +455,37 @@ mod tests {
         assert!(side_by_side(1200.));
         assert!(side_by_side(SIDE_LIST_MIN_WIDTH));
         assert!(!side_by_side(639.));
+    }
+
+    #[core::prelude::v1::test]
+    fn each_dialog_shows_its_own_pages() {
+        let in_scope = |scope| -> Vec<Page> {
+            Page::ALL
+                .into_iter()
+                .filter(|p| p.in_scope(scope))
+                .collect()
+        };
+        assert_eq!(
+            in_scope(Scope::Account),
+            [
+                Page::Account,
+                Page::Sessions,
+                Page::Notifications,
+                Page::Privacy,
+                Page::Encryption,
+                Page::Search
+            ]
+        );
+        assert_eq!(
+            in_scope(Scope::App),
+            [
+                Page::Appearance,
+                Page::Preferences,
+                Page::Keyboard,
+                Page::Search,
+                Page::Help
+            ]
+        );
     }
 
     #[core::prelude::v1::test]

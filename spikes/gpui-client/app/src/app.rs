@@ -8,6 +8,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Escape,
+        menu::{DropdownMenu as _, PopupMenuItem},
         spinner::Spinner,
         v_flex,
     },
@@ -21,24 +22,50 @@ use koushi_gpui_bridge::{
     },
     state::{
         EventNavigationSource, EventNavigationState, MissingTargetPolicy, NativeNotificationTarget,
-        RoomSummary, SessionState, ThemePreference, ThreadOpenIntent, ThreadPaneState,
+        RoomListItem, RoomSummary, SessionState, ThemePreference, ThreadOpenIntent,
+        ThreadPaneState, compose_sidebar_for_state,
     },
 };
 
 use crate::{
     Login,
+    access::Access,
+    avatar,
     composer::{Composer, ComposerEvent, DismissRequested, Format},
     i18n,
     media::MediaCache,
-    panels::Panel,
+    panels::{Panel, activity::ActivityView, ui::Close},
+    rail,
     row::RowEvent,
     session::SessionView,
     settings::{SettingsDialog, apply_theme, zoom_in, zoom_out, zoom_reset},
     shortcuts::{Command, Target},
     sidebar::{Sidebar, SidebarEvent},
     store::{Store, StoreEvent},
+    theme,
     timeline_view::TimelineView,
 };
+
+/// What the main pane shows. Activity and saved messages are made when they
+/// are chosen and dropped when it is left, which tells Core they closed.
+enum MainView {
+    Room,
+    Activity(AnyView),
+    Invites(AnyView),
+    Explore(AnyView),
+}
+
+/// Where the title bar's search looks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchScope {
+    Room,
+    Space,
+    All,
+}
+
+const DEFAULT_SIDEBAR: f32 = 318.;
+const MIN_SIDEBAR: f32 = 260.;
+const MAX_SIDEBAR: f32 = 440.;
 
 /// A timeline with its composer.
 struct Pane {
@@ -76,6 +103,7 @@ pub struct KoushiApp {
     thread_opening: bool,
     title: String,
     theme: Option<ThemePreference>,
+    font: Option<koushi_gpui_bridge::state::FontPreference>,
     sidebar_focus: FocusHandle,
     sidebar_visible: bool,
     history: History,
@@ -86,6 +114,13 @@ pub struct KoushiApp {
     panel_pending: bool,
     /// Composer hints of the room and the thread.
     placeholders: [SharedString; 2],
+    main_view: MainView,
+    /// A quote from the document viewer, waiting for its thread to open.
+    pending_quote: Option<(String, String)>,
+    search_scope: SearchScope,
+    sidebar_width: f32,
+    /// The pointer's x and the width when the sidebar's edge was grabbed.
+    resizing: Option<(Pixels, f32)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -115,6 +150,10 @@ impl KoushiApp {
             }
         });
         crate::verification::init(store.clone(), window, cx);
+        let app = cx.weak_entity();
+        crate::panels::document::set_quote_handler(cx, move |quote, window, cx| {
+            let _ = app.update(cx, |this, cx| this.quote_reply(quote, window, cx));
+        });
         let subscriptions = vec![
             keys,
             cx.observe_in(&store, window, |this, _, window, cx| {
@@ -139,10 +178,14 @@ impl KoushiApp {
                     window.push_notification(format!("Could not {action} ({failure:?})"), cx);
                 }
             }),
-            cx.subscribe(&sidebar, |this, _, event, cx| match event {
+            cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| match event {
                 SidebarEvent::OpenRoom(room_id) => {
+                    this.show_room_view(cx);
                     this.store.read(cx).bridge().select_room(room_id.clone());
                 }
+                SidebarEvent::OpenActivity => this.toggle_activity(window, cx),
+                SidebarEvent::OpenInvites => this.toggle_invites(cx),
+                SidebarEvent::OpenExplore => this.toggle_explore(window, cx),
                 SidebarEvent::OpenSearch | SidebarEvent::OpenSettings => {}
             }),
         ];
@@ -158,6 +201,7 @@ impl KoushiApp {
             thread_opening: false,
             title: String::new(),
             theme: None,
+            font: None,
             sidebar_focus: cx.focus_handle(),
             sidebar_visible: true,
             history: History::default(),
@@ -166,6 +210,11 @@ impl KoushiApp {
             panel: None,
             panel_pending: false,
             placeholders: Default::default(),
+            main_view: MainView::Room,
+            pending_quote: None,
+            search_scope: SearchScope::Room,
+            sidebar_width: DEFAULT_SIDEBAR,
+            resizing: None,
             _subscriptions: subscriptions,
         }
     }
@@ -174,6 +223,9 @@ impl KoushiApp {
     fn sync_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.store.read(cx).state().clone();
         let account = account_key(&state);
+        if self.visited != state.navigation.active_room_id {
+            self.show_room_view(cx);
+        }
         self.record_visit(state.navigation.active_room_id.clone());
         if i18n::set_locale(&state.settings.values.locale) {
             crate::shortcuts::refresh_menus(cx);
@@ -187,7 +239,9 @@ impl KoushiApp {
             Some((panel, _)) => {
                 !(closed || self.panel_pending)
                     || panel.room_id().is_some_and(|room| {
+                        // A space's own panels stand beside any of its rooms.
                         state.navigation.active_room_id.as_deref() != Some(room)
+                            && state.navigation.active_space_id.as_deref() != Some(room)
                     })
             }
             None => false,
@@ -272,6 +326,7 @@ impl KoushiApp {
             && self.revealed_generation != Some(*generation)
         {
             self.revealed_generation = Some(*generation);
+            self.show_room_view(cx);
             if let Some(pane) = &self.room {
                 pane.timeline
                     .update(cx, |timeline, cx| timeline.reveal(event_id, cx));
@@ -284,6 +339,7 @@ impl KoushiApp {
             window.push_notification("That message could not be opened", cx);
         }
         self.sync_placeholders(window, cx);
+        self.apply_pending_quote(window, cx);
         let title = match self.active_room(cx) {
             Some(room) => format!("{} – Koushi GPUI", room.display_label),
             None => "Koushi GPUI".to_owned(),
@@ -298,7 +354,141 @@ impl KoushiApp {
             self.theme = Some(theme);
             crate::settings::reapply_zoom(cx);
         }
+        let font = state.settings.values.typography.font.clone();
+        if self.font.as_ref() != Some(&font) {
+            crate::settings::apply_typography(&font, cx);
+            self.font = Some(font);
+        }
         cx.notify();
+    }
+
+    /// Opens the thread of a document's message and puts the quote in its composer.
+    fn quote_reply(
+        &mut self,
+        quote: crate::panels::document::QuoteReply,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = quote
+            .thread_root_event_id
+            .clone()
+            .unwrap_or(quote.file_event_id.clone());
+        let known = self.room.as_ref().is_some_and(|pane| {
+            pane.timeline.read(cx).items().iter().any(|item| {
+                item.thread_summary.is_some()
+                    && matches!(&item.id, TimelineItemId::Event { event_id } if *event_id == root)
+            })
+        });
+        let intent = if known || quote.thread_root_event_id.is_some() {
+            ThreadOpenIntent::ExistingThread
+        } else {
+            ThreadOpenIntent::NewThreadDraft
+        };
+        self.pending_quote = Some((root.clone(), quote.text));
+        self.open_thread(quote.room_id, root, intent, cx);
+        self.sync_panes(window, cx);
+    }
+
+    fn apply_pending_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((root, text)) = self.pending_quote.clone() else {
+            return;
+        };
+        let Some(pane) = &self.thread else { return };
+        let TimelineKind::Thread { root_event_id, .. } = &pane.timeline.read(cx).key().kind else {
+            return;
+        };
+        if *root_event_id != root {
+            return;
+        }
+        self.pending_quote = None;
+        let composer = pane.composer.clone();
+        composer.update(cx, |composer, cx| {
+            let existing = composer.text(cx);
+            let text = if existing.trim().is_empty() {
+                text
+            } else {
+                format!("\n\n{text}")
+            };
+            composer.type_text(&text, window, cx);
+            composer.focus(window, cx);
+        });
+    }
+
+    /// Back to the room, dropping the activity or saved view.
+    pub(crate) fn show_room_view(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.main_view, MainView::Room) {
+            return;
+        }
+        self.main_view = MainView::Room;
+        self.sidebar
+            .update(cx, |s, cx| s.set_activity_open(false, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn saved_open(&self) -> bool {
+        matches!(self.panel, Some((Panel::Saved, _)))
+    }
+
+    fn toggle_invites(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.main_view, MainView::Invites(_)) {
+            return self.show_room_view(cx);
+        }
+        self.panel = None;
+        let view = cx.new(|cx| crate::invites_view::InvitesView::new(self.store.clone(), cx));
+        cx.subscribe(&view, |this, _, _: &Close, cx| this.show_room_view(cx))
+            .detach();
+        self.main_view = MainView::Invites(view.into());
+        self.sidebar
+            .update(cx, |s, cx| s.set_activity_open(false, cx));
+        cx.notify();
+    }
+
+    fn toggle_explore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.main_view, MainView::Explore(_)) {
+            return self.show_room_view(cx);
+        }
+        self.show_explore(false, window, cx);
+    }
+
+    /// The room directory; `address_first` starts in the address field.
+    pub(crate) fn show_explore(
+        &mut self,
+        address_first: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel = None;
+        let view = crate::explore::view(self.store.clone(), address_first, window, cx);
+        cx.subscribe(&view, |this, _, _: &Close, cx| this.show_room_view(cx))
+            .detach();
+        self.main_view = MainView::Explore(view.into());
+        self.sidebar
+            .update(cx, |s, cx| s.set_activity_open(false, cx));
+        cx.notify();
+    }
+
+    fn toggle_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.main_view, MainView::Activity(_)) {
+            return self.show_room_view(cx);
+        }
+        self.panel = None;
+        let view = cx.new(|cx| ActivityView::new(self.store.clone(), window, cx));
+        cx.subscribe(&view, |this, _, _: &Close, cx| this.show_room_view(cx))
+            .detach();
+        self.main_view = MainView::Activity(view.into());
+        self.sidebar
+            .update(cx, |s, cx| s.set_activity_open(true, cx));
+        cx.notify();
+    }
+
+    /// Saved messages live in the right panel, as shipped.
+    pub(crate) fn toggle_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saved_open() {
+            self.panel = None;
+            cx.notify();
+            return;
+        }
+        self.open_panel(Panel::Saved, window, cx);
     }
 
     fn navigate_to(
@@ -416,6 +606,40 @@ impl KoushiApp {
                 }
                 // The row opens the viewer itself.
                 RowEvent::OpenImage { .. } => {}
+                RowEvent::OpenDocument {
+                    room_id,
+                    event_id,
+                    filename,
+                    thread_root_event_id,
+                } => this.open_panel(
+                    Panel::Document {
+                        room_id: room_id.clone(),
+                        event_id: event_id.clone(),
+                        filename: filename.clone(),
+                        thread_root_event_id: thread_root_event_id.clone(),
+                    },
+                    window,
+                    cx,
+                ),
+                RowEvent::OpenDocumentDiff {
+                    room_id,
+                    filename,
+                    previous_event_id,
+                    previous_version,
+                    current_event_id,
+                    current_version,
+                } => this.open_panel(
+                    Panel::DocumentDiff {
+                        room_id: room_id.clone(),
+                        filename: filename.clone(),
+                        previous_event_id: previous_event_id.clone(),
+                        previous_version: *previous_version,
+                        current_event_id: current_event_id.clone(),
+                        current_version: *current_version,
+                    },
+                    window,
+                    cx,
+                ),
             }
         });
         let edit_last = cx.subscribe_in(&composer, window, {
@@ -761,6 +985,7 @@ impl KoushiApp {
             Command::VisitedBack => self.visit(true, cx),
             Command::VisitedForward => self.visit(false, cx),
             Command::GoHome => {
+                self.show_room_view(cx);
                 self.store.read(cx).bridge().send(|request_id| {
                     CoreCommand::Room(RoomCommand::SelectSpace {
                         request_id,
@@ -896,24 +1121,103 @@ impl KoushiApp {
             return None;
         }
         let store = self.store.clone();
+        let tokens = theme::tokens(cx);
+        let state = self.store.read(cx).state().clone();
+        let room_name = self.active_room(cx).map(|room| room.display_label.clone());
+        let space_name = compose_sidebar_for_state(&state)
+            .space_rail
+            .into_iter()
+            .find(|space| space.is_active)
+            .map(|space| space.display_name);
+        let placeholder = match self.search_scope {
+            SearchScope::All => i18n::t("workspace.searchEverywhere"),
+            SearchScope::Room => match room_name.as_deref().map(str::trim) {
+                Some(name) if !name.is_empty() => {
+                    i18n::tf("workspace.searchInRoom", &[("roomName", name)])
+                }
+                _ => i18n::t("workspace.search"),
+            },
+            SearchScope::Space => i18n::tf(
+                "workspace.searchPlaceholder",
+                &[("spaceName", space_name.as_deref().unwrap_or_default())],
+            ),
+        };
+        let scope_label = i18n::t(match self.search_scope {
+            SearchScope::Room => "search.scopeRoom",
+            SearchScope::Space => "search.scopeSpace",
+            SearchScope::All => "search.scopeAll",
+        });
+        let weak = cx.weak_entity();
+        let current = self.search_scope;
+        let field = h_flex()
+            .id("title-search")
+            .test_support()
+            .role(Role::Button)
+            .aria_label(i18n::t("workspace.search"))
+            .flex_1()
+            .min_w_0()
+            .max_w(px(560.))
+            .h(px(30.))
+            .px(px(12.))
+            .gap(px(10.))
+            .items_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .cursor_text()
+            .child(
+                Icon::new(IconName::Search)
+                    .small()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_left()
+                    .text_sm()
+                    .text_color(rgb(tokens.faint))
+                    .child(placeholder),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.open_scoped_search(window, cx)));
         Some(
             h_flex()
                 .flex_1()
                 .min_w_0()
                 .gap_2()
                 .justify_end()
+                .child(field)
                 .child(
-                    Button::new("title-search")
+                    Button::new("title-scope")
                         .outline()
-                        .flex_1()
-                        .max_w(px(420.))
-                        .h(px(30.))
-                        .justify_start()
-                        .icon(IconName::Search)
-                        .label(i18n::t("workspace.search"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar.update(cx, |s, cx| s.open_search(window, cx));
-                        })),
+                        .small()
+                        .flex_none()
+                        .label(scope_label)
+                        .icon(IconName::ChevronsUpDown)
+                        .tooltip(i18n::t("workspace.searchScope"))
+                        .dropdown_menu(move |menu, _, _| {
+                            [
+                                ("search.scopeRoom", SearchScope::Room),
+                                ("search.scopeSpace", SearchScope::Space),
+                                ("search.scopeAll", SearchScope::All),
+                            ]
+                            .into_iter()
+                            .fold(menu, |menu, (label, scope)| {
+                                let weak = weak.clone();
+                                menu.item(
+                                    PopupMenuItem::new(i18n::t(label))
+                                        .checked(current == scope)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.search_scope = scope;
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                            })
+                        }),
                 )
                 .child(
                     Button::new("title-settings")
@@ -929,15 +1233,48 @@ impl KoushiApp {
         )
     }
 
+    /// The title bar's search, limited as its scope says.
+    fn open_scoped_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.store.read(cx).state().clone();
+        let room = state.navigation.active_room_id.clone();
+        let space = state.navigation.active_space_id.clone();
+        self.sidebar
+            .update(cx, |s, cx| match (self.search_scope, room, space) {
+                (SearchScope::Room, Some(room_id), _) => s.open_search_in_room(room_id, window, cx),
+                (SearchScope::Space, _, Some(space_id)) => {
+                    s.open_search_in_space(space_id, window, cx)
+                }
+                _ => s.open_search(window, cx),
+            });
+    }
+
     fn active_room<'a>(&self, cx: &'a App) -> Option<&'a RoomSummary> {
         let state = self.store.read(cx).state();
         let id = state.navigation.active_room_id.as_ref()?;
         state.rooms.iter().find(|room| room.room_id == *id)
     }
 
-    fn room_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, room_id) = self
-            .active_room(cx)
+    /// The room's list entry, which carries its access condition.
+    fn active_item(&self, cx: &App) -> Option<RoomListItem> {
+        let state = self.store.read(cx).state();
+        let id = state.navigation.active_room_id.as_deref()?;
+        let sections = compose_sidebar_for_state(state).sections;
+        [
+            sections.favourites,
+            sections.rooms,
+            sections.people,
+            sections.low_priority,
+            sections.not_joined,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|item| item.room_id == id)
+    }
+
+    fn room_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let summary = self.active_room(cx).cloned();
+        let (title, room_id) = summary
+            .as_ref()
             .map(|room| {
                 (
                     SharedString::from(room.display_label.clone()),
@@ -945,73 +1282,272 @@ impl KoushiApp {
                 )
             })
             .unwrap_or_default();
-        header(cx)
+        let scale = window.rem_size() / px(16.);
+        // The pills keep their icons when the window is too narrow for their words.
+        let narrow = window.viewport_size().width < px(1100.) * scale;
+        let compact = window.viewport_size().width < px(760.) * scale;
+        let access = self
+            .active_item(cx)
+            .map(|item| Access::of_room(&item, summary.as_ref().is_some_and(|room| room.is_dm)));
+        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+        let store = self.store.clone();
+        let picture = summary.as_ref().map(|room| {
+            let seed = avatar::room_seed(self.store.read(cx).state(), &room.room_id);
+            avatar::avatar(
+                &store,
+                room.avatar.as_ref(),
+                &room.display_label,
+                &seed,
+                32.,
+                cx,
+            )
+        });
+        let pill = |id: &'static str, icon: Icon, text: SharedString, tip: SharedString| {
+            h_flex()
+                .id(id)
+                .flex_none()
+                .h(px(26.))
+                .px(px(10.))
+                .gap(px(6.))
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(border)
+                .text_color(muted)
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .tooltip(crate::sidebar::header_tip(tip))
+                .child(icon.small())
+                .when(!narrow, |this| this.child(text))
+        };
+        let encryption = summary.as_ref().map(|room| {
+            let (icon, text, tip) = if room.is_encrypted {
+                (
+                    "icons/lock-keyhole.svg",
+                    "room.statusEncrypted",
+                    "room.encryptedDescription",
+                )
+            } else {
+                (
+                    "icons/lock-open.svg",
+                    "room.statusNotEncrypted",
+                    "room.notEncryptedDescription",
+                )
+            };
+            pill(
+                "room-encryption",
+                Icon::empty().path(icon),
+                i18n::t(text),
+                i18n::t(tip),
+            )
+        });
+        let access_pill = access.map(|access| {
+            let info = Panel::RoomInfo {
+                room_id: room_id.clone(),
+            };
+            pill(
+                "room-access",
+                access.icon(),
+                access.label.clone(),
+                access.description.clone(),
+            )
+            .cursor_pointer()
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_panel(info.clone(), window, cx)),
+            )
+        });
+        let weak = cx.weak_entity();
+        let panel_button = |id: &'static str,
+                            icon: &'static str,
+                            panel: Panel,
+                            label: SharedString,
+                            cx: &mut Context<Self>| {
+            let shown = self.panel.as_ref().is_some_and(|(open, _)| *open == panel);
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(Icon::empty().path(icon))
+                .tooltip(label)
+                .selected(shown)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if shown {
+                        this.close_panel(cx);
+                    } else {
+                        this.open_panel(panel.clone(), window, cx);
+                    }
+                }))
+        };
+        let more_room = room_id.clone();
+        let more_name = title.to_string();
+        let more = Button::new("room-more")
+            .ghost()
+            .small()
+            .icon(Icon::empty().path("icons/ellipsis.svg"))
+            .tooltip(i18n::t("room.roomInfo"))
+            .dropdown_menu(move |menu, _, _| {
+                let open = |label: &'static str, panel: Panel| {
+                    PopupMenuItem::new(i18n::t(label))
+                        .on_click(move |_, _, cx| crate::panels::open(panel.clone(), cx))
+                };
+                let (search_weak, search_room) = (weak.clone(), more_room.clone());
+                let (leave_weak, leave_room, leave_name) =
+                    (weak.clone(), more_room.clone(), more_name.clone());
+                menu.item(open(
+                    "room.roomInfo",
+                    Panel::RoomInfo {
+                        room_id: more_room.clone(),
+                    },
+                ))
+                .item(open(
+                    "timeline.pinnedMessages",
+                    Panel::Pinned {
+                        room_id: more_room.clone(),
+                    },
+                ))
+                .item(
+                    PopupMenuItem::new(i18n::t("context.searchInRoom")).on_click(
+                        move |_, window, cx| {
+                            let _ = search_weak.update(cx, |this, cx| {
+                                let room = search_room.clone();
+                                this.sidebar
+                                    .update(cx, |s, cx| s.open_search_in_room(room, window, cx));
+                            });
+                        },
+                    ),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(i18n::t("context.leaveRoom"))
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            let _ = leave_weak.update(cx, |this, cx| {
+                                crate::sidebar::confirm_leave(
+                                    this.store.clone(),
+                                    leave_room.clone(),
+                                    leave_name.clone(),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+            });
+        let latest = Button::new("room-latest")
+            .outline()
+            .small()
+            .icon(Icon::empty().path("icons/arrow-down.svg"))
+            .tooltip(i18n::t("timeline.latest"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.run_command(Command::JumpToLatestMessage, window, cx)
+            }));
+        let people = panel_button(
+            "room-people",
+            "icons/users.svg",
+            Panel::People {
+                room_id: room_id.clone(),
+            },
+            i18n::t("panel.people"),
+            cx,
+        );
+        let files = panel_button(
+            "room-files",
+            "icons/image.svg",
+            Panel::Files {
+                room_id: room_id.clone(),
+            },
+            i18n::t("mediaGallery.open"),
+            cx,
+        );
+        let thread_unread = self
+            .active_item(cx)
+            .map_or(0, |item| item.thread_unread_count);
+        let threads_label = if thread_unread > 0 {
+            SharedString::from(format!(
+                "{} · {}",
+                i18n::t("workspace.threads"),
+                i18n::tf(
+                    "timeline.threadNotificationCount",
+                    &[("count", &thread_unread.to_string())]
+                )
+            ))
+        } else {
+            i18n::t("workspace.threads")
+        };
+        let threads = panel_button(
+            "room-threads",
+            "icons/message-circle.svg",
+            Panel::Threads { room_id },
+            threads_label,
+            cx,
+        );
+        let threads = div()
+            .relative()
+            .flex_none()
+            .child(threads)
+            .when(thread_unread > 0, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(-3.))
+                        .right(px(-3.))
+                        .h(px(18.))
+                        .min_w(px(18.))
+                        .px(px(3.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgb(theme::tokens(cx).unread))
+                        .text_color(white())
+                        .text_size(px(11.))
+                        .line_height(relative(1.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(if thread_unread > 99 {
+                            "99+".to_owned()
+                        } else {
+                            thread_unread.to_string()
+                        }),
+                )
+            });
+        h_flex()
+            .w_full()
+            .flex_none()
+            .min_h(px(if compact { 56. } else { 62. }))
+            .px(px(if compact { 12. } else { 20. }))
+            .gap_3()
+            .items_center()
+            .border_b_1()
+            .border_color(border)
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_semibold()
-                    .child(title),
+                    .overflow_hidden()
+                    .gap(px(10.))
+                    .items_center()
+                    .children(picture)
+                    .child(
+                        div()
+                            .min_w(px(72.))
+                            .truncate()
+                            .text_size(px(if compact { 18. } else { 20. }))
+                            .font_weight(FontWeight::BOLD)
+                            .child(title),
+                    )
+                    .children(encryption)
+                    .children(access_pill),
             )
             .child(
-                Button::new("room-search")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Search)
-                    .tooltip(i18n::t("panel.search"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.sidebar.update(cx, |s, cx| s.open_search(window, cx));
-                    })),
-            )
-            .children(
-                [
-                    (
-                        "room-threads",
-                        "icons/message-square-text.svg",
-                        Panel::Threads {
-                            room_id: room_id.clone(),
-                        },
-                    ),
-                    (
-                        "room-pinned",
-                        "icons/pin.svg",
-                        Panel::Pinned {
-                            room_id: room_id.clone(),
-                        },
-                    ),
-                    (
-                        "room-files",
-                        "icons/paperclip.svg",
-                        Panel::Files {
-                            room_id: room_id.clone(),
-                        },
-                    ),
-                    (
-                        "room-people",
-                        "icons/users.svg",
-                        Panel::People {
-                            room_id: room_id.clone(),
-                        },
-                    ),
-                    ("room-info", "icons/info.svg", Panel::RoomInfo { room_id }),
-                ]
-                .map(|(id, icon, panel)| {
-                    let shown = self.panel.as_ref().is_some_and(|(open, _)| *open == panel);
-                    Button::new(id)
-                        .ghost()
-                        .small()
-                        .icon(Icon::empty().path(icon))
-                        .tooltip(panel.title())
-                        .selected(shown)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if shown {
-                                this.close_panel(cx);
-                            } else {
-                                this.open_panel(panel.clone(), window, cx);
-                            }
-                        }))
-                }),
+                h_flex()
+                    .flex_none()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(latest)
+                    .child(people)
+                    .child(files)
+                    .child(threads)
+                    .child(more),
             )
     }
 
@@ -1151,33 +1687,79 @@ impl Render for KoushiApp {
         let border = cx.theme().border;
         // Columns keep their proportion to the text when it is zoomed.
         let scale = window.rem_size() / px(16.);
-        let sidebar_width = (width * 0.25 * scale)
-            .clamp(px(200.) * scale, px(280.) * scale)
+        let sidebar_width = (px(self.sidebar_width) * scale)
+            .clamp(px(MIN_SIDEBAR) * scale, px(MAX_SIDEBAR) * scale)
             .min(width * 0.45);
         // A thread needs room beside the conversation, or it takes its place.
         let beside = width >= px(960.) * (window.rem_size() / px(16.));
         let thread = self.panel_pane(cx).or_else(|| self.thread_pane(cx));
-        let (main, thread) = match (&self.room, thread) {
-            (_, Some(thread)) if !beside => (thread, None),
-            (Some(room), thread) => (pane(self.room_header(cx), room), thread),
-            (None, thread) => (empty_pane(cx).child(i18n::t("room.noRoomSelected")), thread),
+        let state = self.store.read(cx).state().clone();
+        let model = compose_sidebar_for_state(&state);
+        let rail = rail::rail(&self.store, &state, &model, self.saved_open(), cx);
+        let other = match &self.main_view {
+            MainView::Room => None,
+            MainView::Activity(view) | MainView::Invites(view) | MainView::Explore(view) => {
+                Some(view.clone())
+            }
+        };
+        let (main, thread) = match (other, &self.room, thread) {
+            (_, _, Some(thread)) if !beside => (thread, None),
+            (Some(view), _, thread) => (v_flex().flex_1().min_w_0().h_full().child(view), thread),
+            (None, Some(room), thread) => (pane(self.room_header(window, cx), room), thread),
+            (None, None, thread) => (empty_pane(cx).child(i18n::t("room.noRoomSelected")), thread),
         };
         h_flex()
             .size_full()
             .items_start()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let Some((from, start)) = this.resizing else {
+                    return;
+                };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.resizing = None;
+                    return;
+                }
+                let moved = f32::from((event.position.x - from) / scale);
+                this.sidebar_width = (start + moved).clamp(MIN_SIDEBAR, MAX_SIDEBAR);
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.resizing = None),
+            )
+            .child(rail)
             .when(self.sidebar_visible, |this| {
                 this.child(
                     div()
                         .id("sidebar-region")
                         .track_focus(&self.sidebar_focus)
+                        .relative()
                         .w(sidebar_width)
                         .flex_none()
                         .h_full()
+                        .bg(cx.theme().sidebar)
                         .border_r_1()
                         .border_color(border)
-                        .child(self.sidebar.clone()),
+                        .child(self.sidebar.clone())
+                        .child(
+                            div()
+                                .id("sidebar-resizer")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right(px(-3.))
+                                .w(px(6.))
+                                .cursor_col_resize()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                        this.resizing =
+                                            Some((event.position.x, this.sidebar_width));
+                                    }),
+                                ),
+                        ),
                 )
             })
             .child(main)

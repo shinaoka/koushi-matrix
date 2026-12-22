@@ -4,7 +4,7 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _,
+        ActiveTheme as _, Disableable as _, Icon,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -26,6 +26,7 @@ use crate::ui::{fact, note, problem, section};
 use crate::{
     avatar,
     i18n::{t, tf},
+    settings::{HistoryExportTarget, open_history_export},
     sidebar::{confirm_leave, dispatch},
     store::Store,
 };
@@ -554,6 +555,43 @@ impl Render for RoomInfoPanel {
                         )),
                 );
         }
+
+        let is_space = state.spaces.iter().any(|s| s.space_id == self.room_id);
+        let target = if is_space {
+            HistoryExportTarget::Space {
+                space_id: self.room_id.clone(),
+                name: name.clone(),
+            }
+        } else {
+            HistoryExportTarget::Room {
+                room_id: self.room_id.clone(),
+                name: name.clone(),
+                encrypted,
+            }
+        };
+        let (title, hint) = if is_space {
+            ("historyExport.spaceSection", "historyExport.spaceHint")
+        } else {
+            ("historyExport.section", "historyExport.hint")
+        };
+        let export_store = self.store.clone();
+        view = view.child(
+            section(t(title), cx)
+                .child(
+                    Button::new("history-export")
+                        .icon(Icon::empty().path("icons/download.svg"))
+                        .label(t("historyExport.open"))
+                        .on_click(move |_, window, cx| {
+                            open_history_export(export_store.clone(), target.clone(), window, cx)
+                        }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t(hint)),
+                ),
+        );
 
         let (leave_store, leave_room, leave_name) =
             (self.store.clone(), self.room_id.clone(), name);

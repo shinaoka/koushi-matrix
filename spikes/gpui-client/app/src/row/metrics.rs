@@ -1,0 +1,59 @@
+//! Row sizes by display density, from `.desktop[data-density]` in the shipped
+//! stylesheet.
+
+use gpui_kit::*;
+use koushi_gpui_bridge::state::DisplayDensity;
+
+use crate::store::Store;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Metrics {
+    pub compact: bool,
+    pub avatar: f32,
+    /// Text of a message; the stylesheet enlarges it by 5% when comfortable.
+    pub body: f32,
+    pub pad_y: f32,
+    /// Block padding of a notice line.
+    pub notice_pad_y: f32,
+}
+
+impl Metrics {
+    pub fn of(density: DisplayDensity) -> Self {
+        match density {
+            DisplayDensity::Compact => Self {
+                compact: true,
+                avatar: 28.,
+                body: 16.,
+                pad_y: 6.,
+                notice_pad_y: 2.,
+            },
+            DisplayDensity::Default => Self {
+                compact: false,
+                avatar: 32.,
+                body: 16.,
+                pad_y: 10.,
+                notice_pad_y: 4.,
+            },
+            DisplayDensity::Comfortable => Self {
+                compact: false,
+                avatar: 36.,
+                body: 16.8,
+                pad_y: 10.,
+                notice_pad_y: 8.,
+            },
+        }
+    }
+
+    pub fn current(store: &Entity<Store>, cx: &App) -> Self {
+        Self::of(store.read(cx).state().settings.values.appearance.density)
+    }
+
+    /// The width of the avatar column.
+    pub fn column(&self) -> f32 {
+        self.avatar + 4.
+    }
+
+    pub fn line_height(&self) -> f32 {
+        (self.body * 1.48).round()
+    }
+}

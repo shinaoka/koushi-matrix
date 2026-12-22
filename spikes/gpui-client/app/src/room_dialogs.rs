@@ -1,4 +1,7 @@
-//! Create a room, start a direct message, join a room, and the room details.
+//! Start a direct message, and the room details; creating a room or a space
+//! is in `create`.
+
+mod create;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -7,18 +10,11 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
-        switch::Switch,
         v_flex,
     },
     *,
 };
-use koushi_gpui_bridge::{
-    protocol::{
-        CoreCommand, CreateRoomOptions, CreateRoomParentSpace, DirectMessageMissingPolicy,
-        RoomCommand,
-    },
-    state::compose_sidebar_for_state,
-};
+use koushi_gpui_bridge::protocol::{CoreCommand, DirectMessageMissingPolicy, RoomCommand};
 
 use crate::{i18n::t, sidebar::dispatch, store::Store};
 
@@ -28,14 +24,6 @@ fn valid_user_id(text: &str) -> bool {
         .is_some_and(|(local, server)| {
             !local.is_empty() && !server.is_empty() && !text.contains(char::is_whitespace)
         })
-}
-
-/// `!id:server` or `#alias:server`.
-fn room_target_server(text: &str) -> Option<&str> {
-    let rest = text.strip_prefix(['!', '#'])?;
-    let (local, server) = rest.split_once(':')?;
-    (!local.is_empty() && !server.is_empty() && !text.contains(char::is_whitespace))
-        .then_some(server)
 }
 
 fn input<V: 'static>(
@@ -81,143 +69,16 @@ fn open_dialog<V: Render + 'static>(
     });
 }
 
-pub fn open_create_room(store: Entity<Store>, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| CreateRoomDialog::new(store, window, cx));
-    open_dialog(t("dialog.createRoomTitle"), view, window, cx);
-}
-
 pub fn open_start_dm(store: Entity<Store>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| TargetDialog::new(store, TargetKind::DirectMessage, window, cx));
     open_dialog(t("dialog.newDmTitle"), view, window, cx);
 }
 
-pub fn open_join_room(store: Entity<Store>, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| TargetDialog::new(store, TargetKind::JoinRoom, window, cx));
-    open_dialog(t("directory.join"), view, window, cx);
-}
-
-pub struct CreateRoomDialog {
-    store: Entity<Store>,
-    name: Entity<InputState>,
-    encrypted: bool,
-    error: Option<SharedString>,
-    focus_pending: bool,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl CreateRoomDialog {
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let encrypted = compose_sidebar_for_state(store.read(cx).state())
-            .create_room_defaults
-            .encrypted;
-        let name = input(t("dialog.roomName"), window, cx);
-        let typing = cx.subscribe_in(
-            &name,
-            window,
-            |this, input, event, window, cx| match event {
-                InputEvent::Change => {
-                    this.error = None;
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. }
-                    if !input.update(cx, |input, _| input.is_composing()) =>
-                {
-                    this.submit(window, cx)
-                }
-                _ => {}
-            },
-        );
-        Self {
-            store,
-            name,
-            encrypted,
-            error: None,
-            focus_pending: true,
-            _subscriptions: vec![typing],
-        }
-    }
-
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).value().trim().to_owned();
-        if name.is_empty() {
-            self.error = Some("Enter a name for the room".into());
-            cx.notify();
-            return;
-        }
-        let state = self.store.read(cx).state().clone();
-        let defaults = compose_sidebar_for_state(&state).create_room_defaults;
-        let options = CreateRoomOptions {
-            name,
-            topic: None,
-            alias_localpart: None,
-            encrypted: self.encrypted,
-            invited_only: defaults.invited_only,
-            visibility: defaults.visibility,
-            parent_space: state
-                .navigation
-                .active_space_id
-                .clone()
-                .map(|space_id| CreateRoomParentSpace { space_id }),
-            access_policy: None,
-            history: None,
-        };
-        dispatch(&self.store, cx, "create the room", |request_id| {
-            CoreCommand::Room(RoomCommand::CreateRoom {
-                request_id,
-                options,
-            })
-        });
-        window.close_dialog(cx);
-    }
-}
-
-impl Render for CreateRoomDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.focus_pending) {
-            self.name.update(cx, |input, cx| input.focus(window, cx));
-        }
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap_4()
-            .child(field(
-                t("dialog.roomName"),
-                &self.name,
-                self.error.as_ref(),
-                cx,
-            ))
-            .child(
-                Switch::new("room-encrypted")
-                    .label(t("dialog.encryptedRoom"))
-                    .checked(self.encrypted)
-                    .on_change(cx.listener(|this, value: &bool, _, cx| {
-                        this.encrypted = *value;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("cancel")
-                            .label(t("action.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("create")
-                            .primary()
-                            .label(t("action.create"))
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
-            )
-    }
-}
+pub use create::{CreateRoomDialog, open_create_room, open_create_space};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TargetKind {
     DirectMessage,
-    JoinRoom,
 }
 
 /// One field naming a user or a room.
@@ -240,7 +101,6 @@ impl TargetDialog {
         let target = input(
             match kind {
                 TargetKind::DirectMessage => "@user:example.org",
-                TargetKind::JoinRoom => "#room:example.org or !id:example.org",
             },
             window,
             cx,
@@ -288,21 +148,6 @@ impl TargetDialog {
                     })
                 });
             }
-            TargetKind::JoinRoom => {
-                let Some(server) = room_target_server(&text).map(str::to_owned) else {
-                    self.error =
-                        Some("Enter a room address such as #room:example.org or a room ID".into());
-                    cx.notify();
-                    return;
-                };
-                dispatch(&self.store, cx, "join the room", |request_id| {
-                    CoreCommand::Room(RoomCommand::JoinDirectoryRoom {
-                        request_id,
-                        room_id_or_alias: text,
-                        via_servers: vec![server],
-                    })
-                });
-            }
         }
         window.close_dialog(cx);
     }
@@ -315,7 +160,6 @@ impl Render for TargetDialog {
         }
         let (label, action) = match self.kind {
             TargetKind::DirectMessage => (t("dialog.matrixUserId"), t("dialog.startDm")),
-            TargetKind::JoinRoom => (t("dialog.roomAddress"), t("directory.join")),
         };
         v_flex()
             .w_full()

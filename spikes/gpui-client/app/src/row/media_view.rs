@@ -3,8 +3,8 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button, h_flex,
-        spinner::Spinner, v_flex,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
+        button::ButtonVariants as _, h_flex, spinner::Spinner, v_flex,
     },
     *,
 };
@@ -12,9 +12,9 @@ use koushi_gpui_bridge::protocol::{
     TimelineItem, TimelineItemId, TimelineMedia, TimelineMediaKind,
 };
 
-use super::Env;
+use super::{Env, RowEvent};
 use crate::{
-    i18n::t,
+    i18n::{t, tf},
     image_viewer,
     media::{MediaState, SaveState, Variant},
 };
@@ -220,6 +220,69 @@ fn poster(
     )
 }
 
+/// A Markdown attachment opens as a document, not in another application.
+pub(crate) fn is_markdown(media: &TimelineMedia) -> bool {
+    let mime = media.mimetype.as_deref().unwrap_or("").to_ascii_lowercase();
+    if matches!(mime.as_str(), "text/markdown" | "text/x-markdown") {
+        return true;
+    }
+    let non_text = ["image/", "audio/", "video/", "application/pdf"]
+        .iter()
+        .any(|p| mime.starts_with(p));
+    let name = media.filename.to_ascii_lowercase();
+    !non_text
+        && [".md", ".markdown", ".mdown"]
+            .iter()
+            .any(|e| name.ends_with(e))
+}
+
+/// "Compare with vN" for a Markdown version that has a previous one.
+fn diff_button(
+    item: &TimelineItem,
+    media: &TimelineMedia,
+    id: &str,
+    env: &Env,
+) -> Option<AnyElement> {
+    let version = media.document_version.as_ref()?;
+    let previous = version.previous_event_id.clone()?;
+    let TimelineItemId::Event { event_id } = &item.id else {
+        return None;
+    };
+    let previous_version = version.version.checked_sub(1).filter(|v| *v > 0)?;
+    let (view, room_id, filename, current) = (
+        env.view.clone(),
+        env.room_id(),
+        media.filename.clone(),
+        event_id.clone(),
+    );
+    let current_version = version.version;
+    Some(
+        div()
+            .debug_selector(|| "file-diff".to_owned())
+            .child(
+                Button::new(SharedString::from(format!("{id}:diff")))
+                    .xsmall()
+                    .link()
+                    .label(tf(
+                        "timeline.mediaDocumentDiffWithPrevious",
+                        &[("version", &previous_version.to_string())],
+                    ))
+                    .on_click(move |_, _, cx| {
+                        let event = RowEvent::OpenDocumentDiff {
+                            room_id: room_id.clone(),
+                            filename: filename.clone(),
+                            previous_event_id: previous.clone(),
+                            previous_version,
+                            current_event_id: current.clone(),
+                            current_version,
+                        };
+                        view.update(cx, |_, cx| cx.emit(event));
+                    }),
+            )
+            .into_any_element(),
+    )
+}
+
 fn card(
     item: &TimelineItem,
     media: &TimelineMedia,
@@ -235,6 +298,13 @@ fn card(
     };
     let detail = [
         Some(kind.to_string()),
+        media.document_version.as_ref().map(|v| {
+            tf(
+                "timeline.mediaDocumentVersion",
+                &[("version", &v.version.to_string())],
+            )
+            .to_string()
+        }),
         media.size.map(crate::format::size),
         media.mimetype.clone(),
     ]
@@ -283,21 +353,41 @@ fn card(
             } else {
                 t("timeline.mediaOpenFile")
             };
+            let markdown = is_markdown(media);
+            let view = env.view.clone();
+            let thread_root = item.thread_root.clone();
             Some(
                 h_flex()
                     .flex_none()
                     .gap_1()
                     .child(
-                        Button::new(SharedString::from(format!("{id}:open")))
-                            .small()
-                            .outline()
-                            .label(open_label)
-                            .disabled(opening)
-                            .on_click(move |_, _, cx| {
-                                open_cache.update(cx, |cache, cx| {
-                                    cache.open_external(&open_room, &open_event, &open_name, cx)
-                                })
-                            }),
+                        div().debug_selector(|| "file-open".to_owned()).child(
+                            Button::new(SharedString::from(format!("{id}:open")))
+                                .small()
+                                .outline()
+                                .label(open_label)
+                                .disabled(opening && !markdown)
+                                .on_click(move |_, _, cx| {
+                                    if markdown {
+                                        let event = RowEvent::OpenDocument {
+                                            room_id: open_room.clone(),
+                                            event_id: open_event.clone(),
+                                            filename: open_name.clone(),
+                                            thread_root_event_id: thread_root.clone(),
+                                        };
+                                        view.update(cx, |_, cx| cx.emit(event));
+                                    } else {
+                                        open_cache.update(cx, |cache, cx| {
+                                            cache.open_external(
+                                                &open_room,
+                                                &open_event,
+                                                &open_name,
+                                                cx,
+                                            )
+                                        })
+                                    }
+                                }),
+                        ),
                     )
                     .child(
                         Button::new(SharedString::from(format!("{id}:save")))
@@ -315,6 +405,7 @@ fn card(
         }
         _ => None,
     };
+    let diff_button = diff_button(item, media, id, env);
     h_flex()
         .w(px(460.))
         .max_w_full()
@@ -357,7 +448,8 @@ fn card(
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(detail),
-                ),
+                )
+                .children(diff_button),
         )
         .children(actions)
         .into_any_element()

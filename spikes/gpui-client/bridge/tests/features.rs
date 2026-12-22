@@ -41,6 +41,52 @@ fn my_id(state: &AppState) -> String {
     }
 }
 
+/// A conversation of these two alone, open on both sides. A test that sends a
+/// lot would push the seeded messages out of everyone's window otherwise.
+fn conversation(client: &mut Client, other: &mut Client) -> (TimelineKey, TimelineKey) {
+    let peer = my_id(&other.bridge.snapshot());
+    client.bridge.send(|request_id| {
+        CoreCommand::Room(RoomCommand::StartDirectMessage {
+            request_id,
+            user_id: peer.clone(),
+            missing: DirectMessageMissingPolicy::Create,
+        })
+    });
+    let with = |state: &AppState, user: &str| {
+        let mut rooms = state.rooms.iter();
+        rooms
+            .find(|room| room.dm_user_ids.iter().any(|id| id == user))
+            .map(|room| room.room_id.clone())
+    };
+    let state = client.until("conversation made", |_, state| with(state, &peer).is_some());
+    let room = with(&state, &peer).unwrap();
+    let key = client.open_id(&state, &room);
+    client.until("conversation open", |client, _| {
+        client.views[&key].model.loaded
+    });
+    other.until("invited by the peer", |_, state| {
+        state.invites.iter().any(|invite| invite.room_id == room)
+    });
+    other.bridge.send(|request_id| {
+        CoreCommand::Room(RoomCommand::AcceptInvite {
+            request_id,
+            room_id: room.clone(),
+        })
+    });
+    let state = other.until("the peer joined", |_, state| {
+        state.rooms.iter().any(|r| r.room_id == room)
+    });
+    let other_key = other.open_id(&state, &room);
+    other.until("conversation open for the peer", |other, _| {
+        other.views[&other_key].model.loaded
+    });
+    client.until("both are in", |_, state| {
+        let mut rooms = state.rooms.iter();
+        rooms.any(|r| r.room_id == room && r.joined_members >= 2)
+    });
+    (key, other_key)
+}
+
 fn event_id(item: &TimelineItem) -> String {
     match &item.id {
         TimelineItemId::Event { event_id } => event_id.clone(),
@@ -679,14 +725,11 @@ fn drafts_survive_a_restart() {
 #[test]
 #[ignore = "needs scripts/sandbox.mjs"]
 fn staged_files_with_captions_reach_the_other_user_and_cancel_leaves_nothing() {
-    let (mut client, dir, _state, key) = start("stage-a", "General");
+    let (mut client, dir, _state, _) = start("stage-a", "General");
     let other_dir = TempDir::new("stage-b");
     let mut other = Client::start(&other_dir.0);
-    let (other_state, _) = other.sign_in_new(&fresh_viewer("stage-b"));
-    let other_key = other.open(&other_state, "General");
-    other.until("room loaded", |other, _| {
-        other.views[&other_key].model.loaded
-    });
+    other.sign_in_new(&fresh_viewer("stage-b"));
+    let (key, other_key) = conversation(&mut client, &mut other);
 
     // Names of this run only: the room keeps what earlier runs sent.
     let run = std::process::id();

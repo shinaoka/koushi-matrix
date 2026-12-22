@@ -1,12 +1,121 @@
 //! Small pieces the panels share.
 
-use gpui_kit::{component::v_flex, *};
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, Icon,
+        button::{Button, ButtonVariants as _},
+        h_flex, v_flex,
+    },
+    *,
+};
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, EventNavigationMissingTargetPolicy},
     state::EventNavigationSource,
 };
 
-use crate::{sidebar::dispatch, store::Store};
+use crate::{i18n::tf, sidebar::dispatch, store::Store};
+
+/// Sent by a main-pane view when its close button is pressed; the window then
+/// drops the view, which tells Core it is closed.
+pub struct Close;
+
+/// The header of a main-pane view: icon and title, a close button at the end
+/// (`.channel-header`: 62px, 20px sides, a line below, 20px bold title).
+pub fn main_header(
+    icon: &'static str,
+    title: SharedString,
+    close_id: &'static str,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .w_full()
+        .flex_none()
+        .min_h(px(62.))
+        .px(px(20.))
+        .gap_3()
+        .items_center()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(10.))
+                .items_center()
+                .child(Icon::empty().path(icon).size_5())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title.clone()),
+                ),
+        )
+        .child(
+            Button::new(close_id)
+                .ghost()
+                .icon(Icon::empty().path("icons/x.svg"))
+                .tooltip(tf("action.close", &[("title", &title)]))
+                .on_click(move |_, window, cx| on_close(window, cx)),
+        )
+}
+
+/// One tab of a strip (`.tab`): a bold label over a 3px line that is brand
+/// coloured while active.
+pub fn tab(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    active: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Tab)
+        .aria_selected(active)
+        .aria_label(label.clone())
+        .flex_none()
+        .h(px(44.))
+        .flex()
+        .items_center()
+        .px(px(2.))
+        .border_b_3()
+        .border_color(if active {
+            theme.primary
+        } else {
+            transparent_black()
+        })
+        .text_color(if active {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        })
+        .font_weight(FontWeight::BOLD)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .child(label)
+        .on_click(move |_, window, cx| on_click(window, cx))
+}
+
+/// The row of tabs under a header (`.tabs`).
+pub fn tab_strip(label: SharedString, cx: &App) -> Stateful<Div> {
+    h_flex()
+        .id("tab-strip")
+        .role(Role::TabList)
+        .aria_label(label)
+        .w_full()
+        .flex_none()
+        .min_h(px(44.))
+        .px(px(20.))
+        .gap(px(18.))
+        .items_end()
+        .border_b_1()
+        .border_color(cx.theme().border)
+}
 
 /// The scrolling body of a panel.
 pub fn body(id: impl Into<ElementId>) -> Stateful<Div> {

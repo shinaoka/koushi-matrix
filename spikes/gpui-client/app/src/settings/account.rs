@@ -62,6 +62,7 @@ pub struct AccountPage {
     password_error: Option<SharedString>,
     avatar_error: bool,
     uia: Entity<uia::UiaPrompt>,
+    packs: Entity<super::image_packs::ImagePacksSection>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -98,6 +99,8 @@ impl AccountPage {
             |this, window, cx| this.change_password(window, cx),
         );
         let uia = cx.new(|cx| uia::UiaPrompt::new(store.clone(), window, cx));
+        let packs =
+            cx.new(|cx| super::image_packs::ImagePacksSection::new(store.clone(), window, cx));
         Self {
             store,
             name,
@@ -107,6 +110,7 @@ impl AccountPage {
             password_error: None,
             avatar_error: false,
             uia,
+            packs,
             _subscriptions: vec![observe, typing, password_typing],
         }
     }
@@ -399,6 +403,7 @@ impl Render for AccountPage {
                     )
                 },
             )
+            .child(self.packs.clone())
             .child(
                 crate::ui::section(t("settings.dangerZone"), cx)
                     .gap_2()
