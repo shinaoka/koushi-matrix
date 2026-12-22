@@ -26,7 +26,9 @@ use koushi_gpui_bridge::{
 use crate::{
     Login,
     composer::{Composer, ComposerEvent, DismissRequested, Format},
+    i18n,
     media::MediaCache,
+    panels::Panel,
     room_dialogs::RoomInfo,
     row::RowEvent,
     session::SessionView,
@@ -78,6 +80,9 @@ pub struct KoushiApp {
     history: History,
     visited: Option<String>,
     last_thread: Option<(String, String)>,
+    panel: Option<(Panel, AnyView)>,
+    /// The thread the panel replaced is still closing in Core.
+    panel_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -154,6 +159,8 @@ impl KoushiApp {
             history: History::default(),
             visited: None,
             last_thread: None,
+            panel: None,
+            panel_pending: false,
             _subscriptions: subscriptions,
         }
     }
@@ -163,6 +170,25 @@ impl KoushiApp {
         let state = self.store.read(cx).state().clone();
         let account = account_key(&state);
         self.record_visit(state.navigation.active_room_id.clone());
+        if i18n::set_locale(&state.settings.values.locale) {
+            window.refresh();
+        }
+        let closed = matches!(state.thread, ThreadPaneState::Closed);
+        if closed {
+            self.panel_pending = false;
+        }
+        let stale = match &self.panel {
+            Some((panel, _)) => {
+                !(closed || self.panel_pending)
+                    || panel.room_id().is_some_and(|room| {
+                        state.navigation.active_room_id.as_deref() != Some(room)
+                    })
+            }
+            None => false,
+        };
+        if stale {
+            self.panel = None;
+        }
         if let ThreadPaneState::Open {
             room_id,
             root_event_id,
@@ -429,6 +455,51 @@ impl KoushiApp {
             .send(|request_id| CoreCommand::App(AppCommand::CloseThread { request_id }));
     }
 
+    /// A panel and a thread share the column; the later one wins.
+    pub fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thread_shown(cx) {
+            self.close_thread(cx);
+        }
+        let view = panel.build(self.store.clone(), window, cx);
+        self.panel_pending = self.thread_shown(cx);
+        self.panel = Some((panel, view));
+        cx.notify();
+    }
+
+    pub fn close_panel(&mut self, cx: &mut Context<Self>) {
+        self.panel = None;
+        cx.notify();
+    }
+
+    fn panel_pane(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (panel, view) = self.panel.as_ref()?;
+        Some(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(
+                    header(cx)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_semibold()
+                                .child(panel.title()),
+                        )
+                        .child(
+                            Button::new("close-panel")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(|this, _, _, cx| this.close_panel(cx))),
+                        ),
+                )
+                .child(v_flex().flex_1().min_h_0().w_full().child(view.clone())),
+        )
+    }
+
     fn thread_shown(&self, cx: &App) -> bool {
         self.thread.is_some()
             || matches!(
@@ -450,7 +521,8 @@ impl KoushiApp {
 
     /// A thread replaces the room when there is no space beside it.
     fn thread_is_main(&self, window: &Window) -> bool {
-        self.thread.is_some() && window.viewport_size().width < px(960.) * (window.rem_size() / px(16.))
+        self.thread.is_some()
+            && window.viewport_size().width < px(960.) * (window.rem_size() / px(16.))
     }
 
     /// The pane the keyboard is in; the room's when it is in neither.
@@ -489,7 +561,14 @@ impl KoushiApp {
             .flatten()
             .any(|pane| pane.composer.read(cx).input_focused(window, cx));
         if keystroke.key == "escape" && !(m.shift || m.control || m.alt || m.platform) {
-            if in_composer || !self.thread_shown(cx) {
+            if in_composer {
+                return false;
+            }
+            if self.panel.is_some() {
+                self.close_panel(cx);
+                return true;
+            }
+            if !self.thread_shown(cx) {
                 return false;
             }
             self.close_thread(cx);
@@ -662,7 +741,9 @@ impl KoushiApp {
                 }
             }
             Command::ToggleRightPanel => {
-                if self.thread_shown(cx) {
+                if self.panel.is_some() {
+                    self.close_panel(cx);
+                } else if self.thread_shown(cx) {
                     self.close_thread(cx);
                 } else if let Some((room_id, root_event_id)) = self.last_thread.clone() {
                     self.open_thread(room_id, root_event_id, ThreadOpenIntent::ExistingThread, cx);
@@ -900,7 +981,7 @@ impl Render for KoushiApp {
             .min(width * 0.45);
         // A thread needs room beside the conversation, or it takes its place.
         let beside = width >= px(960.) * (window.rem_size() / px(16.));
-        let thread = self.thread_pane(cx);
+        let thread = self.panel_pane(cx).or_else(|| self.thread_pane(cx));
         let (main, thread) = match (&self.room, thread) {
             (_, Some(thread)) if !beside => (thread, None),
             (Some(room), thread) => (pane(self.room_header(cx), room), thread),
