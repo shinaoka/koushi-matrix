@@ -1,21 +1,47 @@
-//! The message composer of one timeline.
+//! The message composer of one timeline: text, mentions, attachments, reply
+//! and edit modes, typing notices, and drafts kept by Core.
+
+pub mod document;
+
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, IconName,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{InputEvent, Textarea, TextareaState},
+        input::{InlineToken, InputContent, InputEvent, Textarea, TextareaState},
         v_flex,
     },
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{TimelineItem, TimelineItemId, TimelineKey},
-    state::ComposerDocument,
+    account_key,
+    drafts::{
+        DraftLease, Drafts, MAX_LOCAL_UPLOAD_FILE_BYTES, MAX_LOCAL_UPLOAD_FILES,
+        MAX_LOCAL_UPLOAD_TOTAL_BYTES, SendFailure, composer_target,
+    },
+    protocol::{RequestId, TimelineItem, TimelineItemId, TimelineKey, TimelineKind},
+    state::{
+        ComposerDocument, ComposerDraftRevision, ComposerTarget, MentionSurface, MentionTarget,
+        RoomMentionPermission,
+    },
 };
 
-use crate::store::Store;
+use gpui_kit::prelude::FluentBuilder as _;
+
+use crate::store::{Store, StoreEvent};
+
+const DRAFT_DEBOUNCE: Duration = Duration::from_millis(350);
+const TYPING_RESEND: Duration = Duration::from_secs(4);
+const TYPING_IDLE: Duration = Duration::from_secs(6);
+const MAX_SUGGESTIONS: usize = 6;
+/// The line above the input that shows typing and problems; it keeps its
+/// height when empty so nothing moves when it fills.
+const STATUS_HEIGHT: f32 = 20.;
 
 pub enum ComposerMode {
     Message,
@@ -23,12 +49,90 @@ pub enum ComposerMode {
     Edit(TimelineItem),
 }
 
+pub enum ComposerEvent {
+    /// Up arrow in an empty composer: the owner should edit the user's last message.
+    EditLast,
+}
+
+struct Attachment {
+    path: PathBuf,
+    name: SharedString,
+    size: u64,
+    /// A file this composer wrote (pasted image); deleted once it is not needed.
+    temporary: bool,
+}
+
+struct Suggestion {
+    target: MentionTarget,
+    label: SharedString,
+    detail: SharedString,
+}
+
+struct MentionState {
+    range: std::ops::Range<usize>,
+    query: String,
+    selected: usize,
+}
+
+/// A send whose text must come back if it fails.
+struct InFlight {
+    request: RequestId,
+    document: ComposerDocument,
+    mode: ComposerMode,
+}
+
 pub struct Composer {
     store: Entity<Store>,
     key: TimelineKey,
+    target: Option<ComposerTarget>,
     input: Entity<TextareaState>,
     mode: ComposerMode,
-    _subscription: Subscription,
+    /// The text that was in the input when an edit began.
+    stashed: Option<InputContent>,
+    drafts: Option<Drafts>,
+    lease: Option<DraftLease>,
+    /// The newest draft revision this composer wrote.
+    revision: ComposerDraftRevision,
+    hydrated: bool,
+    touched: bool,
+    unsaved: Option<ComposerDocument>,
+    flush_task: Option<Task<()>>,
+    typing: Option<Instant>,
+    typing_task: Option<Task<()>>,
+    notice: Option<SharedString>,
+    in_flight: Option<InFlight>,
+    attachments: Vec<Attachment>,
+    mention: Option<MentionState>,
+    mention_asked: Option<String>,
+    submit_attempts: usize,
+    _subscriptions: Vec<Subscription>,
+    _keys: Subscription,
+}
+
+impl EventEmitter<ComposerEvent> for Composer {}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024. && unit < UNITS.len() - 1 {
+        value /= 1024.;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn plural_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => format!("{a} is typing…"),
+        [a, b] => format!("{a} and {b} are typing…"),
+        [a, rest @ ..] => format!("{a} and {} others are typing…", rest.len()),
+    }
 }
 
 impl Composer {
@@ -45,48 +149,478 @@ impl Composer {
                 .submit_on_enter(true)
                 .placeholder(placeholder)
         });
-        let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
-            // Enter that confirms an IME candidate must never send.
-            if matches!(event, InputEvent::PressEnter { shift: false, .. })
-                && !input.update(cx, |input, _| input.is_composing())
-            {
-                this.submit(window, cx);
+        let input_sub = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            match event {
+                // Enter that confirms an IME candidate must never send.
+                InputEvent::PressEnter { shift: false, .. }
+                    if !input.update(cx, |input, _| input.is_composing()) =>
+                {
+                    this.submit(window, cx);
+                }
+                InputEvent::Change => this.changed(cx),
+                _ => {}
             }
         });
-        Self {
+        let store_sub = cx.observe_in(&store, window, |this, _, window, cx| {
+            this.hydrate(window, cx);
+            cx.notify();
+        });
+        let failed_sub = cx.subscribe_in(&store, window, |this, _, event, window, cx| {
+            if let StoreEvent::Failed { request_id, .. } = event
+                && this.in_flight.as_ref().is_some_and(|f| f.request == *request_id)
+            {
+                this.restore_failed(window, cx);
+            }
+        });
+        let weak = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = weak
+                .update(cx, |this, cx| this.intercept(&event.keystroke, window, cx))
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        let drafts = store.read(cx).bridge().drafts();
+        let mut this = Self {
+            target: composer_target(&key),
             store,
             key,
             input,
             mode: ComposerMode::Message,
-            _subscription: subscription,
-        }
+            stashed: None,
+            drafts,
+            lease: None,
+            revision: ComposerDraftRevision::ZERO,
+            hydrated: false,
+            touched: false,
+            unsaved: None,
+            flush_task: None,
+            typing: None,
+            typing_task: None,
+            notice: None,
+            in_flight: None,
+            attachments: Vec::new(),
+            mention: None,
+            mention_asked: None,
+            submit_attempts: 0,
+            _subscriptions: vec![input_sub, store_sub, failed_sub],
+            _keys: keys,
+        };
+        this.hydrate(window, cx);
+        this
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
+    /// How many times Enter asked to send, whether or not anything was sent.
+    pub fn submit_attempts(&self) -> usize {
+        self.submit_attempts
+    }
+
+    pub fn input_state(&self) -> &Entity<TextareaState> {
+        &self.input
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
     pub fn reply_to(&mut self, item: TimelineItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_edit(window, cx);
         self.mode = ComposerMode::Reply(item);
         self.focus(window, cx);
         cx.notify();
     }
 
     pub fn edit(&mut self, item: TimelineItem, window: &mut Window, cx: &mut Context<Self>) {
-        let body = item.body.clone().unwrap_or_default();
-        self.input
-            .update(cx, |input, cx| input.set_value(body, window, cx));
+        let TimelineItemId::Event { .. } = item.id else {
+            return;
+        };
+        if self.stashed.is_none() {
+            self.stashed = Some(self.input.read(cx).content());
+        }
+        let content = match &item.actions.editable_document {
+            Some(document) => document::to_content(document),
+            None => InputContent::new(item.body.clone().unwrap_or_default()),
+        };
         self.mode = ComposerMode::Edit(item);
+        self.set_content(content, window, cx);
+        self.mention = None;
         self.focus(window, cx);
         cx.notify();
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_owned();
-        if text.is_empty() {
+    fn set_content(&mut self, content: InputContent, window: &mut Window, cx: &mut Context<Self>) {
+        let end = content.text().len();
+        self.input.update(cx, |input, cx| {
+            input.set_value(content, window, cx);
+            input.set_selected_range(end..end, cx);
+        });
+    }
+
+    /// Puts back what the input held before an edit began.
+    fn leave_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.mode, ComposerMode::Edit(_)) {
+            let content = self.stashed.take().unwrap_or_else(|| InputContent::new(""));
+            self.set_content(content, window, cx);
+            self.mode = ComposerMode::Message;
+        }
+    }
+
+    fn cancel_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_edit(window, cx);
+        self.mode = ComposerMode::Message;
+        cx.notify();
+    }
+
+    fn editing(&self) -> bool {
+        matches!(self.mode, ComposerMode::Edit(_))
+    }
+
+    fn surface(&self) -> MentionSurface {
+        match (&self.mode, &self.key.kind) {
+            (ComposerMode::Edit(_), _) => MentionSurface::Edit,
+            (_, TimelineKind::Thread { .. }) => MentionSurface::Thread,
+            _ => MentionSurface::Main,
+        }
+    }
+
+    fn stored_draft(&self, cx: &App) -> (Option<ComposerDocument>, ComposerDraftRevision) {
+        let state = self.store.read(cx).state();
+        let drafts = &state.composer_drafts;
+        match &self.target {
+            Some(ComposerTarget::Main { room_id }) => {
+                (drafts.rooms.get(room_id).cloned(), drafts.room_revision(room_id))
+            }
+            Some(ComposerTarget::Thread {
+                room_id,
+                root_event_id,
+            }) => (
+                drafts
+                    .threads
+                    .get(room_id)
+                    .and_then(|threads| threads.get(root_event_id))
+                    .cloned(),
+                drafts.thread_revision(room_id, root_event_id),
+            ),
+            None => (None, ComposerDraftRevision::ZERO),
+        }
+    }
+
+    fn next_revision(&self, cx: &App) -> ComposerDraftRevision {
+        let stored = self.stored_draft(cx).1;
+        ComposerDraftRevision::checked_successor(stored, self.revision).unwrap_or(self.revision)
+    }
+
+    fn ensure_lease(&mut self) -> bool {
+        if self.lease.is_none()
+            && let (Some(drafts), Some(target)) = (&self.drafts, &self.target)
+        {
+            self.lease = drafts.acquire(target.clone());
+        }
+        self.lease.is_some()
+    }
+
+    /// Shows the draft Core holds, once, unless the user has already typed.
+    fn hydrate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hydrated {
             return;
         }
-        let document = ComposerDocument::from_plain_text(text);
+        let leased = self.ensure_lease();
+        let (document, revision) = self.stored_draft(cx);
+        if let Some(document) = document
+            && !document.is_empty()
+        {
+            if !self.touched {
+                self.set_content(document::to_content(&document), window, cx);
+            }
+            self.revision = revision;
+            self.hydrated = true;
+        } else if leased {
+            self.hydrated = true;
+        }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.touched = true;
+        self.notice = None;
+        let content = self.input.read(cx).content();
+        let document = document::to_document(&content);
+        if !self.editing() {
+            self.unsaved = Some(document.clone());
+            self.flush_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DRAFT_DEBOUNCE).await;
+                this.update(cx, |this, cx| this.flush_draft(cx)).ok();
+            }));
+            self.update_typing(!document.is_empty(), cx);
+        }
+        self.update_mention(&content, cx);
+        cx.notify();
+    }
+
+    fn flush_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.unsaved.take() else {
+            return;
+        };
+        if !self.ensure_lease() {
+            self.unsaved = Some(document);
+            return;
+        }
+        let revision = self.next_revision(cx);
+        self.revision = revision;
+        if let Some(lease) = &self.lease {
+            lease.write(document, revision);
+        }
+    }
+
+    fn update_typing(&mut self, typing: bool, cx: &mut Context<Self>) {
+        if !typing {
+            self.stop_typing(cx);
+            return;
+        }
+        if self.typing.is_none_or(|at| at.elapsed() >= TYPING_RESEND) {
+            self.typing = Some(Instant::now());
+            self.store
+                .read(cx)
+                .bridge()
+                .set_typing(self.key.clone(), true);
+        }
+        self.typing_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPING_IDLE).await;
+            this.update(cx, |this, cx| this.stop_typing(cx)).ok();
+        }));
+    }
+
+    fn stop_typing(&mut self, cx: &mut Context<Self>) {
+        self.typing_task = None;
+        if self.typing.take().is_some() {
+            self.store
+                .read(cx)
+                .bridge()
+                .set_typing(self.key.clone(), false);
+        }
+    }
+
+    fn update_mention(&mut self, content: &InputContent, cx: &mut Context<Self>) {
+        let cursor = self.input.read(cx).cursor();
+        let inside_token = content
+            .tokens()
+            .iter()
+            .any(|span| span.range().start < cursor && cursor <= span.range().end);
+        let found = if inside_token {
+            None
+        } else {
+            document::mention_query(content.text(), cursor)
+        };
+        let Some((range, query)) = found else {
+            self.mention = None;
+            self.mention_asked = None;
+            return;
+        };
+        if self.mention_asked.as_deref() != Some(&query) {
+            self.mention_asked = Some(query.clone());
+            let state = self.store.read(cx).state().clone();
+            if let Some(account) = account_key(&state) {
+                self.store.read(cx).bridge().query_mentions(
+                    account,
+                    self.key.room_id().to_owned(),
+                    self.surface(),
+                    query.clone(),
+                );
+            }
+        }
+        let selected = self.mention.as_ref().map_or(0, |m| m.selected);
+        self.mention = Some(MentionState {
+            range,
+            query,
+            selected,
+        });
+    }
+
+    fn suggestions(&self, cx: &App) -> Vec<Suggestion> {
+        let Some(mention) = &self.mention else {
+            return Vec::new();
+        };
+        let state = self.store.read(cx).state();
+        let Some(target) = state
+            .mention_candidates
+            .target(self.key.room_id(), self.surface())
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if target.room_mention_allowed == RoomMentionPermission::Allowed
+            && "room".starts_with(&mention.query.to_lowercase())
+        {
+            out.push(Suggestion {
+                target: MentionTarget::RoomMention {
+                    display_label: "room".into(),
+                },
+                label: "@room".into(),
+                detail: "Notify everyone".into(),
+            });
+        }
+        for candidate in &target.candidates {
+            let label = candidate
+                .display_label
+                .clone()
+                .or_else(|| candidate.original_display_label.clone())
+                .unwrap_or_else(|| candidate.user_id.clone());
+            out.push(Suggestion {
+                target: MentionTarget::User {
+                    user_id: candidate.user_id.clone(),
+                    display_label: label.clone(),
+                },
+                label: label.into(),
+                detail: candidate.user_id.clone().into(),
+            });
+        }
+        out.truncate(MAX_SUGGESTIONS);
+        out
+    }
+
+    fn pick_mention(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let suggestions = self.suggestions(cx);
+        let (Some(suggestion), Some(mention)) = (suggestions.get(index), self.mention.take())
+        else {
+            return;
+        };
+        let token: InlineToken = document::mention_token(&suggestion.target);
+        self.input.update(cx, |input, cx| {
+            if input
+                .replace_range_with_token(mention.range, token, window, cx)
+                .is_ok()
+            {
+                input.insert(" ", window, cx);
+            }
+        });
+        self.mention_asked = None;
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Keys that mean something to the composer before the input sees them.
+    fn intercept(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let focused = self.input.focus_handle(cx).is_focused(window);
+        if !focused || self.input.read(cx).is_composing() {
+            return false;
+        }
+        let m = &keystroke.modifiers;
+        let plain = !(m.shift || m.control || m.alt || m.platform);
+        let key = keystroke.key.as_str();
+        let count = if self.mention.is_some() {
+            self.suggestions(cx).len()
+        } else {
+            0
+        };
+        if count > 0 && plain {
+            let selected = self.mention.as_ref().map_or(0, |m| m.selected);
+            match key {
+                "up" | "down" => {
+                    let next = if key == "up" {
+                        (selected + count - 1) % count
+                    } else {
+                        (selected + 1) % count
+                    };
+                    if let Some(mention) = &mut self.mention {
+                        mention.selected = next;
+                    }
+                    cx.notify();
+                    return true;
+                }
+                "enter" | "tab" => {
+                    self.pick_mention(selected, window, cx);
+                    return true;
+                }
+                "escape" => {
+                    self.mention = None;
+                    cx.notify();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if key == "escape" && plain {
+            if self.mention.take().is_some() {
+                cx.notify();
+                return true;
+            }
+            if self.mode_is_active() {
+                self.cancel_mode(window, cx);
+                return true;
+            }
+        }
+        if key == "up"
+            && plain
+            && matches!(self.mode, ComposerMode::Message)
+            && self.attachments.is_empty()
+            && self.input.read(cx).value().is_empty()
+        {
+            cx.emit(ComposerEvent::EditLast);
+            return true;
+        }
+        false
+    }
+
+    fn mode_is_active(&self) -> bool {
+        !matches!(self.mode, ComposerMode::Message)
+    }
+
+    fn send_admitted(&self, cx: &App) -> bool {
+        self.store.read(cx).state().conversation_access().send_admitted
+    }
+
+    fn can_send(&self, cx: &App) -> bool {
+        let has_content = !document::to_document(&self.input.read(cx).content()).is_empty();
+        self.send_admitted(cx) && (has_content || !self.attachments.is_empty())
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_attempts += 1;
+        if !self.send_admitted(cx) {
+            self.notice = Some("Sending is paused until encryption is set up.".into());
+            cx.notify();
+            return;
+        }
+        let document = document::to_document(&self.input.read(cx).content());
+        if document.is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        self.mention = None;
+        self.mention_asked = None;
+        self.notice = None;
+        if let ComposerMode::Edit(item) = &self.mode {
+            if document.is_empty() {
+                return;
+            }
+            let TimelineItemId::Event { event_id } = &item.id else {
+                return;
+            };
+            let (key, event_id) = (self.key.clone(), event_id.clone());
+            let request = self
+                .store
+                .read(cx)
+                .bridge()
+                .edit_message(key, event_id, document.clone());
+            self.store.update(cx, |s, _| s.watch(request, "edit the message"));
+            let mode = std::mem::replace(&mut self.mode, ComposerMode::Message);
+            self.in_flight = Some(InFlight {
+                request,
+                document,
+                mode,
+            });
+            let content = self.stashed.take().unwrap_or_else(|| InputContent::new(""));
+            self.set_content(content, window, cx);
+            cx.notify();
+            return;
+        }
+        if !self.attachments.is_empty() {
+            self.submit_files(document, window, cx);
+            return;
+        }
         let in_reply_to = match &self.mode {
             ComposerMode::Reply(TimelineItem {
                 id: TimelineItemId::Event { event_id },
@@ -94,35 +628,514 @@ impl Composer {
             }) => Some(event_id.clone()),
             _ => None,
         };
+        let revision = self.next_revision(cx);
         let key = self.key.clone();
-        self.store.update(cx, |store, _| {
-            let request = store.bridge().send_message(key, document, in_reply_to);
-            store.watch(request, "send the message");
+        let sent = if self.ensure_lease() {
+            self.lease
+                .as_ref()
+                .map(|lease| lease.submit(key.clone(), document.clone(), revision, in_reply_to.clone()))
+        } else {
+            None
+        };
+        let request = match sent {
+            Some((request, done)) => {
+                self.revision = revision;
+                cx.spawn_in(window, async move |this, cx| {
+                    if !matches!(done.await, Ok(Ok(()))) {
+                        this.update_in(cx, |this, window, cx| this.restore_failed(window, cx))
+                            .ok();
+                    }
+                })
+                .detach();
+                request
+            }
+            // No draft lease (Core has not opened the room yet): send directly;
+            // the stored draft is cleared by the next edit.
+            None => self
+                .store
+                .read(cx)
+                .bridge()
+                .send_message(key, document.clone(), in_reply_to),
+        };
+        self.store.update(cx, |s, _| s.watch(request, "send the message"));
+        self.unsaved = None;
+        self.flush_task = None;
+        self.stop_typing(cx);
+        let mode = std::mem::replace(&mut self.mode, ComposerMode::Message);
+        self.in_flight = Some(InFlight {
+            request,
+            document,
+            mode,
         });
-        self.mode = ComposerMode::Message;
-        self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.set_content(InputContent::new(""), window, cx);
         cx.notify();
+    }
+
+    fn submit_files(&mut self, caption: ComposerDocument, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drafts) = self.drafts.clone() else {
+            return;
+        };
+        let items = std::mem::take(&mut self.attachments);
+        let paths = items.iter().map(|a| a.path.clone()).collect();
+        let temporary = items
+            .iter()
+            .filter(|a| a.temporary)
+            .map(|a| a.path.clone())
+            .collect();
+        let has_caption = !caption.is_empty();
+        let done = drafts.send_files(
+            self.key.clone(),
+            paths,
+            temporary,
+            has_caption.then(|| caption.clone()),
+        );
+        self.stop_typing(cx);
+        self.unsaved = Some(ComposerDocument::default());
+        self.flush_draft(cx);
+        self.set_content(InputContent::new(""), window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let failure = match done.await {
+                Ok(Ok(())) => None,
+                Ok(Err(failure)) => Some(failure),
+                Err(_) => Some(SendFailure::Closed),
+            };
+            if let Some(failure) = failure {
+                this.update_in(cx, |this, window, cx| {
+                    this.restore_files(items, caption, failure, window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn restore_files(
+        &mut self,
+        items: Vec<Attachment>,
+        caption: ComposerDocument,
+        failure: SendFailure,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Pasted copies were deleted when read; only real files can be retried.
+        self.attachments
+            .extend(items.into_iter().filter(|a| !a.temporary));
+        if self.input.read(cx).value().is_empty() && !caption.is_empty() {
+            self.set_content(document::to_content(&caption), window, cx);
+        }
+        self.notice = Some(
+            match failure {
+                SendFailure::Upload(_) => "The files could not be read, so nothing was sent.",
+                _ => "The files were not sent.",
+            }
+            .into(),
+        );
+        cx.notify();
+    }
+
+    /// A send did not go out: the text goes back into the input.
+    fn restore_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sent) = self.in_flight.take() else {
+            return;
+        };
+        if self.input.read(cx).value().is_empty() {
+            if matches!(sent.mode, ComposerMode::Edit(_)) {
+                self.stashed = Some(InputContent::new(""));
+            }
+            self.set_content(document::to_content(&sent.document), window, cx);
+            self.mode = sent.mode;
+            self.unsaved = Some(sent.document);
+        }
+        self.notice = Some("The message was not sent. Your text is back in the box.".into());
+        cx.notify();
+    }
+
+    fn add_paths(&mut self, paths: Vec<PathBuf>, temporary: bool, cx: &mut Context<Self>) {
+        for path in paths {
+            let name: SharedString = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "attachment".into())
+                .into();
+            let size = match std::fs::metadata(&path) {
+                Ok(m) if m.is_file() => m.len(),
+                Ok(_) => {
+                    self.notice = Some(format!("“{name}” is a folder; attach files instead.").into());
+                    continue;
+                }
+                Err(_) => {
+                    self.notice = Some(format!("“{name}” could not be read.").into());
+                    continue;
+                }
+            };
+            let total: u64 = self.attachments.iter().map(|a| a.size).sum::<u64>() + size;
+            let message = if size == 0 {
+                Some(format!("“{name}” is empty."))
+            } else if size > MAX_LOCAL_UPLOAD_FILE_BYTES {
+                Some(format!(
+                    "“{name}” is {}; the limit is {} per file.",
+                    human_size(size),
+                    human_size(MAX_LOCAL_UPLOAD_FILE_BYTES)
+                ))
+            } else if total > MAX_LOCAL_UPLOAD_TOTAL_BYTES {
+                Some(format!(
+                    "Attachments may total {} at most.",
+                    human_size(MAX_LOCAL_UPLOAD_TOTAL_BYTES)
+                ))
+            } else if self.attachments.len() >= MAX_LOCAL_UPLOAD_FILES {
+                Some(format!("You can attach {MAX_LOCAL_UPLOAD_FILES} files at once."))
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                self.notice = Some(message.into());
+                if temporary {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
+            self.notice = None;
+            self.attachments.push(Attachment {
+                path,
+                name,
+                size,
+                temporary,
+            });
+        }
+        cx.notify();
+    }
+
+    fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.attachments.len() {
+            let item = self.attachments.remove(index);
+            if item.temporary {
+                let _ = std::fs::remove_file(item.path);
+            }
+            cx.notify();
+        }
+    }
+
+    fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let mut consumed = false;
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    let extension = match image.format {
+                        ImageFormat::Png => "png",
+                        ImageFormat::Jpeg => "jpg",
+                        ImageFormat::Webp => "webp",
+                        ImageFormat::Gif => "gif",
+                        _ => continue,
+                    };
+                    if let Some(path) = self
+                        .drafts
+                        .as_ref()
+                        .and_then(|d| d.stash_image(&image.bytes, extension).ok())
+                    {
+                        self.add_paths(vec![path], true, cx);
+                        consumed = true;
+                    }
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    self.add_paths(paths.paths().to_vec(), false, cx);
+                    consumed = true;
+                }
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        consumed
+    }
+
+    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                this.update(cx, |this, cx| this.add_paths(paths, false, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn typing_line(&self, cx: &App) -> Option<String> {
+        if matches!(self.key.kind, TimelineKind::Thread { .. }) {
+            return None;
+        }
+        let state = self.store.read(cx).state();
+        let me = account_key(state).map(|a| a.0);
+        let names: Vec<String> = state
+            .live_signals
+            .rooms
+            .get(self.key.room_id())?
+            .typing_users
+            .iter()
+            .filter(|user| Some(&user.user_id) != me.as_ref())
+            .map(|user| {
+                user.display_label.clone().unwrap_or_else(|| {
+                    user.user_id
+                        .trim_start_matches('@')
+                        .split(':')
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+            })
+            .collect();
+        (!names.is_empty()).then(|| plural_names(&names))
+    }
+
+    fn mode_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (icon, title, item) = match &self.mode {
+            ComposerMode::Message => return None,
+            ComposerMode::Reply(item) => {
+                let who = item
+                    .sender_label
+                    .clone()
+                    .or_else(|| item.sender.clone())
+                    .unwrap_or_default();
+                (IconName::Undo2, format!("Replying to {who}"), item)
+            }
+            ComposerMode::Edit(item) => (IconName::FileText, "Editing message".to_owned(), item),
+        };
+        let snippet = item
+            .body
+            .clone()
+            .unwrap_or_default()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .w_full()
+                .flex_none()
+                .gap_2()
+                .items_center()
+                .pl_2()
+                .pr_1()
+                .py_1()
+                .rounded_md()
+                .bg(theme.muted)
+                .border_l_2()
+                .border_color(theme.primary)
+                .child(Icon::new(icon).size_4().text_color(theme.muted_foreground))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(snippet),
+                        ),
+                )
+                .child(
+                    Button::new("cancel-mode")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .tooltip("Cancel (Esc)")
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel_mode(window, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn attachment_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.attachments.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let chips = self.attachments.iter().enumerate().map(|(index, item)| {
+            h_flex()
+                .id(("attachment", index))
+                .max_w(px(260.))
+                .gap_1()
+                .items_center()
+                .pl_2()
+                .pr_1()
+                .py_0p5()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .child(Icon::new(IconName::File).size_4().text_color(theme.muted_foreground))
+                .child(div().min_w_0().text_sm().truncate().child(item.name.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(human_size(item.size)),
+                )
+                .child(
+                    Button::new(("remove-attachment", index))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip("Remove")
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx))),
+                )
+        });
+        Some(h_flex().w_full().flex_wrap().gap_2().children(chips).into_any_element())
+    }
+
+    fn suggestion_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let suggestions = self.suggestions(cx);
+        if suggestions.is_empty() {
+            return None;
+        }
+        let selected = self.mention.as_ref().map_or(0, |m| m.selected);
+        let theme = cx.theme();
+        let rows = suggestions.into_iter().enumerate().map(|(index, s)| {
+            h_flex()
+                .id(("mention", index))
+                .w_full()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .items_center()
+                .cursor_pointer()
+                .when(index == selected, |row| row.bg(theme.accent))
+                .child(div().flex_none().text_sm().child(s.label))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(s.detail),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_mention(index, window, cx)))
+        });
+        Some(
+            v_flex()
+                .id("mention-list")
+                .absolute()
+                .bottom_full()
+                .left_3()
+                .mb_1()
+                .w(px(320.))
+                .max_w_full()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .shadow_md()
+                .occlude()
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+}
+
+impl Drop for Composer {
+    fn drop(&mut self) {
+        if let Some(lease) = self.lease.take() {
+            let last = self.unsaved.take().map(|document| {
+                let revision = ComposerDraftRevision::checked_successor(
+                    self.revision,
+                    ComposerDraftRevision::ZERO,
+                )
+                .unwrap_or(self.revision);
+                (document, revision)
+            });
+            lease.close(last);
+        }
+        for item in self.attachments.drain(..) {
+            if item.temporary {
+                let _ = std::fs::remove_file(item.path);
+            }
+        }
     }
 }
 
 impl Render for Composer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let admitted = self.send_admitted(cx);
+        let can_send = self.can_send(cx);
+        let status: Option<(SharedString, bool)> = if let Some(notice) = &self.notice {
+            Some((notice.clone(), true))
+        } else if !admitted {
+            Some((
+                "You can't send messages until encryption is set up.".into(),
+                true,
+            ))
+        } else {
+            self.typing_line(cx).map(|line| (line.into(), false))
+        };
+        let (danger, muted) = (cx.theme().danger, cx.theme().muted_foreground);
+        let status_color = move |warn: bool| if warn { danger } else { muted };
+        let weak = cx.weak_entity();
+        let mode_bar = self.mode_bar(cx);
+        let attachments = self.attachment_row(cx);
+        let suggestions = self.suggestion_list(cx);
+        let theme = cx.theme();
         v_flex()
+            .id("composer")
+            .relative()
             .w_full()
             .flex_none()
-            .p_3()
+            .px_3()
+            .pb_3()
+            .gap_2()
             .border_t_1()
-            .border_color(cx.theme().border)
+            .border_color(theme.border)
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().accent))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.add_paths(paths.paths().to_vec(), false, cx);
+            }))
+            .children(suggestions)
+            .child(
+                div()
+                    .h(px(STATUS_HEIGHT))
+                    .w_full()
+                    .flex_none()
+                    .pt_1()
+                    .text_xs()
+                    .truncate()
+                    .when_some(status, |d, (text, warn)| {
+                        d.text_color(status_color(warn)).child(text)
+                    }),
+            )
+            .children(mode_bar)
+            .children(attachments)
             .child(
                 h_flex()
                     .items_end()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(Textarea::new(&self.input)))
+                    .child(
+                        Button::new("attach")
+                            .ghost()
+                            .icon(IconName::Plus)
+                            .tooltip("Attach files")
+                            .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Textarea::new(&self.input).on_paste(move |item, _, cx| {
+                                weak.update(cx, |this, cx| this.paste(item, cx))
+                                    .unwrap_or(false)
+                            }),
+                        ),
+                    )
                     .child(
                         Button::new("send")
                             .primary()
                             .icon(IconName::ArrowUp)
+                            .tooltip("Send (Enter)")
+                            .disabled(!can_send)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )

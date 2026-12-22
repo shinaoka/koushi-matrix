@@ -98,10 +98,13 @@ async function seed(hs) {
   };
 
   const history = await make("history", { name: "Long history", topic: "Pagination and scrolling" });
+  let early;
   for (let i = 1; i <= 400; i += 1) {
     const body = i % 7 === 0 ? `#${i} ${LONG_JA}` : i % 11 === 0 ? `#${i}\nline two\nline three` : `History message #${i}`;
-    await send(hs, [a, b, c][Math.floor(i / 4) % 3], history, text(body));
+    const id = await send(hs, [a, b, c][Math.floor(i / 4) % 3], history, text(body));
+    if (i === 20) early = id;
   }
+  await send(hs, b, history, text("Replying to message #20, far above.", { "m.relates_to": { "m.in_reply_to": { event_id: early } } }));
 
   const plain = await make("empty", { name: "とても長い名前のルーム：サイドバーで省略表示されることを確認するための名前" });
   await send(hs, b, plain, text("短いメッセージ"));

@@ -6,9 +6,13 @@ extern crate gpui_kit as gpui;
 
 pub mod app;
 pub mod composer;
+pub mod image_viewer;
 pub mod media;
+pub mod room_dialogs;
 pub mod row;
+pub mod search;
 pub mod session;
+pub mod settings;
 pub mod sidebar;
 pub mod store;
 pub mod timeline_view;

@@ -5136,6 +5136,7 @@ version = "0.0.0"
 dependencies = [
  "futures",
  "gpui-kit",
+ "jiff 1.1.0",
  "koushi-gpui-bridge",
  "koushi-protocol",
  "koushi-state",

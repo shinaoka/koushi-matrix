@@ -178,7 +178,7 @@ impl TimelineView {
                 ListOp::Remeasure(range) => self.list.remeasure_items(range),
             }
         }
-        self.sync_follow_mode();
+        self.sync_follow_mode(cx);
         if self.pending_reveal
             && let Some(event_id) = self.highlighted.clone()
         {
@@ -196,9 +196,19 @@ impl TimelineView {
 
     /// The end of the window is not the end of the room while newer rows are
     /// left out, so rows appended there must not pull the reader down.
-    fn sync_follow_mode(&mut self) {
+    fn sync_follow_mode(&mut self, cx: &App) {
         let follow = self.model.at_live_end() && !self.is_focused();
         if follow == self.follows_tail {
+            return;
+        }
+        if !follow && !self.is_focused() && self.is_at_bottom() {
+            // Rows of a hidden window are never measured, so nothing tells Core
+            // that the reader rests at the end and it pages away from it. This
+            // brings the end back without claiming that anything was read.
+            self.store
+                .read(cx)
+                .bridge()
+                .return_to_live(self.model.key.clone());
             return;
         }
         self.follows_tail = follow;
@@ -360,6 +370,7 @@ impl TimelineView {
             in_thread: matches!(self.model.key.kind, TimelineKind::Thread { .. }),
             highlighted,
             unread_divider,
+            key: self.model.key.clone(),
             view: cx.entity(),
             store: self.store.clone(),
             media: self.media.clone(),

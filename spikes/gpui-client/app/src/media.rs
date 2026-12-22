@@ -1,6 +1,11 @@
-//! Attachments shown in timelines: fetched through Core, bounded in number.
+//! Attachments shown in timelines: fetched through Core, bounded in number,
+//! and decoded images held in a cache that really frees them.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui_kit::*;
 use koushi_gpui_bridge::FetchedAttachment;
@@ -9,6 +14,16 @@ use crate::store::Store;
 
 /// Attachments kept ready beyond the ones on screen.
 const CAPACITY: usize = 64;
+/// Decoded images kept in memory. More than a screenful, so the ones being
+/// drawn are never the ones evicted.
+const DECODED_CAPACITY: usize = 48;
+
+/// Which file of an attachment: the small preview, or the original.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Variant {
+    Thumbnail,
+    Original,
+}
 
 #[derive(Clone)]
 pub enum MediaState {
@@ -17,17 +32,102 @@ pub enum MediaState {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveState {
+    Saving,
+    Saved,
+    Failed,
+}
+
 struct Entry {
-    event_id: String,
+    key: (String, Variant),
     state: MediaState,
     /// Pins the cache file on disk while it can be drawn.
     _file: Option<Arc<FetchedAttachment>>,
+}
+
+/// Decoded images, least recently drawn first. GPUI's own caches never give a
+/// decoded picture back to the GPU atlas on their own; this one does when it
+/// evicts, and when it is dropped.
+pub struct ImageStore {
+    items: Vec<(u64, ImageCacheItem)>,
+    capacity: usize,
+}
+
+impl ImageStore {
+    pub fn new(capacity: usize, cx: &mut App) -> Entity<Self> {
+        let store = cx.new(|_| Self {
+            items: Vec::new(),
+            capacity,
+        });
+        cx.observe_release(&store, |store, cx| {
+            for (_, item) in std::mem::take(&mut store.items) {
+                if let Some(Ok(image)) = item.get() {
+                    cx.drop_image(image, None);
+                }
+            }
+        })
+        .detach();
+        store
+    }
+
+    /// Frees the decoded picture of a file, if it is held.
+    pub fn forget(&mut self, path: &Path, cx: &mut App) {
+        let key = gpui::hash(&Resource::Path(path.into()));
+        if let Some(ix) = self.items.iter().position(|(k, _)| *k == key) {
+            let (_, item) = self.items.remove(ix);
+            if let Some(Ok(image)) = item.get() {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+impl ImageCache for ImageStore {
+    fn load(
+        &mut self,
+        resource: &Resource,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        let key = gpui::hash(resource);
+        let ix = match self.items.iter().position(|(k, _)| *k == key) {
+            Some(ix) => {
+                let entry = self.items.remove(ix);
+                self.items.push(entry);
+                self.items.len() - 1
+            }
+            None => {
+                while self.items.len() >= self.capacity {
+                    let (_, evicted) = self.items.remove(0);
+                    if let Some(Ok(image)) = evicted.get() {
+                        cx.drop_image(image, Some(window));
+                    }
+                }
+                self.items.push((key, ImageCacheItem::new(resource, cx)));
+                self.items.len() - 1
+            }
+        };
+        self.items[ix].1.use_image(window)
+    }
 }
 
 /// Least recently drawn entries come first.
 pub struct MediaCache {
     store: Entity<Store>,
     entries: Vec<Entry>,
+    images: Option<Entity<ImageStore>>,
+    saves: HashMap<String, SaveState>,
+    /// Attachments whose thumbnail Core could not provide.
+    no_thumbnail: HashSet<String>,
 }
 
 impl MediaCache {
@@ -35,12 +135,41 @@ impl MediaCache {
         Self {
             store,
             entries: Vec::new(),
+            images: None,
+            saves: HashMap::new(),
+            no_thumbnail: HashSet::new(),
         }
     }
 
+    /// The decoded-image cache that rows draw their pictures through.
+    pub fn images(&mut self, cx: &mut App) -> Entity<ImageStore> {
+        self.images
+            .get_or_insert_with(|| ImageStore::new(DECODED_CAPACITY, cx))
+            .clone()
+    }
+
+    pub fn save_state(&self, event_id: &str) -> Option<SaveState> {
+        self.saves.get(event_id).copied()
+    }
+
     /// The current state of an attachment, starting its download on first use.
-    pub fn get(&mut self, room_id: &str, event_id: &str, cx: &mut Context<Self>) -> MediaState {
-        if let Some(ix) = self.entries.iter().position(|e| e.event_id == event_id) {
+    pub fn get(
+        &mut self,
+        room_id: &str,
+        event_id: &str,
+        variant: Variant,
+        cx: &mut Context<Self>,
+    ) -> MediaState {
+        let variant = if self.no_thumbnail.contains(event_id) {
+            Variant::Original
+        } else {
+            variant
+        };
+        if let Some(ix) = self
+            .entries
+            .iter()
+            .position(|e| e.key.0 == event_id && e.key.1 == variant)
+        {
             let entry = self.entries.remove(ix);
             let state = entry.state.clone();
             self.entries.push(entry);
@@ -48,12 +177,12 @@ impl MediaCache {
         }
         if self.entries.len() >= CAPACITY {
             let evicted = self.entries.remove(0);
-            if let MediaState::Ready(path) = evicted.state {
-                ImageSource::from(path).remove_asset(cx);
+            if let (MediaState::Ready(path), Some(images)) = (evicted.state, &self.images) {
+                images.update(cx, |images, cx| images.forget(&path, cx));
             }
         }
         self.entries.push(Entry {
-            event_id: event_id.to_owned(),
+            key: (event_id.to_owned(), variant),
             state: MediaState::Loading,
             _file: None,
         });
@@ -61,16 +190,23 @@ impl MediaCache {
         self.store.read(cx).bridge().fetch_attachment(
             room_id.to_owned(),
             event_id.to_owned(),
-            false,
+            variant == Variant::Thumbnail,
             move |result| {
                 let _ = tx.send(result);
             },
         );
-        let id = event_id.to_owned();
+        let key = (event_id.to_owned(), variant);
         cx.spawn(async move |this, cx| {
             let result = rx.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(entry) = this.entries.iter_mut().find(|e| e.event_id == id) else {
+                // A thumbnail Core cannot provide falls back to the original.
+                if matches!(result, Ok(Err(_))) && key.1 == Variant::Thumbnail {
+                    this.entries.retain(|e| e.key != key);
+                    this.no_thumbnail.insert(key.0.clone());
+                    cx.notify();
+                    return;
+                }
+                let Some(entry) = this.entries.iter_mut().find(|e| e.key == key) else {
                     return;
                 };
                 match result {
@@ -85,5 +221,73 @@ impl MediaCache {
         })
         .detach();
         MediaState::Loading
+    }
+
+    /// Forgets a failure so the next `get` asks Core again.
+    pub fn retry(&mut self, event_id: &str, cx: &mut Context<Self>) {
+        self.entries
+            .retain(|e| !(e.key.0 == event_id && matches!(e.state, MediaState::Failed)));
+        cx.notify();
+    }
+
+    /// Downloads the original, asks where to keep it, and copies it there.
+    pub fn save(
+        &mut self,
+        room_id: &str,
+        event_id: &str,
+        filename: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saves.get(event_id) == Some(&SaveState::Saving) {
+            return;
+        }
+        self.saves.insert(event_id.to_owned(), SaveState::Saving);
+        cx.notify();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.store.read(cx).bridge().fetch_attachment(
+            room_id.to_owned(),
+            event_id.to_owned(),
+            false,
+            move |result| {
+                let _ = tx.send(result);
+            },
+        );
+        let (event_id, filename) = (event_id.to_owned(), filename.to_owned());
+        cx.spawn(async move |this, cx| {
+            let outcome = async {
+                let file = rx.await.ok()?.ok()?;
+                let directory = std::env::var_os("HOME")
+                    .map(|home| PathBuf::from(home).join("Downloads"))
+                    .unwrap_or_default();
+                let chosen = this
+                    .update(cx, |_, cx| cx.prompt_for_new_path(&directory, Some(&filename)))
+                    .ok()?
+                    .await
+                    .ok()?;
+                match chosen {
+                    // Leaving the picker is not a failure.
+                    Ok(None) => Some(None),
+                    Ok(Some(target)) => {
+                        let source = file.path.clone();
+                        let copied = cx
+                            .background_spawn(async move { std::fs::copy(source, target) })
+                            .await;
+                        drop(file);
+                        copied.ok().map(|_| Some(()))
+                    }
+                    Err(_) => None,
+                }
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Some(Some(())) => this.saves.insert(event_id, SaveState::Saved),
+                    Some(None) => this.saves.remove(&event_id),
+                    None => this.saves.insert(event_id, SaveState::Failed),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

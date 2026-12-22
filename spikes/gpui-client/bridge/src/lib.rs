@@ -3,6 +3,7 @@
 //! turns Core events into messages a single-threaded UI can drain. It holds no
 //! product semantics: every decision stays in `koushi-state`/`koushi-core`.
 
+pub mod drafts;
 pub mod timeline;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -48,6 +49,7 @@ pub struct Bridge {
     core: Option<CoreRuntime>,
     conn: Arc<CoreConnection>,
     commands: CoreCommandHandle,
+    drafts: Option<drafts::Drafts>,
 }
 
 impl Bridge {
@@ -60,6 +62,7 @@ impl Bridge {
             .thread_stack_size(8 * 1024 * 1024)
             .build()?;
         let credentials = data_dir.join("credentials");
+        let paste_dir = data_dir.join("pasted");
         std::fs::create_dir_all(&credentials)?;
         let guard = tokio.enter();
         let core = CoreRuntime::start_with_data_dir_and_file_credentials(data_dir, credentials);
@@ -69,12 +72,23 @@ impl Bridge {
         let commands = conn.command_handle();
         let (tx, rx) = mpsc::unbounded();
         tokio.spawn(pump(events, tx));
+        let drafts = conn
+            .begin_composer_draft_renderer_generation()
+            .ok()
+            .map(|generation| drafts::Drafts {
+                conn: Arc::clone(&conn),
+                commands: commands.clone(),
+                generation,
+                runtime: tokio.handle().clone(),
+                paste_dir,
+            });
         Ok((
             Self {
                 tokio: Some(tokio),
                 core: Some(core),
                 conn,
                 commands,
+                drafts,
             },
             rx,
         ))
@@ -164,6 +178,71 @@ impl Bridge {
                 },
             })
         })
+    }
+
+    /// Draft leases, submissions and uploads; `None` if Core refused a
+    /// renderer generation.
+    pub fn drafts(&self) -> Option<drafts::Drafts> {
+        self.drafts.clone()
+    }
+
+    pub fn set_typing(&self, key: TimelineKey, is_typing: bool) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Timeline(TimelineCommand::SetTyping {
+                request_id,
+                key,
+                is_typing,
+            })
+        })
+    }
+
+    pub fn query_mentions(
+        &self,
+        account_key: AccountKey,
+        room_id: String,
+        surface: koushi_state::MentionSurface,
+        query: String,
+    ) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Room(RoomCommand::QueryMentionCandidates {
+                request_id,
+                account_key,
+                room_id,
+                surface,
+                query,
+            })
+        })
+    }
+
+    /// Replaces the text of `event_id` with `document`.
+    pub fn edit_message(
+        &self,
+        key: TimelineKey,
+        event_id: String,
+        document: ComposerDocument,
+    ) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Timeline(TimelineCommand::EditText {
+                request_id,
+                key,
+                event_id,
+                document,
+            })
+        })
+    }
+
+    /// Signs in again after the server ended the session softly.
+    pub fn soft_logout_reauth(&self, password: String) -> RequestId {
+        self.send(|request_id| {
+            CoreCommand::Account(AccountCommand::SoftLogoutReauth {
+                request_id,
+                password: AuthSecret::new(password),
+            })
+        })
+    }
+
+    pub fn logout(&self) -> RequestId {
+        self.send(|request_id| CoreCommand::Account(AccountCommand::Logout { request_id }))
     }
 
     pub fn select_room(&self, room_id: String) -> RequestId {

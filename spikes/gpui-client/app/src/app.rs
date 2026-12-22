@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
+        ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex, v_flex,
     },
@@ -12,17 +12,19 @@ use koushi_gpui_bridge::{
     account_key,
     protocol::{AppCommand, CoreCommand, TimelineItemId, TimelineKey, TimelineKind},
     state::{
-        EventNavigationSource, EventNavigationState, MissingTargetPolicy, SessionState,
-        ThreadOpenIntent, ThreadPaneState,
+        EventNavigationSource, EventNavigationState, MissingTargetPolicy, RoomSummary,
+        SessionState, ThemePreference, ThreadOpenIntent, ThreadPaneState,
     },
 };
 
 use crate::{
     Login,
-    composer::Composer,
+    composer::{Composer, ComposerEvent},
     media::MediaCache,
+    room_dialogs::RoomInfo,
     row::RowEvent,
     session::SessionView,
+    settings::apply_theme,
     sidebar::{Sidebar, SidebarEvent},
     store::{Store, StoreEvent},
     timeline_view::TimelineView,
@@ -32,7 +34,7 @@ use crate::{
 struct Pane {
     timeline: Entity<TimelineView>,
     composer: Entity<Composer>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 pub struct KoushiApp {
@@ -43,6 +45,8 @@ pub struct KoushiApp {
     room: Option<Pane>,
     thread: Option<Pane>,
     revealed_generation: Option<u64>,
+    title: String,
+    theme: Option<ThemePreference>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,6 +89,8 @@ impl KoushiApp {
             room: None,
             thread: None,
             revealed_generation: None,
+            title: String::new(),
+            theme: None,
             _subscriptions: subscriptions,
         }
     }
@@ -151,6 +157,25 @@ impl KoushiApp {
                 pane.timeline
                     .update(cx, |timeline, cx| timeline.reveal(event_id, cx));
             }
+        }
+        if let EventNavigationState::Failed { generation, .. } = &state.navigation.event_navigation
+            && self.revealed_generation != Some(*generation)
+        {
+            self.revealed_generation = Some(*generation);
+            window.push_notification("That message could not be opened", cx);
+        }
+        let title = match self.active_room(cx) {
+            Some(room) => format!("{} – Koushi GPUI", room.display_label),
+            None => "Koushi GPUI".to_owned(),
+        };
+        if self.title != title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+        let theme = state.settings.values.appearance.theme.clone();
+        if self.theme.as_ref() != Some(&theme) {
+            apply_theme(theme.clone(), window, cx);
+            self.theme = Some(theme);
         }
         cx.notify();
     }
@@ -252,63 +277,154 @@ impl KoushiApp {
                         );
                     }
                 }
+                // The row opens the viewer itself.
                 RowEvent::OpenImage { .. } => {}
+            }
+        });
+        let edit_last = cx.subscribe_in(&composer, window, {
+            let timeline = timeline.clone();
+            move |_, composer, event, window, cx| match event {
+                ComposerEvent::EditLast => {
+                    let own = timeline
+                        .read(cx)
+                        .items()
+                        .iter()
+                        .rev()
+                        .find(|item| item.can_edit);
+                    if let Some(item) = own.cloned() {
+                        composer.update(cx, |c, cx| c.edit(item, window, cx));
+                    }
+                }
             }
         });
         Pane {
             timeline,
             composer,
-            _subscription: subscription,
+            _subscriptions: [subscription, edit_last],
         }
     }
 
-    fn room_title(&self, cx: &App) -> SharedString {
+    fn active_room<'a>(&self, cx: &'a App) -> Option<&'a RoomSummary> {
         let state = self.store.read(cx).state();
-        state
-            .navigation
-            .active_room_id
-            .as_ref()
-            .and_then(|id| state.rooms.iter().find(|room| room.room_id == *id))
-            .map(|room| room.display_label.clone().into())
-            .unwrap_or_default()
+        let id = state.navigation.active_room_id.as_ref()?;
+        state.rooms.iter().find(|room| room.room_id == *id)
+    }
+
+    fn room_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (title, room_id) = self
+            .active_room(cx)
+            .map(|room| {
+                (
+                    SharedString::from(room.display_label.clone()),
+                    room.room_id.clone(),
+                )
+            })
+            .unwrap_or_default();
+        header(cx)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_semibold()
+                    .child(title),
+            )
+            .child(
+                Button::new("room-search")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Search)
+                    .tooltip("Search")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar.update(cx, |s, cx| s.open_search(window, cx));
+                    })),
+            )
+            .child(
+                Button::new("room-info")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Info)
+                    .tooltip("Room details")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        RoomInfo::open(this.store.clone(), room_id.clone(), window, cx);
+                    })),
+            )
+    }
+
+    fn thread_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        header(cx)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_semibold()
+                    .child("Thread"),
+            )
+            .child(
+                Button::new("close-thread")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Close)
+                    .tooltip("Close thread")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.read(cx).bridge().send(|request_id| {
+                            CoreCommand::App(AppCommand::CloseThread { request_id })
+                        });
+                    })),
+            )
     }
 }
 
+fn header(cx: &App) -> Div {
+    h_flex()
+        .h(px(48.))
+        .flex_none()
+        .w_full()
+        .pl_4()
+        .pr_2()
+        .gap_1()
+        .border_b_1()
+        .border_color(cx.theme().border)
+}
+
+fn pane(header: impl IntoElement, pane: &Pane) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .child(header)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(pane.timeline.clone()),
+        )
+        .child(pane.composer.clone())
+}
+
 impl Render for KoushiApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ready = matches!(
-            self.store.read(cx).state().session,
-            SessionState::Ready(_) | SessionState::Locked(_)
-        );
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ready = matches!(self.store.read(cx).state().session, SessionState::Ready(_));
         if !ready {
             return self.session.clone().into_any_element();
         }
+        let width = window.viewport_size().width;
         let border = cx.theme().border;
-        let pane = |pane: &Pane| {
-            v_flex()
+        let sidebar_width = (width * 0.25).clamp(px(200.), px(280.));
+        // A thread needs room beside the conversation, or it takes its place.
+        let beside = width >= px(960.);
+        let main = match (&self.room, &self.thread) {
+            (_, Some(thread)) if !beside => pane(self.thread_header(cx), thread),
+            (Some(room), _) => pane(self.room_header(cx), room),
+            (None, _) => v_flex()
                 .flex_1()
-                .min_w_0()
                 .h_full()
-                .child(pane.timeline.clone())
-                .child(pane.composer.clone())
-        };
-        let header = |title: SharedString| {
-            h_flex()
-                .h(px(48.))
-                .flex_none()
-                .w_full()
-                .px_4()
-                .gap_2()
-                .border_b_1()
-                .border_color(border)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child("Select a conversation"),
         };
         h_flex()
             .size_full()
@@ -317,49 +433,23 @@ impl Render for KoushiApp {
             .text_color(cx.theme().foreground)
             .child(
                 div()
-                    .w(px(260.))
+                    .w(sidebar_width)
                     .flex_none()
                     .h_full()
                     .border_r_1()
                     .border_color(border)
                     .child(self.sidebar.clone()),
             )
-            .child(match &self.room {
-                Some(room) => v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(header(self.room_title(cx)))
-                    .child(pane(room).min_h_0()),
-                None => v_flex()
-                    .flex_1()
-                    .h_full()
-                    .items_center()
-                    .justify_center()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Select a conversation"),
-            })
-            .children(self.thread.as_ref().map(|thread| {
-                v_flex()
-                    .w(px(380.))
+            .child(main)
+            .children(self.thread.as_ref().filter(|_| beside).map(|thread| {
+                div()
+                    .flex()
+                    .w((width * 0.32).clamp(px(320.), px(460.)))
                     .flex_none()
                     .h_full()
                     .border_l_1()
                     .border_color(border)
-                    .child(
-                        header("Thread".into()).child(
-                            Button::new("close-thread")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Close)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.read(cx).bridge().send(|request_id| {
-                                        CoreCommand::App(AppCommand::CloseThread { request_id })
-                                    });
-                                })),
-                        ),
-                    )
-                    .child(pane(thread).min_h_0())
+                    .child(pane(self.thread_header(cx), thread))
             }))
             .into_any_element()
     }
