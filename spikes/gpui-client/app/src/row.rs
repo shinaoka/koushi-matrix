@@ -7,7 +7,7 @@ mod toolbar;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Icon, IconName, Selectable as _, Size, Sizable as _,
+        ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Size,
         avatar::Avatar,
         button::{Button, ButtonVariants as _},
         h_flex,
@@ -145,6 +145,8 @@ fn sender_name(item: &TimelineItem) -> String {
 /// Room and member changes: a notice no one wrote, which carries no actions.
 fn is_state_notice(item: &TimelineItem) -> bool {
     item.message_kind == TimelineMessageKind::Notice
+        && !item.is_redacted
+        && item.body.as_deref().is_some_and(|b| !b.trim().is_empty())
         && item.media.is_none()
         && !item.can_react
         && !item.actions.can_reply
@@ -247,7 +249,11 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
         message_row(&props, &env, &id, unread.is_some(), window, cx)
     };
     match unread {
-        Some(unread) => v_flex().w_full().child(unread).child(row).into_any_element(),
+        Some(unread) => v_flex()
+            .w_full()
+            .child(unread)
+            .child(row)
+            .into_any_element(),
         None => row,
     }
 }
@@ -269,7 +275,9 @@ fn notice_row(item: &TimelineItem, id: &str, highlighted: bool, cx: &App) -> Any
         .text_xs()
         .text_center()
         .text_color(cx.theme().muted_foreground)
-        .when(highlighted, |this| this.bg(cx.theme().primary.opacity(0.14)))
+        .when(highlighted, |this| {
+            this.bg(cx.theme().primary.opacity(0.14))
+        })
         .child(text.trim().to_owned())
         .into_any_element()
 }
@@ -312,7 +320,12 @@ fn quote_view(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyE
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .when(!name.is_empty(), |this| {
-                        this.child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+                        this.child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(name),
+                        )
                     })
                     .child(div().line_clamp(2).child(preview)),
             )
@@ -481,11 +494,15 @@ fn body_view(
             .formatted
             .as_ref()
             .is_some_and(|f| f.html.contains("data-mx-spoiler"));
-    let edited = if item.is_edited { " <em>(edited)</em>" } else { "" };
+    let edited = if item.is_edited {
+        " <em>(edited)</em>"
+    } else {
+        ""
+    };
     let name = escape_name(item);
     let emote = item.message_kind == TimelineMessageKind::Emote;
     let prefix = if emote {
-        format!("<em>* {name} </em>")
+        format!("<em>* {name}</em>&nbsp;")
     } else {
         String::new()
     };
@@ -513,6 +530,9 @@ fn body_view(
         && item.formatted.is_none()
         && !emote
         && item.body.as_deref().is_some_and(body::is_emoji_only);
+    if text.is_none() && item.media.is_none() && item.poll.is_none() {
+        return Some(muted("Message deleted"));
+    }
     let mut column = v_flex().min_w_0().gap_1();
     if let Some(media) = &item.media {
         column = column.child(media_view::render(item, media, id, env, window, cx));
@@ -522,7 +542,7 @@ fn body_view(
         let view = if big {
             div().text_size(px(32.)).line_height(px(40.)).child(view)
         } else if item.message_kind == TimelineMessageKind::Notice {
-            div().text_color(theme.muted_foreground).child(view)
+            div().child(view.text_color(theme.muted_foreground))
         } else {
             div().child(view)
         };
@@ -534,7 +554,11 @@ fn body_view(
             Button::new(SharedString::from(format!("{id}:spoiler")))
                 .xsmall()
                 .ghost()
-                .label(if reveal { "Hide spoiler" } else { "Reveal spoiler" })
+                .label(if reveal {
+                    "Hide spoiler"
+                } else {
+                    "Reveal spoiler"
+                })
                 .on_click(move |_, _, cx| {
                     ui.update(cx, |ui, cx| {
                         ui.spoilers = !ui.spoilers;

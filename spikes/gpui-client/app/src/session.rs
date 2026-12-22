@@ -159,17 +159,15 @@ impl SessionView {
             }),
         ];
         for input in [&homeserver, &username, &password, &secret, &reauth] {
-            subscriptions.push(cx.subscribe_in(
-                input,
-                window,
-                |this, input, event, window, cx| {
+            subscriptions.push(
+                cx.subscribe_in(input, window, |this, input, event, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. })
                         && !input.update(cx, |input, _| input.is_composing())
                     {
                         this.submit(window, cx);
                     }
-                },
-            ));
+                }),
+            );
         }
         let mut this = Self {
             store,
@@ -241,8 +239,11 @@ impl SessionView {
                     cx.notify();
                     return;
                 }
-                match bridge.login(homeserver.trim().to_owned(), username.trim().to_owned(), password)
-                {
+                match bridge.login(
+                    homeserver.trim().to_owned(),
+                    username.trim().to_owned(),
+                    password,
+                ) {
                     Ok(request) => request,
                     Err(_) => {
                         self.error = Some(
@@ -418,7 +419,12 @@ fn heading(
                         .text_color(muted)
                         .child("KOUSHI"),
                 )
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
                 .child(div().text_sm().text_color(muted).child(subtitle)),
         )
         .when_some(error, |column, message| {

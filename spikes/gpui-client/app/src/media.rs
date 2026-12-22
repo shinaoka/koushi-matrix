@@ -231,13 +231,7 @@ impl MediaCache {
     }
 
     /// Downloads the original, asks where to keep it, and copies it there.
-    pub fn save(
-        &mut self,
-        room_id: &str,
-        event_id: &str,
-        filename: &str,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn save(&mut self, room_id: &str, event_id: &str, filename: &str, cx: &mut Context<Self>) {
         if self.saves.get(event_id) == Some(&SaveState::Saving) {
             return;
         }
@@ -260,7 +254,9 @@ impl MediaCache {
                     .map(|home| PathBuf::from(home).join("Downloads"))
                     .unwrap_or_default();
                 let chosen = this
-                    .update(cx, |_, cx| cx.prompt_for_new_path(&directory, Some(&filename)))
+                    .update(cx, |_, cx| {
+                        cx.prompt_for_new_path(&directory, Some(&filename))
+                    })
                     .ok()?
                     .await
                     .ok()?;

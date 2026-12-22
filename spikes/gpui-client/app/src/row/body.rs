@@ -71,9 +71,11 @@ pub fn plain_html(
                 chars.next();
             }
             match kind {
-                Span::Link(url) => {
-                    out.push_str(&format!("<a href=\"{}\">{}</a>", escape(url), escape(&text)))
-                }
+                Span::Link(url) => out.push_str(&format!(
+                    "<a href=\"{}\">{}</a>",
+                    escape(url),
+                    escape(&text)
+                )),
                 Span::Spoiler if reveal => out.push_str(&escape(&text)),
                 Span::Spoiler => out.push_str(SPOILER_MASK),
             }

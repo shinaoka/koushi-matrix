@@ -2,10 +2,7 @@
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
-        button::Button,
-        h_flex,
-        spinner::Spinner,
+        ActiveTheme as _, Sizable as _, WindowExt as _, button::Button, h_flex, spinner::Spinner,
         v_flex,
     },
     *,
@@ -32,25 +29,37 @@ impl Render for Viewer {
             (viewport.height.as_f32() * 0.7).min(1000.),
         );
         let (room_id, event_id) = (self.room_id.clone(), self.event_id.clone());
-        let state = self
-            .media
-            .update(cx, |cache, cx| cache.get(&room_id, &event_id, Variant::Original, cx));
-        let (w, h) = self.dimensions.map_or((max_w, max_h), |(w, h)| (w as f32, h as f32));
+        let state = self.media.update(cx, |cache, cx| {
+            cache.get(&room_id, &event_id, Variant::Original, cx)
+        });
+        let (w, h) = self
+            .dimensions
+            .map_or((max_w, max_h), |(w, h)| (w as f32, h as f32));
         let scale = (max_w / w).min(max_h / h).min(1.);
         let (w, h) = (w * scale, h * scale);
         let muted = cx.theme().muted_foreground;
-        let stage = div().w(px(w)).h(px(h)).flex().items_center().justify_center();
+        let stage = div()
+            .w(px(w))
+            .h(px(h))
+            .flex()
+            .items_center()
+            .justify_center();
         let stage = match state {
             MediaState::Loading => stage.child(Spinner::new()),
             MediaState::Failed => {
                 let (media, id) = (self.media.clone(), self.event_id.clone());
-                stage.flex_col().gap_2().text_color(muted).child("Could not load image").child(
-                    Button::new("viewer-retry")
-                        .outline()
-                        .small()
-                        .label("Retry")
-                        .on_click(move |_, _, cx| media.update(cx, |m, cx| m.retry(&id, cx))),
-                )
+                stage
+                    .flex_col()
+                    .gap_2()
+                    .text_color(muted)
+                    .child("Could not load image")
+                    .child(
+                        Button::new("viewer-retry")
+                            .outline()
+                            .small()
+                            .label("Retry")
+                            .on_click(move |_, _, cx| media.update(cx, |m, cx| m.retry(&id, cx))),
+                    )
             }
             MediaState::Ready(path) => stage.child(
                 img(path)
@@ -66,29 +75,25 @@ impl Render for Viewer {
             self.name.clone(),
         );
         let save = self.media.read(cx).save_state(&self.event_id);
-        v_flex()
-            .gap_3()
-            .items_center()
-            .child(stage)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(div().text_sm().text_color(muted).child(self.name.clone()))
-                    .child(
-                        Button::new("viewer-save")
-                            .small()
-                            .outline()
-                            .label(match save {
-                                Some(crate::media::SaveState::Saving) => "Saving…",
-                                Some(crate::media::SaveState::Saved) => "Saved",
-                                _ => "Save",
-                            })
-                            .on_click(move |_, _, cx| {
-                                media.update(cx, |m, cx| m.save(&room_id, &event_id, &name, cx))
-                            }),
-                    ),
-            )
+        v_flex().gap_3().items_center().child(stage).child(
+            h_flex()
+                .gap_3()
+                .items_center()
+                .child(div().text_sm().text_color(muted).child(self.name.clone()))
+                .child(
+                    Button::new("viewer-save")
+                        .small()
+                        .outline()
+                        .label(match save {
+                            Some(crate::media::SaveState::Saving) => "Saving…",
+                            Some(crate::media::SaveState::Saved) => "Saved",
+                            _ => "Save",
+                        })
+                        .on_click(move |_, _, cx| {
+                            media.update(cx, |m, cx| m.save(&room_id, &event_id, &name, cx))
+                        }),
+                ),
+        )
     }
 }
 

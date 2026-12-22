@@ -167,7 +167,10 @@ impl Composer {
         });
         let failed_sub = cx.subscribe_in(&store, window, |this, _, event, window, cx| {
             if let StoreEvent::Failed { request_id, .. } = event
-                && this.in_flight.as_ref().is_some_and(|f| f.request == *request_id)
+                && this
+                    .in_flight
+                    .as_ref()
+                    .is_some_and(|f| f.request == *request_id)
             {
                 this.restore_failed(window, cx);
             }
@@ -292,9 +295,10 @@ impl Composer {
         let state = self.store.read(cx).state();
         let drafts = &state.composer_drafts;
         match &self.target {
-            Some(ComposerTarget::Main { room_id }) => {
-                (drafts.rooms.get(room_id).cloned(), drafts.room_revision(room_id))
-            }
+            Some(ComposerTarget::Main { room_id }) => (
+                drafts.rooms.get(room_id).cloned(),
+                drafts.room_revision(room_id),
+            ),
             Some(ComposerTarget::Thread {
                 room_id,
                 root_event_id,
@@ -503,7 +507,12 @@ impl Composer {
     }
 
     /// Keys that mean something to the composer before the input sees them.
-    fn intercept(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn intercept(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let focused = self.input.focus_handle(cx).is_focused(window);
         if !focused || self.input.read(cx).is_composing() {
             return false;
@@ -570,7 +579,11 @@ impl Composer {
     }
 
     fn send_admitted(&self, cx: &App) -> bool {
-        self.store.read(cx).state().conversation_access().send_admitted
+        self.store
+            .read(cx)
+            .state()
+            .conversation_access()
+            .send_admitted
     }
 
     fn can_send(&self, cx: &App) -> bool {
@@ -600,12 +613,13 @@ impl Composer {
                 return;
             };
             let (key, event_id) = (self.key.clone(), event_id.clone());
-            let request = self
-                .store
-                .read(cx)
-                .bridge()
-                .edit_message(key, event_id, document.clone());
-            self.store.update(cx, |s, _| s.watch(request, "edit the message"));
+            let request =
+                self.store
+                    .read(cx)
+                    .bridge()
+                    .edit_message(key, event_id, document.clone());
+            self.store
+                .update(cx, |s, _| s.watch(request, "edit the message"));
             let mode = std::mem::replace(&mut self.mode, ComposerMode::Message);
             self.in_flight = Some(InFlight {
                 request,
@@ -631,9 +645,9 @@ impl Composer {
         let revision = self.next_revision(cx);
         let key = self.key.clone();
         let sent = if self.ensure_lease() {
-            self.lease
-                .as_ref()
-                .map(|lease| lease.submit(key.clone(), document.clone(), revision, in_reply_to.clone()))
+            self.lease.as_ref().map(|lease| {
+                lease.submit(key.clone(), document.clone(), revision, in_reply_to.clone())
+            })
         } else {
             None
         };
@@ -657,7 +671,8 @@ impl Composer {
                 .bridge()
                 .send_message(key, document.clone(), in_reply_to),
         };
-        self.store.update(cx, |s, _| s.watch(request, "send the message"));
+        self.store
+            .update(cx, |s, _| s.watch(request, "send the message"));
         self.unsaved = None;
         self.flush_task = None;
         self.stop_typing(cx);
@@ -671,7 +686,12 @@ impl Composer {
         cx.notify();
     }
 
-    fn submit_files(&mut self, caption: ComposerDocument, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit_files(
+        &mut self,
+        caption: ComposerDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(drafts) = self.drafts.clone() else {
             return;
         };
@@ -761,7 +781,8 @@ impl Composer {
             let size = match std::fs::metadata(&path) {
                 Ok(m) if m.is_file() => m.len(),
                 Ok(_) => {
-                    self.notice = Some(format!("“{name}” is a folder; attach files instead.").into());
+                    self.notice =
+                        Some(format!("“{name}” is a folder; attach files instead.").into());
                     continue;
                 }
                 Err(_) => {
@@ -784,7 +805,9 @@ impl Composer {
                     human_size(MAX_LOCAL_UPLOAD_TOTAL_BYTES)
                 ))
             } else if self.attachments.len() >= MAX_LOCAL_UPLOAD_FILES {
-                Some(format!("You can attach {MAX_LOCAL_UPLOAD_FILES} files at once."))
+                Some(format!(
+                    "You can attach {MAX_LOCAL_UPLOAD_FILES} files at once."
+                ))
             } else {
                 None
             };
@@ -856,7 +879,8 @@ impl Composer {
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
-                this.update(cx, |this, cx| this.add_paths(paths, false, cx)).ok();
+                this.update(cx, |this, cx| this.add_paths(paths, false, cx))
+                    .ok();
             }
         })
         .detach();
@@ -929,7 +953,13 @@ impl Composer {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(title),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -968,8 +998,18 @@ impl Composer {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.muted)
-                .child(Icon::new(IconName::File).size_4().text_color(theme.muted_foreground))
-                .child(div().min_w_0().text_sm().truncate().child(item.name.clone()))
+                .child(
+                    Icon::new(IconName::File)
+                        .size_4()
+                        .text_color(theme.muted_foreground),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_sm()
+                        .truncate()
+                        .child(item.name.clone()),
+                )
                 .child(
                     div()
                         .flex_none()
@@ -983,10 +1023,19 @@ impl Composer {
                         .xsmall()
                         .icon(IconName::Close)
                         .tooltip("Remove")
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx))),
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)),
+                        ),
                 )
         });
-        Some(h_flex().w_full().flex_wrap().gap_2().children(chips).into_any_element())
+        Some(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_2()
+                .children(chips)
+                .into_any_element(),
+        )
     }
 
     fn suggestion_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1015,7 +1064,9 @@ impl Composer {
                         .truncate()
                         .child(s.detail),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.pick_mention(index, window, cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.pick_mention(index, window, cx)),
+                )
         });
         Some(
             v_flex()
@@ -1123,12 +1174,13 @@ impl Render for Composer {
                             .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Textarea::new(&self.input).on_paste(move |item, _, cx| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Textarea::new(&self.input).on_paste(move |item, _, cx| {
                                 weak.update(cx, |this, cx| this.paste(item, cx))
                                     .unwrap_or(false)
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         Button::new("send")

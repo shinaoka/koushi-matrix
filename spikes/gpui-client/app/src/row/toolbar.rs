@@ -153,18 +153,23 @@ pub fn render(
                             .map(|f| f.plain_text.clone())
                             .or_else(|| item.body.clone())
                             .unwrap_or_default();
-                        menu = menu.item(PopupMenuItem::new("Copy text").icon(IconName::Copy).on_click(
-                            move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
-                        ));
+                        menu = menu.item(
+                            PopupMenuItem::new("Copy text")
+                                .icon(IconName::Copy)
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                                }),
+                        );
                     }
                     if can_edit {
                         let (env, item) = (env.clone(), item.clone());
-                        menu = menu.item(PopupMenuItem::new("Edit").icon(IconName::Replace).on_click(
-                            move |_, _, cx| {
-                                let item = item.clone();
-                                env.view.update(cx, |_, cx| cx.emit(RowEvent::Edit(item)));
-                            },
-                        ));
+                        menu =
+                            menu.item(PopupMenuItem::new("Edit").icon(IconName::Replace).on_click(
+                                move |_, _, cx| {
+                                    let item = item.clone();
+                                    env.view.update(cx, |_, cx| cx.emit(RowEvent::Edit(item)));
+                                },
+                            ));
                     }
                     if can_redact {
                         let (env, event_id) = (env.clone(), event_id.clone());
@@ -172,7 +177,9 @@ pub fn render(
                             PopupMenuItem::new("Delete")
                                 .icon(IconName::Delete)
                                 .danger()
-                                .on_click(move |_, window, cx| confirm_delete(&env, &event_id, window, cx)),
+                                .on_click(move |_, window, cx| {
+                                    confirm_delete(&env, &event_id, window, cx)
+                                }),
                         );
                     }
                     menu

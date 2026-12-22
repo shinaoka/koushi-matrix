@@ -54,7 +54,9 @@ impl TimelineView {
         key: TimelineKey,
         cx: &mut Context<Self>,
     ) -> Self {
-        let list = ListState::new(0, ListAlignment::Bottom, px(400.));
+        // Rows beyond the overdraw have no height yet, and one scroll step past
+        // it would skip all of them; keep it larger than any real step.
+        let list = ListState::new(0, ListAlignment::Bottom, px(1600.));
         list.set_follow_mode(FollowMode::Tail);
         let this = cx.weak_entity();
         list.set_scroll_handler(move |event, _, cx| {
@@ -438,7 +440,7 @@ impl Render for TimelineView {
                     "Latest".to_owned()
                 };
                 this.child(
-                    div().absolute().bottom_3().right_4().child(
+                    div().absolute().bottom_3().right_4().occlude().child(
                         Button::new("jump-to-latest")
                             .small()
                             .icon(IconName::ArrowDown)

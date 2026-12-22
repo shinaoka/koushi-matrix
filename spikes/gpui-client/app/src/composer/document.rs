@@ -32,7 +32,11 @@ fn clean_label(label: &str) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let label = label.trim();
-    if label.is_empty() { "?".into() } else { label.into() }
+    if label.is_empty() {
+        "?".into()
+    } else {
+        label.into()
+    }
 }
 
 pub fn mention_token(target: &MentionTarget) -> InlineToken {

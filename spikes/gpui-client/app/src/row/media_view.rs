@@ -3,15 +3,14 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
-        button::Button,
-        h_flex,
-        spinner::Spinner,
-        v_flex,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, button::Button, h_flex,
+        spinner::Spinner, v_flex,
     },
     *,
 };
-use koushi_gpui_bridge::protocol::{TimelineItem, TimelineItemId, TimelineMedia, TimelineMediaKind};
+use koushi_gpui_bridge::protocol::{
+    TimelineItem, TimelineItemId, TimelineMedia, TimelineMediaKind,
+};
 
 use super::Env;
 use crate::{
@@ -48,9 +47,7 @@ pub fn render(
     cx: &mut App,
 ) -> AnyElement {
     match media.kind {
-        TimelineMediaKind::Image | TimelineMediaKind::Sticker => {
-            picture(item, media, id, env, cx)
-        }
+        TimelineMediaKind::Image | TimelineMediaKind::Sticker => picture(item, media, id, env, cx),
         _ => card(item, media, id, env, cx),
     }
 }
@@ -64,9 +61,16 @@ fn picture(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let sticker = media.kind == TimelineMediaKind::Sticker;
-    let known = media.width.zip(media.height).filter(|(w, h)| *w > 0 && *h > 0);
+    let known = media
+        .width
+        .zip(media.height)
+        .filter(|(w, h)| *w > 0 && *h > 0);
     let (w, h) = known.map_or(UNKNOWN, |(w, h)| (w as f32, h as f32));
-    let (max_w, max_h) = if sticker { (STICKER_MAX, STICKER_MAX) } else { (MAX_W, MAX_H) };
+    let (max_w, max_h) = if sticker {
+        (STICKER_MAX, STICKER_MAX)
+    } else {
+        (MAX_W, MAX_H)
+    };
     // Tiny pictures are not upscaled.
     let scale = (max_w / w).min(max_h / h).min(1.);
     let (frame_w, frame_h) = (w * scale, h * scale);
@@ -101,7 +105,16 @@ fn picture(
     let state = env
         .media
         .update(cx, |cache, cx| cache.get(&room_id, event_id, variant, cx));
-    let centered = || div().absolute().inset_0().flex().flex_col().items_center().justify_center().gap_2();
+    let centered = || {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_2()
+    };
     match state {
         MediaState::Loading => {
             frame = frame.child(centered().child(Spinner::new().small()));
@@ -126,7 +139,11 @@ fn picture(
         }
         MediaState::Ready(path) => {
             let images = env.media.update(cx, |cache, cx| cache.images(cx));
-            let fit = if known.is_some() { ObjectFit::Cover } else { ObjectFit::Contain };
+            let fit = if known.is_some() {
+                ObjectFit::Cover
+            } else {
+                ObjectFit::Contain
+            };
             let muted = theme.muted_foreground;
             frame = frame.child(
                 img(path)
