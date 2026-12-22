@@ -15,7 +15,7 @@ mod member;
 mod people;
 mod room_info;
 pub mod saved;
-mod scheduled;
+pub mod scheduled;
 pub mod space_info;
 pub(crate) mod ui;
 

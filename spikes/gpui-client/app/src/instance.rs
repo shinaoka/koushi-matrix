@@ -39,25 +39,25 @@ pub fn listen(folder: &Path, asks: UnboundedSender<Ask>) -> io::Result<()> {
     std::thread::Builder::new()
         .name("koushi-second-start".into())
         .spawn(move || {
-            for caller in listener.incoming().flatten() {
-                if heard(caller, &word).unwrap_or(false) && asks.unbounded_send(Ask::Show).is_err()
-                {
+            for mut caller in listener.incoming().flatten() {
+                if !knows(&mut caller, &word).unwrap_or(false) {
+                    continue;
+                }
+                if asks.unbounded_send(Ask::Show).is_err() {
                     return;
                 }
+                // The answer promises that the window was asked for.
+                let _ = caller.write_all(b"1");
             }
         })?;
     Ok(())
 }
 
-fn heard(mut caller: TcpStream, word: &str) -> io::Result<bool> {
+fn knows(caller: &mut TcpStream, word: &str) -> io::Result<bool> {
     caller.set_read_timeout(Some(PATIENCE))?;
     let mut said = [0; WORD];
     caller.read_exact(&mut said)?;
-    let known = said == word.as_bytes();
-    if known {
-        caller.write_all(b"1")?;
-    }
-    Ok(known)
+    Ok(said == word.as_bytes())
 }
 
 /// Asks the process that uses `folder` to show its window.

@@ -102,3 +102,79 @@ fn activity_rows_fill_the_pane(cx: &mut TestAppContext) {
         assert!(bounds(cx, id).right() <= px(WIDTH), "{id} passes the pane");
     }
 }
+
+/// A message that waits to be sent is edited in the field messages are
+/// written in, so its mention and its lines survive the edit.
+#[gpui::test]
+fn a_scheduled_message_is_edited_with_its_mention(cx: &mut TestAppContext) {
+    use koushi_gpui_bridge::state::{
+        ComposerDocument, ComposerInline, MentionTarget, ScheduledSendsListState,
+    };
+    use koushi_gpui_client::{composer::field, panels::scheduled::ScheduledPanel};
+    cx.update(gpui_kit::init);
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-sched-{}", std::process::id()));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let document = ComposerDocument::new(vec![
+        ComposerInline::Mention {
+            target: MentionTarget::User {
+                user_id: "@member1:example.invalid".into(),
+                display_label: "Member 1".into(),
+            },
+            display_label: "Member 1".into(),
+        },
+        ComposerInline::Text {
+            text: " first\nsecond".into(),
+        },
+    ]);
+    let mut state = AppState::default();
+    state.scheduled_sends_list =
+        serde_json::from_value::<ScheduledSendsListState>(serde_json::json!({
+            "kind": "open",
+            "scope": {"kind": "home"},
+            "capability": "localFallback",
+            "items": [{
+                "scheduled_id": "s1",
+                "room_id": "!room:example.invalid",
+                "body": document.plain_body(),
+                "document": document,
+                "send_at_ms": 4_000_000_000_000u64,
+                "handle": {"kind": "local"},
+            }],
+        }))
+        .unwrap();
+    let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| ScheduledPanel::new(store.clone(), cx));
+        Root::new(view, window, cx)
+    });
+    let settle = |cx: &mut gpui_kit::VisualTestContext| {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    settle(cx);
+    cx.update(|window, cx| {
+        let edit = gpui_kit::SharedString::from("sched-edit-s1");
+        window.click(edit, cx);
+    });
+    settle(cx);
+    cx.update(|window, _| {
+        window.find(("message-field", 1usize));
+        window.find(("mention", 1usize));
+    });
+    cx.update(|window, cx| {
+        let at = window.find(("message-field", 1usize)).bounds();
+        assert!(at.size.height > px(80.), "the field is flat: {at:?}");
+        assert!(field::focused(window, cx).is_some(), "not ready to type");
+    });
+    cx.simulate_input(" more");
+    let written = cx.update(|window, cx| {
+        let field = field::focused(window, cx).unwrap();
+        field.read(cx).document(cx)
+    });
+    assert_eq!(written.mention_intent().user_ids().len(), 1);
+    assert!(written.plain_body().ends_with(" first\nsecond more"));
+}

@@ -14,12 +14,16 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand},
     state::{
-        ComposerDocument, ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem,
-        ScheduledSendsListState, ScheduledSendsScope,
+        ComposerDocument, MentionSurface, ScheduledSendCapability, ScheduledSendHandle,
+        ScheduledSendItem, ScheduledSendsListState, ScheduledSendsScope,
     },
 };
 
 use super::ui::body;
+use crate::composer::{
+    document,
+    field::{FieldEvent, FieldOptions, MessageField},
+};
 use crate::ui::{note, problem};
 use crate::{i18n::t, sidebar::dispatch, store::Store};
 
@@ -48,9 +52,10 @@ pub fn format_local(ms: u64) -> String {
 
 struct Editing {
     id: String,
-    original_body: String,
     original_document: ComposerDocument,
-    text: Entity<InputState>,
+    /// `original_document` as the field gives it back when it is left alone.
+    unchanged: ComposerDocument,
+    text: Entity<MessageField>,
     time: Entity<InputState>,
     invalid: bool,
 }
@@ -58,6 +63,8 @@ struct Editing {
 pub struct ScheduledPanel {
     store: Entity<Store>,
     editing: Option<Editing>,
+    /// Tells the field of one edit from that of the next.
+    edits: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -82,6 +89,7 @@ impl ScheduledPanel {
         Self {
             store,
             editing: None,
+            edits: 0,
             _subscriptions: vec![observe, release],
         }
     }
@@ -101,12 +109,33 @@ impl ScheduledPanel {
     }
 
     fn edit(&mut self, item: &ScheduledSendItem, window: &mut Window, cx: &mut Context<Self>) {
-        let body = item.body.clone();
+        self.edits += 1;
+        let original = item.composer_document();
+        let options = FieldOptions {
+            index: self.edits,
+            room_id: item.room_id.clone(),
+            surface: match item.thread_root_event_id {
+                Some(_) => MentionSurface::Thread,
+                None => MentionSurface::Main,
+            },
+            placeholder: t("scheduled.bodyInput"),
+            rows: (2, 8),
+            files: false,
+            report_keys: false,
+        };
         let text = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder(t("scheduled.bodyInput"));
-            state.set_value(body, window, cx);
-            state
+            let mut field = MessageField::new(self.store.clone(), options, window, cx);
+            field.set_content(document::to_content(&original), window, cx);
+            field
         });
+        let unchanged = text.read(cx).document(cx);
+        let enter = cx.subscribe(&text, |this, _, event, cx| {
+            if matches!(event, FieldEvent::Submit) {
+                this.save(cx);
+            }
+        });
+        self._subscriptions.push(enter);
+        text.update(cx, |field, cx| field.focus(window, cx));
         let when = format_local(item.send_at_ms);
         let time = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder(t("scheduled.timeInput"));
@@ -128,8 +157,8 @@ impl ScheduledPanel {
         self._subscriptions.push(typing);
         self.editing = Some(Editing {
             id: item.scheduled_id.clone(),
-            original_body: item.body.clone(),
-            original_document: item.composer_document(),
+            original_document: original,
+            unchanged,
             text,
             time,
             invalid: false,
@@ -160,17 +189,17 @@ impl ScheduledPanel {
             cx.notify();
             return;
         };
-        let text = editing.text.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        let document = editing.text.read(cx).document(cx);
+        if document.is_empty() {
             editing.invalid = true;
             cx.notify();
             return;
         }
         // Text left alone keeps its formatting.
-        let document = if text == editing.original_body {
+        let document = if document == editing.unchanged {
             editing.original_document.clone()
         } else {
-            ComposerDocument::from_plain_text(text)
+            document
         };
         let scheduled_id = editing.id.clone();
         self.editing = None;
@@ -278,7 +307,7 @@ impl Render for ScheduledPanel {
                             .into_any_element(),
                         Some(editing) => v_flex()
                             .gap_2()
-                            .child(Input::new(&editing.text))
+                            .child(editing.text.clone())
                             .child(Input::new(&editing.time))
                             .child(
                                 h_flex().flex_wrap().gap_1().children(

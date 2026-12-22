@@ -13,6 +13,13 @@ use koushi_gpui_client::{
     store::Store,
 };
 
+fn field(
+    composer: &Entity<Composer>,
+    cx: &gpui_kit::App,
+) -> Entity<koushi_gpui_client::composer::field::MessageField> {
+    composer.read(cx).field().clone()
+}
+
 fn open(cx: &mut TestAppContext) -> (Entity<Composer>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let dir = std::env::temp_dir().join(format!("koushi-gpui-composer-{}", std::process::id()));
@@ -41,14 +48,14 @@ fn input<'a>(
     window: &'a mut gpui_kit::Window,
     cx: &gpui_kit::App,
 ) -> TestInput<'a> {
-    let textarea = composer.read(cx).input_state().clone();
+    let textarea = composer.read(cx).field().read(cx).input().clone();
     let bounds = window.find(("input", textarea.entity_id())).bounds();
     TestInput::new(gpui_kit::ElementInputHandler::new(bounds, textarea), window)
 }
 
 fn format(composer: &Entity<Composer>, kind: Format, vcx: &mut VisualTestContext) {
     vcx.update(|window, cx| {
-        composer.update(cx, |c, cx| c.format(kind, window, cx));
+        field(&composer, cx).update(cx, |c, cx| c.format(kind, window, cx));
     });
 }
 
