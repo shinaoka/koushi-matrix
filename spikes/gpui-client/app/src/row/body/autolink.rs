@@ -14,6 +14,16 @@ pub(in crate::row) fn formatted(html: &str) -> String {
     if ranges.peek().is_none() {
         return html.to_owned();
     }
+    let root = fragment(html);
+    let mut changed = false;
+    insert_links(&root, &mut ranges, &mut 0, false, &mut changed);
+    if !changed {
+        return html.to_owned();
+    }
+    serialize_fragment(root)
+}
+
+pub(super) fn fragment(html: &str) -> Handle {
     let dom = parse_fragment(
         RcDom::default(),
         Default::default(),
@@ -21,16 +31,14 @@ pub(in crate::row) fn formatted(html: &str) -> String {
         vec![],
     )
     .one(html);
-    let root = &dom.document.children.borrow()[0];
-    let mut changed = false;
-    insert_links(root, &mut ranges, &mut 0, false, &mut changed);
-    if !changed {
-        return html.to_owned();
-    }
+    dom.document.children.borrow_mut().remove(0)
+}
+
+pub(super) fn serialize_fragment(root: Handle) -> String {
     let mut output = Vec::new();
     serialize(
         &mut output,
-        &SerializableHandle::from(root.clone()),
+        &SerializableHandle::from(root),
         Default::default(),
     )
     .expect("serializing HTML to a Vec cannot fail");
@@ -52,7 +60,7 @@ fn element(local: html5ever::LocalName, attrs: Vec<Attribute>, children: Vec<Han
     node
 }
 
-fn text_node(text: &str) -> Handle {
+pub(super) fn text_node(text: &str) -> Handle {
     Node::new(NodeData::Text {
         contents: html5ever::tendril::StrTendril::from(text).into(),
     })
@@ -138,7 +146,11 @@ fn insert_links(
         }
         index += 1;
     }
-    if matches!(tag, "pre" | "textarea")
+    preserve_leading_lf(parent, &children);
+}
+
+pub(super) fn preserve_leading_lf(node: &Handle, children: &[Handle]) {
+    if matches!(&node.data, NodeData::Element { name, .. } if matches!(name.local.as_ref(), "pre" | "textarea"))
         && let Some(first) = children.first()
         && let NodeData::Text { contents } = &first.data
         && contents.borrow().starts_with('\n')

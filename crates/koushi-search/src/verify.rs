@@ -63,6 +63,7 @@ fn result(
         timestamp_ms: event.timestamp_ms,
         score_millis: candidate.score_millis,
         snippet: snippet.to_owned(),
+        snippet_formulas: Vec::new(),
         match_field,
         highlights: vec![highlight],
         match_kind: SearchMatchKind::Exact,

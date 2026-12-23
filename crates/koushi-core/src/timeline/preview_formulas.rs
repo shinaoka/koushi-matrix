@@ -26,15 +26,17 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
     let mut found: Vec<PreviewFormula> = Vec::new();
     let mut from = 0;
     for formula in walk.formulas {
-        let range = delimited(preview, from, &formula.tex).or_else(|| {
-            // The text of the formatted body has the formula without marks:
-            // take the same occurrence there and here. Hidden text would
-            // shift the count.
-            (!masked)
-                .then(|| occurrences(preview, &formula.text).nth(formula.nth))
-                .flatten()
-                .filter(|range| range.start >= from)
-        });
+        let range = if masked {
+            // A different projection can shift offsets around the mask.
+            (preview == walk.text).then_some(formula.range)
+        } else {
+            occurrences(preview, &formula.text)
+                .nth(formula.nth)
+                .and_then(|text| {
+                    delimited(preview, from, &formula.tex, &text)
+                        .or_else(|| (text.start >= from).then_some(text))
+                })
+        };
         if let Some(range) = range {
             from = range.end;
             found.push(PreviewFormula {
@@ -51,6 +53,7 @@ struct Formula {
     text: String,
     /// How often `text` occurs before this formula.
     nth: usize,
+    range: Range<usize>,
 }
 
 #[derive(Default)]
@@ -69,10 +72,17 @@ impl Walk {
             let Some(element) = node.as_element() else {
                 continue;
             };
-            if element.name.local.as_ref() == "br" {
-                self.text.push('\n');
+            let attrs = element.attrs.borrow();
+            if attrs
+                .iter()
+                .any(|attr| attr.name.local.as_ref() == "data-mx-spoiler")
+            {
+                if !self.text.ends_with(SPOILER_PREVIEW_MASK) {
+                    self.text.push_str(SPOILER_PREVIEW_MASK);
+                }
+                continue;
             }
-            let tex = element.attrs.borrow().iter().find_map(|attr| {
+            let tex = attrs.iter().find_map(|attr| {
                 (attr.name.local.as_ref() == MARK).then(|| attr.value.trim().to_owned())
             });
             let Some(tex) = tex.filter(|tex| !tex.is_empty()) else {
@@ -82,12 +92,16 @@ impl Walk {
             let mut inner = Walk::default();
             inner.nodes(node.children());
             let nth = occurrences(&self.text, &inner.text).count();
+            let start = self.text.len();
             self.text.push_str(&inner.text);
-            self.formulas.push(Formula {
-                tex,
-                text: inner.text,
-                nth,
-            });
+            if !inner.text.is_empty() && !inner.text.contains(SPOILER_PREVIEW_MASK) {
+                self.formulas.push(Formula {
+                    tex,
+                    text: inner.text,
+                    nth,
+                    range: start..self.text.len(),
+                });
+            }
         }
     }
 }
@@ -116,7 +130,7 @@ fn occurrences<'a>(text: &'a str, words: &'a str) -> impl Iterator<Item = Range<
         .filter_map(move |(start, _)| Some(start..start + words_end(&text[start..], words)?))
 }
 
-fn delimited(text: &str, from: usize, tex: &str) -> Option<Range<usize>> {
+fn delimited(text: &str, from: usize, tex: &str, expected: &Range<usize>) -> Option<Range<usize>> {
     DELIMITERS
         .iter()
         .filter_map(|(open, close)| {
@@ -125,7 +139,8 @@ fn delimited(text: &str, from: usize, tex: &str) -> Option<Range<usize>> {
                 let inside = text[start + open.len()..].trim_start();
                 let after = inside[words_end(inside, tex)?..].trim_start();
                 let rest = after.strip_prefix(close)?;
-                Some(start..text.len() - rest.len())
+                let end = text.len() - rest.len();
+                (start <= expected.start && expected.end <= end).then_some(start..end)
             })
         })
         .min_by_key(|range| (range.start, usize::MAX - range.end))
@@ -170,11 +185,25 @@ mod tests {
     }
 
     #[test]
+    fn visible_formula_is_matched_after_a_spoiler_or_a_literal_repetition() {
+        let html = r#"<span data-mx-spoiler>hidden</span> <span data-mx-maths="x">x</span>"#;
+        assert_eq!(
+            found(&format!("{SPOILER_PREVIEW_MASK} x"), html),
+            [pair("x", "x")]
+        );
+        let html = r#"literal $x$; formula <span data-mx-maths="x">x</span>"#;
+        let formulas = preview_formulas("literal $x$; formula $x$", Some(html));
+        assert_eq!(formulas[0].range, 21..24);
+        assert!(preview_formulas("literal $x$; formula …", Some(html)).is_empty());
+    }
+
+    #[test]
     fn plain_dollars_hidden_and_cut_formulas_stay_text() {
         assert!(preview_formulas("$5 and $6", None).is_empty());
         assert!(found("$5 and $6", "$5 and $6").is_empty());
         let html = r#"<span data-mx-spoiler><span data-mx-maths="A">A</span></span> A"#;
         assert!(found(&format!("{SPOILER_PREVIEW_MASK} A"), html).is_empty());
+        assert!(found(&format!("{SPOILER_PREVIEW_MASK} $A$"), html).is_empty());
         assert!(
             found(
                 "see $x^2 +...",

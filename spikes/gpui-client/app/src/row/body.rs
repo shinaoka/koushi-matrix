@@ -1,6 +1,9 @@
 //! Message text: plain bodies and untrusted HTML, both drawn by `TextView`.
 
+use std::collections::HashSet;
+
 use koushi_gpui_bridge::protocol::{TimelineLinkRange, TimelineSpoilerSpan};
+use markup5ever_rcdom::{Handle, NodeData};
 
 mod autolink;
 pub(super) use autolink::formatted as link_formatted_html;
@@ -35,15 +38,17 @@ pub fn plain_html(
     body: &str,
     links: &[TimelineLinkRange],
     spoilers: &[TimelineSpoilerSpan],
-    reveal: bool,
+    revealed: &HashSet<usize>,
+    controls: &mut Vec<(usize, bool)>,
 ) -> String {
     enum Span<'a> {
         Link(&'a str),
-        Spoiler,
+        Spoiler(usize),
     }
     let mut spans: Vec<(usize, usize, Span)> = spoilers
         .iter()
-        .map(|s| (s.start_utf16, s.end_utf16, Span::Spoiler))
+        .enumerate()
+        .map(|(index, s)| (s.start_utf16, s.end_utf16, Span::Spoiler(index)))
         .chain(
             links
                 .iter()
@@ -79,8 +84,15 @@ pub fn plain_html(
                     escape(url),
                     escape(&text)
                 )),
-                Span::Spoiler if reveal => out.push_str(&escape(&text)),
-                Span::Spoiler => out.push_str(SPOILER_MASK),
+                Span::Spoiler(index) => {
+                    let open = revealed.contains(index);
+                    controls.push((*index, open));
+                    if open {
+                        out.push_str(&escape(&text));
+                    } else {
+                        out.push_str(SPOILER_MASK);
+                    }
+                }
             }
             continue;
         }
@@ -115,36 +127,66 @@ fn remove_between(html: &str, open: &str, close: &str) -> String {
 /// Untrusted formatted HTML made safe to draw: no remote or embedded images
 /// (they would fetch on view), no reply fallback, spoilers masked.
 pub fn sanitize_html(html: &str, reveal_spoilers: bool) -> String {
-    let mut out = remove_between(html, "<mx-reply>", "</mx-reply>");
-    // Images never load; a custom emoji keeps its shortcode as text.
-    out = images_as_text(&out);
     if reveal_spoilers {
-        return out;
+        prepared_html(html)
+    } else {
+        formatted_html(html, &HashSet::new(), &mut Vec::new())
     }
-    let mut result = String::with_capacity(out.len());
-    let mut rest = out.as_str();
-    loop {
-        let lower = rest.to_ascii_lowercase();
-        let Some(mark) = lower.find("data-mx-spoiler") else {
-            result.push_str(rest);
-            return result;
-        };
-        let Some(tag_start) = lower[..mark].rfind("<span") else {
-            result.push_str(&rest[..mark + 15]);
-            rest = &rest[mark + 15..];
-            continue;
-        };
-        let Some(tag_end) = lower[mark..].find('>').map(|i| i + mark) else {
-            result.push_str(rest);
-            return result;
-        };
-        let content_end = lower[tag_end..]
-            .find("</span>")
-            .map_or(rest.len(), |i| i + tag_end + 7);
-        result.push_str(&rest[..tag_start]);
-        result.push_str(&format!("<span>{SPOILER_MASK}</span>"));
-        rest = &rest[content_end..];
+}
+
+fn prepared_html(html: &str) -> String {
+    // Images never load; a custom emoji keeps its shortcode as text.
+    images_as_text(&remove_between(html, "<mx-reply>", "</mx-reply>"))
+}
+
+pub(super) fn formatted_html(
+    html: &str,
+    revealed: &HashSet<usize>,
+    controls: &mut Vec<(usize, bool)>,
+) -> String {
+    fn mask(
+        node: &Handle,
+        revealed: &HashSet<usize>,
+        controls: &mut Vec<(usize, bool)>,
+        next: &mut usize,
+    ) {
+        let mut hidden = false;
+        if let NodeData::Element { attrs, .. } = &node.data {
+            let mut attrs = attrs.borrow_mut();
+            if attrs
+                .iter()
+                .any(|a| a.name.local.as_ref() == "data-mx-spoiler")
+            {
+                let index = *next;
+                *next += 1;
+                hidden = !revealed.contains(&index);
+                controls.push((index, !hidden));
+                if hidden {
+                    // Do not leave sender-controlled attributes on the mask.
+                    attrs.clear();
+                }
+            }
+        }
+        let visible = controls.len();
+        let mut children = node.children.borrow_mut();
+        for child in children.iter() {
+            mask(child, revealed, controls, next);
+        }
+        if hidden {
+            controls.truncate(visible);
+            *children = vec![autolink::text_node(SPOILER_MASK)];
+        } else {
+            autolink::preserve_leading_lf(node, &children);
+        }
     }
+
+    let html = prepared_html(html);
+    if !html.to_ascii_lowercase().contains("data-mx-spoiler") {
+        return html;
+    }
+    let root = autolink::fragment(&html);
+    mask(&root, revealed, controls, &mut 0);
+    autolink::serialize_fragment(root)
 }
 
 /// Each `<img>` replaced by its `alt` text when it is a custom emoji, and by
@@ -230,7 +272,29 @@ pub fn is_emoji_only(text: &str) -> bool {
 
 #[cfg(test)]
 mod image_tests {
-    use super::{TimelineLinkRange, link_formatted_html, mention_pills, plain_html, sanitize_html};
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn revealing_one_formatted_spoiler_keeps_nested_and_sibling_spoilers_closed() {
+        let html = "<span data-mx-spoiler>first <span data-mx-spoiler>nested</span></span> \
+                    <span data-mx-spoiler>last</span>";
+        let mut controls = Vec::new();
+        let closed = formatted_html(html, &HashSet::new(), &mut controls);
+        assert_eq!(controls, [(0, false), (2, false)]);
+        assert_eq!(
+            closed,
+            format!("<span>{SPOILER_MASK}</span> <span>{SPOILER_MASK}</span>")
+        );
+        controls.clear();
+        let opened = formatted_html(html, &HashSet::from([0]), &mut controls);
+        assert_eq!(controls, [(0, true), (1, false), (2, false)]);
+        assert_eq!(
+            opened,
+            format!(
+                "<span data-mx-spoiler=\"\">first <span>{SPOILER_MASK}</span></span> <span>{SPOILER_MASK}</span>"
+            )
+        );
+    }
 
     #[core::prelude::v1::test]
     fn bare_https_links_in_plain_and_formatted_bodies() {
@@ -242,7 +306,10 @@ mod image_tests {
             end_utf16: url.len(),
             url: url.to_owned(),
         }];
-        assert_eq!(plain_html(&text, &links, &[], false), expected);
+        assert_eq!(
+            plain_html(&text, &links, &[], &HashSet::new(), &mut Vec::new()),
+            expected
+        );
 
         let quote = "<blockquote><p>Quoted text</p></blockquote>";
         let existing =

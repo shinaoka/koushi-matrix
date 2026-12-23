@@ -390,8 +390,9 @@ impl Render for SearchDialog {
             .active_room_id
             .is_some();
         let muted = cx.theme().muted_foreground;
+        let highlight_colour = cx.theme().warning.opacity(0.35);
         let highlight = HighlightStyle {
-            background_color: Some(cx.theme().warning.opacity(0.35)),
+            background_color: Some(highlight_colour),
             font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         };
@@ -464,12 +465,29 @@ impl Render for SearchDialog {
                         .clone()
                         .unwrap_or_else(|| self.room_name(&result.room_id, cx));
                     let sender = self.sender_name(&result.room_id, &result.sender, cx);
-                    let highlights: Vec<_> = result
-                        .highlights
-                        .iter()
-                        .filter_map(|range| byte_range(&result.snippet, range))
-                        .map(|range| (range, highlight))
-                        .collect();
+                    let snippet = if result.snippet_formulas.is_empty() {
+                        let highlights: Vec<_> = result
+                            .highlights
+                            .iter()
+                            .filter_map(|range| byte_range(&result.snippet, range))
+                            .map(|range| (range, highlight))
+                            .collect();
+                        StyledText::new(result.snippet.clone())
+                            .with_highlights(highlights)
+                            .into_any_element()
+                    } else {
+                        let colour = u32::from(Rgba::from(highlight_colour));
+                        crate::row::text::typeset(
+                            &format!("search-hit-{index}:snippet"),
+                            snippet_html(&result, colour),
+                            false,
+                            14.,
+                            &self.store,
+                            cx,
+                        )
+                        .selectable(false)
+                        .into_any_element()
+                    };
                     self.child_of_hit.push(children);
                     children += 1;
                     list = list.child(
@@ -513,10 +531,7 @@ impl Render for SearchDialog {
                                         .text_sm()
                                         .text_ellipsis()
                                         .line_clamp(2)
-                                        .child(
-                                            StyledText::new(result.snippet.clone())
-                                                .with_highlights(highlights),
-                                        ),
+                                        .child(snippet),
                                 ),
                         ),
                     );
@@ -603,6 +618,66 @@ impl Render for SearchDialog {
     }
 }
 
+fn snippet_html(result: &SearchResult, colour: u32) -> String {
+    use crate::{
+        preview::{Piece, pieces},
+        row::body::escape,
+    };
+
+    let ranges: Vec<_> = result
+        .highlights
+        .iter()
+        .filter_map(|range| byte_range(&result.snippet, range))
+        .collect();
+    let mark = format!("<mark color=\"#{colour:08x}\"><strong>");
+    let mut at = 0;
+    let mut html = String::new();
+    for piece in pieces(&result.snippet, &result.snippet_formulas) {
+        let (source, tex) = match piece {
+            Piece::Text(source) => (source, None),
+            Piece::Formula(source, tex) => (source, Some(tex)),
+        };
+        let end = at + source.len();
+        if let Some(tex) = tex {
+            let matched = ranges.iter().any(|r| r.start < end && at < r.end);
+            if matched {
+                html.push_str(&mark);
+            }
+            html.push_str(&format!(
+                r#"<span data-mx-maths="{}">{}</span>"#,
+                escape(tex),
+                escape(source)
+            ));
+            if matched {
+                html.push_str("</strong></mark>");
+            }
+        } else {
+            let mut boundaries = vec![at, end];
+            for range in &ranges {
+                boundaries.extend(
+                    [range.start, range.end]
+                        .into_iter()
+                        .filter(|&i| at < i && i < end),
+                );
+            }
+            boundaries.sort_unstable();
+            boundaries.dedup();
+            for pair in boundaries.windows(2) {
+                let matched = ranges.iter().any(|r| r.contains(&pair[0]));
+                if matched {
+                    html.push_str(&mark);
+                }
+                html.push_str(&escape(&result.snippet[pair[0]..pair[1]]).replace('\n', "<br>"));
+                if matched {
+                    html.push_str("</strong></mark>");
+                }
+            }
+        }
+        at = end;
+    }
+    html
+}
+
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
@@ -617,6 +692,38 @@ mod tests {
             scope: StateScope::AllRooms,
             results,
         }
+    }
+
+    #[test]
+    fn result_snippet_typesets_formulas_and_keeps_text_highlights() {
+        use koushi_gpui_bridge::state::{SearchMatchField, SearchMatchKind};
+        let snippet = "式 $x^2$ here";
+        let result = SearchResult {
+            room_id: "!room:example.invalid".into(),
+            event_id: "$formula".into(),
+            context_label: None,
+            sender: "@member:example.invalid".into(),
+            timestamp_ms: 0,
+            score_millis: 0,
+            snippet: snippet.into(),
+            snippet_formulas: koushi_gpui_bridge::preview_formulas(
+                snippet,
+                Some(r#"式 <span data-mx-maths="x^2">x^2</span> here"#),
+            ),
+            match_field: SearchMatchField::MessageBody,
+            highlights: vec![TextRange {
+                start_utf16: 2,
+                end_utf16: 12,
+            }],
+            match_kind: SearchMatchKind::Exact,
+        };
+        let html = crate::math::formulas(&snippet_html(&result, 0xffaa0059), 14., 0);
+        assert!(html.contains("<img src=\"koushi-tex:i:14:"), "{html}");
+        assert!(!html.contains("$x^2$"), "{html}");
+        assert!(
+            html.contains("<mark color=\"#ffaa0059\"><strong> here</strong></mark>"),
+            "{html}"
+        );
     }
 
     #[gpui_kit::test]
@@ -640,6 +747,7 @@ mod tests {
                 timestamp_ms: 1_700_000_000_000,
                 score_millis: 1000,
                 snippet: "needle".into(),
+                snippet_formulas: Vec::new(),
                 match_field: SearchMatchField::MessageBody,
                 highlights: vec![],
                 match_kind: SearchMatchKind::Exact,

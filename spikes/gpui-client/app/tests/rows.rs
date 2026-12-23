@@ -127,6 +127,27 @@ fn click(vcx: &mut VisualTestContext, name: &'static str) {
 }
 
 #[gpui_kit::test]
+fn revealing_a_spoiler_keeps_its_sibling_closed(cx: &mut TestAppContext) {
+    let item = message(
+        1,
+        serde_json::json!({
+            "body": "first and second",
+            "formatted": {
+                "plain_text": "first and second",
+                "html": "<span data-mx-spoiler>first</span> and <span data-mx-spoiler>second</span>",
+                "code_blocks": [],
+            },
+        }),
+    );
+    let (_room, vcx) = open(cx, "spoilers", vec![item]);
+    assert!(vcx.debug_bounds("spoiler-1-closed").is_some());
+    click(vcx, "spoiler-0-closed");
+    assert!(vcx.debug_bounds("spoiler-0-open").is_some());
+    assert!(vcx.debug_bounds("spoiler-1-closed").is_some());
+    assert!(vcx.debug_bounds("spoiler-1-open").is_none());
+}
+
+#[gpui_kit::test]
 fn a_thread_reply_is_tinted_and_names_its_origin(cx: &mut TestAppContext) {
     let root = message(1, serde_json::json!({}));
     let reply = message(2, serde_json::json!({ "thread_root": event_id(1) }));

@@ -132,6 +132,7 @@ fn verified_candidate(
             timestamp_ms: displayed_timestamp_ms,
             score_millis: 0,
             snippet: "body".to_owned(),
+            snippet_formulas: Vec::new(),
             match_field: koushi_state::SearchMatchField::MessageBody,
             highlights: Vec::new(),
             match_kind: koushi_state::SearchMatchKind::Exact,
@@ -983,6 +984,18 @@ fn search_preview_hides_spoiler() {
         super::search_preview_body(Some(body.to_owned()), Some("<b>ordinary formatting</b>")),
         Some(body.to_owned())
     );
+}
+
+#[test]
+fn search_preview_exposes_only_visible_formula_metadata() {
+    let html = r#"<span data-mx-spoiler><span data-mx-maths="y^2">y^2</span></span> and <span data-mx-maths="x^2">x^2</span>"#;
+    let snippet = super::search_preview_body(Some("$y^2$ and $x^2$".to_owned()), Some(html))
+        .expect("message body");
+    assert_eq!(snippet, "█████ and x^2");
+    let formulas = crate::timeline::preview_formulas(&snippet, Some(html));
+    assert_eq!(formulas.len(), 1);
+    assert_eq!(formulas[0].tex, "x^2");
+    assert_eq!(&snippet[formulas[0].range.clone()], "x^2");
 }
 
 // --- SearchResultItem in SearchEvent redacts snippets from Debug ---

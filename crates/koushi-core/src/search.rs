@@ -2925,7 +2925,7 @@ async fn verify_literal_candidates(
                 event_id: resolved.event_id,
                 score_millis: 0,
             };
-            if let Some(result) =
+            if let Some(mut result) =
                 koushi_search::verify_candidate(&resolved_candidate, &event, query)
             {
                 // An edit event id and its root can both come back from the
@@ -2937,6 +2937,12 @@ async fn verify_literal_candidates(
                     resolved_candidate.event_id.clone(),
                 )) {
                     continue;
+                }
+                if result.match_field == koushi_state::SearchMatchField::MessageBody {
+                    result.snippet_formulas = crate::timeline::preview_formulas(
+                        &result.snippet,
+                        resolved.formatted_body.as_deref(),
+                    );
                 }
                 verification.verified += 1;
                 verification.results.push(VerifiedCandidate {
