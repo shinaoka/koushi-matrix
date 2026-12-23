@@ -331,9 +331,12 @@ describe("media viewer media kinds (#1810)", () => {
     expect(refused.getAttribute("src")).toMatch(/^koushi-media:/);
     refuse(refused);
 
-    await waitFor(() => expect(viewerVideo()?.getAttribute("src")).toBe("blob:viewer-video"));
-    expect(document.querySelectorAll("video")).toHaveLength(1);
-    expect(refused.hasAttribute("src")).toBe(false);
+    await waitFor(() => {
+      expect(viewerVideo()?.getAttribute("src")).toBe("blob:viewer-video");
+      expect(document.querySelectorAll("video")).toHaveLength(1);
+      // The old video's passive cleanup can run after the blob video is committed.
+      expect(refused.hasAttribute("src")).toBe(false);
+    });
     expect(readBytes).toHaveBeenCalledWith(videoRef);
     expect(revokeObjectURL).not.toHaveBeenCalled();
     view.unmount();
