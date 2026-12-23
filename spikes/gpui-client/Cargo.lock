@@ -972,7 +972,7 @@ dependencies = [
  "arrayvec",
  "cc",
  "cfg-if",
- "constant_time_eq",
+ "constant_time_eq 0.4.2",
  "cpufeatures 0.3.0",
 ]
 
@@ -1574,6 +1574,15 @@ name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "convert_case"
@@ -2665,6 +2674,16 @@ dependencies = [
  "libc",
  "thiserror 1.0.69",
  "winapi",
+]
+
+[[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
 ]
 
 [[package]]
@@ -5556,16 +5575,20 @@ dependencies = [
 
 [[package]]
 name = "koushi-gpui-bridge"
-version = "0.0.0"
+version = "0.43.0-beta.1"
 dependencies = [
+ "dirs 6.0.0",
  "futures-channel",
  "koushi-core",
+ "koushi-diagnostics",
  "koushi-gpui-bridge",
  "koushi-key",
+ "koushi-mcp-host",
  "koushi-migration",
  "koushi-protocol",
  "koushi-state",
  "koushi-store",
+ "koushi-updates",
  "matrix-sdk-base",
  "serde_json",
  "tokio",
@@ -5573,7 +5596,7 @@ dependencies = [
 
 [[package]]
 name = "koushi-gpui-client"
-version = "0.0.0"
+version = "0.43.0-beta.1"
 dependencies = [
  "block2 0.6.2",
  "dirs 6.0.0",
@@ -5591,6 +5614,7 @@ dependencies = [
  "koushi-gpui-client",
  "koushi-state",
  "ksni",
+ "libc",
  "mac-usernotifications",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
@@ -5606,6 +5630,7 @@ dependencies = [
  "smallvec",
  "tokio",
  "tray-icon",
+ "unicode-segmentation",
  "zbus 5.19.0",
 ]
 
@@ -5622,6 +5647,35 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "koushi-mcp"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "koushi-mcp-host"
+version = "0.1.0"
+dependencies = [
+ "dirs 6.0.0",
+ "koushi-core",
+ "koushi-diagnostics",
+ "koushi-mcp",
+ "koushi-protocol",
+ "koushi-state",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zip",
 ]
 
 [[package]]
@@ -5729,6 +5783,24 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zeroize",
+]
+
+[[package]]
+name = "koushi-updates"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "koushi-state",
+ "libc",
+ "minisign-verify",
+ "reqwest 0.13.5",
+ "semver",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -6597,6 +6669,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6743,6 +6821,18 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
 
 [[package]]
 name = "no_std_io2"
@@ -10269,6 +10359,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
+ "xattr",
+]
+
+[[package]]
 name = "target-features"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10864,6 +10965,12 @@ dependencies = [
  "sha1",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typeid"
@@ -12433,6 +12540,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xattr"
+version = "1.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156"
+dependencies = [
+ "libc",
+ "rustix",
+]
+
+[[package]]
 name = "xcb"
 version = "1.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12939,6 +13056,24 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "zbus_utils",
+]
+
+[[package]]
+name = "zip"
+version = "9.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611"
+dependencies = [
+ "constant_time_eq 0.6.2",
+ "crc32fast",
+ "getrandom 0.4.3",
+ "indexmap",
+ "libc",
+ "memchr",
+ "nix",
+ "typed-path",
+ "windows-sys 0.101.0",
+ "zeroize",
 ]
 
 [[package]]

@@ -846,7 +846,7 @@ impl Composer {
                 None
             };
             if let Some(message) = message {
-                self.notice = Some(message.into());
+                self.notice = Some(message);
                 if temporary {
                     let _ = std::fs::remove_file(&path);
                 }
@@ -1161,7 +1161,7 @@ impl Composer {
         let revision = self.next_revision(cx);
         let Some((request, done)) = self
             .ensure_lease()
-            .then(|| self.lease.as_ref())
+            .then_some(self.lease.as_ref())
             .flatten()
             .map(|lease| lease.schedule(document.clone(), send_at_ms, revision))
         else {

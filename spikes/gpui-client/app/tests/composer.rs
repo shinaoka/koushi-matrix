@@ -29,6 +29,8 @@ fn open_with(
     setup: impl FnOnce(&mut koushi_gpui_bridge::state::AppState),
 ) -> (Entity<Composer>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-composer-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     // Core runs on its own threads; a receiver that nothing wakes keeps the

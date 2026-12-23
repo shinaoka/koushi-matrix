@@ -22,6 +22,8 @@ fn field(
 
 fn open(cx: &mut TestAppContext) -> (Entity<Composer>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-composer-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     // Core runs on its own threads; a receiver that nothing wakes keeps the
@@ -55,12 +57,12 @@ fn input<'a>(
 
 fn format(composer: &Entity<Composer>, kind: Format, vcx: &mut VisualTestContext) {
     vcx.update(|window, cx| {
-        field(&composer, cx).update(cx, |c, cx| c.format(kind, window, cx));
+        field(composer, cx).update(cx, |c, cx| c.format(kind, window, cx));
     });
 }
 
 fn select_all(vcx: &mut VisualTestContext) {
-    vcx.update(|window, cx| window.press("cmd-a", cx));
+    vcx.update(|window, cx| window.press("secondary-a", cx));
 }
 
 #[gpui_kit::test]

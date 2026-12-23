@@ -3,8 +3,18 @@ extern crate gpui_kit as gpui;
 use std::path::PathBuf;
 
 use gpui_kit::*;
-use koushi_gpui_bridge::accounts::{Accounts, Credentials};
-use koushi_gpui_client::{Login, accounts::AccountTabs, data_dir, instance, resident};
+use koushi_gpui_bridge::{
+    accounts::{Accounts, Credentials},
+    assistants::Assistants,
+    updates::Updates,
+};
+use koushi_gpui_client::{
+    Login, OFFICIAL,
+    accounts::AccountTabs,
+    assistants::AssistantCenter,
+    data_dir, instance, predecessor, resident,
+    updates::{self, UpdateCenter},
+};
 
 const USAGE: &str = if LOCAL_QA {
     "usage: koushi-gpui-client [--data-dir DIR] [--login FILE]"
@@ -24,12 +34,25 @@ fn credentials() -> Credentials {
 }
 
 fn main() {
+    // The Tauri client, updated to this one, waits to be followed by it.
+    #[cfg(target_os = "macos")]
+    if let Some(code) = koushi_gpui_bridge::updates::relaunch_for_predecessor() {
+        std::process::exit(code)
+    }
     let mut args = std::env::args().skip(1);
     let (mut data_dir, mut login) = (None, None);
     while let Some(arg) = args.next() {
-        match (arg.as_str(), args.next()) {
-            ("--data-dir", Some(dir)) => data_dir = Some(PathBuf::from(dir)),
-            ("--login", Some(file)) if LOCAL_QA => login = Some(PathBuf::from(file)),
+        match arg.as_str() {
+            "--data-dir" => match args.next() {
+                Some(dir) => data_dir = Some(PathBuf::from(dir)),
+                None => fail(USAGE),
+            },
+            "--login" if LOCAL_QA => match args.next() {
+                Some(file) => login = Some(PathBuf::from(file)),
+                None => fail(USAGE),
+            },
+            // What the Tauri client was started with is passed on by its updater.
+            _ if OFFICIAL => {}
             _ => fail(USAGE),
         }
     }
@@ -44,6 +67,14 @@ fn main() {
         fail(refusal.message())
     });
     let asks = futures::channel::mpsc::unbounded();
+    if OFFICIAL {
+        match predecessor::claim(asks.0.clone()) {
+            predecessor::Claim::Ours => {}
+            // It shows its window now.
+            predecessor::Claim::Running => std::process::exit(0),
+            predecessor::Claim::Unknown => fail("another Koushi may be running"),
+        }
+    }
     // Without it a second start only says that the app is running.
     let _ = instance::listen(&data.path, asks.0.clone());
     let login: Option<Login> = login.map(|path| {
@@ -57,6 +88,7 @@ fn main() {
 
     koushi_gpui_bridge::migration::sweep_at_startup();
 
+    let folder = data.path.clone();
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     let browser = accounts.browser_return();
     application.on_open_urls(move |urls| {
@@ -72,10 +104,21 @@ fn main() {
         koushi_gpui_client::shortcuts::init(cx);
 
         accounts.restore();
+        let version = env!("CARGO_PKG_VERSION");
+        let (updates, messages) = Updates::start(&accounts, updates::PUBLIC_KEY, version);
+        // The build for checks shows the dialog, without a key to update with.
+        let shows_updates = OFFICIAL || cfg!(feature = "driver");
+        let updates = shows_updates.then(|| UpdateCenter::start(updates, messages, cx));
+        let (assistants, states) = Assistants::start(&accounts, folder);
         let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
+        let assistants = AssistantCenter::start(assistants, states, tabs.clone(), cx);
         cx.on_app_quit({
             let tabs = tabs.clone();
             move |cx| {
+                if let Some(updates) = &updates {
+                    updates.read(cx).stop();
+                }
+                assistants.read(cx).assistants().stop();
                 tabs.update(cx, |tabs, _| tabs.shutdown());
                 async {}
             }

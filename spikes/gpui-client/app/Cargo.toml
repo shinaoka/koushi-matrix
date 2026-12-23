@@ -30,6 +30,7 @@ ratex-svg = { version = "0.1.16", default-features = false, features = ["embed-f
 ratex-types = "0.1.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+unicode-segmentation = "1"
 
 [build-dependencies]
 serde_json = "1"
@@ -40,6 +41,9 @@ driver = ["gpui-kit/driver", "local-qa"]
 # Checks against a disposable server on this computer: credentials in files and
 # no other server. Never part of a build for users.
 local-qa = ["koushi-gpui-bridge/local-qa"]
+# The build that replaces the Tauri client: it uses that client's accounts, and
+# the two never run at once.
+official = ["koushi-gpui-bridge/official"]
 
 [dev-dependencies]
 koushi-gpui-bridge = { path = "../bridge", features = ["local-qa"] }
@@ -49,6 +53,7 @@ gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc1
 
 # Dock badge, alert sound and banners on macOS, as in the shipped client.
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSound", "NSView", "NSWindow"] }
 raw-window-handle = "0.6"
@@ -64,3 +69,9 @@ zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.27", default-features = false }
+
+[lints.clippy]
+# Boxed handlers, and state built field by field in tests.
+type_complexity = "allow"
+field_reassign_with_default = "allow"
+too_many_arguments = "allow"

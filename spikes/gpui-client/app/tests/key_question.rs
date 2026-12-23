@@ -18,6 +18,8 @@ use koushi_gpui_client::{key_question::KeyQuestion, store::Store};
 #[gpui::test]
 fn it_waits_for_a_working_key_and_can_be_put_off(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-question-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     drop(rx);

@@ -17,6 +17,8 @@ pub enum AccountsEvent {
     IdentityMismatch,
     /// The user clicked a banner; see [`AccountTabs::take_clicked`].
     Clicked,
+    /// Show the settings of the account on this tab.
+    Settings(AccountTabId),
 }
 
 pub struct AccountTabs {
@@ -70,6 +72,12 @@ impl AccountTabs {
         self.tabs.tabs.iter().find(|tab| tab.id == id)
     }
 
+    /// Goes to the account on `tab` and opens its settings.
+    pub fn open_settings(&self, tab: &AccountTabSummary, cx: &mut Context<Self>) {
+        let tab = AccountTabId::from_string(tab.id.clone());
+        cx.emit(AccountsEvent::Settings(tab));
+    }
+
     pub fn to_show(&self) -> Option<AccountTabId> {
         self.show.clone()
     }
@@ -97,7 +105,9 @@ impl AccountTabs {
                 };
                 // Not before there is an account that could announce something.
                 if ready(&tabs) && !ready(&self.tabs) {
-                    notifications::ask_permission();
+                    cx.foreground_executor()
+                        .spawn(notifications::ask_permission())
+                        .detach();
                 }
                 self.tabs = tabs;
                 cx.notify();

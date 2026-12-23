@@ -63,7 +63,7 @@ fn sign_in_read_send_and_restore() {
         assert_ne!(client.views[&key].model.back, PaginationState::EndReached);
         let mut asked = None::<Instant>;
         client.until("one older page", |client, _| {
-            let back = client.views[&key].model.back.clone();
+            let back = client.views[&key].model.back;
             // Core can settle a page without new rows while it repairs a gap;
             // like the timeline view, ask again after a short pause.
             if back == PaginationState::Idle

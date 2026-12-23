@@ -6,6 +6,7 @@ use std::{
 };
 
 use koushi_core::diagnostic_report::{collect, report_text};
+pub use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, record};
 
 use crate::Bridge;
 

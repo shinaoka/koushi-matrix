@@ -645,7 +645,7 @@ pub fn menus(signed_in: bool) -> Vec<Menu> {
         },
     );
     vec![
-        Menu::new("Koushi GPUI").items(app),
+        Menu::new(crate::NAME).items(app),
         Menu::new(t("menu.file")).items([MenuItem::Action {
             name: t("menu.closeWindow"),
             action: Command::CloseWindow.action(),

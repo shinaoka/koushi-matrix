@@ -465,12 +465,12 @@ impl SpaceMembers {
                         .dropdown_menu(move |menu, _, _| {
                             menu_entry.role_options.iter().fold(menu, |menu, option| {
                                 let (this, entry, option) =
-                                    (this.clone(), menu_entry.clone(), option.clone());
+                                    (this.clone(), menu_entry.clone(), *option);
                                 menu.item(
                                     PopupMenuItem::new(role_text(option.role))
                                         .checked(Some(option.power_level) == entry.power_level)
                                         .on_click(move |_, window, cx| {
-                                            let (entry, option) = (entry.clone(), option.clone());
+                                            let (entry, option) = (entry.clone(), option);
                                             let _ = this.update(cx, |this, cx| {
                                                 this.set_role(&entry, option, window, cx)
                                             });

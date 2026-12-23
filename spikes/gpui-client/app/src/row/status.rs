@@ -452,10 +452,7 @@ pub(crate) fn thread_summary(
         .debug_selector(|| "thread-summary".to_owned())
         .test_support()
         .role(Role::Button)
-        .aria_label(SharedString::from(tf(
-            "timeline.openThreadSummary",
-            &[("summary", &text)],
-        )))
+        .aria_label(tf("timeline.openThreadSummary", &[("summary", &text)]))
         .relative()
         .mt(px(8.))
         .h(px(28.))

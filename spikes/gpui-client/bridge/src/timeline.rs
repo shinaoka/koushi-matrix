@@ -84,8 +84,8 @@ impl TimelineModel {
                 ..
             } if *key == self.key => {
                 match direction {
-                    PaginationDirection::Backward => self.back = state.clone(),
-                    PaginationDirection::Forward => self.forward = state.clone(),
+                    PaginationDirection::Backward => self.back = *state,
+                    PaginationDirection::Forward => self.forward = *state,
                 }
                 Vec::new()
             }

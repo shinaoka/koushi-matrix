@@ -12,16 +12,23 @@ Cargo workspace.
 | `scripts/drive.sh` | Operates and photographs the real window. |
 
 Without `--data-dir` the client keeps its accounts in `koushi-gpui` in the
-system's folder for application data. It is a separate application: it never
-opens the Tauri client's data, and signs in anew.
+system's folder for application data. It never opens the Tauri client's data,
+and signs in anew. Only the official build does otherwise.
 
-There are two builds, and they do not share accounts:
+There are three builds:
 
 - **The client**: any homeserver, with a password or through the browser
   (OAuth and single sign-on). Credentials are in the system's keychain, under
   `koushi-gpui`.
 - **The one for checks** (`--features local-qa`, part of `driver` and of the
   tests): only homeservers on this computer, and credentials in plain files.
+- **The official one** (`--features official`, for releases): replaces the Tauri
+  client. It opens that client's folder and keychain entries, both named
+  `koushi-desktop`, so nobody signs in again. The two never run at once:
+  whichever starts second shows the first and leaves (`predecessor.rs`).
+  `scripts/release-macos.sh` packages it, and
+  [the runbook](../../docs/releases/desktop-release.md) says how it is released. It does
+  not build for Windows yet, where that is missing.
 
 ## Try it
 
@@ -73,13 +80,18 @@ macOS shows notification banners only for an application bundle:
   Once a week, four times, the client asks whether the key is still at hand.
 - Space rail, room list, invitations, activity, saved messages, explore,
   search, spaces with members and settings, room creation and management.
+  Dragging a space in the rail reorders it for every client of the account; a
+  space's local name or icon is shown whole on its tile.
 - Timeline: bounded window over long rooms, formatted text, code, maths,
   images, files, reactions, quotes, edits, deletion, pins, threads, retry, a
   jump to a date. PDFs show their first page and open in a viewer (`hayro`).
 - Composer: rich text and Markdown, IME-safe Enter, drafts through Core,
   mentions, emoji, stickers, GIFs, captions, scheduled messages.
 - Notifications, sounds and the Dock badge, all counted by Core with the same
-  rules as the shipping client.
+  rules as the shipping client. macOS hides them without its permission, which
+  the notification settings then say.
+- AI assistants on this computer through `koushi-mcp`: a dialog for each
+  permission, and their settings. In a trial bundle that program is missing.
 - Pictures of rooms, spaces and the own account; diagnostics report.
 - Every text comes from the shipping client's message catalogue (`build.rs`
   reads it), so a language added there appears here.
@@ -95,8 +107,8 @@ macOS shows notification banners only for an application bundle:
   (`scripts/bundle-macos.sh`), and the bundle is signed for one machine only.
 - Automatic checks never touch the real keychain or another server; both have
   to be tried by a person.
-- No calls, voice messages, spell checking, tray, updates, MCP server or
-  migration from other clients.
+- No calls, voice messages or spell checking. Only the official
+  build updates itself, and only on Macs with Apple silicon.
 - Join, leave and invite lines are English in every language: Core gives them
   no message id yet.
 - Only tried on macOS. Linux and Windows builds have not been attempted.

@@ -644,17 +644,16 @@ fn channel_policy_selects_feeds_and_greatest_candidate_on_every_platform() {
     assert_eq!(kept.version, "1.3.0-beta.1");
 }
 
-#[cfg(not(koushi_updater_backend))]
 #[test]
 fn installations_without_an_install_backend_stay_unsupported_and_idle() {
     // No backend means no owner: commands observe policy but never admit work.
     assert_eq!(
-        initial_state(),
+        initial_state_for(None, false),
         DesktopUpdateState::Unsupported {
             reason: DesktopUpdateUnsupportedReason::Build,
         }
     );
-    let mut lifecycle = Lifecycle::<Candidate>::new(initial_state());
+    let mut lifecycle = Lifecycle::<()>::new(initial_state_for(None, false));
     assert!(!lifecycle.request_check(policy(1, true, true)));
     assert_eq!(
         lifecycle.request_download(policy(2, true, true), 0),
@@ -750,6 +749,7 @@ impl Harness {
         let restarts = Arc::new(AtomicUsize::new(0));
         let (restarted_tx, restarted) = watch::channel(false);
         start_owner(
+            &tokio::runtime::Handle::current(),
             shared.clone(),
             FakeBackend {
                 started: started_tx,

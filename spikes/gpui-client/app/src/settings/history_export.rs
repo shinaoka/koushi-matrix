@@ -623,7 +623,7 @@ impl Render for ExportDialog {
                             Button::new("history-export-done")
                                 .primary()
                                 .label(t("action.done"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                                .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                         ),
                 );
         }
@@ -700,7 +700,7 @@ impl Render for ExportDialog {
                 .child(
                     Button::new("history-export-cancel")
                         .label(t("action.cancel"))
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                        .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                 )
                 .child(
                     Button::new("history-export-save")

@@ -20,11 +20,9 @@ use crate::i18n::{t, tf};
 
 /// Share of the votes an option holds, 0..=100.
 pub fn percent(votes: u64, total: u64) -> u32 {
-    if total == 0 {
-        0
-    } else {
-        ((votes.saturating_mul(100) + total / 2) / total).min(100) as u32
-    }
+    (votes.saturating_mul(100) + total / 2)
+        .checked_div(total)
+        .map_or(0, |share| share.min(100) as u32)
 }
 
 fn count_text(id_one: &str, id_many: &str, count: u64) -> SharedString {

@@ -1,18 +1,22 @@
-//! What this device does when Core raises attention: banners, sound, the Dock
-//! badge, and whether a banner may show the message text. Core decides what
-//! is worth a notification; these switches only say how it reaches the user.
-
 //! Notifications, in the shipped client's three tabs, in the order a
 //! notification leaves: what this device shows (banners, sound, badge), what
 //! Koushi itself forwards from this device, and what the homeserver sends for
 //! every device of the account. Core decides what is worth a notification;
 //! these switches only say how it reaches the user.
 
-use gpui_kit::{component::v_flex, prelude::FluentBuilder as _, *};
+use gpui_kit::{
+    component::{ActiveTheme as _, Sizable as _, button::Button, v_flex},
+    prelude::FluentBuilder as _,
+    *,
+};
 use koushi_gpui_bridge::state::{NotificationSettings, SessionState, SettingsPatch};
 
 use super::{delivery::DeliveryPage, homeserver::HomeserverPage, ui};
-use crate::{i18n::t, store::Store};
+use crate::{
+    i18n::t,
+    notifications::{self, Permission},
+    store::Store,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -40,6 +44,7 @@ pub struct NotificationsPage {
     tab: Tab,
     delivery: Entity<DeliveryPage>,
     homeserver: Entity<HomeserverPage>,
+    permission: Permission,
     _observe: Subscription,
 }
 
@@ -53,17 +58,82 @@ impl NotificationsPage {
             tab: Tab::Os,
             delivery,
             homeserver,
+            permission: Permission::Unknown,
             _observe: observe,
         }
     }
 
     /// Opening the page re-reads the account's server-owned settings, so a
     /// change made in another client shows on every visit. Read only.
-    pub fn on_show(&self, cx: &mut Context<Self>) {
+    pub fn on_show(&mut self, cx: &mut Context<Self>) {
+        self.follow(notifications::permission(), cx);
         if matches!(self.store.read(cx).state().session, SessionState::Ready(_)) {
             self.homeserver
                 .update(cx, |homeserver, cx| homeserver.load(cx));
         }
+    }
+
+    /// Shows what the system allows once it is known.
+    fn follow(
+        &self,
+        permission: impl Future<Output = Permission> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let permission = permission.await;
+            this.update(cx, |this, cx| this.set_permission(permission, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    pub fn set_permission(&mut self, permission: Permission, cx: &mut Context<Self>) {
+        self.permission = permission;
+        cx.notify();
+    }
+
+    /// The system hides banners and the badge without its permission.
+    fn permission_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (text, action) = match self.permission {
+            Permission::Allowed | Permission::Unknown => return None,
+            Permission::Denied => (
+                "settings.notificationOsPermissionDenied",
+                "settings.notificationOsPermissionOpenSettings",
+            ),
+            Permission::Undecided => (
+                "settings.notificationOsPermissionNotDetermined",
+                "settings.notificationOsPermissionAllow",
+            ),
+        };
+        let denied = self.permission == Permission::Denied;
+        Some(
+            v_flex()
+                .gap_2()
+                .items_start()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(if denied {
+                            cx.theme().danger
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(t(text)),
+                )
+                .child(
+                    Button::new("notify-permission")
+                        .small()
+                        .outline()
+                        .label(t(action))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if denied {
+                                notifications::open_system_settings();
+                            } else {
+                                this.follow(notifications::ask_permission(), cx);
+                            }
+                        })),
+                ),
+        )
     }
 
     fn save(&self, change: impl FnOnce(&mut NotificationSettings), cx: &mut App) {
@@ -136,6 +206,11 @@ impl Render for NotificationsPage {
                 t("settings.notificationsOsDescription"),
                 cx,
             ))
+            .children(
+                (values.desktop_notifications || values.badges)
+                    .then(|| self.permission_notice(cx))
+                    .flatten(),
+            )
             // No catalogue id exists for this notice (reported).
             .when(!cfg!(target_os = "macos"), |this| {
                 this.child(crate::ui::muted(

@@ -5,14 +5,14 @@
 
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Error, Update, UpdaterExt};
 use url::Url;
 
-use super::channel_policy::{candidate_version_is_newer, select_newer_candidate, update_endpoints};
-use super::{
-    Backend, Completion, DESKTOP_UPDATE_EVENT_NAME, DesktopUpdateState, PendingUpdate,
-    UpdateFuture, Work,
+use super::DESKTOP_UPDATE_EVENT_NAME;
+use koushi_updates::channel_policy::{
+    candidate_version_is_newer, has_package_for, select_newer_candidate, update_endpoints,
 };
+use koushi_updates::{Backend, Completion, DesktopUpdateState, PendingUpdate, UpdateFuture, Work};
 
 const RELEASES_API: &str = "https://api.github.com/repos/shinaoka/koushi-matrix/releases";
 
@@ -33,6 +33,12 @@ struct ReleaseResponse {
     html_url: String,
     draft: bool,
     prerelease: bool,
+    assets: Vec<ReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseAsset {
+    name: String,
 }
 
 pub(super) struct WindowsBackend {
@@ -112,7 +118,12 @@ async fn check_signed_releases(
             .map_err(|_| ())?
             .build()
             .map_err(|_| ())?;
-        if let Some(candidate) = updater.check().await.map_err(|_| ())? {
+        let candidate = match updater.check().await {
+            // A release for other systems only. The other feed still counts.
+            Err(Error::TargetNotFound(_) | Error::TargetsNotFound(_)) => None,
+            result => result.map_err(|_| ())?,
+        };
+        if let Some(candidate) = candidate {
             selected = Some(select_newer_candidate(selected, candidate, |update| {
                 update.version.as_str()
             }));
@@ -163,6 +174,10 @@ async fn check_releases(
             continue;
         };
         if !is_valid_semver(version) || !candidate_version_is_newer(current_version, version) {
+            continue;
+        }
+        let packages = release.assets.iter().map(|asset| asset.name.as_str());
+        if !has_package_for(std::env::consts::OS, packages) {
             continue;
         }
         let candidate = GitHubRelease {

@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use koushi_mcp_host::consent::{LauncherStatus, LauncherUnavailable};
+use crate::consent::{LauncherStatus, LauncherUnavailable};
 
 const LAUNCHER: &str = if cfg!(windows) {
     "koushi-mcp.exe"
@@ -16,11 +16,9 @@ const LAUNCHER: &str = if cfg!(windows) {
     "koushi-mcp"
 };
 
-pub(super) fn resolve(data_dir: &Path) -> LauncherStatus {
-    let Ok(executable) = tauri::utils::platform::current_exe() else {
-        return unavailable(LauncherUnavailable::NotBundled);
-    };
-    let Some(directory) = executable.parent() else {
+/// `executable` is the running application, `None` when it cannot be told.
+pub fn resolve(executable: Option<&Path>, data_dir: &Path) -> LauncherStatus {
+    let Some(directory) = executable.and_then(Path::parent) else {
         return unavailable(LauncherUnavailable::NotBundled);
     };
     let bundled = directory.join(LAUNCHER);

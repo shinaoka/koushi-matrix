@@ -504,7 +504,6 @@ impl HomeserverPage {
             ));
         }
         if verified.len() > 1 {
-            let on = on;
             let chips = verified.iter().enumerate().map(|(ix, email)| {
                 let address = email.address.clone();
                 let selected = target.as_deref() == Some(address.as_str());

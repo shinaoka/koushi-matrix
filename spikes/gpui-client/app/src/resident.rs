@@ -224,12 +224,48 @@ pub fn relabel(cx: &mut App) {
     }
 }
 
+/// Tells the user that something waits, without taking the keyboard: a hidden
+/// window comes back, and the Dock icon jumps once.
+pub fn call_attention(cx: &mut App) {
+    let Some(resident) = cx.try_global::<Resident>() else {
+        return;
+    };
+    let (window, opening) = (resident.window, resident.opening);
+    if window.is_none() && !opening {
+        // It may be asked for in the middle of an update of what it shows.
+        cx.defer(open);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
+        if let Some(marker) = objc2::MainThreadMarker::new() {
+            NSApplication::sharedApplication(marker)
+                .requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+        }
+        let Some(window) = window else { return };
+        cx.spawn(async move |cx| {
+            let native = window
+                .update(cx, |_, window, _| native(window))
+                .ok()
+                .flatten();
+            // It calls back into GPUI, which is not busy here.
+            let Some(native) = native else { return };
+            if native.isMiniaturized() {
+                native.deminiaturize(None);
+            } else if !native.isVisible() {
+                native.orderFront(None);
+            }
+        })
+        .detach();
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn hide(window: &mut Window, cx: &mut App) {
+fn native(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use objc2_app_kit::NSView;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    let native = match HasWindowHandle::window_handle(window) {
+    match HasWindowHandle::window_handle(window) {
         Ok(handle) => match handle.as_raw() {
             // SAFETY: GPUI hands out the view of a window that is open, on the
             // main thread, and the window is retained before this returns.
@@ -239,8 +275,12 @@ fn hide(window: &mut Window, cx: &mut App) {
             _ => None,
         },
         Err(_) => None,
-    };
-    let Some(native) = native else { return };
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn hide(window: &mut Window, cx: &mut App) {
+    let Some(native) = native(window) else { return };
     // A hidden full-screen window would leave its empty space behind, and one
     // on its way out of it cannot be hidden.
     let left = window.is_fullscreen().then(|| left_fullscreen(&native));

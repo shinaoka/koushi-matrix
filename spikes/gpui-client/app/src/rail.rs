@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     protocol::{CoreCommand, RoomCommand},
-    state::{AppState, SessionState, SidebarModel},
+    state::{AppState, SessionState, SidebarModel, SpaceRailItem},
 };
 
 use crate::{
@@ -27,6 +27,57 @@ use crate::{
     store::Store,
     theme::{self, Tokens},
 };
+
+/// A space on its way to another place in the rail.
+struct DraggedSpace(String);
+
+/// The space last picked up, which stays pale in its place meanwhile.
+struct PickedUp(String);
+impl Global for PickedUp {}
+
+/// The face of a space, under the pointer that moves it.
+struct Moving {
+    store: Entity<Store>,
+    space: SpaceRailItem,
+    label: Option<String>,
+}
+
+impl Render for Moving {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size(px(CONTROL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .bg(rgb(theme::tokens(cx).rail_item))
+            .opacity(0.9)
+            .child(face(&self.store, &self.space, self.label.as_deref(), cx))
+    }
+}
+
+/// What the user calls a space on this device: its icon, else its name.
+fn local_label(state: &AppState, space: &SpaceRailItem) -> Option<String> {
+    let local = state
+        .navigation
+        .space_local_presentations
+        .0
+        .get(&space.space_id)?;
+    [&local.icon, &local.name]
+        .into_iter()
+        .flatten()
+        .map(|text| text.trim())
+        .find(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn face(store: &Entity<Store>, space: &SpaceRailItem, label: Option<&str>, cx: &mut App) -> Div {
+    let (image, id) = (space.avatar.as_ref(), &space.space_id);
+    match label {
+        Some(label) => avatar::labelled_space_avatar(store, image, label, id, 30., cx),
+        None => avatar::space_avatar(store, image, &space.display_name, id, 30., cx),
+    }
+}
 
 pub const WIDTH: f32 = 72.;
 const CONTROL: f32 = 44.;
@@ -169,7 +220,7 @@ pub fn rail(
             Icon::empty()
                 .path("icons/house.svg")
                 .size(px(22.))
-                .text_color(if active { white().into() } else { muted }),
+                .text_color(if active { white() } else { muted }),
         )
         .when(item.unread_count > 0, |this| {
             this.child(corner(item.unread_count, tokens.mention, true, tokens.rail))
@@ -234,6 +285,14 @@ pub fn rail(
             let access = Access::of_space(space);
             let active = space.is_active && !saved_open;
             let name = space.display_name.trim().to_owned();
+            let label = local_label(state, space);
+            let picked_up = cx.has_active_drag()
+                && cx
+                    .try_global::<PickedUp>()
+                    .is_some_and(|picked| picked.0 == id);
+            let (drop_store, drop_order, drop_id) = (store.clone(), order.clone(), id.clone());
+            let (drag_store, drag_space, drag_label) =
+                (store.clone(), space.clone(), label.clone());
             let tooltip = SharedString::from(format!(
                 "{name}{}{}",
                 t("access.conditionSummarySeparator"),
@@ -253,14 +312,22 @@ pub fn rail(
                 let id = SharedString::from(format!("space-{}", space.space_id));
                 crate::ui::tooltip_beside_menu(this, id, header_tip(tooltip), cx)
             })
-            .child(avatar::space_avatar(
-                store,
-                space.avatar.as_ref(),
-                &space.display_name,
-                &space.space_id,
-                30.,
-                cx,
-            ))
+            .when(picked_up, |this| this.opacity(0.58))
+            .on_drag(DraggedSpace(id.clone()), move |dragged, _, _, cx| {
+                cx.set_global(PickedUp(dragged.0.clone()));
+                cx.new(|_| Moving {
+                    store: drag_store.clone(),
+                    space: drag_space.clone(),
+                    label: drag_label.clone(),
+                })
+            })
+            .drag_over::<DraggedSpace>(move |style, _, _, _| style.border_color(brand))
+            .on_drop(move |dragged: &DraggedSpace, _, cx| {
+                if let Some(next) = spaces::dropped_order(&drop_order, &dragged.0, &drop_id) {
+                    spaces::reorder(&drop_store, next, cx);
+                }
+            })
+            .child(face(store, space, label.as_deref(), cx))
             .child(
                 div()
                     .absolute()
@@ -375,8 +442,9 @@ pub fn rail(
                     .p_0()
                     .child(picture)
                     .tooltip(t("workspace.userSettings"))
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu(move |menu, _, cx| {
                         let (settings_store, sign_out_store) = (store.clone(), store.clone());
+                        let update_store = store.clone();
                         menu.item(PopupMenuItem::new(t("menu.appSettings")).on_click(
                             move |_, window, cx| {
                                 settings::SettingsDialog::open_app(
@@ -390,6 +458,14 @@ pub fn rail(
                             PopupMenuItem::new(t("menu.help"))
                                 .on_click(|_, window, cx| settings::open_help(window, cx)),
                         )
+                        .when_some(crate::updates::center(cx), |menu, _| {
+                            let store = update_store.clone();
+                            menu.item(PopupMenuItem::new(t("menu.checkForUpdates")).on_click(
+                                move |_, window, cx| {
+                                    crate::updates::check(store.clone(), window, cx)
+                                },
+                            ))
+                        })
                         .separator()
                         .item(
                             PopupMenuItem::new(t("menu.signOut")).on_click(move |_, window, cx| {
@@ -421,4 +497,41 @@ pub fn rail(
         .child(create)
         .child(account)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use koushi_gpui_bridge::state::{SpaceLocalPresentation, compose_sidebar_for_state};
+
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn a_space_is_labelled_with_what_the_user_calls_it() {
+        let mut state = AppState::default();
+        state.spaces = serde_json::from_value(serde_json::json!([{
+            "space_id": "!space:example.invalid",
+            "display_name": "A long official name",
+            "avatar": null,
+            "child_room_ids": [],
+        }]))
+        .unwrap();
+        let label = |state: &AppState| {
+            let model = compose_sidebar_for_state(state);
+            local_label(state, &model.space_rail[0])
+        };
+        assert_eq!(label(&state), None);
+        let mut call = |icon: Option<&str>, name: Option<&str>| {
+            state.navigation.space_local_presentations.0.insert(
+                "!space:example.invalid".into(),
+                SpaceLocalPresentation {
+                    name: name.map(Into::into),
+                    icon: icon.map(Into::into),
+                },
+            );
+            label(&state)
+        };
+        assert_eq!(call(None, Some("研究室")).as_deref(), Some("研究室"));
+        assert_eq!(call(Some("🔬"), Some("研究室")).as_deref(), Some("🔬"));
+        assert_eq!(call(Some(" "), Some("研究室")).as_deref(), Some("研究室"));
+    }
 }

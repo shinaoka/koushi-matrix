@@ -437,7 +437,7 @@ impl CreateRoomDialog {
                 options,
             })
         });
-        window.close_dialog(cx);
+        crate::ui::close_dialog(window, cx);
     }
 
     fn address_section(
@@ -805,7 +805,7 @@ impl Render for CreateRoomDialog {
                         Button::new("cancel")
                             .label(t("action.cancel"))
                             .tooltip(t("dialog.cancelCreate"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                     )
                     .child(
                         Button::new("create")
@@ -861,7 +861,7 @@ impl CreateSpaceDialog {
         dispatch(&self.store, cx, "create the space", |request_id| {
             CoreCommand::Room(RoomCommand::CreateSpace { request_id, name })
         });
-        window.close_dialog(cx);
+        crate::ui::close_dialog(window, cx);
     }
 }
 
@@ -884,7 +884,7 @@ impl Render for CreateSpaceDialog {
                         Button::new("cancel")
                             .label(t("action.cancel"))
                             .tooltip(t("dialog.cancelCreate"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                     )
                     .child(
                         Button::new("create-space")

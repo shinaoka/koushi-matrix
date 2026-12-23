@@ -550,6 +550,40 @@ and clear ownership; they do not require browser compatibility.
    mobile UI/lifecycle implementation. This is a permanent ownership rule, not
    a requirement to ship GPUI or mobile applications in this migration.
 
+### The native client replaces the Tauri client (#2566)
+
+The GPUI client becomes the only desktop client. It ships as a pre-release
+until it is good enough to be the ordinary release; Tauri fixes for ordinary
+users come from `maintenance/tauri-0.42` meanwhile.
+
+An **official build** (`--features official`) takes the Tauri client's place
+rather than migrating from it. It opens the same data folder and the same
+credential-store entries, both named `koushi-desktop`, through the same
+`StoreActor`, and registers the same browser-return scheme. Accounts, settings
+and search indexes are therefore neither copied nor converted, and going back
+to the Tauri client stays possible as long as both use the same store formats.
+Any other build of the client has names of its own and refuses the official
+folder.
+
+The two clients must never run at once: two processes on one crypto store
+corrupt encryption sessions. Released Tauri versions know nothing of the native
+client, so the native client honors their single-instance mark (a socket on
+macOS, a session-bus name on Linux): it leaves when the mark is held, and holds
+the mark itself otherwise. When it cannot tell, it does not start. On macOS the
+socket is shared by everyone on the computer: while another person's Koushi
+holds it, the native client looks for a Tauri client of the same person instead,
+and cannot keep out one that starts later. Two native
+clients are kept apart by a lock in the data folder. A platform without this
+exclusion gets no official build.
+
+Both clients are updated from the same feeds with the same key, so either can be
+followed by the other. The update lifecycle and the channel policy are
+`crates/koushi-updates`; its `native` feature reads the feeds, checks the
+signatures and exchanges the application bundle without Tauri. A bundle is
+installed only when its archive is signed and the bundle inside names the same
+application and the announced version. The native client installs updates on
+macOS arm64 and reports `unsupported` elsewhere.
+
 ## Runtime Model
 
 `AccountRuntimeManager` is the one desktop runtime entry point in `koushi-core`.
@@ -1769,7 +1803,7 @@ decision. The `available` projection carries the `ignored` and `check_failed`
 flags for the renderer.
 
 The updater separates a platform-neutral engine from install backends. The
-engine (`app_updates.rs`: projection, policy watermarks, lifecycle transitions,
+engine (`crates/koushi-updates`: projection, policy watermarks, lifecycle transitions,
 operation generations, the owner loop and 24-hour scheduling, shutdown and
 restart coordination) and the channel policy (feed selection and
 greatest-SemVer choice) compile on every desktop target and are tested on Linux
@@ -1838,7 +1872,14 @@ exactly as before.
 The correction applies to restarts initiated by a fixed build; an update *into*
 that build still runs the previous build's restart code. A handoff requires the
 installed build to carry helper mode, which the updater always satisfies because
-it installs only newer builds.
+it installs only newer builds. The native client that takes this one's place
+answers the same call: its official bundle keeps the program name
+`koushi-desktop`, and `koushi_updates::native::relaunch_for_predecessor` is the
+helper mode.
+
+A release may be for some systems only. A feed without an entry for the running
+system offers nothing and is no failure, so the other feed still counts, and a
+notification-only client passes over releases without a package for its system.
 
 Process lifecycle had no headless coverage before #1864: the restart-barrier
 tests pinned the updater/Core ordering only, so a concurrent replacement launch
@@ -2912,15 +2953,16 @@ Ownership:
   grant store, and the consent broker. It is toolkit-independent, so the
   desktop app and the headless QA host run the same bridge. It resolves every
   request to a `CoreConnection` for the requested account and calls Core.
-- `apps/desktop/src-tauri` is transport only: it starts and stops the bridge
-  from the `mcp.enabled` setting, forwards the broker's process-wide state to
-  the WebView, forwards the user's answers, and resolves the bundled launcher
-  path. It holds no grant logic. On the user's request it also runs a client's
-  own registration CLI (Claude Code, Codex, pi) and builds the Claude Desktop
-  extension (`.mcpb`). Koushi writes no other tool's files: the client's CLI,
-  or Claude Desktop's own install review, does. The webview names only a
-  client; the command is rebuilt in Rust from that closed set and the launcher
-  path the app resolved.
+  Its `desktop` module is what every desktop client shares: it starts and stops
+  the bridge from the `mcp.enabled` setting, resolves the bundled launcher path,
+  runs a client's own registration CLI (Claude Code, Codex, pi) on the user's
+  request, and builds the Claude Desktop extension (`.mcpb`). Koushi writes no
+  other tool's files: the client's CLI, or Claude Desktop's own install review,
+  does. The UI names only a client; the command is rebuilt from that closed set
+  and the launcher path the app resolved.
+- `apps/desktop/src-tauri` and the native client are transport and presentation
+  only: they show the broker's process-wide state and forward the user's
+  answers. They hold no grant logic.
 - `koushi-core` remains the only production runtime owner. Search, send,
   attachment preparation, encryption, and projection stay in the existing
   actors; the bridge adds no alternate runtime and opens no crypto store.

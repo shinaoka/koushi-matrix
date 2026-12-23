@@ -149,7 +149,7 @@ impl TargetDialog {
                 });
             }
         }
-        window.close_dialog(cx);
+        crate::ui::close_dialog(window, cx);
     }
 }
 
@@ -173,7 +173,7 @@ impl Render for TargetDialog {
                     .child(
                         Button::new("cancel")
                             .label(t("action.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                     )
                     .child(
                         Button::new("confirm")

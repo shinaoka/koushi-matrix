@@ -23,11 +23,11 @@ use crate::{
     Login,
     accounts::{AccountTabs, AccountsEvent, server_name, tab_label},
     app::KoushiApp,
-    avatar,
+    assistants, avatar,
     i18n::{t, tf},
     settings,
     store::Store,
-    theme,
+    theme, updates,
 };
 
 const HEIGHT: f32 = 44.;
@@ -59,7 +59,7 @@ pub struct Shell {
 pub fn window_options() -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {
-            title: Some("Koushi GPUI".into()),
+            title: Some(crate::NAME.into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(16.), px(HEIGHT / 2. - 7.))),
         }),
@@ -74,7 +74,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe_in(&tabs, window, |this, _, window, cx| {
                 this.follow_sign_out(window, cx);
                 cx.notify()
@@ -85,12 +85,21 @@ impl Shell {
                     window.push_notification(t("accountTabs.identityMismatch"), cx)
                 }
                 AccountsEvent::Clicked => this.open_clicked(window, cx),
+                AccountsEvent::Settings(tab) => this.then(tab.clone(), Next::Settings, window, cx),
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 let focused = window.is_window_active();
                 this.tabs.read(cx).accounts().set_focused(focused);
             }),
         ];
+        if let Some(updates) = updates::center(cx) {
+            subscriptions.push(cx.subscribe_in(&updates, window, Self::offer_update));
+        }
+        if let Some(center) = assistants::center(cx) {
+            subscriptions.push(cx.observe_in(&center, window, |this, _, window, cx| {
+                this.follow_assistants(window, cx)
+            }));
+        }
         tabs.read(cx)
             .accounts()
             .set_focused(window.is_window_active());
@@ -106,7 +115,78 @@ impl Shell {
             this.show(tab, window, cx);
         }
         this.open_clicked(window, cx);
+        // The window it would stand in is still being made.
+        cx.defer_in(window, Self::follow_assistants);
         this
+    }
+
+    /// Asks what an assistant wants to know, over whatever is on screen: it
+    /// waits, and gives up after a while.
+    fn follow_assistants(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(center) = assistants::center(cx) else {
+            return;
+        };
+        let request = center.read(cx).current();
+        let asking = assistants::asking(cx);
+        if asking.map(|asking| asking.request) == request {
+            return;
+        }
+        if let Some(asking) = asking {
+            window.close_dialog_by_id(asking.dialog, cx);
+            assistants::set_asking(None, cx);
+        }
+        let Some(request) = request else { return };
+        let Some(approval) = assistants::Approval::open(request, center, cx) else {
+            return;
+        };
+        // Other dialogs are closed from many places, and this one with them.
+        // Without an answer it is asked again.
+        let id = approval.entity_id();
+        let released = move |this: &mut Self,
+                             _: &mut assistants::Approval,
+                             window: &mut Window,
+                             cx: &mut Context<Self>| {
+            if assistants::asking(cx).is_some_and(|asking| asking.approval == id) {
+                assistants::set_asking(None, cx);
+                this.follow_assistants(window, cx);
+            }
+        };
+        cx.observe_release_in(&approval, window, released).detach();
+        let dialog = window.open_dialog(cx, move |dialog, _, cx| {
+            let closed = approval.clone();
+            dialog
+                .title(approval.read(cx).title())
+                .w(px(480.))
+                // A press beside it is meant for something else.
+                .overlay_closable(false)
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, _, cx| {
+                    closed.update(cx, |approval, cx| approval.dismiss(cx));
+                })
+                .child(approval.clone())
+        });
+        let asking = assistants::Asking {
+            request,
+            dialog,
+            approval: id,
+        };
+        assistants::set_asking(Some(asking), cx);
+    }
+
+    /// Nothing the user is in the middle of is covered: the next check offers
+    /// it again, and the menu shows it at any time.
+    fn offer_update(
+        &mut self,
+        _: &Entity<updates::UpdateCenter>,
+        _: &updates::Offered,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(shown) = &self.shown
+            && !window.has_active_dialog(cx)
+        {
+            updates::open(shown.store.clone(), window, cx);
+        }
     }
 
     fn open_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -127,6 +207,9 @@ impl Shell {
         // The first account is shown while the window is still being made.
         if self.shown.is_some() {
             window.close_all_dialogs(cx);
+            // The question of an assistant is about no account in particular.
+            assistants::set_asking(None, cx);
+            cx.defer_in(window, Self::follow_assistants);
         }
         // The old views go first: they give back their drafts and pictures.
         self.shown = None;

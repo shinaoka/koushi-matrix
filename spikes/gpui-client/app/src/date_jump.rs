@@ -51,7 +51,9 @@ impl DateJump {
     /// The chosen time on this computer's clock. `None` while none is chosen.
     pub fn timestamp_ms(&self, cx: &App) -> Option<u64> {
         let chosen = self.picker.read(cx).date_time().start()?;
-        let at = chosen.to_zoned_datetime(jiff::tz::TimeZone::system()).ok()?;
+        let at = chosen
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .ok()?;
         u64::try_from(at.timestamp().as_millisecond()).ok()
     }
 
@@ -70,7 +72,7 @@ impl DateJump {
             });
             store.watch(request, t("timeline.jumpToDate"));
         });
-        window.close_dialog(cx);
+        crate::ui::close_dialog(window, cx);
     }
 }
 

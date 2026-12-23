@@ -57,10 +57,12 @@ fn concurrent_quit_retains_artifact_without_installing() {
 }
 
 #[test]
-fn actual_shutdown_claim_fences_install_and_quit_in_both_orders() {
-    use std::sync::atomic::AtomicU8;
+fn one_shutdown_claim_fences_install_and_quit_in_both_orders() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Won once, as the client's shutdown is.
+    let claim = |stage: &AtomicBool| !stage.swap(true, Ordering::AcqRel);
     for quit_first in [false, true] {
-        let stage = AtomicU8::new(crate::QuitStage::Idle.repr());
+        let stage = AtomicBool::new(false);
         let mut lifecycle = Lifecycle::new(DesktopUpdateState::Ready {
             version: "1.0.1".into(),
         });
@@ -72,11 +74,11 @@ fn actual_shutdown_claim_fences_install_and_quit_in_both_orders() {
             bytes: Some(vec![1]),
         });
         if quit_first {
-            assert!(crate::claim_core_shutdown(&stage));
+            assert!(claim(&stage));
         }
-        let install = lifecycle.take_install_for_shutdown(|| crate::claim_core_shutdown(&stage));
+        let install = lifecycle.take_install_for_shutdown(|| claim(&stage));
         assert_eq!(install.is_err(), quit_first);
-        assert!(!crate::claim_core_shutdown(&stage));
+        assert!(!claim(&stage));
         assert_eq!(lifecycle.pending.is_some(), quit_first);
     }
 }

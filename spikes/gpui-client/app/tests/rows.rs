@@ -71,6 +71,8 @@ fn open_as<'a>(
     items: Vec<TimelineItem>,
 ) -> (Room, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-rows-{tag}-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir.clone()).unwrap();
     drop(rx);

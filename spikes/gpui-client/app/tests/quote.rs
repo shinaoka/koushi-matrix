@@ -5,9 +5,8 @@ extern crate gpui_kit as gpui;
 use std::sync::Arc;
 
 use gpui_kit::{
-    AppContext as _, Entity, MouseButton, TestAppContext, VisualTestContext,
-    component::Root,
-    test::{TestEventExt as _, TestQueryExt as _},
+    AppContext as _, Entity, TestAppContext, VisualTestContext, component::Root,
+    test::TestQueryExt as _,
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
@@ -27,6 +26,8 @@ fn open<'a>(
     tag: &str,
 ) -> (Entity<KoushiApp>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-typing-{tag}-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     drop(rx);

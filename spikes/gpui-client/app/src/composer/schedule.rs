@@ -174,7 +174,7 @@ impl TimeDialog {
             return;
         };
         let on_confirm = self.on_confirm.clone();
-        window.close_dialog(cx);
+        crate::ui::close_dialog(window, cx);
         on_confirm(at, window, cx);
     }
 }
@@ -246,7 +246,7 @@ impl Render for TimeDialog {
                     .child(
                         Button::new("schedule-cancel")
                             .label(t("action.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                     )
                     .child(
                         Button::new("schedule-confirm")
@@ -437,7 +437,7 @@ impl Render for ScheduledList {
                 h_flex().justify_end().child(
                     Button::new("scheduled-close")
                         .label(tf("action.close", &[("title", &t("scheduled.title"))]))
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                        .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                 ),
             )
     }

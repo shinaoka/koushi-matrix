@@ -323,6 +323,8 @@ jobs:
         run: node scripts/check-sdk-submodule.mjs
       - name: SDK upstream and advisory checker tests
         run: node --test scripts/sdk-upstream-main-check.test.mjs scripts/sdk-security-advisory-check.test.mjs
+      - name: Native client release rules
+        run: node --test scripts/native-release.test.mjs
       - name: Release version checker tests
         run: node --test scripts/desktop-release-version.test.mjs
       # The checker itself installs nothing, so it is testable here without the
@@ -466,7 +468,8 @@ jobs:
       - name: macOS CLI and bridge transport tests
         run: cargo test --profile ci -p koushi-mcp --locked
       - name: macOS MCP registration tests
-        run: cargo test --profile ci -p koushi-desktop 'mcp::' --lib --locked
+        run: |
+          cargo test --profile ci -p koushi-mcp-host desktop:: --lib --locked
       # #1864/#1896: run the relaunch handoff and restart-barrier tests on the
       # platform whose Dock behavior they gate, including the macOS-only helper
       # path (detached spawn, LaunchServices argv, helper-mode exit codes).
@@ -654,7 +657,7 @@ jobs:
         run: node --test scripts/windows-updater-package-validation.test.mjs
       - name: Prove Windows updater lifecycle and artifact transfer
         run: |
-          cargo test --profile ci -p koushi-desktop app_updates:: --lib
+          cargo test --profile ci -p koushi-updates
       - name: Prove Core cleanup precedes Windows installer launch
         run: cargo test --profile ci -p koushi-desktop windows_update_shutdown_tests --lib
       # #1344: exercise the Windows-only process/allocator sampler for real.
@@ -663,7 +666,8 @@ jobs:
       # MCP registration runner: PATHEXT lookup and .cmd shim escaping run for
       # real only on Windows.
       - name: Windows MCP registration tests
-        run: cargo test --profile ci -p koushi-desktop 'mcp::' --lib
+        run: |
+          cargo test --profile ci -p koushi-mcp-host desktop:: --lib
       # Lint the Windows-only cfg paths Linux CI never compiles (#1035).
       - name: Clippy the Windows Tauri crate
         run: cargo clippy --profile ci -p koushi-desktop --all-targets --locked -- -D warnings

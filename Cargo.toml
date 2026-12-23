@@ -12,6 +12,7 @@ members = [
     "crates/koushi-media",
     "crates/koushi-store",
     "crates/koushi-notify",
+    "crates/koushi-updates",
     "crates/koushi-migration",
     "crates/koushi-core-testkit",
     "crates/koushi-mcp",
@@ -30,6 +31,7 @@ default-members = [
     "crates/koushi-diagnostics",
     "crates/koushi-store",
     "crates/koushi-notify",
+    "crates/koushi-updates",
     "crates/koushi-migration",
     "apps/desktop/src-tauri",
 ]

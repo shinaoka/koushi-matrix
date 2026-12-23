@@ -548,7 +548,7 @@ impl TimelineView {
                 })
             });
         }
-        let back = self.model.back.clone();
+        let back = self.model.back;
         // A window that is not full yet keeps loading without user input.
         if first < PREFETCH_ROWS && back == PaginationState::Idle {
             self.after_layout(cx);

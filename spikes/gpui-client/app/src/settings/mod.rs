@@ -4,6 +4,7 @@
 
 mod account;
 mod appearance;
+mod assistants;
 mod delivery;
 pub(crate) mod encryption;
 mod gif;
@@ -16,6 +17,7 @@ mod keyboard;
 mod language;
 pub mod migration;
 mod notifications;
+pub use notifications::NotificationsPage;
 mod preferences;
 mod privacy;
 mod search;
@@ -237,12 +239,13 @@ pub enum Page {
     Privacy,
     Encryption,
     Search,
+    Assistants,
     Help,
 }
 
 impl Page {
     /// In the order of the shipped navigation.
-    pub const ALL: [Page; 10] = [
+    pub const ALL: [Page; 11] = [
         Page::Account,
         Page::Sessions,
         Page::Appearance,
@@ -252,6 +255,7 @@ impl Page {
         Page::Privacy,
         Page::Encryption,
         Page::Search,
+        Page::Assistants,
         Page::Help,
     ];
 
@@ -259,7 +263,12 @@ impl Page {
         match scope {
             Scope::App => matches!(
                 self,
-                Page::Appearance | Page::Preferences | Page::Keyboard | Page::Search | Page::Help
+                Page::Appearance
+                    | Page::Preferences
+                    | Page::Keyboard
+                    | Page::Search
+                    | Page::Assistants
+                    | Page::Help
             ),
             Scope::Account => matches!(
                 self,
@@ -284,6 +293,7 @@ impl Page {
             Page::Privacy => "settings.securityPrivacy",
             Page::Encryption => "trust.encryption",
             Page::Search => "settings.searchHistory",
+            Page::Assistants => "settings.categoryAssistants",
             Page::Help => "settings.categoryHelp",
         })
     }
@@ -299,6 +309,7 @@ impl Page {
             Page::Privacy => "settings-privacy",
             Page::Encryption => "settings-encryption",
             Page::Search => "settings-search",
+            Page::Assistants => "settings-assistants",
             Page::Help => "settings-help",
         }
     }
@@ -322,6 +333,7 @@ pub struct SettingsDialog {
     appearance: Entity<appearance::AppearancePage>,
     preferences: Entity<preferences::PreferencesPage>,
     keyboard: Entity<keyboard::KeyboardPage>,
+    assistants: Entity<assistants::AssistantsPage>,
     help: Entity<help::HelpPage>,
     privacy: Entity<privacy::PrivacyPage>,
     search_account: Entity<search::SearchPage>,
@@ -385,6 +397,7 @@ impl SettingsDialog {
             appearance: cx.new(|cx| appearance::AppearancePage::new(store.clone(), window, cx)),
             preferences: cx.new(|cx| preferences::PreferencesPage::new(store.clone(), window, cx)),
             keyboard: cx.new(|cx| keyboard::KeyboardPage::new(store.clone(), cx)),
+            assistants: cx.new(|cx| assistants::AssistantsPage::new(store.clone(), window, cx)),
             help: cx.new(|_| help::HelpPage::default()),
             privacy: cx.new(|cx| privacy::PrivacyPage::new(store.clone(), cx)),
             search_account: cx.new(|cx| search::SearchPage::new(store.clone(), Scope::Account, cx)),
@@ -463,6 +476,7 @@ impl Render for SettingsDialog {
             (Page::Notifications, _) => self.notifications.clone().into_any_element(),
             (Page::Preferences, _) => self.preferences.clone().into_any_element(),
             (Page::Keyboard, _) => self.keyboard.clone().into_any_element(),
+            (Page::Assistants, _) => self.assistants.clone().into_any_element(),
             (Page::Help, _) => self.help.clone().into_any_element(),
             (Page::Privacy, _) => self.privacy.clone().into_any_element(),
             (Page::Encryption, _) => self.encryption.clone().into_any_element(),
@@ -569,6 +583,7 @@ mod tests {
                 Page::Preferences,
                 Page::Keyboard,
                 Page::Search,
+                Page::Assistants,
                 Page::Help
             ]
         );

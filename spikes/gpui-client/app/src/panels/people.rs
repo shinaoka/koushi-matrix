@@ -617,7 +617,7 @@ impl Render for InviteDialog {
                     .child(
                         Button::new("invite-cancel")
                             .label(t("action.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                     )
                     .child(
                         Button::new("invite-send")

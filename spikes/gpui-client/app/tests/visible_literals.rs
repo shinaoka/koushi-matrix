@@ -18,6 +18,7 @@ const ALLOWED: &[(&str, &str)] = &[
     // Format hints and the product's name, the same in every language.
     ("settings/history_export.rs", "YYYY-MM-DD"),
     ("composer/schedule.rs", "YYYY-MM-DD HH:MM"),
+    ("settings/assistants.rs", "@name:example.org"),
     ("session.rs", "KOUSHI"),
 ];
 

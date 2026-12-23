@@ -4,9 +4,23 @@
 // GPUI Kit's macros name the crate `gpui`.
 extern crate gpui_kit as gpui;
 
+/// The build that replaces the Tauri client and uses its accounts.
+pub const OFFICIAL: bool = cfg!(feature = "official");
+
+/// What this application calls itself.
+pub const NAME: &str = if OFFICIAL { "Koushi" } else { "Koushi GPUI" };
+
+#[cfg(all(feature = "official", feature = "local-qa"))]
+compile_error!("a build for checks must never open real accounts");
+
+// Every release would look newer to it, older ones too.
+#[cfg(feature = "official")]
+const _: () = assert!(!matches!(env!("CARGO_PKG_VERSION").as_bytes(), b"0.0.0"));
+
 pub mod access;
 pub mod accounts;
 pub mod app;
+pub mod assistants;
 pub mod avatar;
 pub mod composer;
 pub mod data_dir;
@@ -21,7 +35,7 @@ pub mod image_viewer;
 pub mod instance;
 pub mod invites_view;
 pub mod key_question;
-#[cfg(not(feature = "local-qa"))]
+#[cfg(any(test, not(feature = "local-qa")))]
 pub mod keychain;
 pub mod math;
 pub mod media;
@@ -30,6 +44,7 @@ pub mod panels;
 pub mod pdf;
 pub mod pdf_viewer;
 pub mod picture;
+pub mod predecessor;
 pub mod preview;
 pub mod rail;
 pub mod recovery_key;
@@ -50,6 +65,7 @@ pub mod theme;
 pub mod timeline_view;
 pub mod tray;
 pub mod ui;
+pub mod updates;
 pub mod verification;
 
 /// Values that prefill the sign-in form. Never logged.

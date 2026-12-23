@@ -657,6 +657,16 @@ jobs:
           beta_list=$(node scripts/desktop-release-assets.mjs \
             --directory release-assets --list beta) || exit 1
           mapfile -t beta_assets <<< "$beta_list"
+          # The feed stays with the native client once that is released (#2566).
+          if gh release download latest-beta --repo "$GITHUB_REPOSITORY" \
+            --pattern latest-beta.json --dir current-beta 2>/dev/null; then
+            may=$(node scripts/native-release.mjs may-publish-beta \
+              --version "$RELEASE_VERSION" --feed current-beta/latest-beta.json) || exit 1
+            if [[ "$may" != "true" ]]; then
+              echo "The beta channel offers a later version; it is left as it is."
+              exit 0
+            fi
+          fi
           if gh release view latest-beta --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload latest-beta \
               --repo "$GITHUB_REPOSITORY" \

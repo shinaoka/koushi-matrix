@@ -534,7 +534,7 @@ impl SignOutDialog {
                     }
                 )
             {
-                window.close_dialog(cx);
+                crate::ui::close_dialog(window, cx);
             }
             cx.notify();
         });

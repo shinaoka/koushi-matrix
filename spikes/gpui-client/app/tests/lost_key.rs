@@ -77,6 +77,8 @@ impl Play<'_> {
 
 fn play<'a>(cx: &'a mut TestAppContext, tag: &str, first: AppState) -> Play<'a> {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-lost-{tag}-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     drop(rx);

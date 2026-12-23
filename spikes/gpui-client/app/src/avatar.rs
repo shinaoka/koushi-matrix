@@ -18,6 +18,7 @@ use koushi_gpui_bridge::{
     protocol::{AccountCommand, CoreCommand},
     state::{AppState, AvatarImage, AvatarThumbnailState},
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::store::Store;
 
@@ -389,6 +390,44 @@ pub fn space_avatar(
         Some(picture) => square.child(filling(picture).rounded(px(6.))),
         None => lettered(square, initial(name), size, colours),
     }
+}
+
+/// As [`space_avatar`], with a name or icon the user gave the space on this
+/// device: that is shown whole, in small letters over up to four lines.
+pub fn labelled_space_avatar(
+    store: &Entity<Store>,
+    image: Option<&AvatarImage>,
+    label: &str,
+    id: &str,
+    size: f32,
+    cx: &mut App,
+) -> Div {
+    let (back, letter) = crate::theme::tokens(cx).space(id);
+    let square = div().size(px(size)).flex_none().rounded(px(6.));
+    if let Some(picture) = picture(store, image, cx) {
+        return square.child(filling(picture).rounded(px(6.)));
+    }
+    // At the top, where the access sign on the corner leaves room.
+    square
+        .p(px(2.))
+        .overflow_hidden()
+        .bg(back)
+        .text_color(letter)
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(label_size(label)))
+        .line_height(relative(0.95))
+        .text_center()
+        .child(
+            div()
+                .w_full()
+                .line_clamp(4)
+                .child(SharedString::from(label.to_owned())),
+        )
+}
+
+/// The more letters, the smaller, as in `.avatar-fallback.compact-label`.
+fn label_size(label: &str) -> f32 {
+    (52. / label.graphemes(true).count().max(1) as f32).clamp(5., 10.)
 }
 
 fn filling(picture: Arc<RenderImage>) -> Img {

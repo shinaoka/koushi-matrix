@@ -1,0 +1,32 @@
+[package]
+name = "koushi-updates"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+description = "Lifecycle and channel policy of desktop application updates, for every client"
+
+[features]
+# Feeds, signatures and installation without Tauri's updater plugin, from the
+# crates that plugin uses and in its formats.
+native = ["dep:base64", "dep:flate2", "dep:libc", "dep:minisign-verify", "dep:reqwest", "dep:semver", "dep:serde_json", "dep:tar", "dep:tempfile"]
+
+[dependencies]
+base64 = { version = "0.22", optional = true }
+flate2 = { version = "1", optional = true }
+libc = { version = "0.2", optional = true }
+minisign-verify = { version = "0.3", optional = true }
+reqwest = { version = "0.13.1", default-features = false, features = ["json", "rustls"], optional = true }
+semver = { version = "1", optional = true }
+serde_json = { version = "1", optional = true }
+tar = { version = "0.4", optional = true }
+tempfile = { version = "3", optional = true }
+koushi-state = { path = "../koushi-state" }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+koushi-updates = { path = ".", features = ["native"] }
+serde_json = "1"
+tempfile = "3"
+wiremock = "0.6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

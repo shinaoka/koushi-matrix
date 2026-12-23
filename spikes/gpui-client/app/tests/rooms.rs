@@ -42,6 +42,8 @@ impl Render for Blank {
 
 fn store(state: AppState, cx: &mut TestAppContext) -> Entity<Store> {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!(
         "koushi-gpui-rooms-{}-{}",
         std::process::id(),

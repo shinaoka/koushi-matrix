@@ -4,6 +4,7 @@
 //! product semantics: every decision stays in `koushi-state`/`koushi-core`.
 
 pub mod accounts;
+pub mod assistants;
 pub mod delivery;
 pub mod diagnostics;
 pub mod documents;
@@ -13,6 +14,7 @@ pub mod migration;
 pub mod rooms;
 pub mod sign_in;
 pub mod timeline;
+pub mod updates;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 

@@ -1,0 +1,196 @@
+name: Release native client
+
+# The GPUI client that replaces the Tauri client (#2566): pre-releases for Macs
+# with Apple silicon. Only by hand, and only from main; the signing keys are in
+# the environment `release-macos`, which a maintainer has to approve. The
+# procedure is in docs/releases/desktop-release.md.
+on:
+  workflow_dispatch:
+
+concurrency:
+  # One at a time with the Tauri client's: both write the beta feed.
+  group: release-desktop
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Validate release version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Validate the version
+        id: version
+        run: node scripts/native-release.mjs version --github-output
+      - name: Require a new release tag
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if git rev-parse --quiet --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
+            echo "Release tag already exists: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
+  build-macos:
+    name: macOS arm64 signed and notarized
+    needs: prepare
+    environment: release-macos
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      KOUSHI_UPDATER_PUBLIC_KEY: ${{ vars.KOUSHI_UPDATER_PUBLIC_KEY }}
+      KOUSHI_UPDATER_PUBLIC_KEY_SHA256: ${{ vars.KOUSHI_UPDATER_PUBLIC_KEY_SHA256 }}
+      # The oldest system the Tauri client runs on, which this one follows.
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+      - name: Submodule sync guard
+        run: node scripts/check-sdk-submodule.mjs
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      # Only for its command that signs archives for the updater.
+      - name: Install the Tauri CLI
+        run: npm --prefix apps/desktop ci
+      # rustup reads the version from the rust-toolchain.toml of each workspace.
+      - name: Build the client
+        working-directory: spikes/gpui-client
+        run: cargo build --release --locked -p koushi-gpui-client --features official
+      - name: Build the programs for assistants
+        run: cargo build --release --locked -p koushi-mcp
+
+      - name: Import Developer ID certificate and notarization key
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          certificate_path="$RUNNER_TEMP/koushi-developer-id.p12"
+          keychain_path="$RUNNER_TEMP/koushi-signing.keychain-db"
+          api_key_path="$RUNNER_TEMP/koushi-notarization-key.p8"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate_path"
+          chmod 600 "$certificate_path"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security set-keychain-settings -lut 7200 "$keychain_path"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security import "$certificate_path" \
+            -k "$keychain_path" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s \
+            -k "$KEYCHAIN_PASSWORD" \
+            "$keychain_path" >/dev/null
+          security list-keychains -d user -s "$keychain_path"
+          security default-keychain -d user -s "$keychain_path"
+          security find-identity -v -p codesigning "$keychain_path" \
+            | grep -Fq "\"$APPLE_SIGNING_IDENTITY\""
+          printf '%s' "$APPLE_API_PRIVATE_KEY" > "$api_key_path"
+          chmod 600 "$api_key_path"
+          echo "KOUSHI_RELEASE_KEYCHAIN=$keychain_path" >> "$GITHUB_ENV"
+          echo "APPLE_API_KEY_PATH=$api_key_path" >> "$GITHUB_ENV"
+
+      - name: Preflight macOS signing and shared updater public key
+        id: updater-preflight
+        run: node scripts/desktop-release-preflight.mjs --macos-signing --github-output
+
+      - name: Package, sign and notarize
+        env:
+          SIGN_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: >-
+          spikes/gpui-client/scripts/release-macos.sh "$RELEASE_VERSION"
+          target/release
+          spikes/gpui-client/target/release/koushi-gpui-client
+          release-assets
+
+      - name: Upload verified release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-macos-arm64
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove temporary signing material
+        if: always()
+        run: |
+          if [[ -n "${KOUSHI_RELEASE_KEYCHAIN:-}" && -e "$KOUSHI_RELEASE_KEYCHAIN" ]]; then
+            security delete-keychain "$KOUSHI_RELEASE_KEYCHAIN" || true
+          fi
+          rm -f \
+            "$RUNNER_TEMP/koushi-developer-id.p12" \
+            "$RUNNER_TEMP/koushi-notarization-key.p8"
+
+  publish-release:
+    name: Publish GitHub pre-release
+    needs: [prepare, build-macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Download verified assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-macos-arm64
+          path: release-assets
+      - name: Verify downloaded checksums
+        run: cd release-assets && sha256sum --check ./*.sha256
+
+      # The archive of this very release: the feed changes in one step.
+      - name: Create beta updater manifest
+        run: >-
+          node scripts/desktop-updater-manifest.mjs
+          --version "$RELEASE_VERSION"
+          --target darwin-aarch64
+          --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/Koushi-macos-arm64.app.tar.gz"
+          --signature-file release-assets/Koushi-macos-arm64.app.tar.gz.sig
+          --output latest-beta.json
+
+      - name: Create or resume hidden draft
+        run: |
+          args=(
+            --repo "$GITHUB_REPOSITORY"
+            --tag "$RELEASE_TAG"
+            --target "$GITHUB_SHA"
+            --version "$RELEASE_VERSION"
+            --notes-file docs/releases/native-beta.md
+            --prerelease
+          )
+          for asset in release-assets/*; do
+            args+=(--asset "$asset")
+          done
+          node scripts/desktop-release-draft.mjs "${args[@]}"
+
+      - name: Publish completed release
+        run: gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+
+      - name: Offer it to clients that include pre-releases
+        run: >-
+          gh release upload latest-beta latest-beta.json
+          --repo "$GITHUB_REPOSITORY" --clobber

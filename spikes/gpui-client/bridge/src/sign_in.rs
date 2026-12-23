@@ -17,10 +17,14 @@ use crate::{
     accounts::{Accounts, Inner, PLATFORM},
 };
 
-/// Where the browser returns to. The scheme is this app's own, so that the
-/// Tauri client on the same computer never receives this one's answers; it is
-/// registered in `scripts/bundle-macos.sh`.
-pub const REDIRECT_URI: &str = "com.github.shinaoka.koushi-gpui:/auth/callback";
+/// Where the browser returns to. An official build takes over the scheme of
+/// the Tauri client. Any other build has its own, so that neither receives the
+/// other's answers. `scripts/bundle-macos.sh` registers it.
+pub const REDIRECT_URI: &str = if cfg!(feature = "official") {
+    "com.github.shinaoka.koushi-matrix:/auth/callback"
+} else {
+    "com.github.shinaoka.koushi-gpui:/auth/callback"
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoginRefusal {
