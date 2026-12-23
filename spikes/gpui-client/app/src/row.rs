@@ -569,7 +569,7 @@ fn body_view(
         column = column.child(poll::render(item, poll, id, env, cx));
     }
     if let Some(html) = text {
-        let mut view = text::typeset(id, html, m.body, &env.store, cx);
+        let mut view = text::typeset(id, html, item.formatted.is_some(), m.body, &env.store, cx);
         // The view sets its own colour, so a failed message needs it here.
         if matches!(item.send_state, Some(TimelineSendState::NotSent { .. })) {
             view = view.text_color(theme.danger);

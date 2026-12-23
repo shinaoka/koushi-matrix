@@ -2,6 +2,9 @@
 
 use koushi_gpui_bridge::protocol::{TimelineLinkRange, TimelineSpoilerSpan};
 
+mod autolink;
+pub(super) use autolink::formatted as link_formatted_html;
+
 const SPOILER_MASK: &str = "\u{2588}\u{2588}\u{2588}\u{2588}";
 
 pub fn escape(text: &str) -> String {
@@ -227,7 +230,7 @@ pub fn is_emoji_only(text: &str) -> bool {
 
 #[cfg(test)]
 mod image_tests {
-    use super::{TimelineLinkRange, mention_pills, plain_html, sanitize_html};
+    use super::{TimelineLinkRange, link_formatted_html, mention_pills, plain_html, sanitize_html};
 
     #[core::prelude::v1::test]
     fn bare_https_links_in_plain_and_formatted_bodies() {
@@ -242,10 +245,38 @@ mod image_tests {
         assert_eq!(plain_html(&text, &links, &[], false), expected);
 
         let quote = "<blockquote><p>Quoted text</p></blockquote>";
-        let existing = r#"<a href="https://example.invalid/target">https://example.invalid/label</a>"#;
+        let existing =
+            r#"<a href="https://example.invalid/target">https://example.invalid/label</a>"#;
         assert_eq!(
-            sanitize_html(&format!("{quote}<p>{text} {existing}</p>"), false),
+            link_formatted_html(&sanitize_html(
+                &format!("{quote}<p>{text} {existing}</p>"),
+                false,
+            )),
             format!("{quote}<p>{expected} {existing}</p>"),
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn formatted_links_preserve_quote_code_and_spoilers() {
+        let url = "https://example.invalid/?a=1&amp;b=2";
+        let code = "<pre>\n\nhttps://example.invalid/code</pre>";
+        let split = "<p>https://example.invalid/<em>docs</em></p>";
+        let spoiler = "https://example.invalid/hidden";
+        let html = format!(
+            "{code}{split}<blockquote>😀 {url} see details</blockquote><p><span data-mx-spoiler>{spoiler}</span></p>"
+        );
+        let linked_quote = format!(
+            "{code}{split}<blockquote><p>😀 <a href=\"{url}\">{url}</a> see details</p></blockquote>"
+        );
+        assert_eq!(
+            link_formatted_html(&sanitize_html(&html, false)),
+            format!("{linked_quote}<p><span>{}</span></p>", super::SPOILER_MASK),
+        );
+        assert_eq!(
+            link_formatted_html(&sanitize_html(&html, true)),
+            format!(
+                "{linked_quote}<p><span data-mx-spoiler=\"\"><a href=\"{spoiler}\">{spoiler}</a></span></p>"
+            ),
         );
     }
 
