@@ -379,7 +379,7 @@ fn confirm_delete(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) 
         let (env, event_id) = (env.clone(), event_id.clone());
         alert
             .title(t("timeline.redactMessage"))
-            // No catalogue text for this sentence.
+            .description(t("timeline.redactMessageConfirm"))
             .confirm()
             .ok_text(t("timeline.redactMessage"))
             .ok_variant(ButtonVariant::Danger)
@@ -409,5 +409,11 @@ mod tests {
             Some("https://duckduckgo.com/?q=a%20b%26c%20%C3%A9")
         );
         assert_eq!(web_search_url("  \n "), None);
+    }
+
+    #[test]
+    fn delete_confirmation_text_is_in_every_catalogue() {
+        crate::i18n::assert_in_every_catalogue("timeline.redactMessage");
+        crate::i18n::assert_in_every_catalogue("timeline.redactMessageConfirm");
     }
 }

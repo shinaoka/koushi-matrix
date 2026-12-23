@@ -2239,6 +2239,7 @@ export const ko: Catalog = {
   "timeline.saveEdit": "편집 저장",
   "timeline.cancelEdit": "편집 취소",
   "timeline.redactMessage": "메시지 삭제",
+  "timeline.redactMessageConfirm": "이 방의 모든 사람에게서 이 메시지를 삭제할까요? 이 작업은 되돌릴 수 없습니다.",
   "timeline.redactedMessage": "삭제된 메시지",
   "timeline.revealSpoiler": "스포일러 보기",
   "timeline.pinMessage": "메시지 고정",

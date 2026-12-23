@@ -2229,6 +2229,7 @@ export type MessageId =
   | "timeline.saveEdit"
   | "timeline.cancelEdit"
   | "timeline.redactMessage"
+  | "timeline.redactMessageConfirm"
   | "timeline.redactedMessage"
   | "timeline.revealSpoiler"
   | "timeline.pinMessage"
@@ -5139,6 +5140,7 @@ const en: Catalog = {
   "timeline.saveEdit": "Save edit",
   "timeline.cancelEdit": "Cancel edit",
   "timeline.redactMessage": "Redact message",
+  "timeline.redactMessageConfirm": "Delete this message for everyone in this room? This cannot be undone.",
   "timeline.redactedMessage": "Message deleted",
   "timeline.revealSpoiler": "Reveal spoiler",
   "timeline.pinMessage": "Pin message",
@@ -7931,6 +7933,7 @@ const ja: Catalog = {
   "timeline.saveEdit": "編集を保存",
   "timeline.cancelEdit": "編集をキャンセル",
   "timeline.redactMessage": "メッセージを削除",
+  "timeline.redactMessageConfirm": "このルームの全員からこのメッセージを削除しますか？この操作は元に戻せません。",
   "timeline.redactedMessage": "メッセージは削除されました",
   "timeline.revealSpoiler": "スポイラーを表示",
   "timeline.pinMessage": "メッセージをピン留め",

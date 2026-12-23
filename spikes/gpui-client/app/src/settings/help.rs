@@ -4,6 +4,7 @@
 //! the button through the test clipboard and never press it for real.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -17,6 +18,22 @@ use crate::i18n::t;
 
 pub const HELP_REPOSITORY_URL: &str = "https://github.com/shinaoka/koushi-matrix";
 
+/// The three user-trust states explained in Help, matching `TrustHelp.tsx`.
+const USER_TRUST_STATES: [(&str, &str); 3] = [
+    (
+        "help.userTrust.unverifiedTitle",
+        "help.userTrust.unverifiedBody",
+    ),
+    (
+        "help.userTrust.verifiedTitle",
+        "help.userTrust.verifiedBody",
+    ),
+    (
+        "help.userTrust.identityResetTitle",
+        "help.userTrust.identityResetBody",
+    ),
+];
+
 /// The body of the Help page and of the Help dialog.
 #[derive(Default)]
 pub struct HelpPage {
@@ -26,6 +43,8 @@ pub struct HelpPage {
 impl Render for HelpPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let copied = self.copied;
+        let theme = cx.theme();
+        let trust_title = t("help.userTrust.title");
         v_flex()
             .w_full()
             .min_w_0()
@@ -34,7 +53,7 @@ impl Render for HelpPage {
             .child(
                 div()
                     .text_sm()
-                    .font_family(cx.theme().mono_font_family.clone())
+                    .font_family(theme.mono_font_family.clone())
                     .child(HELP_REPOSITORY_URL),
             )
             .child(
@@ -55,6 +74,45 @@ impl Render for HelpPage {
             .when(copied, |this| {
                 this.child(div().text_sm().child(t("help.urlCopied")))
             })
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(trust_title.clone())
+                            .test_text(trust_title),
+                    )
+                    .children(USER_TRUST_STATES.into_iter().map(|(title_id, body_id)| {
+                        let title = t(title_id);
+                        let body = t(body_id);
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(title.clone())
+                                    .test_text(title),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(body.clone())
+                                    .test_text(body),
+                            )
+                    })),
+            )
     }
 }
 
@@ -68,4 +126,18 @@ pub fn open_help(window: &mut Window, cx: &mut App) {
             .on_ok(|_, _, _| false)
             .child(view.clone())
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::USER_TRUST_STATES;
+
+    #[core::prelude::v1::test]
+    fn user_trust_help_texts_are_in_every_catalogue() {
+        crate::i18n::assert_in_every_catalogue("help.userTrust.title");
+        for (title, body) in USER_TRUST_STATES {
+            crate::i18n::assert_in_every_catalogue(title);
+            crate::i18n::assert_in_every_catalogue(body);
+        }
+    }
 }
