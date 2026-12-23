@@ -680,7 +680,9 @@ async fn offline_then_unknown_token_is_not_swallowed() {
             matches!(status, SyncLifecycleStatus::Reconnecting { reason } if reason == "network_offline")
         })
         .await;
-    harness.fixture.update(|state| state.offline_observed = true);
+    harness
+        .fixture
+        .update(|state| state.offline_observed = true);
     harness
         .wait_status("unknown token after offline", is_auth_failure)
         .await;
