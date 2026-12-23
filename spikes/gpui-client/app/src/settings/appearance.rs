@@ -4,7 +4,7 @@
 use gpui_kit::{component::v_flex, *};
 use koushi_gpui_bridge::state::{
     AppearanceSettings, DisplayDensity, EmojiPreference, FontPreference, SettingsPatch,
-    ThemePreference, TypographySettings,
+    ThemePreference, TypographySettings, WindowSettings,
 };
 
 use super::{apply_theme, apply_typography, language::LanguagePage, ui};
@@ -31,6 +31,20 @@ const EMOJI: [(EmojiPreference, &str); 2] = [
     (EmojiPreference::System, "settings.fontSystem"),
     (EmojiPreference::TwemojiColr, "settings.twemojiColr"),
 ];
+
+const PICKER_SIZES: [Option<[u16; 2]>; 3] = [None, Some([320, 400]), Some([360, 460])];
+
+fn picker_size_selection(size: Option<[u16; 2]>) -> Option<usize> {
+    PICKER_SIZES.iter().position(|preset| *preset == size)
+}
+
+fn picker_size_patch(mut window: WindowSettings, index: usize) -> SettingsPatch {
+    window.emoji_picker_size = PICKER_SIZES[index];
+    SettingsPatch {
+        window: Some(window),
+        ..Default::default()
+    }
+}
 
 pub struct AppearancePage {
     store: Entity<Store>,
@@ -96,6 +110,8 @@ impl AppearancePage {
 impl Render for AppearancePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let values = self.store.read(cx).state().settings.values.clone();
+        let saved_picker_size = values.window.emoji_picker_size;
+        let picker_selection = picker_size_selection(saved_picker_size);
         let theme = THEMES
             .iter()
             .position(|(p, _)| *p == values.appearance.theme);
@@ -168,6 +184,30 @@ impl Render for AppearancePage {
                     },
                     cx,
                 ))
+                .child(ui::field_name(t("settings.emojiPickerSize"), cx))
+                .children(
+                    saved_picker_size
+                        .filter(|_| picker_selection.is_none())
+                        .map(|[width, height]| {
+                            div().text_sm().child(format!("{width} × {height}"))
+                        }),
+                )
+                .child(ui::segmented(
+                    "emoji-picker-size",
+                    PICKER_SIZES.map(|size| match size {
+                        Some([width, height]) => format!("{width} × {height}").into(),
+                        None => t("settings.emojiPickerSizeDefault"),
+                    }),
+                    picker_selection,
+                    {
+                        let store = self.store.clone();
+                        move |index, _, cx| {
+                            let window = store.read(cx).state().settings.values.window;
+                            ui::update_settings(&store, cx, picker_size_patch(window, index));
+                        }
+                    },
+                    cx,
+                ))
                 .child(ui::field_name(t("settings.emojiFont"), cx))
                 .child(ui::segmented(
                     "emoji-font",
@@ -186,5 +226,26 @@ impl Render for AppearancePage {
                     cx,
                 )),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn emoji_picker_control_round_trips_saved_choices_and_reset() {
+        let mut window = WindowSettings {
+            close_to_tray: true,
+            emoji_picker_size: Some([640, 420]),
+            ..Default::default()
+        };
+        assert_eq!(picker_size_selection(window.emoji_picker_size), None);
+        for index in [1, 2, 0] {
+            window = picker_size_patch(window, index).window.unwrap();
+            assert!(window.close_to_tray);
+            assert_eq!(picker_size_selection(window.emoji_picker_size), Some(index));
+        }
+        assert_eq!(window.emoji_picker_size, None);
     }
 }

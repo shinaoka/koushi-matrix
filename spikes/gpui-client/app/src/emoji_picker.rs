@@ -643,10 +643,25 @@ impl Render for EmojiPickerState {
                     .child(category.glyph())
                     .on_click(cx.listener(move |this, _, _, cx| this.jump(category, cx)))
             }));
+        let size = self
+            .store
+            .read(cx)
+            .state()
+            .settings
+            .values
+            .window
+            .emoji_picker_size;
+        let default_width = COLUMNS as f32 * CELL + 28.;
+        let (width, height) = size.map_or((default_width, 340.), |[width, height]| {
+            (
+                f32::from(width).clamp(default_width, 640.),
+                f32::from(height).clamp(240., 600.),
+            )
+        });
         v_flex()
             .id("emoji-picker")
-            .w(px(COLUMNS as f32 * CELL + 28.))
-            .h(px(340.))
+            .w(px(width))
+            .h(px(height))
             .gap_2()
             .p_2()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
