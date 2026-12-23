@@ -362,7 +362,7 @@ fn block_separated_text(html: &Html) -> BlockSeparatedText {
 /// Detection therefore runs on [`block_separated_text`], and each range is
 /// shifted back by the separators inserted before it. A range that would cross
 /// an inserted separator cannot address the stored text and is dropped.
-pub(crate) fn extract_formatted_link_ranges(html: &str) -> Vec<TimelineLinkRange> {
+pub fn extract_formatted_link_ranges(html: &str) -> Vec<TimelineLinkRange> {
     let separated = block_separated_text(&Html::parse(html));
     extract_link_ranges(&separated.text)
         .into_iter()

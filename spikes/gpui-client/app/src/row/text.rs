@@ -33,13 +33,15 @@ pub(crate) fn message_text(
     cx: &App,
 ) -> TextView {
     let html = body::sanitize_html(html, reveal_spoilers);
-    typeset(id, html, size, store, cx)
+    typeset(id, html, false, size, store, cx)
 }
 
-/// Like [`message_text`] for HTML this client made itself from a plain body.
+/// Typeset prepared HTML. Only the formatted timeline body needs bare links
+/// added here; the plain timeline body already has anchors from Core's ranges.
 pub(crate) fn typeset(
     id: &str,
     html: String,
+    autolink: bool,
     size: f32,
     store: &Entity<Store>,
     cx: &App,
@@ -54,6 +56,11 @@ pub(crate) fn typeset(
         .code_block_wrap;
     let html = body::mention_pills(&html, crate::theme::tokens(cx).pill);
     let html = math::formulas(&html, size, hex(theme.foreground));
+    let html = if autolink {
+        body::link_formatted_html(&html)
+    } else {
+        html
+    };
     let mut code = StyleRefinement::default()
         .bg(theme.muted)
         .border_1()
