@@ -510,6 +510,79 @@ mod navigation {
         check_header_panel_navigation_narrow(cx, "threads-narrow", "header-threads");
     }
 
+    #[gpui::test]
+    fn space_threads_list_stays_open_for_same_space_rooms_in_wide_window(cx: &mut TestAppContext) {
+        let mut h = Harness::open(
+            cx,
+            "threads-space-wide",
+            WIDE,
+            workspace_state(Some(SPACE_A), Some(ROOM_A1)),
+        );
+
+        // Open Space A's Threads list from the sidebar header.
+        h.click("header-threads");
+        assert!(h.panel_open(), "Space A threads list opened");
+        assert!(h.shown("close-panel"));
+        assert!(
+            h.shown("room-people"),
+            "panel sits beside the room when wide"
+        );
+
+        // Selecting another room in the same space keeps the space-scoped Threads list open.
+        h.click(room_row(ROOM_A2));
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A2)));
+        assert!(
+            h.panel_open(),
+            "Space A threads list stays open beside another room in Space A"
+        );
+        assert!(h.shown("close-panel"));
+        assert!(h.shown("room-people"));
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
+        let kind = h.app.read_with(h.vcx, |app, cx| {
+            app.room_timeline()
+                .expect("Room A2 timeline is open")
+                .read(cx)
+                .key()
+                .kind
+                .clone()
+        });
+        assert_eq!(
+            kind,
+            TimelineKind::Room {
+                room_id: ROOM_A2.into(),
+            }
+        );
+
+        // Clicking the already-active space keeps it open too.
+        h.click(space_tile(SPACE_A));
+        assert!(
+            h.panel_open(),
+            "Space A threads list stays open when clicking Space A"
+        );
+
+        // Leaving Space A for another space closes Space A's Threads list.
+        h.click(space_tile(SPACE_B));
+        h.push(workspace_state(Some(SPACE_B), Some(ROOM_B1)));
+        assert!(
+            !h.panel_open(),
+            "Space A threads list closes when moving to Space B"
+        );
+        assert!(h.shown("room-people"));
+        assert_eq!(h.selected(space_tile(SPACE_B)), Some(true));
+
+        // Open Space B's Threads list, then leave for Home -> closes.
+        h.click("header-threads");
+        assert!(h.panel_open(), "Space B threads list opened");
+        h.click("space-home");
+        h.push(workspace_state(None, Some(ROOM_HOME)));
+        assert!(
+            !h.panel_open(),
+            "Space B threads list closes when moving to Home"
+        );
+        assert!(h.shown("room-people"));
+        assert_eq!(h.selected("space-home"), Some(true));
+    }
+
     fn check_opening_saved_message(cx: &mut TestAppContext, tag: &str, width: f32) {
         let mut h = Harness::open(cx, tag, width, workspace_state(None, Some(ROOM_HOME)));
         h.click("rail-saved");
