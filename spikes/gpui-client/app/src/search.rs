@@ -479,7 +479,7 @@ impl Render for SearchDialog {
                         let colour = u32::from(Rgba::from(highlight_colour));
                         crate::row::text::typeset(
                             &format!("search-hit-{index}:snippet"),
-                            snippet_html(&result, colour),
+                            snippet_html(result, colour),
                             false,
                             14.,
                             &self.store,
