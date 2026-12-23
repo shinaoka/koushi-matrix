@@ -34,6 +34,7 @@ fn own_avatar_event(profile: &OwnProfile, account_index: u64) -> DiagnosticEvent
                 AvatarThumbnailFailureKind::Network => "network",
                 AvatarThumbnailFailureKind::Forbidden => "forbidden",
                 AvatarThumbnailFailureKind::Unsupported => "unsupported",
+                AvatarThumbnailFailureKind::TooLarge => "too_large",
                 AvatarThumbnailFailureKind::Sdk => "sdk",
                 AvatarThumbnailFailureKind::Capacity => "capacity",
             },

@@ -296,6 +296,7 @@ fn media_download_failure_token(kind: TimelineFailureKind) -> &'static str {
         TimelineFailureKind::NotFound => "not_found",
         TimelineFailureKind::Network => "network",
         TimelineFailureKind::Timeout => "timeout",
+        TimelineFailureKind::TooLarge => "too_large",
         TimelineFailureKind::Sdk => "sdk",
         TimelineFailureKind::QueueOverflow => "queue_overflow",
     }
@@ -1554,6 +1555,7 @@ impl TimelineActor {
                     TimelineFailureKind::Sdk => OperationFailureKind::Sdk,
                     TimelineFailureKind::Forbidden => OperationFailureKind::Forbidden,
                     TimelineFailureKind::Timeout => OperationFailureKind::Timeout,
+                    TimelineFailureKind::TooLarge => OperationFailureKind::TooLarge,
                     _ => OperationFailureKind::Sdk,
                 },
             },
@@ -1660,6 +1662,7 @@ impl TimelineActor {
                     TimelineFailureKind::Sdk => OperationFailureKind::Sdk,
                     TimelineFailureKind::Forbidden => OperationFailureKind::Forbidden,
                     TimelineFailureKind::Timeout => OperationFailureKind::Timeout,
+                    TimelineFailureKind::TooLarge => OperationFailureKind::TooLarge,
                     _ => OperationFailureKind::Sdk,
                 },
             },
@@ -2084,5 +2087,7 @@ pub(super) enum TestQuoteRecovery {
 
 #[cfg(test)]
 mod release_actor_tests;
+#[cfg(test)]
+mod size_bound_tests;
 #[cfg(test)]
 mod tests;

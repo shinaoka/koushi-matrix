@@ -188,6 +188,8 @@ pub enum TimelineFailureKind {
     NotFound,
     Network,
     Timeout,
+    /// The downloaded attachment exceeded the size limit (#2667).
+    TooLarge,
     Sdk,
     QueueOverflow,
 }

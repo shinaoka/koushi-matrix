@@ -1649,6 +1649,7 @@ fn operation_failure_to_room_failure(kind: koushi_state::OperationFailureKind) -
         koushi_state::OperationFailureKind::NotFound => RoomFailureKind::NotFound,
         koushi_state::OperationFailureKind::Network => RoomFailureKind::Network,
         koushi_state::OperationFailureKind::Timeout
+        | koushi_state::OperationFailureKind::TooLarge
         | koushi_state::OperationFailureKind::Invalid
         | koushi_state::OperationFailureKind::Sdk => RoomFailureKind::Sdk,
         koushi_state::OperationFailureKind::UnsupportedPolicyCondition => {

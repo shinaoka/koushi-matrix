@@ -37,6 +37,8 @@ pub(crate) enum AttachmentFailure {
     EventNotFound,
     /// The event carries no downloadable media.
     Unsupported,
+    /// The attachment exceeded the download size limit (#2667).
+    TooLarge,
     /// The download itself failed (network, key, or write).
     DownloadFailed,
 }
@@ -74,7 +76,10 @@ pub(crate) async fn fetch_attachment(
         &selection,
     )
     .await
-    .map_err(|_| AttachmentFailure::DownloadFailed)?;
+    .map_err(|kind| match kind {
+        koushi_protocol::failure::TimelineFailureKind::TooLarge => AttachmentFailure::TooLarge,
+        _ => AttachmentFailure::DownloadFailed,
+    })?;
     Ok(CachedAttachment {
         path,
         mime_type,
