@@ -265,6 +265,105 @@ fn the_help_copy_button_writes_only_the_repository_address(cx: &mut TestAppConte
     );
 }
 
+#[gpui::test]
+fn emoji_picker_renders_saved_sizes_and_reflows_the_open_grid(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    use koushi_gpui_client::emoji_picker::{PickedEmoji, emoji_picker};
+    use std::{cell::RefCell, rc::Rc};
+
+    struct Picker(Entity<Store>, Rc<RefCell<Option<PickedEmoji>>>);
+    impl Render for Picker {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let picked = self.1.clone();
+            emoji_picker("test-picker", self.0.clone(), move |emoji, _, _| {
+                *picked.borrow_mut() = Some(emoji);
+            })
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-picker-{}", std::process::id()));
+    let (bridge, _) = Bridge::start(dir).unwrap();
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let store = cx.new(|cx| Store::new(bridge, rx, cx));
+    let picked = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|_| Picker(store, picked.clone()));
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(size(px(900.), px(780.)));
+    for (saved, width, height, row_end, next_row) in [
+        (None, 284., 340., "emoji-7", "emoji-8"),
+        (Some([360, 460]), 360., 460., "emoji-9", "emoji-10"),
+        (Some([u16::MAX, 1]), 640., 240., "emoji-18", "emoji-19"),
+    ] {
+        let mut state = AppState::default();
+        state.settings.values.window.emoji_picker_size = saved;
+        tx.unbounded_send(BridgeMsg::State(state.into())).unwrap();
+        settle(cx);
+        assert_eq!(
+            cx.debug_bounds("emoji-picker").unwrap().size,
+            size(px(width), px(height))
+        );
+        let mut row_y = |id| cx.debug_bounds(id).unwrap().top();
+        assert_eq!(row_y("emoji-0"), row_y(row_end));
+        assert!(row_y(next_row) > row_y("emoji-0"));
+    }
+
+    // The first cell of row two is index 19 at the last width, not index 8.
+    cx.simulate_keystrokes("down enter");
+    let keyboard_pick = picked.borrow_mut().take().expect("keyboard pick");
+    let cell = cx.debug_bounds("emoji-19").unwrap().center();
+    cx.simulate_click(cell, Default::default());
+    assert_eq!(*picked.borrow(), Some(keyboard_pick));
+
+    // Resizing the viewport reflows the existing picker without another snapshot.
+    cx.simulate_resize(size(px(344.), px(260.)));
+    settle(cx);
+    assert_eq!(
+        cx.debug_bounds("emoji-picker").unwrap().size,
+        size(px(304.), px(220.))
+    );
+    let mut row_y = |id| cx.debug_bounds(id).unwrap().top();
+    assert_eq!(row_y("emoji-8"), row_y("emoji-0"));
+    assert!(row_y("emoji-9") > row_y("emoji-0"));
+    cx.simulate_keystrokes("up enter");
+    let keyboard_pick = picked
+        .borrow_mut()
+        .take()
+        .expect("keyboard pick after resize");
+    let cell = cx.debug_bounds("emoji-10").unwrap().center();
+    cx.simulate_click(cell, Default::default());
+    assert_eq!(*picked.borrow(), Some(keyboard_pick));
+}
+
+#[gpui::test]
+fn the_display_picker_size_control_dispatches_preset_and_reset(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+
+    let mut state = AppState::default();
+    state.settings.values.window.close_to_tray = true;
+    state.settings.values.window.emoji_picker_size = Some([480, 420]);
+    let (store, cx) = open(cx, "picker-size", state, Page::Preferences);
+    assert!(cx.debug_bounds("emoji-picker-size-custom").is_some());
+    for (id, size) in [
+        ("emoji-picker-size-2", Some([360, 460])),
+        ("emoji-picker-size-0", None),
+    ] {
+        cx.update(|window, cx| window.click(id, cx));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let saved = cx.read(|cx| store.read(cx).bridge().snapshot().settings.values.window);
+            if saved.emoji_picker_size == size && saved.close_to_tray {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{id}: Core retained {saved:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 fn settle(cx: &mut VisualTestContext) {
     for _ in 0..4 {
         cx.run_until_parked();

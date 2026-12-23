@@ -15,7 +15,7 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::state::{
-    DisplaySettings, MAX_QUICK_REACTIONS, QuickReactionsSettings, SettingsPatch, WindowSettings,
+    DisplaySettings, MAX_QUICK_REACTIONS, QuickReactionsSettings, SettingsPatch, SettingsPatchScope,
 };
 
 use super::{gif::GifPage, history::RoomHistory, ui};
@@ -24,6 +24,8 @@ use crate::{
     i18n::{t, tf},
     store::Store,
 };
+
+const PICKER_SIZES: [Option<[u16; 2]>; 3] = [None, Some([320, 400]), Some([360, 460])];
 
 /// The list after adding `reaction`, or why it cannot be added.
 pub(crate) fn with_reaction(list: &[String], reaction: &str) -> Result<Vec<String>, &'static str> {
@@ -101,30 +103,74 @@ impl PreferencesPage {
         );
     }
 
-    fn close_to_tray(&self, window: WindowSettings, cx: &mut Context<Self>) -> impl IntoElement {
+    fn close_to_tray(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.clone();
         ui::switch_card(
             "close-to-tray",
             Some("icons/minus.svg"),
             t("settings.closeToTray"),
             Some(t("settings.closeToTrayDescription")),
-            window.close_to_tray,
+            store.read(cx).state().settings.values.window.close_to_tray,
             false,
             move |close_to_tray, _, cx| {
+                let mut window = store.read(cx).state().settings.values.window;
+                window.close_to_tray = close_to_tray;
                 ui::update_settings(
                     &store,
                     cx,
                     SettingsPatch {
-                        window: Some(WindowSettings {
-                            close_to_tray,
-                            ..window
-                        }),
+                        scope: Some(SettingsPatchScope::App),
+                        window: Some(window),
                         ..Default::default()
                     },
                 )
             },
             cx,
         )
+    }
+
+    fn picker_size(&self, cx: &App) -> impl IntoElement {
+        let store = self.store.clone();
+        let saved = store
+            .read(cx)
+            .state()
+            .settings
+            .values
+            .window
+            .emoji_picker_size;
+        let selected = PICKER_SIZES.iter().position(|preset| *preset == saved);
+        v_flex()
+            .gap_1()
+            .child(ui::field_name(t("settings.emojiPickerSize"), cx))
+            .children(saved.filter(|_| selected.is_none()).map(|[width, height]| {
+                div()
+                    .debug_selector(|| "emoji-picker-size-custom".to_owned())
+                    .text_sm()
+                    .child(format!("{width} × {height}"))
+            }))
+            .child(ui::segmented(
+                "emoji-picker-size",
+                PICKER_SIZES.map(|size| match size {
+                    Some([width, height]) => format!("{width} × {height}").into(),
+                    None if saved.is_some() => t("settings.emojiPickerSizeReset"),
+                    None => t("settings.emojiPickerSizeDefault"),
+                }),
+                selected,
+                move |index, _, cx| {
+                    let mut window = store.read(cx).state().settings.values.window;
+                    window.emoji_picker_size = PICKER_SIZES[index];
+                    ui::update_settings(
+                        &store,
+                        cx,
+                        SettingsPatch {
+                            scope: Some(SettingsPatchScope::App),
+                            window: Some(window),
+                            ..Default::default()
+                        },
+                    );
+                },
+                cx,
+            ))
     }
 
     fn save_reactions(&self, reactions: Option<Vec<String>>, cx: &mut App) {
@@ -306,8 +352,9 @@ impl Render for PreferencesPage {
                     ))
                     // macOS always keeps the app in the Dock.
                     .when(cfg!(not(target_os = "macos")), |this| {
-                        this.child(self.close_to_tray(values.window, cx))
-                    }),
+                        this.child(self.close_to_tray(cx))
+                    })
+                    .child(self.picker_size(cx)),
             )
             .child(ui::section(t("settings.timeline"), cx).child(toggle(
                 "show-room-changes",
