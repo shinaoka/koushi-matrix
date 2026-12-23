@@ -134,8 +134,10 @@ fn key_backup_shown(
     }
 }
 
-fn credential_store_label() -> Option<&'static str> {
-    match std::env::consts::OS {
+/// The catalogue id naming the credential store of `os`
+/// (`std::env::consts::OS`).
+fn credential_store_label(os: &str) -> Option<&'static str> {
+    match os {
         "macos" => Some("settings.credentialStoreMacos"),
         "windows" => Some("settings.credentialStoreWindows"),
         "linux" => Some("settings.credentialStoreLinux"),
@@ -733,7 +735,7 @@ impl Render for EncryptionPage {
                 .gap_2()
                 .child(ui::field_name(t("settings.localData"), cx))
                 .gap_2()
-                .when_some(credential_store_label().filter(|_| {
+                .when_some(credential_store_label(std::env::consts::OS).filter(|_| {
                     self.store.read(cx).bridge().uses_system_credential_store()
                 }), |section, label| {
                     section.child(crate::ui::fact(t("settings.credentialStore"), t(label), cx))
@@ -890,6 +892,33 @@ fn kept_key(store: &Entity<Store>, cx: &App) -> AnyElement {
                         }),
                 )
                 .into_any_element()
+        }
+    }
+}
+
+#[cfg(test)]
+mod credential_store_tests {
+    use super::credential_store_label;
+
+    #[core::prelude::v1::test]
+    fn each_os_store_is_named_in_every_catalogue() {
+        for (os, id) in [
+            ("macos", "settings.credentialStoreMacos"),
+            ("windows", "settings.credentialStoreWindows"),
+            ("linux", "settings.credentialStoreLinux"),
+        ] {
+            assert_eq!(credential_store_label(os), Some(id));
+        }
+        assert_eq!(credential_store_label("freebsd"), None);
+        for id in [
+            "settings.credentialStore",
+            "settings.credentialStoreMacos",
+            "settings.credentialStoreWindows",
+            "settings.credentialStoreLinux",
+            "settings.localStoreLabel",
+            "settings.localStore",
+        ] {
+            crate::i18n::assert_in_every_catalogue(id);
         }
     }
 }

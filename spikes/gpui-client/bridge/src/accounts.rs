@@ -541,6 +541,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_bridge_tells_the_system_credential_store_from_files() {
+        for (tag, credentials, system) in [
+            (
+                "system",
+                // Memory stands in for the system's store.
+                Credentials::System(Arc::new(koushi_key::InMemoryCredentialBackend::default())),
+                true,
+            ),
+            ("files", Credentials::Files, false),
+        ] {
+            let dir = std::env::temp_dir()
+                .join(format!("koushi-gpui-store-{tag}-{}", std::process::id()));
+            let (mut accounts, _events) = Accounts::start(dir.clone(), credentials).unwrap();
+            let (bridge, _rx) = accounts.open();
+            assert_eq!(bridge.uses_system_credential_store(), system, "{tag}");
+            drop(bridge);
+            accounts.shutdown();
+            drop(accounts);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn files_outside_the_stores_go_at_the_start_and_at_the_end() {
         let dir = std::env::temp_dir().join(format!("koushi-gpui-plain-{}", std::process::id()));
         let leave = || {

@@ -6,6 +6,7 @@ extern crate gpui_kit as gpui;
 
 use std::sync::Arc;
 
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext,
@@ -13,13 +14,16 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
+    accounts::{Accounts, Credentials},
     protocol::{AppCommand, CoreCommand, RequestId, RuntimeConnectionId},
     state::{AppState, AuthSecret},
 };
 use koushi_gpui_client::{
+    i18n::t,
     settings::{Page, SettingsDialog},
     store::Store,
 };
+use koushi_key::InMemoryCredentialBackend;
 
 struct Empty;
 
@@ -42,6 +46,15 @@ fn open<'a>(
         std::env::temp_dir().join(format!("koushi-gpui-settings-{tag}-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     drop(rx);
+    open_over(cx, bridge, state, page)
+}
+
+fn open_over<'a>(
+    cx: &'a mut TestAppContext,
+    bridge: Bridge,
+    state: AppState,
+    page: Page,
+) -> (Entity<Store>, &'a mut VisualTestContext) {
     let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
     let store = cx.new(|cx| Store::new(bridge, msgs, cx));
     let (_root, cx) = cx.add_window_view(|window, cx| {
@@ -63,6 +76,72 @@ fn open<'a>(
 
 fn exists(cx: &mut VisualTestContext, id: &'static str) -> bool {
     cx.update(|window, _| window.try_find(id).is_some())
+}
+
+/// The texts painted by the encryption page over accounts with `credentials`.
+fn encryption_page_texts(
+    cx: &mut TestAppContext,
+    tag: &str,
+    credentials: Credentials,
+) -> Vec<String> {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir =
+        std::env::temp_dir().join(format!("koushi-gpui-settings-{tag}-{}", std::process::id()));
+    let (accounts, _events) = Accounts::start(dir, credentials).unwrap();
+    let (bridge, rx) = accounts.open();
+    drop(rx);
+    let (_store, cx) = open_over(cx, bridge, AppState::default(), Page::Encryption);
+    cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    })
+}
+
+/// The name of this system's credential store.
+fn os_store_name() -> Option<String> {
+    let id = match std::env::consts::OS {
+        "macos" => "settings.credentialStoreMacos",
+        "windows" => "settings.credentialStoreWindows",
+        "linux" => "settings.credentialStoreLinux",
+        _ => return None,
+    };
+    Some(t(id).to_string())
+}
+
+fn painted(texts: &[String], id: &str) -> bool {
+    texts.iter().any(|text| *text == t(id).as_ref())
+}
+
+#[gpui::test]
+fn the_encryption_page_names_the_system_credential_store(cx: &mut TestAppContext) {
+    // Memory stands in for the system's store: no real keychain is touched.
+    let backend = Arc::new(InMemoryCredentialBackend::default());
+    let shown = encryption_page_texts(cx, "system-store", Credentials::System(backend));
+    assert!(painted(&shown, "settings.localStoreLabel"), "{shown:?}");
+    assert!(painted(&shown, "settings.localStore"), "{shown:?}");
+    let name = os_store_name();
+    assert_eq!(
+        painted(&shown, "settings.credentialStore"),
+        name.is_some(),
+        "{shown:?}"
+    );
+    if let Some(name) = name {
+        assert!(shown.contains(&name), "{name}: {shown:?}");
+    }
+}
+
+#[gpui::test]
+fn the_encryption_page_names_no_credential_store_for_files(cx: &mut TestAppContext) {
+    let shown = encryption_page_texts(cx, "file-store", Credentials::Files);
+    assert!(painted(&shown, "settings.localStoreLabel"), "{shown:?}");
+    assert!(painted(&shown, "settings.localStore"), "{shown:?}");
+    assert!(!painted(&shown, "settings.credentialStore"), "{shown:?}");
+    if let Some(name) = os_store_name() {
+        assert!(!shown.contains(&name), "{name}: {shown:?}");
+    }
 }
 
 #[gpui::test]

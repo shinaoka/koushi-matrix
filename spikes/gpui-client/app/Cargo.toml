@@ -48,6 +48,8 @@ official = ["koushi-gpui-bridge/official"]
 [dev-dependencies]
 koushi-gpui-bridge = { path = "../bridge", features = ["local-qa"] }
 koushi-gpui-client = { path = ".", features = ["local-qa"] }
+# An in-memory stand-in for the system's credential store.
+koushi-key = { path = "../../../crates/koushi-key" }
 tokio = { version = "1", features = ["time"] }
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc12a8bdde3567e20a63c012c889ca9", features = ["test-support"] }
 
