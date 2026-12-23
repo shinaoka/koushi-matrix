@@ -238,7 +238,6 @@ mod tests {
         let mut window = WindowSettings {
             close_to_tray: true,
             emoji_picker_size: Some([640, 420]),
-            ..Default::default()
         };
         assert_eq!(picker_size_selection(window.emoji_picker_size), None);
         for index in [1, 2, 0] {
