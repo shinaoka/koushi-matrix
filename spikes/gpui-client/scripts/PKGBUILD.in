@@ -1,0 +1,21 @@
+pkgname=koushi-matrix-bin
+_pkgver='@VERSION@'
+# Attach the prerelease suffix so vercmp sorts the beta below the final version.
+pkgver=${_pkgver/-/}
+pkgrel=1
+pkgdesc='Koushi — a Matrix desktop client'
+arch=(x86_64)
+url='https://github.com/shinaoka/koushi-matrix'
+license=('MIT OR Apache-2.0')
+depends=(alsa-lib dbus fontconfig gcc-libs glibc hicolor-icon-theme libx11 libxcb
+         libxkbcommon-x11 openssl org.freedesktop.secrets vulkan-icd-loader
+         wayland xdg-utils zstd)
+provides=(koushi-desktop koushi-matrix)
+conflicts=(koushi-desktop koushi-matrix)
+options=(!strip !debug)
+source_x86_64=("Koushi_${_pkgver}_x86_64.tar.gz::$url/releases/download/v${_pkgver}/Koushi-linux-x64-pacman.tar.gz")
+sha512sums_x86_64=('@SHA512@')
+
+package() {
+  cp -a "$srcdir/data/." "$pkgdir/"
+}

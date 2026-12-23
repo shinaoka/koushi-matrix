@@ -35,3 +35,12 @@ desktop-file-validate "$entry"
 grep -Fxq 'Exec=koushi-desktop %U' "$entry"
 grep -Fxq 'Icon=koushi-desktop' "$entry"
 grep -Fxq 'MimeType=x-scheme-handler/com.github.shinaoka.koushi-matrix;x-scheme-handler/koushi-desktop;' "$entry"
+
+# Only the pacman payload carries the distribution update opt-out.
+archive=Koushi-linux-x64-pacman.tar.gz
+(cd "$assets" && sha256sum -c "$archive.sha256")
+tar -xzf "$assets/$archive"
+marker=usr/share/koushi-desktop/package-managed
+[[ ! -e deb/$marker && -f data/$marker && ! -s data/$marker ]]
+install -Dm644 /dev/null "deb/$marker"
+diff -r deb data

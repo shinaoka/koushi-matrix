@@ -331,11 +331,18 @@ computer whose Koushi data is in use.
 [Rehearse native Linux packages](../../.github/workflows/native-linux-packages.yml)
 runs on packaging PRs and by manual dispatch. It builds the official client
 and both assistant programs on Ubuntu 22.04, the existing Linux build baseline.
-It saves unsigned x64 AppImage and deb packages with SHA-256 files as a
+It saves unsigned x64 AppImage, deb and pacman packages with SHA-256 files as a
 seven-day workflow artifact. The AppImage uses the host's desktop libraries.
 Neither the release nor the updater feed changes.
 
-The job extracts both packages and checks their contents. In a disposable
+The pacman build uses Arch Linux makepkg offline. It produces
+`Koushi-linux-x64-pacman.tar.gz`, the matching `Koushi-linux-x64.PKGBUILD` and
+`Koushi-linux-x64.SRCINFO`, and a ready-to-install
+`koushi-matrix-bin-*.pkg.tar.zst`. The recipe pins the archive by SHA-512.
+Only the pacman package includes the package-managed marker. Its prerelease
+version (for example `0.43.0beta.2-1`) sorts before the final version.
+
+The job extracts all three packages and checks their contents. In a disposable
 dpkg root it unpacks the released 0.42.5 deb, replaces it with the native deb,
 then restores 0.42.5, comparing the installed files at each step. This checks
 file replacement only. It does not configure dependencies or start either

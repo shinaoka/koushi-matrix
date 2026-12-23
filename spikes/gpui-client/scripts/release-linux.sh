@@ -70,6 +70,15 @@ deb=Koushi-linux-x64.deb
 dpkg-deb --root-owner-group --build app "$out/$deb"
 mv app/DEBIAN debian/binary
 
+# Keep the shipped pacman archive layout. Only this package opts out of
+# application-managed updates via the distribution marker.
+mkdir data
+cp -al app/usr data/
+install -Dm644 "$root/apps/desktop/src-tauri/packaging/package-managed" \
+  data/usr/share/koushi-desktop/package-managed
+archive=Koushi-linux-x64-pacman.tar.gz
+tar --owner=0 --group=0 -czf "$out/$archive" data
+
 # Type 2 AppImage. Keep the helpers beside the executable in both formats.
 ln -s usr/bin/koushi-desktop app/AppRun
 ln -s usr/share/applications/Koushi.desktop app/Koushi.desktop
@@ -80,7 +89,7 @@ mksquashfs app payload -noappend -all-root -no-progress -comp zstd
 cat "$runtime" payload > "$out/$image"
 chmod 755 "$out/$image"
 cd "$out"
-for asset in "$deb" "$image"; do
+for asset in "$deb" "$image" "$archive"; do
   sha256sum "$asset" > "$asset.sha256"
 done
 "$here/verify-linux.sh" "$version" "$bin" "$out"
