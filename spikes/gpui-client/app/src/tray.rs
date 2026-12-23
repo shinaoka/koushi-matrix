@@ -10,7 +10,6 @@ pub use windows::Tray;
 
 #[cfg(not(target_os = "macos"))]
 const ID: &str = "koushi-gpui-tray";
-#[cfg(not(target_os = "macos"))]
 
 /// The icon as RGBA, with its width and height.
 #[cfg(not(target_os = "macos"))]

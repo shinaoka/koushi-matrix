@@ -105,7 +105,9 @@ impl AccountTabs {
                 };
                 // Not before there is an account that could announce something.
                 if ready(&tabs) && !ready(&self.tabs) {
-                    notifications::ask_permission();
+                    cx.foreground_executor()
+                        .spawn(notifications::ask_permission())
+                        .detach();
                 }
                 self.tabs = tabs;
                 cx.notify();

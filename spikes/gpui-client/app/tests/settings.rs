@@ -17,7 +17,8 @@ use koushi_gpui_bridge::{
     state::{AppState, AuthSecret},
 };
 use koushi_gpui_client::{
-    settings::{Page, SettingsDialog},
+    notifications::Permission,
+    settings::{NotificationsPage, Page, SettingsDialog},
     store::Store,
 };
 
@@ -150,6 +151,30 @@ fn the_notification_switches_follow_the_snapshot(cx: &mut TestAppContext) {
     assert_eq!(checked(cx, "notify-previews"), Some(false));
     assert_eq!(checked(cx, "notify-sound"), Some(false));
     assert_eq!(checked(cx, "notify-badge"), Some(true));
+}
+
+/// Without the system's permission neither a banner nor the badge appears, so
+/// the page says so and leads to where it is given.
+#[gpui::test]
+fn a_missing_system_permission_is_said_where_the_switches_are(cx: &mut TestAppContext) {
+    let (store, cx) = open(cx, "permission", AppState::default(), Page::Notifications);
+    assert!(!exists(cx, "notify-permission"));
+    let page = cx.update(|window, cx| cx.new(|cx| NotificationsPage::new(store, window, cx)));
+    let shown = page.clone();
+    let (_root, cx) = cx.add_window_view(|window, cx| Root::new(shown, window, cx));
+    for (permission, said) in [
+        (Permission::Denied, true),
+        (Permission::Undecided, true),
+        (Permission::Allowed, false),
+        (Permission::Unknown, false),
+    ] {
+        page.update(cx, |page, cx| page.set_permission(permission, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(exists(cx, "notify-permission"), said, "{permission:?}");
+    }
 }
 
 #[gpui::test]

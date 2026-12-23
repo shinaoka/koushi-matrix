@@ -17,6 +17,7 @@ mod keyboard;
 mod language;
 pub mod migration;
 mod notifications;
+pub use notifications::NotificationsPage;
 mod preferences;
 mod privacy;
 mod search;

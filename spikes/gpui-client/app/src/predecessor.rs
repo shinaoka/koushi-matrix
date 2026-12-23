@@ -114,15 +114,24 @@ mod platform {
             }
             Err(_) => return Claim::Unknown,
         }
-        let Ok(listener) = UnixListener::bind(socket) else {
+        // Made aside, so that this one is known by its number before anyone else
+        // can find it, then put in place unless something is there by now.
+        let mark = |path: &Path| fs::metadata(path).map(|mark| mark.ino()).ok();
+        let aside = socket.with_extension(format!("{}-new", std::process::id()));
+        let _ = fs::remove_file(&aside);
+        let Ok(listener) = UnixListener::bind(&aside) else {
             return Claim::Unknown;
         };
+        let ours = mark(&aside);
+        let placed = fs::hard_link(&aside, socket);
+        let _ = fs::remove_file(&aside);
+        if placed.is_err() {
+            return Claim::Unknown;
+        }
         // A Tauri client that looked just before removes this one and puts its
         // own there, at once.
-        let mark = || fs::metadata(socket).map(|mark| mark.ino()).ok();
-        let ours = mark();
         std::thread::sleep(Duration::from_millis(100));
-        if ours.is_none() || mark() != ours {
+        if ours.is_none() || mark(socket) != ours {
             return Claim::Unknown;
         }
         let listening = std::thread::Builder::new()
@@ -225,7 +234,7 @@ mod tests {
     };
 
     use super::{
-        platform::{claim_at, names_tauri},
+        platform::{claim_at, gone, names_tauri},
         *,
     };
 
@@ -249,6 +258,8 @@ mod tests {
         // Its socket outlives a crash.
         drop(tauri);
         assert!(socket.exists());
+        // A program another test starts just now may hold it a moment longer.
+        assert!(gone(|| UnixStream::connect(&socket).is_ok()));
         assert_eq!(claim_at(&socket, asks), Claim::Ours);
         let _ = std::fs::remove_file(&socket);
     }

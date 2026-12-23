@@ -17,7 +17,18 @@ use koushi_gpui_bridge::{
     state::{NativeAttentionSoundOutcome, NativeNotificationPayload},
 };
 
-pub use platform::{ask_permission, play_sound, set_badge};
+pub use platform::{ask_permission, open_system_settings, permission, play_sound, set_badge};
+
+/// What the system lets this application show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    Allowed,
+    Denied,
+    /// The user has not answered yet.
+    Undecided,
+    /// There is no such permission here, or it cannot be read.
+    Unknown,
+}
 
 /// A banner nobody read in time stays this long after its room was read.
 const READABLE: Duration = Duration::from_secs(5);
@@ -96,7 +107,13 @@ mod platform {
     use objc2_foundation::{NSError, NSString, NSUserDefaults};
     use objc2_user_notifications::{UNAuthorizationOptions, UNUserNotificationCenter};
 
-    use super::NativeAttentionSoundOutcome as Outcome;
+    use futures::channel::oneshot;
+    use koushi_gpui_bridge::diagnostics::{
+        DiagnosticEvent, DiagnosticField, DiagnosticLevel, record,
+    };
+    use mac_usernotifications::{AuthorizationStatus, NotificationSettingStatus};
+
+    use super::{NativeAttentionSoundOutcome as Outcome, Permission};
 
     thread_local! {
         // Playback stops when the sound is dropped.
@@ -104,14 +121,31 @@ mod platform {
     }
 
     /// Sets the Dock tile's badge; 0 clears it. Runs on the main thread, as
-    /// GPUI's foreground does.
+    /// GPUI's foreground does. The system hides it, without a word, from an
+    /// application that may not show one; see [`permission`].
     pub fn set_badge(count: u64) {
         let Some(marker) = objc2::MainThreadMarker::new() else {
             return;
         };
         let tile = NSApplication::sharedApplication(marker).dockTile();
         let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
+        tile.setShowsApplicationBadge(true);
         tile.setBadgeLabel(label.as_deref());
+        tile.display();
+        let applied = tile.badgeLabel() == label;
+        record(
+            DiagnosticEvent::new(
+                if applied {
+                    DiagnosticLevel::Info
+                } else {
+                    DiagnosticLevel::Warn
+                },
+                "desktop.native_badge",
+                "apply_settled",
+            )
+            .field(DiagnosticField::boolean("applied", applied))
+            .field(DiagnosticField::count("count", count)),
+        );
     }
 
     /// Plays the alert sound chosen in System Settings. Call it on the main
@@ -140,18 +174,80 @@ mod platform {
         Outcome::Played
     }
 
-    /// Asks once for banners, sounds and the badge. Does nothing for a bare
-    /// binary; macOS shows its question only the first time.
-    pub fn ask_permission() {
-        if mac_usernotifications::check_bundle().is_err() {
-            return;
+    /// What the system allows, noted for the diagnostics report.
+    pub async fn permission() -> Permission {
+        let settings = mac_usernotifications::get_notification_settings()
+            .await
+            .ok();
+        let permission = match settings.as_ref().map(|s| s.authorization_status) {
+            Some(
+                AuthorizationStatus::Authorized
+                | AuthorizationStatus::Provisional
+                | AuthorizationStatus::Ephemeral,
+            ) => Permission::Allowed,
+            Some(AuthorizationStatus::Denied) => Permission::Denied,
+            Some(AuthorizationStatus::NotDetermined) => Permission::Undecided,
+            Some(AuthorizationStatus::Unknown) | None => Permission::Unknown,
+        };
+        let badge = match settings.map(|s| s.badge_enabled) {
+            Some(NotificationSettingStatus::Enabled) => "enabled",
+            Some(NotificationSettingStatus::Disabled) => "disabled",
+            Some(NotificationSettingStatus::NotSupported) => "not_supported",
+            Some(NotificationSettingStatus::Unknown) | None => "unknown",
+        };
+        record(
+            DiagnosticEvent::new(
+                DiagnosticLevel::Info,
+                "desktop.native_notification",
+                "grant_read",
+            )
+            .field(DiagnosticField::token(
+                "authorization",
+                match permission {
+                    Permission::Allowed => "authorized",
+                    Permission::Denied => "denied",
+                    Permission::Undecided => "not_determined",
+                    Permission::Unknown => "unavailable",
+                },
+            ))
+            .field(DiagnosticField::token("badge_setting", badge)),
+        );
+        permission
+    }
+
+    pub fn open_system_settings() {
+        let _ = std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+            .spawn();
+    }
+
+    /// Asks for banners, sounds and the badge, and says what is allowed then.
+    /// Does nothing for a bare binary; macOS shows its question only the first
+    /// time.
+    pub fn ask_permission() -> impl Future<Output = Permission> + 'static {
+        let (answer, answered) = oneshot::channel::<()>();
+        if mac_usernotifications::check_bundle().is_ok() {
+            request(answer);
         }
+        async move {
+            // Dropped without an answer when there was nobody to ask.
+            let _ = answered.await;
+            permission().await
+        }
+    }
+
+    fn request(answer: oneshot::Sender<()>) {
+        let answer = std::cell::Cell::new(Some(answer));
         UNUserNotificationCenter::currentNotificationCenter()
             .requestAuthorizationWithOptions_completionHandler(
                 UNAuthorizationOptions::Alert
                     | UNAuthorizationOptions::Sound
                     | UNAuthorizationOptions::Badge,
-                &block2::RcBlock::new(|_: Bool, _: *mut NSError| {}),
+                &block2::RcBlock::new(move |_: Bool, _: *mut NSError| {
+                    if let Some(answer) = answer.take() {
+                        let _ = answer.send(());
+                    }
+                }),
             );
     }
 
@@ -198,7 +294,15 @@ mod platform {
 mod platform {
     pub fn set_badge(_count: u64) {}
 
-    pub fn ask_permission() {}
+    pub fn ask_permission() -> impl Future<Output = super::Permission> + 'static {
+        permission()
+    }
+
+    pub async fn permission() -> super::Permission {
+        super::Permission::Unknown
+    }
+
+    pub fn open_system_settings() {}
 
     /// No sound is played here; Core is told so.
     pub fn play_sound() -> super::NativeAttentionSoundOutcome {

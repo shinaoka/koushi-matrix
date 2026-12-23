@@ -80,13 +80,16 @@ macOS shows notification banners only for an application bundle:
   Once a week, four times, the client asks whether the key is still at hand.
 - Space rail, room list, invitations, activity, saved messages, explore,
   search, spaces with members and settings, room creation and management.
+  Dragging a space in the rail reorders it for every client of the account; a
+  space's local name or icon is shown whole on its tile.
 - Timeline: bounded window over long rooms, formatted text, code, maths,
   images, files, reactions, quotes, edits, deletion, pins, threads, retry, a
   jump to a date. PDFs show their first page and open in a viewer (`hayro`).
 - Composer: rich text and Markdown, IME-safe Enter, drafts through Core,
   mentions, emoji, stickers, GIFs, captions, scheduled messages.
 - Notifications, sounds and the Dock badge, all counted by Core with the same
-  rules as the shipping client.
+  rules as the shipping client. macOS hides them without its permission, which
+  the notification settings then say.
 - AI assistants on this computer through `koushi-mcp`: a dialog for each
   permission, and their settings. In a trial bundle that program is missing.
 - Pictures of rooms, spaces and the own account; diagnostics report.

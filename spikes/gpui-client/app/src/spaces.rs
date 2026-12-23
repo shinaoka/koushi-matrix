@@ -40,6 +40,30 @@ pub fn moved_order(order: &[String], id: &str, step: isize) -> Option<Vec<String
     Some(out)
 }
 
+/// The rail order after dropping `id` on `target`, whose place it takes, or
+/// `None` when nothing moves.
+pub fn dropped_order(order: &[String], id: &str, target: &str) -> Option<Vec<String>> {
+    let from = order.iter().position(|space| space == id)?;
+    let to = order.iter().position(|space| space == target)?;
+    if from == to {
+        return None;
+    }
+    let mut out = order.to_vec();
+    let moved = out.remove(from);
+    out.insert(to, moved);
+    Some(out)
+}
+
+/// Asks Core for this order of the rail, which every client of the account has.
+pub(crate) fn reorder(store: &Entity<Store>, space_ids: Vec<String>, cx: &mut App) {
+    dispatch(store, cx, "reorder the spaces", |request_id| {
+        CoreCommand::Room(RoomCommand::ReorderSpaces {
+            request_id,
+            space_ids,
+        })
+    });
+}
+
 /// Lists the joined rooms the selected space does not hold yet.
 pub fn open_add_existing(
     store: Entity<Store>,
@@ -346,13 +370,7 @@ pub(crate) fn space_menu(
         if let Some(next) = moved_order(order, &id, step) {
             let store = store.clone();
             menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                let space_ids = next.clone();
-                dispatch(&store, cx, "reorder the spaces", |request_id| {
-                    CoreCommand::Room(RoomCommand::ReorderSpaces {
-                        request_id,
-                        space_ids,
-                    })
-                });
+                reorder(&store, next.clone(), cx);
             }));
         }
     }
@@ -611,5 +629,21 @@ mod tests {
         assert!(moved_order(&order, "a", -1).is_none());
         assert!(moved_order(&order, "c", 1).is_none());
         assert!(moved_order(&order, "x", 1).is_none());
+    }
+
+    #[core::prelude::v1::test]
+    fn a_dropped_space_takes_the_place_of_the_one_under_it() {
+        let order: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            dropped_order(&order, "a", "c").unwrap(),
+            ["b", "c", "a", "d"]
+        );
+        assert_eq!(
+            dropped_order(&order, "d", "b").unwrap(),
+            ["a", "d", "b", "c"]
+        );
+        assert!(dropped_order(&order, "b", "b").is_none());
+        assert!(dropped_order(&order, "x", "b").is_none());
+        assert!(dropped_order(&order, "b", "x").is_none());
     }
 }

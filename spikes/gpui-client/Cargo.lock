@@ -5580,6 +5580,7 @@ dependencies = [
  "dirs 6.0.0",
  "futures-channel",
  "koushi-core",
+ "koushi-diagnostics",
  "koushi-gpui-bridge",
  "koushi-key",
  "koushi-mcp-host",
@@ -5629,6 +5630,7 @@ dependencies = [
  "smallvec",
  "tokio",
  "tray-icon",
+ "unicode-segmentation",
  "zbus 5.19.0",
 ]
 
