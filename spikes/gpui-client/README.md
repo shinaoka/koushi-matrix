@@ -84,8 +84,10 @@ macOS shows notification banners only for an application bundle:
   space's local name or icon is shown whole on its tile.
 - Timeline: bounded window over long rooms, formatted text, code, maths,
   images, files, reactions, quotes, edits, deletion, pins, threads, retry, a
-  jump to a date. Audio plays in the timeline, and video attachments have an
-  inline Play button. PDFs show their first page and open in a viewer (`hayro`).
+  jump to a date. PDFs show their first page and open in a viewer (`hayro`).
+- Audio and video (macOS 14 or later, AVFoundation), up to 64 MiB: audio plays
+  in the timeline; a video's Play button or thumbnail opens the in-app viewer
+  dialog, where it plays.
 - Composer: rich text and Markdown, IME-safe Enter, drafts through Core,
   mentions, emoji, stickers, GIFs, captions, scheduled messages.
 - Notifications, sounds and the Dock badge, all counted by Core with the same
@@ -100,6 +102,11 @@ macOS shows notification banners only for an application bundle:
 
 ## Limits
 
+- On Linux, Windows, and macOS before 14, and for files over 64 MiB, use the
+  file's Open button, when available, to open audio or video in another
+  application. If the filename extension is not on the Open allowlist (for
+  example, `.aiff`), use Save instead. On macOS before 14, Play can still appear
+  but cannot play the file; files known to exceed 64 MiB do not show Play.
 - PDFs are drawn in the client's own process, on a thread with limits on time,
   size and pixels but none on memory.
 - The browser can only return to a bundled application
