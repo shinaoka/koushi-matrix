@@ -201,6 +201,14 @@ pub fn tn(id: &str, count: u64) -> SharedString {
     tf(id, &[("count", &count.to_string())])
 }
 
+/// Fails when a catalogue lacks `id` itself; `t` would hide that with English.
+#[cfg(test)]
+pub(crate) fn assert_in_every_catalogue(id: &str) {
+    for language in &LANGUAGES {
+        assert!(language.texts().contains_key(id), "{}: {id}", language.tag);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

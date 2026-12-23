@@ -5614,6 +5614,7 @@ dependencies = [
  "keyring",
  "koushi-gpui-bridge",
  "koushi-gpui-client",
+ "koushi-key",
  "koushi-state",
  "ksni",
  "libc",

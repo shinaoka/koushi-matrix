@@ -31,8 +31,9 @@ use koushi_protocol::{AccountCommand, AccountKey, AppCommand, CoreCommand};
 use koushi_state::{
     AppState, DisplayPlatform, NativeAttentionSoundOutcome, NativeNotificationPayload, SessionState,
 };
+use koushi_store::CredentialStoreBackend;
 #[cfg(feature = "local-qa")]
-use koushi_store::{CredentialStoreBackend, FileCredentialStore};
+use koushi_store::FileCredentialStore;
 use tokio::task::JoinHandle;
 
 use crate::{Bridge, BridgeMsg};
@@ -72,6 +73,7 @@ pub struct Banner {
 pub(crate) struct Inner {
     pub(crate) manager: Arc<AccountRuntimeManager>,
     pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) uses_system_credential_store: bool,
     local_only: bool,
     tx: mpsc::UnboundedSender<AccountsMsg>,
     /// Tab changes happen one after another.
@@ -164,6 +166,10 @@ impl Accounts {
             .build()?;
         let local_only = credentials.is_local_only();
         let store = credentials.open(&data_dir)?;
+        let uses_system_credential_store = matches!(
+            store.credential_store_backend(),
+            CredentialStoreBackend::OsKeychain(_)
+        );
         remove_plaintext(&data_dir);
         let (tx, rx) = mpsc::unbounded();
         let guard = tokio.enter();
@@ -176,6 +182,7 @@ impl Accounts {
         let inner = Arc::new(Inner {
             manager,
             runtime: tokio.handle().clone(),
+            uses_system_credential_store,
             local_only,
             tx,
             changes: Default::default(),
@@ -532,6 +539,29 @@ async fn picture(connection: &mut CoreConnection, state: &AppState, asked: &mut 
 #[cfg(all(test, feature = "local-qa"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bridge_tells_the_system_credential_store_from_files() {
+        for (tag, credentials, system) in [
+            (
+                "system",
+                // Memory stands in for the system's store.
+                Credentials::System(Arc::new(koushi_key::InMemoryCredentialBackend::default())),
+                true,
+            ),
+            ("files", Credentials::Files, false),
+        ] {
+            let dir = std::env::temp_dir()
+                .join(format!("koushi-gpui-store-{tag}-{}", std::process::id()));
+            let (mut accounts, _events) = Accounts::start(dir.clone(), credentials).unwrap();
+            let (bridge, _rx) = accounts.open();
+            assert_eq!(bridge.uses_system_credential_store(), system, "{tag}");
+            drop(bridge);
+            accounts.shutdown();
+            drop(accounts);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 
     #[test]
     fn files_outside_the_stores_go_at_the_start_and_at_the_end() {
