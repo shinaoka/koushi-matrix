@@ -199,9 +199,12 @@ pub fn render(
             button("menu")
                 .icon(IconName::Ellipsis)
                 .tooltip(t("timeline.messageActions"))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                     let plan = menu_plan(&item, &env, cx);
-                    build_menu(menu, plan, &env, &item, &event_id)
+                    // The window's selection: the bar keeps it while it is used.
+                    let selected = Some(gpui_kit::base::TextSelection::selected_text(window, cx))
+                        .filter(|text| !text.trim().is_empty());
+                    build_menu(menu, plan, selected, &env, &item, &event_id)
                 })
                 .on_open_change(move |open, _, cx| {
                     let open = *open;
@@ -221,17 +224,37 @@ pub fn render(
                 .on_click(move |_, window, cx| confirm_delete(&env, &event_id, window, cx)),
         );
     }
-    bar.into_any_element()
+    gpui_kit::base::ElementExt::keep_text_selection(bar, SharedString::from(format!("{id}:keep")))
+        .into_any_element()
 }
 
 fn build_menu(
     mut menu: PopupMenu,
     plan: actions::MenuPlan,
+    selected: Option<String>,
     env: &Env,
     item: &TimelineItem,
     event_id: &str,
 ) -> PopupMenu {
     menu = menu.min_w(px(180.));
+    if let Some(text) = selected {
+        let copy = text.clone();
+        menu = menu.item(
+            PopupMenuItem::new(t("context.copySelectedText"))
+                .icon(icon("copy"))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                }),
+        );
+        if let Some(url) = web_search_url(&text) {
+            menu = menu.item(
+                PopupMenuItem::new(t("context.searchWebForSelectedText"))
+                    .icon(IconName::Search)
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        menu = menu.separator();
+    }
     if let Some(text) = plan.copy_text {
         menu = menu.item(
             PopupMenuItem::new(t("timeline.copyMessage"))
@@ -333,6 +356,23 @@ fn build_menu(
     menu
 }
 
+/// The fixed search provider, with the trimmed selection as the one query.
+fn web_search_url(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut url = String::from("https://duckduckgo.com/?q=");
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            url.push(byte as char);
+        } else {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Some(url)
+}
+
 fn confirm_delete(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
     let (env, event_id) = (env.clone(), event_id.to_owned());
     window.open_alert_dialog(cx, move |alert, _, _| {
@@ -355,4 +395,19 @@ fn confirm_delete(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) 
                 true
             })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_selection_is_one_encoded_query() {
+        assert_eq!(
+            web_search_url(" a b&c é ").as_deref(),
+            Some("https://duckduckgo.com/?q=a%20b%26c%20%C3%A9")
+        );
+        assert_eq!(web_search_url("  \n "), None);
+    }
 }

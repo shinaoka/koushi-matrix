@@ -24,6 +24,8 @@ use koushi_gpui_bridge::{
     },
 };
 
+mod access_token;
+
 use super::{
     account::{account_url, manage_account_button},
     confirm_sign_out, ui, uia,
@@ -70,7 +72,7 @@ pub(crate) fn unverified_others(devices: &[DeviceTrustSummary]) -> Vec<&DeviceTr
         .collect()
 }
 
-fn device_title(device: &DeviceTrustSummary) -> String {
+pub(crate) fn device_title(device: &DeviceTrustSummary) -> String {
     device
         .display_name
         .as_deref()
@@ -83,6 +85,7 @@ fn device_title(device: &DeviceTrustSummary) -> String {
 pub struct SessionsPage {
     store: Entity<Store>,
     uia: Entity<uia::UiaPrompt>,
+    token: Entity<access_token::AccessTokenSection>,
     _observe: Subscription,
 }
 
@@ -90,11 +93,18 @@ impl SessionsPage {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let uia = cx.new(|cx| uia::UiaPrompt::new(store.clone(), window, cx));
+        let token = cx.new(|cx| access_token::AccessTokenSection::new(store.clone(), cx));
         Self {
             store,
             uia,
+            token,
             _observe: observe,
         }
+    }
+
+    /// Called when the page is left: a shown access token is hidden.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.token.update(cx, |token, cx| token.hide(cx));
     }
 
     fn verify(&mut self, device: &DeviceTrustSummary, cx: &mut Context<Self>) {
@@ -485,6 +495,7 @@ impl Render for SessionsPage {
                     )),
             )
             .child(self.status_note(&state, cx))
+            .when(signed_in, |this| this.child(self.token.clone()))
     }
 }
 

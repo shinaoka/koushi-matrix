@@ -146,19 +146,24 @@ fn picture(
                             .into_any_element()
                     }),
             );
-            let (cache, room_id, event_id, name) = (
+            let (store, cache, room_id, opened) = (
+                env.store.clone(),
                 env.media.clone(),
                 room_id,
-                event_id.clone(),
-                media.filename.clone(),
+                image_viewer::Picture {
+                    event_id: event_id.clone(),
+                    filename: media.filename.clone(),
+                    size: media.size,
+                    dimensions: known,
+                    encrypted: media.source.encrypted,
+                },
             );
             frame = frame.cursor_pointer().on_click(move |_, window, cx| {
                 image_viewer::open(
+                    store.clone(),
                     cache.clone(),
                     room_id.clone(),
-                    event_id.clone(),
-                    name.clone(),
-                    known,
+                    opened.clone(),
                     window,
                     cx,
                 );

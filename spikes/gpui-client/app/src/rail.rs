@@ -21,7 +21,7 @@ use crate::{
     app::KoushiApp,
     avatar,
     i18n::{t, tf},
-    room_dialogs, settings,
+    rail_overflow, room_dialogs, settings,
     sidebar::{dispatch, header_tip},
     spaces,
     store::Store,
@@ -136,6 +136,123 @@ fn corner(count: u64, colour: u32, top: bool, rail: u32) -> Div {
         })
 }
 
+/// Height of the marker over an edge of the list.
+const MARKER: f32 = 22.;
+
+/// The spaces as the last frame laid them out, and the view on them. The
+/// handle gives the places before scrolling, so they are those in the content.
+fn measured(
+    scroll: &ScrollHandle,
+    rail: &[SpaceRailItem],
+) -> (Vec<rail_overflow::Item>, rail_overflow::Viewport) {
+    let view = scroll.bounds();
+    let items = rail
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, space)| {
+            let bounds = scroll.bounds_for_item(ix)?;
+            Some(rail_overflow::Item {
+                id: space.space_id.clone(),
+                top: f32::from(bounds.top() - view.top()),
+                bottom: f32::from(bounds.bottom() - view.top()),
+                unread: space.unread_count,
+                highlight: space.highlight_count,
+            })
+        })
+        .collect();
+    let height = f32::from(view.size.height);
+    let viewport = rail_overflow::Viewport {
+        scroll_top: -f32::from(scroll.offset().y),
+        height,
+        content_height: height + f32::from(scroll.max_offset().y),
+    };
+    (items, viewport)
+}
+
+fn hidden_news(scroll: &ScrollHandle, rail: &[SpaceRailItem]) -> rail_overflow::Overflow {
+    let (items, view) = measured(scroll, rail);
+    rail_overflow::summarize(&items, view, MARKER)
+}
+
+/// A chevron over an edge of the list, which scrolls to the nearest space
+/// with news beyond it.
+fn marker(
+    above: bool,
+    edge: rail_overflow::Edge,
+    scroll: &ScrollHandle,
+    rail: &[SpaceRailItem],
+    cx: &mut Context<KoushiApp>,
+) -> Div {
+    let tokens = theme::tokens(cx);
+    let count = edge.count.to_string();
+    let side = match (above, edge.mention) {
+        (true, true) => "workspace.railMentionsAbove",
+        (true, false) => "workspace.railActivityAbove",
+        (false, true) => "workspace.railMentionsBelow",
+        (false, false) => "workspace.railActivityBelow",
+    };
+    let label = tf(side, &[("count", &count)]);
+    let (scroll, rail, nearest) = (scroll.clone(), rail.to_vec(), edge.nearest);
+    let colour = if edge.mention {
+        tokens.mention
+    } else {
+        tokens.rail_item
+    };
+    div()
+        .absolute()
+        .when(above, |this| this.top_0())
+        .when(!above, |this| this.bottom_0())
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .id(if above {
+                    "rail-news-above"
+                } else {
+                    "rail-news-below"
+                })
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .tooltip(header_tip(label))
+                .h(px(MARKER))
+                .w(px(CONTROL))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(cx.theme().muted_foreground.opacity(0.5))
+                .bg(rgb(colour))
+                .text_color(if edge.mention {
+                    white()
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .cursor_pointer()
+                .child(
+                    Icon::new(if above {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .size(px(14.)),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let (items, view) = measured(&scroll, &rail);
+                    let target = items.iter().find(|item| item.id == nearest);
+                    if let Some(to) =
+                        target.and_then(|item| rail_overflow::scroll_to(item, view, MARKER))
+                    {
+                        scroll.set_offset(point(px(0.), px(-to)));
+                        cx.notify();
+                    }
+                })),
+        )
+}
+
 fn account_name(state: &AppState) -> String {
     if let Some(name) = state
         .profile
@@ -171,6 +288,7 @@ pub fn rail(
     state: &AppState,
     model: &SidebarModel,
     saved_open: bool,
+    scroll: &ScrollHandle,
     cx: &mut Context<KoushiApp>,
 ) -> AnyElement {
     let tokens: &'static Tokens = theme::tokens(cx);
@@ -277,6 +395,7 @@ pub fn rail(
         .gap(px(10.))
         .py(px(4.))
         .overflow_y_scroll()
+        .track_scroll(scroll)
         .children(model.space_rail.iter().map(|space| {
             let (menu_store, item) = (store.clone(), space.clone());
             let order = order.clone();
@@ -358,6 +477,44 @@ pub fn rail(
             }))
             .context_menu(move |menu, _, _| spaces::space_menu(menu, &menu_store, &item, &order))
         }));
+
+    let overflow = hidden_news(scroll, &model.space_rail);
+    // The markers are of the last layout: a new one that differs draws again.
+    let check = {
+        let (scroll, spaces) = (scroll.clone(), model.space_rail.clone());
+        let (drawn, app) = (overflow.clone(), cx.weak_entity());
+        canvas(
+            move |_, window, _| {
+                if hidden_news(&scroll, &spaces) != drawn {
+                    window.on_next_frame(move |_, cx| {
+                        app.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
+    };
+    let spaces_list = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(spaces_list)
+        .children(
+            overflow
+                .above
+                .map(|edge| marker(true, edge, scroll, &model.space_rail, cx)),
+        )
+        .children(
+            overflow
+                .below
+                .map(|edge| marker(false, edge, scroll, &model.space_rail, cx)),
+        )
+        .child(check);
 
     let create = {
         let store = store.clone();
@@ -501,11 +658,13 @@ pub fn rail(
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
+
     use koushi_gpui_bridge::state::{SpaceLocalPresentation, compose_sidebar_for_state};
 
     use super::*;
 
-    #[core::prelude::v1::test]
+    #[test]
     fn a_space_is_labelled_with_what_the_user_calls_it() {
         let mut state = AppState::default();
         state.spaces = serde_json::from_value(serde_json::json!([{
@@ -533,5 +692,57 @@ mod tests {
         assert_eq!(call(None, Some("研究室")).as_deref(), Some("研究室"));
         assert_eq!(call(Some("🔬"), Some("研究室")).as_deref(), Some("🔬"));
         assert_eq!(call(Some(" "), Some("研究室")).as_deref(), Some("研究室"));
+    }
+
+    struct List(ScrollHandle);
+
+    impl Render for List {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("list")
+                .h(px(216.))
+                .w(px(50.))
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(&self.0)
+                .children((0..10).map(|_| div().h(px(54.)).flex_none()))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn places_in_the_content_do_not_move_with_the_scrolling(cx: &mut gpui_kit::TestAppContext) {
+        let spaces: Vec<_> = (0..10)
+            .map(|n| {
+                serde_json::json!({
+                    "space_id": format!("!space-{n}:example.invalid"),
+                    "display_name": format!("Space {n}"),
+                    "avatar": null,
+                    "child_room_ids": [],
+                })
+            })
+            .collect();
+        let mut state = AppState::default();
+        state.spaces = serde_json::from_value(spaces.into()).unwrap();
+        let mut rail = compose_sidebar_for_state(&state).space_rail;
+        rail[9].unread_count = 1;
+        let handle = ScrollHandle::new();
+        let (view_entity, cx) = cx.add_window_view(|_, _| List(handle.clone()));
+        let mut draw = || {
+            view_entity.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        draw();
+        let (before, view) = measured(&handle, &rail);
+        assert_eq!((before[9].top, before[9].bottom), (486., 540.));
+        let overflow = rail_overflow::summarize(&before, view, MARKER);
+        assert_eq!(overflow.below.map(|edge| edge.count), Some(1));
+
+        handle.set_offset(gpui_kit::point(px(0.), px(-324.)));
+        draw();
+        let (after, view) = measured(&handle, &rail);
+        assert_eq!(view.scroll_top, 324.);
+        assert_eq!(after, before);
+        assert_eq!(hidden_news(&handle, &rail), Default::default());
     }
 }

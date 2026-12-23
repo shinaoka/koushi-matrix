@@ -7,17 +7,23 @@ use std::rc::Rc;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, VirtualListScrollHandle, WindowExt as _,
-        button::{Button, ButtonVariant, ButtonVariants as _},
+        button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::PopupMenuItem,
+        radio::RadioGroup,
         v_flex, v_virtual_list,
     },
+    prelude::FluentBuilder as _,
     *,
 };
 use koushi_gpui_bridge::{
     protocol::{CoreCommand, RoomCommand},
-    state::{SpaceAddRoomStatus, SpaceRailItem, SuggestedRoomsOffer, compose_sidebar_for_state},
+    state::{
+        RoomNamePlaceholder, SpaceAddRoomStatus, SpaceLeaveCandidate, SpaceRailItem,
+        SuggestedRoomsOffer, compose_sidebar_for_state,
+    },
 };
 
 use crate::{
@@ -273,59 +279,206 @@ impl Render for AddExisting {
     }
 }
 
-/// Asks before leaving a space, with or without the rooms in it.
+/// Which of a space's rooms are left with it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LeaveChoice {
+    #[default]
+    SpaceOnly,
+    All,
+    Selected,
+}
+
+/// The rooms to leave along with the space: none, all of Core's candidates,
+/// or those ticked (kept in Core's order).
+pub fn rooms_to_leave(
+    choice: LeaveChoice,
+    candidates: &[SpaceLeaveCandidate],
+    ticked: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    candidates
+        .iter()
+        .filter(|c| match choice {
+            LeaveChoice::SpaceOnly => false,
+            LeaveChoice::All => true,
+            LeaveChoice::Selected => ticked.contains(&c.room_id),
+        })
+        .map(|c| c.room_id.clone())
+        .collect()
+}
+
+fn candidate_label(candidate: &SpaceLeaveCandidate) -> SharedString {
+    match &candidate.display_name_placeholder {
+        Some(RoomNamePlaceholder::Empty) => t("room.namePlaceholderEmpty"),
+        Some(RoomNamePlaceholder::EmptyWas { previous_names }) => tf(
+            "room.namePlaceholderEmptyWas",
+            &[("previousNames", previous_names)],
+        ),
+        None => candidate.display_name.clone().into(),
+    }
+}
+
+/// Asks before leaving a space, and which of its rooms to leave with it.
 pub fn confirm_leave_space(
     store: Entity<Store>,
     space: &SpaceRailItem,
-    with_rooms: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let space_id = space.space_id.clone();
     let name = space.display_name.clone();
-    let has_candidates = !space.leave_candidates.is_empty();
-    let rooms: Vec<String> = if with_rooms {
-        space
-            .leave_candidates
-            .iter()
-            .map(|c| c.room_id.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    window.open_alert_dialog(cx, move |dialog, _, _| {
-        let (store, space_id, rooms) = (store.clone(), space_id.clone(), rooms.clone());
-        let values = [("name", name.as_str())];
-        dialog
-            .title(tf("space.leaveConfirmTitle", &values))
-            .description(tf(
-                if has_candidates {
-                    "space.leaveConfirmCopy"
-                } else {
-                    "space.leaveConfirmCopyNoRooms"
-                },
-                &values,
-            ))
-            .ok_text(if rooms.is_empty() {
-                t("space.leaveConfirmAction")
-            } else {
-                tn("space.leaveConfirmActionWithRooms", rooms.len() as u64)
-            })
-            .ok_variant(ButtonVariant::Danger)
-            .show_cancel(true)
-            .cancel_text(t("dialog.cancel"))
-            .on_ok(move |_, _, cx| {
-                let (space_id, child_room_ids) = (space_id.clone(), rooms.clone());
-                dispatch(&store, cx, "leave the space", |request_id| {
-                    CoreCommand::Room(RoomCommand::LeaveSpace {
-                        request_id,
-                        space_id,
-                        child_room_ids,
-                    })
-                });
-                true
-            })
+    let view = cx.new(|_| LeaveSpace {
+        store,
+        space_id: space.space_id.clone(),
+        name: name.clone(),
+        candidates: space.leave_candidates.clone(),
+        choice: LeaveChoice::default(),
+        ticked: Default::default(),
     });
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title(tf("space.leaveConfirmTitle", &[("name", name.as_str())]))
+            .w(px(460.))
+            .on_ok(|_, _, _| false)
+            .child(view.clone())
+    });
+}
+
+struct LeaveSpace {
+    store: Entity<Store>,
+    space_id: String,
+    name: String,
+    candidates: Vec<SpaceLeaveCandidate>,
+    choice: LeaveChoice,
+    ticked: std::collections::HashSet<String>,
+}
+
+const LEAVE_CHOICES: [LeaveChoice; 3] = [
+    LeaveChoice::SpaceOnly,
+    LeaveChoice::All,
+    LeaveChoice::Selected,
+];
+
+impl LeaveSpace {
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let child_room_ids = rooms_to_leave(self.choice, &self.candidates, &self.ticked);
+        let space_id = self.space_id.clone();
+        dispatch(&self.store, cx, "leave the space", |request_id| {
+            CoreCommand::Room(RoomCommand::LeaveSpace {
+                request_id,
+                space_id,
+                child_room_ids,
+            })
+        });
+        crate::ui::close_dialog(window, cx);
+    }
+}
+
+impl Render for LeaveSpace {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let count = self.candidates.len();
+        let chosen = rooms_to_leave(self.choice, &self.candidates, &self.ticked).len();
+        let copy = tf(
+            if count > 0 {
+                "space.leaveConfirmCopy"
+            } else {
+                "space.leaveConfirmCopyNoRooms"
+            },
+            &[("name", self.name.as_str())],
+        );
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .child(div().text_sm().child(copy))
+            .when(count > 0, |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted)
+                                .child(t("space.leaveRoomsChoice")),
+                        )
+                        .child(
+                            RadioGroup::new("leave-space-rooms")
+                                .child(t("space.leaveSpaceOnly"))
+                                .child(tf("space.leaveAllRooms", &[("count", &count.to_string())]))
+                                .child(t("space.leaveSelectedRooms"))
+                                .selected_index(
+                                    LEAVE_CHOICES.iter().position(|c| *c == self.choice),
+                                )
+                                .on_change(cx.listener(|this, index: &usize, _, cx| {
+                                    this.choice = LEAVE_CHOICES[*index];
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .when(self.choice != LeaveChoice::SpaceOnly, |this| {
+                this.child(
+                    v_flex()
+                        .id("leave-space-list")
+                        .max_h(rems(16.))
+                        .overflow_y_scroll()
+                        .gap_1()
+                        .children(self.candidates.iter().enumerate().map(|(i, candidate)| {
+                            let room_id = candidate.room_id.clone();
+                            let all = self.choice == LeaveChoice::All;
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Checkbox::new(("leave-room", i))
+                                        .checked(all || self.ticked.contains(&candidate.room_id))
+                                        .disabled(all)
+                                        .label(candidate_label(candidate))
+                                        .on_click(cx.listener(
+                                            move |this, ticked: &bool, _, cx| {
+                                                if *ticked {
+                                                    this.ticked.insert(room_id.clone());
+                                                } else {
+                                                    this.ticked.remove(&room_id);
+                                                }
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                                .when(candidate.in_other_space, |this| {
+                                    this.child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(t("space.leaveRoomInOtherSpace")),
+                                    )
+                                })
+                        })),
+                )
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("leave-space-cancel")
+                            .label(t("dialog.cancel"))
+                            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
+                    )
+                    .child(
+                        Button::new("leave-space-confirm")
+                            .danger()
+                            .label(if chosen > 0 {
+                                tn("space.leaveConfirmActionWithRooms", chosen as u64)
+                            } else {
+                                t("space.leaveConfirmAction")
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
+                    ),
+            )
+    }
 }
 
 /// The menu of a space's tile: info, people, order and leaving.
@@ -375,24 +528,13 @@ pub(crate) fn space_menu(
         }
     }
     menu = menu.separator();
-    for with_rooms in [false, true] {
-        if with_rooms && space.leave_candidates.is_empty() {
-            continue;
-        }
+    {
         let (store, space) = (store.clone(), space.clone());
-        let label = if with_rooms {
-            tn(
-                "space.leaveConfirmActionWithRooms",
-                space.leave_candidates.len() as u64,
-            )
-        } else {
-            t("context.leaveSpace")
-        };
         menu = menu.item(
-            PopupMenuItem::new(label)
+            PopupMenuItem::new(t("context.leaveSpace"))
                 .danger()
                 .on_click(move |_, window, cx| {
-                    confirm_leave_space(store.clone(), &space, with_rooms, window, cx)
+                    confirm_leave_space(store.clone(), &space, window, cx)
                 }),
         );
     }

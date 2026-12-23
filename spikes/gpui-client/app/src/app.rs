@@ -34,6 +34,7 @@ use crate::{
     composer::{Composer, ComposerEvent, DismissRequested, Format},
     i18n,
     key_question::KeyQuestion,
+    layout,
     media::MediaCache,
     panels::{Panel, activity::ActivityView, ui::Close},
     rail,
@@ -67,6 +68,16 @@ enum SearchScope {
 const DEFAULT_SIDEBAR: f32 = 318.;
 const MIN_SIDEBAR: f32 = 260.;
 const MAX_SIDEBAR: f32 = 440.;
+const DEFAULT_RIGHT: f32 = 390.;
+const MIN_RIGHT: f32 = 320.;
+const MAX_RIGHT: f32 = 680.;
+
+/// The column whose edge is being dragged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Sidebar,
+    Right,
+}
 
 /// A timeline with its composer.
 struct Pane {
@@ -97,6 +108,7 @@ pub struct KoushiApp {
     media: Entity<MediaCache>,
     session: Entity<SessionView>,
     key_question: Entity<KeyQuestion>,
+    own_sessions: Entity<crate::session::own_sessions::OwnSessionsAlert>,
     sidebar: Entity<Sidebar>,
     room: Option<Pane>,
     thread: Option<Pane>,
@@ -126,8 +138,11 @@ pub struct KoushiApp {
     menus_ready: Option<bool>,
     search_scope: SearchScope,
     sidebar_width: f32,
-    /// The pointer's x and the width when the sidebar's edge was grabbed.
-    resizing: Option<(Pixels, f32)>,
+    right_width: f32,
+    rail_scroll: ScrollHandle,
+    /// The pointer's x and the width when an edge was grabbed.
+    resizing: Option<(Edge, Pixels, f32)>,
+    saving: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -153,6 +168,8 @@ impl KoushiApp {
         let media = cx.new(|_| MediaCache::new(store.clone()));
         let session = cx.new(|cx| SessionView::new(store.clone(), login, window, cx));
         let key_question = cx.new(|cx| KeyQuestion::new(store.clone(), cx));
+        let own_sessions =
+            cx.new(|cx| crate::session::own_sessions::OwnSessionsAlert::new(store.clone(), cx));
         let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
         cx.set_global(Target {
             window: window.window_handle(),
@@ -174,8 +191,13 @@ impl KoushiApp {
         crate::panels::document::set_quote_handler(cx, move |quote, window, cx| {
             let _ = app.update(cx, |this, cx| this.quote_reply(quote, window, cx));
         });
+        let remembered = layout::saved(cx);
         let subscriptions = vec![
             keys,
+            cx.observe_window_bounds(window, |this, window, cx| {
+                let window = layout::Geometry::of(window.window_bounds());
+                this.remember(cx, |layout| layout.window = Some(window));
+            }),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_panes(window, cx)
             }),
@@ -215,6 +237,7 @@ impl KoushiApp {
             media,
             session,
             key_question,
+            own_sessions,
             sidebar,
             room: None,
             thread: None,
@@ -237,10 +260,30 @@ impl KoushiApp {
             pending_quote: None,
             menus_ready: None,
             search_scope: SearchScope::Room,
-            sidebar_width: DEFAULT_SIDEBAR,
+            sidebar_width: remembered
+                .sidebar
+                .map_or(DEFAULT_SIDEBAR, |w| w.clamp(MIN_SIDEBAR, MAX_SIDEBAR)),
+            right_width: remembered
+                .right
+                .map_or(DEFAULT_RIGHT, |w| w.clamp(MIN_RIGHT, MAX_RIGHT)),
+            rail_scroll: ScrollHandle::new(),
             resizing: None,
+            saving: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Writes the layout soon; a drag or a resize makes many changes.
+    fn remember(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut layout::Layout)) {
+        if !layout::note(cx, change) {
+            return;
+        }
+        self.saving = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            cx.update(|cx| layout::write(cx));
+        }));
     }
 
     /// Whether the rooms are on show rather than a screen of the sign-in.
@@ -991,6 +1034,11 @@ impl KoushiApp {
         let app_level = matches!(
             command,
             Command::OpenSettings
+                | Command::OpenAccountSettings
+                | Command::SignOut
+                | Command::About
+                | Command::ShowHelp
+                | Command::CheckForUpdates
                 | Command::ImportElementKeys
                 | Command::ZoomIn
                 | Command::ZoomOut
@@ -1022,6 +1070,28 @@ impl KoushiApp {
                     window.close_all_dialogs(cx);
                     SettingsDialog::open_app(self.store.clone(), window, cx);
                 }
+            }
+            Command::OpenAccountSettings => {
+                if ready {
+                    window.close_all_dialogs(cx);
+                    SettingsDialog::open(self.store.clone(), window, cx);
+                }
+            }
+            // The same confirmation as the rail's menu.
+            Command::SignOut => {
+                if ready {
+                    window.close_all_dialogs(cx);
+                    crate::settings::confirm_sign_out(self.store.clone(), window, cx);
+                }
+            }
+            Command::About => crate::about::open(window, cx),
+            Command::ShowHelp => {
+                window.close_all_dialogs(cx);
+                crate::settings::open_help(window, cx);
+            }
+            Command::CheckForUpdates => {
+                window.close_all_dialogs(cx);
+                crate::updates::check(self.store.clone(), window, cx);
             }
             Command::ImportElementKeys => {
                 if ready {
@@ -1789,12 +1859,23 @@ impl Render for KoushiApp {
         let sidebar_width = (px(self.sidebar_width) * scale)
             .clamp(px(MIN_SIDEBAR) * scale, px(MAX_SIDEBAR) * scale)
             .min(width * 0.45);
+        // The conversation keeps at least half of the window.
+        let right_width = (px(self.right_width) * scale)
+            .clamp(px(MIN_RIGHT) * scale, px(MAX_RIGHT) * scale)
+            .min((width * 0.5).max(px(MIN_RIGHT) * scale));
         // A thread needs room beside the conversation, or it takes its place.
         let beside = width >= px(960.) * (window.rem_size() / px(16.));
         let thread = self.panel_pane(cx).or_else(|| self.thread_pane(cx));
         let state = self.store.read(cx).state().clone();
         let model = compose_sidebar_for_state(&state);
-        let rail = rail::rail(&self.store, &state, &model, self.saved_open(), cx);
+        let rail = rail::rail(
+            &self.store,
+            &state,
+            &model,
+            self.saved_open(),
+            &self.rail_scroll,
+            cx,
+        );
         let other = match &self.main_view {
             MainView::Room => None,
             MainView::Activity(view) | MainView::Invites(view) | MainView::Explore(view) => {
@@ -1813,7 +1894,7 @@ impl Render for KoushiApp {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                let Some((from, start)) = this.resizing else {
+                let Some((edge, from, start)) = this.resizing else {
                     return;
                 };
                 if event.pressed_button != Some(MouseButton::Left) {
@@ -1821,12 +1902,26 @@ impl Render for KoushiApp {
                     return;
                 }
                 let moved = f32::from((event.position.x - from) / scale);
-                this.sidebar_width = (start + moved).clamp(MIN_SIDEBAR, MAX_SIDEBAR);
+                match edge {
+                    Edge::Sidebar => {
+                        this.sidebar_width = (start + moved).clamp(MIN_SIDEBAR, MAX_SIDEBAR)
+                    }
+                    // The panel grows as the pointer goes left.
+                    Edge::Right => this.right_width = (start - moved).clamp(MIN_RIGHT, MAX_RIGHT),
+                }
                 cx.notify();
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.resizing = None),
+                cx.listener(|this, _, _, cx| {
+                    if this.resizing.take().is_some() {
+                        let (sidebar, right) = (this.sidebar_width, this.right_width);
+                        this.remember(cx, |layout| {
+                            layout.sidebar = Some(sidebar);
+                            layout.right = Some(right);
+                        });
+                    }
+                }),
             )
             .child(rail)
             .when(self.sidebar_visible, |this| {
@@ -1854,8 +1949,11 @@ impl Render for KoushiApp {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                                        this.resizing =
-                                            Some((event.position.x, this.sidebar_width));
+                                        this.resizing = Some((
+                                            Edge::Sidebar,
+                                            event.position.x,
+                                            this.sidebar_width,
+                                        ));
                                     }),
                                 ),
                         ),
@@ -1866,13 +1964,16 @@ impl Render for KoushiApp {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .child(self.own_sessions.clone())
                     .child(self.key_question.clone())
                     .child(div().flex().w_full().flex_1().min_h_0().child(main)),
             )
             .children(thread.map(|thread| {
                 div()
+                    .id("right-region")
+                    .relative()
                     .flex()
-                    .w((width * 0.32).clamp(px(320.) * scale, px(460.) * scale))
+                    .w(right_width)
                     .flex_none()
                     .h_full()
                     .border_l_1()
@@ -1880,6 +1981,23 @@ impl Render for KoushiApp {
                     // The side pane is tinted, its header is not.
                     .bg(rgb(crate::theme::tokens(cx).brand_weak))
                     .child(thread)
+                    .child(
+                        div()
+                            .id("right-resizer")
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(-3.))
+                            .w(px(6.))
+                            .cursor_col_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                    this.resizing =
+                                        Some((Edge::Right, event.position.x, this.right_width));
+                                }),
+                            ),
+                    )
             }))
             .into_any_element()
     }

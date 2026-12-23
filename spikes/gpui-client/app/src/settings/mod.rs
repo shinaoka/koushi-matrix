@@ -22,8 +22,10 @@ mod preferences;
 mod privacy;
 mod search;
 mod sessions;
-pub use help::open_help;
+pub(crate) use account::account_url;
+pub use help::{HELP_REPOSITORY_URL, open_help};
 pub use history_export::{Target as HistoryExportTarget, open_history_export};
+pub(crate) use sessions::{device_title, unverified_others};
 pub mod ui;
 pub(crate) mod uia;
 
@@ -412,6 +414,9 @@ impl SettingsDialog {
     }
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == Page::Sessions && page != Page::Sessions {
+            self.sessions.update(cx, |sessions, cx| sessions.leave(cx));
+        }
         self.page = page;
         self.on_page_shown(cx);
         cx.notify();

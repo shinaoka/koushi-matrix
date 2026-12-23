@@ -5,6 +5,7 @@ pub mod document;
 pub mod field;
 pub mod poll;
 pub mod schedule;
+mod send_blocked;
 pub mod shortcode;
 pub mod sticker;
 mod upload_dialog;
@@ -34,7 +35,10 @@ use koushi_gpui_bridge::{
         DraftLease, Drafts, MAX_LOCAL_UPLOAD_FILE_BYTES, MAX_LOCAL_UPLOAD_FILES,
         MAX_LOCAL_UPLOAD_TOTAL_BYTES, StageFailure, composer_target,
     },
-    protocol::{RequestId, TimelineItem, TimelineItemId, TimelineKey, TimelineKind},
+    protocol::{
+        AccountCommand, CoreCommand, CoreFailure, RequestId, TimelineEvent, TimelineFailureKind,
+        TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
+    },
     state::{
         ComposerDocument, ComposerDraftRevision, ComposerTarget, MediaPreparationFailureKind,
         MentionSurface, StagedUploadFormatChoice, StagedUploadItem, StagedUploadKind,
@@ -59,6 +63,21 @@ const TYPING_IDLE: Duration = Duration::from_secs(6);
 /// The line above the input that shows typing and problems; it keeps its
 /// height when empty so nothing moves when it fills.
 const STATUS_HEIGHT: f32 = 20.;
+
+/// Core's reasons for refusing a send that earn their own sentence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Refusal {
+    SlashCommand,
+    SecureBackup,
+}
+
+fn refusal_of(kind: TimelineFailureKind) -> Option<Refusal> {
+    match kind {
+        TimelineFailureKind::UnsupportedSlashCommand => Some(Refusal::SlashCommand),
+        TimelineFailureKind::SecureBackupRequired => Some(Refusal::SecureBackup),
+        _ => None,
+    }
+}
 
 pub enum ComposerMode {
     Message,
@@ -121,6 +140,12 @@ pub struct Composer {
     typing: Option<Instant>,
     typing_task: Option<Task<()>>,
     notice: Option<SharedString>,
+    /// Why Core refused the send that is being put back, if it said.
+    refusal: Option<Refusal>,
+    /// The refusal was the Secure Backup one: its actions are shown.
+    secure_backup_refused: bool,
+    /// A look at Secure Backup was asked for a moment ago.
+    rechecking: Option<Task<()>>,
     in_flight: Option<InFlight>,
     /// Per staged file, by Core's staged id.
     staged: HashMap<String, StagedView>,
@@ -185,17 +210,33 @@ impl Composer {
         let field_sub = cx.subscribe_in(&field, window, Self::on_field);
         let field_drawn = cx.observe(&field, |_, _, cx| cx.notify());
         let store_sub = cx.observe_in(&store, window, |this, _, window, cx| {
+            if this.send_admitted(cx) {
+                this.secure_backup_refused = false;
+            }
             this.hydrate(window, cx);
             this.sync_staged(window, cx);
             cx.notify();
         });
         let failed_sub = cx.subscribe_in(&store, window, |this, _, event, window, cx| {
-            if let StoreEvent::Failed { request_id, .. } = event
-                && this
-                    .in_flight
-                    .as_ref()
-                    .is_some_and(|f| f.request == *request_id)
+            let (request_id, kind) = match event {
+                StoreEvent::Failed {
+                    request_id,
+                    failure: CoreFailure::TimelineOperationFailed { kind },
+                } => (request_id, Some(*kind)),
+                StoreEvent::Failed { request_id, .. } => (request_id, None),
+                StoreEvent::Timeline(TimelineEvent::SubmissionRejected {
+                    request_id,
+                    kind,
+                    ..
+                }) => (request_id, Some(*kind)),
+                _ => return,
+            };
+            if this
+                .in_flight
+                .as_ref()
+                .is_some_and(|f| f.request == *request_id)
             {
+                this.refusal = kind.and_then(refusal_of);
                 this.restore_failed(window, cx);
             }
         });
@@ -217,6 +258,9 @@ impl Composer {
             typing: None,
             typing_task: None,
             notice: None,
+            refusal: None,
+            secure_backup_refused: false,
+            rechecking: None,
             in_flight: None,
             staged: HashMap::new(),
             caption_seq: 0,
@@ -512,6 +556,7 @@ impl Composer {
             return;
         }
         self.notice = None;
+        self.secure_backup_refused = false;
         if let ComposerMode::Edit(item) = &self.mode {
             let TimelineItemId::Event { event_id } = &item.id else {
                 return;
@@ -800,7 +845,14 @@ impl Composer {
             self.set_mode(sent.mode, cx);
             self.unsaved = Some(sent.document);
         }
-        self.notice = Some(t("timeline.notSentTextKept"));
+        self.notice = Some(match self.refusal.take() {
+            Some(Refusal::SlashCommand) => t("composer.slashCommandUnavailable"),
+            Some(Refusal::SecureBackup) => {
+                self.secure_backup_refused = true;
+                t("composer.sendBlockedSecureBackup")
+            }
+            None => t("timeline.notSentTextKept"),
+        });
         cx.notify();
     }
 
@@ -974,6 +1026,126 @@ impl Composer {
             })
             .collect();
         (!names.is_empty()).then(|| plural_names(&names))
+    }
+
+    /// The assistant that wrote the draft in this composer, as Core marks it.
+    fn assistant_client(&self, cx: &App) -> Option<String> {
+        let state = self.store.read(cx).state();
+        match &self.key.kind {
+            TimelineKind::Room { room_id } => (state.timeline.room_id.as_deref()
+                == Some(room_id.as_str()))
+            .then(|| state.timeline.composer.assistant_draft.as_ref())
+            .flatten()
+            .map(|marker| marker.client_name.clone()),
+            TimelineKind::Thread {
+                room_id,
+                root_event_id,
+            } => match &state.thread {
+                ThreadPaneState::Open {
+                    room_id: r,
+                    root_event_id: e,
+                    composer,
+                    ..
+                } if r == room_id && e == root_event_id => composer
+                    .assistant_draft
+                    .as_ref()
+                    .map(|marker| marker.client_name.clone()),
+                _ => None,
+            },
+            TimelineKind::Focused { .. } => None,
+        }
+    }
+
+    /// Hides the "drafted by" mark; the text stays.
+    fn dismiss_assistant_marker(&mut self, cx: &mut Context<Self>) {
+        if !self.ensure_lease() {
+            return;
+        }
+        if let Some(lease) = &self.lease {
+            let request = lease.dismiss_assistant_marker();
+            self.store.update(cx, |s, _| {
+                s.watch(request, t("composer.assistantDraftDismiss"))
+            });
+        }
+    }
+
+    fn assistant_marker(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let client = self.assistant_client(cx)?;
+        let label = t("composer.assistantDraftDismiss");
+        Some(
+            h_flex()
+                .id("assistant-draft")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(tf("composer.assistantDraftMarker", &[("client", &client)])),
+                )
+                .child(
+                    Button::new("assistant-draft-dismiss")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .accessibility_label(label.clone())
+                        .tooltip(label)
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_assistant_marker(cx))),
+                ),
+        )
+    }
+
+    /// Re-check and Settings, beside the Secure Backup notice.
+    fn send_blocked_actions(&mut self, cx: &mut Context<Self>) -> Div {
+        let gate = self.store.read(cx).state().secure_backup_gate.clone();
+        let this = cx.weak_entity();
+        let store = self.store.clone();
+        send_blocked::actions(
+            send_blocked::recheck_can_help(&gate),
+            self.rechecking.is_some(),
+            move |_, cx| {
+                this.update(cx, |this, cx| this.recheck_backup(cx)).ok();
+            },
+            move |window, cx| {
+                crate::settings::SettingsDialog::open_page(
+                    store.clone(),
+                    crate::settings::Page::Encryption,
+                    window,
+                    cx,
+                );
+            },
+        )
+        .px_3()
+        .pb_1()
+    }
+
+    fn recheck_backup(&mut self, cx: &mut Context<Self>) {
+        if self.rechecking.is_some() {
+            return;
+        }
+        crate::settings::ui::send(&self.store, cx, t("sessionStatus.recheck"), |request_id| {
+            CoreCommand::Account(AccountCommand::RetrySecureBackupInspection { request_id })
+        });
+        // A second command would make Core discard the look that is settling.
+        self.rechecking = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            this.update(cx, |this, cx| {
+                this.rechecking = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     fn mode_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1425,6 +1597,9 @@ impl Render for Composer {
         let typing = self.typing_line(cx);
         let (danger, muted) = (cx.theme().danger, cx.theme().muted_foreground);
         let mode_bar = self.mode_bar(cx);
+        let assistant = self.assistant_marker(cx);
+        let backup_actions =
+            (!admitted || self.secure_backup_refused).then(|| self.send_blocked_actions(cx));
         let preparing = (self.staging_pending > 0 && self.upload_dialog.is_none())
             .then(|| crate::ui::muted(t("upload.preparing"), cx).px_3().pt_2());
         let editing = self.editing();
@@ -1494,6 +1669,8 @@ impl Render for Composer {
                             .text_color(danger)
                             .child(text)
                     }))
+                    .children(backup_actions)
+                    .children(assistant)
                     .children(mode_bar)
                     .child(tools)
                     .children(preparing)

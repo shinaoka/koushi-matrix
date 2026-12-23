@@ -400,7 +400,7 @@ impl Render for DeliveryPage {
 /// Seconds as minutes with at most one decimal.
 fn minutes(secs: u64) -> String {
     let tenths = (secs * 10 + 30) / 60;
-    if tenths % 10 == 0 {
+    if tenths.is_multiple_of(10) {
         (tenths / 10).to_string()
     } else {
         format!("{}.{}", tenths / 10, tenths % 10)
@@ -1862,7 +1862,7 @@ mod tests {
     use core::prelude::v1::test;
     use std::sync::Arc;
 
-    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, component::Root};
+    use gpui_kit::{TestAppContext, VisualTestContext, component::Root};
     use koushi_gpui_bridge::{Bridge, BridgeMsg};
 
     use super::*;

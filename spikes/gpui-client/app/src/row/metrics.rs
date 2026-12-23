@@ -12,7 +12,13 @@ pub(crate) struct Metrics {
     pub avatar: f32,
     /// Text of a message; the stylesheet enlarges it by 5% when comfortable.
     pub body: f32,
-    pub pad_y: f32,
+    /// Block padding of a message.
+    pub pad_top: f32,
+    pub pad_bottom: f32,
+    /// Whether every message keeps room for its reactions and readers, so
+    /// that nothing moves when they come and go. Compact does without: the
+    /// room would double the space between messages.
+    pub strip: bool,
     /// Block padding of a notice line.
     pub notice_pad_y: f32,
 }
@@ -24,21 +30,27 @@ impl Metrics {
                 compact: true,
                 avatar: 28.,
                 body: 16.,
-                pad_y: 6.,
+                pad_top: 6.,
+                pad_bottom: 6.,
+                strip: false,
                 notice_pad_y: 2.,
             },
             DisplayDensity::Default => Self {
                 compact: false,
                 avatar: 32.,
                 body: 16.,
-                pad_y: 10.,
+                pad_top: 4.,
+                pad_bottom: 1.,
+                strip: true,
                 notice_pad_y: 4.,
             },
             DisplayDensity::Comfortable => Self {
                 compact: false,
                 avatar: 36.,
                 body: 16.8,
-                pad_y: 10.,
+                pad_top: 4.,
+                pad_bottom: 1.,
+                strip: true,
                 notice_pad_y: 8.,
             },
         }

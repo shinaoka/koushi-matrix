@@ -2,7 +2,9 @@
 //! Secrets are read from their inputs or Core state at the moment of use and
 //! are never kept in a field or formatted.
 
+mod cleanup;
 mod lost_key;
+pub mod own_sessions;
 mod sign_in;
 
 use std::time::Duration;
@@ -26,7 +28,7 @@ use koushi_gpui_bridge::{
         AccountCommand, CoreCommand, CoreFailure, RequestId, command::KeptRecoveryKeyOperation,
     },
     state::{
-        AppState, KeptRecoveryKeyState, SecureBackupGateState, SecureBackupSetupState,
+        AppState, AuthSecret, KeptRecoveryKeyState, SecureBackupGateState, SecureBackupSetupState,
         SessionLockReason, SessionState, SlidingSyncCapabilityFailureKind, SoftLogoutReauthState,
         VerificationAccountKind, VerificationCancelReason, VerificationGateFailureKind,
         VerificationGateRejectReason, VerificationMethod, VerificationMethodCapability,
@@ -120,6 +122,14 @@ pub struct SessionView {
     with_passphrase: bool,
     secret: Entity<InputState>,
     reauth: Entity<InputState>,
+    /// The account password of the device cleanup's last step.
+    cleanup_password: Entity<InputState>,
+    /// The step the password above was typed for.
+    cleanup_flow: Option<u64>,
+    /// The account of the secrets typed on this screen.
+    account: Option<String>,
+    /// The cleanup command a failure would belong to.
+    cleanup_request: Option<RequestId>,
     error: Option<SharedString>,
     /// The request this screen is waiting on, while it runs.
     pending: Option<RequestId>,
@@ -165,6 +175,7 @@ impl SessionView {
         let passphrase = field(t("gate.passphrase"), String::new(), true);
         let secret = field(t("auth.recoverySecret"), String::new(), true);
         let reauth = field(t("auth.password"), String::new(), true);
+        let cleanup_password = field(t("gate.cleanupAccountPassword"), String::new(), true);
         let mut subscriptions = vec![
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.state_changed(window, cx)
@@ -175,6 +186,14 @@ impl SessionView {
                 {
                     this.reset_request = None;
                     this.reset_refused(window, cx);
+                    return;
+                }
+                if let StoreEvent::Failed { request_id, .. } = event
+                    && this.cleanup_request == Some(*request_id)
+                {
+                    this.cleanup_request = None;
+                    this.error = Some(t("gate.cleanupCommandFailed"));
+                    cx.notify();
                     return;
                 }
                 if let StoreEvent::Failed { request_id, .. } = event
@@ -205,6 +224,17 @@ impl SessionView {
                 }
             }));
         }
+        subscriptions.push(cx.subscribe_in(
+            &cleanup_password,
+            window,
+            |this, input, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && !input.update(cx, |input, _| input.is_composing())
+                {
+                    this.submit_cleanup_password(window, cx);
+                }
+            },
+        ));
         let inputs = [&password, &passphrase, &secret, &reauth];
         for input in sign_in.inputs().into_iter().chain(inputs) {
             subscriptions.push(
@@ -222,6 +252,7 @@ impl SessionView {
             (&passphrase, "gate.passphrase"),
             (&secret, "auth.recoverySecret"),
             (&reauth, "auth.password"),
+            (&cleanup_password, "gate.cleanupAccountPassword"),
         ] {
             crate::ui::follow_language(input, id, cx);
         }
@@ -239,6 +270,10 @@ impl SessionView {
             with_passphrase: false,
             secret,
             reauth,
+            cleanup_password,
+            cleanup_flow: None,
+            account: None,
+            cleanup_request: None,
             error: None,
             pending: None,
             screen: None,
@@ -281,9 +316,44 @@ impl SessionView {
         }
     }
 
+    /// Empties the fields of secrets that belong to an account or a step that
+    /// is over, so that none is sent for the next one, maybe to another server.
+    fn forget_secrets(&mut self, state: &AppState, window: &mut Window, cx: &mut Context<Self>) {
+        let clear = |input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>| {
+            if !input.read(cx).value().is_empty() {
+                crate::settings::ui::take(input, window, cx);
+            }
+        };
+        let flow = cleanup::password_flow(&state.device_cleanup);
+        if flow != self.cleanup_flow {
+            self.cleanup_flow = flow;
+            clear(&self.cleanup_password, window, cx);
+        }
+        let account = state
+            .session
+            .account_info()
+            .map(|info| info.user_id.clone());
+        if account != self.account {
+            // The password that just signed in may still serve its own account.
+            if self.account.is_some() {
+                for input in [
+                    &self.password,
+                    &self.passphrase,
+                    &self.secret,
+                    &self.reauth,
+                    &self.cleanup_password,
+                ] {
+                    clear(input, window, cx);
+                }
+            }
+            self.account = account;
+        }
+    }
+
     /// Moves focus to the first field of a new screen that needs input.
     fn state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state(cx);
+        self.forget_secrets(&state, window, cx);
         let ended = self
             .follow_import(&state)
             .or_else(|| self.follow_reset(&state, window, cx));
@@ -1009,6 +1079,10 @@ impl Render for SessionView {
                     .child(self.sign_out_button(cx))
             }
         };
+        let offered = matches!(screen, Screen::Verify | Screen::Mismatch);
+        if let Some(part) = self.cleanup_part(&state, offered, cx) {
+            card = card.child(part);
+        }
         v_flex()
             .size_full()
             .bg(cx.theme().background)

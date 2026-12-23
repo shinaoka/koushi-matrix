@@ -178,6 +178,21 @@ pub struct DraftLease {
 }
 
 impl DraftLease {
+    /// Drops the assistant marker of this target's draft; the text stays.
+    pub fn dismiss_assistant_marker(&self) -> RequestId {
+        let request_id = self.drafts.conn.next_request_id();
+        let command = CoreCommand::App(AppCommand::DismissAssistantDraftMarker {
+            request_id,
+            expected_account: self.account.clone(),
+            target: self.target.clone(),
+        });
+        let commands = self.drafts.commands.clone();
+        self.drafts.runtime.spawn(async move {
+            let _ = commands.command(command).await;
+        });
+        request_id
+    }
+
     fn write_command(
         &self,
         request_id: RequestId,

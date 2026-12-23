@@ -404,6 +404,37 @@ impl MediaCache {
         MediaState::Loading
     }
 
+    /// The file of an attachment that is ready, without fetching or touching
+    /// the order of use.
+    pub fn ready_path(&self, event_id: &str, variant: Variant) -> Option<PathBuf> {
+        self.entries
+            .iter()
+            .find(|e| e.key.0 == event_id && e.key.1 == variant)
+            .and_then(|e| match &e.state {
+                MediaState::Ready(path) => Some(path.clone()),
+                _ => None,
+            })
+    }
+
+    /// Sets what an attachment shows, as if Core had answered; for tests.
+    #[cfg(feature = "local-qa")]
+    pub fn answer(
+        &mut self,
+        event_id: &str,
+        variant: Variant,
+        state: MediaState,
+        cx: &mut Context<Self>,
+    ) {
+        self.entries
+            .retain(|e| !(e.key.0 == event_id && e.key.1 == variant));
+        self.entries.push(Entry {
+            key: (event_id.to_owned(), variant),
+            state,
+            _file: None,
+        });
+        cx.notify();
+    }
+
     /// The first lines of a text attachment, fetching it when the card that
     /// shows them is drawn. `Loading` until the file is there; `Failed` when it
     /// cannot be shown as text.

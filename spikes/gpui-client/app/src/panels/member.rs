@@ -14,10 +14,7 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{
-        AccountCommand, ContactSecurityRequest, CoreCommand, DirectMessageMissingPolicy,
-        RoomCommand,
-    },
+    protocol::{AccountCommand, ContactSecurityRequest, CoreCommand, RoomCommand},
     state::{
         ContactDeviceSignature, ContactDevicesStatus, ContactIdentityVerification,
         ContactSecurityLoadState, ContactSecuritySummary, ContactVerificationDirectChat,
@@ -534,20 +531,19 @@ impl Render for MemberPanel {
         if !me {
             let dm_user = user_id.clone();
             let dm_store = store.clone();
+            let dm_name = name.to_string();
             view = view.child(
                 h_flex().flex_wrap().gap_2().child(
                     Button::new("member-message")
                         .primary()
                         .label(t("people.sendMessage"))
                         .on_click(move |_, _, cx| {
-                            let user_id = dm_user.clone();
-                            dispatch(&dm_store, cx, "start the conversation", |request_id| {
-                                CoreCommand::Room(RoomCommand::StartDirectMessage {
-                                    request_id,
-                                    user_id,
-                                    missing: DirectMessageMissingPolicy::Create,
-                                })
-                            });
+                            crate::direct_message::start(
+                                &dm_store,
+                                dm_user.clone(),
+                                dm_name.clone(),
+                                cx,
+                            );
                         }),
                 ),
             );

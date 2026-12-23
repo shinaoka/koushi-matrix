@@ -6,7 +6,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use koushi_gpui_bridge::protocol::{TimelineItem, TimelineSendState};
+use koushi_gpui_bridge::protocol::{TimelineItem, TimelineItemId, TimelineSendState};
 
 use super::{Env, actions, sender_name};
 use crate::i18n::{t, tf};
@@ -31,6 +31,8 @@ fn pill(label: SharedString, tone: Tone, cx: &App) -> Div {
     div()
         .flex_none()
         .h(px(18.))
+        // Never what makes the line higher: a pill comes and goes.
+        .my(px(-4.))
         .px(px(7.))
         .flex()
         .items_center()
@@ -59,11 +61,17 @@ fn advisory(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyEle
         "people.unverifiedDevices.tooltipBody",
         &[("name", &sender_name(item))],
     );
+    let (store, room_id, user_id, name) = (
+        env.store.clone(),
+        env.room_id(),
+        sender.to_owned(),
+        sender_name(item),
+    );
     Some(
         div()
             .id(SharedString::from(format!("{id}:advisory")))
             .test_support()
-            .role(Role::Image)
+            .role(Role::Button)
             .aria_label(tf(
                 "people.unverifiedDevices.badgeLabel",
                 &[("name", &sender_name(item))],
@@ -73,7 +81,65 @@ fn advisory(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyEle
             .ml(px(-2.))
             .text_color(cx.theme().muted_foreground.opacity(0.75))
             .child(actions::icon("info").size(px(11.)))
+            .cursor_pointer()
             .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            .on_click(move |_, window, cx| {
+                super::advisory::open(
+                    store.clone(),
+                    room_id.clone(),
+                    user_id.clone(),
+                    name.clone(),
+                    window,
+                    cx,
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+/// A click on the sender's name or picture opens their profile.
+pub(crate) fn profile_button(
+    item: &TimelineItem,
+    id: &str,
+    content: impl IntoElement,
+    env: &Env,
+) -> AnyElement {
+    let Some(user_id) = item.sender.clone() else {
+        return content.into_any_element();
+    };
+    let room_id = env.room_id();
+    div()
+        .id(SharedString::from(id.to_owned()))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(tf("people.openProfile", &[("name", &sender_name(item))]))
+        .min_w_0()
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .on_click(move |_, _, cx| super::links::open_profile(&room_id, &user_id, cx))
+        .child(content)
+        .into_any_element()
+}
+
+/// Takes back a message still going out, as high as the pill beside it.
+fn cancel(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyElement> {
+    let (TimelineItemId::Transaction { transaction_id }, Some(TimelineSendState::Sending)) =
+        (&item.id, &item.send_state)
+    else {
+        return None;
+    };
+    let (env, transaction_id) = (env.clone(), transaction_id.clone());
+    let label = t("timeline.cancelSend");
+    Some(
+        div()
+            .id(SharedString::from(format!("{id}:cancel")))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .on_click(move |_, _, cx| super::cancel_send(&env, &transaction_id, cx))
+            .child(pill(label, Tone::Quiet, cx))
             .into_any_element(),
     )
 }
@@ -109,14 +175,17 @@ pub(crate) fn render(
         .items_baseline()
         .min_w_0()
         .when(show_name, |this| {
-            this.child(
+            this.child(profile_button(
+                item,
+                &format!("{id}:name"),
                 div()
                     .min_w_0()
                     .truncate()
                     .text_size(px(size))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(sender_name(item)),
-            )
+                env,
+            ))
             .children(advisory(item, id, env, cx))
         })
         .children(time)
@@ -124,6 +193,7 @@ pub(crate) fn render(
             this.child(pill(t("timeline.editedMessage"), Tone::Quiet, cx))
         })
         .children(state.map(|(label, tone)| pill(t(label), tone, cx)))
+        .children(cancel(item, id, env, cx))
         .when(sent, |this| {
             this.child(
                 div()

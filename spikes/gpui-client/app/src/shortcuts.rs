@@ -88,6 +88,11 @@ commands!(
     Quit,
     CloseWindow,
     OpenSettings,
+    OpenAccountSettings,
+    SignOut,
+    About,
+    ShowHelp,
+    CheckForUpdates,
     ImportElementKeys,
     SearchInRoom,
     FilterRooms,
@@ -601,7 +606,7 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
 }
 
 /// The menu bar. `signed_in` says whether the account on show can take keys.
-pub fn menus(signed_in: bool) -> Vec<Menu> {
+pub fn menus(signed_in: bool, updates: bool) -> Vec<Menu> {
     let command_item = |shortcut: &Shortcut| {
         let Binding::Command(command) = shortcut.binding else {
             unreachable!("only commands are in menus")
@@ -644,8 +649,35 @@ pub fn menus(signed_in: bool) -> Vec<Menu> {
             disabled: !signed_in,
         },
     );
+    // The shipped client's app menu, top to bottom; these have no keys.
+    let plain = |name: &'static str, command: Command, disabled: bool| MenuItem::Action {
+        name: t(name),
+        action: command.action(),
+        os_action: None,
+        checked: false,
+        disabled,
+    };
+    // Settings stand first here; sign-out follows them.
+    app.insert(1, plain("menu.signOut", Command::SignOut, !signed_in));
+    let mut top = vec![plain("menu.aboutKoushi", Command::About, false)];
+    if updates {
+        top.push(plain(
+            "menu.checkForUpdates",
+            Command::CheckForUpdates,
+            false,
+        ));
+    }
+    top.extend([
+        MenuItem::separator(),
+        plain(
+            "menu.accountSettings",
+            Command::OpenAccountSettings,
+            !signed_in,
+        ),
+    ]);
+    top.extend(app);
     vec![
-        Menu::new(crate::NAME).items(app),
+        Menu::new(crate::NAME).items(top),
         Menu::new(t("menu.file")).items([MenuItem::Action {
             name: t("menu.closeWindow"),
             action: Command::CloseWindow.action(),
@@ -669,6 +701,7 @@ pub fn menus(signed_in: bool) -> Vec<Menu> {
         Menu::new(t("menu.view")).items(area(MenuArea::View)),
         // The shipping client has no Window menu; it holds the room steps.
         Menu::new("Window").items(area(MenuArea::Window)),
+        Menu::new(t("menu.help")).items([plain("menu.koushiHelp", Command::ShowHelp, false)]),
     ]
 }
 
@@ -708,7 +741,7 @@ fn dispatch(cx: &mut App, command: Command) {
 
 /// Builds the menu bar again, for when the language or the session changes.
 pub fn refresh_menus(signed_in: bool, cx: &mut App) {
-    cx.set_menus(menus(signed_in));
+    cx.set_menus(menus(signed_in, crate::updates::center(cx).is_some()));
     crate::resident::relabel(cx);
 }
 
@@ -718,7 +751,7 @@ pub fn init(cx: &mut App) {
     let bindings = key_bindings(cx);
     cx.bind_keys(bindings);
     register_handlers(cx);
-    cx.set_menus(menus(false));
+    cx.set_menus(menus(false, false));
 }
 
 /// The key caps of a shown binding such as `Cmd+Shift+L`; the key can be `+`.
@@ -832,7 +865,7 @@ mod tests {
     #[core::prelude::v1::test]
     fn the_key_import_stands_before_quit_and_needs_a_session() {
         for signed_in in [true, false] {
-            let app = menus(signed_in).swap_remove(0);
+            let app = menus(signed_in, true).swap_remove(0);
             let items: Vec<_> = app
                 .items
                 .iter()
@@ -847,6 +880,36 @@ mod tests {
             assert_eq!(*import, (t("action.importElementKeys"), !signed_in));
             assert_eq!(quit.0, t("menu.quit"));
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn the_app_menu_leads_with_about_and_keeps_the_account_entries_for_a_session() {
+        let entries = |signed_in: bool, updates: bool| -> Vec<(String, bool)> {
+            menus(signed_in, updates)
+                .swap_remove(0)
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    MenuItem::Action { name, disabled, .. } => Some((name.to_string(), *disabled)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let out = entries(false, true);
+        assert_eq!(out[0], (t("menu.aboutKoushi").to_string(), false));
+        assert_eq!(out[1], (t("menu.checkForUpdates").to_string(), false));
+        for name in ["menu.accountSettings", "menu.signOut"] {
+            assert!(out.contains(&(t(name).to_string(), true)), "{name}");
+            assert!(entries(true, true).contains(&(t(name).to_string(), false)));
+        }
+        // Without an update channel there is nothing to check.
+        assert!(
+            !entries(true, false)
+                .iter()
+                .any(|(name, _)| *name == t("menu.checkForUpdates"))
+        );
+        let help = menus(true, true).pop().unwrap();
+        assert_eq!(help.name, t("menu.help"));
     }
 
     #[core::prelude::v1::test]

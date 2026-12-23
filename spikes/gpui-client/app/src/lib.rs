@@ -17,6 +17,7 @@ compile_error!("a build for checks must never open real accounts");
 #[cfg(feature = "official")]
 const _: () = assert!(!matches!(env!("CARGO_PKG_VERSION").as_bytes(), b"0.0.0"));
 
+pub mod about;
 pub mod access;
 pub mod accounts;
 pub mod app;
@@ -26,6 +27,7 @@ pub mod composer;
 pub mod data_dir;
 pub mod date_jump;
 pub mod diagnostics;
+pub mod direct_message;
 pub mod emoji_picker;
 pub mod explore;
 pub mod failure;
@@ -37,6 +39,7 @@ pub mod invites_view;
 pub mod key_question;
 #[cfg(any(test, not(feature = "local-qa")))]
 pub mod keychain;
+pub mod layout;
 pub mod math;
 pub mod media;
 pub mod notifications;
@@ -47,6 +50,7 @@ pub mod picture;
 pub mod predecessor;
 pub mod preview;
 pub mod rail;
+pub mod rail_overflow;
 pub mod recovery_key;
 pub mod resident;
 pub mod room_dialogs;

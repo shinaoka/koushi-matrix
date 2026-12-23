@@ -4,7 +4,10 @@
 
 use gpui_kit::{
     component::{
-        Disableable as _, Sizable as _, WindowExt as _, button::Button, h_flex, input::InputState,
+        Disableable as _, Sizable as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::InputState,
         v_flex,
     },
     prelude::FluentBuilder as _,
@@ -13,7 +16,10 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     migration::{MigrationSources, Staged},
     protocol::{AccountCommand, CoreCommand},
-    state::{AuthSecret, KeyBackupStatus, RecoveryRequest, RoomKeyImportState, SessionState},
+    state::{
+        AuthSecret, KeyBackupStatus, RecoveryRequest, RoomKeyImportState, SecureBackupGateState,
+        SessionState,
+    },
 };
 
 use super::ui;
@@ -21,6 +27,8 @@ use crate::{
     i18n::{t, tf},
     store::Store,
 };
+
+const ELEMENT_WEB_SECURITY_URL: &str = "https://app.element.io/#/settings/security";
 
 /// The routes in a dialog of their own, for a signed-in account.
 pub fn open(store: Entity<Store>, window: &mut Window, cx: &mut App) {
@@ -167,6 +175,95 @@ impl MigrationSection {
             .ok();
         })
         .detach();
+    }
+
+    /// Asks another session of this account to verify this one.
+    fn verify_with_device(&mut self, cx: &mut Context<Self>) {
+        ui::send(&self.store, cx, t("trust.verification"), |request_id| {
+            CoreCommand::Account(AccountCommand::StartOwnUserSas {
+                request_id,
+                flow_id: request_id.sequence,
+            })
+        });
+    }
+
+    /// The setup form is on the Encryption page: go there.
+    fn create_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.titled {
+            crate::ui::close_dialog(window, cx);
+        }
+        super::SettingsDialog::open_page(self.store.clone(), super::Page::Encryption, window, cx);
+    }
+
+    fn verify_route(&self, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .gap_2()
+            .child(route(t("settings.migrateVerifyTitle")))
+            .child(crate::ui::muted(t("settings.migrateVerifyCopy"), cx))
+            .child(
+                h_flex().child(
+                    Button::new("migrate-verify-device")
+                        .outline()
+                        .small()
+                        .label(t("settings.migrateVerifyAction"))
+                        .on_click(cx.listener(|this, _, _, cx| this.verify_with_device(cx))),
+                ),
+            )
+            .child(crate::ui::muted(t("settings.migrateVerifyFallback"), cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("migrate-go-key-file")
+                            .ghost()
+                            .small()
+                            .label(t("settings.migrateVerifyFallbackKeyFile"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.passphrase
+                                    .update(cx, |input, cx| input.focus(window, cx));
+                            })),
+                    )
+                    .child(
+                        Button::new("migrate-go-recovery")
+                            .ghost()
+                            .small()
+                            .label(t("settings.migrateVerifyFallbackRecovery"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.secret.update(cx, |input, cx| input.focus(window, cx));
+                            })),
+                    ),
+            )
+    }
+
+    fn nothing_route(&self, offer_backup: bool, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .gap_2()
+            .child(route(t("settings.migrateNothingTitle")))
+            .child(crate::ui::muted(t("settings.migrateNothingCopy"), cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .when(offer_backup, |row| {
+                        row.child(
+                            Button::new("migrate-create-backup")
+                                .primary()
+                                .small()
+                                .label(t("settings.migrateNothingAction"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_backup(window, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("migrate-element-web")
+                            .outline()
+                            .small()
+                            .label(t("settings.migrateNothingElementWeb"))
+                            .on_click(|_, _, cx| cx.open_url(ELEMENT_WEB_SECURITY_URL)),
+                    ),
+            )
     }
 
     fn element_route(&self, running: bool, cx: &mut Context<Self>) -> Div {
@@ -362,6 +459,12 @@ impl Render for MigrationSection {
             .when_some(element, |this, running| {
                 this.child(self.element_route(running, cx))
             })
+            .child(self.verify_route(cx))
+            // On the Encryption page the setup form is right there.
+            .child(self.nothing_route(
+                !self.titled && state.secure_backup_gate != SecureBackupGateState::Ready,
+                cx,
+            ))
             .when_some(self.sources.as_ref(), |this, sources| {
                 this.child(crate::ui::muted(found(sources), cx))
             })

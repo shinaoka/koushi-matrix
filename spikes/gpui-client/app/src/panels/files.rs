@@ -27,6 +27,7 @@ use super::ui::jump;
 use crate::ui::{list_row, note, problem};
 use crate::{
     i18n::t,
+    image_viewer,
     media::{MediaCache, MediaState, SaveState, Variant},
     pdf, pdf_viewer,
     row::file_text::is_pdf,
@@ -193,6 +194,7 @@ impl FilesPanel {
         .collect::<Vec<_>>()
         .join(" · ");
         let save = self.media.read(cx).save_state(&item.event_id);
+        let media_for_open = self.media.clone();
         let (store, room, event) = (
             self.store.clone(),
             item.room_id.clone(),
@@ -202,6 +204,19 @@ impl FilesPanel {
             && is_pdf(&item.filename, item.mimetype.as_deref())
             && item.size.is_none_or(|size| size <= pdf::MAX_BYTES))
         .then(|| (self.media.clone(), item.filename.clone()));
+        let viewed =
+            matches!(item.kind, AttachmentKind::Image | AttachmentKind::Sticker).then(|| {
+                image_viewer::Picture {
+                    event_id: item.event_id.clone(),
+                    filename: item.filename.clone(),
+                    size: item.size,
+                    dimensions: item
+                        .width
+                        .zip(item.height)
+                        .map(|(w, h)| (w.into(), h.into())),
+                    encrypted: item.encrypted,
+                }
+            });
         let (media, save_room, save_event, name) = (
             self.media.clone(),
             item.room_id.clone(),
@@ -229,6 +244,17 @@ impl FilesPanel {
                     room.clone(),
                     event.clone(),
                     name.clone(),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            if let Some(viewed) = &viewed {
+                image_viewer::open(
+                    store.clone(),
+                    media_for_open.clone(),
+                    room.clone(),
+                    viewed.clone(),
                     window,
                     cx,
                 );

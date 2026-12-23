@@ -4,9 +4,12 @@
 use std::{collections::HashMap, ops::Range};
 
 use koushi_protocol::{
-    PaginationDirection, PaginationState, TimelineDiff, TimelineEvent, TimelineGeneration,
-    TimelineItem, TimelineItemId, TimelineKey, TimelineNavigationSnapshot,
+    PaginationDirection, PaginationState, RequestId, TimelineDiff, TimelineEvent,
+    TimelineGapPosition, TimelineGeneration, TimelineItem, TimelineItemId, TimelineKey,
+    TimelineNavigationSnapshot,
+    view::{ReceiptSourceRef, TimelineViewSource},
 };
+use koushi_state::MediaTransferProgress;
 
 /// A change the renderer's list has to mirror, in order.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -31,7 +34,15 @@ pub struct TimelineModel {
     pub navigation: Option<TimelineNavigationSnapshot>,
     /// A diff did not fit the list: the caller must ask Core for a replay.
     pub needs_replay: bool,
+    /// Where Core says history is missing, as the index of the row below it.
+    pub gaps: Vec<TimelineGapPosition>,
+    /// How far each pending media message has been uploaded, by transaction.
+    pub upload_progress: HashMap<String, MediaTransferProgress>,
     generation: Option<TimelineGeneration>,
+    /// The projection Core names a reader list by. A replay may leave it out,
+    /// so the last one stays.
+    projection: Option<RequestId>,
+    gap_generation: u64,
 }
 
 impl TimelineModel {
@@ -44,8 +55,25 @@ impl TimelineModel {
             forward: PaginationState::Idle,
             navigation: None,
             needs_replay: false,
+            gaps: Vec::new(),
+            upload_progress: HashMap::new(),
             generation: None,
+            projection: None,
+            gap_generation: 0,
         }
+    }
+
+    /// What Core needs to list who has read up to `event_id`; `None` until the
+    /// timeline has delivered its projection.
+    pub fn receipt_source(&self, event_id: &str) -> Option<ReceiptSourceRef> {
+        Some(ReceiptSourceRef {
+            timeline: TimelineViewSource {
+                key: self.key.clone(),
+                projection_request_id: self.projection?,
+                generation: self.generation?,
+            },
+            event_id: event_id.to_owned(),
+        })
     }
 
     /// Applies an event for this timeline; events for other keys are ignored.
@@ -53,12 +81,17 @@ impl TimelineModel {
         match event {
             TimelineEvent::InitialItems {
                 key,
+                request_id,
                 generation,
                 items,
                 ..
             } if *key == self.key => {
                 self.generation = Some(*generation);
+                self.projection = request_id.or(self.projection);
                 self.needs_replay = false;
+                // Positions index the rows of the list that is replaced here.
+                self.gaps.clear();
+                self.gap_generation = 0;
                 let first = !std::mem::replace(&mut self.loaded, true);
                 let old = std::mem::replace(&mut self.items, items.clone());
                 if first {
@@ -93,6 +126,56 @@ impl TimelineModel {
                 self.navigation = Some((**snapshot).clone());
                 Vec::new()
             }
+            TimelineEvent::GapPositionsUpdated {
+                key,
+                generation,
+                positions,
+                ..
+            } if *key == self.key && *generation >= self.gap_generation => {
+                self.gap_generation = *generation;
+                // A gap is drawn inside the row below it, so that row's height
+                // changes when a gap comes or goes.
+                let rows = |gaps: &[TimelineGapPosition]| -> Vec<usize> {
+                    gaps.iter().map(|gap| gap.before_item_index).collect()
+                };
+                let (old, new) = (rows(&self.gaps), rows(positions));
+                self.gaps.clone_from(positions);
+                let last = self.items.len().saturating_sub(1);
+                let mut changed: Vec<usize> = old
+                    .iter()
+                    .filter(|ix| !new.contains(ix))
+                    .chain(new.iter().filter(|ix| !old.contains(ix)))
+                    .map(|ix| (*ix).min(last))
+                    .collect();
+                changed.sort_unstable();
+                changed.dedup();
+                changed
+                    .into_iter()
+                    .filter(|ix| *ix < self.items.len())
+                    .map(|ix| ListOp::Remeasure(ix..ix + 1))
+                    .collect()
+            }
+            TimelineEvent::MediaUploadProgress {
+                key,
+                transaction_id,
+                progress,
+                ..
+            } if *key == self.key => {
+                let first = self
+                    .upload_progress
+                    .insert(transaction_id.clone(), *progress)
+                    .is_none();
+                // The progress line appears with the first report.
+                self.remeasure_transaction(transaction_id, first)
+            }
+            TimelineEvent::SendCompleted {
+                key,
+                transaction_id,
+                ..
+            } if *key == self.key => {
+                let had = self.upload_progress.remove(transaction_id).is_some();
+                self.remeasure_transaction(transaction_id, had)
+            }
             TimelineEvent::ResyncRequired { key, .. } if *key == self.key => {
                 self.needs_replay = true;
                 Vec::new()
@@ -126,6 +209,20 @@ impl TimelineModel {
             .as_ref()
             .and_then(|navigation| navigation.display_window.as_ref())
             .is_none_or(|window| window.reaches_live_end)
+    }
+
+    fn remeasure_transaction(&self, transaction_id: &str, needed: bool) -> Vec<ListOp> {
+        let row = needed
+            .then(|| {
+                self.items.iter().position(|item| {
+                    matches!(&item.id, TimelineItemId::Transaction { transaction_id: id }
+                        if id == transaction_id)
+                })
+            })
+            .flatten();
+        row.map(|ix| ListOp::Remeasure(ix..ix + 1))
+            .into_iter()
+            .collect()
     }
 
     pub fn position(&self, event_id: &str) -> Option<usize> {
@@ -281,5 +378,92 @@ mod tests {
         let mut new = old.clone();
         new[1].is_edited = true;
         assert_eq!(reconcile(&old, &new), [ListOp::Remeasure(1..2)]);
+    }
+
+    fn model(ids: &[u32]) -> TimelineModel {
+        let key: TimelineKey = serde_json::from_value(serde_json::json!({
+            "account_key": "@member1:example.invalid",
+            "kind": {"Room": {"room_id": "!room:example.invalid"}},
+        }))
+        .unwrap();
+        let mut model = TimelineModel::new(key);
+        model.items = rows(ids);
+        model
+    }
+
+    fn gaps_event(key: &TimelineKey, generation: u64, at: &[usize]) -> TimelineEvent {
+        let positions: Vec<_> = at
+            .iter()
+            .enumerate()
+            .map(|(ordinal, ix)| {
+                serde_json::json!({
+                    "id": {"topology_revision": "1", "ordinal": ordinal},
+                    "before_item_index": ix,
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({"GapPositionsUpdated": {
+            "key": key, "actor_generation": 1, "generation": generation,
+            "positions": positions,
+        }}))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_gap_measures_the_row_below_it_and_stale_positions_are_ignored() {
+        let mut model = model(&[1, 2, 3]);
+        let ops = {
+            let event = gaps_event(&model.key.clone(), 2, &[1]);
+            model.apply(&event)
+        };
+        assert_eq!(ops, [ListOp::Remeasure(1..2)]);
+        assert_eq!(model.gaps.len(), 1);
+        // An older generation changes nothing.
+        assert!(
+            {
+                let event = gaps_event(&model.key.clone(), 1, &[]);
+                model.apply(&event)
+            }
+            .is_empty()
+        );
+        assert_eq!(model.gaps.len(), 1);
+        // Repaired: the row measures again without it.
+        let ops = {
+            let event = gaps_event(&model.key.clone(), 3, &[]);
+            model.apply(&event)
+        };
+        assert_eq!(ops, [ListOp::Remeasure(1..2)]);
+        assert!(model.gaps.is_empty());
+    }
+
+    #[test]
+    fn upload_progress_is_kept_per_transaction_and_ends_with_the_send() {
+        let mut model = model(&[]);
+        model.items = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": TimelineItemId::Transaction { transaction_id: "txn-1".into() },
+                "sender": null, "body": null, "timestamp_ms": null, "in_reply_to_event_id": null,
+            }))
+            .unwrap(),
+        ];
+        let key = model.key.clone();
+        let progress = |current: u64| -> TimelineEvent {
+            serde_json::from_value(serde_json::json!({"MediaUploadProgress": {
+                "request_id": null, "key": key, "transaction_id": "txn-1", "index": 0,
+                "progress": {"current": current, "total": 100}, "source": null,
+            }}))
+            .unwrap()
+        };
+        // The line appears with the first report; later ones only repaint.
+        assert_eq!(model.apply(&progress(10)), [ListOp::Remeasure(0..1)]);
+        assert!(model.apply(&progress(50)).is_empty());
+        assert_eq!(model.upload_progress["txn-1"].current, 50);
+        let done: TimelineEvent = serde_json::from_value(serde_json::json!({"SendCompleted": {
+            "request_id": {"connection_id": 1, "sequence": 1}, "key": key,
+            "transaction_id": "txn-1", "event_id": "$event:example.invalid",
+        }}))
+        .unwrap();
+        assert_eq!(model.apply(&done), [ListOp::Remeasure(0..1)]);
+        assert!(model.upload_progress.is_empty());
     }
 }

@@ -10,8 +10,8 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, SearchCommand},
     state::{
-        SearchCrawlerFailureKind, SearchCrawlerRoomState, SearchCrawlerSettings,
-        SearchCrawlerSpeed, SettingsPatch,
+        SearchCrawlerFailureKind, SearchCrawlerLastActiveStatus, SearchCrawlerRoomState,
+        SearchCrawlerSettings, SearchCrawlerSpeed, SearchCrawlerState, SettingsPatch,
     },
 };
 
@@ -92,19 +92,65 @@ fn state_text(state: &SearchCrawlerRoomState) -> SharedString {
     }
 }
 
+/// "just now", "5 min ago", "3 hr ago", "2 d ago".
+fn age_text(elapsed_ms: u64) -> SharedString {
+    let minutes = elapsed_ms / 60_000;
+    let count = |id: &str, n: u64| tf(id, &[("count", &n.to_string())]);
+    match minutes {
+        0 => t("settings.searchHistoryActivityJustNow"),
+        1..60 => count("settings.searchHistoryActivityMinutesAgo", minutes),
+        60..1440 => count("settings.searchHistoryActivityHoursAgo", minutes / 60),
+        _ => count("settings.searchHistoryActivityDaysAgo", minutes / 1440),
+    }
+}
+
+/// The room the crawler last finished, or `None` while it has not finished one.
+fn last_indexed_line(
+    crawler: &SearchCrawlerState,
+    label_of: impl Fn(&str) -> Option<String>,
+    now_ms: u64,
+) -> Option<SharedString> {
+    let last = crawler
+        .last_active
+        .as_ref()
+        .filter(|last| last.status == SearchCrawlerLastActiveStatus::Completed)?;
+    let room = label_of(&last.room_id)
+        .unwrap_or_else(|| t("settings.searchHistoryRoomUnknown").to_string());
+    Some(tf(
+        "settings.searchHistoryActivityLastIndexed",
+        &[
+            ("room", &room),
+            ("age", &age_text(now_ms.saturating_sub(last.updated_at_ms))),
+        ],
+    ))
+}
+
 pub struct SearchPage {
     store: Entity<Store>,
     scope: Scope,
     _observe: Subscription,
+    /// Repaints the ages, which move on without a state change.
+    _clock: Task<()>,
 }
 
 impl SearchPage {
     pub fn new(store: Entity<Store>, scope: Scope, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
+        let clock = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             store,
             scope,
             _observe: observe,
+            _clock: clock,
         }
     }
 
@@ -191,6 +237,24 @@ impl Render for SearchPage {
             ],
         );
         let paused = settings.speed == SearchCrawlerSpeed::Paused;
+        let room_label = |room_id: &str| {
+            state
+                .rooms
+                .iter()
+                .find(|r| r.room_id == room_id)
+                .map(|r| r.display_label.clone())
+        };
+        let last_indexed = last_indexed_line(
+            &state.search_crawler,
+            room_label,
+            crate::composer::schedule::now_ms(),
+        );
+        // Paused work only waits; a running room does not.
+        let busy = state.search_crawler.rooms.values().any(|room| match room {
+            SearchCrawlerRoomState::Running { .. } => !paused,
+            SearchCrawlerRoomState::Queued => true,
+            _ => false,
+        });
         let speed = SPEEDS.iter().position(|(s, _)| *s == settings.speed);
         let this = cx.entity();
         let toggle = |id: &'static str,
@@ -285,7 +349,10 @@ impl Render for SearchPage {
                         t("settings.searchHistoryBudgetDescription"),
                         cx,
                     ))
-                    .child(crate::ui::muted(summary_text, cx)),
+                    .child(crate::ui::muted(summary_text, cx))
+                    .when_some(last_indexed.clone(), |this, line| {
+                        this.child(crate::ui::muted(line, cx))
+                    }),
             );
         } else {
             let progress = tf(
@@ -321,6 +388,13 @@ impl Render for SearchPage {
                         .gap_2()
                         .child(crate::ui::muted(progress, cx))
                         .child(crate::ui::muted(summary_text, cx))
+                        .when(!busy, |this| {
+                            this.child(crate::ui::muted(
+                                last_indexed
+                                    .unwrap_or_else(|| t("settings.searchHistoryActivityIdle")),
+                                cx,
+                            ))
+                        })
                         .child(crate::ui::muted(
                             t("settings.searchHistoryActivityHint"),
                             cx,
@@ -419,6 +493,45 @@ mod tests {
                 failed: 0
             }
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn ages_step_from_minutes_to_days() {
+        assert_eq!(age_text(59_999), t("settings.searchHistoryActivityJustNow"));
+        assert_eq!(
+            age_text(60_000),
+            tf(
+                "settings.searchHistoryActivityMinutesAgo",
+                &[("count", "1")]
+            )
+        );
+        assert_eq!(
+            age_text(3_600_000),
+            tf("settings.searchHistoryActivityHoursAgo", &[("count", "1")])
+        );
+        assert_eq!(
+            age_text(48 * 3_600_000),
+            tf("settings.searchHistoryActivityDaysAgo", &[("count", "2")])
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn only_a_finished_room_is_reported_as_last_indexed() {
+        use koushi_gpui_bridge::state::SearchCrawlerLastActive;
+        let mut crawler = SearchCrawlerState::default();
+        assert!(last_indexed_line(&crawler, |_| None, 0).is_none());
+        let last = |status| SearchCrawlerLastActive {
+            room_id: "!r:example.invalid".into(),
+            updated_at_ms: 0,
+            status,
+            processed: 1,
+            indexed: 1,
+        };
+        crawler.last_active = Some(last(SearchCrawlerLastActiveStatus::Running));
+        assert!(last_indexed_line(&crawler, |_| None, 0).is_none());
+        crawler.last_active = Some(last(SearchCrawlerLastActiveStatus::Completed));
+        let line = last_indexed_line(&crawler, |_| Some("Room 1".into()), 0).unwrap();
+        assert!(line.contains("Room 1"));
     }
 
     #[core::prelude::v1::test]
