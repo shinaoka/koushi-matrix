@@ -39,6 +39,8 @@ fn pages(count: usize) -> Vec<u8> {
 
 fn store(cx: &mut TestAppContext, tag: &str) -> Entity<Store> {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-{tag}-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     drop(rx);

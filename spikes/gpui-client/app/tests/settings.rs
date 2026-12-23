@@ -37,6 +37,8 @@ fn open<'a>(
     page: Page,
 ) -> (Entity<Store>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir =
         std::env::temp_dir().join(format!("koushi-gpui-settings-{tag}-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();

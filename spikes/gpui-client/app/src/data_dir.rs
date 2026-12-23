@@ -117,7 +117,13 @@ mod tests {
         std::fs::create_dir_all(&tauri).unwrap();
         assert_eq!(refused(tauri.join("inside")), Refusal::TauriData);
         let around = base.join("own").join("..").join(TAURI);
-        assert_eq!(refused(around.clone()), Refusal::Unusable);
+        // Windows takes `own/..` away without looking for `own`.
+        let unresolved = if cfg!(windows) {
+            Refusal::TauriData
+        } else {
+            Refusal::Unusable
+        };
+        assert_eq!(refused(around.clone()), unresolved);
         std::fs::create_dir_all(base.join("own")).unwrap();
         assert_eq!(refused(around), Refusal::TauriData);
         #[cfg(unix)]

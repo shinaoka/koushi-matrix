@@ -46,6 +46,8 @@ fn row(index: usize, unread: bool, highlight: bool) -> serde_json::Value {
 #[gpui::test]
 fn activity_rows_fill_the_pane(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-activity-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     drop(rx);
@@ -112,6 +114,8 @@ fn a_scheduled_message_is_edited_with_its_mention(cx: &mut TestAppContext) {
     };
     use koushi_gpui_client::{composer::field, panels::scheduled::ScheduledPanel};
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-sched-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     drop(rx);

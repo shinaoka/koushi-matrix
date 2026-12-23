@@ -46,6 +46,8 @@ fn room(index: usize, name: &str, dm: bool) -> RoomSummary {
 #[gpui::test]
 fn every_row_fills_the_column(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-sidebar-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     drop(rx);
@@ -93,6 +95,8 @@ fn every_row_fills_the_column(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_unfolded_section_folds_from_its_header(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-fold-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir).unwrap();
     drop(rx);

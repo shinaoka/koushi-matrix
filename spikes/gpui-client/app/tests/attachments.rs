@@ -52,6 +52,8 @@ fn open<'a>(
     scratch: &Scratch,
 ) -> (Entity<Composer>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let (bridge, rx) = Bridge::start(scratch.0.join("data")).unwrap();
     drop(rx);
     let store = cx.new(|cx| Store::new(bridge, futures::stream::pending(), cx));
@@ -281,6 +283,8 @@ fn settle(vcx: &mut VisualTestContext) {
 fn staged_files_open_a_dialog_that_fills_the_window(cx: &mut TestAppContext) {
     let scratch = Scratch::new("attach-dialog");
     cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
     let (bridge, rx) = Bridge::start(scratch.0.join("data")).unwrap();
     drop(rx);
     let (tx, msgs) = futures::channel::mpsc::unbounded();
