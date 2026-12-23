@@ -14,7 +14,6 @@ Not in it yet, compared with the stable release:
 
 - playing audio and video inside the window (they open in another app)
 - the GIF picker
-- searching attachments
 - spell checking
 - changing the homeserver from the screen shown when an account is locked out
 
