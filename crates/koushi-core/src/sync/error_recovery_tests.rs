@@ -33,8 +33,8 @@ enum SyncFault {
     /// Every sliding-sync request gets `401 M_UNKNOWN_TOKEN`.
     Unauthorized { soft_logout: bool },
     /// Drop sliding-sync connections (transport failure → SDK offline
-    /// mode). The SDK's `/versions` reachability check then succeeds and
-    /// switches the fault to `Unauthorized`, so the resumed sync gets 401.
+    /// mode). Once the test observes Offline, the SDK's `/versions` check
+    /// succeeds and switches the fault to `Unauthorized`.
     OfflineThenUnauthorized,
     /// Drop sliding-sync connections until the SDK's `/versions` check, then
     /// heal (ordinary offline recovery).
@@ -53,6 +53,7 @@ enum WhoamiFault {
 
 struct FixtureState {
     sync_fault: SyncFault,
+    offline_observed: bool,
     whoami: WhoamiFault,
     /// After a successful `whoami`, heal sliding sync (new epoch).
     heal_on_whoami: bool,
@@ -77,6 +78,7 @@ impl Fixture {
         let shared = Arc::new((
             Mutex::new(FixtureState {
                 sync_fault: SyncFault::None,
+                offline_observed: false,
                 whoami: WhoamiFault::Ok,
                 heal_on_whoami: false,
                 hold_encryption: false,
@@ -168,6 +170,16 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
     if text.starts_with("GET /_matrix/client/versions ") {
         {
             let mut state = lock.lock().unwrap();
+            // Keep the SDK offline until the test has seen the projected status.
+            while !state.closed
+                && state.sync_fault == SyncFault::OfflineThenUnauthorized
+                && !state.offline_observed
+            {
+                state = condvar.wait(state).unwrap();
+            }
+            if state.closed {
+                return;
+            }
             if state.sync_fault == SyncFault::OfflineThenUnauthorized {
                 state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
                 condvar.notify_all();
@@ -663,16 +675,15 @@ async fn offline_then_unknown_token_is_not_swallowed() {
         state.sync_fault = SyncFault::OfflineThenUnauthorized;
         state.whoami = WhoamiFault::Unauthorized { soft_logout: false };
     });
-    let seen = harness
-        .wait_status("offline then unknown token", is_auth_failure)
+    harness
+        .wait_status("before releasing the reachability probe", |status| {
+            matches!(status, SyncLifecycleStatus::Reconnecting { reason } if reason == "network_offline")
+        })
         .await;
-    assert!(
-        seen.iter().any(|status| matches!(
-            status,
-            SyncLifecycleStatus::Reconnecting { reason } if reason == "network_offline"
-        )),
-        "offline mode projects Reconnecting(network_offline) first: {seen:?}"
-    );
+    harness.fixture.update(|state| state.offline_observed = true);
+    harness
+        .wait_status("unknown token after offline", is_auth_failure)
+        .await;
     assert!(!harness.credentials_rejected().await);
     harness.shutdown().await;
 }
