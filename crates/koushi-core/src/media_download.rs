@@ -174,6 +174,28 @@ fn is_local_uri(source: &MediaSource) -> bool {
         .is_ok_and(|server_name| server_name == LOCAL_MXC_SERVER_NAME)
 }
 
+/// Clone `homeserver`, strip any query or fragment, and append Matrix endpoint
+/// path `segments` onto its configured base path.
+///
+/// Matches `ruma`'s trailing-slash handling: both `https://example.org/matrix`
+/// and `https://example.org/matrix/` join to `https://example.org/matrix/...`,
+/// while unprefixed `https://example.org` and `https://example.org/` join to
+/// `https://example.org/...`.
+pub(crate) fn join_homeserver_path<'a>(
+    homeserver: &url::Url,
+    segments: impl IntoIterator<Item = &'a str>,
+) -> Option<url::Url> {
+    let mut url = homeserver.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    {
+        let mut path_segments = url.path_segments_mut().ok()?;
+        path_segments.pop_if_empty();
+        path_segments.extend(segments);
+    }
+    Some(url)
+}
+
 fn build_media_request_url(
     homeserver: &url::Url,
     use_auth: bool,
@@ -187,25 +209,23 @@ fn build_media_request_url(
         },
     };
     let (server_name, media_id) = uri.parts().ok()?;
-    let mut url = homeserver.clone();
-    url.set_query(None);
-    url.set_fragment(None);
-    {
-        let mut segments = url.path_segments_mut().ok()?;
-        segments.clear();
-        if use_auth {
-            segments.extend(["_matrix", "client", "v1", "media"]);
-        } else {
-            segments.extend(["_matrix", "media", "v3"]);
-        }
-        segments.push(if thumbnail.is_some() {
-            "thumbnail"
-        } else {
-            "download"
-        });
-        segments.push(server_name.as_str());
-        segments.push(media_id);
-    }
+    let prefix: &[&str] = if use_auth {
+        &["_matrix", "client", "v1", "media"]
+    } else {
+        &["_matrix", "media", "v3"]
+    };
+    let kind = if thumbnail.is_some() {
+        "thumbnail"
+    } else {
+        "download"
+    };
+    let mut url = join_homeserver_path(
+        homeserver,
+        prefix
+            .iter()
+            .copied()
+            .chain([kind, server_name.as_str(), media_id]),
+    )?;
     if let Some(settings) = thumbnail {
         let width = settings.width.to_string();
         let height = settings.height.to_string();
@@ -608,5 +628,119 @@ pub(crate) async fn download_bounded_media_to_staged_file(
     match executor::timeout(timeout, fut).await {
         Ok(result) => result,
         Err(_) => Err(MediaDownloadError::Timeout),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
+    use matrix_sdk::ruma::events::room::MediaSource;
+    use matrix_sdk::ruma::{OwnedMxcUri, UInt};
+
+    use super::build_media_request_url;
+
+    fn file_request() -> MediaRequestParameters {
+        MediaRequestParameters {
+            source: MediaSource::Plain(OwnedMxcUri::from("mxc://media.example.org/abc123")),
+            format: MediaFormat::File,
+        }
+    }
+
+    fn thumbnail_request() -> MediaRequestParameters {
+        MediaRequestParameters {
+            source: MediaSource::Plain(OwnedMxcUri::from("mxc://media.example.org/abc123")),
+            format: MediaFormat::Thumbnail(MediaThumbnailSettings::new(
+                UInt::from(320u32),
+                UInt::from(240u32),
+            )),
+        }
+    }
+
+    #[test]
+    fn build_media_request_url_preserves_homeserver_path_prefix() {
+        let file_req = file_request();
+        let thumb_req = thumbnail_request();
+
+        for base in [
+            "https://example.org/matrix",
+            "https://example.org/matrix/",
+            "https://example.org/matrix/?stale=1#frag",
+        ] {
+            let homeserver = url::Url::parse(base).expect("valid base url");
+
+            let authed_file =
+                build_media_request_url(&homeserver, true, &file_req).expect("authed file url");
+            assert_eq!(
+                authed_file.as_str(),
+                "https://example.org/matrix/_matrix/client/v1/media/download/media.example.org/abc123"
+            );
+
+            let legacy_file =
+                build_media_request_url(&homeserver, false, &file_req).expect("legacy file url");
+            assert_eq!(
+                legacy_file.as_str(),
+                "https://example.org/matrix/_matrix/media/v3/download/media.example.org/abc123"
+            );
+
+            let authed_thumb = build_media_request_url(&homeserver, true, &thumb_req)
+                .expect("authed thumbnail url");
+            assert_eq!(
+                authed_thumb.as_str(),
+                "https://example.org/matrix/_matrix/client/v1/media/thumbnail/media.example.org/abc123?method=scale&width=320&height=240&animated=false"
+            );
+
+            let legacy_thumb = build_media_request_url(&homeserver, false, &thumb_req)
+                .expect("legacy thumbnail url");
+            assert_eq!(
+                legacy_thumb.as_str(),
+                "https://example.org/matrix/_matrix/media/v3/thumbnail/media.example.org/abc123?method=scale&width=320&height=240&animated=false"
+            );
+        }
+
+        let nested = url::Url::parse("https://example.org/sub/matrix/").expect("valid nested url");
+        let nested_file =
+            build_media_request_url(&nested, true, &file_req).expect("nested file url");
+        assert_eq!(
+            nested_file.as_str(),
+            "https://example.org/sub/matrix/_matrix/client/v1/media/download/media.example.org/abc123"
+        );
+    }
+
+    #[test]
+    fn build_media_request_url_keeps_unprefixed_homeserver_urls_unchanged() {
+        let file_req = file_request();
+        let thumb_req = thumbnail_request();
+
+        for base in ["https://example.org", "https://example.org/"] {
+            let homeserver = url::Url::parse(base).expect("valid base url");
+
+            let authed_file =
+                build_media_request_url(&homeserver, true, &file_req).expect("authed file url");
+            assert_eq!(
+                authed_file.as_str(),
+                "https://example.org/_matrix/client/v1/media/download/media.example.org/abc123"
+            );
+
+            let legacy_file =
+                build_media_request_url(&homeserver, false, &file_req).expect("legacy file url");
+            assert_eq!(
+                legacy_file.as_str(),
+                "https://example.org/_matrix/media/v3/download/media.example.org/abc123"
+            );
+
+            let authed_thumb = build_media_request_url(&homeserver, true, &thumb_req)
+                .expect("authed thumbnail url");
+            assert_eq!(
+                authed_thumb.as_str(),
+                "https://example.org/_matrix/client/v1/media/thumbnail/media.example.org/abc123?method=scale&width=320&height=240&animated=false"
+            );
+
+            let legacy_thumb = build_media_request_url(&homeserver, false, &thumb_req)
+                .expect("legacy thumbnail url");
+            assert_eq!(
+                legacy_thumb.as_str(),
+                "https://example.org/_matrix/media/v3/thumbnail/media.example.org/abc123?method=scale&width=320&height=240&animated=false"
+            );
+        }
     }
 }

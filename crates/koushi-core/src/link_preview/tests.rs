@@ -494,3 +494,26 @@ fn apply_policy_delta_preserves_hidden_event_ids_and_cache() {
     assert_eq!(context.hidden_event_ids, hidden);
     assert_eq!(context.cache, cache);
 }
+
+#[test]
+fn build_link_preview_url_preserves_homeserver_path_prefix() {
+    for base in ["https://example.org/matrix", "https://example.org/matrix/"] {
+        let homeserver = Url::parse(base).expect("valid base url");
+        let built = build_link_preview_url(&homeserver, "https://news.example/article")
+            .expect("preview url");
+        assert_eq!(
+            built.as_str(),
+            "https://example.org/matrix/_matrix/media/v3/preview_url?url=https%3A%2F%2Fnews.example%2Farticle"
+        );
+    }
+
+    for base in ["https://example.org", "https://example.org/"] {
+        let homeserver = Url::parse(base).expect("valid base url");
+        let built = build_link_preview_url(&homeserver, "https://news.example/article")
+            .expect("preview url");
+        assert_eq!(
+            built.as_str(),
+            "https://example.org/_matrix/media/v3/preview_url?url=https%3A%2F%2Fnews.example%2Farticle"
+        );
+    }
+}

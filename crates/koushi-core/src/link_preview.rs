@@ -14,7 +14,7 @@ use url::Url;
 use crate::media_download::{
     MEDIA_DOWNLOAD_LINK_PREVIEW_IMAGE_MAX_BYTES, MEDIA_DOWNLOAD_LINK_PREVIEW_METADATA_MAX_BYTES,
     MEDIA_DOWNLOAD_PREVIEW_TIMEOUT, MediaDownloadError, fetch_bounded_media_bytes,
-    read_bounded_response_bytes,
+    join_homeserver_path, read_bounded_response_bytes,
 };
 use crate::renderable_thumbnail::{
     RenderableThumbnailKind, store_renderable_thumbnail_for_account,
@@ -510,6 +510,13 @@ pub fn link_preview_image_from_mxc(mxc_uri: String) -> LinkPreviewImage {
     }
 }
 
+fn build_link_preview_url(homeserver: &Url, target_url: &str) -> Option<Url> {
+    let mut preview_url =
+        join_homeserver_path(homeserver, ["_matrix", "media", "v3", "preview_url"])?;
+    preview_url.query_pairs_mut().append_pair("url", target_url);
+    Some(preview_url)
+}
+
 /// Fetch link preview metadata for `url` from the homeserver's URL preview
 /// endpoint. Image thumbnails are stored only in the in-memory renderable
 /// thumbnail cache.
@@ -518,10 +525,8 @@ pub async fn fetch_link_preview(
     url: &str,
 ) -> Result<LinkPreview, LinkPreviewFetchError> {
     let client = session.client();
-    let mut preview_url = client.homeserver();
-    preview_url.set_path("/_matrix/media/v3/preview_url");
-    preview_url.set_query(None);
-    preview_url.query_pairs_mut().append_pair("url", url);
+    let preview_url =
+        build_link_preview_url(&client.homeserver(), url).ok_or(LinkPreviewFetchError::Network)?;
 
     let mut request = client.http_client().raw().get(preview_url);
     if let Some(token) = client.access_token() {

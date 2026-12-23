@@ -33,7 +33,7 @@ use super::{
         IMAGE_PACK_THUMBNAIL_CONCURRENCY, IMAGE_PACK_THUMBNAIL_QUEUE_CAPACITY,
         IMAGE_PACKS_LIST_CONCURRENCY, IMAGE_PACKS_LIST_QUEUE_CAPACITY,
         IMAGE_PACKS_ROOM_LOAD_CONCURRENCY, ImagePackFetchError, ImagePackThumbnailAdmission,
-        download_image_pack_thumbnail_bytes, fetch_bounded_media_url,
+        build_media_url, download_image_pack_thumbnail_bytes, fetch_bounded_media_url,
         image_pack_thumbnail_admission, image_packs_list_admission,
         load_room_image_packs_with_timeout, validate_image_pack_thumbnail_bytes,
     },
@@ -1683,4 +1683,39 @@ async fn list_image_packs_session_mismatch_completion_drains_pending_queue() {
     .expect("drained List request must emit terminal ImagePacksUpdated");
 
     shutdown_and_ack(&handle).await;
+}
+
+#[test]
+fn build_media_url_preserves_homeserver_path_prefix() {
+    for base in ["https://example.org/matrix", "https://example.org/matrix/"] {
+        let homeserver = url::Url::parse(base).expect("valid base url");
+        let file = build_media_url(&homeserver, true, "media.example.org", "abc123", None)
+            .expect("file url");
+        assert_eq!(
+            file.as_str(),
+            "https://example.org/matrix/_matrix/client/v1/media/download/media.example.org/abc123"
+        );
+        let thumb = build_media_url(&homeserver, false, "media.example.org", "abc123", Some(256))
+            .expect("thumbnail url");
+        assert_eq!(
+            thumb.as_str(),
+            "https://example.org/matrix/_matrix/media/v3/thumbnail/media.example.org/abc123?width=256&height=256&method=scale"
+        );
+    }
+
+    for base in ["https://example.org", "https://example.org/"] {
+        let homeserver = url::Url::parse(base).expect("valid base url");
+        let file = build_media_url(&homeserver, true, "media.example.org", "abc123", None)
+            .expect("file url");
+        assert_eq!(
+            file.as_str(),
+            "https://example.org/_matrix/client/v1/media/download/media.example.org/abc123"
+        );
+        let thumb = build_media_url(&homeserver, false, "media.example.org", "abc123", Some(256))
+            .expect("thumbnail url");
+        assert_eq!(
+            thumb.as_str(),
+            "https://example.org/_matrix/media/v3/thumbnail/media.example.org/abc123?width=256&height=256&method=scale"
+        );
+    }
 }
