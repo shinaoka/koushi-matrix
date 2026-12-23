@@ -902,6 +902,24 @@ export function checkDesktopQaControlPipeContract() {
   return failures;
 }
 
+// #2650: the account manager bypasses CoreRuntime's OS-backed constructors.
+// Check the actual desktop entry point alongside the SDK's lock-mode test.
+export function checkDesktopStoreOwnershipContract(source = readTauriSource("lib.rs")) {
+  const rule = "desktop.startup.store_ownership";
+  const startup = rustItemBody(source, "fn start_account_runtime_manager_for_tauri") ?? "";
+  const failures = orderedMarkers(rule, rustItemBody(source, "pub fn run()") ?? "", [
+    "let root = app_store_root()",
+    "store_root::StoreRoot::shared(",
+    "start_account_runtime_manager_for_tauri(root)",
+  ]);
+  return failures.concat(orderedMarkers(rule, startup, [
+    "let store = if root.exclusive",
+    "store.with_exclusive_store_root()",
+    "AccountRuntimeManager::new_with_native_image_decoder(",
+    "store,",
+  ]));
+}
+
 export function checkDesktopNativeWindowLifecycleContract(sourceOverride) {
   const rule = "desktop.native.window_lifecycle_contract";
   const source = productionOnly(sourceOverride ?? readTauriSource("lib.rs"), "apps/desktop/src-tauri/src/lib.rs");
@@ -4339,6 +4357,7 @@ export function runSourceContractRules() {
     checkDesktopSendQueueCommandContract(),
     checkDesktopForwarderLagRecoveryContract(),
     checkDesktopQaControlPipeContract(),
+    checkDesktopStoreOwnershipContract(),
     checkDesktopNativeWindowLifecycleContract(),
     checkDesktopNativeReopenContract(),
     checkDesktopViewportAdapterIsolationContract(),

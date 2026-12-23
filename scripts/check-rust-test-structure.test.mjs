@@ -9,6 +9,7 @@ import { test } from "node:test";
 import {
   analyzeRustSource,
   checkDesktopTauriCommandRegistrationContract,
+  checkDesktopStoreOwnershipContract,
   checkDesktopNativeWindowLifecycleContract,
   checkCoreRuntimePersistenceBlockingPort,
   checkCoreRuntimeExecutorBlockingPort,
@@ -625,6 +626,14 @@ test("all desktop source-contract rules pass", () => {
     runSourceContractRules().filter(({ rule }) => rule?.startsWith("desktop.")),
     []
   );
+});
+
+test("desktop account manager must receive the scoped exclusive store", () => {
+  const source = fs.readFileSync(new URL("../apps/desktop/src-tauri/src/lib.rs", import.meta.url), "utf8");
+  assert.deepEqual(checkDesktopStoreOwnershipContract(source), []);
+  for (const removed of ["store.with_exclusive_store_root()", "if root.exclusive", "start_account_runtime_manager_for_tauri(root)"]) {
+    assert.ok(checkDesktopStoreOwnershipContract(source.replace(removed, "")).length > 0);
+  }
 });
 
 test("desktop shutdown guard rejects skipped acknowledgement and premature restart", () => {

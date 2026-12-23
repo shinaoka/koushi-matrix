@@ -17,6 +17,7 @@ mod process_memory;
 #[cfg(any(target_os = "macos", test))]
 mod relaunch;
 mod spell_checking;
+mod store_root;
 mod tray;
 mod viewport_sync;
 #[cfg(target_os = "macos")]
@@ -493,18 +494,21 @@ pub(crate) fn saved_sessions_disabled_from_env() -> bool {
     )
 }
 
-const DATA_DIR_NAME: &str = "koushi-desktop";
+fn app_store_root() -> Option<store_root::StoreRoot> {
+    // Only packaged desktop builds unconditionally install the single-instance plugin.
+    store_root::StoreRoot::resolve(
+        std::env::var("KOUSHI_DATA_DIR").ok().as_deref(),
+        dirs::data_local_dir(),
+        cfg!(all(
+            not(any(debug_assertions, test)),
+            any(target_os = "macos", windows, target_os = "linux")
+        )),
+    )
+}
 
 pub(crate) fn app_data_dir() -> Result<PathBuf, String> {
-    if let Ok(path) = std::env::var("KOUSHI_DATA_DIR") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
-        }
-    }
-
-    dirs::data_local_dir()
-        .map(|path| path.join(DATA_DIR_NAME))
+    app_store_root()
+        .map(|root| root.path)
         .ok_or_else(|| "local application data directory is unavailable".to_owned())
 }
 
@@ -556,7 +560,10 @@ fn renderable_thumbnail_protocol_response(
         .expect("thumbnail response")
 }
 
-fn start_account_runtime_manager_for_tauri(data_dir: PathBuf) -> Arc<AccountRuntimeManager> {
+fn start_account_runtime_manager_for_tauri(
+    root: store_root::StoreRoot,
+) -> Arc<AccountRuntimeManager> {
+    let data_dir = root.path;
     let store = {
         #[cfg(any(debug_assertions, test))]
         if keychain_persistence_disabled_from_env() {
@@ -574,6 +581,12 @@ fn start_account_runtime_manager_for_tauri(data_dir: PathBuf) -> Arc<AccountRunt
                 Arc::new(crate::keyring_backend::KeyringCredentialBackend),
             )
         }
+    };
+    // #2650: the account manager clones this store for every account runtime.
+    let store = if root.exclusive {
+        store.with_exclusive_store_root()
+    } else {
+        store
     };
     let native_artifact_factory: Arc<dyn Fn() -> Arc<dyn NativeArtifactPort> + Send + Sync> =
         Arc::new(|| Arc::new(NativeArtifactRegistry::new()));
@@ -1308,18 +1321,20 @@ pub fn run() {
             // `executor::spawn` which requires a Tokio runtime context. Tauri
             // starts its tokio runtime before invoking setup; we enter the
             // handle so `tokio::task::spawn` can find it from the main thread.
-            let data_dir = app_data_dir().unwrap_or_else(|_| PathBuf::from("koushi-desktop-data"));
-            let _ = cleanup_legacy_plaintext_thumbnail_dirs(&data_dir);
-            let _ = cleanup_legacy_media_downloads(&data_dir);
+            let root = app_store_root().unwrap_or_else(|| {
+                store_root::StoreRoot::shared(PathBuf::from("koushi-desktop-data"))
+            });
+            let _ = cleanup_legacy_plaintext_thumbnail_dirs(&root.path);
+            let _ = cleanup_legacy_media_downloads(&root.path);
             koushi_migration::sweep_stale_staging_at_startup(
                 koushi_migration::ElementImport::OptIn,
             );
-            let mcp_data_dir = data_dir.clone();
+            let mcp_data_dir = root.path.clone();
             // Enter Tauri's tokio runtime so `executor::spawn` (tokio::task::spawn)
             // can find a runtime handle from this non-tokio-worker thread.
             let async_handle = tauri::async_runtime::handle();
             let _guard = async_handle.inner().enter();
-            let runtime = start_account_runtime_manager_for_tauri(data_dir);
+            let runtime = start_account_runtime_manager_for_tauri(root);
             let account_connections = Arc::new(TokioMutex::new(HashMap::new()));
             let update_settings = runtime.subscribe_app_settings_updates();
             let timeline_items_count = Arc::new(AtomicUsize::new(0));
