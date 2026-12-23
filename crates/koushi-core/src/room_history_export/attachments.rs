@@ -20,6 +20,9 @@ use super::layout::{attachment_file_name, thumbnail_file_name};
 use super::records::{AttachmentIndex, AttachmentKind, AttachmentRecord, AttachmentStatus};
 use crate::account_work::{AccountWorkKind, AccountWorkScheduler};
 use crate::executor;
+use crate::media_download::{
+    MEDIA_DOWNLOAD_FILE_MAX_BYTES, MediaDownloadError, fetch_bounded_media_bytes,
+};
 
 /// Longest edge of a thumbnail, in pixels.
 const THUMB_MAX_EDGE: u32 = 480;
@@ -162,18 +165,29 @@ impl AttachmentFetcher for SdkAttachmentFetcher {
             source: source.clone(),
             format: MediaFormat::File,
         };
-        match executor::timeout(
+        match fetch_bounded_media_bytes(
+            &self.client,
+            &request,
+            MEDIA_DOWNLOAD_FILE_MAX_BYTES,
             ATTACHMENT_FETCH_TIMEOUT,
-            self.client.media().get_media_content(&request, false),
         )
         .await
         {
-            Ok(Ok(bytes)) => Ok(bytes),
-            Ok(Err(matrix_sdk::Error::Http(error))) if error.as_client_api_error().is_some() => {
-                Err(FetchError::Permanent)
-            }
-            Ok(Err(matrix_sdk::Error::Http(_))) | Err(_) => Err(FetchError::Transient),
-            Ok(Err(_)) => Err(FetchError::Permanent),
+            Ok(bytes) => Ok(bytes),
+            Err(
+                MediaDownloadError::TooLarge
+                | MediaDownloadError::Forbidden
+                | MediaDownloadError::HttpClientStatus
+                | MediaDownloadError::InvalidRequest
+                | MediaDownloadError::Decryption
+                | MediaDownloadError::Io(_)
+                | MediaDownloadError::Sdk,
+            ) => Err(FetchError::Permanent),
+            Err(
+                MediaDownloadError::Network
+                | MediaDownloadError::Timeout
+                | MediaDownloadError::HttpServerStatus,
+            ) => Err(FetchError::Transient),
         }
     }
 }
