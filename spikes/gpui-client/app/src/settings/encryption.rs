@@ -440,7 +440,6 @@ impl Render for EncryptionPage {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t("gate.secureBackupRecoveryKeyTitle")),
                     )
-                    .child(crate::ui::muted(t("gate.secureBackupRecoveryKeyCopy"), cx))
                     .child(self.recovery_key.clone()),
             );
         }
