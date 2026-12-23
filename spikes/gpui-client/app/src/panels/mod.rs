@@ -73,7 +73,7 @@ pub enum Panel {
 }
 
 impl Panel {
-    /// The room the panel belongs to; `None` for account-wide ones.
+    /// The room or space the panel belongs to; `None` for account-wide ones.
     pub fn room_id(&self) -> Option<&str> {
         match self {
             Panel::RoomInfo { room_id }
@@ -86,9 +86,47 @@ impl Panel {
             | Panel::DocumentDiff { room_id, .. } => Some(room_id),
             // The key of the threads list may name Home or a space instead.
             Panel::Threads { room_id } => {
-                (!(room_id == "home" || room_id.starts_with("space:"))).then_some(room_id.as_str())
+                if room_id == "home" {
+                    None
+                } else if let Some(space_id) = room_id.strip_prefix("space:") {
+                    (!space_id.is_empty()).then_some(space_id)
+                } else {
+                    Some(room_id.as_str())
+                }
             }
             Panel::Activity | Panel::Saved | Panel::ScheduledSends => None,
+        }
+    }
+
+    /// Whether choosing Home, a space, or a room closes this panel.
+    /// In a narrow window any panel covers the conversation; in a wide one,
+    /// panels without a room are left behind, while a room's or space's own
+    /// panel stays until navigation leaves that room or space.
+    pub fn closes_on_select(&self, narrow: bool) -> bool {
+        narrow || self.room_id().is_none()
+    }
+
+    /// Whether moving from `(beside_room, beside_space)` to
+    /// `(active_room, active_space)` makes this panel stale.
+    pub fn is_stale_after_move(
+        &self,
+        beside_room: Option<&str>,
+        beside_space: Option<&str>,
+        active_room: Option<&str>,
+        active_space: Option<&str>,
+        narrow: bool,
+    ) -> bool {
+        let moved = active_room != beside_room || active_space != beside_space;
+        if !moved {
+            return false;
+        }
+        if narrow {
+            return true;
+        }
+        match self.room_id() {
+            // A space's own panels stand beside any of its rooms.
+            Some(room) => active_room != Some(room) && active_space != Some(room),
+            None => true,
         }
     }
 
@@ -266,4 +304,129 @@ pub(crate) fn with_app(
             let _ = app.update(cx, |app, cx| run(app, window, cx));
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::Panel;
+
+    #[test]
+    fn roomless_panels_close_on_select_and_navigation_move() {
+        let roomless = [
+            Panel::Saved,
+            Panel::ScheduledSends,
+            Panel::Activity,
+            Panel::Threads {
+                room_id: "home".into(),
+            },
+        ];
+        for panel in &roomless {
+            assert_eq!(panel.room_id(), None);
+            assert!(panel.closes_on_select(true));
+            assert!(panel.closes_on_select(false));
+            // Unchanged navigation keeps the panel open.
+            assert!(!panel.is_stale_after_move(
+                Some("!r1"),
+                Some("!s1"),
+                Some("!r1"),
+                Some("!s1"),
+                true,
+            ));
+            assert!(!panel.is_stale_after_move(
+                Some("!r1"),
+                Some("!s1"),
+                Some("!r1"),
+                Some("!s1"),
+                false,
+            ));
+            // Moving to another room or space closes it in both widths.
+            for narrow in [true, false] {
+                assert!(panel.is_stale_after_move(
+                    Some("!r1"),
+                    Some("!s1"),
+                    Some("!r2"),
+                    Some("!s1"),
+                    narrow,
+                ));
+                assert!(panel.is_stale_after_move(
+                    Some("!r1"),
+                    Some("!s1"),
+                    Some("!r1"),
+                    None,
+                    narrow,
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn room_and_space_panels_follow_their_scope_when_wide_and_close_when_narrow() {
+        let space_panels = [
+            Panel::RoomInfo {
+                room_id: "!s1".into(),
+            },
+            Panel::Threads {
+                room_id: "space:!s1".into(),
+            },
+        ];
+        for panel in &space_panels {
+            assert_eq!(panel.room_id(), Some("!s1"));
+            assert!(panel.closes_on_select(true));
+            assert!(!panel.closes_on_select(false));
+            // Wide: a space's own panel stays beside any of its rooms, closes when leaving the space.
+            assert!(!panel.is_stale_after_move(
+                Some("!r1"),
+                Some("!s1"),
+                Some("!r2"),
+                Some("!s1"),
+                false,
+            ));
+            assert!(panel.is_stale_after_move(
+                Some("!r1"),
+                Some("!s1"),
+                Some("!r3"),
+                Some("!s2"),
+                false,
+            ));
+            assert!(panel.is_stale_after_move(
+                Some("!r1"),
+                Some("!s1"),
+                Some("!r_home"),
+                None,
+                false,
+            ));
+            // Narrow: moving to another room inside the space closes the covering panel.
+            assert!(panel.is_stale_after_move(
+                Some("!r1"),
+                Some("!s1"),
+                Some("!r2"),
+                Some("!s1"),
+                true,
+            ));
+        }
+
+        // A room-scoped threads list closes when moving to another room in the same space.
+        let room_threads = Panel::Threads {
+            room_id: "!r1".into(),
+        };
+        assert_eq!(room_threads.room_id(), Some("!r1"));
+        assert!(!room_threads.closes_on_select(false));
+        assert!(room_threads.closes_on_select(true));
+        assert!(room_threads.is_stale_after_move(
+            Some("!r1"),
+            Some("!s1"),
+            Some("!r2"),
+            Some("!s1"),
+            false,
+        ));
+
+        // A room panel opened from a menu beside another room stays until the user moves.
+        let other_room = Panel::Pinned {
+            room_id: "!r2".into(),
+        };
+        assert!(!other_room.is_stale_after_move(Some("!r1"), None, Some("!r1"), None, false));
+        assert!(other_room.is_stale_after_move(Some("!r1"), None, Some("!r3"), None, false));
+    }
 }
