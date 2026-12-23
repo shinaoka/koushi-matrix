@@ -471,7 +471,9 @@ impl SessionView {
                     return;
                 }
             }
-            Screen::Blocked => bridge.restore_last_session(),
+            Screen::Blocked => bridge.send(|request_id| {
+                CoreCommand::Account(AccountCommand::RetrySlidingSyncCapability { request_id })
+            }),
             Screen::BackupBlocked => bridge.retry_backup_inspection(),
             Screen::Connecting
             | Screen::Compare
@@ -599,6 +601,18 @@ impl SessionView {
         self.error = None;
         self.pending = None;
         self.store.read(cx).bridge().logout();
+        cx.notify();
+    }
+
+    /// Back to the choice of a server; the saved session stays on disk.
+    fn change_homeserver(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.error = None;
+        self.pending = Some(self.store.read(cx).bridge().send(|request_id| {
+            CoreCommand::Account(AccountCommand::ChangeHomeserver { request_id })
+        }));
         cx.notify();
     }
 
@@ -1063,8 +1077,34 @@ impl Render for SessionView {
                     }),
                     _ => SharedString::default(),
                 };
+                let server = match &state.session {
+                    SessionState::CapabilityBlocked { info, .. } => Some(info.homeserver.clone()),
+                    _ => None,
+                };
+                let muted = cx.theme().muted_foreground;
                 card.child(head(t("slidingSync.blockedTitle"), detail))
+                    .children(server.map(|server| {
+                        v_flex()
+                            .debug_selector(|| "blocked-server".to_owned())
+                            .text_sm()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(t("settings.homeserver")),
+                            )
+                            .child(div().min_w_0().child(server))
+                    }))
                     .child(self.button("retry", t("gate.retry"), busy, cx))
+                    .child(
+                        Button::new("change-homeserver")
+                            .debug_selector(|| "change-homeserver".to_owned())
+                            .outline()
+                            .w_full()
+                            .label(t("slidingSync.changeHomeserver"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.change_homeserver(cx))),
+                    )
                     .child(self.sign_out_button(cx))
             }
             Screen::Rejected => {

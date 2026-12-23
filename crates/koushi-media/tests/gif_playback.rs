@@ -1,7 +1,7 @@
 use koushi_media::{
     ImageOutputFormat, ImageOutputRequest, ImagePreparationError, ImagePreparationPolicy,
-    ImageResizeScale, PreparedImageFormat, extract_gif_first_frame, is_animated_gif,
-    prepare_image_output, probe_gif_dimensions, probe_image_dimensions,
+    ImageResizeScale, PreparedImageFormat, count_gif_frames, extract_gif_first_frame,
+    is_animated_gif, prepare_image_output, probe_gif_dimensions, probe_image_dimensions,
 };
 
 /// Minimal valid 2-frame 2x2 animated GIF89a with NETSCAPE2.0 loop extension.
@@ -139,4 +139,18 @@ fn gif_helpers_reject_truncated_and_corrupt_streams() {
         assert!(!is_animated_gif(bad));
         assert_eq!(extract_gif_first_frame(bad), None);
     }
+}
+
+#[test]
+fn frames_are_counted_up_to_a_bound_without_decoding() {
+    let animated = two_frame_animated_gif();
+    assert_eq!(count_gif_frames(&animated, 10), Some(2));
+    assert_eq!(count_gif_frames(&animated, 1), Some(1));
+    let still = extract_gif_first_frame(&animated).unwrap();
+    assert_eq!(count_gif_frames(&still, 10), Some(1));
+    // Broken after the first frame: no count, so nobody plays it.
+    let mut broken = animated[..animated.len() - 1].to_vec();
+    broken.push(0xAA);
+    assert_eq!(count_gif_frames(&broken, 10), None);
+    assert_eq!(count_gif_frames(b"GIF89a", 10), None);
 }

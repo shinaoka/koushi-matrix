@@ -289,6 +289,7 @@ fn native(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow
 #[cfg(target_os = "macos")]
 fn hide(window: &mut Window, cx: &mut App) {
     let Some(native) = native(window) else { return };
+    crate::player::pause_all(cx);
     // A hidden full-screen window would leave its empty space behind, and one
     // on its way out of it cannot be hidden.
     let left = window.is_fullscreen().then(|| left_fullscreen(&native));

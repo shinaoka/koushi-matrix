@@ -166,6 +166,7 @@ impl TimelineView {
                 let _ = this.update(cx, |this, cx| {
                     this.user_scrolled = true;
                     this.visible = visible;
+                    this.release_players(this.visible.clone(), cx);
                     this.after_layout(cx);
                     cx.notify();
                 });
@@ -176,6 +177,9 @@ impl TimelineView {
                 StoreEvent::Timeline(event) => {
                     let ops = this.model.apply(event);
                     this.mirror(ops, cx);
+                    // A message that was redacted or left the list takes its
+                    // player with it.
+                    this.release_players(0..this.model.items.len(), cx);
                 }
                 StoreEvent::Lagged => this.replay(cx),
                 StoreEvent::Core(_) => {
@@ -190,6 +194,14 @@ impl TimelineView {
             // Media arriving can only change what a row draws, not its height.
             cx.observe(&media, |_, _, cx| cx.notify()),
             cx.observe(&store, |this, _, cx| this.state_changed(cx)),
+            // A closing view takes the players of its rows with it.
+            {
+                let owner = cx.entity_id();
+                cx.on_release(move |this, cx| {
+                    this.media
+                        .update(cx, |media, _| media.players.release_owner(owner));
+                })
+            },
         ];
         let this = Self {
             store,
@@ -511,6 +523,31 @@ impl TimelineView {
         }
     }
 
+    /// A row outside `rows`, or one whose message lost its file, does not keep a
+    /// player: it stops and lets go of its file. `rows` is what is on screen
+    /// where that is known, since nothing plays without a control in view.
+    fn release_players(&mut self, rows: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        let kept: std::collections::HashSet<String> = self
+            .model
+            .items
+            .get(rows)
+            .into_iter()
+            .flatten()
+            .filter(|item| item.media.is_some())
+            .filter_map(|item| match &item.id {
+                TimelineItemId::Event { event_id } => Some(event_id.clone()),
+                _ => None,
+            })
+            .collect();
+        let owner = cx.entity_id();
+        let released = self
+            .media
+            .update(cx, |media, _| media.players.retain(owner, &kept));
+        if released {
+            self.media.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     fn after_layout(&mut self, cx: &mut Context<Self>) {
         if !self.model.loaded {
             return;
@@ -576,6 +613,7 @@ impl TimelineView {
             self.visible = first..last + 1;
             cx.notify();
         }
+        self.release_players(self.visible.clone(), cx);
         if std::mem::take(&mut self.page_after_report) {
             self.page_near_edge(cx);
         }

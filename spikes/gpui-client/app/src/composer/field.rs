@@ -166,6 +166,9 @@ impl MessageField {
                 .submit_on_enter(true)
                 .placeholder(placeholder)
         });
+        if let Some(checker) = crate::spelling::checker() {
+            input.update(cx, |input, cx| input.set_spell_checker(Some(checker), cx));
+        }
         let typed = cx.subscribe(&input, |this, input, event, cx| match event {
             // Enter that confirms an IME candidate must never send.
             InputEvent::PressEnter { shift: false, .. }

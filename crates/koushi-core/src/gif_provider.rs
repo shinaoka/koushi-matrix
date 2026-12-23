@@ -23,7 +23,9 @@ use std::{net::IpAddr, sync::Mutex};
 
 use koushi_key::GifProviderApiKey;
 use koushi_media::image_kind;
-pub use koushi_media::{extract_gif_first_frame, is_animated_gif, probe_gif_dimensions};
+pub use koushi_media::{
+    count_gif_frames, extract_gif_first_frame, is_animated_gif, probe_gif_dimensions,
+};
 use koushi_protocol::event::TimelineRemoteGif;
 use koushi_state::{
     GifContentRating, GifPickerFailureKind, GifProviderKind, GifQueryKind, GifSearchResult,

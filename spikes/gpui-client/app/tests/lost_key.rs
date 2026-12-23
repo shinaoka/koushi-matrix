@@ -17,9 +17,9 @@ use koushi_gpui_bridge::{
     state::{
         AppState, IdentityResetAuthType, IdentityResetState, KeptRecoveryKeyState,
         RoomKeyImportState, SecureBackupGateState, SessionAuthenticationMethod, SessionInfo,
-        SessionState, TrustOperationFailureKind, VerificationAccountKind,
-        VerificationGateFailureKind, VerificationGateState, VerificationMethod,
-        VerificationMethodCapability,
+        SessionState, SlidingSyncCapabilityFailureKind, TrustOperationFailureKind,
+        VerificationAccountKind, VerificationGateFailureKind, VerificationGateState,
+        VerificationMethod, VerificationMethodCapability,
     },
 };
 use koushi_gpui_client::{session::SessionView, store::Store};
@@ -330,4 +330,20 @@ fn a_kept_key_is_offered_where_there_is_one(cx: &mut TestAppContext) {
     play.show(state);
     // Another key can still be entered.
     assert!(play.has("use-kept-key") && play.has("recover"));
+}
+
+#[gpui::test]
+fn a_server_that_cannot_be_used_can_be_left_for_another(cx: &mut TestAppContext) {
+    let blocked = AppState {
+        session: SessionState::CapabilityBlocked {
+            info: info(),
+            failure: SlidingSyncCapabilityFailureKind::Unreachable,
+        },
+        ..AppState::default()
+    };
+    let mut play = play(cx, "blocked", blocked);
+    assert!(play.cx.debug_bounds("blocked-server").is_some());
+    assert!(play.has("retry"));
+    play.click("change-homeserver");
+    assert!(play.has("sign-out"));
 }

@@ -11,10 +11,12 @@ pub(crate) mod link_preview;
 pub(crate) mod links;
 mod media_view;
 mod metrics;
+mod playback;
 mod poll;
 mod quote;
 mod readers;
 mod recovery;
+mod remote_gif;
 mod status;
 pub(crate) mod text;
 mod toolbar;
@@ -913,15 +915,19 @@ fn message_row(
             cx,
         ))
         .children(
-            body_view(item, id, props.upload, &ui, &m, env, window, cx).map(|body| {
-                div()
-                    .debug_selector(|| "row-body".to_owned())
-                    .mt(px(3.))
-                    .text_size(px(m.body))
-                    .line_height(px(m.line_height()))
-                    .child(body)
-            }),
+            (!remote_gif::replaces(item, props.on_screen, env, cx))
+                .then(|| body_view(item, id, props.upload, &ui, &m, env, window, cx))
+                .flatten()
+                .map(|body| {
+                    div()
+                        .debug_selector(|| "row-body".to_owned())
+                        .mt(px(3.))
+                        .text_size(px(m.body))
+                        .line_height(px(m.line_height()))
+                        .child(body)
+                }),
         )
+        .children(remote_gif::cards(item, id, props.on_screen, env, cx))
         .children(thread_reply.then(|| thread_open(props, id, env, cx)))
         .children(link_preview::render(item, id, env, cx))
         .children(send_actions(item, id, env, cx))

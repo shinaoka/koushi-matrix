@@ -138,45 +138,40 @@ pub fn probe_gif_dimensions(source: &[u8]) -> Option<(u32, u32)> {
 /// Returns `true` when `source` is a valid GIF stream containing at least two
 /// image frames.
 pub fn is_animated_gif(source: &[u8]) -> bool {
-    let Some(header) = parse_gif_header(source) else {
-        return false;
-    };
+    count_gif_frames(source, 2) == Some(2)
+}
+
+/// Counts the image frames of `source` without decoding them, stopping at
+/// `at_most`. A caller multiplies it with the screen size to know what decoding
+/// every frame would take. `None` when the framing is broken before that or
+/// there is no frame.
+pub fn count_gif_frames(source: &[u8], at_most: usize) -> Option<usize> {
+    let header = parse_gif_header(source)?;
     let mut offset = header.prefix_end;
     let mut frames = 0usize;
     let mut blocks = 0usize;
-    while offset < header.bytes.len() {
+    while offset < header.bytes.len() && frames < at_most {
         if blocks >= MAX_GIF_BLOCKS {
-            return false;
+            return None;
         }
         blocks += 1;
         match header.bytes[offset] {
             IMAGE_DESCRIPTOR_INTRODUCER => {
-                let Some(next) = skip_image_frame(header.bytes, offset) else {
-                    return false;
-                };
+                offset = skip_image_frame(header.bytes, offset)?;
                 frames += 1;
-                if frames >= 2 {
-                    return true;
-                }
-                offset = next;
             }
             EXTENSION_INTRODUCER => {
-                let Some(sub_blocks_start) = offset.checked_add(2) else {
-                    return false;
-                };
+                let sub_blocks_start = offset.checked_add(2)?;
                 if sub_blocks_start > header.bytes.len() {
-                    return false;
+                    return None;
                 }
-                let Some(next) = skip_sub_blocks(header.bytes, sub_blocks_start) else {
-                    return false;
-                };
-                offset = next;
+                offset = skip_sub_blocks(header.bytes, sub_blocks_start)?;
             }
-            TRAILER_BYTE => return false,
-            _ => return false,
+            TRAILER_BYTE => break,
+            _ => return None,
         }
     }
-    false
+    (frames > 0).then_some(frames)
 }
 
 /// Extract a valid single-frame static GIF containing only frame 0 of `source`.
