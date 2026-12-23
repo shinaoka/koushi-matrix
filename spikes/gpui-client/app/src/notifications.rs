@@ -165,8 +165,7 @@ mod platform {
     }
 
     /// Sets the Dock tile's badge; 0 clears it. Runs on the main thread, as
-    /// GPUI's foreground does. The system hides it, without a word, from an
-    /// application that may not show one; see [`permission`].
+    /// GPUI's foreground does.
     pub fn set_badge(count: u64) {
         let Some(marker) = objc2::MainThreadMarker::new() else {
             return;
@@ -253,19 +252,19 @@ mod platform {
                             _ => None,
                         }
                     });
+                    let badge = settings.badgeSetting();
                     if let Some(send) = send.lock().unwrap().take() {
-                        let _ = send.send(Permission {
-                            status,
-                            items: [
-                                banner,
-                                item(settings.soundSetting()),
-                                item(settings.badgeSetting()),
-                            ],
-                        });
+                        let _ = send.send((
+                            Permission {
+                                status,
+                                items: [banner, item(settings.soundSetting()), item(badge)],
+                            },
+                            Some(badge),
+                        ));
                     }
                 },
             ));
-        let permission = received.await.unwrap_or_default();
+        let (permission, badge) = received.await.unwrap_or_default();
         record(
             DiagnosticEvent::new(
                 DiagnosticLevel::Info,
@@ -283,10 +282,11 @@ mod platform {
             ))
             .field(DiagnosticField::token(
                 "badge_setting",
-                match permission.items[2] {
-                    Some(true) => "enabled",
-                    Some(false) => "disabled",
-                    None => "unknown",
+                match badge {
+                    Some(UNNotificationSetting::Enabled) => "enabled",
+                    Some(UNNotificationSetting::Disabled) => "disabled",
+                    Some(UNNotificationSetting::NotSupported) => "not_supported",
+                    _ => "unknown",
                 },
             )),
         );

@@ -88,8 +88,8 @@ macOS shows notification banners only for an application bundle:
 - Composer: rich text and Markdown, IME-safe Enter, drafts through Core,
   mentions, emoji, stickers, GIFs, captions, scheduled messages.
 - Notifications, sounds and the Dock badge, all counted by Core with the same
-  rules as the shipping client. macOS hides them without its permission, which
-  the notification settings then say.
+  rules as the shipping client. On macOS, the main window warns when the system
+  blocks an enabled item. Settings shows which items macOS blocks.
 - AI assistants on this computer through `koushi-mcp`: a dialog for each
   permission, and their settings. In a trial bundle that program is missing.
 - Pictures of rooms, spaces and the own account; diagnostics report.

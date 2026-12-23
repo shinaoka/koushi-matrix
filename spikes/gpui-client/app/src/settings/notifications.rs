@@ -5,7 +5,7 @@
 //! these switches only say how it reaches the user.
 
 use gpui_kit::{
-    component::{Sizable as _, button::Button},
+    component::{Sizable as _, button::Button, v_flex},
     prelude::FluentBuilder as _,
     *,
 };
@@ -226,5 +226,26 @@ impl Render for NotificationsPage {
                 Tab::Device => self.delivery.clone().into_any_element(),
                 Tab::Homeserver => self.homeserver.clone().into_any_element(),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NotificationsPage, Permission, Status};
+
+    #[test]
+    fn permission_action_is_available_for_a_prompt_or_a_blocked_item() {
+        for (status, items, expected) in [
+            (Status::Undecided, [None; 3], true),
+            (Status::Denied, [None; 3], true),
+            (Status::Allowed, [Some(true), Some(false), Some(true)], true),
+            (Status::Allowed, [Some(true); 3], false),
+            (Status::Unknown, [None; 3], false),
+        ] {
+            assert_eq!(
+                NotificationsPage::permission_action(Permission { status, items }).is_some(),
+                expected
+            );
+        }
     }
 }
