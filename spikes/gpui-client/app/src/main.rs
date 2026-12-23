@@ -1,5 +1,8 @@
 extern crate gpui_kit as gpui;
 
+#[cfg(target_os = "linux")]
+mod startup_dialog;
+
 use std::path::PathBuf;
 
 use gpui_kit::*;
@@ -132,5 +135,7 @@ fn main() {
 
 fn fail(message: &str) -> ! {
     eprintln!("{message}");
+    #[cfg(target_os = "linux")]
+    startup_dialog::show(koushi_gpui_client::NAME, message);
     std::process::exit(2)
 }
