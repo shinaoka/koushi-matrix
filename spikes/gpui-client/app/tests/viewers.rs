@@ -1,6 +1,4 @@
-//! The PDF viewer and the date question, without a server.
-
-extern crate gpui_kit as gpui;
+//! The image/PDF viewers and the date question, without a server.
 
 use gpui_kit::{
     AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, component::Root,
@@ -337,6 +335,75 @@ fn paging_rules() {
     // Failed shows Retry and does not retry on its own; the end asks no more.
     assert!(!paging.wanted(true, Failed, 6));
     assert!(!paging.wanted(true, ReachedStart, 6));
+}
+
+#[gpui_kit::test]
+fn zoom_uses_the_original_after_a_thumbnail_is_cached(cx: &mut TestAppContext) {
+    let (viewer, media, vcx, tx) = viewer(cx, 1, "$e0");
+    let mut state = AppState::default();
+    state.timeline.room_id = Some(ROOM.into());
+    let mut original = item(0, TimelineMediaKind::Image);
+    original.media.width = Some(4800);
+    original.media.height = Some(2400);
+    state.timeline.media_gallery = vec![original];
+    tx.unbounded_send(BridgeMsg::State(std::sync::Arc::new(state)))
+        .unwrap();
+
+    let dir = std::env::temp_dir().join(format!("koushi-viewer-zoom-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let thumbnail = dir.join("thumbnail.png");
+    let original = dir.join("original.png");
+    image::GrayImage::from_pixel(48, 24, image::Luma([128]))
+        .save(&thumbnail)
+        .unwrap();
+    image::GrayImage::from_fn(4800, 2400, |x, y| {
+        image::Luma([if x % 4 == 0 || y % 4 == 0 { 0 } else { 255 }])
+    })
+    .save(&original)
+    .unwrap();
+    vcx.update(|_, cx| {
+        media.update(cx, |media, cx| {
+            media.answer("$e0", Variant::Thumbnail, MediaState::Ready(thumbnail), cx);
+            media.answer("$e0", Variant::Original, MediaState::Loading, cx);
+        });
+    });
+    settle(vcx);
+    assert!(vcx.read(|cx| viewer.read(cx).showing().1.is_none()));
+    vcx.update(|_, cx| {
+        media.update(cx, |media, cx| {
+            media.answer("$e0", Variant::Original, MediaState::Failed, cx);
+        });
+    });
+    settle(vcx);
+    assert!(vcx.debug_bounds("viewer-image").is_none());
+    vcx.update(|_, cx| {
+        media.update(cx, |media, cx| {
+            media.answer("$e0", Variant::Original, MediaState::Ready(original), cx);
+        });
+    });
+    settle(vcx);
+    // Inspect the painted texture, not only the selected download path.
+    let original_drawn = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, _| {
+            window
+                .rendered_scene()
+                .polychrome_sprites
+                .iter()
+                .any(|sprite| {
+                    let size = sprite.tile.bounds.size;
+                    size.width.0 == 4800 && size.height.0 == 2400
+                })
+        })
+    };
+    let fitted = original_drawn(vcx);
+    vcx.update(|window, cx| window.press("+", cx));
+    settle(vcx);
+    let zoomed = original_drawn(vcx);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(
+        fitted && zoomed,
+        "both fit and zoom must draw the original texture"
+    );
 }
 
 #[gpui_kit::test]

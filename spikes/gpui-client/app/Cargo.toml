@@ -49,6 +49,8 @@ local-qa = ["koushi-gpui-bridge/local-qa"]
 official = ["koushi-gpui-bridge/official"]
 
 [dev-dependencies]
+# Inspect the image tile painted by the viewer in headless tests.
+gpui = { version = "0.3", default-features = false, features = ["bench-support"] }
 koushi-gpui-bridge = { path = "../bridge", features = ["local-qa"] }
 koushi-gpui-client = { path = ".", features = ["local-qa"] }
 tokio = { version = "1", features = ["time"] }
