@@ -33,6 +33,30 @@ cargo run -p koushi-gpui-client --features local-qa -- --data-dir ../../artifact
 node scripts/sandbox.mjs say main "Hello"
 ```
 
+## Linux browser sign-in
+
+For a normal build using the default data folder, register the callback for
+your desktop user from this directory. This needs a session bus,
+desktop-file-utils and xdg-utils. Use a stable binary path without spaces.
+
+```bash
+cargo build --locked -p koushi-gpui-client
+scripts/install-linux-callback.sh ../../target/debug/koushi-gpui-client
+../../target/debug/koushi-gpui-client
+```
+
+Leave the client open while signing in. The hidden desktop entry sends the
+return address to the running client over D-Bus. Desktops that use the Exec
+fallback briefly include the address in the forwarding process arguments.
+Register again if you move the executable. Custom data folders and local QA
+builds do not claim the session bus name.
+
+To check forwarding with a synthetic address (requires PyGObject and dbus-run-session):
+
+```bash
+python3 scripts/test-linux-callback.py ../../target/debug/koushi-gpui-client
+```
+
 ## Check it
 
 ```bash
@@ -99,7 +123,7 @@ macOS shows notification banners only for an application bundle:
   migration from other clients.
 - Join, leave and invite lines are English in every language: Core gives them
   no message id yet.
-- Only tried on macOS. Linux and Windows builds have not been attempted.
+- Built on macOS and Linux. Windows has not been tried.
 
 ## Lessons about GPUI's `list`
 

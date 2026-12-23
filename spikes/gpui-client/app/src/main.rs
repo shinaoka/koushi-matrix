@@ -1,5 +1,8 @@
 extern crate gpui_kit as gpui;
 
+#[cfg(all(target_os = "linux", not(feature = "local-qa")))]
+mod linux_callback;
+
 use std::path::PathBuf;
 
 use gpui_kit::*;
@@ -29,6 +32,8 @@ fn credentials() -> Credentials {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", not(feature = "local-qa")))]
+    linux_callback::handle_launch();
     let mut args = std::env::args().skip(1);
     let (mut data_dir, mut login) = (None, None);
     while let Some(arg) = args.next() {
@@ -39,6 +44,8 @@ fn main() {
         }
     }
     // Held until the process ends.
+    #[cfg(all(target_os = "linux", not(feature = "local-qa")))]
+    let default_profile = data_dir.is_none();
     let data = data_dir::claim(data_dir).unwrap_or_else(|refusal| fail(refusal.message()));
     let login: Option<Login> = login.map(|path| {
         std::fs::read(path)
@@ -53,6 +60,11 @@ fn main() {
 
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     let browser = accounts.browser_return();
+    #[cfg(all(target_os = "linux", not(feature = "local-qa")))]
+    let _callback_bus = default_profile.then(|| {
+        linux_callback::listen(browser.clone())
+            .unwrap_or_else(|_| fail("Could not register browser sign-in on the session bus"))
+    });
     application.on_open_urls(move |urls| {
         for url in urls {
             browser.open(&url);
