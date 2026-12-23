@@ -25,18 +25,27 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
     walk.nodes(Html::parse(&html).children(), masked);
     let mut found: Vec<PreviewFormula> = Vec::new();
     let mut from = 0;
+    let link_destinations = std::cell::OnceCell::new();
     for formula in walk.formulas {
         let range = if masked {
             // A different projection can shift offsets around the mask.
             (preview == walk.text && !formula.range.is_empty()).then_some(formula.range)
         } else {
-            let expected = occurrences(preview, &formula.text).nth(formula.nth);
             // If the inner text is TeX, use its occurrence to avoid grabbing
             // a literal repetition. A different fallback need not occur at all.
             let same_text = formula
                 .text
                 .split_whitespace()
                 .eq(formula.tex.split_whitespace());
+            let expected = occurrences(preview, &formula.text)
+                .filter(|range| {
+                    !same_text
+                        || !link_destinations
+                            .get_or_init(|| markdown_link_destinations(preview))
+                            .iter()
+                            .any(|link| link.start <= range.start && range.end <= link.end)
+                })
+                .nth(formula.nth);
             (!same_text || expected.is_some())
                 .then(|| delimited(preview, from, &formula.tex, expected.as_ref()))
                 .flatten()
@@ -136,6 +145,40 @@ fn occurrences<'a>(text: &'a str, words: &'a str) -> impl Iterator<Item = Range<
         .into_iter()
         .flat_map(|first| text.match_indices(first))
         .filter_map(move |(start, _)| Some(start..start + words_end(&text[start..], words)?))
+}
+
+// The HTML walk counts link labels, but not Markdown link destinations.
+fn markdown_link_destinations(text: &str) -> Vec<Range<usize>> {
+    use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
+
+    if !text.contains("](") {
+        return Vec::new();
+    }
+    let mut destinations = Vec::new();
+    let mut label_end = None;
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Link {
+                link_type: LinkType::Inline,
+                ..
+            }) => {
+                label_end = Some(range.start + 1);
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some(end) = label_end.take()
+                    && let Some(offset) = text[end..range.end].find("](")
+                {
+                    destinations.push(end + offset + 2..range.end);
+                }
+            }
+            _ => {
+                if let Some(end) = &mut label_end {
+                    *end = (*end).max(range.end);
+                }
+            }
+        }
+    }
+    destinations
 }
 
 fn delimited(
@@ -264,6 +307,40 @@ mod tests {
         let formulas = preview_formulas("literal $x$; formula $x$", Some(html));
         assert_eq!(formulas[0].range, 21..24);
         assert!(preview_formulas("literal $x$; formula …", Some(html)).is_empty());
+    }
+
+    #[test]
+    fn a_link_destination_does_not_steal_the_x_formula() {
+        let formulas = preview_formulas(
+            "see [docs](https://example.com) $x$",
+            Some(r#"see <a href="https://example.com">docs</a> <span data-mx-maths="x">x</span>"#),
+        );
+        assert_eq!(formulas.len(), 1);
+        assert_eq!(formulas[0].range, 32..35);
+    }
+
+    #[test]
+    fn a_link_path_does_not_steal_the_n_formula() {
+        let formulas = preview_formulas(
+            "[notes](https://a.example/n) give $n$",
+            Some(
+                r#"<a href="https://a.example/n">notes</a> give <span data-mx-maths="n">n</span>"#,
+            ),
+        );
+        assert_eq!(formulas.len(), 1);
+        assert_eq!(formulas[0].range, 34..37);
+    }
+
+    #[test]
+    fn a_later_literal_does_not_steal_a_bare_formula() {
+        let formulas = preview_formulas(
+            "[docs](https://example.com/](a)) x; $x$",
+            Some(
+                r#"<a href="https://example.com/](a)">docs</a> <span data-mx-maths="x">x</span>; $x$"#,
+            ),
+        );
+        assert_eq!(formulas.len(), 1);
+        assert_eq!(formulas[0].range, 33..34);
     }
 
     #[test]
