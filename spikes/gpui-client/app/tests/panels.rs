@@ -200,7 +200,7 @@ mod navigation {
             SessionInfo, SessionState, SpaceSummary,
         },
     };
-    use koushi_gpui_client::{app::KoushiApp, store::Store};
+    use koushi_gpui_client::{app::KoushiApp, shortcuts::Command, store::Store};
 
     const SPACE_A: &str = "!space-a:example.invalid";
     const SPACE_B: &str = "!space-b:example.invalid";
@@ -319,6 +319,21 @@ mod navigation {
         fn click(&mut self, id: impl Into<SharedString>) {
             let id = id.into();
             self.vcx.update(|window, cx| window.click(id, cx));
+            self.settle();
+        }
+
+        fn resize(&mut self, width: f32) {
+            self.vcx.simulate_resize(size(px(width), px(700.)));
+            self.settle();
+            let actual = self.vcx.update(|window, _| window.viewport_size().width);
+            assert_eq!(actual, px(width));
+        }
+
+        fn run_command(&mut self, command: Command) {
+            let app = self.app.clone();
+            self.vcx.update(|window, cx| {
+                app.update(cx, |app, cx| app.run_command(command, window, cx));
+            });
             self.settle();
         }
 
@@ -581,6 +596,125 @@ mod navigation {
         );
         assert!(h.shown("room-people"));
         assert_eq!(h.selected("space-home"), Some(true));
+    }
+
+    #[gpui::test]
+    fn space_threads_list_closes_on_visited_back_after_narrow_resize(cx: &mut TestAppContext) {
+        let mut h = Harness::open(
+            cx,
+            "threads-visited-back-narrow",
+            WIDE,
+            workspace_state(Some(SPACE_A), Some(ROOM_A1)),
+        );
+
+        // Wide window: open Space A's Threads list beside Room A1.
+        h.click("header-threads");
+        assert!(h.panel_open(), "Space A threads list opened");
+        assert!(h.shown("close-panel"));
+        assert!(
+            h.shown("room-people"),
+            "panel sits beside the room when wide"
+        );
+
+        // Select Room A2 in Space A; wide window keeps Space A's Threads list open.
+        h.click(room_row(ROOM_A2));
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A2)));
+        assert!(
+            h.panel_open(),
+            "Space A threads list stays open beside A2 when wide"
+        );
+        assert!(h.shown("room-people"));
+
+        // Resize to narrow: the panel now covers A2 and survives unchanged state updates.
+        h.resize(NARROW);
+        assert!(h.panel_open(), "panel stays open on resize to narrow");
+        assert!(h.shown("close-panel"));
+        assert!(
+            !h.shown("room-people"),
+            "panel covers A2 after narrow resize"
+        );
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A2)));
+        assert!(
+            h.panel_open(),
+            "unrelated state update on A2 does not close the panel"
+        );
+        assert!(!h.shown("room-people"));
+
+        // Visited Back to A1 closes the covering panel and shows A1.
+        h.run_command(Command::VisitedBack);
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A1)));
+        assert!(
+            !h.panel_open(),
+            "Space A threads list closes on Visited Back to A1 in narrow window"
+        );
+        assert!(!h.shown("close-panel"));
+        assert!(
+            h.shown("room-people"),
+            "Room A1 is visible after Visited Back"
+        );
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
+        let kind = h.app.read_with(h.vcx, |app, cx| {
+            app.room_timeline()
+                .expect("Room A1 timeline is open")
+                .read(cx)
+                .key()
+                .kind
+                .clone()
+        });
+        assert_eq!(
+            kind,
+            TimelineKind::Room {
+                room_id: ROOM_A1.into(),
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn space_threads_list_closes_on_narrow_state_move_back_to_opening_room(
+        cx: &mut TestAppContext,
+    ) {
+        let mut h = Harness::open(
+            cx,
+            "threads-state-move-narrow",
+            WIDE,
+            workspace_state(Some(SPACE_A), Some(ROOM_A1)),
+        );
+
+        // Wide window: open Space A's Threads list beside Room A1, then move to Room A2.
+        h.click("header-threads");
+        assert!(h.panel_open());
+        h.click(room_row(ROOM_A2));
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A2)));
+        assert!(h.panel_open());
+
+        // Resize to narrow and deliver a state-driven move back to A1 (bypassing return_to_room).
+        h.resize(NARROW);
+        assert!(h.panel_open());
+        assert!(!h.shown("room-people"));
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A2)));
+        assert!(h.panel_open());
+
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A1)));
+        assert!(
+            !h.panel_open(),
+            "panel closes when narrow state navigation moves from A2 back to A1"
+        );
+        assert!(!h.shown("close-panel"));
+        assert!(h.shown("room-people"));
+        let kind = h.app.read_with(h.vcx, |app, cx| {
+            app.room_timeline()
+                .expect("Room A1 timeline is open")
+                .read(cx)
+                .key()
+                .kind
+                .clone()
+        });
+        assert_eq!(
+            kind,
+            TimelineKind::Room {
+                room_id: ROOM_A1.into(),
+            }
+        );
     }
 
     fn check_opening_saved_message(cx: &mut TestAppContext, tag: &str, width: f32) {

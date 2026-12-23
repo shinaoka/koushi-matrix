@@ -126,8 +126,9 @@ pub struct KoushiApp {
     panel: Option<(Panel, AnyView)>,
     /// The thread the panel replaced is still closing in Core.
     panel_pending: bool,
-    /// The room and the space on show when the panel was opened. A menu can
-    /// open the panel of another room; it stays until the user goes elsewhere.
+    /// The room and the space the panel currently stands beside. A menu can
+    /// open the panel of another room; it stays until the user goes elsewhere,
+    /// and advances when a wide-window move keeps the panel open.
     panel_beside: (Option<String>, Option<String>),
     /// Composer hints of the room and the thread.
     placeholders: [SharedString; 2],
@@ -328,6 +329,11 @@ impl KoushiApp {
         };
         if stale {
             self.panel = None;
+        } else if self.panel.is_some() {
+            self.panel_beside = (
+                state.navigation.active_room_id.clone(),
+                state.navigation.active_space_id.clone(),
+            );
         }
         if let ThreadPaneState::Open {
             room_id,
@@ -786,7 +792,7 @@ impl KoushiApp {
         history.at = history.rooms.len() - 1;
     }
 
-    fn visit(&mut self, back: bool, cx: &mut Context<Self>) {
+    fn visit(&mut self, back: bool, window: &Window, cx: &mut Context<Self>) {
         let history = &mut self.history;
         let at = if back {
             history.at.checked_sub(1)
@@ -797,6 +803,7 @@ impl KoushiApp {
         history.at = at;
         let room = history.rooms[at].clone();
         history.pending = Some(room.clone());
+        self.return_to_room(window, cx);
         self.store.read(cx).bridge().select_room(room);
     }
 
@@ -1132,8 +1139,8 @@ impl KoushiApp {
                 self.sidebar.update(cx, |s, cx| s.step_room(-1, true, cx))
             }
             Command::NextUnreadRoom => self.sidebar.update(cx, |s, cx| s.step_room(1, true, cx)),
-            Command::VisitedBack => self.visit(true, cx),
-            Command::VisitedForward => self.visit(false, cx),
+            Command::VisitedBack => self.visit(true, window, cx),
+            Command::VisitedForward => self.visit(false, window, cx),
             Command::GoHome => {
                 self.return_to_room(window, cx);
                 self.store.read(cx).bridge().send(|request_id| {
