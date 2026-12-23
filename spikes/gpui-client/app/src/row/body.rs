@@ -227,7 +227,27 @@ pub fn is_emoji_only(text: &str) -> bool {
 
 #[cfg(test)]
 mod image_tests {
-    use super::{mention_pills, sanitize_html};
+    use super::{TimelineLinkRange, mention_pills, plain_html, sanitize_html};
+
+    #[core::prelude::v1::test]
+    fn bare_https_links_in_plain_and_formatted_bodies() {
+        let url = "https://example.invalid/docs/123";
+        let text = format!("{url} See details");
+        let expected = format!(r#"<a href="{url}">{url}</a> See details"#);
+        let links = [TimelineLinkRange {
+            start_utf16: 0,
+            end_utf16: url.len(),
+            url: url.to_owned(),
+        }];
+        assert_eq!(plain_html(&text, &links, &[], false), expected);
+
+        let quote = "<blockquote><p>Quoted text</p></blockquote>";
+        let existing = r#"<a href="https://example.invalid/target">https://example.invalid/label</a>"#;
+        assert_eq!(
+            sanitize_html(&format!("{quote}<p>{text} {existing}</p>"), false),
+            format!("{quote}<p>{expected} {existing}</p>"),
+        );
+    }
 
     #[core::prelude::v1::test]
     fn custom_emoji_become_inline_pictures_and_other_images_vanish() {
