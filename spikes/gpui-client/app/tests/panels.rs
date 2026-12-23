@@ -274,16 +274,11 @@ mod navigation {
     }
 
     impl<'a> Harness<'a> {
-        fn open(
-            cx: &'a mut TestAppContext,
-            tag: &str,
-            width: f32,
-            initial: AppState,
-        ) -> Self {
+        fn open(cx: &'a mut TestAppContext, tag: &str, width: f32, initial: AppState) -> Self {
             cx.update(gpui_kit::init);
             cx.executor().allow_parking();
-            let dir = std::env::temp_dir()
-                .join(format!("koushi-gpui-nav-{tag}-{}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("koushi-gpui-nav-{tag}-{}", std::process::id()));
             let (bridge, rx) = Bridge::start(dir).unwrap();
             drop(rx);
             let (states, msgs) = futures::channel::mpsc::unbounded();
@@ -351,7 +346,12 @@ mod navigation {
 
     fn check_saved_navigation(cx: &mut TestAppContext, tag: &str, width: f32) {
         let narrow = width < 960.;
-        let mut h = Harness::open(cx, tag, width, workspace_state(Some(SPACE_A), Some(ROOM_A1)));
+        let mut h = Harness::open(
+            cx,
+            tag,
+            width,
+            workspace_state(Some(SPACE_A), Some(ROOM_A1)),
+        );
         assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
         assert_eq!(h.selected("rail-saved"), Some(false));
         assert!(h.shown("room-people"));
@@ -383,7 +383,10 @@ mod navigation {
 
         h.click(space_tile(SPACE_A));
         h.push(workspace_state(Some(SPACE_A), Some(ROOM_A1)));
-        assert!(!h.panel_open(), "Saved closes when choosing a space ({tag})");
+        assert!(
+            !h.panel_open(),
+            "Saved closes when choosing a space ({tag})"
+        );
         assert!(h.shown("room-people"), "Space A room is shown ({tag})");
         assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
         assert_eq!(h.selected("rail-saved"), Some(false));
@@ -400,7 +403,10 @@ mod navigation {
             !h.panel_open(),
             "Saved closes when choosing the already-active space ({tag})"
         );
-        assert!(h.shown("room-people"), "Space A room is shown again ({tag})");
+        assert!(
+            h.shown("room-people"),
+            "Space A room is shown again ({tag})"
+        );
         assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
         assert_eq!(h.selected("rail-saved"), Some(false));
 
@@ -513,10 +519,13 @@ mod navigation {
         h.click(SharedString::from(format!("saved-{SAVED_EVENT}")));
 
         // Confirm `jump` dispatched `NavigateToEvent` ("open the message").
-        let jumped = h
-            .store
-            .read_with(h.vcx, |store, _| store.has_watched_action("open the message"));
-        assert!(jumped, "clicking a saved message dispatches NavigateToEvent ({tag})");
+        let jumped = h.store.read_with(h.vcx, |store, _| {
+            store.has_watched_action("open the message")
+        });
+        assert!(
+            jumped,
+            "clicking a saved message dispatches NavigateToEvent ({tag})"
+        );
 
         if width < 960. {
             assert!(
@@ -533,7 +542,10 @@ mod navigation {
         h.push(target);
 
         assert!(h.shown("room-people"), "target room is shown ({tag})");
-        assert!(!h.panel_open(), "Saved panel is closed after reaching target room ({tag})");
+        assert!(
+            !h.panel_open(),
+            "Saved panel is closed after reaching target room ({tag})"
+        );
         assert_eq!(h.selected(space_tile(SPACE_B)), Some(true));
         assert_eq!(h.selected("rail-saved"), Some(false));
         let kind = h.app.read_with(h.vcx, |app, cx| {

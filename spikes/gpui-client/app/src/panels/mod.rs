@@ -393,19 +393,7 @@ mod tests {
         let other_room = Panel::Pinned {
             room_id: "!r2".into(),
         };
-        assert!(!other_room.is_stale_after_move(
-            Some("!r1"),
-            None,
-            Some("!r1"),
-            None,
-            false,
-        ));
-        assert!(other_room.is_stale_after_move(
-            Some("!r1"),
-            None,
-            Some("!r3"),
-            None,
-            false,
-        ));
+        assert!(!other_room.is_stale_after_move(Some("!r1"), None, Some("!r1"), None, false));
+        assert!(other_room.is_stale_after_move(Some("!r1"), None, Some("!r3"), None, false));
     }
 }
