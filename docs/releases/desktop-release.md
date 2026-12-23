@@ -329,10 +329,14 @@ computer whose Koushi data is in use.
 ## Native client Linux packaging rehearsal (#2660)
 
 [Rehearse native Linux packages](../../.github/workflows/native-linux-packages.yml)
-runs on packaging PRs and by manual dispatch. It builds the official client
-and both assistant programs on Ubuntu 22.04, the existing Linux build baseline.
-It saves unsigned x64 AppImage, deb and pacman packages with SHA-256 files as a
-seven-day workflow artifact. The AppImage uses the host's desktop libraries.
+runs on PRs that change packaging or build inputs for the client and its
+helpers. It also supports manual dispatch. It builds the official client and
+both helpers on Ubuntu 22.04, the existing Tauri Linux release baseline.
+The regular [native client CI](../../.github/workflows/native-client.yml)
+uses Ubuntu 24.04.
+
+The rehearsal saves unsigned x64 AppImage, deb and pacman packages with their
+SHA-256 files as a seven-day workflow artifact. The AppImage uses the host's desktop libraries.
 Neither the release nor the updater feed changes.
 
 The pacman build uses Arch Linux makepkg offline. It produces

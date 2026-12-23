@@ -4,10 +4,19 @@ on:
   pull_request:
     paths:
       - .github/workflows/native-linux-packages.yml
-      - spikes/gpui-client/scripts/*linux*.sh
-      - spikes/gpui-client/scripts/package-pacman.sh
-      - spikes/gpui-client/scripts/PKGBUILD.in
+      - .cargo/config.toml
+      - .gitmodules
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - crates/**
+      - spikes/gpui-client/**
+      - vendor/matrix-rust-sdk
+      - apps/desktop/package.json
+      - apps/desktop/src/i18n/**
+      - apps/desktop/src-tauri/icons/**
       - apps/desktop/src-tauri/packaging/package-managed
+      - scripts/check-sdk-submodule.mjs
       - scripts/native-release.mjs
   workflow_dispatch:
 
