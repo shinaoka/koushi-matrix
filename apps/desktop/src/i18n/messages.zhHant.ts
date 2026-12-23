@@ -2603,6 +2603,7 @@ export const zhHant: Catalog = {
   "historyExport.page.redacted": "訊息已刪除",
   "historyExport.page.undecryptable": "無法解密此訊息",
   "historyExport.page.notRetrieved": "未下載",
+  "historyExport.page.tooLarge": "檔案過大，未下載",
   "historyExport.page.reactions": "回應",
   "historyExport.page.timesInZone": "時間採用 {timeZone}。",
   "historyExport.page.exportedAt": "下載於 {date}",

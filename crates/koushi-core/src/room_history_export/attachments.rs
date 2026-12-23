@@ -129,6 +129,8 @@ pub(crate) enum FetchError {
     Transient,
     /// Not retried: the server refused, the media is gone, or decryption failed.
     Permanent,
+    /// Not retried: the media exceeded the download size limit (#2667).
+    TooLarge,
 }
 
 pub(crate) trait AttachmentFetcher: Send + Sync {
@@ -174,9 +176,9 @@ impl AttachmentFetcher for SdkAttachmentFetcher {
         .await
         {
             Ok(bytes) => Ok(bytes),
+            Err(MediaDownloadError::TooLarge) => Err(FetchError::TooLarge),
             Err(
-                MediaDownloadError::TooLarge
-                | MediaDownloadError::Forbidden
+                MediaDownloadError::Forbidden
                 | MediaDownloadError::HttpClientStatus
                 | MediaDownloadError::InvalidRequest
                 | MediaDownloadError::Decryption
@@ -270,7 +272,14 @@ pub(crate) async fn download_attachments<F: AttachmentFetcher>(
                 record.file = Some(file);
                 record.status = AttachmentStatus::Retrieved;
             }
-            Err(_) => failed += 1,
+            Err(FetchError::TooLarge) => {
+                record.status = AttachmentStatus::TooLarge;
+                failed += 1;
+            }
+            Err(FetchError::Transient | FetchError::Permanent) => {
+                record.status = AttachmentStatus::Failed;
+                failed += 1;
+            }
         }
         index.attachments.push(record);
         on_progress(position as u64 + 1, total, failed);

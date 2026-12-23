@@ -20,6 +20,7 @@ pub(crate) enum AttachmentKind {
 pub(crate) enum AttachmentStatus {
     Retrieved,
     Failed,
+    TooLarge,
 }
 
 /// One attachment of the room, in event order.

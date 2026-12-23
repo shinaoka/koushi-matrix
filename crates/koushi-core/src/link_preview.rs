@@ -25,6 +25,12 @@ use koushi_protocol::event::{TimelineFormattedBody, TimelineMediaSource};
 pub const MAX_LINK_PREVIEWS_PER_MESSAGE: usize = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkPreviewFetchError {
+    Network,
+    TooLarge,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PreviewImageDownloadError {
     Network,
     TooLarge,
@@ -510,7 +516,7 @@ pub fn link_preview_image_from_mxc(mxc_uri: String) -> LinkPreviewImage {
 pub async fn fetch_link_preview(
     session: &MatrixClientSession,
     url: &str,
-) -> Result<LinkPreview, ()> {
+) -> Result<LinkPreview, LinkPreviewFetchError> {
     let client = session.client();
     let mut preview_url = client.homeserver();
     preview_url.set_path("/_matrix/media/v3/preview_url");
@@ -523,17 +529,24 @@ pub async fn fetch_link_preview(
     }
 
     let bytes = crate::executor::timeout(MEDIA_DOWNLOAD_PREVIEW_TIMEOUT, async move {
-        let response = request.send().await.map_err(|_| ())?;
+        let response = request
+            .send()
+            .await
+            .map_err(|_| LinkPreviewFetchError::Network)?;
         if !response.status().is_success() {
-            return Err(());
+            return Err(LinkPreviewFetchError::Network);
         }
         read_bounded_response_bytes(response, MEDIA_DOWNLOAD_LINK_PREVIEW_METADATA_MAX_BYTES)
             .await
-            .map_err(|_| ())
+            .map_err(|error| match error {
+                MediaDownloadError::TooLarge => LinkPreviewFetchError::TooLarge,
+                _ => LinkPreviewFetchError::Network,
+            })
     })
     .await
-    .map_err(|_| ())??;
-    let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    .map_err(|_| LinkPreviewFetchError::Network)??;
+    let json: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| LinkPreviewFetchError::Network)?;
 
     let title = json
         .get("og:title")

@@ -15,9 +15,7 @@ use std::time::Duration;
 use koushi_protocol::command::MediaDownloadSelection;
 use koushi_protocol::failure::TimelineFailureKind;
 use koushi_sdk::MatrixClientSession;
-use koushi_state::{
-    AvatarThumbnailFailureKind, SessionAuthenticationMethod, SessionInfo,
-};
+use koushi_state::{AvatarThumbnailFailureKind, SessionAuthenticationMethod, SessionInfo};
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedMxcUri, UserId};
@@ -159,7 +157,8 @@ impl LocalMediaServer {
                             }
                         }
                         ServerBehavior::CloseDelimited { total_bytes } => {
-                            let header = "HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n";
+                            let header =
+                                "HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n";
                             if socket.write_all(header.as_bytes()).await.is_err() {
                                 return;
                             }
@@ -240,7 +239,7 @@ async fn local_session(base_url: &str) -> Arc<MatrixClientSession> {
                 device_id: device_id.clone(),
             },
             tokens: SessionTokens {
-                access_token: "test-token".to_owned(),
+                access_token: "test-token".to_owned(), // secret-scan: allow (synthetic test credential)
                 refresh_token: None,
             },
         }))
@@ -323,7 +322,10 @@ async fn oversized_content_length_fails_with_too_large_and_leaves_no_partial_fil
     .expect("download must abort promptly on oversized Content-Length");
 
     assert!(
-        matches!(outcome, MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)),
+        matches!(
+            outcome,
+            MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)
+        ),
         "expected TooLarge failure kind"
     );
     assert!(
@@ -366,7 +368,10 @@ async fn infinite_chunked_thumbnail_stops_mid_stream_with_too_large_and_leaves_n
     .expect("chunked infinite stream must stop promptly once thumbnail limit is exceeded");
 
     assert!(
-        matches!(outcome, MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)),
+        matches!(
+            outcome,
+            MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)
+        ),
         "expected TooLarge failure kind"
     );
     // Thumbnail limit is 4 MiB; allow modest socket-buffer slack on loopback.
@@ -411,7 +416,10 @@ async fn close_delimited_response_exceeding_stated_size_and_limit_is_rejected() 
     .expect("over-limit close-delimited response must finish promptly");
 
     assert!(
-        matches!(outcome, MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)),
+        matches!(
+            outcome,
+            MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)
+        ),
         "expected TooLarge failure kind"
     );
     assert_no_files_left(data_dir.path());
@@ -458,7 +466,10 @@ async fn link_preview_image_rejects_oversized_stream_with_too_large() {
     .await
     .expect("oversized preview image stream must stop promptly");
 
-    assert_eq!(result, Err(crate::link_preview::PreviewImageDownloadError::TooLarge));
+    assert_eq!(
+        result,
+        Err(crate::link_preview::PreviewImageDownloadError::TooLarge)
+    );
     assert!(
         server.bytes_written() < 32 * 1024 * 1024,
         "preview image stream must abort near limit (server wrote {} bytes)",
@@ -467,7 +478,33 @@ async fn link_preview_image_rejects_oversized_stream_with_too_large() {
 }
 
 #[tokio::test]
-async fn history_export_fetcher_rejects_oversized_content_length_as_permanent() {
+async fn link_preview_metadata_rejects_oversized_response_with_too_large() {
+    let server = LocalMediaServer::start(ServerBehavior::InfiniteChunked {
+        chunk_size: 64 * 1024,
+    })
+    .await;
+    let session = local_session(&server.base_url).await;
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        crate::link_preview::fetch_link_preview(&session, "https://example.invalid/page"),
+    )
+    .await
+    .expect("oversized preview metadata stream must stop promptly");
+
+    assert_eq!(
+        result,
+        Err(crate::link_preview::LinkPreviewFetchError::TooLarge)
+    );
+    assert!(
+        server.bytes_written() < 16 * 1024 * 1024,
+        "preview metadata stream must abort near limit (server wrote {} bytes)",
+        server.bytes_written()
+    );
+}
+
+#[tokio::test]
+async fn history_export_fetcher_rejects_oversized_content_length_as_too_large() {
     use crate::room_history_export::attachments::{AttachmentFetcher, FetchError};
 
     let server = LocalMediaServer::start(ServerBehavior::OversizedContentLength {
@@ -485,7 +522,7 @@ async fn history_export_fetcher_rejects_oversized_content_length_as_permanent() 
         .await
         .expect("oversized export download must abort promptly");
 
-    assert_eq!(result, Err(FetchError::Permanent));
+    assert_eq!(result, Err(FetchError::TooLarge));
     assert_eq!(server.media_requests(), 1);
 }
 
@@ -499,10 +536,10 @@ fn encrypt_for_test(plaintext: &[u8], mxc_uri: &str) -> (Vec<u8>, Box<EncryptedF
         .expect("encrypt attachment");
     let info = encryptor.finish();
     let mut value = serde_json::to_value(info).expect("serialize encryption info");
-    value
-        .as_object_mut()
-        .expect("object")
-        .insert("url".to_owned(), serde_json::Value::String(mxc_uri.to_owned()));
+    value.as_object_mut().expect("object").insert(
+        "url".to_owned(),
+        serde_json::Value::String(mxc_uri.to_owned()),
+    );
     let encrypted_file: EncryptedFile =
         serde_json::from_value(value).expect("deserialize encrypted file");
     (ciphertext, Box::new(encrypted_file))
@@ -511,8 +548,7 @@ fn encrypt_for_test(plaintext: &[u8], mxc_uri: &str) -> (Vec<u8>, Box<EncryptedF
 #[tokio::test]
 async fn encrypted_attachment_below_limit_verifies_hash_and_publishes_and_tampered_is_rejected() {
     let plaintext = b"secret attachment payload under the size limit";
-    let (ciphertext, encrypted_file) =
-        encrypt_for_test(plaintext, "mxc://example.invalid/enc-ok");
+    let (ciphertext, encrypted_file) = encrypt_for_test(plaintext, "mxc://example.invalid/enc-ok");
 
     // 1. Valid encrypted file succeeds and leaves no .part files.
     let server = LocalMediaServer::start(ServerBehavior::ExactBytes(ciphertext.clone())).await;
@@ -577,7 +613,10 @@ async fn encrypted_attachment_below_limit_verifies_hash_and_publishes_and_tamper
     .await;
 
     assert!(
-        matches!(outcome, MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk)),
+        matches!(
+            outcome,
+            MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk)
+        ),
         "tampered encrypted attachment must be rejected before publication"
     );
     assert_no_files_left(bad_dir.path());
@@ -606,7 +645,10 @@ async fn stalled_never_ending_server_times_out_and_leaves_no_partial_file() {
     .await;
 
     assert!(
-        matches!(outcome, MediaDownloadOutcome::Failed(TimelineFailureKind::Timeout)),
+        matches!(
+            outcome,
+            MediaDownloadOutcome::Failed(TimelineFailureKind::Timeout)
+        ),
         "stalled server must time out"
     );
     assert_no_files_left(data_dir.path());
@@ -642,7 +684,10 @@ async fn exact_boundary_at_limit_succeeds_and_one_byte_over_fails_with_too_large
         panic!("file exactly at limit must succeed");
     };
     assert_eq!(ready.byte_count, limit);
-    assert_eq!(std::fs::read(&ready.path).expect("read cached file"), at_limit);
+    assert_eq!(
+        std::fs::read(&ready.path).expect("read cached file"),
+        at_limit
+    );
 
     // One byte over the limit fails with TooLarge and leaves no file behind.
     let over_server = LocalMediaServer::start(ServerBehavior::CloseDelimited {
@@ -666,7 +711,10 @@ async fn exact_boundary_at_limit_succeeds_and_one_byte_over_fails_with_too_large
     .await;
 
     assert!(
-        matches!(outcome, MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)),
+        matches!(
+            outcome,
+            MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)
+        ),
         "file one byte over limit must fail with TooLarge"
     );
     assert_no_files_left(over_dir.path());
@@ -713,7 +761,10 @@ async fn oversized_encrypted_stream_aborts_mid_stream_and_leaves_no_partial_file
     .expect("oversized encrypted stream must stop promptly");
 
     assert!(
-        matches!(outcome, MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)),
+        matches!(
+            outcome,
+            MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)
+        ),
         "oversized encrypted stream must fail with TooLarge"
     );
     assert!(
@@ -722,4 +773,54 @@ async fn oversized_encrypted_stream_aborts_mid_stream_and_leaves_no_partial_file
         server.bytes_written()
     );
     assert_no_files_left(data_dir.path());
+}
+
+#[tokio::test]
+async fn cached_entry_exceeding_purpose_limit_is_rejected_with_too_large() {
+    let payload = vec![0x55u8; 4096];
+    let server = LocalMediaServer::start(ServerBehavior::ExactBytes(payload.clone())).await;
+    let session = local_session(&server.base_url).await;
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let entry = plain_media_entry("mxc://example.invalid/cached-entry", payload.len() as u64);
+    let selection = MediaDownloadSelection::File;
+    let request = media_request_for_download(&entry, &selection).expect("request");
+
+    // Populate the cache with a limit that admits the 4096-byte entry.
+    let populated = TimelineActor::download_media_for_with_limits(
+        Arc::clone(&session),
+        Some(data_dir.path().to_path_buf()),
+        "!room:example.invalid".to_owned(),
+        "$cached:example.invalid".to_owned(),
+        entry.clone(),
+        &selection,
+        request.clone(),
+        4096,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(matches!(populated, MediaDownloadOutcome::Ready(_)));
+    assert_eq!(server.media_requests(), 1);
+
+    // A caller with a stricter purpose limit must not receive the oversized
+    // cached entry and must fail with TooLarge without re-fetching.
+    let outcome = TimelineActor::download_media_for_with_limits(
+        session,
+        Some(data_dir.path().to_path_buf()),
+        "!room:example.invalid".to_owned(),
+        "$cached:example.invalid".to_owned(),
+        entry,
+        &selection,
+        request,
+        2048,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(
+        matches!(
+            outcome,
+            MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge)
+        ),
+        "cached entry above current purpose limit must fail with TooLarge"
+    );
+    assert_eq!(server.media_requests(), 1);
 }

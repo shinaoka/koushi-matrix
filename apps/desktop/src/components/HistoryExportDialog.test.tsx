@@ -153,6 +153,7 @@ describe.each(["en", "ja"] as const)("history export dialog in %s", (locale) => 
     const labels = historyExportLabels();
     expect(labels.lang).toBe(locale);
     expect(labels.edited).toBe(t("historyExport.page.edited"));
+    expect(labels.tooLarge).toBe(t("historyExport.page.tooLarge"));
     expect(labels.inReplyTo).toContain("{name}");
     expect(labels.stateInvited).toContain("{target}");
     expect(labels.timesInZone).toContain("{timeZone}");

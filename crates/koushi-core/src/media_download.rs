@@ -224,17 +224,16 @@ async fn send_media_request(
     request: &MediaRequestParameters,
 ) -> Result<reqwest::Response, MediaDownloadError> {
     let supported_versions = client.supported_versions().await.map_err(|error| {
-        if error
-            .as_client_api_error()
-            .is_some_and(|api| api.error_kind() == Some(&matrix_sdk::ruma::api::error::ErrorKind::Forbidden))
-        {
+        if error.as_client_api_error().is_some_and(|api| {
+            api.error_kind() == Some(&matrix_sdk::ruma::api::error::ErrorKind::Forbidden)
+        }) {
             MediaDownloadError::Forbidden
         } else {
             MediaDownloadError::Network
         }
     })?;
-    let use_auth =
-        authenticated_media::get_content::v1::Request::PATH_BUILDER.is_supported(&supported_versions);
+    let use_auth = authenticated_media::get_content::v1::Request::PATH_BUILDER
+        .is_supported(&supported_versions);
     let url = build_media_request_url(&client.homeserver(), use_auth, request)
         .ok_or(MediaDownloadError::InvalidRequest)?;
 
@@ -277,9 +276,7 @@ async fn send_once(
 ) -> Result<reqwest::Response, MediaDownloadError> {
     let mut req = client.http_client().raw().get(url.clone());
     if use_auth {
-        let token = client
-            .access_token()
-            .ok_or(MediaDownloadError::Forbidden)?;
+        let token = client.access_token().ok_or(MediaDownloadError::Forbidden)?;
         req = req.header("Authorization", format!("Bearer {token}"));
     }
     req.send().await.map_err(|_| MediaDownloadError::Network)

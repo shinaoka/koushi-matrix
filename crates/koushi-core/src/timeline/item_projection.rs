@@ -131,7 +131,10 @@ fn spawn_link_preview_fetch(
                     updated.push(fetched);
                     ready_count += 1;
                 }
-                Err(_) => {
+                Err(
+                    crate::link_preview::LinkPreviewFetchError::TooLarge
+                    | crate::link_preview::LinkPreviewFetchError::Network,
+                ) => {
                     preview.state = LinkPreviewState::Failed;
                     updated.push(preview);
                     failed_count += 1;

@@ -3768,6 +3768,7 @@ export interface HistoryExportLabels {
   redacted: string;
   undecryptable: string;
   notRetrieved: string;
+  tooLarge: string;
   reactions: string;
   timesInZone: string;
   exportedAt: string;

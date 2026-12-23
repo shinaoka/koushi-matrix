@@ -2603,6 +2603,7 @@ export const zhHans: Catalog = {
   "historyExport.page.redacted": "消息已删除",
   "historyExport.page.undecryptable": "无法解密此消息",
   "historyExport.page.notRetrieved": "未下载",
+  "historyExport.page.tooLarge": "文件过大，未下载",
   "historyExport.page.reactions": "回应",
   "historyExport.page.timesInZone": "时间以 {timeZone} 显示。",
   "historyExport.page.exportedAt": "下载于 {date}",

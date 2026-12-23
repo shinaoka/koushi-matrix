@@ -17,8 +17,8 @@ use matrix_sdk_ui::timeline::TimelineItem as SdkTimelineItem;
 
 use crate::executor;
 use crate::media_download::{
-    MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES, MediaDownloadError,
-    download_bounded_media_to_staged_file, media_download_limit_for_selection,
+    MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES, MediaDownloadError, download_bounded_media_to_staged_file,
+    media_download_limit_for_selection,
 };
 use crate::media_download_ref::{
     media_download_cache_path, media_download_ref, media_download_thumbnail_ref,
@@ -944,6 +944,16 @@ impl TimelineActor {
             && metadata.len() > 0
         {
             let byte_count = metadata.len();
+            if byte_count > max_bytes {
+                trace_media_download_worker(
+                    "cache_hit",
+                    &request,
+                    Some(byte_count),
+                    Some(media_download_failure_token(TimelineFailureKind::TooLarge)),
+                    Some(MediaDownloadError::TooLarge.diagnostic_token()),
+                );
+                return MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge);
+            }
             let (declared_mimetype, width, height) =
                 media_download_selection_metadata(&entry, selection);
             let mimetype = match declared_mimetype {
@@ -1028,9 +1038,8 @@ impl TimelineActor {
         // disk read or whole-file buffer in RAM (#2509, #2667).
         let mimetype = match declared_mimetype {
             Some(mimetype) => Some(mimetype),
-            None => {
-                koushi_media::image_kind(downloaded.header_bytes()).map(|kind| kind.mime_type.to_owned())
-            }
+            None => koushi_media::image_kind(downloaded.header_bytes())
+                .map(|kind| kind.mime_type.to_owned()),
         };
         // #2509: publish the verified staging file atomically and enforce the
         // account cache budget in one blocking job.
