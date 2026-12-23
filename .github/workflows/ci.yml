@@ -468,7 +468,8 @@ jobs:
       - name: macOS CLI and bridge transport tests
         run: cargo test --profile ci -p koushi-mcp --locked
       - name: macOS MCP registration tests
-        run: cargo test --profile ci -p koushi-mcp-host desktop:: --lib --locked
+        run: |
+          cargo test --profile ci -p koushi-mcp-host desktop:: --lib --locked
       # #1864/#1896: run the relaunch handoff and restart-barrier tests on the
       # platform whose Dock behavior they gate, including the macOS-only helper
       # path (detached spawn, LaunchServices argv, helper-mode exit codes).
@@ -662,6 +663,11 @@ jobs:
       # #1344: exercise the Windows-only process/allocator sampler for real.
       - name: Prove Windows process memory audit sampling
         run: cargo test --profile ci -p koushi-desktop process_memory --lib
+      # MCP registration runner: PATHEXT lookup and .cmd shim escaping run for
+      # real only on Windows.
+      - name: Windows MCP registration tests
+        run: |
+          cargo test --profile ci -p koushi-mcp-host desktop:: --lib
       # Lint the Windows-only cfg paths Linux CI never compiles (#1035).
       - name: Clippy the Windows Tauri crate
         run: cargo clippy --profile ci -p koushi-desktop --all-targets --locked -- -D warnings
