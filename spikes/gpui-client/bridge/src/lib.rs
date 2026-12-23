@@ -165,6 +165,13 @@ impl Bridge {
         id
     }
 
+    /// Whether the resolved credential store is the native OS backend.
+    pub fn uses_system_credential_store(&self) -> bool {
+        self.accounts
+            .upgrade()
+            .is_some_and(|accounts| accounts.uses_system_credential_store)
+    }
+
     /// Where copies of attachments go that another application shows. Emptied
     /// when the client starts and when it ends.
     pub fn opened_dir(&self) -> &std::path::Path {

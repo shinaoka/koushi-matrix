@@ -31,8 +31,9 @@ use koushi_protocol::{AccountCommand, AccountKey, AppCommand, CoreCommand};
 use koushi_state::{
     AppState, DisplayPlatform, NativeAttentionSoundOutcome, NativeNotificationPayload, SessionState,
 };
+use koushi_store::CredentialStoreBackend;
 #[cfg(feature = "local-qa")]
-use koushi_store::{CredentialStoreBackend, FileCredentialStore};
+use koushi_store::FileCredentialStore;
 use tokio::task::JoinHandle;
 
 use crate::{Bridge, BridgeMsg};
@@ -72,6 +73,7 @@ pub struct Banner {
 pub(crate) struct Inner {
     pub(crate) manager: Arc<AccountRuntimeManager>,
     pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) uses_system_credential_store: bool,
     local_only: bool,
     tx: mpsc::UnboundedSender<AccountsMsg>,
     /// Tab changes happen one after another.
@@ -164,6 +166,10 @@ impl Accounts {
             .build()?;
         let local_only = credentials.is_local_only();
         let store = credentials.open(&data_dir)?;
+        let uses_system_credential_store = matches!(
+            store.credential_store_backend(),
+            CredentialStoreBackend::OsKeychain(_)
+        );
         remove_plaintext(&data_dir);
         let (tx, rx) = mpsc::unbounded();
         let guard = tokio.enter();
@@ -176,6 +182,7 @@ impl Accounts {
         let inner = Arc::new(Inner {
             manager,
             runtime: tokio.handle().clone(),
+            uses_system_credential_store,
             local_only,
             tx,
             changes: Default::default(),
