@@ -134,32 +134,27 @@ fn response_content_type_is_rejected(content_type: Option<&str>) -> bool {
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
 }
 
-fn build_media_url(
+pub(super) fn build_media_url(
     homeserver: &url::Url,
     use_auth: bool,
     server_name: &str,
     media_id: &str,
     thumbnail_long_edge: Option<u32>,
 ) -> Option<url::Url> {
-    let mut url = homeserver.clone();
-    url.set_query(None);
-    url.set_fragment(None);
-    {
-        let mut segments = url.path_segments_mut().ok()?;
-        segments.clear();
-        if use_auth {
-            segments.extend(["_matrix", "client", "v1", "media"]);
-        } else {
-            segments.extend(["_matrix", "media", "v3"]);
-        }
-        segments.push(if thumbnail_long_edge.is_some() {
-            "thumbnail"
-        } else {
-            "download"
-        });
-        segments.push(server_name);
-        segments.push(media_id);
-    }
+    let prefix: &[&str] = if use_auth {
+        &["_matrix", "client", "v1", "media"]
+    } else {
+        &["_matrix", "media", "v3"]
+    };
+    let kind = if thumbnail_long_edge.is_some() {
+        "thumbnail"
+    } else {
+        "download"
+    };
+    let mut url = crate::media_download::join_homeserver_path(
+        homeserver,
+        prefix.iter().copied().chain([kind, server_name, media_id]),
+    )?;
     if let Some(edge) = thumbnail_long_edge {
         let edge_str = edge.to_string();
         url.query_pairs_mut()
