@@ -275,6 +275,37 @@ async fn sniff_image_mime(path: &Path) -> Option<String> {
     koushi_media::image_kind(&header[..read]).map(|kind| kind.mime_type.to_owned())
 }
 
+/// Whether the file at an original's path is a thumbnail a pre-#1771 build
+/// wrote there (#2674). Both the byte count and the pixel size must contradict
+/// the event: event metadata is sender-declared, so one wrong value alone never
+/// discards a real original. An event that declares neither keeps its hit.
+async fn is_thumbnail_left_at_original_path(
+    entry: &PrivateMediaEntry,
+    path: &Path,
+    byte_count: u64,
+) -> bool {
+    let (Some(width), Some(height)) = (entry.width, entry.height) else {
+        return false;
+    };
+    // Thumbnails are bounded, which also bounds the read below.
+    if entry.size == 0
+        || byte_count == entry.size
+        || byte_count > MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES
+    {
+        return false;
+    }
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return false;
+    };
+    let Some((stored_width, stored_height)) = koushi_media::probe_image_dimensions(&bytes) else {
+        return false;
+    };
+    let (stored_width, stored_height) = (u64::from(stored_width), u64::from(stored_height));
+    // Long and short edges, because EXIF rotation can swap the declared pair.
+    stored_width.max(stored_height) < width.max(height)
+        && stored_width.min(stored_height) < width.min(height)
+}
+
 fn media_download_selection_token(selection: &MediaDownloadSelection) -> &'static str {
     match selection {
         MediaDownloadSelection::File => "file",
@@ -941,11 +972,13 @@ impl TimelineActor {
         let pin = media_cache_budget::MediaCachePin::acquire(&path);
         // A hit means this selection was requested before, so a thumbnail no
         // longer answers a `File` request (#1770). The `File` name is unchanged,
-        // so existing caches keep hitting — including one a pre-fix thumbnail
-        // already overwrote, which keeps serving that JPEG until it is cleared.
+        // so existing caches keep hitting — except an entry a pre-#1771 build
+        // filled with a thumbnail, which is fetched again (#2674).
         if let Ok(metadata) = tokio::fs::metadata(&path).await
             && metadata.is_file()
             && metadata.len() > 0
+            && !(matches!(selection, MediaDownloadSelection::File)
+                && is_thumbnail_left_at_original_path(&entry, &path, metadata.len()).await)
         {
             let byte_count = metadata.len();
             if byte_count > max_bytes {
