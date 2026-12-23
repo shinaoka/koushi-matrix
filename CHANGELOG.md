@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.42.5] - 2026-12-23
+
+### Added
+
+- A setting for how many inactive rooms keep their history in memory, 20 by default (#2614, #2615, #2618, #2622).
+- An experimental **Recreate WebView** item in the macOS app menu, which replaces the window's web view and keeps the session (#2626, #2627).
+
+### Changed
+
+- Indexing a new account's history for search takes a fraction of the CPU: pages no longer rewrite a room's whole index, events delivered twice are written once, and automatic crawling pauses between pages (#2645, #2646).
+- A thread opens without waiting up to three seconds for a sync token (#2632).
+- An update check passes over a release that has no package for the running system instead of failing (#2647).
+- `koushi` refuses reactions and drafts over their documented length before connecting (#2630, #2635).
+
+### Fixed
+
+- A browser sign-in can be retried after it was abandoned, and its screen stays usable (#2636).
+- Signing out other sessions asks for the account password when the server requires it (#2638). Accounts without a password that sign in through SSO still cannot sign out other sessions here (#2634).
+- Videos opened in the media viewer play where the system refuses the first way of loading them (#2633, #2640).
+- Gallery previews load for media older than the loaded timeline (#2624).
+- The loading indicator appears at once when scrolling back (#2611, #2637).
+- Revealed spoilers are hidden again after an edit or when the message leaves the view (#2617, #2623).
+- Mention candidates are released from memory with the room they belong to (#2628, #2629).
+
 ## [0.42.4] - 2026-12-20
 
 ### Changed
