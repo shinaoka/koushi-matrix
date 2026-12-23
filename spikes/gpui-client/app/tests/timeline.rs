@@ -3,7 +3,7 @@ extern crate gpui_kit as gpui;
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ListOffset, ParentElement as _, Render,
     Styled as _, TestAppContext, VisualTestContext, Window, base::test_support::texts,
-    component::Root, div, px, test::TestWindowExt as _,
+    component::Root, div, px,
 };
 use koushi_gpui_bridge::{
     Bridge,
@@ -508,11 +508,14 @@ fn the_timeline_shows_read_state_sync_status_and_failure_reason(cx: &mut TestApp
 
     // Not requested: no banner.
     feed_sync(&mut h, vcx, TimelineReadStateSync::NotRequested);
-    assert!(vcx.update(|window, _| window.try_find("timeline-read-state-status").is_none()));
+    assert!(vcx.debug_bounds("timeline-read-state-status").is_none());
 
     // Pending: shows syncing notice without moving the reader's row.
     feed_sync(&mut h, vcx, TimelineReadStateSync::Pending);
-    assert!(vcx.update(|window, _| window.try_find("timeline-read-state-status").is_some()));
+    let bounds = vcx
+        .debug_bounds("timeline-read-state-status")
+        .expect("pending read-state banner is drawn");
+    assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
     let shown = painted_texts(vcx);
     assert!(
         shown
@@ -532,7 +535,10 @@ fn the_timeline_shows_read_state_sync_status_and_failure_reason(cx: &mut TestApp
             kind: ReadStateFailureKind::Timeout,
         },
     );
-    assert!(vcx.update(|window, _| window.try_find("timeline-read-state-status").is_some()));
+    let bounds = vcx
+        .debug_bounds("timeline-read-state-status")
+        .expect("failed read-state banner is drawn");
+    assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
     let expected_timeout = format!(
         "{}: {}",
         t("timeline.readStateNotSynced"),
@@ -560,7 +566,7 @@ fn the_timeline_shows_read_state_sync_status_and_failure_reason(cx: &mut TestApp
 
     // Synced: banner clears and the reader stays in place.
     feed_sync(&mut h, vcx, TimelineReadStateSync::Synced);
-    assert!(vcx.update(|window, _| window.try_find("timeline-read-state-status").is_none()));
+    assert!(vcx.debug_bounds("timeline-read-state-status").is_none());
     let shown = painted_texts(vcx);
     assert!(!shown.contains(&expected_transport), "{shown:?}");
     let (after, after_offset) = h.first_visible(vcx);

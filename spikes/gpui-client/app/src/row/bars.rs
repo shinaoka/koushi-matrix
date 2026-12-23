@@ -226,7 +226,6 @@ pub(crate) fn read_state_status(sync: TimelineReadStateSync) -> Option<(SharedSt
 pub(crate) fn read_state_bar(text: SharedString, failed: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     div()
-        .id("timeline-read-state-status")
         .debug_selector(|| "timeline-read-state-status".to_owned())
         .max_w_full()
         .px(px(10.))

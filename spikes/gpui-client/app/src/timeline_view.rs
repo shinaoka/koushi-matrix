@@ -849,7 +849,8 @@ impl Render for TimelineView {
             .navigation
             .as_ref()
             .and_then(|n| row::bars::read_state_status(n.read_state_sync));
-        let paginating_top = self.model.back == PaginationState::Paginating && self.visible.start == 0;
+        let paginating_top =
+            self.model.back == PaginationState::Paginating && self.visible.start == 0;
         let status = |text: SharedString| {
             div()
                 .absolute()
