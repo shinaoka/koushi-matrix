@@ -11,6 +11,11 @@ use matrix_sdk::ruma::html::Html;
 use regex::Regex;
 use url::Url;
 
+use crate::media_download::{
+    MEDIA_DOWNLOAD_LINK_PREVIEW_IMAGE_MAX_BYTES, MEDIA_DOWNLOAD_LINK_PREVIEW_METADATA_MAX_BYTES,
+    MEDIA_DOWNLOAD_PREVIEW_TIMEOUT, MediaDownloadError, fetch_bounded_media_bytes,
+    join_homeserver_path, read_bounded_response_bytes,
+};
 use crate::renderable_thumbnail::{
     RenderableThumbnailKind, store_renderable_thumbnail_for_account,
 };
@@ -18,6 +23,12 @@ use koushi_protocol::event::{LinkPreview, LinkPreviewImage, LinkPreviewState, Ti
 use koushi_protocol::event::{TimelineFormattedBody, TimelineMediaSource};
 
 pub const MAX_LINK_PREVIEWS_PER_MESSAGE: usize = 3;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkPreviewFetchError {
+    Network,
+    TooLarge,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PreviewImageDownloadError {
@@ -351,7 +362,7 @@ fn block_separated_text(html: &Html) -> BlockSeparatedText {
 /// Detection therefore runs on [`block_separated_text`], and each range is
 /// shifted back by the separators inserted before it. A range that would cross
 /// an inserted separator cannot address the stored text and is dropped.
-pub(crate) fn extract_formatted_link_ranges(html: &str) -> Vec<TimelineLinkRange> {
+pub fn extract_formatted_link_ranges(html: &str) -> Vec<TimelineLinkRange> {
     let separated = block_separated_text(&Html::parse(html));
     extract_link_ranges(&separated.text)
         .into_iter()
@@ -499,27 +510,48 @@ pub fn link_preview_image_from_mxc(mxc_uri: String) -> LinkPreviewImage {
     }
 }
 
+fn build_link_preview_url(homeserver: &Url, target_url: &str) -> Option<Url> {
+    let mut preview_url =
+        join_homeserver_path(homeserver, ["_matrix", "media", "v3", "preview_url"])?;
+    preview_url.query_pairs_mut().append_pair("url", target_url);
+    Some(preview_url)
+}
+
 /// Fetch link preview metadata for `url` from the homeserver's URL preview
 /// endpoint. Image thumbnails are stored only in the in-memory renderable
 /// thumbnail cache.
 pub async fn fetch_link_preview(
     session: &MatrixClientSession,
     url: &str,
-) -> Result<LinkPreview, ()> {
+) -> Result<LinkPreview, LinkPreviewFetchError> {
     let client = session.client();
-    let mut preview_url = client.homeserver();
-    preview_url.set_path("/_matrix/media/v3/preview_url");
-    preview_url.set_query(None);
-    preview_url.query_pairs_mut().append_pair("url", url);
+    let preview_url =
+        build_link_preview_url(&client.homeserver(), url).ok_or(LinkPreviewFetchError::Network)?;
 
     let mut request = client.http_client().raw().get(preview_url);
     if let Some(token) = client.access_token() {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
 
-    let response = request.send().await.map_err(|_| ())?;
-    let bytes = response.bytes().await.map_err(|_| ())?;
-    let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    let bytes = crate::executor::timeout(MEDIA_DOWNLOAD_PREVIEW_TIMEOUT, async move {
+        let response = request
+            .send()
+            .await
+            .map_err(|_| LinkPreviewFetchError::Network)?;
+        if !response.status().is_success() {
+            return Err(LinkPreviewFetchError::Network);
+        }
+        read_bounded_response_bytes(response, MEDIA_DOWNLOAD_LINK_PREVIEW_METADATA_MAX_BYTES)
+            .await
+            .map_err(|error| match error {
+                MediaDownloadError::TooLarge => LinkPreviewFetchError::TooLarge,
+                _ => LinkPreviewFetchError::Network,
+            })
+    })
+    .await
+    .map_err(|_| LinkPreviewFetchError::Network)??;
+    let json: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| LinkPreviewFetchError::Network)?;
 
     let title = json
         .get("og:title")
@@ -565,17 +597,21 @@ pub(crate) async fn download_preview_image(
 ) -> Result<AvatarThumbnailState, PreviewImageDownloadError> {
     // The account display ledger already reserved the task place.
     let client = session.client();
-    let bytes = client
-        .media()
-        .get_media_content(
-            &MediaRequestParameters {
-                source: SdkMediaSource::Plain(uri.clone()),
-                format: MediaFormat::File,
-            },
-            false,
-        )
-        .await
-        .map_err(|_| PreviewImageDownloadError::Network)?;
+    let request = MediaRequestParameters {
+        source: SdkMediaSource::Plain(uri.clone()),
+        format: MediaFormat::File,
+    };
+    let bytes = fetch_bounded_media_bytes(
+        &client,
+        &request,
+        MEDIA_DOWNLOAD_LINK_PREVIEW_IMAGE_MAX_BYTES,
+        MEDIA_DOWNLOAD_PREVIEW_TIMEOUT,
+    )
+    .await
+    .map_err(|error| match error {
+        MediaDownloadError::TooLarge => PreviewImageDownloadError::TooLarge,
+        _ => PreviewImageDownloadError::Network,
+    })?;
 
     store_renderable_thumbnail_for_account(
         RenderableThumbnailKind::LinkPreview,

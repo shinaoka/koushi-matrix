@@ -1,6 +1,6 @@
 import type { AvatarThumbnailState, TimelineMediaSource } from "./coreEvents";
 
-export type LinkPreviewState = "pending" | "loading" | "ready" | "failed";
+export type LinkPreviewState = "pending" | "loading" | "ready" | "failed" | "tooLarge";
 
 export interface LinkPreviewImage {
   source: TimelineMediaSource;

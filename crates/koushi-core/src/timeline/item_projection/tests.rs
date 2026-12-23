@@ -2472,3 +2472,230 @@ fn activity_preview_hides_spoiler_spans() {
         Some("The best answer came from █████.")
     );
 }
+
+#[tokio::test]
+async fn link_preview_projection_distinguishes_too_large_from_network_failure() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use koushi_protocol::event::{CoreEvent, TimelineDiff, TimelineEvent};
+    use koushi_protocol::ids::{AccountKey, TimelineKey};
+    use koushi_sdk::MatrixClientSession;
+    use koushi_state::{SessionAuthenticationMethod, SessionInfo};
+    use matrix_sdk::ruma::{event_id, room_id};
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
+    use matrix_sdk_ui::timeline::TimelineFocus;
+    use tokio::sync::{broadcast, mpsc};
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path, query_param},
+    };
+
+    use super::super::actor::{TimelineActor, TimelineActorMessage};
+    use super::super::relay::koushi_timeline_builder;
+    use super::super::test_support::live_tail_test_manager;
+    use crate::link_preview::LinkPreviewContext;
+    use crate::media_download::MEDIA_DOWNLOAD_LINK_PREVIEW_METADATA_MAX_BYTES;
+
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .logged_in_with_token("synthetic".into(), User::Alice.into(), "SYNTHETIC".into())
+        .build()
+        .await;
+    let room_id = room_id!("!preview-projection:example.invalid");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    let oversized_url = "https://example.invalid/oversized";
+    let network_url = "https://example.invalid/network-fail";
+    let message_event_id = "$preview-urls:example.invalid";
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg(format!("{oversized_url} {network_url}"))
+                    .event_id(event_id!("$preview-urls:example.invalid")),
+            ),
+        )
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/_matrix/media/v3/preview_url"))
+        .and(query_param("url", oversized_url))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            vec![b'x'; (MEDIA_DOWNLOAD_LINK_PREVIEW_METADATA_MAX_BYTES + 1) as usize],
+            "application/json",
+        ))
+        .mount(server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/_matrix/media/v3/preview_url"))
+        .and(query_param("url", network_url))
+        .respond_with(ResponseTemplate::new(502))
+        .mount(server.server())
+        .await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("live timeline"),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: server.uri(),
+            user_id: User::Alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(User::Alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, _actions) = mpsc::channel(256);
+    manager.action_tx = action_tx;
+    manager.event_tx = broadcast::channel(256).0;
+    let mut events = manager.event_tx.subscribe();
+    let actor_generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let preview_context = LinkPreviewContext {
+        unencrypted_global_enabled: true,
+        encrypted_global_enabled: true,
+        room_enabled: Some(true),
+        room_overrides: std::collections::BTreeMap::from([(room_id.to_string(), true)]),
+        ..Default::default()
+    };
+    let actor = TimelineActor::spawn_unclaimed(
+        key.clone(),
+        Arc::clone(&timeline),
+        session,
+        fake_rid(1),
+        false,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        preview_context,
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        actor_generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    let mut manager_rx = std::mem::replace(&mut manager.msg_rx, mpsc::channel(1).1);
+    let drain = crate::executor::spawn(async move {
+        let _manager = manager;
+        while manager_rx.recv().await.is_some() {}
+    });
+
+    // Wait for initial projection to publish both URLs as Pending.
+    let initial_previews = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let Ok(event) = events.recv().await else {
+                continue;
+            };
+            let CoreEvent::Timeline(TimelineEvent::InitialItems { items, .. }) = event else {
+                continue;
+            };
+            if let Some(item) = items.into_iter().find(|item| {
+                matches!(&item.id, TimelineItemId::Event { event_id } if event_id == message_event_id)
+            }) && let Some(previews) = item.link_previews
+            {
+                break previews;
+            }
+        }
+    })
+    .await
+    .expect("initial timeline item with pending link previews");
+    assert_eq!(initial_previews.len(), 2);
+    assert!(
+        initial_previews
+            .iter()
+            .all(|preview| preview.state == LinkPreviewState::Pending)
+    );
+
+    // Trigger link preview fetch through the timeline actor projection path.
+    actor
+        .tx
+        .send(TimelineActorMessage::LoadLinkPreviews {
+            request_id: fake_rid(2),
+            event_id: message_event_id.to_owned(),
+        })
+        .await
+        .expect("send LoadLinkPreviews");
+
+    let mut seen_events = Vec::new();
+    let settled_previews = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let Ok(event) = events.recv().await else {
+                continue;
+            };
+            seen_events.push(format!("{event:?}"));
+            let CoreEvent::Timeline(TimelineEvent::ItemsUpdated { diffs, .. }) = event else {
+                continue;
+            };
+            for diff in diffs {
+                let items_in_diff: Vec<_> = match diff {
+                    TimelineDiff::Set { item, .. } => vec![item],
+                    TimelineDiff::Reset { items } => items,
+                    _ => continue,
+                };
+                for item in items_in_diff {
+                    if !matches!(&item.id, TimelineItemId::Event { event_id } if event_id == message_event_id)
+                    {
+                        continue;
+                    }
+                    let Some(previews) = item.link_previews else {
+                        continue;
+                    };
+                    if previews.iter().all(|preview| {
+                        !matches!(
+                            preview.state,
+                            LinkPreviewState::Pending | LinkPreviewState::Loading
+                        )
+                    }) {
+                        return previews;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("settled link preview projection update; seen={seen_events:?}"));
+
+    drain.abort();
+
+    let oversized = settled_previews
+        .iter()
+        .find(|preview| preview.url == oversized_url)
+        .expect("oversized url preview");
+    let network = settled_previews
+        .iter()
+        .find(|preview| preview.url == network_url)
+        .expect("network url preview");
+
+    assert_eq!(oversized.state, LinkPreviewState::TooLarge);
+    assert_eq!(network.state, LinkPreviewState::Failed);
+    assert_ne!(oversized.state, network.state);
+}

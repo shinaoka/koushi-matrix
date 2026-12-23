@@ -13,6 +13,10 @@ use matrix_sdk::ruma::{MxcUri, OwnedMxcUri};
 use matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy;
 use tokio::sync::Semaphore;
 
+use crate::media_download::{
+    MEDIA_DOWNLOAD_AVATAR_MAX_BYTES, MEDIA_DOWNLOAD_PREVIEW_TIMEOUT, MediaDownloadError,
+    fetch_bounded_media_bytes,
+};
 use crate::renderable_thumbnail::{
     AVATAR_THUMBNAIL_IDENTITY, AVATAR_THUMBNAIL_LONG_EDGE, RenderableThumbnailContent,
     RenderableThumbnailKind, clear_renderable_thumbnail_cache_for_account,
@@ -332,15 +336,27 @@ pub(crate) async fn download_avatar_thumbnail(
                 source: SdkMediaSource::Plain(uri),
                 format,
             };
-            let media = session.client().media();
+            let client = session.client();
+            let media = client.media();
             if let Ok(Some(bytes)) = media.get_cached_media_content(&request).await {
+                if bytes.len() as u64 > MEDIA_DOWNLOAD_AVATAR_MAX_BYTES {
+                    remove_rejected_avatar_source(session, &request, bytes.len()).await;
+                    return Err(AvatarThumbnailFailureKind::TooLarge);
+                }
                 return Ok((bytes, true));
             }
-            media
-                .get_media_content(&request, false)
-                .await
-                .map(|bytes| (bytes, false))
-                .map_err(|_| AvatarThumbnailFailureKind::Network)
+            fetch_bounded_media_bytes(
+                &client,
+                &request,
+                MEDIA_DOWNLOAD_AVATAR_MAX_BYTES,
+                MEDIA_DOWNLOAD_PREVIEW_TIMEOUT,
+            )
+            .await
+            .map(|bytes| (bytes, false))
+            .map_err(|error| match error {
+                MediaDownloadError::TooLarge => AvatarThumbnailFailureKind::TooLarge,
+                _ => AvatarThumbnailFailureKind::Network,
+            })
         }
     };
 
@@ -356,6 +372,9 @@ pub(crate) async fn download_avatar_thumbnail(
     let ((source_bytes, from_store), resolution, source_format) =
         match fetch(thumbnail_format.clone()).await {
             Ok(fetched) => (fetched, AvatarResolution::ServerThumbnail, thumbnail_format),
+            Err(AvatarThumbnailFailureKind::TooLarge) => {
+                return Err(AvatarThumbnailFailureKind::TooLarge);
+            }
             Err(_) => {
                 let fetched = fetch(MediaFormat::File).await?;
                 (fetched, AvatarResolution::LocalResize, MediaFormat::File)

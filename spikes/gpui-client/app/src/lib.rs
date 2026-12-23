@@ -43,6 +43,7 @@ pub mod keychain;
 pub mod layout;
 pub mod math;
 pub mod media;
+mod notification_permission;
 pub mod notifications;
 pub mod panels;
 pub mod pdf;

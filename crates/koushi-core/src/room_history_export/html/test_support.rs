@@ -18,6 +18,7 @@ pub(super) fn labels() -> HistoryExportLabels {
         redacted: "Message deleted".to_owned(),
         undecryptable: "Unable to decrypt message".to_owned(),
         not_retrieved: "not retrieved".to_owned(),
+        too_large: "not retrieved (too large)".to_owned(),
         reactions: "Reactions".to_owned(),
         times_in_zone: "Times are shown in {timeZone}.".to_owned(),
         exported_at: "Exported {date}".to_owned(),

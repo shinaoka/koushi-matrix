@@ -389,6 +389,7 @@ impl ReplyQuoteHydration {
             ) => Some(placeholder_quote(event_id, ReplyQuoteState::Missing)),
             OriginalLookupOutcome::Failed(
                 OperationFailureKind::Invalid
+                | OperationFailureKind::TooLarge
                 | OperationFailureKind::Sdk
                 | OperationFailureKind::UnsupportedPolicyCondition
                 | OperationFailureKind::PolicyNotVerified,

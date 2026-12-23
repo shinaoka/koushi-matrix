@@ -22,8 +22,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use futures_channel::mpsc;
 pub use koushi_core::{
-    AttachmentFetchFailure, FetchedAttachment, renderable_thumbnail::lookup_renderable_thumbnail,
-    timeline::preview_formulas,
+    AttachmentFetchFailure, FetchedAttachment, link_preview::extract_formatted_link_ranges,
+    renderable_thumbnail::lookup_renderable_thumbnail, timeline::preview_formulas,
 };
 use koushi_core::{CoreCommandHandle, CoreConnection};
 /// Reads the framing of a GIF without decoding it.
@@ -163,6 +163,13 @@ impl Bridge {
         let id = self.conn.next_request_id();
         let _ = self.ordered.send(build(id));
         id
+    }
+
+    /// Whether the resolved credential store is the native OS backend.
+    pub fn uses_system_credential_store(&self) -> bool {
+        self.accounts
+            .upgrade()
+            .is_some_and(|accounts| accounts.uses_system_credential_store)
     }
 
     /// Where copies of attachments go that another application shows. Emptied

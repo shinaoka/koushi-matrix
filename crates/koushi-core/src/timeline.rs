@@ -74,7 +74,7 @@ mod item_projection;
 mod manager;
 mod media;
 mod media_browser;
-mod media_cache_budget;
+pub(crate) mod media_cache_budget;
 pub use media_browser::MEDIA_BROWSER_START_SETTLE_TIMEOUT;
 pub use media_cache_budget::{
     MEDIA_CACHE_LEASE_MAX_AGE, MEDIA_CACHE_LEASE_MAX_COUNT, MEDIA_CACHE_LEASE_RENEW_INTERVAL,

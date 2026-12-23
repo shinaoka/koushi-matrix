@@ -1997,6 +1997,10 @@ fn attachment_failure(failure: koushi_core::AttachmentFetchFailure) -> WireError
         Failure::RoomNotFound => (ErrorCode::RoomNotFound, "the room is not joined"),
         Failure::EventNotFound => (ErrorCode::EventNotFound, "the event is unknown to the room"),
         Failure::Unsupported => (ErrorCode::Unsupported, "the event carries no attachment"),
+        Failure::TooLarge => (
+            ErrorCode::AttachmentTooLarge,
+            "the attachment exceeds the download size limit",
+        ),
         Failure::DownloadFailed => (
             ErrorCode::Internal,
             "Koushi could not download this attachment",

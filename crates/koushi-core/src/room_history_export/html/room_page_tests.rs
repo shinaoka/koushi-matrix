@@ -242,6 +242,14 @@ fn attachments_link_files_and_thumbnails() {
         2,
         json!({ "msgtype": "m.file", "body": "lost.zip", "url": "mxc://h/c" }),
     );
+    let huge = message(
+        "$4",
+        "@alice:example.org",
+        3,
+        json!({ "msgtype": "m.file", "body": "huge.mp4", "url": "mxc://h/d" }),
+    );
+    let mut huge_record = record("$4", AttachmentKind::File, "huge.mp4", None, None);
+    huge_record.status = AttachmentStatus::TooLarge;
     let attachments = AttachmentIndex {
         attachments: vec![
             record(
@@ -259,9 +267,10 @@ fn attachments_link_files_and_thumbnails() {
                 None,
             ),
             record("$3", AttachmentKind::File, "lost.zip", None, None),
+            huge_record,
         ],
     };
-    let page = render_with(&[image, pdf, lost], &attachments);
+    let page = render_with(&[image, pdf, lost, huge], &attachments);
     assert!(page.contains("<a href=\"files/0001_cat%20%231.png\"><img src=\"thumbs/0001.jpg\" alt=\"cat #1.png\" loading=\"lazy\"></a>"), "{page}");
     assert!(
         page.contains("<a href=\"files/0002_paper.pdf\" download>paper.pdf</a>"),
@@ -269,6 +278,7 @@ fn attachments_link_files_and_thumbnails() {
     );
     assert!(page.contains("1.5 KB"));
     assert!(page.contains("lost.zip — not retrieved"));
+    assert!(page.contains("huge.mp4 — not retrieved (too large)"));
     assert!(!page.contains("mxc://"));
 }
 

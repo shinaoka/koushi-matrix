@@ -9,7 +9,11 @@ use koushi_gpui_bridge::accounts::{
     Banner,
 };
 
-use crate::{i18n::t, notifications};
+use crate::{
+    i18n::t,
+    notification_permission::{Permission, Reminder},
+    notifications,
+};
 
 pub enum AccountsEvent {
     /// The tab to show changed.
@@ -29,7 +33,13 @@ pub struct AccountTabs {
     show: Option<AccountTabId>,
     /// The clicked banner, until a window opens what it announced.
     clicked: Option<Banner>,
+    permission: Permission,
+    reminder: Reminder,
+    permission_pending: bool,
+    refresh_again: Option<bool>,
     _pump: Task<()>,
+    #[cfg(target_os = "macos")]
+    _activation: Option<(notifications::ActivationObserver, Task<()>)>,
 }
 
 struct Shared(WeakEntity<AccountTabs>);
@@ -51,12 +61,35 @@ impl AccountTabs {
                 }
             }
         });
+        #[cfg(target_os = "macos")]
+        let activation = notifications::observe_activation().map(|(observer, mut activated)| {
+            let task = cx.spawn(async move |this, cx| {
+                while activated.next().await.is_some() {
+                    if this
+                        .update(cx, |this, cx| this.refresh_permission(false, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            (observer, task)
+        });
         Self {
             tabs: accounts.tabs(),
             accounts,
             show: None,
             clicked: None,
+            permission: Permission::default(),
+            reminder: Reminder {
+                suppressed: notifications::load_suppression(),
+                ..Default::default()
+            },
+            permission_pending: false,
+            refresh_again: None,
             _pump: pump,
+            #[cfg(target_os = "macos")]
+            _activation: activation,
         }
     }
 
@@ -88,15 +121,81 @@ impl AccountTabs {
         self.accounts.is_current(&banner).then_some(banner)
     }
 
+    pub fn permission(&self) -> Permission {
+        self.permission
+    }
+
+    pub fn missing_notifications(&self, enabled: [bool; 3]) -> [bool; 3] {
+        self.reminder.missing(self.permission, enabled)
+    }
+
+    pub fn dismiss_notification_notice(
+        &mut self,
+        permanently: Option<[bool; 3]>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(missing) = permanently {
+            self.reminder.suppress(std::array::from_fn(|i| {
+                missing[i] && self.permission.blocked(i)
+            }));
+            notifications::save_suppression(self.reminder.suppressed);
+        } else {
+            self.reminder.not_now = true;
+        }
+        cx.notify();
+    }
+
+    pub fn refresh_permission(&mut self, ask: bool, cx: &mut Context<Self>) {
+        if self.permission_pending {
+            self.refresh_again = Some(ask || self.refresh_again == Some(true));
+            return;
+        }
+        self.permission_pending = true;
+        cx.spawn(async move |this, cx| {
+            let permission = if ask {
+                notifications::ask_permission().await
+            } else {
+                notifications::permission().await
+            };
+            this.update(cx, |this, cx| {
+                this.permission_pending = false;
+                this.observe_permission(permission, cx);
+                if let Some(ask) = this.refresh_again.take() {
+                    this.refresh_permission(ask, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn observe_permission(&mut self, permission: Permission, cx: &mut Context<Self>) {
+        let badge_changed = self.permission.blocked(2) != permission.blocked(2);
+        self.permission = permission;
+        if badge_changed && self.tabs.badge_count > 0 {
+            self.set_badge(self.tabs.badge_count);
+        }
+        let before = self.reminder.suppressed;
+        self.reminder.observe(permission);
+        if self.reminder.suppressed != before {
+            notifications::save_suppression(self.reminder.suppressed);
+        }
+        cx.notify();
+    }
+
     pub fn shutdown(&mut self) {
         self.accounts.shutdown();
+    }
+
+    fn set_badge(&self, count: u64) {
+        notifications::set_badge(if self.permission.blocked(2) { 0 } else { count });
     }
 
     fn apply(&mut self, msg: AccountsMsg, cx: &mut Context<Self>) {
         match msg {
             AccountsMsg::Tabs(tabs) => {
                 if tabs.badge_count != self.tabs.badge_count {
-                    notifications::set_badge(tabs.badge_count);
+                    self.set_badge(tabs.badge_count);
                 }
                 let ready = |tabs: &AccountTabsSnapshot| {
                     tabs.tabs
@@ -105,9 +204,7 @@ impl AccountTabs {
                 };
                 // Not before there is an account that could announce something.
                 if ready(&tabs) && !ready(&self.tabs) {
-                    cx.foreground_executor()
-                        .spawn(notifications::ask_permission())
-                        .detach();
+                    self.refresh_permission(true, cx);
                 }
                 self.tabs = tabs;
                 cx.notify();
@@ -136,7 +233,18 @@ impl AccountTabs {
                 .detach();
             }
             AccountsMsg::Sound(done) => {
-                let _ = done.send(notifications::play_sound());
+                cx.spawn(async move |_, _| {
+                    let permission = notifications::permission().await;
+                    if !done.is_canceled() {
+                        let outcome = if permission.blocked(1) {
+                            koushi_gpui_bridge::state::NativeAttentionSoundOutcome::Skipped
+                        } else {
+                            notifications::play_sound()
+                        };
+                        let _ = done.send(outcome);
+                    }
+                })
+                .detach();
             }
             AccountsMsg::ClearBanners(tab) => {
                 let ready = self
@@ -148,15 +256,18 @@ impl AccountTabs {
     }
 }
 
+pub fn tabs(cx: &App) -> Option<Entity<AccountTabs>> {
+    cx.try_global::<Shared>()
+        .and_then(|shared| shared.0.upgrade())
+}
+
 /// How many accounts are signed in here. With more than one, whatever is sent
 /// says which account sends it.
 pub fn signed_in(cx: &App) -> usize {
-    cx.try_global::<Shared>()
-        .and_then(|shared| shared.0.upgrade())
-        .map_or(0, |tabs| {
-            let tabs = &tabs.read(cx).tabs.tabs;
-            tabs.iter().filter(|tab| tab.account_key.is_some()).count()
-        })
+    tabs(cx).map_or(0, |tabs| {
+        let tabs = &tabs.read(cx).tabs.tabs;
+        tabs.iter().filter(|tab| tab.account_key.is_some()).count()
+    })
 }
 
 /// What a tab is called: the display name, or the user's part of the id.

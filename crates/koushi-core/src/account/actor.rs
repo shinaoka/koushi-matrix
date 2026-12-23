@@ -3878,6 +3878,9 @@ impl AccountActor {
                                 crate::timeline::AttachmentFailure::Unsupported => {
                                     crate::direct_operations::AttachmentFetchFailure::Unsupported
                                 }
+                                crate::timeline::AttachmentFailure::TooLarge => {
+                                    crate::direct_operations::AttachmentFetchFailure::TooLarge
+                                }
                                 crate::timeline::AttachmentFailure::DownloadFailed => {
                                     crate::direct_operations::AttachmentFetchFailure::DownloadFailed
                                 }

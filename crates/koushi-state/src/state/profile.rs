@@ -77,6 +77,7 @@ pub enum AvatarThumbnailFailureKind {
     Network,
     Forbidden,
     Unsupported,
+    TooLarge,
     Sdk,
     Capacity,
 }

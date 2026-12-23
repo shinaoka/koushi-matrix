@@ -39,6 +39,7 @@ pub struct HistoryExportLabels {
     pub redacted: String,
     pub undecryptable: String,
     pub not_retrieved: String,
+    pub too_large: String,
     pub reactions: String,
     /// `{timeZone}`
     pub times_in_zone: String,

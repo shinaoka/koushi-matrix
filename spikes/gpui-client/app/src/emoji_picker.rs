@@ -35,9 +35,8 @@ use koushi_state::{AvatarThumbnailState, resolve_image_packs_view};
 
 use crate::{i18n::t, store::Store};
 
-/// Cells per grid row.
-const COLUMNS: usize = 8;
 const CELL: f32 = 32.;
+const DEFAULT_WIDTH: f32 = 284.;
 /// Core keeps this many recent emojis.
 pub const MAX_RECENT: usize = 24;
 
@@ -191,7 +190,7 @@ enum Row {
 }
 
 /// Flattens sections into one cell list and grid rows.
-fn layout(sections: &[Section]) -> (Vec<Cell>, Vec<Row>) {
+fn layout(sections: &[Section], columns: usize) -> (Vec<Cell>, Vec<Row>) {
     let mut cells = Vec::new();
     let mut rows = Vec::new();
     for (index, section) in sections.iter().enumerate() {
@@ -199,7 +198,7 @@ fn layout(sections: &[Section]) -> (Vec<Cell>, Vec<Row>) {
             continue;
         }
         rows.push(Row::Header { section: index });
-        for chunk in section.cells.chunks(COLUMNS) {
+        for chunk in section.cells.chunks(columns) {
             let start = cells.len();
             cells.extend(chunk.iter().cloned());
             rows.push(Row::Cells(start..cells.len()));
@@ -314,7 +313,7 @@ struct EmojiPickerState {
     asked_packs: bool,
     focused: bool,
     /// What the grid was built from; a change rebuilds it.
-    built_from: (ImagePacksLoadState, Vec<String>),
+    built_from: (ImagePacksLoadState, Vec<String>, usize),
     /// Decoded custom emoji, only for rows that were drawn; given back to the
     /// GPU atlas when the picker closes.
     images: HashMap<String, Arc<RenderImage>>,
@@ -326,20 +325,16 @@ struct EmojiPickerState {
 impl EmojiPickerState {
     fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = crate::ui::text_input("composer.emojiSearch", window, cx);
-        let input_sub = cx.subscribe_in(&input, window, |this, input, event, _, cx| {
+        let input_sub = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query = input.read(cx).value().trim().to_lowercase();
                 this.selected = 0;
-                this.rebuild(cx);
-            }
-        });
-        let store_sub = cx.observe(&store, |this, _, cx| {
-            if this.built_from != this.sources(cx) {
-                this.rebuild(cx);
-            } else {
+                let (_, columns) = this.grid_size(window, cx);
+                this.rebuild(columns, cx);
                 cx.notify();
             }
         });
+        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
         let release = cx.on_release(|this, cx| {
             for (_, image) in this.images.drain() {
                 cx.drop_image(image, None);
@@ -357,22 +352,47 @@ impl EmojiPickerState {
             on_pick: Rc::new(|_, _, _| {}),
             asked_packs: false,
             focused: false,
-            built_from: (ImagePacksLoadState::Idle, Vec::new()),
+            built_from: (ImagePacksLoadState::Idle, Vec::new(), 0),
             images: HashMap::new(),
             undecodable: HashSet::new(),
             asked_thumbnails: HashSet::new(),
             _subscriptions: vec![input_sub, store_sub, release],
         };
         this.ask_for_packs(cx);
-        this.rebuild(cx);
         this
     }
 
-    fn sources(&self, cx: &App) -> (ImagePacksLoadState, Vec<String>) {
+    fn grid_size(&self, window: &Window, cx: &App) -> (Size<Pixels>, usize) {
+        let saved = self
+            .store
+            .read(cx)
+            .state()
+            .settings
+            .values
+            .window
+            .emoji_picker_size;
+        let (width, height) = saved.map_or((DEFAULT_WIDTH, 340.), |[width, height]| {
+            (
+                f32::from(width).clamp(DEFAULT_WIDTH, 640.),
+                f32::from(height).clamp(240., 600.),
+            )
+        });
+        let viewport = window.viewport_size();
+        // The enclosing Popover adds p_3 on each side and 8px window margins.
+        let chrome = rems(1.5).to_pixels(window.rem_size()) + px(16.);
+        let width = px(width).min((viewport.width - chrome).max(px(1.)));
+        let height = px(height).min((viewport.height - chrome).max(px(1.)));
+        let inset = rems(1.).to_pixels(window.rem_size());
+        let columns = ((width - inset).as_f32() / CELL) as usize;
+        (size(width, height), columns.max(1))
+    }
+
+    fn sources(&self, columns: usize, cx: &App) -> (ImagePacksLoadState, Vec<String>, usize) {
         let state = self.store.read(cx).state();
         (
             state.image_packs.load,
             state.settings.values.composer.recent_emojis.clone(),
+            columns,
         )
     }
 
@@ -455,7 +475,7 @@ impl EmojiPickerState {
         }
     }
 
-    fn rebuild(&mut self, cx: &mut Context<Self>) {
+    fn rebuild(&mut self, columns: usize, cx: &mut Context<Self>) {
         let state = self.store.read(cx).state().clone();
         let mut sections = Vec::new();
         let packs = {
@@ -536,13 +556,12 @@ impl EmojiPickerState {
                 });
             }
         }
-        self.built_from = self.sources(cx);
-        let (cells, rows) = layout(&sections);
+        self.built_from = self.sources(columns, cx);
+        let (cells, rows) = layout(&sections, columns);
         self.sections = sections;
         self.selected = self.selected.min(cells.len().saturating_sub(1));
         self.cells = cells;
         self.rows = rows;
-        cx.notify();
     }
 
     fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -619,11 +638,17 @@ impl Render for EmojiPickerState {
             self.focused = true;
             self.input.update(cx, |input, cx| input.focus(window, cx));
         }
+        let (size, columns) = self.grid_size(window, cx);
+        if self.built_from != self.sources(columns, cx) {
+            self.rebuild(columns, cx);
+        }
         let theme = cx.theme().clone();
         let categories = self.categories();
         let empty = self.cells.is_empty();
         let searching = !self.query.is_empty();
         let tabs = h_flex()
+            .id("emoji-categories")
+            .overflow_x_scroll()
             .gap_0p5()
             .children(categories.into_iter().map(|category| {
                 div()
@@ -645,8 +670,9 @@ impl Render for EmojiPickerState {
             }));
         v_flex()
             .id("emoji-picker")
-            .w(px(COLUMNS as f32 * CELL + 28.))
-            .h(px(340.))
+            .debug_selector(|| "emoji-picker".to_owned())
+            .w(size.width)
+            .h(size.height)
             .gap_2()
             .p_2()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -741,6 +767,7 @@ impl EmojiPickerState {
                         let custom = matches!(cell.pick, PickedEmoji::Custom { .. });
                         div()
                             .id(("emoji", index))
+                            .debug_selector(move || format!("emoji-{index}"))
                             .flex_none()
                             .size(px(CELL))
                             .flex()
@@ -800,7 +827,7 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn layout_chunks_by_columns_and_skips_empty_sections() {
-        let (cells, rows) = layout(&[section(10), section(0), section(3)]);
+        let (cells, rows) = layout(&[section(10), section(0), section(3)], 8);
         assert_eq!(cells.len(), 13);
         assert_eq!(
             rows,
@@ -816,7 +843,7 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn vertical_moves_keep_the_column_or_land_on_the_last_cell() {
-        let (cells, rows) = layout(&[section(10), section(3)]);
+        let (cells, rows) = layout(&[section(10), section(3)], 8);
         let n = cells.len();
         assert_eq!(move_selection(&rows, n, 5, Move::Down), 9);
         assert_eq!(move_selection(&rows, n, 9, Move::Down), 11);

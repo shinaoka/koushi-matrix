@@ -1752,10 +1752,14 @@ export function checkCoreRuntimeThumbnailPaths() {
   const account = coreItemBody("account/profile.rs", "async fn download_avatar_thumbnail");
   const preview = coreItemBody("link_preview.rs", "async fn download_preview_image");
   const failures = [];
-  // #2509: an avatar reads the keyed SDK store first, fetches with
-  // `use_cache = false`, and writes the store itself only after preparation
-  // accepted the source, so a rejected source never leaves a row behind.
-  for (const [body, required, forbidden] of [[account, ["get_cached_media_content", "get_media_content", "false)", "write_avatar_store_copy"], ["avatar_thumbnails", "file://"]], [preview, ["get_media_content", "false,"], ["link_preview_thumbnails", "file://"]]]) {
+  // #2509, #2667: an avatar reads the keyed SDK store first, fetches through
+  // the bounded HTTP helper without writing the SDK store, and writes the
+  // store itself only after preparation accepted the source, so a rejected or
+  // oversized source never leaves a row behind.
+  for (const [body, required, forbidden] of [
+    [account, ["get_cached_media_content", "fetch_bounded_media_bytes", "write_avatar_store_copy"], ["avatar_thumbnails", "file://", "get_media_content"]],
+    [preview, ["fetch_bounded_media_bytes"], ["link_preview_thumbnails", "file://", "get_media_content"]]
+  ]) {
     for (const marker of required) if (!body?.includes(marker)) failures.push(sourceContractFailure(rule, `thumbnail helper lacks ${marker}`));
     for (const marker of forbidden) if (body?.includes(marker)) failures.push(sourceContractFailure(rule, `thumbnail helper contains forbidden ${marker}`));
   }
@@ -2483,10 +2487,12 @@ export function checkCoreTimelineMediaDownloadLifecycle() {
   const source = timelineSource("media.rs");
   const handler = timelineItemBody("media.rs", "async fn handle_download_media")?.split("async fn download_media_for").at(0);
   const worker = timelineSection("media.rs", "async fn download_media_for", "async fn handle_media_download_finished");
+  const stagedDownload = coreItemBody("media_download.rs", "async fn download_bounded_media_to_staged_file");
   const failures = [];
   for (const marker of ["TimelineActorMessage::MediaDownloadFinished", "executor::spawn(async move", "emit_media_download_current_state"]) if (!handler?.includes(marker)) failures.push(sourceContractFailure(rule, `media download handler lacks ${marker}`));
   if (handler?.includes(".get_media_content(")) failures.push(sourceContractFailure(rule, "media transfer runs inline on the actor loop"));
-  for (const marker of ["executor::timeout(", "MEDIA_DOWNLOAD_TIMEOUT", "classify_media_download_error(&error)", "TimelineFailureKind::Timeout"]) if (!worker?.includes(marker)) failures.push(sourceContractFailure(rule, `media download worker lacks ${marker}`));
+  for (const marker of ["download_bounded_media_to_staged_file(", "MEDIA_DOWNLOAD_TIMEOUT", "classify_media_download_error(&error)", "TimelineFailureKind::Timeout"]) if (!worker?.includes(marker)) failures.push(sourceContractFailure(rule, `media download worker lacks ${marker}`));
+  if (!stagedDownload?.includes("executor::timeout(")) failures.push(sourceContractFailure(rule, "bounded media download helper lacks executor::timeout("));
   if (!source.includes("async fn download_media_for")) failures.push(sourceContractFailure(rule, "media download worker is missing"));
   return failures;
 }

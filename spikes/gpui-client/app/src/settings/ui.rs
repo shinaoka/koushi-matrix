@@ -114,7 +114,8 @@ pub fn switch_card(
                         .child(div().flex_1().min_w_0().child(label.clone())),
                 )
                 .when_some(description, |this, text| {
-                    this.child(crate::ui::muted(text, cx))
+                    use gpui_kit::base::TestTextExt as _;
+                    this.child(crate::ui::muted(text.clone(), cx).test_text(text))
                 }),
         )
         .child(

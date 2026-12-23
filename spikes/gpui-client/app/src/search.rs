@@ -9,6 +9,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
         v_flex,
     },
     *,
@@ -587,7 +588,13 @@ impl Render for SearchDialog {
                         ),
                 )
             })
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(list)
+                    .vertical_scrollbar(&self.scroll),
+            )
             .children(
                 status
                     .into_iter()
@@ -610,6 +617,78 @@ mod tests {
             scope: StateScope::AllRooms,
             results,
         }
+    }
+
+    #[gpui_kit::test]
+    fn dragging_the_search_results_scrollbar_moves_the_list(cx: &mut TestAppContext) {
+        use gpui_kit::component::{Root, Theme, scroll::ScrollbarMode};
+        use koushi_gpui_bridge::{
+            Bridge, BridgeMsg,
+            state::{AppState, SearchMatchField, SearchMatchKind},
+        };
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("koushi-search-scroll-{}", std::process::id()));
+        let (bridge, _) = Bridge::start(dir).unwrap();
+        let results = (0..60)
+            .map(|index| SearchResult {
+                room_id: "!room:example.invalid".into(),
+                event_id: format!("$hit-{index}"),
+                context_label: Some("Room".into()),
+                sender: "@member:example.invalid".into(),
+                timestamp_ms: 1_700_000_000_000,
+                score_millis: 1000,
+                snippet: "needle".into(),
+                match_field: SearchMatchField::MessageBody,
+                highlights: vec![],
+                match_kind: SearchMatchKind::Exact,
+            })
+            .collect();
+        let state = AppState {
+            search: answer(results),
+            ..Default::default()
+        };
+        let store = cx.new(|cx| {
+            Store::new(
+                bridge,
+                futures::stream::iter([BridgeMsg::State(state.into())]),
+                cx,
+            )
+        });
+        let mut view = None;
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+            let dialog = cx.new(|cx| SearchDialog::new(store, None, window, cx));
+            dialog.read(cx).input.clone().update(cx, |input, cx| {
+                input.set_value("needle", window, cx);
+            });
+            view = Some(dialog.clone());
+            Root::new(dialog, window, cx)
+        });
+        let view = view.unwrap();
+        let redraw = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+        };
+        vcx.run_until_parked();
+        redraw(vcx);
+        let overlay = vcx
+            .debug_bounds("scrollbar-overlay")
+            .expect("search results scrollbar overlay");
+        let start = point(overlay.right() - px(5.), overlay.top() + px(10.));
+        let end = point(start.x, overlay.center().y);
+        let before = vcx.read(|cx| view.read(cx).scroll.offset().y);
+        let left = MouseButton::Left;
+        vcx.simulate_mouse_move(start, None, Modifiers::default());
+        redraw(vcx);
+        vcx.simulate_mouse_down(start, left, Modifiers::default());
+        vcx.simulate_mouse_move(end, left, Modifiers::default());
+        vcx.simulate_mouse_up(end, left, Modifiers::default());
+        redraw(vcx);
+        assert!(vcx.read(|cx| view.read(cx).scroll.offset().y) < before);
     }
 
     fn crawler(room: SearchCrawlerRoomState) -> SearchCrawlerState {

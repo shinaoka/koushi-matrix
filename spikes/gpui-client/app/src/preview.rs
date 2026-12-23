@@ -117,7 +117,7 @@ pub fn block(
             ),
         })
         .collect();
-    text::typeset(id, html, size, store, cx)
+    text::typeset(id, html, false, size, store, cx)
         .selectable(false)
         .into_any_element()
 }
