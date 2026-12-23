@@ -3,9 +3,10 @@ use std::time::{Duration, SystemTime};
 
 use super::{
     BudgetPolicy, MEDIA_DOWNLOAD_CACHE_MIN_RESIDENCY, MEDIA_DOWNLOAD_STAGING_STALE_AFTER,
-    MediaCachePin, MediaDownloadCacheStats, StagedCacheEntry, cache_stats, enforce_budget,
-    enforce_budget_on_touch_of_root, evict_after_download, evict_managed_media_download_cache,
-    is_over_budget, record_cache_hit, record_cache_miss, staging_path_for,
+    MediaCachePin, MediaDownloadCacheStats, StagedCacheEntry, cache_stats, confirmation_path,
+    enforce_budget, enforce_budget_on_touch_of_root, evict_after_download,
+    evict_managed_media_download_cache, is_over_budget, record_cache_hit, record_cache_miss,
+    staging_path_for,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -94,6 +95,26 @@ fn evicts_oldest_entries_until_the_byte_budget_fits() {
     assert!(!root.join("room-a").join("entry-1.bin").exists());
     assert!(root.join("room-a").join("entry-2.bin").exists());
     assert!(root.join("room-a").join("entry-3.bin").exists());
+}
+
+/// #2674: the record of a confirmed original is no budget entry of its own and
+/// leaves with its entry.
+#[test]
+fn a_confirmation_record_is_evicted_only_with_its_entry() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let root = cache_dir(data_dir.path());
+    let entry = root.join("room-a").join("entry.bin");
+    let record = confirmation_path(&entry);
+    sparse_file(&entry, 4 * MIB, aged(600));
+    sparse_file(&record, 32, aged(900));
+
+    let report = evict_managed_media_download_cache(&root, 8 * MIB, None).expect("eviction");
+    assert_eq!(report.entries, 1);
+    assert!(record.exists());
+
+    evict_managed_media_download_cache(&root, 0, None).expect("eviction");
+    assert!(!entry.exists());
+    assert!(!record.exists());
 }
 
 #[test]

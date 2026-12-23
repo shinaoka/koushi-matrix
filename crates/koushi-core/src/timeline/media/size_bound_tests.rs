@@ -1171,3 +1171,41 @@ async fn a_cached_original_survives_one_wrong_declared_value() {
     download_selection(&session, data_dir.path(), &entry, &file).await;
     assert_eq!(server.media_requests(), 1);
 }
+
+/// #2674: a real original whose event overstates its dimensions and size is
+/// fetched once more, then stays a hit without the server.
+#[tokio::test]
+async fn a_refetched_original_with_wrong_metadata_hits_offline() {
+    let original = synthetic_png(64, 48);
+    let server = LocalMediaServer::start(ServerBehavior::ExactBytes(original.clone())).await;
+    let session = local_session(&server.base_url).await;
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let file = MediaDownloadSelection::File;
+    let mut entry = plain_media_entry("mxc://example.invalid/image", original.len() as u64 + 1);
+    entry.width = Some(640);
+    entry.height = Some(480);
+    let path = download_selection(&session, data_dir.path(), &entry, &file).await;
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    assert_eq!(server.media_requests(), 1);
+
+    // Other bytes at the path are not vouched for by the earlier fetch.
+    std::fs::write(&path, synthetic_png(16, 12)).expect("replace with a thumbnail");
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    assert_eq!(server.media_requests(), 2);
+
+    server.task.abort();
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    assert_eq!(std::fs::read(&path).expect("original"), original);
+}
+
+#[tokio::test]
+async fn the_thumbnail_probe_read_is_bounded() {
+    const CAP: u64 = 8;
+    let exact = std::io::Cursor::new([0_u8; 8]);
+    assert_eq!(super::read_at_most_from(exact, CAP).await, Some(vec![0; 8]));
+
+    // Leave bytes beyond the sentinel so a read to EOF advances too far.
+    let mut oversized = std::io::Cursor::new([0_u8; 16]);
+    assert_eq!(super::read_at_most_from(&mut oversized, CAP).await, None);
+    assert_eq!(oversized.position(), CAP + 1);
+}
