@@ -159,17 +159,7 @@ impl AccountTabs {
             };
             this.update(cx, |this, cx| {
                 this.permission_pending = false;
-                let badge_changed = this.permission.blocked(2) != permission.blocked(2);
-                this.permission = permission;
-                if badge_changed {
-                    this.set_badge(this.tabs.badge_count);
-                }
-                let before = this.reminder.suppressed;
-                this.reminder.observe(permission);
-                if this.reminder.suppressed != before {
-                    notifications::save_suppression(this.reminder.suppressed);
-                }
-                cx.notify();
+                this.observe_permission(permission, cx);
                 if let Some(ask) = this.refresh_again.take() {
                     this.refresh_permission(ask, cx);
                 }
@@ -177,6 +167,20 @@ impl AccountTabs {
             .ok();
         })
         .detach();
+    }
+
+    pub(crate) fn observe_permission(&mut self, permission: Permission, cx: &mut Context<Self>) {
+        let badge_changed = self.permission.blocked(2) != permission.blocked(2);
+        self.permission = permission;
+        if badge_changed && self.tabs.badge_count > 0 {
+            self.set_badge(self.tabs.badge_count);
+        }
+        let before = self.reminder.suppressed;
+        self.reminder.observe(permission);
+        if self.reminder.suppressed != before {
+            notifications::save_suppression(self.reminder.suppressed);
+        }
+        cx.notify();
     }
 
     pub fn shutdown(&mut self) {

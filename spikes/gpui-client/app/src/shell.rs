@@ -226,6 +226,17 @@ impl Shell {
         });
         let (bridge, rx) = self.tabs.read(cx).accounts().open();
         let store = cx.new(|cx| Store::new(bridge, rx, cx));
+        self.mount(tab, store, login, window, cx);
+    }
+
+    fn mount(
+        &mut self,
+        tab: AccountTabId,
+        store: Entity<Store>,
+        login: Option<Login>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let app = cx.new(|cx| KoushiApp::new(store.clone(), login, window, cx));
         let observe_store = cx.observe(&store, |_, _, cx| cx.notify());
         self.shown = Some(Shown {
@@ -552,7 +563,11 @@ impl Shell {
                         .into_iter()
                         .zip(missing)
                         .filter(|(_, blocked)| *blocked)
-                        .map(|(text, _)| div().text_sm().child(t(text))),
+                        .map(|(key, _)| {
+                            use gpui_kit::base::TestTextExt as _;
+                            let text = t(key);
+                            div().text_sm().child(text.clone()).test_text(text)
+                        }),
                 )
                 .child(
                     h_flex()
@@ -581,6 +596,10 @@ impl Shell {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "notification_notice_tests.rs"]
+mod notification_notice_tests;
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

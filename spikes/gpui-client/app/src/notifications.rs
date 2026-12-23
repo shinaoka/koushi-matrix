@@ -151,12 +151,17 @@ mod platform {
     const SUPPRESSION: &str = "KoushiNotificationPermissionSuppression";
 
     pub fn load_suppression() -> u8 {
+        if mac_usernotifications::check_bundle().is_err() {
+            return 0;
+        }
         NSUserDefaults::standardUserDefaults().integerForKey(&NSString::from_str(SUPPRESSION)) as u8
     }
 
     pub fn save_suppression(mask: u8) {
-        NSUserDefaults::standardUserDefaults()
-            .setInteger_forKey(mask.into(), &NSString::from_str(SUPPRESSION));
+        if mac_usernotifications::check_bundle().is_ok() {
+            NSUserDefaults::standardUserDefaults()
+                .setInteger_forKey(mask.into(), &NSString::from_str(SUPPRESSION));
+        }
     }
 
     thread_local! {
