@@ -60,7 +60,7 @@ fn format(composer: &Entity<Composer>, kind: Format, vcx: &mut VisualTestContext
 }
 
 fn select_all(vcx: &mut VisualTestContext) {
-    vcx.update(|window, cx| window.press("cmd-a", cx));
+    vcx.update(|window, cx| window.press("secondary-a", cx));
 }
 
 #[gpui_kit::test]
