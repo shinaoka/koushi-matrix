@@ -998,6 +998,38 @@ fn search_preview_exposes_only_visible_formula_metadata() {
     assert_eq!(&snippet[formulas[0].range.clone()], "x^2");
 }
 
+#[test]
+fn verified_search_result_keeps_snippet_formulas() {
+    let event = SearchableEvent {
+        room_id: "!r:test".into(),
+        event_id: "$e:test".into(),
+        sender: "@s:test".into(),
+        timestamp_ms: 0,
+        body: Some(SensitiveString::new(r"needle $\alpha$".to_owned())),
+        attachment_filename: None,
+        attachment: None,
+    };
+    let candidate = SearchCandidate {
+        room_id: event.room_id.clone(),
+        event_id: event.event_id.clone(),
+        score_millis: 0,
+    };
+    let result = verify_search_candidate(
+        &candidate,
+        &event,
+        "needle",
+        Some(r#"needle <span data-mx-maths="\alpha">α</span>"#),
+    )
+    .expect("literal result");
+    assert_eq!(
+        result.snippet_formulas,
+        [koushi_state::PreviewFormula {
+            range: 7..15,
+            tex: r"\alpha".into()
+        }]
+    );
+}
+
 // --- SearchResultItem in SearchEvent redacts snippets from Debug ---
 
 #[test]

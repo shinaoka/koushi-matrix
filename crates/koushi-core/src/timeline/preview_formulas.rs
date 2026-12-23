@@ -21,21 +21,26 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
     };
     let html = super::html_sanitize::sanitize_matrix_html(html, &[]);
     let mut walk = Walk::default();
-    walk.nodes(Html::parse(&html).children());
     let masked = preview.contains(SPOILER_PREVIEW_MASK);
+    walk.nodes(Html::parse(&html).children(), masked);
     let mut found: Vec<PreviewFormula> = Vec::new();
     let mut from = 0;
     for formula in walk.formulas {
         let range = if masked {
             // A different projection can shift offsets around the mask.
-            (preview == walk.text).then_some(formula.range)
+            (preview == walk.text && !formula.range.is_empty()).then_some(formula.range)
         } else {
-            occurrences(preview, &formula.text)
-                .nth(formula.nth)
-                .and_then(|text| {
-                    delimited(preview, from, &formula.tex, &text)
-                        .or_else(|| (text.start >= from).then_some(text))
-                })
+            let expected = occurrences(preview, &formula.text).nth(formula.nth);
+            // If the inner text is TeX, use its occurrence to avoid grabbing
+            // a literal repetition. A different fallback need not occur at all.
+            let same_text = formula
+                .text
+                .split_whitespace()
+                .eq(formula.tex.split_whitespace());
+            (!same_text || expected.is_some())
+                .then(|| delimited(preview, from, &formula.tex, expected.as_ref()))
+                .flatten()
+                .or_else(|| expected.filter(|range| range.start >= from))
         };
         if let Some(range) = range {
             from = range.end;
@@ -63,7 +68,7 @@ struct Walk {
 }
 
 impl Walk {
-    fn nodes(&mut self, nodes: impl Iterator<Item = NodeRef>) {
+    fn nodes(&mut self, nodes: impl Iterator<Item = NodeRef>, masked: bool) {
         for node in nodes {
             if let Some(text) = node.as_text() {
                 self.text.push_str(&text.borrow());
@@ -82,19 +87,22 @@ impl Walk {
                 }
                 continue;
             }
+            if !masked && element.name.local.as_ref() == "br" {
+                self.text.push('\n');
+            }
             let tex = attrs.iter().find_map(|attr| {
                 (attr.name.local.as_ref() == MARK).then(|| attr.value.trim().to_owned())
             });
             let Some(tex) = tex.filter(|tex| !tex.is_empty()) else {
-                self.nodes(node.children());
+                self.nodes(node.children(), masked);
                 continue;
             };
             let mut inner = Walk::default();
-            inner.nodes(node.children());
+            inner.nodes(node.children(), masked);
             let nth = occurrences(&self.text, &inner.text).count();
             let start = self.text.len();
             self.text.push_str(&inner.text);
-            if !inner.text.is_empty() && !inner.text.contains(SPOILER_PREVIEW_MASK) {
+            if !inner.text.contains(SPOILER_PREVIEW_MASK) {
                 self.formulas.push(Formula {
                     tex,
                     text: inner.text,
@@ -130,7 +138,12 @@ fn occurrences<'a>(text: &'a str, words: &'a str) -> impl Iterator<Item = Range<
         .filter_map(move |(start, _)| Some(start..start + words_end(&text[start..], words)?))
 }
 
-fn delimited(text: &str, from: usize, tex: &str, expected: &Range<usize>) -> Option<Range<usize>> {
+fn delimited(
+    text: &str,
+    from: usize,
+    tex: &str,
+    expected: Option<&Range<usize>>,
+) -> Option<Range<usize>> {
     DELIMITERS
         .iter()
         .filter_map(|(open, close)| {
@@ -140,10 +153,12 @@ fn delimited(text: &str, from: usize, tex: &str, expected: &Range<usize>) -> Opt
                 let after = inside[words_end(inside, tex)?..].trim_start();
                 let rest = after.strip_prefix(close)?;
                 let end = text.len() - rest.len();
-                (start <= expected.start && expected.end <= end).then_some(start..end)
+                expected
+                    .is_none_or(|r| start <= r.start && r.end <= end)
+                    .then_some(start..end)
             })
         })
-        .min_by_key(|range| (range.start, usize::MAX - range.end))
+        .min_by_key(|r| (r.start, usize::MAX - r.end))
 }
 
 #[cfg(test)]
@@ -173,6 +188,60 @@ mod tests {
                 pair("$$\nx < y\n$$", "x < y"),
                 pair("\\(b\\)", "b")
             ]
+        );
+    }
+
+    #[test]
+    fn finds_tex_with_different_or_empty_html_fallback_and_line_breaks() {
+        for (preview, html, text, tex) in [
+            (
+                r"see $\alpha$",
+                r#"see <span data-mx-maths="\alpha">α</span>"#,
+                r"$\alpha$",
+                r"\alpha",
+            ),
+            (
+                "see $x^2$",
+                r#"see <span data-mx-maths="x^2"></span>"#,
+                "$x^2$",
+                "x^2",
+            ),
+            (
+                "$$\na +\nb\n$$",
+                r#"<div data-mx-maths="a + b">a +<br>b</div>"#,
+                "$$\na +\nb\n$$",
+                "a + b",
+            ),
+            (
+                "a +\nb end",
+                r#"<div data-mx-maths="a+b">a +<br>b</div> end"#,
+                "a +\nb",
+                "a+b",
+            ),
+        ] {
+            assert_eq!(found(preview, html), [pair(text, tex)], "{preview:?}");
+        }
+    }
+
+    #[test]
+    fn a_different_html_fallback_is_not_replaced_by_an_unrelated_literal() {
+        assert_eq!(
+            found(
+                r"literal $\alpha$; formula α",
+                r#"literal $\alpha$; formula <span data-mx-maths="\alpha">α</span>"#,
+            ),
+            [pair("α", r"\alpha")],
+        );
+    }
+
+    #[test]
+    fn masked_projection_omits_line_breaks() {
+        assert_eq!(
+            found(
+                &format!("{SPOILER_PREVIEW_MASK} a +b"),
+                r#"<span data-mx-spoiler>hidden</span> <div data-mx-maths="a+b">a +<br>b</div>"#,
+            ),
+            [pair("a +b", "a+b")],
         );
     }
 

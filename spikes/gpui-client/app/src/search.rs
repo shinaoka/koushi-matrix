@@ -727,7 +727,8 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn dragging_the_search_results_scrollbar_moves_the_list(cx: &mut TestAppContext) {
+    fn search_dialog_renders_formula_results_and_scrolls(cx: &mut TestAppContext) {
+        const TEX: &str = "q_{307}";
         use gpui_kit::component::{Root, Theme, scroll::ScrollbarMode};
         use koushi_gpui_bridge::{
             Bridge, BridgeMsg,
@@ -746,8 +747,19 @@ mod tests {
                 sender: "@member:example.invalid".into(),
                 timestamp_ms: 1_700_000_000_000,
                 score_millis: 1000,
-                snippet: "needle".into(),
-                snippet_formulas: Vec::new(),
+                snippet: if index == 0 {
+                    format!("needle ${TEX}$")
+                } else {
+                    "needle".into()
+                },
+                snippet_formulas: if index == 0 {
+                    vec![koushi_gpui_bridge::state::PreviewFormula {
+                        range: 7..9 + TEX.len(),
+                        tex: TEX.into(),
+                    }]
+                } else {
+                    Vec::new()
+                },
                 match_field: SearchMatchField::MessageBody,
                 highlights: vec![],
                 match_kind: SearchMatchKind::Exact,
@@ -783,6 +795,10 @@ mod tests {
         };
         vcx.run_until_parked();
         redraw(vcx);
+        assert!(
+            crate::math::has_rendered_formula(TEX),
+            "SearchDialog did not rasterize the formula in its first result"
+        );
         let overlay = vcx
             .debug_bounds("scrollbar-overlay")
             .expect("search results scrollbar overlay");

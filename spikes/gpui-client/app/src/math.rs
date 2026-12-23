@@ -259,6 +259,15 @@ fn draw(uri: &str, cx: &mut App) -> Option<Arc<RenderImage>> {
 }
 
 #[cfg(test)]
+pub(crate) fn has_rendered_formula(tex: &str) -> bool {
+    CACHE.with_borrow(|cache| {
+        cache.formulas.iter().any(|formula| {
+            formula.drawn.is_some() && formula.uri.splitn(5, ':').nth(4) == Some(tex)
+        })
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
