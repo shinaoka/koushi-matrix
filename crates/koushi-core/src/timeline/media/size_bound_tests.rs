@@ -824,3 +824,254 @@ async fn cached_entry_exceeding_purpose_limit_is_rejected_with_too_large() {
     );
     assert_eq!(server.media_requests(), 1);
 }
+
+#[tokio::test]
+async fn reply_quote_cached_original_respects_thumbnail_size_boundary() {
+    use crate::media_download::MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES;
+
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let room_id = "!room:example.invalid";
+    let event_id = "$quote-boundary:example.invalid";
+    let room_hash = super::sanitize_matrix_id_for_path(room_id);
+    let event_hash = super::sanitize_matrix_id_for_path(event_id);
+    let (source_ref, path) = super::managed_media_download_entry(
+        data_dir.path(),
+        &room_hash,
+        &event_hash,
+        &MediaDownloadSelection::File,
+    )
+    .expect("cache entry");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("cache dir");
+
+    let mut entry = plain_media_entry(
+        "mxc://example.invalid/quote-boundary",
+        MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES,
+    );
+    entry.mimetype = Some("image/png".to_owned());
+    entry.width = Some(1024);
+    entry.height = Some(768);
+
+    // Exactly at the 4 MiB thumbnail cap: cached original is accepted.
+    let mut at_limit = vec![0u8; MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES as usize];
+    at_limit[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    std::fs::write(&path, &at_limit).expect("write at-limit cached original");
+
+    let ready =
+        super::reply_quote_thumbnail_from_cached_file(&entry, data_dir.path(), room_id, event_id)
+            .await
+            .expect("cached original exactly at 4 MiB cap must be reused");
+    assert_eq!(ready.source_ref, source_ref);
+    assert_eq!(ready.byte_count, MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES);
+
+    // One byte over the 4 MiB thumbnail cap: treated as a cache miss so the
+    // caller falls back to the bounded thumbnail fetch path.
+    let mut over_limit = vec![0u8; (MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES + 1) as usize];
+    over_limit[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    std::fs::write(&path, &over_limit).expect("write oversized cached original");
+
+    let miss =
+        super::reply_quote_thumbnail_from_cached_file(&entry, data_dir.path(), room_id, event_id)
+            .await;
+    assert!(
+        miss.is_none(),
+        "cached original above 4 MiB thumbnail cap must be treated as a cache miss"
+    );
+}
+
+#[tokio::test]
+async fn reply_quote_oversized_cached_original_falls_back_to_bounded_thumbnail_fetch() {
+    use koushi_protocol::event::{CoreEvent, TimelineEvent};
+    use koushi_protocol::ids::{AccountKey, TimelineKey};
+    use matrix_sdk::ruma::{event_id, room_id};
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
+    use matrix_sdk_ui::timeline::TimelineFocus;
+    use tokio::sync::{broadcast, mpsc};
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+
+    use super::super::actor::TimelineActorMessage;
+    use super::super::relay::koushi_timeline_builder;
+    use super::super::test_support::{fake_rid, live_tail_test_manager};
+    use crate::link_preview::LinkPreviewContext;
+    use crate::media_download::MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES;
+
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .logged_in_with_token("synthetic".into(), User::Alice.into(), "SYNTHETIC".into())
+        .build()
+        .await;
+    let room_id = room_id!("!quote-oversized:example.invalid");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    let quoted_event_id = "$quoted-huge:example.invalid";
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(
+                    factory
+                        .image(
+                            "huge.png".to_owned(),
+                            OwnedMxcUri::from("mxc://example.invalid/huge-original"),
+                        )
+                        .event_id(event_id!("$quoted-huge:example.invalid")),
+                )
+                .add_timeline_event(
+                    factory
+                        .text_msg("quoting the oversized cached original")
+                        .reply_to(event_id!("$quoted-huge:example.invalid"))
+                        .event_id(event_id!("$quoting-huge:example.invalid")),
+                ),
+        )
+        .await;
+
+    let thumbnail_bytes = b"\x89PNG\r\n\x1a\nboundedthumb".to_vec();
+    Mock::given(method("GET"))
+        .and(path_regex(r"/thumbnail/example\.invalid/huge-original$"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(thumbnail_bytes.clone(), "image/png"))
+        .expect(1)
+        .mount(server.server())
+        .await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("live timeline"),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: server.uri(),
+            user_id: User::Alice.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(User::Alice.to_string()), room_id.to_string());
+    let data_dir = tempfile::tempdir().expect("data dir");
+
+    // Pre-populate the explicit File cache with an oversized (> 4 MiB) still image.
+    let room_hash = super::sanitize_matrix_id_for_path(room_id.as_str());
+    let event_hash = super::sanitize_matrix_id_for_path(quoted_event_id);
+    let (file_source_ref, file_path) = super::managed_media_download_entry(
+        data_dir.path(),
+        &room_hash,
+        &event_hash,
+        &MediaDownloadSelection::File,
+    )
+    .expect("file cache entry");
+    std::fs::create_dir_all(file_path.parent().expect("parent")).expect("cache dir");
+    let mut oversized_original = vec![0u8; (MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES + 1) as usize];
+    oversized_original[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    std::fs::write(&file_path, &oversized_original).expect("write oversized cached file");
+
+    let mut manager = live_tail_test_manager(Default::default());
+    let (action_tx, _actions) = mpsc::channel(256);
+    manager.action_tx = action_tx;
+    manager.event_tx = broadcast::channel(256).0;
+    let mut events = manager.event_tx.subscribe();
+    let actor_generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        key.clone(),
+        Arc::clone(&timeline),
+        session,
+        fake_rid(1),
+        false,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        Some(data_dir.path().to_path_buf()),
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        actor_generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    let mut manager_rx = std::mem::replace(&mut manager.msg_rx, mpsc::channel(1).1);
+    let drain = crate::executor::spawn(async move {
+        let _manager = manager;
+        while manager_rx.recv().await.is_some() {}
+    });
+
+    // Wait for initial projection so media_sources has the quoted event.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(CoreEvent::Timeline(TimelineEvent::InitialItems { .. })) = events.recv().await
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("initial items published");
+
+    actor
+        .tx
+        .send(TimelineActorMessage::RequestReplyQuoteThumbnail {
+            request_id: fake_rid(2),
+            quoted_event_id: quoted_event_id.to_owned(),
+        })
+        .await
+        .expect("send RequestReplyQuoteThumbnail");
+
+    let (source_ref, byte_count) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let Ok(CoreEvent::Timeline(TimelineEvent::MediaDownloadCompleted {
+                event_id,
+                source_ref,
+                byte_count,
+                ..
+            })) = events.recv().await
+            else {
+                continue;
+            };
+            if event_id == quoted_event_id {
+                return (source_ref, byte_count);
+            }
+        }
+    })
+    .await
+    .expect("bounded thumbnail completion event");
+
+    drain.abort();
+
+    assert_ne!(
+        source_ref, file_source_ref,
+        "oversized cached original must not be handed out as a quote thumbnail"
+    );
+    assert!(
+        source_ref.contains("480x360"),
+        "expected bounded 480x360 thumbnail ref, got {source_ref}"
+    );
+    assert_eq!(
+        byte_count,
+        thumbnail_bytes.len() as u64,
+        "quote thumbnail byte_count ({byte_count}) must match the bounded thumbnail response"
+    );
+}

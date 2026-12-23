@@ -715,7 +715,8 @@ async fn remove_reply_quote_cached_media(data_dir: &Path, room_id: &str, quoted_
     }
 }
 
-/// A full file already cached for this event is a usable quote thumbnail.
+/// A full file already cached for this event is a usable quote thumbnail,
+/// provided it fits within the automatic thumbnail size cap (#2667).
 async fn reply_quote_thumbnail_from_cached_file(
     entry: &PrivateMediaEntry,
     data_dir: &Path,
@@ -738,6 +739,9 @@ async fn reply_quote_thumbnail_from_cached_file(
         return None;
     }
     let byte_count = metadata.len();
+    if byte_count > MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES {
+        return None;
+    }
     let mimetype = match entry.mimetype.clone() {
         Some(mimetype) => Some(mimetype),
         None => sniff_image_mime(&path).await,
