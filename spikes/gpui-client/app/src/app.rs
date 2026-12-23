@@ -223,7 +223,7 @@ impl KoushiApp {
             }),
             cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| match event {
                 SidebarEvent::OpenRoom(room_id) => {
-                    this.show_room_view(cx);
+                    this.return_to_room(window, cx);
                     this.store.read(cx).bridge().select_room(room_id.clone());
                 }
                 SidebarEvent::OpenActivity => this.toggle_activity(window, cx),
@@ -316,16 +316,13 @@ impl KoushiApp {
         let stale = match &self.panel {
             Some((panel, _)) => {
                 !(closed || self.panel_pending)
-                    || panel.room_id().is_some_and(|room| {
-                        let (beside_room, beside_space) = &self.panel_beside;
-                        let shown = &state.navigation;
-                        let moved = shown.active_room_id != *beside_room
-                            || shown.active_space_id != *beside_space;
-                        // A space's own panels stand beside any of its rooms.
-                        moved
-                            && shown.active_room_id.as_deref() != Some(room)
-                            && shown.active_space_id.as_deref() != Some(room)
-                    })
+                    || panel.is_stale_after_move(
+                        self.panel_beside.0.as_deref(),
+                        self.panel_beside.1.as_deref(),
+                        state.navigation.active_room_id.as_deref(),
+                        state.navigation.active_space_id.as_deref(),
+                        crate::panels::ui::narrow(window),
+                    )
             }
             None => false,
         };
@@ -497,7 +494,7 @@ impl KoushiApp {
         });
     }
 
-    /// Back to the room, dropping the activity or saved view.
+    /// Back to the room, dropping any full-pane view.
     pub(crate) fn show_room_view(&mut self, cx: &mut Context<Self>) {
         if matches!(self.main_view, MainView::Room) {
             return;
@@ -506,6 +503,20 @@ impl KoushiApp {
         self.sidebar
             .update(cx, |s, cx| s.set_activity_open(false, cx));
         cx.notify();
+    }
+
+    /// Back to the room view after choosing Home, a space, or a room: drops
+    /// any full-pane view and closes a panel that does not belong to a room
+    /// (or any panel when it covers the conversation).
+    pub(crate) fn return_to_room(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.show_room_view(cx);
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|(panel, _)| panel.closes_on_select(crate::panels::ui::narrow(window)))
+        {
+            self.close_panel(cx);
+        }
     }
 
     pub(crate) fn saved_open(&self) -> bool {
@@ -860,6 +871,11 @@ impl KoushiApp {
         self.room.as_ref().map(|pane| &pane.composer)
     }
 
+    /// The timeline of the open room.
+    pub fn room_timeline(&self) -> Option<&Entity<TimelineView>> {
+        self.room.as_ref().map(|pane| &pane.timeline)
+    }
+
     pub fn panel_open(&self) -> bool {
         self.panel.is_some()
     }
@@ -1119,7 +1135,7 @@ impl KoushiApp {
             Command::VisitedBack => self.visit(true, cx),
             Command::VisitedForward => self.visit(false, cx),
             Command::GoHome => {
-                self.show_room_view(cx);
+                self.return_to_room(window, cx);
                 self.store.read(cx).bridge().send(|request_id| {
                     CoreCommand::Room(RoomCommand::SelectSpace {
                         request_id,
@@ -1235,6 +1251,7 @@ impl KoushiApp {
                 cx,
             ),
             None => {
+                self.return_to_room(window, cx);
                 self.store.read(cx).bridge().select_room(room_id.clone());
             }
         }

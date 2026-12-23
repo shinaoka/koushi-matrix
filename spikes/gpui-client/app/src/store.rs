@@ -77,6 +77,10 @@ impl Store {
         self.watched.remove(request)
     }
 
+    pub fn has_watched_action(&self, action: &str) -> bool {
+        self.watched.values().any(|watched| watched.as_ref() == action)
+    }
+
     pub fn shutdown(&mut self) {
         self.bridge.shutdown();
     }

@@ -67,6 +67,9 @@ impl SavedView {
             .child(
                 h_flex()
                     .id(SharedString::from(format!("saved-{}", item.event_id)))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(label.clone())
                     .flex_1()
                     .min_w_0()
                     .gap(px(10.))

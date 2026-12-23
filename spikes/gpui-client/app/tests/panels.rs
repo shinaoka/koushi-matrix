@@ -182,3 +182,384 @@ fn a_scheduled_message_is_edited_with_its_mention(cx: &mut TestAppContext) {
     assert_eq!(written.mention_intent().user_ids().len(), 1);
     assert!(written.plain_body().ends_with(" first\nsecond more"));
 }
+
+mod navigation {
+    use std::sync::Arc;
+
+    use futures::channel::mpsc::UnboundedSender;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Entity, SharedString, TestAppContext, VisualTestContext, component::Root,
+        px, size,
+    };
+    use koushi_gpui_bridge::{
+        Bridge, BridgeMsg,
+        protocol::TimelineKind,
+        state::{
+            AppState, MainTimelineAnchor, RoomSummary, SavedMessageItem, SavedMessagesLoadState,
+            SessionInfo, SessionState, SpaceSummary,
+        },
+    };
+    use koushi_gpui_client::{app::KoushiApp, store::Store};
+
+    const SPACE_A: &str = "!space-a:example.invalid";
+    const SPACE_B: &str = "!space-b:example.invalid";
+    const ROOM_HOME: &str = "!room-home:example.invalid";
+    const ROOM_A1: &str = "!room-a1:example.invalid";
+    const ROOM_A2: &str = "!room-a2:example.invalid";
+    const ROOM_B1: &str = "!room-b1:example.invalid";
+    const SAVED_EVENT: &str = "$saved1:example.invalid";
+    const NARROW: f32 = 800.;
+    const WIDE: f32 = 1280.;
+
+    fn room_summary(room_id: &str, name: &str, parent_spaces: &[&str]) -> RoomSummary {
+        serde_json::from_value(serde_json::json!({
+            "room_id": room_id,
+            "display_name": name,
+            "display_label": name,
+            "is_dm": false,
+            "unread_count": 0,
+            "notification_count": 0,
+            "highlight_count": 0,
+            "parent_space_ids": parent_spaces,
+            "recency_stamp": 1_700_000_000_000u64,
+        }))
+        .unwrap()
+    }
+
+    fn space_summary(space_id: &str, name: &str, children: &[&str]) -> SpaceSummary {
+        serde_json::from_value(serde_json::json!({
+            "space_id": space_id,
+            "display_name": name,
+            "avatar": null,
+            "child_room_ids": children,
+        }))
+        .unwrap()
+    }
+
+    fn workspace_state(space: Option<&str>, room: Option<&str>) -> AppState {
+        let mut state = AppState::default();
+        state.session = SessionState::Ready(SessionInfo {
+            homeserver: "http://127.0.0.1:1".into(),
+            user_id: "@me:example.invalid".into(),
+            device_id: "DEVICE".into(),
+            authentication_method: Default::default(),
+        });
+        state.spaces = vec![
+            space_summary(SPACE_A, "Space A", &[ROOM_A1, ROOM_A2]),
+            space_summary(SPACE_B, "Space B", &[ROOM_B1]),
+        ];
+        state.rooms = vec![
+            room_summary(ROOM_HOME, "Home Room", &[]),
+            room_summary(ROOM_A1, "Room A1", &[SPACE_A]),
+            room_summary(ROOM_A2, "Room A2", &[SPACE_A]),
+            room_summary(ROOM_B1, "Room B1", &[SPACE_B]),
+        ];
+        state.navigation.active_space_id = space.map(str::to_owned);
+        state.navigation.active_room_id = room.map(str::to_owned);
+        state.saved_messages.load = SavedMessagesLoadState::Loaded;
+        state.saved_messages.items = vec![SavedMessageItem {
+            room_id: ROOM_B1.into(),
+            event_id: SAVED_EVENT.into(),
+            ts: 1_700_000_000_000,
+        }];
+        state
+    }
+
+    struct Harness<'a> {
+        app: Entity<KoushiApp>,
+        store: Entity<Store>,
+        states: UnboundedSender<BridgeMsg>,
+        vcx: &'a mut VisualTestContext,
+    }
+
+    impl<'a> Harness<'a> {
+        fn open(
+            cx: &'a mut TestAppContext,
+            tag: &str,
+            width: f32,
+            initial: AppState,
+        ) -> Self {
+            cx.update(gpui_kit::init);
+            cx.executor().allow_parking();
+            let dir = std::env::temp_dir()
+                .join(format!("koushi-gpui-nav-{tag}-{}", std::process::id()));
+            let (bridge, rx) = Bridge::start(dir).unwrap();
+            drop(rx);
+            let (states, msgs) = futures::channel::mpsc::unbounded();
+            let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+            let mut app = None;
+            let (_root, vcx) = cx.add_window_view(|window, cx| {
+                let view = cx.new(|cx| KoushiApp::new(store.clone(), None, window, cx));
+                app = Some(view.clone());
+                Root::new(view, window, cx)
+            });
+            vcx.simulate_resize(size(px(width), px(700.)));
+            let mut this = Self {
+                app: app.unwrap(),
+                store,
+                states,
+                vcx,
+            };
+            this.push(initial);
+            let actual = this.vcx.update(|window, _| window.viewport_size().width);
+            assert_eq!(actual, px(width));
+            this
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..4 {
+                self.vcx.run_until_parked();
+                self.vcx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        }
+
+        fn push(&mut self, state: AppState) {
+            self.states
+                .unbounded_send(BridgeMsg::State(Arc::new(state)))
+                .unwrap();
+            self.settle();
+        }
+
+        fn click(&mut self, id: impl Into<SharedString>) {
+            let id = id.into();
+            self.vcx.update(|window, cx| window.click(id, cx));
+            self.settle();
+        }
+
+        fn shown(&mut self, id: &'static str) -> bool {
+            self.vcx.update(|window, _| window.try_find(id).is_some())
+        }
+
+        fn selected(&mut self, id: impl Into<SharedString>) -> Option<bool> {
+            let id = id.into();
+            self.vcx.update(|window, _| window.find(id).selected())
+        }
+
+        fn panel_open(&mut self) -> bool {
+            self.app.read_with(self.vcx, |app, _| app.panel_open())
+        }
+    }
+
+    fn space_tile(space_id: &str) -> SharedString {
+        SharedString::from(format!("space-{space_id}"))
+    }
+
+    fn room_row(room_id: &str) -> SharedString {
+        SharedString::from(format!("room-rooms-{room_id}"))
+    }
+
+    fn check_saved_navigation(cx: &mut TestAppContext, tag: &str, width: f32) {
+        let narrow = width < 960.;
+        let mut h = Harness::open(cx, tag, width, workspace_state(Some(SPACE_A), Some(ROOM_A1)));
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
+        assert_eq!(h.selected("rail-saved"), Some(false));
+        assert!(h.shown("room-people"));
+
+        // 1. Saved open in Space A -> click Home.
+        h.click("rail-saved");
+        assert!(h.panel_open());
+        assert!(h.shown("saved-refresh"));
+        assert_eq!(h.selected("rail-saved"), Some(true));
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(false));
+        if narrow {
+            assert!(!h.shown("room-people"), "panel covers the room when narrow");
+        }
+
+        h.click("space-home");
+        h.push(workspace_state(None, Some(ROOM_HOME)));
+        assert!(!h.panel_open(), "Saved closes when choosing Home ({tag})");
+        assert!(!h.shown("saved-refresh"));
+        assert!(h.shown("room-people"), "Home room is shown ({tag})");
+        assert_eq!(h.selected("space-home"), Some(true));
+        assert_eq!(h.selected("rail-saved"), Some(false));
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(false));
+
+        // 2. Saved open on Home -> click Space A.
+        h.click("rail-saved");
+        assert!(h.panel_open());
+        assert_eq!(h.selected("rail-saved"), Some(true));
+        assert_eq!(h.selected("space-home"), Some(false));
+
+        h.click(space_tile(SPACE_A));
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A1)));
+        assert!(!h.panel_open(), "Saved closes when choosing a space ({tag})");
+        assert!(h.shown("room-people"), "Space A room is shown ({tag})");
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
+        assert_eq!(h.selected("rail-saved"), Some(false));
+        assert_eq!(h.selected("space-home"), Some(false));
+
+        // 3. Saved open in Space A -> click Space A again (already active, no Core state change).
+        h.click("rail-saved");
+        assert!(h.panel_open());
+        assert_eq!(h.selected("rail-saved"), Some(true));
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(false));
+
+        h.click(space_tile(SPACE_A));
+        assert!(
+            !h.panel_open(),
+            "Saved closes when choosing the already-active space ({tag})"
+        );
+        assert!(h.shown("room-people"), "Space A room is shown again ({tag})");
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
+        assert_eq!(h.selected("rail-saved"), Some(false));
+
+        // 4. Saved open in Space A -> choose another room in the sidebar.
+        h.click("rail-saved");
+        assert!(h.panel_open());
+        assert_eq!(h.selected("rail-saved"), Some(true));
+
+        h.click(room_row(ROOM_A2));
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A2)));
+        assert!(!h.panel_open(), "Saved closes when choosing a room ({tag})");
+        assert!(h.shown("room-people"), "chosen room is shown ({tag})");
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
+        assert_eq!(h.selected("rail-saved"), Some(false));
+
+        // 5. Saved open in Space A -> choose the already-active room (no Core state change).
+        h.click("rail-saved");
+        assert!(h.panel_open());
+        h.click(room_row(ROOM_A2));
+        assert!(
+            !h.panel_open(),
+            "Saved closes when choosing the already-active room ({tag})"
+        );
+        assert!(h.shown("room-people"));
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
+        assert_eq!(h.selected("rail-saved"), Some(false));
+    }
+
+    #[gpui::test]
+    fn saved_messages_closes_on_navigation_in_narrow_window(cx: &mut TestAppContext) {
+        check_saved_navigation(cx, "saved-narrow", NARROW);
+    }
+
+    #[gpui::test]
+    fn saved_messages_closes_on_navigation_in_wide_window(cx: &mut TestAppContext) {
+        check_saved_navigation(cx, "saved-wide", WIDE);
+    }
+
+    fn check_header_panel_navigation_narrow(
+        cx: &mut TestAppContext,
+        tag: &str,
+        button_id: &'static str,
+    ) {
+        let mut h = Harness::open(
+            cx,
+            tag,
+            NARROW,
+            workspace_state(Some(SPACE_A), Some(ROOM_A1)),
+        );
+
+        // Open panel in Space A -> choose Home.
+        h.click(button_id);
+        assert!(h.panel_open(), "{button_id} opened ({tag})");
+        assert!(!h.shown("room-people"), "panel covers room when narrow");
+        h.click("space-home");
+        h.push(workspace_state(None, Some(ROOM_HOME)));
+        assert!(!h.panel_open(), "{button_id} closes when choosing Home");
+        assert!(h.shown("room-people"));
+        assert_eq!(h.selected("space-home"), Some(true));
+
+        // Open panel on Home -> choose Space A.
+        h.click(button_id);
+        assert!(h.panel_open(), "{button_id} opened on Home ({tag})");
+        assert!(!h.shown("room-people"));
+        h.click(space_tile(SPACE_A));
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A1)));
+        assert!(!h.panel_open(), "{button_id} closes when choosing a space");
+        assert!(h.shown("room-people"));
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
+
+        // Open panel in Space A -> choose already-active Space A (no Core state change).
+        h.click(button_id);
+        assert!(h.panel_open());
+        assert!(!h.shown("room-people"));
+        h.click(space_tile(SPACE_A));
+        assert!(
+            !h.panel_open(),
+            "{button_id} closes when choosing the active space"
+        );
+        assert!(h.shown("room-people"));
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
+
+        // Open panel in Space A -> choose a room in the sidebar.
+        h.click(button_id);
+        assert!(h.panel_open());
+        assert!(!h.shown("room-people"));
+        h.click(room_row(ROOM_A2));
+        h.push(workspace_state(Some(SPACE_A), Some(ROOM_A2)));
+        assert!(!h.panel_open(), "{button_id} closes when choosing a room");
+        assert!(h.shown("room-people"));
+        assert_eq!(h.selected(space_tile(SPACE_A)), Some(true));
+    }
+
+    #[gpui::test]
+    fn scheduled_messages_closes_on_navigation_in_narrow_window(cx: &mut TestAppContext) {
+        check_header_panel_navigation_narrow(cx, "sched-narrow", "header-scheduled");
+    }
+
+    #[gpui::test]
+    fn scope_threads_list_closes_on_navigation_in_narrow_window(cx: &mut TestAppContext) {
+        check_header_panel_navigation_narrow(cx, "threads-narrow", "header-threads");
+    }
+
+    fn check_opening_saved_message(cx: &mut TestAppContext, tag: &str, width: f32) {
+        let mut h = Harness::open(cx, tag, width, workspace_state(None, Some(ROOM_HOME)));
+        h.click("rail-saved");
+        assert!(h.panel_open());
+        assert!(h.shown("saved-refresh"));
+
+        h.click(SharedString::from(format!("saved-{SAVED_EVENT}")));
+
+        // Confirm `jump` dispatched `NavigateToEvent` ("open the message").
+        let jumped = h
+            .store
+            .read_with(h.vcx, |store, _| store.has_watched_action("open the message"));
+        assert!(jumped, "clicking a saved message dispatches NavigateToEvent ({tag})");
+
+        if width < 960. {
+            assert!(
+                !h.panel_open(),
+                "Saved closes immediately on narrow window when opening a saved message"
+            );
+        }
+
+        // Core navigates to the saved message's room and anchors it.
+        let mut target = workspace_state(Some(SPACE_B), Some(ROOM_B1));
+        target.navigation.main_timeline_anchor = Some(MainTimelineAnchor {
+            event_id: SAVED_EVENT.into(),
+        });
+        h.push(target);
+
+        assert!(h.shown("room-people"), "target room is shown ({tag})");
+        assert!(!h.panel_open(), "Saved panel is closed after reaching target room ({tag})");
+        assert_eq!(h.selected(space_tile(SPACE_B)), Some(true));
+        assert_eq!(h.selected("rail-saved"), Some(false));
+        let kind = h.app.read_with(h.vcx, |app, cx| {
+            app.room_timeline()
+                .expect("target room timeline is open")
+                .read(cx)
+                .key()
+                .kind
+                .clone()
+        });
+        assert_eq!(
+            kind,
+            TimelineKind::Focused {
+                room_id: ROOM_B1.into(),
+                event_id: SAVED_EVENT.into(),
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn opening_a_saved_message_leads_to_that_message_in_narrow_window(cx: &mut TestAppContext) {
+        check_opening_saved_message(cx, "open-saved-narrow", NARROW);
+    }
+
+    #[gpui::test]
+    fn opening_a_saved_message_leads_to_that_message_in_wide_window(cx: &mut TestAppContext) {
+        check_opening_saved_message(cx, "open-saved-wide", WIDE);
+    }
+}

@@ -84,12 +84,13 @@ const CONTROL: f32 = 44.;
 
 /// A 44-point square control; `fill` is its background.
 macro_rules! tile {
-    ($id:expr, $label:expr, $fill:expr, $ring:expr $(,)?) => {
+    ($id:expr, $label:expr, $active:expr, $fill:expr, $ring:expr $(,)?) => {
         div()
             .id($id)
             .test_support()
             .role(Role::Button)
             .aria_label($label)
+            .aria_selected($active)
             .relative()
             .flex()
             .flex_none()
@@ -327,6 +328,7 @@ pub fn rail(
         tile!(
             "space-home",
             label,
+            active,
             if active {
                 hsla_of(tokens.home)
             } else {
@@ -351,8 +353,8 @@ pub fn rail(
                 tokens.rail,
             ))
         })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.show_room_view(cx);
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.return_to_room(window, cx);
             select(None, cx)
         }))
     };
@@ -361,6 +363,7 @@ pub fn rail(
     let saved = tile!(
         "rail-saved",
         saved_label.clone(),
+        saved_open,
         if saved_open {
             hsla_of(tokens.brand_weak)
         } else {
@@ -420,6 +423,7 @@ pub fn rail(
             tile!(
                 SharedString::from(format!("space-{id}")),
                 SharedString::from(space.display_name.clone()),
+                active,
                 if active {
                     hsla_of(tokens.brand_weak)
                 } else {
@@ -471,8 +475,8 @@ pub fn rail(
                     tokens.rail,
                 ))
             })
-            .on_click(cx.listener(move |this, _, _window, cx| {
-                this.show_room_view(cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.return_to_room(window, cx);
                 select(Some(id.clone()), cx)
             }))
             .context_menu(move |menu, _, _| spaces::space_menu(menu, &menu_store, &item, &order))
