@@ -6,6 +6,7 @@
 //! name is cut instead of shortened. Use these instead of a bare `h_flex`.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{ActiveTheme as _, WindowExt as _, h_flex, input::InputState, v_flex},
     prelude::FluentBuilder,
     *,
@@ -73,6 +74,7 @@ pub fn section(title: impl Into<SharedString>, cx: &App) -> Div {
 
 /// A name and its value on one line; a long value wraps.
 pub fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {
+    let (name, value) = (name.into(), value.into());
     h_flex()
         .w_full()
         .gap_3()
@@ -84,9 +86,16 @@ pub fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>, cx: &
                 .w(rems(9.))
                 .flex_none()
                 .text_color(cx.theme().muted_foreground)
-                .child(name.into()),
+                .child(name.clone())
+                .test_text(name),
         )
-        .child(div().flex_1().min_w_0().child(value.into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(value.clone())
+                .test_text(value),
+        )
 }
 
 /// Quiet small text under or beside something.
