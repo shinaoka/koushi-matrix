@@ -49,12 +49,12 @@ fn open<'a>(
     open_over(cx, bridge, state, page)
 }
 
-fn open_over<'a>(
-    cx: &'a mut TestAppContext,
+fn open_over(
+    cx: &mut TestAppContext,
     bridge: Bridge,
     state: AppState,
     page: Page,
-) -> (Entity<Store>, &'a mut VisualTestContext) {
+) -> (Entity<Store>, &mut VisualTestContext) {
     let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
     let store = cx.new(|cx| Store::new(bridge, msgs, cx));
     let (_root, cx) = cx.add_window_view(|window, cx| {
