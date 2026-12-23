@@ -124,7 +124,7 @@ jobs:
         run: >-
           spikes/gpui-client/scripts/release-macos.sh "$RELEASE_VERSION"
           target/release
-          spikes/gpui-client/target/release/koushi-gpui-client
+          target/release/koushi-gpui-client
           release-assets
 
       - name: Upload verified release assets
