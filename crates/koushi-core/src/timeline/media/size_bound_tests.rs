@@ -1088,16 +1088,16 @@ async fn download_selection(
     session: &Arc<MatrixClientSession>,
     data_dir: &Path,
     entry: &PrivateMediaEntry,
-    selection: MediaDownloadSelection,
+    selection: &MediaDownloadSelection,
 ) -> std::path::PathBuf {
-    let request = media_request_for_download(entry, &selection).expect("request");
+    let request = media_request_for_download(entry, selection).expect("request");
     let outcome = TimelineActor::download_media_for(
         Arc::clone(session),
         Some(data_dir.to_path_buf()),
         "!room:example.invalid".to_owned(),
         "$image:example.invalid".to_owned(),
         entry.clone(),
-        &selection,
+        selection,
         request,
     )
     .await;
@@ -1135,17 +1135,17 @@ async fn a_thumbnail_left_at_the_original_path_is_fetched_again() {
     std::fs::create_dir_all(original_path.parent().expect("room dir")).expect("room dir");
     std::fs::write(&original_path, &stale).expect("plant stale thumbnail");
 
-    let thumbnail_path = download_selection(&session, data_dir.path(), &entry, thumbnail).await;
+    let thumbnail_path = download_selection(&session, data_dir.path(), &entry, &thumbnail).await;
     assert_ne!(thumbnail_path, original_path);
     assert_eq!(server.media_requests(), 1);
 
-    let served = download_selection(&session, data_dir.path(), &entry, file).await;
+    let served = download_selection(&session, data_dir.path(), &entry, &file).await;
     assert_eq!(served, original_path);
     assert_eq!(std::fs::read(&served).expect("original"), original);
     assert_eq!(server.media_requests(), 2);
 
     // The fresh original is a cache hit, and the thumbnail keeps its own file.
-    download_selection(&session, data_dir.path(), &entry, file).await;
+    download_selection(&session, data_dir.path(), &entry, &file).await;
     assert_eq!(server.media_requests(), 2);
     assert!(thumbnail_path.is_file());
 }
@@ -1162,12 +1162,12 @@ async fn a_cached_original_survives_one_wrong_declared_value() {
     // First fetch fills the cache; the declared dimensions are too large.
     entry.width = Some(640);
     entry.height = Some(480);
-    download_selection(&session, data_dir.path(), &entry, file).await;
-    download_selection(&session, data_dir.path(), &entry, file).await;
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    download_selection(&session, data_dir.path(), &entry, &file).await;
     // The declared size is wrong and the dimensions are swapped (EXIF rotation).
     entry.size += 1;
     entry.width = Some(48);
     entry.height = Some(64);
-    download_selection(&session, data_dir.path(), &entry, file).await;
+    download_selection(&session, data_dir.path(), &entry, &file).await;
     assert_eq!(server.media_requests(), 1);
 }
