@@ -355,7 +355,6 @@ pub(crate) async fn download_avatar_thumbnail(
             .map(|bytes| (bytes, false))
             .map_err(|error| match error {
                 MediaDownloadError::TooLarge => AvatarThumbnailFailureKind::TooLarge,
-                MediaDownloadError::Forbidden => AvatarThumbnailFailureKind::Forbidden,
                 _ => AvatarThumbnailFailureKind::Network,
             })
         }

@@ -29,9 +29,9 @@ use crate::timeline::media_cache_budget::StagedCacheEntry;
 ///
 /// Rationale: half of `MEDIA_DOWNLOAD_CACHE_BUDGET_BYTES` (512 MiB), 4x the
 /// native client's 64 MiB in-window audio/video playback limit (#2656), and
-/// >5x Synapse's default 50 MiB upload limit. Ordinary large videos, archives,
-/// and documents remain downloadable and saveable, while a single hostile
-/// response cannot exhaust disk or the account cache budget.
+/// more than 5x Synapse's default 50 MiB upload limit. Ordinary large videos,
+/// archives, and documents remain downloadable and saveable, while a single
+/// hostile response cannot exhaust disk or the account cache budget.
 pub const MEDIA_DOWNLOAD_FILE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Automatic inline original cap (when display-demand fetches an original
