@@ -2608,6 +2608,7 @@ export const ko: Catalog = {
   "historyExport.page.redacted": "삭제된 메시지",
   "historyExport.page.undecryptable": "이 메시지를 복호화할 수 없습니다",
   "historyExport.page.notRetrieved": "다운로드되지 않음",
+  "historyExport.page.tooLarge": "크기가 너무 커서 다운로드되지 않음",
   "historyExport.page.reactions": "반응",
   "historyExport.page.timesInZone": "시간은 {timeZone} 기준입니다.",
   "historyExport.page.exportedAt": "다운로드 일시: {date}",

@@ -9,6 +9,8 @@ pub enum OperationFailureKind {
     NotFound,
     Network,
     Timeout,
+    /// The attachment or payload exceeded the size limit (#2667).
+    TooLarge,
     Invalid,
     Sdk,
     /// The current join-rule content has allow conditions this client does not

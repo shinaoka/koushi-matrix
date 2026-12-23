@@ -35,6 +35,7 @@ fn own_avatar_summary_separates_metadata_pending_failure_and_missing_bytes() {
         (AvatarThumbnailFailureKind::Network, "network"),
         (AvatarThumbnailFailureKind::Forbidden, "forbidden"),
         (AvatarThumbnailFailureKind::Unsupported, "unsupported"),
+        (AvatarThumbnailFailureKind::TooLarge, "too_large"),
         (AvatarThumbnailFailureKind::Sdk, "sdk"),
         (AvatarThumbnailFailureKind::Capacity, "capacity"),
     ] {

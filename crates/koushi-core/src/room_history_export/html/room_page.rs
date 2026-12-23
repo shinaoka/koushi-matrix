@@ -460,6 +460,18 @@ impl Page<'_> {
                     ));
                 }
             }
+            (AttachmentStatus::TooLarge, _) => {
+                let reason = if self.labels.too_large.is_empty() {
+                    &self.labels.not_retrieved
+                } else {
+                    &self.labels.too_large
+                };
+                self.out.push_str(&format!(
+                    "<span class=\"missing\">{} — {}</span>",
+                    escape(&record.name),
+                    escape(reason)
+                ));
+            }
             _ => self.out.push_str(&format!(
                 "<span class=\"missing\">{} — {}</span>",
                 escape(&record.name),

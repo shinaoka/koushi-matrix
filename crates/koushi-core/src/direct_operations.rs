@@ -28,6 +28,8 @@ pub enum AttachmentFetchFailure {
     EventNotFound,
     /// The event carries no downloadable media.
     Unsupported,
+    /// The attachment exceeded the download size limit (#2667).
+    TooLarge,
     /// The download itself failed (network, key, or write).
     DownloadFailed,
 }

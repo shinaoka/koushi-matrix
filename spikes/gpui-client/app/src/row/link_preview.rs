@@ -236,9 +236,10 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn a_settled_request_is_forgotten() {
-        let all = vec![item("$a", "ready")];
-        let mut requested: HashSet<String> = ["$a".to_owned()].into();
+        let all = vec![item("$a", "ready"), item("$b", "tooLarge")];
+        let mut requested: HashSet<String> = ["$a".to_owned(), "$b".to_owned()].into();
         settled(&all, &mut requested);
         assert!(requested.is_empty());
+        assert!(!shown(&all[1].link_previews.as_ref().expect("previews")[0]));
     }
 }

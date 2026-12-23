@@ -2610,6 +2610,7 @@ export type MessageId =
   | "historyExport.page.redacted"
   | "historyExport.page.undecryptable"
   | "historyExport.page.notRetrieved"
+  | "historyExport.page.tooLarge"
   | "historyExport.page.reactions"
   | "historyExport.page.timesInZone"
   | "historyExport.page.exportedAt"
@@ -5510,6 +5511,7 @@ const en: Catalog = {
   "historyExport.page.redacted": "Message deleted",
   "historyExport.page.undecryptable": "Unable to decrypt this message",
   "historyExport.page.notRetrieved": "not downloaded",
+  "historyExport.page.tooLarge": "not downloaded (too large)",
   "historyExport.page.reactions": "Reactions",
   "historyExport.page.timesInZone": "Times are in {timeZone}.",
   "historyExport.page.exportedAt": "Downloaded {date}",
@@ -8297,6 +8299,7 @@ const ja: Catalog = {
   "historyExport.page.redacted": "削除されたメッセージ",
   "historyExport.page.undecryptable": "復号できなかったメッセージ",
   "historyExport.page.notRetrieved": "未取得",
+  "historyExport.page.tooLarge": "大きすぎるため未取得",
   "historyExport.page.reactions": "リアクション",
   "historyExport.page.timesInZone": "時刻は{timeZone}で表示しています。",
   "historyExport.page.exportedAt": "ダウンロード日時：{date}",

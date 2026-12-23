@@ -95,9 +95,11 @@ export function emitTimelineEventDiagnosticLog(
     );
     const linkPreviewSummary = timelineDiffLinkPreviewSummary(event.ItemsUpdated.diffs);
     if (linkPreviewSummary.items > 0) {
+      const tooLargeSuffix =
+        linkPreviewSummary.tooLarge > 0 ? ` too_large=${linkPreviewSummary.tooLarge}` : "";
       emit(
         "timeline.preview",
-        `kind=${kind} stage=update items=${linkPreviewSummary.items} pending=${linkPreviewSummary.pending} loading=${linkPreviewSummary.loading} ready=${linkPreviewSummary.ready} failed=${linkPreviewSummary.failed}`
+        `kind=${kind} stage=update items=${linkPreviewSummary.items} pending=${linkPreviewSummary.pending} loading=${linkPreviewSummary.loading} ready=${linkPreviewSummary.ready} failed=${linkPreviewSummary.failed}${tooLargeSuffix}`
       );
     }
     return;
@@ -127,13 +129,15 @@ function timelineDiffLinkPreviewSummary(diffs: readonly TimelineDiff[]): {
   loading: number;
   ready: number;
   failed: number;
+  tooLarge: number;
 } {
   const summary = {
     items: 0,
     pending: 0,
     loading: 0,
     ready: 0,
-    failed: 0
+    failed: 0,
+    tooLarge: 0
   };
   for (const diff of diffs) {
     for (const item of timelineDiffItems(diff)) {

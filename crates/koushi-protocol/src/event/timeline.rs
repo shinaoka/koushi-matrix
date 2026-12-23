@@ -1449,6 +1449,7 @@ pub enum LinkPreviewState {
     Loading,
     Ready,
     Failed,
+    TooLarge,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LinkPreviewImage {

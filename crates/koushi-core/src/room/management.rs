@@ -244,6 +244,7 @@ fn access_policy_failure_kind(kind: koushi_state::OperationFailureKind) -> RoomF
         OperationFailureKind::NotFound => RoomFailureKind::NotFound,
         OperationFailureKind::Network => RoomFailureKind::Network,
         OperationFailureKind::Timeout
+        | OperationFailureKind::TooLarge
         | OperationFailureKind::Invalid
         | OperationFailureKind::Sdk => RoomFailureKind::Sdk,
     }

@@ -445,6 +445,7 @@ pub(super) fn scheduled_send_fire_failure_line(
             koushi_protocol::failure::TimelineFailureKind::NotFound => "timeline_not_found",
             koushi_protocol::failure::TimelineFailureKind::Network => "timeline_network",
             koushi_protocol::failure::TimelineFailureKind::Timeout => "timeline_timeout",
+            koushi_protocol::failure::TimelineFailureKind::TooLarge => "timeline_too_large",
             koushi_protocol::failure::TimelineFailureKind::Sdk => "timeline_sdk",
             _ => "timeline_other",
         },

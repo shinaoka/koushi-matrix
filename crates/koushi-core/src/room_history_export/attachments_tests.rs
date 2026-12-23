@@ -242,6 +242,30 @@ async fn permanent_failure_is_not_retried() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn too_large_failure_is_not_retried_and_records_too_large_status() {
+    let fs = MemoryFilesystem::default();
+    let dir = room_dir(&fs);
+    let fetcher = FakeFetcher::default().answer("mxc://h/huge", vec![Err(FetchError::TooLarge)]);
+    let mut last = None;
+    let index = download_attachments(
+        &fetcher,
+        &fs,
+        dir,
+        vec![image_ref("$1", "huge.bin", "mxc://h/huge")],
+        &StopFlag::default(),
+        |d, t, f| last = Some((d, t, f)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetcher.calls.lock().unwrap().len(), 1);
+    assert_eq!(last, Some((1, 1, 1)));
+    assert_eq!(index.attachments[0].status, AttachmentStatus::TooLarge);
+    assert_eq!(index.attachments[0].file, None);
+    let serialized = serde_json::to_value(&index).unwrap();
+    assert_eq!(serialized["attachments"][0]["status"], "too_large");
+}
+
+#[tokio::test(start_paused = true)]
 async fn corrupt_image_keeps_file_without_thumb() {
     let fs = MemoryFilesystem::default();
     let dir = room_dir(&fs);

@@ -968,7 +968,7 @@ fn next_lease_expiry_under(root: &Path) -> Option<Duration> {
 /// stages its own bytes and the rename publishes a complete file. A staging file
 /// is never served as a cache hit, and dropping the guard without a successful
 /// publish removes it, which is what covers a cancelled task.
-pub(super) struct StagedCacheEntry {
+pub(crate) struct StagedCacheEntry {
     staging: PathBuf,
     destination: PathBuf,
     published: bool,
@@ -992,8 +992,44 @@ impl StagedCacheEntry {
     ///
     /// `bytes` is moved into the blocking job, not copied: the fetched buffer is
     /// the only copy of the attachment in memory while it is staged.
-    pub(super) async fn stage(destination: &Path, bytes: Vec<u8>) -> io::Result<Self> {
+    pub(crate) async fn stage(destination: &Path, bytes: Vec<u8>) -> io::Result<Self> {
         Self::stage_with(destination, bytes, next_staging_sequence, || {}).await
+    }
+
+    /// Create an empty staging file owned by this attempt, returning both the
+    /// cleanup guard and the open file handle for streaming writes (#2667).
+    pub(crate) fn create_for_streaming_blocking(
+        destination: PathBuf,
+    ) -> io::Result<(Self, std::fs::File)> {
+        let mut last_collision = None;
+        for _ in 0..STAGING_NAME_ATTEMPTS {
+            let sequence = next_staging_sequence();
+            let staging = staging_path_for(&destination, std::process::id(), sequence);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staging)
+            {
+                Ok(file) => {
+                    let entry = Self {
+                        staging,
+                        destination,
+                        published: false,
+                    };
+                    return Ok((entry, file));
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    last_collision = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_collision.unwrap_or_else(|| io::Error::from(io::ErrorKind::AlreadyExists)))
+    }
+
+    pub(crate) fn staging_path_ref(&self) -> &Path {
+        &self.staging
     }
 
     /// [`Self::stage`] with the staging sequence source and a hook that runs
@@ -1136,22 +1172,6 @@ fn is_staging_path(path: &Path) -> bool {
 #[cfg(test)]
 pub(super) async fn write_cache_entry_atomically(path: &Path, bytes: Vec<u8>) -> io::Result<()> {
     StagedCacheEntry::stage(path, bytes).await?.publish().await
-}
-
-/// [`write_cache_entry_atomically`] for a download: the entry under
-/// `<data_dir>/media-downloads` is published and the account budget is then
-/// enforced in the same blocking job, so even a download cancelled during its
-/// commit cannot leave a published entry that skipped the budget pass. The pass
-/// never evicts the entry it just published.
-pub(super) async fn write_cache_entry_and_enforce_budget(
-    data_dir: &Path,
-    path: &Path,
-    bytes: Vec<u8>,
-) -> io::Result<()> {
-    StagedCacheEntry::stage(path, bytes)
-        .await?
-        .publish_and_enforce(data_dir.join("media-downloads"), BudgetPolicy::PRODUCTION)
-        .await
 }
 
 fn media_cache_eviction_error_token(error: &io::Error) -> &'static str {

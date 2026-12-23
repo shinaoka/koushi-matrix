@@ -5,6 +5,10 @@ use crate::display_demand::{
     INLINE_THUMBNAIL_SIZE, Rendition, TaskOutcome, WorkKey, display_source_revision,
 };
 use crate::display_demand_service::{DisplayJobTicket, DisplayPublication};
+use crate::media_download::{
+    MEDIA_DOWNLOAD_BOUNDED_PREVIEW_MAX_BYTES, MEDIA_DOWNLOAD_INLINE_ORIGINAL_MAX_BYTES,
+    MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES,
+};
 use koushi_state::AvatarThumbnailState;
 
 impl TimelineActor {
@@ -72,8 +76,16 @@ async fn display_gallery_preview(
     };
     let request = media_request_for_download(&entry, &selection)?;
     let identity = format!("gallery:{}:{}", work.source.event_id, work.source.revision);
-    let MediaDownloadOutcome::Ready(ready) = TimelineActor::download_media_for(
-        session, data_dir, room, identity, entry, &selection, request,
+    let MediaDownloadOutcome::Ready(ready) = TimelineActor::download_media_for_with_limits(
+        session,
+        data_dir,
+        room,
+        identity,
+        entry,
+        &selection,
+        request,
+        MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES,
+        MEDIA_DOWNLOAD_TIMEOUT,
     )
     .await
     else {
@@ -157,20 +169,38 @@ async fn display_file(
     if display_source_revision(&actual.mxc_uri) != work.source.revision {
         return None;
     }
-    let selection = match work.rendition {
-        Rendition::InlineThumbnail => MediaDownloadSelection::Thumbnail {
-            width: INLINE_THUMBNAIL_SIZE.0.into(),
-            height: INLINE_THUMBNAIL_SIZE.1.into(),
-        },
-        Rendition::BoundedPreview | Rendition::InlineOriginal => MediaDownloadSelection::File,
+    let (selection, max_bytes) = match work.rendition {
+        Rendition::InlineThumbnail => (
+            MediaDownloadSelection::Thumbnail {
+                width: INLINE_THUMBNAIL_SIZE.0.into(),
+                height: INLINE_THUMBNAIL_SIZE.1.into(),
+            },
+            MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES,
+        ),
+        Rendition::BoundedPreview => (
+            MediaDownloadSelection::File,
+            MEDIA_DOWNLOAD_BOUNDED_PREVIEW_MAX_BYTES,
+        ),
+        Rendition::InlineOriginal => (
+            MediaDownloadSelection::File,
+            MEDIA_DOWNLOAD_INLINE_ORIGINAL_MAX_BYTES,
+        ),
         _ => return None,
     };
     let request = media_request_for_download(&entry, &selection)?;
     // Deliberately not the explicit file cache key. A late writer of a
     // previous revision must never overwrite a replacement or a saved file.
     let identity = format!("display:{}:{}", work.source.event_id, work.source.revision);
-    let MediaDownloadOutcome::Ready(ready) = TimelineActor::download_media_for(
-        session, data_dir, room, identity, entry, &selection, request,
+    let MediaDownloadOutcome::Ready(ready) = TimelineActor::download_media_for_with_limits(
+        session,
+        data_dir,
+        room,
+        identity,
+        entry,
+        &selection,
+        request,
+        max_bytes,
+        MEDIA_DOWNLOAD_TIMEOUT,
     )
     .await
     else {

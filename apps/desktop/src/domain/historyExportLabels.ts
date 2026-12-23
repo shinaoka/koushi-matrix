@@ -15,6 +15,7 @@ export function historyExportLabels(): HistoryExportLabels {
     redacted: raw("historyExport.page.redacted"),
     undecryptable: raw("historyExport.page.undecryptable"),
     notRetrieved: raw("historyExport.page.notRetrieved"),
+    tooLarge: raw("historyExport.page.tooLarge"),
     reactions: raw("historyExport.page.reactions"),
     timesInZone: raw("historyExport.page.timesInZone"),
     exportedAt: raw("historyExport.page.exportedAt"),

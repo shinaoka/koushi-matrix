@@ -16,6 +16,10 @@ use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk_ui::timeline::TimelineItem as SdkTimelineItem;
 
 use crate::executor;
+use crate::media_download::{
+    MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES, MediaDownloadError, download_bounded_media_to_staged_file,
+    media_download_limit_for_selection,
+};
 use crate::media_download_ref::{
     media_download_cache_path, media_download_ref, media_download_thumbnail_ref,
 };
@@ -296,6 +300,7 @@ fn media_download_failure_token(kind: TimelineFailureKind) -> &'static str {
         TimelineFailureKind::NotFound => "not_found",
         TimelineFailureKind::Network => "network",
         TimelineFailureKind::Timeout => "timeout",
+        TimelineFailureKind::TooLarge => "too_large",
         TimelineFailureKind::Sdk => "sdk",
         TimelineFailureKind::QueueOverflow => "queue_overflow",
     }
@@ -312,38 +317,6 @@ fn media_format_token(format: &MediaFormat) -> &'static str {
     match format {
         MediaFormat::File => "file",
         MediaFormat::Thumbnail(_) => "thumbnail",
-    }
-}
-
-fn sdk_media_error_token(error: &matrix_sdk::Error) -> &'static str {
-    match error {
-        matrix_sdk::Error::Http(_) => "http",
-        matrix_sdk::Error::AuthenticationRequired => "authentication_required",
-        matrix_sdk::Error::InsufficientData => "insufficient_data",
-        matrix_sdk::Error::SerdeJson(_) => "serde_json",
-        matrix_sdk::Error::Io(_) => "io",
-        matrix_sdk::Error::CrossProcessLockError(_) => "cross_process_lock",
-        matrix_sdk::Error::StateStore(_) => "state_store",
-        matrix_sdk::Error::EventCacheStore(_) => "event_cache_store",
-        matrix_sdk::Error::MediaStore(_) => "media_store",
-        matrix_sdk::Error::Identifier(_) => "identifier",
-        matrix_sdk::Error::Url(_) => "url",
-        matrix_sdk::Error::UserTagName(_) => "user_tag_name",
-        matrix_sdk::Error::SlidingSync(_) => "sliding_sync",
-        matrix_sdk::Error::WrongRoomState(_) => "wrong_room_state",
-        matrix_sdk::Error::MultipleSessionCallbacks => "multiple_session_callbacks",
-        matrix_sdk::Error::OAuth(_) => "oauth",
-        matrix_sdk::Error::ConcurrentRequestFailed => "concurrent_request_failed",
-        matrix_sdk::Error::UnknownError(_) => "unknown",
-        matrix_sdk::Error::EventCache(_) => "event_cache",
-        matrix_sdk::Error::SendQueueWedgeError(_) => "send_queue_wedge",
-        matrix_sdk::Error::BackupNotEnabled => "backup_not_enabled",
-        matrix_sdk::Error::CantIgnoreLoggedInUser => "cant_ignore_logged_in_user",
-        matrix_sdk::Error::Media(_) => "media",
-        matrix_sdk::Error::ReplyError(_) => "reply",
-        matrix_sdk::Error::PowerLevels(_) => "power_levels",
-        matrix_sdk::Error::Timeout => "timeout",
-        _ => "other",
     }
 }
 
@@ -742,7 +715,8 @@ async fn remove_reply_quote_cached_media(data_dir: &Path, room_id: &str, quoted_
     }
 }
 
-/// A full file already cached for this event is a usable quote thumbnail.
+/// A full file already cached for this event is a usable quote thumbnail,
+/// provided it fits within the automatic thumbnail size cap (#2667).
 async fn reply_quote_thumbnail_from_cached_file(
     entry: &PrivateMediaEntry,
     data_dir: &Path,
@@ -765,6 +739,9 @@ async fn reply_quote_thumbnail_from_cached_file(
         return None;
     }
     let byte_count = metadata.len();
+    if byte_count > MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES {
+        return None;
+    }
     let mimetype = match entry.mimetype.clone() {
         Some(mimetype) => Some(mimetype),
         None => sniff_image_mime(&path).await,
@@ -903,6 +880,33 @@ impl TimelineActor {
         selection: &MediaDownloadSelection,
         request: MediaRequestParameters,
     ) -> MediaDownloadOutcome {
+        let max_bytes = media_download_limit_for_selection(selection);
+        Self::download_media_for_with_limits(
+            session,
+            data_dir,
+            room_id,
+            event_id,
+            entry,
+            selection,
+            request,
+            max_bytes,
+            MEDIA_DOWNLOAD_TIMEOUT,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_media_for_with_limits(
+        session: Arc<MatrixClientSession>,
+        data_dir: Option<PathBuf>,
+        room_id: String,
+        event_id: String,
+        entry: PrivateMediaEntry,
+        selection: &MediaDownloadSelection,
+        request: MediaRequestParameters,
+        max_bytes: u64,
+        timeout: Duration,
+    ) -> MediaDownloadOutcome {
         let Some(data_dir) = data_dir else {
             trace_media_download_file_write_failed(
                 &request,
@@ -944,6 +948,16 @@ impl TimelineActor {
             && metadata.len() > 0
         {
             let byte_count = metadata.len();
+            if byte_count > max_bytes {
+                trace_media_download_worker(
+                    "cache_hit",
+                    &request,
+                    Some(byte_count),
+                    Some(media_download_failure_token(TimelineFailureKind::TooLarge)),
+                    Some(MediaDownloadError::TooLarge.diagnostic_token()),
+                );
+                return MediaDownloadOutcome::Failed(TimelineFailureKind::TooLarge);
+            }
             let (declared_mimetype, width, height) =
                 media_download_selection_metadata(&entry, selection);
             let mimetype = match declared_mimetype {
@@ -981,72 +995,65 @@ impl TimelineActor {
 
         media_cache_budget::record_cache_miss();
         trace_media_download_worker("sdk_fetch_started", &request, None, None, None);
-        // #2505: `download_media_for` already caches downloaded bytes on disk
-        // under `media-downloads/` (checked above). Passing `use_cache = true`
-        // caused the SDK to clone, msgpack-encode (`rmp_serde` realloc doubling),
-        // encrypt, and write a duplicate copy into the SQLite media store (~4x
-        // peak MALLOC_LARGE/MALLOC_REALLOC amplification for large attachments).
-        // Local URIs still resolve from the SDK store inside `get_media_content`.
-        let bytes = match executor::timeout(
-            MEDIA_DOWNLOAD_TIMEOUT,
-            session.client().media().get_media_content(&request, false),
+        // #2505, #2667: stream directly into a staged `.part` file under
+        // `media-downloads/` without duplicating into the SDK SQLite media
+        // store and while enforcing `max_bytes` (header + actual received
+        // bytes) and `timeout`. Encrypted files are decrypted and SHA-256
+        // verified before the staged file is returned.
+        let downloaded = match download_bounded_media_to_staged_file(
+            &session.client(),
+            &request,
+            &path,
+            max_bytes,
+            timeout,
         )
         .await
         {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(error)) => {
+            Ok(downloaded) => downloaded,
+            Err(MediaDownloadError::Io(error)) => {
+                trace_media_download_file_write_failed(
+                    &request,
+                    0,
+                    "stage_file",
+                    Some(&error),
+                    true,
+                    Some(&dir),
+                    Some(&path),
+                );
+                return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
+            }
+            Err(error) => {
                 let kind = classify_media_download_error(&error);
                 trace_media_download_worker(
                     "sdk_fetch_failed",
                     &request,
                     None,
                     Some(media_download_failure_token(kind)),
-                    Some(sdk_media_error_token(&error)),
+                    Some(error.diagnostic_token()),
                 );
                 return MediaDownloadOutcome::Failed(kind);
             }
-            Err(_) => {
-                trace_media_download_worker(
-                    "sdk_fetch_failed",
-                    &request,
-                    None,
-                    Some(media_download_failure_token(TimelineFailureKind::Timeout)),
-                    Some("timeout"),
-                );
-                return MediaDownloadOutcome::Failed(TimelineFailureKind::Timeout);
-            }
         };
 
-        let byte_count = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        if let Err(error) = tokio::fs::create_dir_all(&dir).await {
-            trace_media_download_file_write_failed(
-                &request,
-                byte_count,
-                "create_dir",
-                Some(&error),
-                true,
-                Some(&dir),
-                None,
-            );
-            return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
-        }
+        let byte_count = downloaded.byte_count;
         let (declared_mimetype, width, height) =
             media_download_selection_metadata(&entry, selection);
-        // Sniffed before the write: the buffer moves into the staging job
-        // instead of being copied, so it is not read afterwards (#2509).
+        // Sniffed from the 32-byte header captured during streaming — no extra
+        // disk read or whole-file buffer in RAM (#2509, #2667).
         let mimetype = match declared_mimetype {
             Some(mimetype) => Some(mimetype),
-            None => koushi_media::image_kind(&bytes).map(|kind| kind.mime_type.to_owned()),
+            None => koushi_media::image_kind(downloaded.header_bytes())
+                .map(|kind| kind.mime_type.to_owned()),
         };
-        // #2509: the managed cache is a re-downloadable copy, so it is bounded
-        // by bytes here, at the layer that writes it. Publication and the
-        // budget pass run in one blocking job (a cancelled download cannot
-        // publish past the pass). The entry just written is never evicted by
-        // its own download; every other handed-out entry is protected by its
-        // consumer's `MediaCachePin` or lease, and the residency window covers
-        // refs whose holder core cannot see.
-        if let Err(error) =
-            media_cache_budget::write_cache_entry_and_enforce_budget(&data_dir, &path, bytes).await
+        // #2509: publish the verified staging file atomically and enforce the
+        // account cache budget in one blocking job.
+        if let Err(error) = downloaded
+            .staged
+            .publish_and_enforce(
+                data_dir.join("media-downloads"),
+                media_cache_budget::BudgetPolicy::PRODUCTION,
+            )
+            .await
         {
             trace_media_download_file_write_failed(
                 &request,
@@ -1150,7 +1157,7 @@ impl TimelineActor {
         let task_id = self.next_reply_quote_thumbnail_task;
         self.next_reply_quote_thumbnail_task += 1;
         let task = executor::spawn(async move {
-            let outcome = Self::download_media_for(
+            let outcome = Self::download_media_for_with_limits(
                 session,
                 data_dir,
                 room_id,
@@ -1158,6 +1165,8 @@ impl TimelineActor {
                 entry,
                 &selection,
                 request,
+                MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES,
+                MEDIA_DOWNLOAD_TIMEOUT,
             )
             .await;
             let _ = actor_tx
@@ -1554,6 +1563,7 @@ impl TimelineActor {
                     TimelineFailureKind::Sdk => OperationFailureKind::Sdk,
                     TimelineFailureKind::Forbidden => OperationFailureKind::Forbidden,
                     TimelineFailureKind::Timeout => OperationFailureKind::Timeout,
+                    TimelineFailureKind::TooLarge => OperationFailureKind::TooLarge,
                     _ => OperationFailureKind::Sdk,
                 },
             },
@@ -1660,6 +1670,7 @@ impl TimelineActor {
                     TimelineFailureKind::Sdk => OperationFailureKind::Sdk,
                     TimelineFailureKind::Forbidden => OperationFailureKind::Forbidden,
                     TimelineFailureKind::Timeout => OperationFailureKind::Timeout,
+                    TimelineFailureKind::TooLarge => OperationFailureKind::TooLarge,
                     _ => OperationFailureKind::Sdk,
                 },
             },
@@ -2047,21 +2058,19 @@ fn media_gallery_thumbnail(thumbnail: &TimelineMediaThumbnail) -> TimelineMediaG
     }
 }
 
-fn classify_media_download_error(error: &matrix_sdk::Error) -> TimelineFailureKind {
-    if matches!(error, matrix_sdk::Error::Timeout) {
-        return TimelineFailureKind::Timeout;
+fn classify_media_download_error(error: &MediaDownloadError) -> TimelineFailureKind {
+    match error {
+        MediaDownloadError::TooLarge => TimelineFailureKind::TooLarge,
+        MediaDownloadError::Timeout => TimelineFailureKind::Timeout,
+        MediaDownloadError::Forbidden => TimelineFailureKind::Forbidden,
+        MediaDownloadError::Network
+        | MediaDownloadError::HttpClientStatus
+        | MediaDownloadError::HttpServerStatus => TimelineFailureKind::Network,
+        MediaDownloadError::InvalidRequest
+        | MediaDownloadError::Decryption
+        | MediaDownloadError::Io(_)
+        | MediaDownloadError::Sdk => TimelineFailureKind::Sdk,
     }
-    if error
-        .client_api_error_kind()
-        .map(|kind| kind == &matrix_sdk::ruma::api::error::ErrorKind::Forbidden)
-        .unwrap_or(false)
-    {
-        return TimelineFailureKind::Forbidden;
-    }
-    if matches!(error, matrix_sdk::Error::Http(_)) {
-        return TimelineFailureKind::Network;
-    }
-    TimelineFailureKind::Sdk
 }
 
 #[cfg(test)]
@@ -2084,5 +2093,7 @@ pub(super) enum TestQuoteRecovery {
 
 #[cfg(test)]
 mod release_actor_tests;
+#[cfg(test)]
+mod size_bound_tests;
 #[cfg(test)]
 mod tests;

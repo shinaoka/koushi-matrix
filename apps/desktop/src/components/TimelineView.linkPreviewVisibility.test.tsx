@@ -15,6 +15,7 @@ it.each<LinkPreview>([
   { url: "https://example.invalid/article", state: "pending" },
   { url: "https://example.invalid/article", state: "loading" },
   { url: "https://example.invalid/article", state: "failed" },
+  { url: "https://example.invalid/article", state: "tooLarge" },
   { url: "https://example.invalid/article", state: "ready" },
   { url: "https://example.invalid/article", state: "ready", title: "  ", description: "\n" }
 ])("skips empty preview cards for $state while retaining the message", async (preview) => {
