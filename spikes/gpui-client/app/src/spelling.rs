@@ -1,6 +1,8 @@
 //! Spell checking of messages while they are written, by the system's own
 //! checker. What is written stays on this computer. Only macOS has one here.
 
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use std::{ops::Range, rc::Rc};
 
 use gpui_kit::{App, SharedString, component::input::SpellChecker};
