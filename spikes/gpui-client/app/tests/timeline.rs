@@ -31,6 +31,7 @@ impl Render for Frame {
 struct Harness {
     store: Entity<Store>,
     view: Entity<TimelineView>,
+    media: Entity<MediaCache>,
     key: TimelineKey,
     next_batch: u64,
     _dir: std::path::PathBuf,
@@ -75,7 +76,8 @@ fn open<'a>(
     );
     let mut view = None;
     let (_root, vcx) = cx.add_window_view(|window, cx| {
-        let timeline = cx.new(|cx| TimelineView::new(store.clone(), media, key.clone(), cx));
+        let timeline =
+            cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
         view = Some(timeline.clone());
         let frame = cx.new(|_| Frame(timeline));
         Root::new(frame, window, cx)
@@ -83,6 +85,7 @@ fn open<'a>(
     let mut harness = Harness {
         store,
         view: view.unwrap(),
+        media,
         key,
         next_batch: 0,
         _dir: dir,
@@ -237,6 +240,44 @@ fn rows_appended_follow_the_tail_only_when_the_reader_is_at_the_end(cx: &mut Tes
     let (after, after_offset) = h.first_visible(vcx);
     assert_eq!(after, anchor);
     assert!((after_offset - offset).abs() < 1.0);
+}
+
+/// A row with a sound attached.
+fn sound(id: u32) -> TimelineItem {
+    let mut value = serde_json::to_value(item(id)).unwrap();
+    value["media"] = serde_json::json!({
+        "kind": "Audio",
+        "filename": "sound.wav",
+        "source": { "mxc_uri": "mxc://example.invalid/a", "encrypted": false,
+                    "encryption_version": null },
+        "mimetype": "audio/wav", "size": 40,
+        "width": null, "height": null, "thumbnail": null,
+    });
+    serde_json::from_value(value).unwrap()
+}
+
+#[gpui_kit::test]
+fn a_new_message_does_not_stop_the_sound_of_a_row_but_losing_the_row_does(cx: &mut TestAppContext) {
+    let (mut h, vcx) = open(cx, "sound", 0..60);
+    h.diffs(vcx, vec![TimelineDiff::PushBack { item: sound(60) }]);
+    assert!(h.last_row_visible(vcx), "the reader rests at the end");
+    let owner = h.view.entity_id();
+    h.media
+        .update(vcx, |media, _| media.players.want(owner, "$event-00060"));
+
+    h.diffs(vcx, vec![TimelineDiff::PushBack { item: item(61) }]);
+    h.redraw(vcx);
+    assert!(!vcx.read(|cx| h.media.read(cx).players.is_empty()));
+
+    // Redacted: the row is there, its file is not.
+    h.diffs(
+        vcx,
+        vec![TimelineDiff::Set {
+            index: 60,
+            item: item(60),
+        }],
+    );
+    assert!(vcx.read(|cx| h.media.read(cx).players.is_empty()));
 }
 
 #[gpui_kit::test]

@@ -3,6 +3,7 @@
 
 pub mod document;
 pub mod field;
+pub mod gif;
 pub mod poll;
 pub mod schedule;
 mod send_blocked;
@@ -161,6 +162,8 @@ pub struct Composer {
     /// The user closed the dialog; Core has yet to let go of the files.
     upload_dismissed: bool,
     submit_attempts: usize,
+    /// A GIF chosen in the picker, waiting to be sent with the message.
+    gif: Option<gif::Pending>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -270,6 +273,7 @@ impl Composer {
             upload_dialog: None,
             upload_dismissed: false,
             submit_attempts: 0,
+            gif: None,
             _subscriptions: vec![field_sub, field_drawn, store_sub, failed_sub],
         };
         this.hydrate(window, cx);
@@ -540,7 +544,8 @@ impl Composer {
     }
 
     fn can_send(&self, cx: &App) -> bool {
-        let has_content = !self.field.read(cx).document(cx).is_empty();
+        let has_content =
+            !self.field.read(cx).document(cx).is_empty() || self.pending_gif().is_some();
         self.send_admitted(cx) && has_content
     }
 
@@ -551,9 +556,16 @@ impl Composer {
             cx.notify();
             return;
         }
-        let document = self.field.read(cx).document(cx);
-        if document.is_empty() {
+        let mut document = self.field.read(cx).document(cx);
+        let gif = self
+            .pending_gif()
+            .map(|pending| pending.gif.media_url.clone());
+        if document.is_empty() && gif.is_none() {
             return;
+        }
+        if let Some(url) = gif {
+            document = gif::document_with_gif(&document, &url);
+            self.clear_gif(cx);
         }
         self.notice = None;
         self.secure_backup_refused = false;
@@ -1361,6 +1373,46 @@ impl Composer {
         cx.notify();
     }
 
+    /// The GIF waiting to be sent: only while the picker is on and a new
+    /// message is written.
+    pub fn pending_gif(&self) -> Option<&gif::Pending> {
+        self.gif.as_ref().filter(|_| !self.editing())
+    }
+
+    /// Chooses a GIF from the picker. The picture of the full GIF is asked
+    /// for, as the shipped client does, to show it here.
+    pub fn set_gif(
+        &mut self,
+        gif: koushi_gpui_bridge::state::GifSearchResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_gif(cx);
+        let url = gif.media_url.clone();
+        self.store.read(cx).bridge().send(|request_id| {
+            CoreCommand::App(
+                koushi_gpui_bridge::protocol::AppCommand::FetchRemoteGifMedia { request_id, url },
+            )
+        });
+        self.gif = Some(gif::Pending::new(gif, cx));
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Drops the waiting GIF and gives its picture back.
+    pub fn clear_gif(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.gif.take() {
+            pending.release(cx);
+            cx.notify();
+        }
+    }
+
+    fn open_gifs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_admitted(cx) && !matches!(self.key.kind, TimelineKind::Focused { .. }) {
+            gif::open(self.store.clone(), cx.weak_entity(), window, cx);
+        }
+    }
+
     fn open_stickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.send_admitted(cx) && !matches!(self.key.kind, TimelineKind::Focused { .. }) {
             sticker::open(self.store.clone(), self.key.clone(), window, cx);
@@ -1540,6 +1592,14 @@ impl Composer {
         let editing = self.editing();
         let can_send = self.can_send(cx) && !previewing;
         let stickers = admitted && !matches!(self.key.kind, TimelineKind::Focused { .. });
+        let gifs = self
+            .store
+            .read(cx)
+            .state()
+            .settings
+            .values
+            .gif_picker
+            .enabled;
         let controls = h_flex()
             .flex_1()
             .min_w_0()
@@ -1558,6 +1618,16 @@ impl Composer {
             })
             .children(self.field.update(cx, |field, cx| field.insert_buttons(cx)))
             .when(!editing, |row| row.child(self.schedule_button(cx)))
+            .when(!editing && stickers && gifs, |row| {
+                row.child(
+                    Button::new("gif")
+                        .ghost()
+                        .label(t("timeline.gifRemoteLabel"))
+                        .tooltip(t("composer.gifButton"))
+                        .disabled(previewing)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_gifs(window, cx))),
+                )
+            })
             .when(!editing && stickers, |row| {
                 row.child(Self::icon_button(
                     "sticker",
@@ -1600,6 +1670,20 @@ impl Render for Composer {
         let assistant = self.assistant_marker(cx);
         let backup_actions =
             (!admitted || self.secure_backup_refused).then(|| self.send_blocked_actions(cx));
+        // The picker turned off: nothing is sent with the next message.
+        if self.gif.is_some()
+            && !self
+                .store
+                .read(cx)
+                .state()
+                .settings
+                .values
+                .gif_picker
+                .enabled
+        {
+            self.clear_gif(cx);
+        }
+        let pending_gif = gif::chip(self, cx);
         let preparing = (self.staging_pending > 0 && self.upload_dialog.is_none())
             .then(|| crate::ui::muted(t("upload.preparing"), cx).px_3().pt_2());
         let editing = self.editing();
@@ -1672,6 +1756,7 @@ impl Render for Composer {
                     .children(backup_actions)
                     .children(assistant)
                     .children(mode_bar)
+                    .children(pending_gif)
                     .child(tools)
                     .children(preparing)
                     .child(editor)

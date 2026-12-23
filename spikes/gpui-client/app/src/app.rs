@@ -927,6 +927,10 @@ impl KoushiApp {
         if in_composer || window.has_focused_input(cx) {
             return false;
         }
+        // So does a player in a row.
+        if self.media.read(cx).players.focused(window, cx) {
+            return false;
+        }
         if keystroke.key == "escape" && !(m.shift || m.control || m.alt || m.platform) {
             if self.panel.is_some() {
                 self.close_panel(cx);
@@ -1882,6 +1886,18 @@ impl Render for KoushiApp {
                 Some(view.clone())
             }
         };
+        // A conversation that is not drawn does not go on sounding.
+        let room_drawn = other.is_none() && (beside || thread.is_none());
+        let thread_drawn = self.panel_pane(cx).is_none();
+        for (pane, drawn) in [(&self.room, room_drawn), (&self.thread, thread_drawn)] {
+            if let Some(pane) = pane
+                && !drawn
+            {
+                let owner = pane.timeline.entity_id();
+                self.media
+                    .update(cx, |media, _| media.players.release_owner(owner));
+            }
+        }
         let (main, thread) = match (other, &self.room, thread) {
             (_, _, Some(thread)) if !beside => (thread, None),
             (Some(view), _, thread) => (v_flex().flex_1().min_w_0().h_full().child(view), thread),

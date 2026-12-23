@@ -209,6 +209,8 @@ pub struct MediaCache {
     store: Entity<Store>,
     entries: Vec<Entry>,
     images: Option<Entity<ImageStore>>,
+    /// Decoded remote GIFs of the rows on screen.
+    gifs: Option<Entity<crate::gif_media::GifImages>>,
     saves: HashMap<String, SaveState>,
     /// Attachments being fetched to open in the system's app, and those that
     /// failed to.
@@ -229,6 +231,8 @@ pub struct MediaCache {
     drawing_pdf: bool,
     /// Gives the pictures of `pdfs` back when this goes.
     release: Option<Subscription>,
+    /// The players that rows own; see `player::Players`.
+    pub players: crate::player::Players,
 }
 
 impl MediaCache {
@@ -237,6 +241,7 @@ impl MediaCache {
             store,
             entries: Vec::new(),
             images: None,
+            gifs: None,
             saves: HashMap::new(),
             opening: HashSet::new(),
             open_failed: HashSet::new(),
@@ -246,6 +251,7 @@ impl MediaCache {
             pdfs: Vec::new(),
             drawing_pdf: false,
             release: None,
+            players: crate::player::Players::default(),
         }
     }
 
@@ -253,6 +259,13 @@ impl MediaCache {
     pub fn images(&mut self, cx: &mut App) -> Entity<ImageStore> {
         self.images
             .get_or_insert_with(|| ImageStore::new(DECODED_CAPACITY, cx))
+            .clone()
+    }
+
+    /// The cache of decoded remote GIFs; a few, as many as rows in view.
+    pub fn gif_images(&mut self, cx: &mut App) -> Entity<crate::gif_media::GifImages> {
+        self.gifs
+            .get_or_insert_with(|| crate::gif_media::GifImages::new(16, cx))
             .clone()
     }
 
@@ -414,6 +427,15 @@ impl MediaCache {
                 MediaState::Ready(path) => Some(path.clone()),
                 _ => None,
             })
+    }
+
+    /// What keeps the file of an attachment on disk, for a consumer that reads
+    /// it after the cache entry is gone (a player).
+    pub fn hold(&self, event_id: &str, variant: Variant) -> Option<Arc<FetchedAttachment>> {
+        self.entries
+            .iter()
+            .find(|e| e.key.0 == event_id && e.key.1 == variant)
+            .and_then(|e| e._file.clone())
     }
 
     /// Sets what an attachment shows, as if Core had answered; for tests.

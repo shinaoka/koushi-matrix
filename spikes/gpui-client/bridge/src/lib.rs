@@ -26,6 +26,12 @@ pub use koushi_core::{
     timeline::preview_formulas,
 };
 use koushi_core::{CoreCommandHandle, CoreConnection};
+/// Reads the framing of a GIF without decoding it.
+pub mod gif {
+    pub use koushi_core::gif_provider::{
+        count_gif_frames, extract_gif_first_frame, probe_gif_dimensions,
+    };
+}
 pub use koushi_protocol as protocol;
 use koushi_protocol::{
     AccountCommand, AccountKey, CoreCommand, CoreEvent, CoreFailure, InitialBackfillPolicy,

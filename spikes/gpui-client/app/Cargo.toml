@@ -55,12 +55,18 @@ gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc1
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSound", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSound", "NSSpellChecker", "NSView", "NSWindow"] }
 raw-window-handle = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSError", "NSNotification", "NSOperation", "NSString", "NSUserDefaults"] }
 objc2-user-notifications = "0.3"
 block2 = "0.6"
 mac-usernotifications = "0.3.1"
+# Audio and video played in the window (player/macos.rs); the frames reach GPUI
+# as the CoreVideo buffers its `surface()` takes.
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVAsset", "AVAssetTrack", "AVAsynchronousKeyValueLoading", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVVideoComposition", "AVVideoSettings", "block2", "dispatch2", "objc2-core-media", "objc2-core-video", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferPool"] }
 
 # The tray icon, from the crates the shipped client uses for it.
 [target.'cfg(target_os = "linux")'.dependencies]

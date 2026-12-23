@@ -1,7 +1,9 @@
 //! A full-size picture in a dialog, as in the shipped client
 //! (`mediaViewer.tsx`): previous and next through the room's pictures in the
 //! order of Core's media gallery, older media loaded at the old end, zoom and
-//! pan. Escape or a click outside closes it.
+//! pan. Escape or a click outside closes it. A video is shown here too, and
+//! played in place where this system can (`player`): the viewer owns its
+//! player, which goes when the video is paged away or the viewer closes.
 
 use std::{
     path::{Path, PathBuf},
@@ -26,6 +28,7 @@ use koushi_gpui_bridge::{
 
 use crate::i18n::{t, tf};
 use crate::media::{ImageStore, MediaCache, MediaState, SaveState, Variant};
+use crate::player::{self, Kind, Player};
 use crate::store::Store;
 
 pub const ZOOM_MIN: f32 = 0.5;
@@ -42,12 +45,14 @@ const NEAR_OLDEST: usize = 2;
 /// The picture shown and its two neighbours at most.
 const KEPT_PICTURES: usize = 3;
 
-/// Whether the viewer shows this kind of media; videos and files are not.
+/// Whether the viewer shows this kind of media: pictures, and videos where this
+/// system plays them here; files and audio are not.
 fn is_picture(item: &TimelineMediaGalleryItem) -> bool {
-    matches!(
-        item.media.kind,
-        TimelineMediaKind::Image | TimelineMediaKind::Sticker
-    )
+    match item.media.kind {
+        TimelineMediaKind::Image | TimelineMediaKind::Sticker => true,
+        TimelineMediaKind::Video => player::supported(),
+        _ => false,
+    }
 }
 
 /// The place of a picture among the pictures of the gallery, counted from 0
@@ -250,6 +255,18 @@ pub struct Viewer {
     /// Pictures drawn through `images`, to free the ones left behind.
     drawn: Vec<String>,
     showing: Option<PathBuf>,
+    /// The item shown is a video, as last known: the gallery may not list it
+    /// yet, or no longer.
+    video: bool,
+    /// The gallery has listed the item shown.
+    was_listed: bool,
+    /// The video to start as soon as it is there: the one the reader pressed
+    /// play on, not one paged to.
+    autoplay: Option<String>,
+    /// The player of the video shown, and the event it plays.
+    player: Option<(String, Entity<Player>)>,
+    /// What was last drawn is a video with a player.
+    video_shown: bool,
     /// Holds only the pictures near this one, so closing the viewer frees them.
     images: Entity<ImageStore>,
     focus: FocusHandle,
@@ -289,6 +306,11 @@ impl Viewer {
             older_requests: 0,
             drawn: Vec::new(),
             showing: None,
+            video: false,
+            was_listed: false,
+            autoplay: None,
+            player: None,
+            video_shown: false,
             _subscriptions: subscriptions,
         };
         this.older(cx);
@@ -302,6 +324,37 @@ impl Viewer {
 
     pub fn zoom(&self) -> Zoom {
         self.zoom
+    }
+
+    /// The item opened is a video that the reader pressed play on: it plays as
+    /// soon as it is there. Videos paged to afterwards wait to be played.
+    pub fn play_when_ready(&mut self) {
+        self.video = true;
+        self.autoplay = Some(self.opened.event_id.clone());
+    }
+
+    /// The player of the video shown, if there is one.
+    pub fn player(&self) -> Option<&Entity<Player>> {
+        self.player.as_ref().map(|(_, player)| player)
+    }
+
+    /// Whether the item shown is a video, and whether it is gone: the gallery
+    /// listed it and lists others now.
+    fn look(&mut self, state: &koushi_gpui_bridge::state::AppState) -> (bool, bool) {
+        let items = self.gallery(state);
+        let others = !items.is_empty();
+        let kind = items
+            .iter()
+            .find(|item| item.event_id == self.current)
+            .map(|item| item.media.kind);
+        match kind {
+            Some(kind) => {
+                self.video = kind == TimelineMediaKind::Video;
+                self.was_listed = true;
+                (self.video, false)
+            }
+            None => (self.video, self.was_listed && others),
+        }
     }
 
     /// How many times older media were asked for.
@@ -368,6 +421,11 @@ impl Viewer {
         self.drag = None;
         self.swipe = (0., None);
         self.showing = None;
+        // The video paged away stops and lets go of its file.
+        self.player = None;
+        self.autoplay = None;
+        self.video = false;
+        self.was_listed = false;
         let state = self.store.read(cx).state().clone();
         let items = self.gallery(&state);
         let near: Vec<Option<String>> = [-1, 1]
@@ -389,6 +447,35 @@ impl Viewer {
         self.paging.moved();
         self.older(cx);
         cx.notify();
+    }
+
+    /// The player of the video shown, made when its file is there. Any player
+    /// of a timeline row stops first: only one thing sounds at a time.
+    fn video_player(&mut self, path: &Path, filename: &str, cx: &mut Context<Self>) {
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|(event_id, _)| *event_id == self.current)
+        {
+            return;
+        }
+        self.player = None;
+        let hold = self
+            .media
+            .read(cx)
+            .hold(&self.current, Variant::Original)
+            .map(|hold| hold as std::sync::Arc<dyn std::any::Any>);
+        self.media
+            .update(cx, |media, _| media.players.release_all());
+        let label = tf("timeline.mediaVideoPlayer", &[("filename", filename)]);
+        let Some(player) = Player::create(path, Kind::Video, label, hold, cx) else {
+            return;
+        };
+        if self.autoplay.as_deref() == Some(self.current.as_str()) {
+            self.autoplay = None;
+            player.update(cx, |player, cx| player.play(cx));
+        }
+        self.player = Some((self.current.clone(), player));
     }
 
     fn go(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -416,9 +503,31 @@ impl Viewer {
         cx.notify();
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
         if modifiers.control || modifiers.alt || modifiers.platform {
+            return;
+        }
+        // A video takes space and the arrows for itself; with Shift the arrows
+        // still page.
+        if self.video_shown
+            && !modifiers.shift
+            && let Some((_, player)) = &self.player
+            && matches!(
+                event.keystroke.key.as_str(),
+                "space" | "left" | "right" | "m"
+            )
+        {
+            let key = event.keystroke.key.clone();
+            if key == "space"
+                && !self.focus.is_focused(window)
+                && !player.focus_handle(cx).is_focused(window)
+            {
+                // It presses the button that has the focus.
+                return;
+            }
+            player.update(cx, |player, cx| player.key(&key, cx));
+            cx.stop_propagation();
             return;
         }
         let Layout { stage, picture } = self.layout;
@@ -506,6 +615,7 @@ impl Render for Viewer {
             (viewport.height.as_f32() * 0.65).min(900.),
         );
         let state = self.store.read(cx).state().clone();
+        let (is_video, gone) = self.look(&state);
         let items = self.gallery(&state);
         let listed = items.iter().find(|item| item.event_id == self.current);
         let (filename, size, dimensions, encrypted) = match listed {
@@ -537,9 +647,15 @@ impl Render for Viewer {
         self.zoom.clamp(picture, stage);
 
         let (room_id, event_id) = (self.room_id.clone(), self.current.clone());
-        let loaded = self.media.update(cx, |cache, cx| {
-            cache.get(&room_id, &event_id, Variant::Original, cx)
-        });
+        // A video too large to play is not fetched at all.
+        let too_large = is_video && !player::fits(size);
+        let loaded = if too_large {
+            MediaState::Loading
+        } else {
+            self.media.update(cx, |cache, cx| {
+                cache.get(&room_id, &event_id, Variant::Original, cx)
+            })
+        };
         self.showing = match &loaded {
             MediaState::Ready(path) => Some(path.clone()),
             _ => None,
@@ -552,7 +668,53 @@ impl Render for Viewer {
         let muted = theme.muted_foreground;
         let (scale, (pan_x, pan_y)) = (self.zoom.scale(), self.zoom.pan());
         let (shown_w, shown_h) = (picture.0 * scale, picture.1 * scale);
+        // A player that is not drawn is let go: nothing sounds without its
+        // controls. One that is drawn stays, whatever the file cache drops.
+        if !is_video || gone {
+            self.player = None;
+        }
+        let playing = self
+            .player
+            .as_ref()
+            .filter(|(event_id, _)| *event_id == self.current)
+            .map(|(_, player)| player.clone());
         let body = match loaded {
+            _ if playing.is_some() => div()
+                .absolute()
+                .inset_0()
+                .children(playing)
+                .into_any_element(),
+            _ if is_video && gone => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(muted)
+                .child(t("timeline.mediaDownloadFailed"))
+                .into_any_element(),
+            _ if too_large => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_4()
+                .text_color(muted)
+                .child(t("timeline.mediaPlayerTooLarge"))
+                .into_any_element(),
+            MediaState::Ready(path) if is_video => {
+                self.video_player(&path, &filename, cx);
+                match self.player.as_ref().map(|(_, player)| player.clone()) {
+                    Some(player) => div().absolute().inset_0().child(player).into_any_element(),
+                    None => div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(muted)
+                        .child(t("timeline.mediaDownloadFailed"))
+                        .into_any_element(),
+                }
+            }
             MediaState::Loading => div()
                 .size_full()
                 .flex()
@@ -682,7 +844,8 @@ impl Render for Viewer {
                 .icon(Icon::empty().path(icon))
                 .tooltip(t(label))
         };
-        let can_zoom = self.showing.is_some();
+        self.video_shown = is_video && self.player.is_some();
+        let can_zoom = self.showing.is_some() && !is_video;
         let more = place.is_some_and(|(ix, count)| ix + 1 < count);
         let toolbar = h_flex()
             .gap_1()
@@ -821,8 +984,39 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open_with(store, media, room_id, picture, false, window, cx);
+}
+
+/// Opens the viewer on a video, which plays as soon as it is there: the reader
+/// pressed play.
+pub fn open_video(
+    store: Entity<Store>,
+    media: Entity<MediaCache>,
+    room_id: String,
+    picture: Picture,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_with(store, media, room_id, picture, true, window, cx);
+}
+
+fn open_with(
+    store: Entity<Store>,
+    media: Entity<MediaCache>,
+    room_id: String,
+    picture: Picture,
+    video: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let account = koushi_gpui_bridge::account_key(store.read(cx).state());
-    let viewer = cx.new(|cx| Viewer::new(store, media, room_id, account, picture, cx));
+    let viewer = cx.new(|cx| {
+        let mut viewer = Viewer::new(store, media, room_id, account, picture, cx);
+        if video {
+            viewer.play_when_ready();
+        }
+        viewer
+    });
     let focus = viewer.focus_handle(cx);
     let width = (window.viewport_size().width.as_f32() * 0.85).min(1480.);
     window.open_dialog(cx, move |dialog, _, _| {

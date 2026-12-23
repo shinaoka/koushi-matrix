@@ -8,7 +8,7 @@ mod thumbnail;
 mod thumbnail_tests;
 
 pub use decoded::{DecodeLimits, DecodedRgbaImage, DecodedRgbaImageError};
-pub use gif::{extract_gif_first_frame, is_animated_gif, probe_gif_dimensions};
+pub use gif::{count_gif_frames, extract_gif_first_frame, is_animated_gif, probe_gif_dimensions};
 pub use image_kind::{ImageKind, image_kind};
 pub use thumbnail::thumbnail_jpeg;
 

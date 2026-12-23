@@ -195,6 +195,8 @@ fn poster(
         return None;
     };
     let images = env.media.update(cx, |cache, cx| cache.images(cx));
+    // Where this system plays it, the picture opens the video in the viewer.
+    let open = super::playback::video_opener(item, media, env);
     Some(
         div()
             .id(SharedString::from(format!("{id}:poster")))
@@ -204,6 +206,10 @@ fn poster(
             .flex_none()
             .rounded_md()
             .overflow_hidden()
+            .when_some(open, |this, open| {
+                this.cursor_pointer()
+                    .on_click(move |_, window, cx| open(window, cx))
+            })
             .child(
                 img(path)
                     .image_cache(&images)
@@ -360,6 +366,7 @@ fn card(
             } else {
                 t("timeline.mediaOpenFile")
             };
+            let play = super::playback::play_button(item, media, id, env, cx);
             let markdown = is_markdown(media);
             let shows_pdf = opens_here(media);
             let opens = shows_pdf || markdown || may_open(&media.filename);
@@ -369,6 +376,7 @@ fn card(
                 h_flex()
                     .flex_none()
                     .gap_1()
+                    .children(play)
                     .children(opens.then(|| {
                         div().debug_selector(|| "file-open".to_owned()).child(
                             Button::new(SharedString::from(format!("{id}:open")))
@@ -424,8 +432,9 @@ fn card(
         _ => None,
     };
     let diff_button = diff_button(item, media, id, env);
-    let preview =
-        text_preview(item, media, id, env, cx).or_else(|| pdf_preview(item, media, id, env, cx));
+    let preview = text_preview(item, media, id, env, cx)
+        .or_else(|| pdf_preview(item, media, id, env, cx))
+        .or_else(|| super::playback::audio_under(item, media, id, env, cx));
     let head = h_flex()
         .gap_3()
         .items_center()
