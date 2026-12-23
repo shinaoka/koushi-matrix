@@ -147,6 +147,7 @@ pub(crate) fn labels() -> HistoryExportLabels {
         redacted: raw("historyExport.page.redacted"),
         undecryptable: raw("historyExport.page.undecryptable"),
         not_retrieved: raw("historyExport.page.notRetrieved"),
+        too_large: raw("historyExport.page.tooLarge"),
         reactions: raw("historyExport.page.reactions"),
         times_in_zone: raw("historyExport.page.timesInZone"),
         exported_at: raw("historyExport.page.exportedAt"),
