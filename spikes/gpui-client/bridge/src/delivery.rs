@@ -5,6 +5,7 @@ pub use koushi_core::notification_delivery::digest::NotificationDeliveryPreview;
 use koushi_core::notification_delivery::digest::{
     NotificationDeliveryPreviewSample, preview_digest,
 };
+pub use koushi_notify::{ServerChanSendKeyError, validate_serverchan_sendkey};
 use koushi_state::{CatalogLocale, NotificationSinkSettings};
 
 /// Renders a sample message under an unsaved destination. Nothing is stored

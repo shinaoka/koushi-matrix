@@ -5585,6 +5585,7 @@ dependencies = [
  "koushi-key",
  "koushi-mcp-host",
  "koushi-migration",
+ "koushi-notify",
  "koushi-protocol",
  "koushi-state",
  "koushi-store",
