@@ -8,7 +8,7 @@ arch=(x86_64)
 url='https://github.com/shinaoka/koushi-matrix'
 license=('MIT OR Apache-2.0')
 depends=(alsa-lib dbus fontconfig gcc-libs glibc hicolor-icon-theme libx11 libxcb
-         libxkbcommon-x11 openssl org.freedesktop.secrets vulkan-icd-loader
+         libxkbcommon libxkbcommon-x11 openssl org.freedesktop.secrets vulkan-icd-loader
          wayland xdg-utils zstd)
 provides=(koushi-desktop koushi-matrix)
 conflicts=(koushi-desktop koushi-matrix)

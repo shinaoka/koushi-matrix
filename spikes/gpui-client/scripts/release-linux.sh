@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
-# Unsigned Linux x64 rehearsal. Run on Ubuntu 22.04 with the official build.
+# Unsigned Linux x64 packages from the official build.
+# Ubuntu: release-linux.sh BIN_DIR APPIMAGE_RUNTIME OUT
+# Arch:   release-linux.sh --pacman-only BIN_DIR OUT
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$here/../../..
-bin=$(realpath "${1:?release directory}")
-runtime=$(realpath "${2:?AppImage runtime}")
+if [[ ${1:-} == --pacman-only ]]; then
+  bin=$(realpath "${2:?release directory}")
+  runtime=
+else
+  bin=$(realpath "${1:?release directory}")
+  runtime=$(realpath "${2:?AppImage runtime}")
+  echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $runtime" | sha256sum -c -
+fi
 out=${3:?new assets directory}
 [[ $(uname -m) == x86_64 ]]
 version_info=$(node "$root/scripts/native-release.mjs" version)
 version=${version_info%%$'\n'*}
 version=${version#version=}
-echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $runtime" | sha256sum -c -
 mkdir "$out"
 out=$(realpath "$out")
 tmp=$(mktemp -d)
@@ -42,6 +49,20 @@ Type=Application
 MimeType=x-scheme-handler/com.github.shinaoka.koushi-matrix;x-scheme-handler/koushi-desktop;
 ENTRY
 
+# Keep the shipped pacman archive layout. Only this package opts out of
+# application-managed updates via the distribution marker.
+mkdir data
+cp -al app/usr data/
+install -Dm644 "$root/apps/desktop/src-tauri/packaging/package-managed" \
+  data/usr/share/koushi-desktop/package-managed
+archive=Koushi-linux-x64-pacman.tar.gz
+tar --owner=0 --group=0 -czf "$out/$archive" data
+(cd "$out" && sha256sum "$archive" > "$archive.sha256")
+if [[ -z $runtime ]]; then
+  "$here/package-pacman.sh" "$version" "$out"
+  exit 0
+fi
+
 # Derive versioned library requirements from all three ELF files. Include
 # desktop services and libraries loaded at runtime separately.
 mkdir debian app/DEBIAN
@@ -70,15 +91,6 @@ deb=Koushi-linux-x64.deb
 dpkg-deb --root-owner-group --build app "$out/$deb"
 mv app/DEBIAN debian/binary
 
-# Keep the shipped pacman archive layout. Only this package opts out of
-# application-managed updates via the distribution marker.
-mkdir data
-cp -al app/usr data/
-install -Dm644 "$root/apps/desktop/src-tauri/packaging/package-managed" \
-  data/usr/share/koushi-desktop/package-managed
-archive=Koushi-linux-x64-pacman.tar.gz
-tar --owner=0 --group=0 -czf "$out/$archive" data
-
 # Type 2 AppImage. Keep the helpers beside the executable in both formats.
 ln -s usr/bin/koushi-desktop app/AppRun
 ln -s usr/share/applications/Koushi.desktop app/Koushi.desktop
@@ -89,7 +101,7 @@ mksquashfs app payload -noappend -all-root -no-progress -comp zstd
 cat "$runtime" payload > "$out/$image"
 chmod 755 "$out/$image"
 cd "$out"
-for asset in "$deb" "$image" "$archive"; do
+for asset in "$deb" "$image"; do
   sha256sum "$asset" > "$asset.sha256"
 done
 "$here/verify-linux.sh" "$version" "$bin" "$out"
