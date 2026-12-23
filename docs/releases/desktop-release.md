@@ -326,6 +326,26 @@ client leaves that feed alone; its clients still read `latest.json`.
 with a throwaway updater key and without Apple. Do not open its result on a
 computer whose Koushi data is in use.
 
+## Native client Linux packaging rehearsal (#2660)
+
+[Rehearse native Linux packages](../../.github/workflows/native-linux-packages.yml)
+runs on packaging PRs and by manual dispatch. It builds the official client
+and both assistant programs on Ubuntu 22.04, the existing Linux build baseline.
+It saves unsigned x64 AppImage and deb packages with SHA-256 files as a
+seven-day workflow artifact. The AppImage uses the host's desktop libraries.
+Neither the release nor the updater feed changes.
+
+The job extracts both packages and checks their contents. In a disposable
+dpkg root it unpacks the released 0.42.5 deb, replaces it with the native deb,
+then restores 0.42.5, comparing the installed files at each step. This checks
+file replacement only. It does not configure dependencies or start either
+client. Never run the official build against a profile in use.
+
+Before publishing, follow [#2660](https://github.com/shinaoka/koushi-matrix/issues/2660)
+for client exclusion, synthetic account takeover and rollback, installation
+and startup, browser sign-in, notifications and maintainer approval. Linux
+updates remain manual.
+
 ## Failure recovery
 
 Inspect the failed jobs first:
