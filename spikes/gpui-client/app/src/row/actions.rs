@@ -253,7 +253,7 @@ impl ForwardDialog {
                     transaction_id,
                 })
             });
-        window.close_dialog(cx);
+        crate::ui::close_dialog(window, cx);
     }
 }
 
@@ -304,7 +304,7 @@ impl Render for ForwardDialog {
                 h_flex().justify_end().child(
                     Button::new("forward-cancel")
                         .label(t("action.cancel"))
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                        .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                 ),
             )
     }
@@ -360,7 +360,7 @@ impl ReportDialog {
                     reason: (!reason.is_empty()).then_some(reason),
                 })
             });
-        window.close_dialog(cx);
+        crate::ui::close_dialog(window, cx);
     }
 }
 
@@ -390,7 +390,7 @@ impl Render for ReportDialog {
                     .child(
                         Button::new("report-cancel")
                             .label(t("action.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                     )
                     .child(
                         Button::new("report-send")
@@ -553,7 +553,7 @@ impl Render for SourceDialog {
                         "action.close",
                         &[("title", &t("timeline.messageSource"))],
                     ))
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                    .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
             ),
         )
     }

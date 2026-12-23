@@ -9,8 +9,9 @@ use std::{
 use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver};
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Icon,
+        ActiveTheme as _, Disableable as _, Icon, WindowExt as _,
         button::{Button, ButtonVariants as _},
+        dialog::DialogId,
         h_flex, v_flex,
     },
     prelude::FluentBuilder as _,
@@ -29,6 +30,34 @@ use crate::{
 /// How long a request is on screen before it can be allowed, so that a click
 /// or key meant for something else cannot allow it.
 const ARMING: Duration = Duration::from_secs(1);
+
+/// The dialog that asks about a request.
+#[derive(Clone, Copy)]
+pub struct Asking {
+    pub request: u64,
+    pub dialog: DialogId,
+    pub approval: EntityId,
+}
+
+#[derive(Default)]
+struct OnScreen(Option<Asking>);
+
+impl Global for OnScreen {}
+
+pub fn asking(cx: &App) -> Option<Asking> {
+    cx.try_global::<OnScreen>().and_then(|asking| asking.0)
+}
+
+pub fn set_asking(asking: Option<Asking>, cx: &mut App) {
+    cx.set_global(OnScreen(asking));
+}
+
+/// Takes the question off the screen. It comes back once it is gone.
+pub fn step_aside(window: &mut Window, cx: &mut App) {
+    if let Some(asking) = asking(cx) {
+        window.close_dialog_by_id(asking.dialog, cx);
+    }
+}
 
 pub struct AssistantCenter {
     assistants: Assistants,

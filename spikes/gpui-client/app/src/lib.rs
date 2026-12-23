@@ -7,8 +7,15 @@ extern crate gpui_kit as gpui;
 /// The build that replaces the Tauri client and uses its accounts.
 pub const OFFICIAL: bool = cfg!(feature = "official");
 
+/// What this application calls itself.
+pub const NAME: &str = if OFFICIAL { "Koushi" } else { "Koushi GPUI" };
+
 #[cfg(all(feature = "official", feature = "local-qa"))]
 compile_error!("a build for checks must never open real accounts");
+
+// Every release would look newer to it, older ones too.
+#[cfg(feature = "official")]
+const _: () = assert!(!matches!(env!("CARGO_PKG_VERSION").as_bytes(), b"0.0.0"));
 
 pub mod access;
 pub mod accounts;

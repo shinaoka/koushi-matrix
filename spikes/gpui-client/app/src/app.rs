@@ -381,8 +381,8 @@ impl KoushiApp {
         self.sync_placeholders(window, cx);
         self.apply_pending_quote(window, cx);
         let title = match self.active_room(cx) {
-            Some(room) => format!("{} – Koushi GPUI", room.display_label),
-            None => "Koushi GPUI".to_owned(),
+            Some(room) => format!("{} – {}", room.display_label, crate::NAME),
+            None => crate::NAME.to_owned(),
         };
         if self.title != title {
             window.set_window_title(&title);

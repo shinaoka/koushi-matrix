@@ -167,7 +167,7 @@ impl PollDialog {
                 max_selections: poll.max_selections,
             })
         });
-        window.close_dialog(cx);
+        crate::ui::close_dialog(window, cx);
     }
 }
 
@@ -300,7 +300,7 @@ impl Render for PollDialog {
                     .child(
                         Button::new("poll-cancel")
                             .label(t("action.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
                     )
                     .child(
                         Button::new("poll-create")

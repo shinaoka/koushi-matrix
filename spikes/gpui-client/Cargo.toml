@@ -5,7 +5,7 @@ members = ["bridge", "app"]
 resolver = "2"
 
 [workspace.package]
-version = "0.0.0"
+version = "0.43.0-beta.1"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"

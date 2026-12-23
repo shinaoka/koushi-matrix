@@ -5575,7 +5575,7 @@ dependencies = [
 
 [[package]]
 name = "koushi-gpui-bridge"
-version = "0.0.0"
+version = "0.43.0-beta.1"
 dependencies = [
  "dirs 6.0.0",
  "futures-channel",
@@ -5595,7 +5595,7 @@ dependencies = [
 
 [[package]]
 name = "koushi-gpui-client"
-version = "0.0.0"
+version = "0.43.0-beta.1"
 dependencies = [
  "block2 0.6.2",
  "dirs 6.0.0",
@@ -5613,6 +5613,7 @@ dependencies = [
  "koushi-gpui-client",
  "koushi-state",
  "ksni",
+ "libc",
  "mac-usernotifications",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",

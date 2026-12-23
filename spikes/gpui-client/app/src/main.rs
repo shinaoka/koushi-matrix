@@ -34,12 +34,25 @@ fn credentials() -> Credentials {
 }
 
 fn main() {
+    // The Tauri client, updated to this one, waits to be followed by it.
+    #[cfg(target_os = "macos")]
+    if let Some(code) = koushi_gpui_bridge::updates::relaunch_for_predecessor() {
+        std::process::exit(code)
+    }
     let mut args = std::env::args().skip(1);
     let (mut data_dir, mut login) = (None, None);
     while let Some(arg) = args.next() {
-        match (arg.as_str(), args.next()) {
-            ("--data-dir", Some(dir)) => data_dir = Some(PathBuf::from(dir)),
-            ("--login", Some(file)) if LOCAL_QA => login = Some(PathBuf::from(file)),
+        match arg.as_str() {
+            "--data-dir" => match args.next() {
+                Some(dir) => data_dir = Some(PathBuf::from(dir)),
+                None => fail(USAGE),
+            },
+            "--login" if LOCAL_QA => match args.next() {
+                Some(file) => login = Some(PathBuf::from(file)),
+                None => fail(USAGE),
+            },
+            // What the Tauri client was started with is passed on by its updater.
+            _ if OFFICIAL => {}
             _ => fail(USAGE),
         }
     }
@@ -59,7 +72,7 @@ fn main() {
             predecessor::Claim::Ours => {}
             // It shows its window now.
             predecessor::Claim::Running => std::process::exit(0),
-            predecessor::Claim::Unknown => fail("cannot tell whether another Koushi is running"),
+            predecessor::Claim::Unknown => fail("another Koushi may be running"),
         }
     }
     // Without it a second start only says that the app is running.

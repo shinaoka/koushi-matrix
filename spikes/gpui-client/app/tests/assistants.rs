@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use futures::channel::oneshot::Receiver;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, component::Root};
+use gpui_kit::{
+    AppContext as _, Entity, TestAppContext, VisualTestContext,
+    component::{Root, WindowExt as _},
+};
 use koushi_gpui_bridge::{
     accounts::{Accounts, Credentials},
     assistants::{Assistants, Need},
@@ -154,4 +157,26 @@ fn requests_are_asked_one_after_another_and_closing_answers_none(cx: &mut TestAp
     assert!(!shows(deny(one), cx), "asked once");
     assert!(shows(deny(two), cx));
     assert_eq!(case.pending(2, cx), [one, two], "both stay in the settings");
+}
+
+#[gpui::test]
+fn a_question_closed_with_other_dialogs_is_asked_again(cx: &mut TestAppContext) {
+    let (case, cx) = Case::new("again", cx);
+    let mut read = case.ask("synthetic", Need::Read, cx);
+    let id = case.pending(1, cx)[0];
+    let deny = format!("assistant-deny-{id}");
+    for close_all in [true, false] {
+        assert!(shows(deny.clone(), cx));
+        cx.update(|window, cx| {
+            if close_all {
+                window.close_all_dialogs(cx);
+            } else {
+                koushi_gpui_client::ui::close_dialog(window, cx);
+            }
+        });
+        gone(cx);
+        assert_eq!(read.try_recv(), Ok(None), "closing answers nothing");
+    }
+    click(deny, cx);
+    assert!(!answered(read, cx));
 }

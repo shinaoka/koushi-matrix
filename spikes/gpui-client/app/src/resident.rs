@@ -244,13 +244,15 @@ pub fn call_attention(cx: &mut App) {
         }
         let Some(window) = window else { return };
         cx.spawn(async move |cx| {
-            let hidden = window
+            let native = window
                 .update(cx, |_, window, _| native(window))
                 .ok()
-                .flatten()
-                .filter(|native| !native.isVisible() && !native.isMiniaturized());
+                .flatten();
             // It calls back into GPUI, which is not busy here.
-            if let Some(native) = hidden {
+            let Some(native) = native else { return };
+            if native.isMiniaturized() {
+                native.deminiaturize(None);
+            } else if !native.isVisible() {
                 native.orderFront(None);
             }
         })

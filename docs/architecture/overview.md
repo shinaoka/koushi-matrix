@@ -569,7 +569,10 @@ The two clients must never run at once: two processes on one crypto store
 corrupt encryption sessions. Released Tauri versions know nothing of the native
 client, so the native client honors their single-instance mark (a socket on
 macOS, a session-bus name on Linux): it leaves when the mark is held, and holds
-the mark itself otherwise. When it cannot tell, it does not start. Two native
+the mark itself otherwise. When it cannot tell, it does not start. On macOS the
+socket is shared by everyone on the computer: while another person's Koushi
+holds it, the native client looks for a Tauri client of the same person instead,
+and cannot keep out one that starts later. Two native
 clients are kept apart by a lock in the data folder. A platform without this
 exclusion gets no official build.
 
@@ -1869,7 +1872,14 @@ exactly as before.
 The correction applies to restarts initiated by a fixed build; an update *into*
 that build still runs the previous build's restart code. A handoff requires the
 installed build to carry helper mode, which the updater always satisfies because
-it installs only newer builds.
+it installs only newer builds. The native client that takes this one's place
+answers the same call: its official bundle keeps the program name
+`koushi-desktop`, and `koushi_updates::native::relaunch_for_predecessor` is the
+helper mode.
+
+A release may be for some systems only. A feed without an entry for the running
+system offers nothing and is no failure, so the other feed still counts, and a
+notification-only client passes over releases without a package for its system.
 
 Process lifecycle had no headless coverage before #1864: the restart-barrier
 tests pinned the updater/Core ordering only, so a concurrent replacement launch

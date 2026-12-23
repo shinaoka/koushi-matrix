@@ -206,7 +206,7 @@ impl VerificationDialog {
         if let (true, Some(flow_id)) = (running, id) {
             self.cancel(flow_id, VerificationCancelReason::User, cx);
         }
-        window.close_dialog(cx);
+        crate::ui::close_dialog(window, cx);
         if cx.has_global::<WatcherHandle>() {
             let watcher = cx.global::<WatcherHandle>().0.clone();
             watcher.update(cx, |w, _| w.closed(id));

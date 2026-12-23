@@ -323,6 +323,8 @@ jobs:
         run: node scripts/check-sdk-submodule.mjs
       - name: SDK upstream and advisory checker tests
         run: node --test scripts/sdk-upstream-main-check.test.mjs scripts/sdk-security-advisory-check.test.mjs
+      - name: Native client release rules
+        run: node --test scripts/native-release.test.mjs
       - name: Release version checker tests
         run: node --test scripts/desktop-release-version.test.mjs
       # The checker itself installs nothing, so it is testable here without the

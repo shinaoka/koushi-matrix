@@ -39,6 +39,13 @@ pub fn select_newer_candidate<C>(
     }
 }
 
+/// Whether a public release has anything to install on `os`, as
+/// `std::env::consts::OS` names it. Some releases are for one system only.
+pub fn has_package_for<'a>(os: &str, mut assets: impl Iterator<Item = &'a str>) -> bool {
+    let prefix = format!("Koushi-{os}-");
+    assets.any(|name| name.starts_with(&prefix))
+}
+
 pub fn candidate_version_is_newer(current: &str, candidate: &str) -> bool {
     compare_semver(candidate, current) == Ordering::Greater
 }

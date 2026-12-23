@@ -16,13 +16,15 @@ const DISCOVERY_PAUSE: Duration = Duration::from_millis(400);
 /// Most people's server: the form is about this one until told otherwise.
 const DEFAULT_SERVER: &str = "matrix.org";
 
-const DEVICE_NAME: &str = if cfg!(target_os = "macos") {
-    "Koushi GPUI on macOS"
-} else if cfg!(target_os = "windows") {
-    "Koushi GPUI on Windows"
-} else {
-    "Koushi GPUI on Linux"
-};
+/// What the account's list of devices calls this one.
+fn device_name() -> String {
+    let system = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        _ => "Linux",
+    };
+    format!("{} on {system}", crate::NAME)
+}
 
 /// The way through the browser.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -187,7 +189,7 @@ impl SignIn {
         Self {
             homeserver: given(&login.homeserver, "".into(), window, cx),
             username,
-            device_name: given("", DEVICE_NAME.into(), window, cx),
+            device_name: given("", device_name().into(), window, cx),
             server: first_server(login, default_server.as_deref()),
             default_server,
             browser: Browser::default(),
@@ -203,7 +205,11 @@ impl SignIn {
     fn device_name(&self, cx: &App) -> Option<String> {
         let name = self.device_name.read(cx).value();
         let name = name.trim();
-        Some(if name.is_empty() { DEVICE_NAME } else { name }.to_owned())
+        Some(if name.is_empty() {
+            device_name()
+        } else {
+            name.to_owned()
+        })
     }
 }
 

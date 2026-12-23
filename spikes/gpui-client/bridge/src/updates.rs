@@ -1,6 +1,8 @@
 //! Updates of the application itself. `koushi-updates` decides what may happen
 //! next; this gives it the feeds and an application to replace.
 
+#[cfg(target_os = "macos")]
+pub use koushi_updates::native::relaunch_for_predecessor;
 use std::sync::Arc;
 
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -140,7 +142,8 @@ impl Native {
         Some(Self {
             feeds: Feeds::new(key, version)?,
             version: version.to_owned(),
-            bundle: koushi_updates::native::running_bundle()?,
+            bundle: koushi_updates::native::running_bundle()
+                .filter(|bundle| koushi_updates::native::is_replaceable(bundle))?,
             tx,
         })
     }

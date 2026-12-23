@@ -729,7 +729,7 @@ impl PreviewDialog {
                 this.store.read(cx).state().directory.preview,
                 DirectoryPreviewState::Closed
             ) {
-                window.close_dialog(cx);
+                crate::ui::close_dialog(window, cx);
             }
             cx.notify();
         });
@@ -758,7 +758,7 @@ impl Render for PreviewDialog {
         let cancel = Button::new("preview-cancel")
             .ghost()
             .label(t("directory.previewCancel"))
-            .on_click(|_, window, cx| window.close_dialog(cx));
+            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx));
         let body = v_flex().id("directory-preview").w_full().min_w_0().gap_3();
         match &state.directory.preview {
             DirectoryPreviewState::Closed => body,

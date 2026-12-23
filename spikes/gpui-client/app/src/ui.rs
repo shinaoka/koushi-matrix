@@ -6,10 +6,17 @@
 //! name is cut instead of shortened. Use these instead of a bare `h_flex`.
 
 use gpui_kit::{
-    component::{ActiveTheme as _, h_flex, input::InputState, v_flex},
+    component::{ActiveTheme as _, WindowExt as _, h_flex, input::InputState, v_flex},
     prelude::FluentBuilder,
     *,
 };
+
+/// Closes the dialog on top, but not the question of an assistant: that may have
+/// come over the one that is done, and is asked again.
+pub fn close_dialog(window: &mut Window, cx: &mut App) {
+    crate::assistants::step_aside(window, cx);
+    window.close_dialog(cx);
+}
 
 /// A row of a list: fills the width, and is marked when selected or hovered.
 /// Put [`label`] in it for the text that gives way, and anything that keeps

@@ -25,7 +25,9 @@ There are three builds:
 - **The official one** (`--features official`, for releases): replaces the Tauri
   client. It opens that client's folder and keychain entries, both named
   `koushi-desktop`, so nobody signs in again. The two never run at once:
-  whichever starts second shows the first and leaves (`predecessor.rs`). It does
+  whichever starts second shows the first and leaves (`predecessor.rs`).
+  `scripts/release-macos.sh` packages it, and
+  [the runbook](../../docs/releases/desktop-release.md) says how it is released. It does
   not build for Windows yet, where that is missing.
 
 ## Try it
@@ -85,6 +87,8 @@ macOS shows notification banners only for an application bundle:
   mentions, emoji, stickers, GIFs, captions, scheduled messages.
 - Notifications, sounds and the Dock badge, all counted by Core with the same
   rules as the shipping client.
+- AI assistants on this computer through `koushi-mcp`: a dialog for each
+  permission, and their settings. In a trial bundle that program is missing.
 - Pictures of rooms, spaces and the own account; diagnostics report.
 - Every text comes from the shipping client's message catalogue (`build.rs`
   reads it), so a language added there appears here.

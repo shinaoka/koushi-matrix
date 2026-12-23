@@ -91,7 +91,7 @@ pub fn open(store: Entity<Store>, invite: InvitePreview, window: &mut Window, cx
                                         })
                                     },
                                 );
-                                window.close_dialog(cx);
+                                crate::ui::close_dialog(window, cx);
                             }),
                     )
                     .child(
@@ -111,7 +111,7 @@ pub fn open(store: Entity<Store>, invite: InvitePreview, window: &mut Window, cx
                                         })
                                     },
                                 );
-                                window.close_dialog(cx);
+                                crate::ui::close_dialog(window, cx);
                             }),
                     ),
             );

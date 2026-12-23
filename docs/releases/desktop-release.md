@@ -293,6 +293,39 @@ this purpose when its SemVer prerelease field is non-empty, such as
 `0.10.0-alpha.1`, `0.10.0-beta.1`, or `0.10.0-rc.1`. Build metadata alone,
 such as `0.10.0+nightly.1`, does not make a release a beta.
 
+## Native client: Mac beta
+
+The GPUI client that replaces the Tauri client (#2566) is released by hand, as a
+pre-release for Macs with Apple silicon, from
+[`release-native.yml`](../../.github/workflows/release-native.yml).
+
+Before the first one, a stable release of the Tauri client must be out that
+passes over releases without a package for its system. Older Windows versions
+that include pre-releases fail every check once the beta feed has no entry for
+Windows, and then miss stable releases as well.
+
+1. The version is that of `spikes/gpui-client/Cargo.toml`, repeated in the
+   `Cargo.lock` next to it. It must be a pre-release, such as `0.43.0-beta.1`, of
+   a version after the Tauri client's; `node scripts/native-release.mjs version`
+   checks that. Raise it in a PR for every release.
+2. Update [`native-beta.md`](native-beta.md), the text of the release.
+3. After the merge, start the workflow from `main` and approve the
+   `release-macos` environment:
+
+   ```bash
+   gh workflow run release-native.yml --ref main
+   ```
+
+It signs, notarizes and checks the same way as above, publishes the pre-release
+with `Koushi-macos-arm64.dmg` and the updater archive, and then puts
+`latest-beta.json` on the `latest-beta` Release. From then on every Mac that
+includes pre-releases is offered the native client. A later release of the Tauri
+client leaves that feed alone; its clients still read `latest.json`.
+
+`spikes/gpui-client/scripts/release-macos.sh --dry-run` rehearses the packaging
+with a throwaway updater key and without Apple. Do not open its result on a
+computer whose Koushi data is in use.
+
 ## Failure recovery
 
 Inspect the failed jobs first:

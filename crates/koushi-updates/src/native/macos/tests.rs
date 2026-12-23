@@ -38,8 +38,16 @@ fn release() -> Release {
 
 /// What is in the folder afterwards, and what the application runs.
 fn installed(identifier: &str, version: &str) -> (Result<(), ()>, Vec<String>, String) {
+    installed_over("1.0.0", identifier, version)
+}
+
+fn installed_over(
+    current: &str,
+    identifier: &str,
+    version: &str,
+) -> (Result<(), ()>, Vec<String>, String) {
     let (home, away) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let old = app(home.path(), "Mine.app", "invalid.example.app", "1.0.0");
+    let old = app(home.path(), "Mine.app", "invalid.example.app", current);
     let new = app(away.path(), "Koushi.app", identifier, version);
     let result = install(&old, &archive(&new), &release());
     let names = fs::read_dir(home.path())
@@ -88,4 +96,51 @@ fn only_a_bundle_can_be_replaced() {
         Some("/Applications/Koushi.app".into())
     );
     assert_eq!(bundle("/work/target/release/koushi"), None);
+}
+
+#[test]
+fn a_later_version_put_there_by_hand_stays() {
+    let (result, _, runs) = installed_over("2.0.0", "invalid.example.app", NEW);
+    assert_eq!((result, runs.as_str()), (Err(()), "2.0.0"));
+}
+
+#[test]
+fn only_a_folder_the_user_may_change_can_be_updated() {
+    let home = tempfile::tempdir().unwrap();
+    assert!(is_replaceable(&home.path().join("Mine.app")));
+    assert!(!is_replaceable(Path::new("/System/Applications/Mine.app")));
+}
+
+/// What `open` was called with, if it was, and the exit code.
+fn relaunched(arguments: &[&str]) -> (Option<i32>, Option<Vec<OsString>>) {
+    let arguments: Vec<_> = arguments.iter().map(OsString::from).collect();
+    let mut opened = None;
+    let code = relaunch(&arguments, Duration::from_millis(60), |call| {
+        opened = Some(call.to_vec());
+        true
+    });
+    (code, opened)
+}
+
+#[test]
+fn the_tauri_client_is_followed_only_once_it_has_ended() {
+    const FLAG: &str = "--koushi-relaunch-helper";
+    let bundle = "/Applications/My Koushi.app";
+    let running = std::process::id().to_string();
+    assert_eq!(relaunched(&[FLAG, &running, bundle]), (Some(1), None));
+
+    let mut ended = Command::new("/usr/bin/true").spawn().unwrap();
+    ended.wait().unwrap();
+    let ended = ended.id().to_string();
+    let call = ["-n", bundle, "--args", "--minimized"];
+    assert_eq!(
+        relaunched(&[FLAG, &ended, bundle, "--minimized"]),
+        (Some(0), Some(call.map(OsString::from).to_vec()))
+    );
+
+    assert_eq!(relaunched(&["--data-dir", "/somewhere"]), (None, None));
+    assert_eq!(relaunched(&[]), (None, None));
+    for broken in [&[FLAG][..], &[FLAG, "x", bundle], &[FLAG, "0", bundle]] {
+        assert_eq!(relaunched(broken), (Some(2), None));
+    }
 }

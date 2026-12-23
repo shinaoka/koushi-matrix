@@ -7,7 +7,6 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, IconName, Sizable as _, Size, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        dialog::DialogId,
         h_flex,
         menu::{ContextMenuExt as _, PopupMenuItem},
         spinner::Spinner,
@@ -53,8 +52,6 @@ pub struct Shell {
     /// Prefills the first sign-in form.
     login: Option<Login>,
     next: Option<(AccountTabId, Next)>,
-    /// The question of an assistant, while it is on screen.
-    approval: Option<(u64, DialogId)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,7 +59,7 @@ pub struct Shell {
 pub fn window_options() -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {
-            title: Some("Koushi GPUI".into()),
+            title: Some(crate::NAME.into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(16.), px(HEIGHT / 2. - 7.))),
         }),
@@ -112,7 +109,6 @@ impl Shell {
             shown: None,
             login,
             next: None,
-            approval: None,
             _subscriptions: subscriptions,
         };
         if let Some(tab) = first {
@@ -131,19 +127,33 @@ impl Shell {
             return;
         };
         let request = center.read(cx).current();
-        if self.approval.map(|(request, _)| request) == request {
+        let asking = assistants::asking(cx);
+        if asking.map(|asking| asking.request) == request {
             return;
         }
-        if let Some((_, open)) = self.approval.take() {
-            window.close_dialog_by_id(open, cx);
+        if let Some(asking) = asking {
+            window.close_dialog_by_id(asking.dialog, cx);
+            assistants::set_asking(None, cx);
         }
         let Some(request) = request else { return };
         let Some(approval) = assistants::Approval::open(request, center, cx) else {
             return;
         };
-        let shell = cx.weak_entity();
-        let open = window.open_dialog(cx, move |dialog, _, cx| {
-            let (shell, closed) = (shell.clone(), approval.clone());
+        // Other dialogs are closed from many places, and this one with them.
+        // Without an answer it is asked again.
+        let id = approval.entity_id();
+        let released = move |this: &mut Self,
+                             _: &mut assistants::Approval,
+                             window: &mut Window,
+                             cx: &mut Context<Self>| {
+            if assistants::asking(cx).is_some_and(|asking| asking.approval == id) {
+                assistants::set_asking(None, cx);
+                this.follow_assistants(window, cx);
+            }
+        };
+        cx.observe_release_in(&approval, window, released).detach();
+        let dialog = window.open_dialog(cx, move |dialog, _, cx| {
+            let closed = approval.clone();
             dialog
                 .title(approval.read(cx).title())
                 .w(px(480.))
@@ -151,15 +161,16 @@ impl Shell {
                 .overlay_closable(false)
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, _, cx| {
-                    let forget = |shell: &mut Self, _: &mut Context<Self>| {
-                        shell.approval.take_if(|(open, _)| *open == request);
-                    };
-                    shell.update(cx, forget).ok();
                     closed.update(cx, |approval, cx| approval.dismiss(cx));
                 })
                 .child(approval.clone())
         });
-        self.approval = Some((request, open));
+        let asking = assistants::Asking {
+            request,
+            dialog,
+            approval: id,
+        };
+        assistants::set_asking(Some(asking), cx);
     }
 
     /// Nothing the user is in the middle of is covered: the next check offers
@@ -197,7 +208,7 @@ impl Shell {
         if self.shown.is_some() {
             window.close_all_dialogs(cx);
             // The question of an assistant is about no account in particular.
-            self.approval = None;
+            assistants::set_asking(None, cx);
             cx.defer_in(window, Self::follow_assistants);
         }
         // The old views go first: they give back their drafts and pictures.

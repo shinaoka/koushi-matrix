@@ -11,7 +11,6 @@ pub use windows::Tray;
 #[cfg(not(target_os = "macos"))]
 const ID: &str = "koushi-gpui-tray";
 #[cfg(not(target_os = "macos"))]
-const NAME: &str = "Koushi GPUI";
 
 /// The icon as RGBA, with its width and height.
 #[cfg(not(target_os = "macos"))]
@@ -54,7 +53,8 @@ mod linux {
         menu::{MenuItem, StandardItem},
     };
 
-    use super::{ID, NAME};
+    use super::ID;
+    use crate::NAME;
     use crate::{i18n::t, resident::Ask};
 
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -171,7 +171,8 @@ mod windows {
         menu::{Menu, MenuEvent, MenuItem},
     };
 
-    use super::{ID, NAME};
+    use super::ID;
+    use crate::NAME;
     use crate::{i18n::t, resident::Ask};
 
     const SHOW: &str = "show";

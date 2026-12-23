@@ -166,17 +166,20 @@ fn signed_for(comment: &str, version: &Version) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{install, running_bundle};
+pub use macos::{install, is_replaceable, relaunch_for_predecessor, running_bundle};
 
 #[cfg(target_os = "macos")]
 mod macos {
     use std::{
-        ffi::CString,
+        ffi::{CString, OsString},
         fs, io,
         os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _},
         path::{Path, PathBuf},
         process::Command,
+        time::{Duration, Instant},
     };
+
+    use semver::Version;
 
     use super::Release;
 
@@ -190,6 +193,65 @@ mod macos {
         let bundle = contents.parent()?;
         (contents.ends_with("Contents") && bundle.extension()? == "app")
             .then(|| bundle.to_path_buf())
+    }
+
+    /// Whether this user may replace `bundle`: not in a folder of the
+    /// administrator's, nor where macOS runs a fresh download from.
+    pub fn is_replaceable(bundle: &Path) -> bool {
+        let folder = bundle
+            .parent()
+            .and_then(|folder| CString::new(folder.as_os_str().as_bytes()).ok());
+        // SAFETY: the string ends in NUL and outlives the call, which only
+        // reads it.
+        folder.is_some_and(|folder| unsafe { libc::access(folder.as_ptr(), libc::W_OK) } == 0)
+    }
+
+    /// The Tauri client, once it has put another version in its place, runs
+    /// that version's executable as
+    /// `--koushi-relaunch-helper OLD_PID BUNDLE [ARGUMENTS]` and ends. This is
+    /// the other half: when the process was started so, it waits for the old
+    /// one to end, opens the bundle, and gives the exit code to end with. A
+    /// second one must never be opened next to a running one, so it gives up
+    /// after a while.
+    pub fn relaunch_for_predecessor() -> Option<i32> {
+        let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+        relaunch(&arguments, Duration::from_secs(15), |arguments| {
+            let mut open = Command::new("/usr/bin/open");
+            open.args(arguments)
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+    }
+
+    fn relaunch(
+        arguments: &[OsString],
+        patience: Duration,
+        open: impl FnOnce(&[OsString]) -> bool,
+    ) -> Option<i32> {
+        let (flag, plan) = arguments.split_first()?;
+        if flag != "--koushi-relaunch-helper" {
+            return None;
+        }
+        let [pid, bundle, rest @ ..] = plan else {
+            return Some(2);
+        };
+        let pid = pid.to_str().and_then(|pid| pid.parse::<libc::pid_t>().ok());
+        let Some(pid) = pid.filter(|pid| *pid > 0) else {
+            return Some(2);
+        };
+        let start = Instant::now();
+        // SAFETY: signal 0 reaches nobody; it only asks whether the process is.
+        while unsafe { libc::kill(pid, 0) } == 0
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        {
+            if start.elapsed() > patience {
+                return Some(1);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut call = vec!["-n".into(), bundle.clone(), "--args".into()];
+        call.extend_from_slice(rest);
+        Some(if open(&call) { 0 } else { 1 })
     }
 
     /// Puts the application in the checked `archive` where `bundle` is. On
@@ -218,6 +280,10 @@ mod macos {
         let version = property(&new, "CFBundleShortVersionString").ok_or(())?;
         if property(&new, "CFBundleIdentifier").as_ref() != Some(&identity)
             || version != release.version.to_string()
+            // It may have been replaced by hand since the check.
+            || property(bundle, "CFBundleShortVersionString")
+                .and_then(|installed| Version::parse(&installed).ok())
+                .is_none_or(|installed| installed >= release.version)
         {
             return Err(());
         }

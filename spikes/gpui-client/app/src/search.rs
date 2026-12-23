@@ -245,7 +245,7 @@ impl SearchDialog {
         };
         // In-room search keeps its hits open while you step through them.
         if !(self.current_room_only && matches!(event, SearchEvent::OpenEvent { .. })) {
-            window.close_dialog(cx);
+            crate::ui::close_dialog(window, cx);
         }
         cx.emit(event);
     }

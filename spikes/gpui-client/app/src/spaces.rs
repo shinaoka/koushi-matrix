@@ -405,6 +405,7 @@ pub fn open_suggested_offer(
 struct SuggestedOffer {
     store: Entity<Store>,
     shown: Rc<std::cell::Cell<bool>>,
+    ended: bool,
     _observe: Subscription,
 }
 
@@ -420,6 +421,7 @@ impl SuggestedOffer {
         Self {
             store,
             shown,
+            ended: false,
             _observe,
         }
     }
@@ -459,7 +461,10 @@ impl Render for SuggestedOffer {
             bool,
         ) = match &offer {
             SuggestedRoomsOffer::None => {
-                window.close_dialog(cx);
+                // Once: it is still drawn on its way out.
+                if !std::mem::replace(&mut self.ended, true) {
+                    crate::ui::close_dialog(window, cx);
+                }
                 return div().into_any_element();
             }
             SuggestedRoomsOffer::Offered { space_id, rooms } => (
@@ -533,7 +538,7 @@ impl Render for SuggestedOffer {
                     .label(t("suggestedRooms.done"))
                     .on_click(move |_, window, cx| {
                         dismiss_offer(&this, id.clone(), cx);
-                        window.close_dialog(cx);
+                        crate::ui::close_dialog(window, cx);
                     }),
             )
         } else {
@@ -548,7 +553,7 @@ impl Render for SuggestedOffer {
                         .disabled(joining)
                         .on_click(move |_, window, cx| {
                             dismiss_offer(&skip, skip_id.clone(), cx);
-                            window.close_dialog(cx);
+                            crate::ui::close_dialog(window, cx);
                         }),
                 )
                 .child(

@@ -28,9 +28,13 @@ mod platform {
     use std::{
         fs,
         io::{ErrorKind, Read as _},
-        os::unix::net::{UnixListener, UnixStream},
+        os::unix::{
+            fs::MetadataExt as _,
+            net::{UnixListener, UnixStream},
+        },
         path::Path,
-        time::Duration,
+        process::Command,
+        time::{Duration, Instant},
     };
 
     use super::*;
@@ -42,23 +46,85 @@ mod platform {
         claim_at(Path::new(SOCKET), asks)
     }
 
+    /// Removes what a crash left. `false` when another process put its own there
+    /// in the meantime, which then stays.
+    fn clear(socket: &Path) -> bool {
+        let aside = socket.with_extension(format!("{}", std::process::id()));
+        if fs::rename(socket, &aside).is_err() {
+            return true;
+        }
+        if UnixStream::connect(&aside).is_ok() {
+            let _ = fs::rename(&aside, socket);
+            return false;
+        }
+        let _ = fs::remove_file(&aside);
+        true
+    }
+
+    /// Waits a little: what started this one after an update ends just now.
+    pub(super) fn gone(runs: impl Fn() -> bool) -> bool {
+        let start = Instant::now();
+        while runs() {
+            if start.elapsed() > Duration::from_secs(3) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    }
+
+    /// Whether this person runs another program of the Tauri client's name.
+    /// When that cannot be told, it may be so.
+    fn tauri_runs() -> bool {
+        // SAFETY: takes nothing and cannot fail.
+        let user = unsafe { libc::getuid() }.to_string();
+        let listed = Command::new("/bin/ps")
+            .args(["-U", &user, "-o", "pid=,comm="])
+            .output();
+        let Ok(listed) = listed else { return true };
+        names_tauri(&String::from_utf8_lossy(&listed.stdout), std::process::id())
+    }
+
+    pub(super) fn names_tauri(listed: &str, own: u32) -> bool {
+        listed.lines().any(|line| {
+            let (pid, program) = line.trim().split_once(' ').unwrap_or_default();
+            pid.parse() != Ok(own) && program.trim().ends_with("/koushi-desktop")
+        })
+    }
+
     pub(super) fn claim_at(socket: &Path, asks: UnboundedSender<Ask>) -> Claim {
         match UnixStream::connect(socket) {
             // Hanging up without a word is enough to be shown its window.
             Ok(_) => return Claim::Running,
-            // Another person's session on this computer, with accounts of
-            // its own. The Tauri client starts then, too.
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => return Claim::Ours,
+            // Another person's, on this computer, with accounts of its own.
+            // The Tauri client starts then, too, but without a mark.
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                return if gone(tauri_runs) {
+                    Claim::Ours
+                } else {
+                    Claim::Unknown
+                };
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             // Left behind by a process that ended.
             Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
-                let _ = fs::remove_file(socket);
+                if !clear(socket) {
+                    return Claim::Running;
+                }
             }
             Err(_) => return Claim::Unknown,
         }
         let Ok(listener) = UnixListener::bind(socket) else {
             return Claim::Unknown;
         };
+        // A Tauri client that looked just before removes this one and puts its
+        // own there, at once.
+        let mark = || fs::metadata(socket).map(|mark| mark.ino()).ok();
+        let ours = mark();
+        std::thread::sleep(Duration::from_millis(100));
+        if ours.is_none() || mark() != ours {
+            return Claim::Unknown;
+        }
         let listening = std::thread::Builder::new()
             .name("koushi-predecessor".into())
             .spawn(move || {
@@ -158,7 +224,10 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use super::{platform::claim_at, *};
+    use super::{
+        platform::{claim_at, names_tauri},
+        *,
+    };
 
     fn socket(name: &str) -> PathBuf {
         let path = PathBuf::from(format!("/tmp/koushi-{}-{name}.sock", std::process::id()));
@@ -182,6 +251,36 @@ mod tests {
         assert!(socket.exists());
         assert_eq!(claim_at(&socket, asks), Claim::Ours);
         let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn a_mark_replaced_while_starting_is_not_ours() {
+        let socket = socket("race");
+        let (asks, _asked) = futures::channel::mpsc::unbounded();
+        let tauri = std::thread::spawn({
+            let socket = socket.clone();
+            move || {
+                while !socket.exists() {
+                    std::thread::yield_now();
+                }
+                // As the plugin does after it found nobody.
+                std::fs::remove_file(&socket).unwrap();
+                UnixListener::bind(&socket).unwrap()
+            }
+        });
+        assert_eq!(claim_at(&socket, asks), Claim::Unknown);
+        let _tauri = tauri.join().unwrap();
+        assert!(UnixStream::connect(&socket).is_ok(), "its mark stays");
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn another_program_of_the_same_name_is_the_tauri_client() {
+        let own = "  12 /Applications/Koushi.app/Contents/MacOS/koushi-desktop\n";
+        let others =
+            "   7 /usr/bin/login\n  90 /Applications/Koushi.app/Contents/MacOS/koushi-mcp\n";
+        assert!(!names_tauri(&format!("{own}{others}"), 12));
+        assert!(names_tauri(&format!("{own}{others}"), 13));
     }
 
     #[test]

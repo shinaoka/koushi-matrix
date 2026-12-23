@@ -238,7 +238,7 @@ impl Render for StickerDialog {
                                     info,
                                 })
                             });
-                            window.close_dialog(cx);
+                            crate::ui::close_dialog(window, cx);
                         }))
                         .into_any_element()
                 })
