@@ -17,18 +17,12 @@ use koushi_gpui_bridge::{
     state::{NativeAttentionSoundOutcome, NativeNotificationPayload},
 };
 
-pub use platform::{ask_permission, open_system_settings, permission, play_sound, set_badge};
+use crate::notification_permission::Permission;
 
-/// What the system lets this application show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Permission {
-    Allowed,
-    Denied,
-    /// The user has not answered yet.
-    Undecided,
-    /// There is no such permission here, or it cannot be read.
-    Unknown,
-}
+#[cfg(target_os = "macos")]
+pub(crate) use platform::{ActivationObserver, observe_activation};
+pub use platform::{ask_permission, open_system_settings, permission, play_sound, set_badge};
+pub(crate) use platform::{load_suppression, save_suppression};
 
 /// A banner nobody read in time stays this long after its room was read.
 const READABLE: Duration = Duration::from_secs(5);
@@ -102,18 +96,73 @@ mod platform {
         sync::atomic::{AtomicU64, Ordering},
     };
 
-    use objc2::{AnyThread as _, rc::Retained, runtime::Bool};
-    use objc2_app_kit::{NSApplication, NSSound};
-    use objc2_foundation::{NSError, NSString, NSUserDefaults};
-    use objc2_user_notifications::{UNAuthorizationOptions, UNUserNotificationCenter};
+    use objc2::{
+        AnyThread as _,
+        rc::Retained,
+        runtime::{Bool, ProtocolObject},
+    };
+    use objc2_app_kit::{NSApplication, NSApplicationDidBecomeActiveNotification, NSSound};
+    use objc2_foundation::{
+        NSError, NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue,
+        NSString, NSUserDefaults,
+    };
+    use objc2_user_notifications::{
+        UNAlertStyle, UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSetting,
+        UNNotificationSettings, UNUserNotificationCenter,
+    };
 
+    use super::{NativeAttentionSoundOutcome as Outcome, Permission};
+    use crate::notification_permission::Status;
     use futures::channel::oneshot;
     use koushi_gpui_bridge::diagnostics::{
         DiagnosticEvent, DiagnosticField, DiagnosticLevel, record,
     };
-    use mac_usernotifications::{AuthorizationStatus, NotificationSettingStatus};
 
-    use super::{NativeAttentionSoundOutcome as Outcome, Permission};
+    pub struct ActivationObserver(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+    impl Drop for ActivationObserver {
+        fn drop(&mut self) {
+            // This is the token returned by the same notification center.
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(self.0.as_ref()) };
+        }
+    }
+
+    pub fn observe_activation() -> Option<(
+        ActivationObserver,
+        futures::channel::mpsc::UnboundedReceiver<()>,
+    )> {
+        mac_usernotifications::check_bundle().ok()?;
+        let (send, received) = futures::channel::mpsc::unbounded();
+        let callback = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+            let _ = send.unbounded_send(());
+        });
+        // Cocoa copies the block and dispatches it on the main queue.
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidBecomeActiveNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &callback,
+            )
+        };
+        Some((ActivationObserver(observer), received))
+    }
+
+    const SUPPRESSION: &str = "KoushiNotificationPermissionSuppression";
+
+    pub fn load_suppression() -> u8 {
+        if mac_usernotifications::check_bundle().is_err() {
+            return 0;
+        }
+        NSUserDefaults::standardUserDefaults().integerForKey(&NSString::from_str(SUPPRESSION)) as u8
+    }
+
+    pub fn save_suppression(mask: u8) {
+        if mac_usernotifications::check_bundle().is_ok() {
+            NSUserDefaults::standardUserDefaults()
+                .setInteger_forKey(mask.into(), &NSString::from_str(SUPPRESSION));
+        }
+    }
 
     thread_local! {
         // Playback stops when the sound is dropped.
@@ -121,8 +170,7 @@ mod platform {
     }
 
     /// Sets the Dock tile's badge; 0 clears it. Runs on the main thread, as
-    /// GPUI's foreground does. The system hides it, without a word, from an
-    /// application that may not show one; see [`permission`].
+    /// GPUI's foreground does.
     pub fn set_badge(count: u64) {
         let Some(marker) = objc2::MainThreadMarker::new() else {
             return;
@@ -176,25 +224,52 @@ mod platform {
 
     /// What the system allows, noted for the diagnostics report.
     pub async fn permission() -> Permission {
-        let settings = mac_usernotifications::get_notification_settings()
-            .await
-            .ok();
-        let permission = match settings.as_ref().map(|s| s.authorization_status) {
-            Some(
-                AuthorizationStatus::Authorized
-                | AuthorizationStatus::Provisional
-                | AuthorizationStatus::Ephemeral,
-            ) => Permission::Allowed,
-            Some(AuthorizationStatus::Denied) => Permission::Denied,
-            Some(AuthorizationStatus::NotDetermined) => Permission::Undecided,
-            Some(AuthorizationStatus::Unknown) | None => Permission::Unknown,
-        };
-        let badge = match settings.map(|s| s.badge_enabled) {
-            Some(NotificationSettingStatus::Enabled) => "enabled",
-            Some(NotificationSettingStatus::Disabled) => "disabled",
-            Some(NotificationSettingStatus::NotSupported) => "not_supported",
-            Some(NotificationSettingStatus::Unknown) | None => "unknown",
-        };
+        if mac_usernotifications::check_bundle().is_err() {
+            return Permission::default();
+        }
+        let (send, received) = oneshot::channel();
+        let send = std::sync::Mutex::new(Some(send));
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getNotificationSettingsWithCompletionHandler(&block2::RcBlock::new(
+                move |settings: std::ptr::NonNull<UNNotificationSettings>| {
+                    // The framework owns these settings for the callback's lifetime.
+                    let settings = unsafe { settings.as_ref() };
+                    let status = match settings.authorizationStatus() {
+                        UNAuthorizationStatus::Authorized | UNAuthorizationStatus::Provisional => {
+                            Status::Allowed
+                        }
+                        UNAuthorizationStatus::Denied => Status::Denied,
+                        UNAuthorizationStatus::NotDetermined => Status::Undecided,
+                        _ => Status::Unknown,
+                    };
+                    let item = |setting| match setting {
+                        UNNotificationSetting::Enabled => Some(true),
+                        UNNotificationSetting::Disabled => Some(false),
+                        _ => None,
+                    };
+                    let banner = item(settings.alertSetting()).and_then(|enabled| {
+                        if !enabled {
+                            return Some(false);
+                        }
+                        match settings.alertStyle() {
+                            UNAlertStyle::None => Some(false),
+                            UNAlertStyle::Banner | UNAlertStyle::Alert => Some(true),
+                            _ => None,
+                        }
+                    });
+                    let badge = settings.badgeSetting();
+                    if let Some(send) = send.lock().unwrap().take() {
+                        let _ = send.send((
+                            Permission {
+                                status,
+                                items: [banner, item(settings.soundSetting()), item(badge)],
+                            },
+                            Some(badge),
+                        ));
+                    }
+                },
+            ));
+        let (permission, badge) = received.await.unwrap_or_default();
         record(
             DiagnosticEvent::new(
                 DiagnosticLevel::Info,
@@ -203,14 +278,22 @@ mod platform {
             )
             .field(DiagnosticField::token(
                 "authorization",
-                match permission {
-                    Permission::Allowed => "authorized",
-                    Permission::Denied => "denied",
-                    Permission::Undecided => "not_determined",
-                    Permission::Unknown => "unavailable",
+                match permission.status {
+                    Status::Allowed => "authorized",
+                    Status::Denied => "denied",
+                    Status::Undecided => "not_determined",
+                    Status::Unknown => "unavailable",
                 },
             ))
-            .field(DiagnosticField::token("badge_setting", badge)),
+            .field(DiagnosticField::token(
+                "badge_setting",
+                match badge {
+                    Some(UNNotificationSetting::Enabled) => "enabled",
+                    Some(UNNotificationSetting::Disabled) => "disabled",
+                    Some(UNNotificationSetting::NotSupported) => "not_supported",
+                    _ => "unknown",
+                },
+            )),
         );
         permission
     }
@@ -299,9 +382,13 @@ mod platform {
     }
 
     pub async fn permission() -> super::Permission {
-        super::Permission::Unknown
+        super::Permission::default()
     }
 
+    pub fn load_suppression() -> u8 {
+        0
+    }
+    pub fn save_suppression(_: u8) {}
     pub fn open_system_settings() {}
 
     /// No sound is played here; Core is told so.
