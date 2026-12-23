@@ -92,7 +92,7 @@ async fn the_extension_goes_to_the_downloads_and_says_whether_it_opened() {
     assert_eq!(
         create(folder.path().join("missing"), false).await,
         ExtensionOutcome::Saved {
-            path: there(&folder.path().join("data/mcp"))
+            path: there(&folder.path().join("data").join("mcp"))
         }
     );
 }
