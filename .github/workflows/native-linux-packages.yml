@@ -1,0 +1,81 @@
+name: Rehearse native Linux packages
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/native-linux-packages.yml
+      - .cargo/config.toml
+      - .gitmodules
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - crates/**
+      - spikes/gpui-client/**
+      - vendor/matrix-rust-sdk
+      - apps/desktop/package.json
+      - apps/desktop/src/i18n/**
+      - apps/desktop/src-tauri/icons/**
+      - apps/desktop/src-tauri/packaging/package-managed
+      - scripts/check-sdk-submodule.mjs
+      - scripts/native-release.mjs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    # Keep the baseline of the shipped Tauri packages.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      KACHE_EXPLAIN_MISS: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Check SDK and native version
+        id: native
+        run: |
+          node scripts/check-sdk-submodule.mjs
+          node scripts/native-release.mjs version --github-output
+      - name: Install build and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig-dev \
+            libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
+            libzstd-dev pkg-config desktop-file-utils dpkg-dev fakeroot squashfs-tools
+      - name: Build official client
+        working-directory: spikes/gpui-client
+        run: cargo build --release --locked -p koushi-gpui-client --features official
+      - name: Build assistant programs
+        run: cargo build --release --locked -p koushi-mcp --bins
+      - name: Package and verify Linux archives
+        run: |
+          curl -fsSL --retry 3 -o runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          spikes/gpui-client/scripts/release-linux.sh target/release runtime-x86_64 release-assets
+      - name: Build and verify the pacman package with Arch base-devel
+        env:
+          VERSION: ${{ steps.native.outputs.version }}
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PWD/spikes/gpui-client/scripts:/scripts:ro" \
+            -v "$PWD/release-assets:/assets" \
+            archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36 \
+            /scripts/package-pacman.sh "$VERSION" /assets
+          cd release-assets && sha256sum --check ./*.sha256
+      - name: Check replacement and rollback of the shipped package
+        run: |
+          curl -fsSL --retry 3 -o stable.deb \
+            https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.5/Koushi-linux-x64.deb
+          fakeroot spikes/gpui-client/scripts/check-linux-replacement.sh \
+            stable.deb release-assets/Koushi-linux-x64.deb
+      - name: Save rehearsal packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-linux-x64-rehearsal
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7

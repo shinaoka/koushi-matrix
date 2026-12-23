@@ -326,6 +326,48 @@ client leaves that feed alone; its clients still read `latest.json`.
 with a throwaway updater key and without Apple. Do not open its result on a
 computer whose Koushi data is in use.
 
+## Native client Linux packaging rehearsal (#2660)
+
+[Rehearse native Linux packages](../../.github/workflows/native-linux-packages.yml)
+runs on PRs that change packaging or build inputs for the client and its
+helpers. It also supports manual dispatch. It builds the official client and
+both helpers on Ubuntu 22.04, the existing Tauri Linux release baseline.
+The regular [native client CI](../../.github/workflows/native-client.yml)
+uses Ubuntu 24.04.
+
+The rehearsal saves unsigned x64 AppImage, deb and pacman packages with their
+SHA-256 files as a seven-day workflow artifact. The AppImage uses the host's desktop libraries.
+Neither the release nor the updater feed changes.
+
+The pacman build uses Arch Linux makepkg offline. It produces
+`Koushi-linux-x64-pacman.tar.gz`, the matching `Koushi-linux-x64.PKGBUILD` and
+`Koushi-linux-x64.SRCINFO`, and a ready-to-install
+`koushi-matrix-bin-*.pkg.tar.zst`. The recipe pins the archive by SHA-512.
+Only the pacman package includes the package-managed marker. Its prerelease
+version (for example `0.43.0beta.2-1`) sorts before the final version.
+
+To build just the GPUI pacman package on Arch Linux, run the following
+from the repository root with a new output directory. This path uses
+`base-devel` and the native build dependencies. It needs neither Debian
+tools nor an AppImage runtime. The existing Tauri scripts are unchanged.
+
+```bash
+(cd spikes/gpui-client && KACHE_EXPLAIN_MISS=1 cargo build --release --locked -p koushi-gpui-client --features official)
+KACHE_EXPLAIN_MISS=1 cargo build --release --locked -p koushi-mcp --bins
+spikes/gpui-client/scripts/release-linux.sh --pacman-only "${CARGO_TARGET_DIR:-target}/release" pacman-assets
+```
+
+The job extracts all three packages and checks their contents. In a disposable
+dpkg root it unpacks the released 0.42.5 deb, replaces it with the native deb,
+then restores 0.42.5, comparing the installed files at each step. This checks
+file replacement only. It does not configure dependencies or start either
+client. Never run the official build against a profile in use.
+
+Before publishing, follow [#2660](https://github.com/shinaoka/koushi-matrix/issues/2660)
+for client exclusion, synthetic account takeover and rollback, installation
+and startup, browser sign-in, notifications and maintainer approval. Linux
+updates remain manual.
+
 ## Failure recovery
 
 Inspect the failed jobs first:
