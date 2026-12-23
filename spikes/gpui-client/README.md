@@ -84,7 +84,8 @@ macOS shows notification banners only for an application bundle:
   space's local name or icon is shown whole on its tile.
 - Timeline: bounded window over long rooms, formatted text, code, maths,
   images, files, reactions, quotes, edits, deletion, pins, threads, retry, a
-  jump to a date. PDFs show their first page and open in a viewer (`hayro`).
+  jump to a date. Audio plays in the timeline, and video attachments have an
+  inline Play button. PDFs show their first page and open in a viewer (`hayro`).
 - Composer: rich text and Markdown, IME-safe Enter, drafts through Core,
   mentions, emoji, stickers, GIFs, captions, scheduled messages.
 - Notifications, sounds and the Dock badge, all counted by Core with the same
@@ -99,8 +100,6 @@ macOS shows notification banners only for an application bundle:
 
 ## Limits
 
-- Audio and video open in another application; the shipping client plays them
-  in the timeline.
 - PDFs are drawn in the client's own process, on a thread with limits on time,
   size and pixels but none on memory.
 - The browser can only return to a bundled application
