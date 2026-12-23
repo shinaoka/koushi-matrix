@@ -219,7 +219,7 @@ pub use search::{
     MatrixPersistedEventPage, MatrixResolvedMessage, MatrixSearchCandidate, MatrixSearchCursor,
     MatrixSearchError, MatrixSearchIndexKey, MatrixSearchIndexStoreConfig, MatrixSearchScope,
     cached_invalid_replacement_ids, cached_redacted_event_ids, index_room_events_now,
-    persisted_room_event_page, resolve_cached_message, search_message_candidates,
+    merge_room_index, persisted_room_event_page, resolve_cached_message, search_message_candidates,
     search_message_candidates_blocking, search_message_candidates_scoped,
 };
 

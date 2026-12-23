@@ -10,9 +10,12 @@ use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
     drafts::{MAX_LOCAL_UPLOAD_FILE_BYTES, MAX_LOCAL_UPLOAD_FILES, MAX_LOCAL_UPLOAD_TOTAL_BYTES},
     protocol::{AccountKey, TimelineKey},
-    state::{AppState, StagedUploadItem},
+    state::{AppState, MentionCandidatesState, StagedUploadItem},
 };
-use koushi_gpui_client::{composer::Composer, store::Store};
+use koushi_gpui_client::{
+    composer::{Composer, field},
+    store::Store,
+};
 
 struct Scratch(PathBuf);
 
@@ -208,6 +211,10 @@ const ROOM: &str = "!room:example.invalid";
 
 /// The window's state with these files staged in the open room.
 fn staged(files: &[(&str, bool)]) -> BridgeMsg {
+    BridgeMsg::State(staged_state(files))
+}
+
+fn staged_state(files: &[(&str, bool)]) -> std::sync::Arc<AppState> {
     let mut state = AppState::default();
     state.timeline.room_id = Some(ROOM.into());
     state.timeline.staged_uploads = files
@@ -238,7 +245,29 @@ fn staged(files: &[(&str, bool)]) -> BridgeMsg {
             .unwrap()
         })
         .collect();
-    BridgeMsg::State(std::sync::Arc::new(state))
+    std::sync::Arc::new(state)
+}
+
+/// What Core offers for `@` in the open room.
+fn candidates() -> MentionCandidatesState {
+    serde_json::from_value(serde_json::json!({"targets": [{
+        "room_id": ROOM,
+        "generation": 1,
+        "request_id": 1,
+        "query": "mem",
+        "surface": "main",
+        "completeness": "complete",
+        "candidates": [{
+            "user_id": "@member1:example.invalid",
+            "display_label": "Member 1",
+            "original_display_label": null,
+            "avatar": null,
+            "membership": "joined",
+        }],
+        "room_mention_allowed": "denied",
+        "failure_kind": null,
+    }]}))
+    .unwrap()
 }
 
 fn settle(vcx: &mut VisualTestContext) {
@@ -295,8 +324,50 @@ fn staged_files_open_a_dialog_that_fills_the_window(cx: &mut TestAppContext) {
     // Letters go to the caption; the message under the dialog keeps its text.
     vcx.simulate_input("a caption");
     settle(vcx);
+    let caption = vcx.update(|window, cx| field::focused(window, cx).expect("a caption"));
+    let written = |vcx: &mut VisualTestContext| caption.read_with(vcx, |c, cx| c.document(cx));
+    assert_eq!(written(vcx).plain_body(), "a caption");
+
+    // It completes names and emoji as the message does, and Enter chooses.
+    let mut state = (*staged_state(&[("photo.png", true)])).clone();
+    state.mention_candidates = candidates();
+    tx.unbounded_send(BridgeMsg::State(std::sync::Arc::new(state)))
+        .unwrap();
+    vcx.simulate_input(" :tada");
+    settle(vcx);
+    let list = vcx.update(|window, _| window.find("mention-list").bounds());
+    assert!(list.top() >= gpui_kit::px(0.) && list.bottom() <= window_size.height);
+    vcx.update(|window, cx| window.press("enter", cx));
+    vcx.simulate_input(" @mem");
+    settle(vcx);
+    // A click chooses as well.
+    let list = vcx.update(|window, _| window.find("mention-list").bounds());
+    vcx.simulate_click(list.center(), Default::default());
+    settle(vcx);
+    assert!(!shown(vcx, "mention-list") && open(vcx));
+    assert_eq!(
+        written(vcx).mention_intent().user_ids(),
+        vec!["@member1:example.invalid".to_owned()]
+    );
+    assert!(written(vcx).plain_body().starts_with("a caption 🎉"));
+
+    // Its preview is its own too; Escape leaves that, not the dialog.
+    caption.update_in(vcx, |c, window, cx| c.toggle_preview(window, cx));
+    settle(vcx);
+    vcx.update(|window, cx| window.press("escape", cx));
+    settle(vcx);
+    assert!(open(vcx) && !caption.read_with(vcx, |c, _| c.previewing()));
     let draft = |vcx: &mut VisualTestContext| {
-        vcx.update(|_, cx| composer.read(cx).input_state().read(cx).value().to_string())
+        vcx.update(|_, cx| {
+            composer
+                .read(cx)
+                .field()
+                .read(cx)
+                .input()
+                .read(cx)
+                .value()
+                .to_string()
+        })
     };
     assert_eq!(draft(vcx), "a draft");
 

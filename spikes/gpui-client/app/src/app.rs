@@ -568,7 +568,7 @@ impl KoushiApp {
         }
         for (pane, text) in [&self.room, &self.thread].into_iter().zip(&texts) {
             if let Some(pane) = pane {
-                let input = pane.composer.read(cx).input_state().clone();
+                let input = pane.composer.read(cx).field().read(cx).input().clone();
                 input.update(cx, |input, cx| {
                     input.set_placeholder(text.clone(), window, cx)
                 });
@@ -862,14 +862,6 @@ impl KoushiApp {
         self.room.as_ref().or(self.thread.as_ref())
     }
 
-    fn focused_composer(&self, window: &Window, cx: &App) -> Option<Entity<Composer>> {
-        [&self.room, &self.thread]
-            .into_iter()
-            .flatten()
-            .find(|pane| pane.composer.read(cx).input_focused(window, cx))
-            .map(|pane| pane.composer.clone())
-    }
-
     /// Keys that no widget owns: an Escape that closes the thread, and a
     /// character typed with nothing to receive it. True when handled.
     fn on_keystroke(
@@ -1008,13 +1000,15 @@ impl KoushiApp {
                 | Command::CloseWindow
         );
         let ready = self.usable(cx);
-        // A caption in the upload dialog is written with the same marks.
-        if let Some(format) = format_of(command) {
-            for pane in [&self.room, &self.thread].into_iter().flatten() {
-                let composer = pane.composer.clone();
-                if composer.update(cx, |c, cx| c.format_caption(format, window, cx)) {
-                    return;
-                }
+        // Formatting goes to the field being written in, also in a dialog.
+        if let Some(field) = crate::composer::field::focused(window, cx) {
+            if let Some(format) = format_of(command) {
+                field.update(cx, |field, cx| field.format(format, window, cx));
+                return;
+            }
+            if matches!(command, Command::TogglePreview) {
+                field.update(cx, |field, cx| field.toggle_preview(window, cx));
+                return;
             }
         }
         if !app_level && (!ready || self.dialog_open(window, cx) || self.composing(cx)) {
@@ -1130,8 +1124,10 @@ impl KoushiApp {
             Command::TogglePreview => {
                 if let Some(pane) = self.active_pane(window, cx) {
                     pane.composer
+                        .read(cx)
+                        .field()
                         .clone()
-                        .update(cx, |c, cx| c.toggle_preview(window, cx));
+                        .update(cx, |field, cx| field.toggle_preview(window, cx));
                 }
             }
             Command::NextLandmark => self.move_landmark(1, window, cx),
@@ -1141,11 +1137,7 @@ impl KoushiApp {
             | Command::FormatLink
             | Command::FormatCode
             | Command::FormatQuote => {
-                if let Some(format) = format_of(command)
-                    && let Some(composer) = self.focused_composer(window, cx)
-                {
-                    composer.update(cx, |c, cx| c.format(format, window, cx));
-                }
+                // Nothing is being written.
             }
         }
     }

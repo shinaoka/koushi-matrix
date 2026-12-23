@@ -101,3 +101,80 @@ async fn find_arrival(session: &MatrixClientSession, room_id: &matrix_sdk::ruma:
     .iter()
     .any(|hit| hit.event_id == "$arrival")
 }
+
+/// #2645: commits merge rarely while a room is indexed, so the end of its
+/// history has to leave the single segment that a global search opens fastest.
+/// A catch-up adds a few events and does not rewrite the room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_end_of_a_rooms_history_merges_its_index() {
+    let server = MatrixMockServer::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        directory.path().to_owned(),
+        "synthetic-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|b| b.search_index_store(store))
+        .build()
+        .await;
+    let room_id = room_id!("!segments:example.invalid");
+    let session = session_for(&client, &server);
+    let events = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let segments = || {
+        std::fs::read_dir(directory.path().join(room_id.as_str()))
+            .into_iter()
+            .flatten()
+            .filter(|file| {
+                file.as_ref()
+                    .is_ok_and(|file| file.path().extension().is_some_and(|kind| kind == "term"))
+            })
+            .count()
+    };
+    let arrivals = [event_id!("$one"), event_id!("$two"), event_id!("$three")];
+    for (index, id) in arrivals.into_iter().enumerate() {
+        server
+            .mock_sync()
+            .ok_and_run(&client, |builder| {
+                builder.add_joined_room(
+                    JoinedRoomBuilder::new(room_id)
+                        .add_timeline_event(events.text_msg("arrival").event_id(id)),
+                );
+            })
+            .await;
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while segments() != index + 1 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the SDK should index each arrival in a segment of its own");
+    }
+
+    let settings = SearchCrawlerSettings::default();
+    let catch_up = HistoryCrawlCheckpoint::catch_up(
+        room_id.to_string(),
+        settings.clone(),
+        1,
+        "$one".to_owned(),
+        0,
+        0,
+    );
+    let history = HistoryCrawlCheckpoint::new(room_id.to_string(), settings, 1, true);
+    for (checkpoint, left) in [(catch_up, 3), (history, 1)] {
+        let (.., completed) = drain_crawl_pages(
+            session.clone(),
+            AccountWorkScheduler::default(),
+            checkpoint,
+            4,
+        )
+        .await;
+        assert!(completed);
+        assert_eq!(segments(), left);
+    }
+}

@@ -3,7 +3,7 @@
 //! that sends the files. The message draft underneath stays untouched.
 
 use super::*;
-use gpui_kit::component::{dialog::DialogId, WindowExt as _, scroll::ScrollableElement as _};
+use gpui_kit::component::{WindowExt as _, dialog::DialogId, scroll::ScrollableElement as _};
 
 /// Clear of the window's own title bar with its buttons.
 const TOP: f32 = 48.;
@@ -118,26 +118,8 @@ impl Composer {
     fn focus_first_caption(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = self.staged_items(cx).into_iter().next();
         if let Some(view) = first.and_then(|item| self.staged.get(&item.staged_id)) {
-            view.caption.update(cx, |input, cx| input.focus(window, cx));
+            view.caption.update(cx, |field, cx| field.focus(window, cx));
         }
-    }
-
-    /// Formats the caption the keyboard is in, if it is in one.
-    pub fn format_caption(
-        &mut self,
-        format: Format,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let focused = self
-            .staged
-            .values()
-            .map(|view| view.caption.clone())
-            .find(|caption| caption.focus_handle(cx).is_focused(window));
-        if let Some(caption) = &focused {
-            self.format_in(caption, format, window, cx);
-        }
-        focused.is_some()
     }
 
     fn dismiss_uploads(&mut self, cx: &mut Context<Self>) {
@@ -324,7 +306,7 @@ impl Composer {
             .children(picture)
             .children(self.upload_status(index, item, cx))
             .children(self.compression_choice_row(index, item, cx))
-            .children(self.caption_editor(index, &id, cx))
+            .children(self.staged.get(&id).map(|view| view.caption.clone()))
             .into_any_element()
     }
 
@@ -641,64 +623,5 @@ impl Composer {
                     }))
             }))
             .into_any_element()
-    }
-
-    /// The caption is written like a message: marks, math, emoji.
-    fn caption_editor(
-        &self,
-        index: usize,
-        staged_id: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let caption = self.staged.get(staged_id)?.caption.clone();
-        let weak = cx.weak_entity();
-        let theme = cx.theme().clone();
-        Some(
-            v_flex()
-                .id(("caption", index))
-                .w_full()
-                .flex_none()
-                .border_1()
-                .border_color(theme.border)
-                .rounded(px(8.))
-                .bg(theme.background)
-                .overflow_hidden()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_h(px(34.))
-                        .px_2()
-                        .gap_1()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .text_color(theme.muted_foreground)
-                        .children(self.format_buttons(index + 1, &caption, false, cx))
-                        .child(self.math_chip(("caption-math", index), cx)),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_end()
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Textarea::new(&caption)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .on_paste(move |item, _, cx| {
-                                        weak.update(cx, |this, cx| this.paste(item, cx))
-                                            .unwrap_or(false)
-                                    }),
-                            ),
-                        )
-                        .child(div().flex_none().p_1().child(self.emoji_button(
-                            index + 1,
-                            &caption,
-                            false,
-                            cx,
-                        ))),
-                )
-                .into_any_element(),
-        )
     }
 }

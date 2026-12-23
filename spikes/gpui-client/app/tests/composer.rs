@@ -13,6 +13,13 @@ use koushi_gpui_client::{
     store::Store,
 };
 
+fn field(
+    composer: &Entity<Composer>,
+    cx: &gpui_kit::App,
+) -> Entity<koushi_gpui_client::composer::field::MessageField> {
+    composer.read(cx).field().clone()
+}
+
 fn open(cx: &mut TestAppContext) -> (Entity<Composer>, &mut VisualTestContext) {
     open_with(cx, |_| {})
 }
@@ -53,7 +60,7 @@ fn input<'a>(
     window: &'a mut gpui_kit::Window,
     cx: &gpui_kit::App,
 ) -> TestInput<'a> {
-    let textarea = composer.read(cx).input_state().clone();
+    let textarea = composer.read(cx).field().read(cx).input().clone();
     let bounds = window.find(("input", textarea.entity_id())).bounds();
     TestInput::new(gpui_kit::ElementInputHandler::new(bounds, textarea), window)
 }
@@ -104,11 +111,13 @@ fn select_all(vcx: &mut VisualTestContext) {
 fn mentions_in_document(composer: &Entity<Composer>, vcx: &mut VisualTestContext) -> usize {
     use koushi_gpui_bridge::state::ComposerInline;
     composer.read_with(vcx, |c, cx| {
-        koushi_gpui_client::composer::document::to_document(&c.input_state().read(cx).content())
-            .inlines
-            .iter()
-            .filter(|inline| matches!(inline, ComposerInline::Mention { .. }))
-            .count()
+        koushi_gpui_client::composer::document::to_document(
+            &c.field().read(cx).input().read(cx).content(),
+        )
+        .inlines
+        .iter()
+        .filter(|inline| matches!(inline, ComposerInline::Mention { .. }))
+        .count()
     })
 }
 
@@ -118,7 +127,7 @@ fn a_format_command_is_one_undo_step(cx: &mut TestAppContext) {
     vcx.update(|window, cx| input(&composer, window, cx).commit_text("hello", cx));
     select_all(vcx);
     vcx.update(|window, cx| {
-        composer.update(cx, |c, cx| c.format(Format::Bold, window, cx));
+        field(&composer, cx).update(cx, |c, cx| c.format(Format::Bold, window, cx));
     });
     assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "**hello**");
     // Bold puts two marks round the text; one undo takes both away.
@@ -140,7 +149,10 @@ fn formatting_across_a_mention_keeps_the_mention(cx: &mut TestAppContext) {
         .expect("a token inside the text");
     vcx.update(|window, cx| {
         composer.update(cx, |c, cx| {
-            c.input_state()
+            c.field()
+                .read(cx)
+                .input()
+                .clone()
                 .update(cx, |input, cx| input.set_value(content, window, cx));
         });
     });
@@ -149,7 +161,7 @@ fn formatting_across_a_mention_keeps_the_mention(cx: &mut TestAppContext) {
     // The whole line, token included.
     select_all(vcx);
     vcx.update(|window, cx| {
-        composer.update(cx, |c, cx| c.format(Format::Bold, window, cx));
+        field(&composer, cx).update(cx, |c, cx| c.format(Format::Bold, window, cx));
     });
     assert_eq!(
         composer.read_with(vcx, |c, cx| c.text(cx)),
@@ -164,9 +176,14 @@ fn formatting_across_a_mention_keeps_the_mention(cx: &mut TestAppContext) {
     // Only the token.
     vcx.update(|window, cx| {
         composer.update(cx, |c, cx| {
-            c.input_state()
+            c.field()
+                .read(cx)
+                .input()
+                .clone()
                 .update(cx, |input, cx| input.set_selected_range(5..9, cx));
-            c.format(Format::Italic, window, cx);
+            c.field()
+                .clone()
+                .update(cx, |c, cx| c.format(Format::Italic, window, cx));
         });
     });
     assert_eq!(
@@ -211,7 +228,9 @@ fn the_list_button_marks_every_selected_line_once(cx: &mut TestAppContext) {
     let (composer, vcx) = open(cx);
     vcx.update(|window, cx| input(&composer, window, cx).commit_text("a\n- b\nc", cx));
     select_all(vcx);
-    vcx.update(|window, cx| composer.update(cx, |c, cx| c.format(Format::List, window, cx)));
+    vcx.update(|window, cx| {
+        field(&composer, cx).update(cx, |c, cx| c.format(Format::List, window, cx))
+    });
     assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "- a\n- b\n- c");
 }
 
@@ -219,10 +238,10 @@ fn the_list_button_marks_every_selected_line_once(cx: &mut TestAppContext) {
 fn escape_leaves_the_preview_and_keeps_the_text(cx: &mut TestAppContext) {
     let (composer, vcx) = open(cx);
     vcx.update(|window, cx| input(&composer, window, cx).commit_text("**hi**", cx));
-    vcx.update(|window, cx| composer.update(cx, |c, cx| c.toggle_preview(window, cx)));
-    assert!(composer.read_with(vcx, |c, _| c.previewing()));
+    vcx.update(|window, cx| field(&composer, cx).update(cx, |c, cx| c.toggle_preview(window, cx)));
+    assert!(composer.read_with(vcx, |c, cx| c.field().read(cx).previewing()));
     vcx.update(|window, cx| window.press("escape", cx));
-    assert!(!composer.read_with(vcx, |c, _| c.previewing()));
+    assert!(!composer.read_with(vcx, |c, cx| c.field().read(cx).previewing()));
     assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "**hi**");
 }
 
@@ -248,7 +267,7 @@ fn a_custom_emoji_of_a_pack_shows_as_a_chip(cx: &mut TestAppContext) {
     vcx.update(|window, cx| input(&composer, window, cx).commit_text("hi :party: and :nope:", cx));
     settle(vcx);
     assert_eq!(
-        composer.read_with(vcx, |c, cx| c.resolved_emoji_codes(cx)),
+        composer.read_with(vcx, |c, cx| c.field().read(cx).resolved_emoji_codes(cx)),
         vec!["party".to_owned()]
     );
     vcx.update(|window, _| {
@@ -269,7 +288,7 @@ fn a_custom_emoji_is_completed_and_the_packs_are_asked_for(cx: &mut TestAppConte
     });
     vcx.update(|window, cx| input(&composer, window, cx).commit_text(":par", cx));
     settle(vcx);
-    assert!(composer.read_with(vcx, |c, _| c.asked_image_packs()));
+    assert!(composer.read_with(vcx, |c, cx| c.field().read(cx).asked_image_packs()));
     vcx.update(|window, cx| window.press("enter", cx));
     assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), ":party:");
 }
@@ -279,7 +298,7 @@ fn a_colon_inside_a_word_opens_no_completion(cx: &mut TestAppContext) {
     let (composer, vcx) = open(cx);
     vcx.update(|window, cx| input(&composer, window, cx).commit_text("nobody:tada", cx));
     settle(vcx);
-    assert!(!composer.read_with(vcx, |c, _| c.asked_image_packs()));
+    assert!(!composer.read_with(vcx, |c, cx| c.field().read(cx).asked_image_packs()));
 }
 
 #[gpui_kit::test]
@@ -288,12 +307,12 @@ fn the_preview_draws_a_formula_and_leaving_keeps_the_draft(cx: &mut TestAppConte
     let draft = "energy $x^2$ here";
     vcx.update(|window, cx| input(&composer, window, cx).commit_text(draft, cx));
     vcx.update(|window, cx| {
-        composer.update(cx, |c, cx| c.toggle_preview(window, cx));
+        field(&composer, cx).update(cx, |c, cx| c.toggle_preview(window, cx));
     });
     settle(vcx);
-    assert!(composer.read_with(vcx, |c, _| c.previewing()));
+    assert!(composer.read_with(vcx, |c, cx| c.field().read(cx).previewing()));
     let html = composer
-        .read_with(vcx, |c, _| c.preview_html())
+        .read_with(vcx, |c, cx| c.field().read(cx).preview_html())
         .expect("formatted");
     assert!(html.contains("data-mx-maths"), "{html}");
     // The shared text function turns the formula into a picture.
@@ -304,7 +323,7 @@ fn the_preview_draws_a_formula_and_leaving_keeps_the_draft(cx: &mut TestAppConte
     });
     vcx.update(|window, cx| window.press("escape", cx));
     settle(vcx);
-    assert!(!composer.read_with(vcx, |c, _| c.previewing()));
+    assert!(!composer.read_with(vcx, |c, cx| c.field().read(cx).previewing()));
     assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), draft);
 }
 
@@ -314,7 +333,7 @@ fn dragging_a_selection_in_the_preview_keeps_it_open(cx: &mut TestAppContext) {
     let (composer, vcx) = open(cx);
     vcx.update(|window, cx| input(&composer, window, cx).commit_text("some words to select", cx));
     vcx.update(|window, cx| {
-        composer.update(cx, |c, cx| c.toggle_preview(window, cx));
+        field(&composer, cx).update(cx, |c, cx| c.toggle_preview(window, cx));
     });
     settle(vcx);
     let bounds = vcx.update(|window, _| window.find("composer-preview").bounds());
@@ -325,11 +344,11 @@ fn dragging_a_selection_in_the_preview_keeps_it_open(cx: &mut TestAppContext) {
     vcx.simulate_mouse_up(to, MouseButton::Left, Default::default());
     settle(vcx);
     assert!(
-        composer.read_with(vcx, |c, _| c.previewing()),
+        composer.read_with(vcx, |c, cx| c.field().read(cx).previewing()),
         "a drag selection must not leave the preview"
     );
     // A plain click, with no drag, leaves as the shipped pane does.
     vcx.simulate_click(from, Default::default());
     settle(vcx);
-    assert!(!composer.read_with(vcx, |c, _| c.previewing()));
+    assert!(!composer.read_with(vcx, |c, cx| c.field().read(cx).previewing()));
 }

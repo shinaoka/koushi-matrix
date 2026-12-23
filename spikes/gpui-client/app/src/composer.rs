@@ -2,6 +2,7 @@
 //! and edit modes, typing notices, and drafts kept by Core.
 
 pub mod document;
+pub mod field;
 pub mod poll;
 pub mod schedule;
 pub mod shortcode;
@@ -20,9 +21,8 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{InlineToken, InputContent, InputEvent, Textarea, TextareaState},
+        input::InputContent,
         menu::{DropdownMenu as _, PopupMenuItem},
-        popover::Popover,
         tooltip::Tooltip,
         v_flex,
     },
@@ -34,23 +34,21 @@ use koushi_gpui_bridge::{
         DraftLease, Drafts, MAX_LOCAL_UPLOAD_FILE_BYTES, MAX_LOCAL_UPLOAD_FILES,
         MAX_LOCAL_UPLOAD_TOTAL_BYTES, StageFailure, composer_target,
     },
-    protocol::{
-        AccountCommand, AppCommand, CoreCommand, ImagePacksRequest, RequestId, TimelineItem,
-        TimelineItemId, TimelineKey, TimelineKind, event::ComposerPreview,
-    },
+    protocol::{RequestId, TimelineItem, TimelineItemId, TimelineKey, TimelineKind},
     state::{
-        ComposerDocument, ComposerDraftRevision, ComposerSettings, ComposerTarget,
-        ImagePacksLoadState, MediaPreparationFailureKind, MentionSurface, MentionTarget,
-        RoomMentionPermission, SettingsPatch, SettingsPatchScope, StagedUploadFormatChoice,
-        StagedUploadItem, StagedUploadKind, StagedUploadOutputSelection, StagedUploadPreparation,
-        StagedUploadResizeChoice, ThreadPaneState, staged_uploads_are_sendable,
+        ComposerDocument, ComposerDraftRevision, ComposerTarget, MediaPreparationFailureKind,
+        MentionSurface, StagedUploadFormatChoice, StagedUploadItem, StagedUploadKind,
+        StagedUploadOutputSelection, StagedUploadPreparation, StagedUploadResizeChoice,
+        ThreadPaneState, staged_uploads_are_sendable,
     },
 };
 
 use gpui_kit::prelude::FluentBuilder as _;
 
+pub use field::Format;
+use field::{FieldEvent, FieldOptions, MessageField};
+
 use crate::{
-    emoji_picker::{PickedEmoji, emoji_picker},
     i18n::{t, tf, tn},
     store::{Store, StoreEvent},
 };
@@ -58,7 +56,6 @@ use crate::{
 const DRAFT_DEBOUNCE: Duration = Duration::from_millis(350);
 const TYPING_RESEND: Duration = Duration::from_secs(4);
 const TYPING_IDLE: Duration = Duration::from_secs(6);
-const MAX_SUGGESTIONS: usize = 6;
 /// The line above the input that shows typing and problems; it keeps its
 /// height when empty so nothing moves when it fills.
 const STATUS_HEIGHT: f32 = 20.;
@@ -78,25 +75,14 @@ pub enum ComposerEvent {
 /// the thread pane.
 pub struct DismissRequested;
 
-/// The inline and block marks of the formatting shortcuts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    Bold,
-    Italic,
-    Code,
-    Link,
-    Quote,
-    List,
-}
-
 /// What the composer keeps for one file Core has staged: the caption the user
 /// is typing and the thumbnail it decoded. Everything else is Core's state.
 struct StagedView {
-    caption: Entity<TextareaState>,
+    caption: Entity<MessageField>,
     thumb: Thumb,
     /// The picture is shown in its own size instead of fitted.
     actual_size: bool,
-    _enter: Subscription,
+    _events: Subscription,
 }
 
 enum Thumb {
@@ -106,24 +92,6 @@ enum Thumb {
     Ready(Arc<RenderImage>),
     /// The bytes are not a picture this app can draw.
     Failed,
-}
-
-enum SuggestionKind {
-    Mention(MentionTarget),
-    /// The text that replaces `:query`.
-    Emoji(String),
-}
-
-struct Suggestion {
-    kind: SuggestionKind,
-    label: SharedString,
-    detail: SharedString,
-}
-
-struct MentionState {
-    range: std::ops::Range<usize>,
-    query: String,
-    selected: usize,
 }
 
 /// A send whose text must come back if it fails.
@@ -137,7 +105,8 @@ pub struct Composer {
     store: Entity<Store>,
     key: TimelineKey,
     target: Option<ComposerTarget>,
-    input: Entity<TextareaState>,
+    /// Where the message is written.
+    field: Entity<MessageField>,
     mode: ComposerMode,
     /// The text that was in the input when an edit began.
     stashed: Option<InputContent>,
@@ -155,6 +124,8 @@ pub struct Composer {
     in_flight: Option<InFlight>,
     /// Per staged file, by Core's staged id.
     staged: HashMap<String, StagedView>,
+    /// Tells the captions of this composer apart.
+    caption_seq: usize,
     /// Ids and positions of files this composer asked Core to stage.
     staged_seq: u64,
     /// Staging calls that have not answered yet.
@@ -164,22 +135,16 @@ pub struct Composer {
     upload_dialog: Option<Entity<upload_dialog::UploadDialog>>,
     /// The user closed the dialog; Core has yet to let go of the files.
     upload_dismissed: bool,
-    /// The completion list under the caret: mentions, or `:shortcode` emoji
-    /// when `completing_emoji`.
-    mention: Option<MentionState>,
-    completing_emoji: bool,
-    /// The draft as the timeline will draw it, while the preview is shown.
-    preview: Option<ComposerPreview>,
-    /// Whether Core rendered `preview` with math on; a change re-renders it.
-    preview_math: bool,
-    /// Keys (Escape) reach the preview through this.
-    preview_focus: FocusHandle,
-    mention_asked: Option<String>,
-    /// The room's image packs were asked of Core for the `:shortcode` list.
-    packs_asked: bool,
     submit_attempts: usize,
     _subscriptions: Vec<Subscription>,
-    _keys: Subscription,
+}
+
+/// Whose names `@` offers in the message of `key`, and in its captions.
+fn surface_of(key: &TimelineKey) -> MentionSurface {
+    match key.kind {
+        TimelineKind::Thread { .. } => MentionSurface::Thread,
+        _ => MentionSurface::Main,
+    }
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -201,30 +166,27 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(3, 10)
-                .submit_on_enter(true)
-                .placeholder(placeholder)
+        let field = cx.new(|cx| {
+            MessageField::new(
+                store.clone(),
+                FieldOptions {
+                    index: 0,
+                    room_id: key.room_id().to_owned(),
+                    surface: surface_of(&key),
+                    placeholder,
+                    rows: (3, 10),
+                    files: true,
+                    report_keys: true,
+                },
+                window,
+                cx,
+            )
         });
-        let input_sub = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
-            match event {
-                // Enter that confirms an IME candidate must never send.
-                InputEvent::PressEnter { shift: false, .. }
-                    if !input.update(cx, |input, _| input.is_composing()) =>
-                {
-                    this.submit(window, cx);
-                }
-                InputEvent::Change => this.changed(cx),
-                _ => {}
-            }
-        });
+        let field_sub = cx.subscribe_in(&field, window, Self::on_field);
+        let field_drawn = cx.observe(&field, |_, _, cx| cx.notify());
         let store_sub = cx.observe_in(&store, window, |this, _, window, cx| {
             this.hydrate(window, cx);
             this.sync_staged(window, cx);
-            if this.preview.is_some() && this.preview_math != this.math_on(cx) {
-                this.render_preview(cx);
-            }
             cx.notify();
         });
         let failed_sub = cx.subscribe_in(&store, window, |this, _, event, window, cx| {
@@ -237,21 +199,12 @@ impl Composer {
                 this.restore_failed(window, cx);
             }
         });
-        let weak = cx.weak_entity();
-        let keys = cx.intercept_keystrokes(move |event, window, cx| {
-            let handled = weak
-                .update(cx, |this, cx| this.intercept(&event.keystroke, window, cx))
-                .unwrap_or(false);
-            if handled {
-                cx.stop_propagation();
-            }
-        });
         let drafts = store.read(cx).bridge().drafts();
         let mut this = Self {
             target: composer_target(&key),
             store,
             key,
-            input,
+            field,
             mode: ComposerMode::Message,
             stashed: None,
             drafts,
@@ -266,21 +219,14 @@ impl Composer {
             notice: None,
             in_flight: None,
             staged: HashMap::new(),
+            caption_seq: 0,
             staged_seq: 0,
             staging_pending: 0,
             sending_staged: false,
             upload_dialog: None,
             upload_dismissed: false,
-            mention: None,
-            completing_emoji: false,
-            preview: None,
-            preview_math: false,
-            preview_focus: cx.focus_handle(),
-            mention_asked: None,
-            packs_asked: false,
             submit_attempts: 0,
-            _subscriptions: vec![input_sub, store_sub, failed_sub],
-            _keys: keys,
+            _subscriptions: vec![field_sub, field_drawn, store_sub, failed_sub],
         };
         this.hydrate(window, cx);
         this.sync_staged(window, cx);
@@ -288,7 +234,7 @@ impl Composer {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.field.update(cx, |field, cx| field.focus(window, cx));
     }
 
     /// How many times Enter asked to send, whether or not anything was sent.
@@ -298,21 +244,19 @@ impl Composer {
 
     /// Whether the text input holds the keyboard focus.
     pub fn input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.input.focus_handle(cx).is_focused(window)
+        self.field.read(cx).is_focused(window, cx)
     }
 
     /// Whether an IME composition is open: its keys belong to the IME.
     pub fn is_composing(&self, cx: &App) -> bool {
-        self.input.read(cx).is_composing()
+        self.field.read(cx).is_composing(cx)
     }
 
     /// Types text as if the user had, for a character that arrived before the
     /// input had the focus.
     pub fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus(window, cx);
-        self.input
-            .update(cx, |input, cx| input.insert(text.to_owned(), window, cx));
-        self.changed(cx);
+        self.field
+            .update(cx, |field, cx| field.insert(text.to_owned(), window, cx));
     }
 
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -331,17 +275,18 @@ impl Composer {
         self.notice.clone()
     }
 
-    pub fn input_state(&self) -> &Entity<TextareaState> {
-        &self.input
+    /// Where the message is written.
+    pub fn field(&self) -> &Entity<MessageField> {
+        &self.field
     }
 
     pub fn text(&self, cx: &App) -> String {
-        self.input.read(cx).value().to_string()
+        self.field.read(cx).text(cx)
     }
 
     pub fn reply_to(&mut self, item: TimelineItem, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_edit(window, cx);
-        self.mode = ComposerMode::Reply(item);
+        self.set_mode(ComposerMode::Reply(item), cx);
         self.focus(window, cx);
         cx.notify();
     }
@@ -351,25 +296,21 @@ impl Composer {
             return;
         };
         if self.stashed.is_none() {
-            self.stashed = Some(self.input.read(cx).content());
+            self.stashed = Some(self.field.read(cx).content(cx));
         }
         let content = match &item.actions.editable_document {
             Some(document) => document::to_content(document),
             None => InputContent::new(item.body.clone().unwrap_or_default()),
         };
-        self.mode = ComposerMode::Edit(item);
+        self.set_mode(ComposerMode::Edit(item), cx);
         self.set_content(content, window, cx);
-        self.mention = None;
         self.focus(window, cx);
         cx.notify();
     }
 
     fn set_content(&mut self, content: InputContent, window: &mut Window, cx: &mut Context<Self>) {
-        let end = content.text().len();
-        self.input.update(cx, |input, cx| {
-            input.set_value(content, window, cx);
-            input.set_selected_range(end..end, cx);
-        });
+        self.field
+            .update(cx, |field, cx| field.set_content(content, window, cx));
     }
 
     /// Puts back what the input held before an edit began.
@@ -377,13 +318,13 @@ impl Composer {
         if matches!(self.mode, ComposerMode::Edit(_)) {
             let content = self.stashed.take().unwrap_or_else(|| InputContent::new(""));
             self.set_content(content, window, cx);
-            self.mode = ComposerMode::Message;
+            self.set_mode(ComposerMode::Message, cx);
         }
     }
 
     fn cancel_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_edit(window, cx);
-        self.mode = ComposerMode::Message;
+        self.set_mode(ComposerMode::Message, cx);
         cx.notify();
     }
 
@@ -391,11 +332,34 @@ impl Composer {
         matches!(self.mode, ComposerMode::Edit(_))
     }
 
-    fn surface(&self) -> MentionSurface {
-        match (&self.mode, &self.key.kind) {
-            (ComposerMode::Edit(_), _) => MentionSurface::Edit,
-            (_, TimelineKind::Thread { .. }) => MentionSurface::Thread,
-            _ => MentionSurface::Main,
+    /// Changes what sending does, and returns what it did before.
+    fn set_mode(&mut self, mode: ComposerMode, cx: &mut Context<Self>) -> ComposerMode {
+        let surface = match mode {
+            ComposerMode::Edit(_) => MentionSurface::Edit,
+            _ => surface_of(&self.key),
+        };
+        self.field.update(cx, |field, _| field.set_surface(surface));
+        std::mem::replace(&mut self.mode, mode)
+    }
+
+    fn on_field(
+        &mut self,
+        _: &Entity<MessageField>,
+        event: &FieldEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FieldEvent::Changed => self.changed(cx),
+            FieldEvent::Submit => self.submit(window, cx),
+            FieldEvent::Files { paths, temporary } => self.add_paths(paths.clone(), *temporary, cx),
+            FieldEvent::Escape if self.mode_is_active() => self.cancel_mode(window, cx),
+            FieldEvent::Escape => cx.emit(DismissRequested),
+            FieldEvent::Up => {
+                if !self.mode_is_active() && self.staged_items(cx).is_empty() {
+                    cx.emit(ComposerEvent::EditLast);
+                }
+            }
         }
     }
 
@@ -459,8 +423,7 @@ impl Composer {
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.touched = true;
         self.notice = None;
-        let content = self.input.read(cx).content();
-        let document = document::to_document(&content);
+        let document = self.field.read(cx).document(cx);
         if !self.editing() {
             self.unsaved = Some(document.clone());
             self.flush_task = Some(cx.spawn(async move |this, cx| {
@@ -469,7 +432,6 @@ impl Composer {
             }));
             self.update_typing(!document.is_empty(), cx);
         }
-        self.update_mention(&content, cx);
         cx.notify();
     }
 
@@ -521,434 +483,6 @@ impl Composer {
         }
     }
 
-    fn update_mention(&mut self, content: &InputContent, cx: &mut Context<Self>) {
-        let cursor = self.input.read(cx).cursor();
-        let inside_token = content
-            .tokens()
-            .iter()
-            .any(|span| span.range().start < cursor && cursor <= span.range().end);
-        let mention = if inside_token {
-            None
-        } else {
-            document::mention_query(content.text(), cursor)
-        };
-        let emoji = if inside_token || mention.is_some() {
-            None
-        } else {
-            shortcode::shortcode_query(content.text(), cursor)
-        };
-        self.completing_emoji = mention.is_none() && emoji.is_some();
-        let Some((range, query)) = mention.or(emoji) else {
-            self.mention = None;
-            self.mention_asked = None;
-            return;
-        };
-        if self.completing_emoji {
-            self.ask_image_packs(cx);
-            let selected = self
-                .mention
-                .as_ref()
-                .filter(|m| m.query == query)
-                .map_or(0, |m| m.selected);
-            self.mention = Some(MentionState {
-                range,
-                query,
-                selected,
-            });
-            return;
-        }
-        if self.mention_asked.as_deref() != Some(&query) {
-            self.mention_asked = Some(query.clone());
-            let state = self.store.read(cx).state().clone();
-            if let Some(account) = account_key(&state) {
-                self.store.read(cx).bridge().query_mentions(
-                    account,
-                    self.key.room_id().to_owned(),
-                    self.surface(),
-                    query.clone(),
-                );
-            }
-        }
-        let selected = self.mention.as_ref().map_or(0, |m| m.selected);
-        self.mention = Some(MentionState {
-            range,
-            query,
-            selected,
-        });
-    }
-
-    /// Custom emoji can only be offered once Core has listed the packs, which
-    /// the pickers and the settings page otherwise do; ask once, the first
-    /// time a `:shortcode` is typed, so completion does not depend on having
-    /// opened one of them first.
-    fn ask_image_packs(&mut self, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.packs_asked, true) {
-            return;
-        }
-        let store = self.store.read(cx);
-        if matches!(
-            store.state().image_packs.load,
-            ImagePacksLoadState::Idle | ImagePacksLoadState::Failed { .. }
-        ) {
-            let room_id = Some(self.key.room_id().to_owned());
-            store.bridge().send(|request_id| {
-                CoreCommand::Account(AccountCommand::ImagePacks {
-                    request_id,
-                    request: ImagePacksRequest::List { room_id },
-                })
-            });
-        }
-    }
-
-    /// Whether the packs were asked of Core for completion.
-    pub fn asked_image_packs(&self) -> bool {
-        self.packs_asked
-    }
-
-    /// The custom emoji (shortcode, body) the room's packs offer.
-    fn custom_emoji(&self, cx: &App) -> Vec<(String, String)> {
-        self.custom_emoji_items(cx)
-            .into_iter()
-            .map(|(shortcode, body, _)| (shortcode, body))
-            .collect()
-    }
-
-    /// (shortcode, body, image url) of the room's custom emoji.
-    fn custom_emoji_items(&self, cx: &App) -> Vec<(String, String, String)> {
-        let state = self.store.read(cx).state();
-        let view = koushi_gpui_bridge::state::resolve_image_packs_view(&state.image_packs);
-        let packs = view
-            .by_room
-            .get(self.key.room_id())
-            .cloned()
-            .unwrap_or(view.default);
-        packs
-            .emoticon_sections
-            .iter()
-            .flat_map(|section| section.items.iter())
-            .map(|item| (item.shortcode.clone(), item.body.clone(), item.url.clone()))
-            .collect()
-    }
-
-    fn suggestions(&self, cx: &App) -> Vec<Suggestion> {
-        let Some(mention) = &self.mention else {
-            return Vec::new();
-        };
-        if self.completing_emoji {
-            return shortcode::suggestions(&mention.query, &self.custom_emoji(cx), MAX_SUGGESTIONS)
-                .into_iter()
-                .map(|found| Suggestion {
-                    kind: SuggestionKind::Emoji(found.insert),
-                    label: found.glyph.into(),
-                    detail: format!(":{}:", found.name).into(),
-                })
-                .collect();
-        }
-        let state = self.store.read(cx).state();
-        let Some(target) = state
-            .mention_candidates
-            .target(self.key.room_id(), self.surface())
-        else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        if target.room_mention_allowed == RoomMentionPermission::Allowed
-            && "room".starts_with(&mention.query.to_lowercase())
-        {
-            out.push(Suggestion {
-                kind: SuggestionKind::Mention(MentionTarget::RoomMention {
-                    display_label: "room".into(),
-                }),
-                label: "@room".into(),
-                detail: t("composer.mentionRoomNotificationDescription"),
-            });
-        }
-        for candidate in &target.candidates {
-            let label = candidate
-                .display_label
-                .clone()
-                .or_else(|| candidate.original_display_label.clone())
-                .unwrap_or_else(|| candidate.user_id.clone());
-            out.push(Suggestion {
-                kind: SuggestionKind::Mention(MentionTarget::User {
-                    user_id: candidate.user_id.clone(),
-                    display_label: label.clone(),
-                }),
-                label: label.into(),
-                detail: candidate.user_id.clone().into(),
-            });
-        }
-        out.truncate(MAX_SUGGESTIONS);
-        out
-    }
-
-    fn pick_mention(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let suggestions = self.suggestions(cx);
-        let (Some(suggestion), Some(mention)) = (suggestions.get(index), self.mention.take())
-        else {
-            return;
-        };
-        match &suggestion.kind {
-            SuggestionKind::Mention(target) => {
-                let token: InlineToken = document::mention_token(target);
-                self.input.update(cx, |input, cx| {
-                    if input
-                        .replace_range_with_token(mention.range, token, window, cx)
-                        .is_ok()
-                    {
-                        input.insert(" ", window, cx);
-                    }
-                });
-            }
-            SuggestionKind::Emoji(text) => {
-                let text = text.clone();
-                self.input.update(cx, |input, cx| {
-                    input.set_selected_range(mention.range, cx);
-                    input.replace(text, window, cx);
-                });
-            }
-        }
-        self.completing_emoji = false;
-        self.mention_asked = None;
-        self.focus(window, cx);
-        cx.notify();
-    }
-
-    /// Keys that mean something to the composer before the input sees them.
-    fn intercept(
-        &mut self,
-        keystroke: &Keystroke,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.preview.is_some()
-            && self.preview_focus.is_focused(window)
-            && keystroke.key == "escape"
-            && keystroke.modifiers == Modifiers::default()
-        {
-            self.toggle_preview(window, cx);
-            return true;
-        }
-        let focused = self.input.focus_handle(cx).is_focused(window);
-        if !focused || self.input.read(cx).is_composing() {
-            return false;
-        }
-        let m = &keystroke.modifiers;
-        let plain = !(m.shift || m.control || m.alt || m.platform);
-        let key = keystroke.key.as_str();
-        let count = if self.mention.is_some() {
-            self.suggestions(cx).len()
-        } else {
-            0
-        };
-        if count > 0 && plain {
-            let selected = self.mention.as_ref().map_or(0, |m| m.selected);
-            match key {
-                "up" | "down" => {
-                    let next = if key == "up" {
-                        (selected + count - 1) % count
-                    } else {
-                        (selected + 1) % count
-                    };
-                    if let Some(mention) = &mut self.mention {
-                        mention.selected = next;
-                    }
-                    cx.notify();
-                    return true;
-                }
-                "enter" | "tab" => {
-                    self.pick_mention(selected, window, cx);
-                    return true;
-                }
-                "escape" => {
-                    self.mention = None;
-                    cx.notify();
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        if key == "escape" && plain {
-            if self.mention.take().is_some() {
-                cx.notify();
-                return true;
-            }
-            if self.mode_is_active() {
-                self.cancel_mode(window, cx);
-                return true;
-            }
-            cx.emit(DismissRequested);
-            return true;
-        }
-        if key == "up"
-            && plain
-            && matches!(self.mode, ComposerMode::Message)
-            && self.staged_items(cx).is_empty()
-            && self.input.read(cx).value().is_empty()
-        {
-            cx.emit(ComposerEvent::EditLast);
-            return true;
-        }
-        false
-    }
-
-    /// Wraps the selection in Markdown, or removes the marks again when they
-    /// already surround it. Only the marks are inserted, so mentions inside
-    /// the selection stay tokens, and every step is an undoable edit.
-    pub fn format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.is_none() {
-            let input = self.input.clone();
-            self.format_in(&input, format, window, cx);
-        }
-    }
-
-    fn format_in(
-        &mut self,
-        input: &Entity<TextareaState>,
-        format: Format,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if input.read(cx).is_composing() {
-            return;
-        }
-        // One command is one undo step, however many edits it makes.
-        input.update(cx, |input, _| input.begin_undo_group());
-        apply_format(input, format, window, cx);
-        input.update(cx, |input, _| input.end_undo_group());
-        self.edited(input, window, cx);
-    }
-
-    /// After a button changed `input`: the message draft is saved, a caption
-    /// is only read when it is sent.
-    fn edited(
-        &mut self,
-        input: &Entity<TextareaState>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if *input == self.input {
-            self.changed(cx);
-        }
-        input.update(cx, |input, cx| input.focus(window, cx));
-    }
-
-    /// The HTML Core made for the preview, as the preview pane hands it on.
-    pub fn preview_html(&self) -> Option<String> {
-        match self.preview.as_ref()? {
-            ComposerPreview::Message { formatted, .. } => {
-                formatted.as_ref().map(|formatted| formatted.html.clone())
-            }
-            _ => None,
-        }
-    }
-
-    /// Shortcodes of custom emoji in the draft that the room's packs resolve.
-    pub fn resolved_emoji_codes(&self, cx: &App) -> Vec<String> {
-        let text = self.text(cx);
-        let items = self.custom_emoji_items(cx);
-        let mut found: Vec<String> = Vec::new();
-        for piece in text.split(':') {
-            if items.iter().any(|(code, ..)| code == piece) && !found.iter().any(|f| f == piece) {
-                found.push(piece.to_owned());
-            }
-        }
-        found
-    }
-
-    /// Whether the preview of the draft is shown instead of the input.
-    pub fn previewing(&self) -> bool {
-        self.preview.is_some()
-    }
-
-    /// Shows the draft as the timeline will draw it, or goes back to writing.
-    /// Core renders it with the send path's own builder, so it cannot differ
-    /// from the sent message. The input keeps its text, selection and undo.
-    pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.take().is_some() {
-            self.focus(window, cx);
-            cx.notify();
-            return;
-        }
-        if self.is_composing(cx) {
-            return;
-        }
-        self.render_preview(cx);
-        self.mention = None;
-        window.focus(&self.preview_focus, cx);
-        cx.notify();
-    }
-
-    fn render_preview(&mut self, cx: &App) {
-        let document = document::to_document(&self.input.read(cx).content());
-        let state = self.store.read(cx).state().clone();
-        self.preview_math = state.settings.values.composer.math_mode;
-        self.preview = Some(if document.is_empty() {
-            ComposerPreview::Empty
-        } else {
-            koushi_gpui_bridge::drafts::render_preview(document, &state, self.key.room_id())
-        });
-    }
-
-    fn math_on(&self, cx: &App) -> bool {
-        self.store
-            .read(cx)
-            .state()
-            .settings
-            .values
-            .composer
-            .math_mode
-    }
-
-    /// Math mode is an app setting Core keeps; the patch carries the account's
-    /// recent emoji unchanged, as the shipped client's does.
-    fn set_math(&mut self, on: bool, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        let next = ComposerSettings {
-            math_mode: on,
-            recent_emojis: store.state().settings.values.composer.recent_emojis.clone(),
-        };
-        store.bridge().send(|request_id| {
-            CoreCommand::App(AppCommand::UpdateSettings {
-                request_id,
-                patch: SettingsPatch {
-                    scope: Some(SettingsPatchScope::App),
-                    composer: Some(next),
-                    ..Default::default()
-                },
-            })
-        });
-    }
-
-    /// Puts a picked emoji at the caret. A custom emoji goes in as `:name:`,
-    /// which Core resolves against the image packs when the message is sent.
-    pub fn insert_emoji(
-        &mut self,
-        pick: &PickedEmoji,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.preview.is_none() {
-            let input = self.input.clone();
-            self.insert_emoji_in(&input, pick, window, cx);
-        }
-    }
-
-    fn insert_emoji_in(
-        &mut self,
-        input: &Entity<TextareaState>,
-        pick: &PickedEmoji,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let text = match pick {
-            PickedEmoji::Unicode(text) => text.clone(),
-            PickedEmoji::Custom { shortcode, .. } => format!(":{shortcode}:"),
-        };
-        input.update(cx, |input, cx| input.insert(text, window, cx));
-        self.edited(input, window, cx);
-    }
-
     fn mode_is_active(&self) -> bool {
         !matches!(self.mode, ComposerMode::Message)
     }
@@ -962,7 +496,7 @@ impl Composer {
     }
 
     fn can_send(&self, cx: &App) -> bool {
-        let has_content = !document::to_document(&self.input.read(cx).content()).is_empty();
+        let has_content = !self.field.read(cx).document(cx).is_empty();
         self.send_admitted(cx) && has_content
     }
 
@@ -973,12 +507,10 @@ impl Composer {
             cx.notify();
             return;
         }
-        let document = document::to_document(&self.input.read(cx).content());
+        let document = self.field.read(cx).document(cx);
         if document.is_empty() {
             return;
         }
-        self.mention = None;
-        self.mention_asked = None;
         self.notice = None;
         if let ComposerMode::Edit(item) = &self.mode {
             let TimelineItemId::Event { event_id } = &item.id else {
@@ -992,7 +524,7 @@ impl Composer {
                     .edit_message(key, event_id, document.clone());
             self.store
                 .update(cx, |s, _| s.watch(request, "edit the message"));
-            let mode = std::mem::replace(&mut self.mode, ComposerMode::Message);
+            let mode = self.set_mode(ComposerMode::Message, cx);
             self.in_flight = Some(InFlight {
                 request,
                 document,
@@ -1044,7 +576,7 @@ impl Composer {
         self.unsaved = None;
         self.flush_task = None;
         self.stop_typing(cx);
-        let mode = std::mem::replace(&mut self.mode, ComposerMode::Message);
+        let mode = self.set_mode(ComposerMode::Message, cx);
         self.in_flight = Some(InFlight {
             request,
             document,
@@ -1115,34 +647,40 @@ impl Composer {
             .retain(|id, _| items.iter().any(|item| &item.staged_id == id));
         for item in &items {
             if !self.staged.contains_key(&item.staged_id) {
-                let caption = cx.new(|cx| {
-                    TextareaState::new(window, cx)
-                        .auto_grow(2, 5)
-                        .submit_on_enter(true)
-                        .placeholder(tf(
-                            "upload.captionForFile",
-                            &[("filename", item.filename.as_str())],
-                        ))
-                });
+                self.caption_seq += 1;
+                let options = FieldOptions {
+                    index: self.caption_seq,
+                    room_id: self.key.room_id().to_owned(),
+                    surface: surface_of(&self.key),
+                    placeholder: tf(
+                        "upload.captionForFile",
+                        &[("filename", item.filename.as_str())],
+                    ),
+                    rows: (2, 5),
+                    files: true,
+                    report_keys: false,
+                };
+                let caption =
+                    cx.new(|cx| MessageField::new(self.store.clone(), options, window, cx));
                 if let Some(document) = &item.caption {
                     let content = document::to_content(document);
-                    caption.update(cx, |input, cx| input.set_value(content, window, cx));
+                    caption.update(cx, |field, cx| field.set_content(content, window, cx));
                 }
-                let enter = cx.subscribe_in(&caption, window, |this, input, event, window, cx| {
-                    // Enter that confirms an IME candidate must never send.
-                    if let InputEvent::PressEnter { shift: false, .. } = event
-                        && !input.update(cx, |input, _| input.is_composing())
-                    {
-                        this.send_attachments(window, cx);
-                    }
-                });
+                let events =
+                    cx.subscribe_in(&caption, window, |this, _, event, window, cx| match event {
+                        FieldEvent::Submit => this.send_attachments(window, cx),
+                        FieldEvent::Files { paths, temporary } => {
+                            this.add_paths(paths.clone(), *temporary, cx)
+                        }
+                        _ => {}
+                    });
                 self.staged.insert(
                     item.staged_id.clone(),
                     StagedView {
                         caption,
                         thumb: Thumb::None,
                         actual_size: false,
-                        _enter: enter,
+                        _events: events,
                     },
                 );
             }
@@ -1220,7 +758,7 @@ impl Composer {
                 let caption = self
                     .staged
                     .get(&item.staged_id)
-                    .map(|view| document::to_document(&view.caption.read(cx).content()))
+                    .map(|view| view.caption.read(cx).document(cx))
                     .filter(|caption| !caption.is_empty());
                 (item.staged_id.clone(), caption)
             })
@@ -1254,12 +792,12 @@ impl Composer {
         let Some(sent) = self.in_flight.take() else {
             return;
         };
-        if self.input.read(cx).value().is_empty() {
+        if self.field.read(cx).is_empty(cx) {
             if matches!(sent.mode, ComposerMode::Edit(_)) {
                 self.stashed = Some(InputContent::new(""));
             }
             self.set_content(document::to_content(&sent.document), window, cx);
-            self.mode = sent.mode;
+            self.set_mode(sent.mode, cx);
             self.unsaved = Some(sent.document);
         }
         self.notice = Some(t("timeline.notSentTextKept"));
@@ -1387,37 +925,6 @@ impl Composer {
         }
         self.staged.clear();
         cx.notify();
-    }
-
-    fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
-        let mut consumed = false;
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::Image(image) => {
-                    let extension = match image.format {
-                        ImageFormat::Png => "png",
-                        ImageFormat::Jpeg => "jpg",
-                        ImageFormat::Webp => "webp",
-                        ImageFormat::Gif => "gif",
-                        _ => continue,
-                    };
-                    if let Some(path) = self
-                        .drafts
-                        .as_ref()
-                        .and_then(|d| d.stash_image(&image.bytes, extension).ok())
-                    {
-                        self.add_paths(vec![path], true, cx);
-                        consumed = true;
-                    }
-                }
-                ClipboardEntry::ExternalPaths(paths) => {
-                    self.add_paths(paths.paths().to_vec(), false, cx);
-                    consumed = true;
-                }
-                ClipboardEntry::String(_) => {}
-            }
-        }
-        consumed
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1568,232 +1075,6 @@ impl Composer {
         }
         cx.notify();
     }
-
-    fn suggestion_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let suggestions = self.suggestions(cx);
-        if suggestions.is_empty() {
-            return None;
-        }
-        let selected = self.mention.as_ref().map_or(0, |m| m.selected);
-        let theme = cx.theme();
-        let rows = suggestions.into_iter().enumerate().map(|(index, s)| {
-            crate::ui::list_row(("mention", index), index == selected, cx)
-                .child(div().flex_none().child(s.label))
-                .child(
-                    crate::ui::label(s.detail)
-                        .text_xs()
-                        .text_color(theme.muted_foreground),
-                )
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.pick_mention(index, window, cx)),
-                )
-        });
-        Some(
-            v_flex()
-                .id("mention-list")
-                .absolute()
-                .bottom_full()
-                .left_3()
-                .mb_1()
-                .w(px(320.))
-                .max_w_full()
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .text_color(theme.popover_foreground)
-                .shadow_md()
-                .occlude()
-                .children(rows)
-                .into_any_element(),
-        )
-    }
-}
-
-/// The id of a control that every input has: the message's is 0.
-fn numbered(id: &'static str, n: usize) -> ElementId {
-    if n == 0 { id.into() } else { (id, n).into() }
-}
-
-/// One labelled button of the tool bar.
-fn tool_chip(
-    id: impl Into<ElementId>,
-    role: Role,
-    label: SharedString,
-    on: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let brand_weak: Hsla = rgb(crate::theme::tokens(cx).brand_weak).into();
-    let on_colour = cx.theme().primary;
-    let (fg, border) = if on {
-        (on_colour, on_colour)
-    } else {
-        (cx.theme().muted_foreground, cx.theme().border)
-    };
-    let back = if on {
-        brand_weak
-    } else {
-        cx.theme().background
-    };
-    h_flex()
-        .id(id)
-        .role(role)
-        .aria_label(label)
-        .focusable()
-        .flex_none()
-        .h(px(28.))
-        .px_2()
-        .gap(px(6.))
-        .items_center()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(border)
-        .bg(back)
-        .text_color(fg)
-        .text_xs()
-        .font_weight(FontWeight::BOLD)
-        .cursor_pointer()
-        .hover(move |d| d.border_color(on_colour))
-}
-
-/// The edits of one formatting command.
-fn apply_format(input: &Entity<TextareaState>, format: Format, window: &mut Window, cx: &mut App) {
-    let (range, text) = {
-        let input = input.read(cx);
-        (input.selected_range(), input.value().to_string())
-    };
-    let (start, end) = (range.start.min(range.end), range.start.max(range.end));
-    let selected = &text[start..end];
-    let edit =
-        |this: &Entity<TextareaState>, at: usize, text: &str, window: &mut Window, cx: &mut App| {
-            this.update(cx, |input, cx| {
-                input.set_selected_range(at..at, cx);
-                input.insert(text.to_owned(), window, cx);
-            });
-        };
-    let remove = |this: &Entity<TextareaState>,
-                  range: std::ops::Range<usize>,
-                  window: &mut Window,
-                  cx: &mut App| {
-        this.update(cx, |input, cx| {
-            input.set_selected_range(range, cx);
-            input.replace("", window, cx);
-        });
-    };
-    let select = |this: &Entity<TextareaState>, range: std::ops::Range<usize>, cx: &mut App| {
-        this.update(cx, |input, cx| input.set_selected_range(range, cx));
-    };
-    match format {
-        Format::Bold | Format::Italic => {
-            let (mark, placeholder) = if format == Format::Bold {
-                ("**", "bold")
-            } else {
-                ("_", "italic")
-            };
-            let marks = mark.len();
-            if start == end {
-                edit(
-                    input,
-                    start,
-                    &format!("{mark}{placeholder}{mark}"),
-                    window,
-                    cx,
-                );
-                select(input, start + marks..start + marks + placeholder.len(), cx);
-            } else if start >= marks
-                && text[..start].ends_with(mark)
-                && text[end..].starts_with(mark)
-            {
-                remove(input, end..end + marks, window, cx);
-                remove(input, start - marks..start, window, cx);
-                select(input, start - marks..end - marks, cx);
-            } else {
-                edit(input, end, mark, window, cx);
-                edit(input, start, mark, window, cx);
-                select(input, start + marks..end + marks, cx);
-            }
-        }
-        Format::Code if !selected.contains('\n') => {
-            if start == end {
-                edit(input, start, "`code`", window, cx);
-                select(input, start + 1..start + 5, cx);
-            } else if start >= 1 && text[..start].ends_with('`') && text[end..].starts_with('`') {
-                remove(input, end..end + 1, window, cx);
-                remove(input, start - 1..start, window, cx);
-                select(input, start - 1..end - 1, cx);
-            } else {
-                edit(input, end, "`", window, cx);
-                edit(input, start, "`", window, cx);
-                select(input, start + 1..end + 1, cx);
-            }
-        }
-        Format::Code => {
-            let longest = selected
-                .split(|c| c != '`')
-                .map(str::len)
-                .max()
-                .unwrap_or(0);
-            let fence = "`".repeat(3.max(longest + 1));
-            let before = text[..start].chars().next_back();
-            let after = text[end..].chars().next();
-            let lead = if before.is_some_and(|c| c != '\n') {
-                "\n"
-            } else {
-                ""
-            };
-            let close = if after.is_some_and(|c| c != '\n') {
-                "\n"
-            } else {
-                ""
-            };
-            edit(input, end, &format!("\n{fence}{close}"), window, cx);
-            let opening = format!("{lead}{fence}\n");
-            edit(input, start, &opening, window, cx);
-            select(input, start + opening.len()..end + opening.len(), cx);
-        }
-        Format::Link => {
-            if start == end {
-                edit(input, start, "[link](https://)", window, cx);
-                select(input, start + 1..start + 5, cx);
-            } else {
-                edit(input, end, "](https://)", window, cx);
-                edit(input, start, "[", window, cx);
-                let caret = end + 1 + "](https://".len();
-                select(input, caret..caret, cx);
-            }
-        }
-        Format::Quote | Format::List => {
-            // What the formatter already reads as marked: a bare `>`
-            // is a quote, `- ` and `* ` are list items; spaces only
-            // are skipped (the shipped client's rule).
-            let prefix = if format == Format::Quote { "> " } else { "- " };
-            let marked = |line: &str| {
-                let line = line.trim_start_matches(' ');
-                if format == Format::Quote {
-                    line.starts_with('>')
-                } else {
-                    line.starts_with("- ") || line.starts_with("* ")
-                }
-            };
-            let mut at = Vec::new();
-            let mut offset = start;
-            for line in selected.split('\n') {
-                if !marked(line) {
-                    at.push(offset);
-                }
-                offset += line.len() + 1;
-            }
-            if start == end {
-                at = vec![start];
-            }
-            let added = at.len() * prefix.len();
-            for position in at.into_iter().rev() {
-                edit(input, position, prefix, window, cx);
-            }
-            select(input, start + added.min(prefix.len())..end + added, cx);
-        }
-    }
 }
 
 impl Drop for Composer {
@@ -1823,7 +1104,7 @@ impl Composer {
         self.can_send(cx)
             && self.staged_items(cx).is_empty()
             && matches!(self.mode, ComposerMode::Message)
-            && self.preview.is_none()
+            && !self.field.read(cx).previewing()
     }
 
     fn scheduled_count(&self, cx: &App) -> usize {
@@ -1876,7 +1157,7 @@ impl Composer {
         if !self.can_schedule(cx) {
             return;
         }
-        let document = document::to_document(&self.input.read(cx).content());
+        let document = self.field.read(cx).document(cx);
         let revision = self.next_revision(cx);
         let Some((request, done)) = self
             .ensure_lease()
@@ -1908,236 +1189,16 @@ impl Composer {
         cx.notify();
     }
 
-    /// The draft as a sent message is drawn: Core's formatted body through the
-    /// timeline's sanitiser. Escape, the toggle, or a click goes back.
-    fn preview_pane(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let ring = self.focus_ring(self.preview_focus.is_focused(window), cx);
-        let note = |text: SharedString| {
-            div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-                .into_any_element()
-        };
-        let body = match &self.preview {
-            Some(ComposerPreview::Message {
-                body, formatted, ..
-            }) => {
-                let html = match (formatted, body) {
-                    (Some(formatted), _) => formatted.html.clone(),
-                    (None, Some(body)) => crate::row::body::escape(body).replace('\n', "<br>"),
-                    (None, None) => String::new(),
-                };
-                crate::row::message_text(
-                    "composer-preview-text",
-                    &html,
-                    false,
-                    16.,
-                    &self.store,
-                    cx,
-                )
-                .selectable(true)
-                .into_any_element()
-            }
-            Some(ComposerPreview::NotPreviewable) => note(t("composer.previewNotAvailable")),
-            _ => note(t("composer.previewEmpty")),
-        };
-        div()
-            .id("composer-preview")
-            .test_support()
-            .track_focus(&self.preview_focus)
-            .w_full()
-            .min_w_0()
-            .min_h(px(82.))
-            .max_h(px(240.))
-            .overflow_y_scroll()
-            .px(px(10.))
-            .py(px(12.))
-            .cursor_text()
-            .border_2()
-            .border_color(ring)
-            // A click means "edit this", as in the shipped client, unless it
-            // ended a text selection (the pointer moved between down and up).
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                let moved = match event {
-                    ClickEvent::Mouse(m) => {
-                        (m.up.position.x - m.down.position.x).abs() > px(3.)
-                            || (m.up.position.y - m.down.position.y).abs() > px(3.)
-                    }
-                    _ => false,
-                };
-                if !moved {
-                    this.toggle_preview(window, cx);
-                }
-            }))
-            .child(body)
-            .into_any_element()
-    }
-
-    /// The shipped editor's focus style: an inset 2pt ring, brand at 45%.
-    fn focus_ring(&self, focused: bool, cx: &App) -> Hsla {
-        if focused {
-            cx.theme().primary.opacity(0.45)
-        } else {
-            gpui_kit::transparent_black()
-        }
-    }
-
     fn open_stickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.send_admitted(cx) && !matches!(self.key.kind, TimelineKind::Focused { .. }) {
             sticker::open(self.store.clone(), self.key.clone(), window, cx);
         }
     }
 
-    fn insert_mention_trigger(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.is_some() || self.is_composing(cx) {
-            return;
-        }
-        self.input
-            .update(cx, |input, cx| input.insert("@".to_owned(), window, cx));
-        self.changed(cx);
-        self.focus(window, cx);
-    }
-
-    /// One 32pt icon button of the bars; it never takes the input's focus
-    /// away from a click, and says what it is in a tooltip.
-    fn icon_button(
-        id: &'static str,
-        path: &'static str,
-        label: SharedString,
-        disabled: bool,
-        cx: &mut Context<Self>,
-        run: fn(&mut Composer, &mut Window, &mut Context<Composer>),
-    ) -> Button {
-        Button::new(id)
-            .ghost()
-            .icon(Icon::empty().path(path))
-            .tooltip(label)
-            .disabled(disabled)
-            .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
-    }
-
-    /// Bold, italic, link, list, quote, code, for the `n`th input.
-    fn format_buttons(
-        &self,
-        n: usize,
-        input: &Entity<TextareaState>,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<Button> {
-        [
-            (
-                "format-bold",
-                "icons/bold.svg",
-                "composer.bold",
-                Format::Bold,
-            ),
-            (
-                "format-italic",
-                "icons/italic.svg",
-                "composer.italic",
-                Format::Italic,
-            ),
-            (
-                "format-link",
-                "icons/link-2.svg",
-                "composer.link",
-                Format::Link,
-            ),
-            (
-                "format-list",
-                "icons/list.svg",
-                "composer.list",
-                Format::List,
-            ),
-            (
-                "format-quote",
-                "icons/text-quote.svg",
-                "composer.quote",
-                Format::Quote,
-            ),
-            (
-                "format-code",
-                "icons/code-xml.svg",
-                "composer.code",
-                Format::Code,
-            ),
-        ]
-        .map(|(id, path, label, format)| {
-            let input = input.clone();
-            Button::new(numbered(id, n))
-                .ghost()
-                .icon(Icon::empty().path(path))
-                .tooltip(t(label))
-                .disabled(disabled)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.format_in(&input, format, window, cx)
-                }))
-        })
-        .into()
-    }
-
-    fn math_chip(&self, id: impl Into<ElementId>, cx: &mut Context<Self>) -> AnyElement {
-        let math = self.math_on(cx);
+    /// Who the message is from, when several accounts are signed in.
+    fn sender_chip(&self, cx: &App) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let brand_weak: Hsla = rgb(crate::theme::tokens(cx).brand_weak).into();
-        // The switch: a 26x15 track with a 9pt thumb that moves 11pt.
-        let track = {
-            let on_colour = theme.primary;
-            div()
-                .relative()
-                .flex_none()
-                .w(px(26.))
-                .h(px(15.))
-                .rounded_full()
-                .border_1()
-                .border_color(if math { on_colour } else { theme.border })
-                .bg(if math { brand_weak } else { theme.muted })
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(2.))
-                        .left(px(if math { 13. } else { 2. }))
-                        .size(px(9.))
-                        .rounded_full()
-                        .bg(if math {
-                            on_colour
-                        } else {
-                            theme.muted_foreground
-                        }),
-                )
-        };
-        let math_label = if math {
-            t("composer.mathModeOn")
-        } else {
-            t("composer.mathModeOff")
-        };
-        tool_chip(id, Role::Switch, math_label.clone(), math, cx)
-            .ml_auto()
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.set_math(!math, cx);
-                }
-            }))
-            .tooltip({
-                let label = math_label.clone();
-                move |window, cx| Tooltip::new(label.clone()).build(window, cx)
-            })
-            .child(Icon::empty().path("icons/sigma.svg").size_4())
-            .child(t("composer.mathMode"))
-            .child(track)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_math(!math, cx)))
-            .test_support()
-            .into_any_element()
-    }
-
-    /// Bold, italic, link, list, quote, code; the sender; Math; Preview.
-    fn tools_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let previewing = self.preview.is_some();
-        let theme = cx.theme().clone();
-        let faint = crate::theme::tokens(cx).faint;
-        let sender = (crate::accounts::signed_in(cx) > 1)
+        (crate::accounts::signed_in(cx) > 1)
             .then(|| {
                 let state = self.store.read(cx).state();
                 koushi_gpui_bridge::account_key(state).map(|account| account.0)
@@ -2163,47 +1224,33 @@ impl Composer {
                     })
                     .child(div().size(px(8.)).flex_none().rounded_full().bg(dot))
                     .child(div().min_w_0().truncate().child(user_id))
-            });
-        let preview_chip = tool_chip(
-            "composer-preview-toggle",
-            Role::Button,
-            t("composer.preview"),
-            previewing,
-            cx,
-        )
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                this.toggle_preview(window, cx);
-            }
-        }))
-        .child(Icon::new(IconName::Eye).size_4())
-        .child(t("composer.preview"))
-        .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
-        .test_support();
-        h_flex()
-            .id("composer-tools")
-            .w_full()
-            .min_h(px(36.))
-            .px_2()
-            .gap_1()
-            .flex_wrap()
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.muted)
-            .text_color(rgb(faint))
-            .children(self.format_buttons(0, &self.input, previewing, cx))
-            .children(sender)
-            .child(self.math_chip("composer-math", cx))
-            .child(preview_chip)
-            .into_any_element()
+                    .into_any_element()
+            })
+    }
+
+    /// One 32pt icon button of the bars; it never takes the input's focus
+    /// away from a click, and says what it is in a tooltip.
+    fn icon_button(
+        id: &'static str,
+        path: &'static str,
+        label: SharedString,
+        disabled: bool,
+        cx: &mut Context<Self>,
+        run: fn(&mut Composer, &mut Window, &mut Context<Composer>),
+    ) -> Button {
+        Button::new(id)
+            .ghost()
+            .icon(Icon::empty().path(path))
+            .tooltip(label)
+            .disabled(disabled)
+            .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
     }
 
     /// "+" opens the less used actions: poll and the scheduled messages.
     fn plus_menu(&self, polls: bool, cx: &mut Context<Self>) -> AnyElement {
         type Run = fn(&mut Composer, &mut Window, &mut Context<Composer>);
         let weak = cx.weak_entity();
-        let previewing = self.preview.is_some();
+        let previewing = self.field.read(cx).previewing();
         let count = self.scheduled_count(cx);
         let list_label = if count > 0 {
             tn("scheduled.sendLaterWithCount", count as u64)
@@ -2238,39 +1285,6 @@ impl Composer {
                     list_label.clone(),
                     Self::open_scheduled_list,
                 ))
-            })
-            .into_any_element()
-    }
-
-    fn emoji_button(
-        &self,
-        n: usize,
-        input: &Entity<TextareaState>,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let store = self.store.clone();
-        let weak = cx.weak_entity();
-        let input = input.clone();
-        Popover::new(numbered("emoji-popover", n))
-            .anchor(Anchor::BottomLeft)
-            .trigger(
-                Button::new(numbered("emoji", n))
-                    .ghost()
-                    .icon(Icon::empty().path("icons/face-slightly-smiling.svg"))
-                    .disabled(disabled)
-                    .tooltip(t("composer.emoji")),
-            )
-            .content(move |_, _, cx| {
-                let popover = cx.entity();
-                let (weak, input) = (weak.clone(), input.clone());
-                emoji_picker("emoji-picker", store.clone(), move |pick, window, cx| {
-                    weak.update(cx, |this, cx| {
-                        this.insert_emoji_in(&input, &pick, window, cx)
-                    })
-                    .ok();
-                    popover.update(cx, |state, cx| state.dismiss(window, cx));
-                })
             })
             .into_any_element()
     }
@@ -2348,68 +1362,9 @@ impl Composer {
             .into_any_element()
     }
 
-    /// The custom emoji the draft names, as the shipped client lists them
-    /// above the footer: each once, with its picture.
-    fn resolved_emoji(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text = self.input.read(cx).value().to_string();
-        if !text.contains(':') {
-            return None;
-        }
-        let known = self.custom_emoji_items(cx);
-        let mut seen: Vec<(String, String)> = Vec::new();
-        for piece in text.split(':').skip(1) {
-            if let Some((code, _, url)) = known.iter().find(|(code, ..)| code == piece)
-                && !seen.iter().any(|(seen_code, _)| seen_code == code)
-            {
-                seen.push((code.clone(), url.clone()));
-            }
-        }
-        if seen.is_empty() {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let chips: Vec<AnyElement> = seen
-            .into_iter()
-            .map(|(code, url)| {
-                let picture = crate::avatar::emoji_image(&self.store, &url, cx);
-                h_flex()
-                    .gap(px(4.))
-                    .items_center()
-                    .px(px(7.))
-                    .py(px(2.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.muted)
-                    .text_xs()
-                    .children(picture.map(|picture| {
-                        img(ImageSource::Render(picture))
-                            .size(px(18.))
-                            .object_fit(ObjectFit::Contain)
-                    }))
-                    .child(format!(":{code}:"))
-                    .into_any_element()
-            })
-            .collect();
-        Some(
-            h_flex()
-                .id("composer-resolved-emojis")
-                .test_support()
-                .w_full()
-                .flex_wrap()
-                .gap(px(6.))
-                .px(px(10.))
-                .py(px(4.))
-                .border_t_1()
-                .border_color(theme.border)
-                .children(chips)
-                .into_any_element(),
-        )
-    }
-
     fn footer(&self, polls: bool, cx: &mut Context<Self>) -> AnyElement {
         let admitted = self.send_admitted(cx);
-        let previewing = self.preview.is_some();
+        let previewing = self.field.read(cx).previewing();
         let editing = self.editing();
         let can_send = self.can_send(cx) && !previewing;
         let stickers = admitted && !matches!(self.key.kind, TimelineKind::Focused { .. });
@@ -2429,15 +1384,7 @@ impl Composer {
                     Self::browse,
                 ))
             })
-            .child(Self::icon_button(
-                "mention",
-                "icons/at-sign.svg",
-                t("composer.mention"),
-                previewing,
-                cx,
-                Self::insert_mention_trigger,
-            ))
-            .child(self.emoji_button(0, &self.input, previewing, cx))
+            .children(self.field.update(cx, |field, cx| field.insert_buttons(cx)))
             .when(!editing, |row| row.child(self.schedule_button(cx)))
             .when(!editing && stickers, |row| {
                 row.child(Self::icon_button(
@@ -2477,40 +1424,23 @@ impl Render for Composer {
         };
         let typing = self.typing_line(cx);
         let (danger, muted) = (cx.theme().danger, cx.theme().muted_foreground);
-        let weak = cx.weak_entity();
         let mode_bar = self.mode_bar(cx);
         let preparing = (self.staging_pending > 0 && self.upload_dialog.is_none())
             .then(|| crate::ui::muted(t("upload.preparing"), cx).px_3().pt_2());
-        let suggestions = self.suggestion_list(cx);
         let editing = self.editing();
         let polls = admitted && matches!(self.key.kind, TimelineKind::Room { .. }) && !editing;
-        let tools = self.tools_bar(cx);
-        let footer = self.footer(polls, cx);
-        let emoji_chips = if self.preview.is_some() {
-            None
-        } else {
-            self.resolved_emoji(cx)
-        };
-        let editor = if self.preview.is_some() {
-            self.preview_pane(window, cx)
-        } else {
-            let ring = self.focus_ring(self.input.focus_handle(cx).is_focused(window), cx);
-            div()
-                .w_full()
-                .min_w_0()
-                .border_2()
-                .border_color(ring)
-                .child(
-                    Textarea::new(&self.input)
-                        .appearance(false)
-                        .bordered(false)
-                        .on_paste(move |item, _, cx| {
-                            weak.update(cx, |this, cx| this.paste(item, cx))
-                                .unwrap_or(false)
-                        }),
+        let sender = self.sender_chip(cx);
+        let (probe, suggestions, tools, editor, emoji_chips) =
+            self.field.update(cx, |field, cx| {
+                (
+                    field.card_probe(),
+                    field.suggestion_list(cx),
+                    field.tools(sender, cx),
+                    field.editor(window, cx),
+                    field.resolved_emoji(cx),
                 )
-                .into_any_element()
-        };
+            });
+        let footer = self.footer(polls, cx);
         let theme = cx.theme();
         let side = if matches!(self.key.kind, TimelineKind::Thread { .. }) {
             16.
@@ -2551,6 +1481,7 @@ impl Render for Composer {
                     .border_color(theme.border)
                     .rounded(px(8.))
                     .bg(theme.background)
+                    .child(probe)
                     .children(suggestions)
                     .children(notice.map(|text| {
                         div()

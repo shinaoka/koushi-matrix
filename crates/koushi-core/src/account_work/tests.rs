@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use super::{AccountWorkClass, AccountWorkKind, AccountWorkScheduler, RoomRepairWaitOutcome};
 use koushi_state::SearchCrawlerSpeed;
@@ -380,6 +381,60 @@ async fn search_crawler_speed_does_not_gate_other_background_work() {
         let permit = scheduler.acquire(kind).await;
         drop(permit);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn automatic_crawl_pages_pause_in_proportion_to_the_last_one() {
+    for (speed, pause) in [
+        (SearchCrawlerSpeed::Fast, 0),
+        (SearchCrawlerSpeed::Standard, 6_000),
+        (SearchCrawlerSpeed::Slow, 18_000),
+    ] {
+        let scheduler = AccountWorkScheduler::default();
+        scheduler.set_search_crawler_speed(speed);
+        let page = scheduler.acquire_crawl_page(false).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        drop(page);
+
+        // The pause is shared, so more accounts do not mean more load.
+        let ended = Instant::now();
+        let second = scheduler.for_account("second");
+        drop(second.acquire_crawl_page(false).await);
+        let waited = ended.elapsed().as_millis();
+        assert!(
+            (pause..=pause + 5).contains(&waited),
+            "{speed:?} waited {waited} ms"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pausing_crawl_delays_neither_manual_pages_nor_other_work() {
+    let scheduler = AccountWorkScheduler::default();
+    scheduler.set_search_crawler_speed(SearchCrawlerSpeed::Slow);
+    let page = scheduler.acquire_crawl_page(false).await;
+    tokio::time::advance(Duration::from_secs(60)).await;
+    drop(page);
+    let ended = Instant::now();
+    let automatic = tokio::spawn({
+        let scheduler = scheduler.clone();
+        async move { drop(scheduler.acquire_crawl_page(false).await) }
+    });
+    while scheduler.waiting_count() != 1 {
+        tokio::task::yield_now().await;
+    }
+
+    drop(scheduler.acquire(AccountWorkKind::Maintenance).await);
+    drop(scheduler.acquire_crawl_page(true).await);
+    assert!(ended.elapsed() < Duration::from_millis(5));
+    assert!(!automatic.is_finished());
+    drop(scheduler.acquire(AccountWorkKind::MediaPrefetch).await);
+    assert!(ended.elapsed() < Duration::from_secs(1));
+
+    automatic.await.expect("the crawl goes on");
+    // A page that hung does not stop indexing for minutes.
+    let waited = ended.elapsed();
+    assert!((30..31).contains(&waited.as_secs()), "waited {waited:?}");
 }
 
 #[tokio::test]
