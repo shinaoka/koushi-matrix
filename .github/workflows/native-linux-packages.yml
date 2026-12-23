@@ -17,6 +17,7 @@ on:
       - apps/desktop/src-tauri/icons/**
       - apps/desktop/src-tauri/packaging/package-managed
       - scripts/check-sdk-submodule.mjs
+      - scripts/ci-apt-install.sh
       - scripts/native-release.mjs
   workflow_dispatch:
 
@@ -30,6 +31,8 @@ jobs:
     timeout-minutes: 120
     env:
       KACHE_EXPLAIN_MISS: "1"
+      CARGO_BUILD_JOBS: "8"
+      RUST_TEST_THREADS: "4"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -42,8 +45,7 @@ jobs:
           node scripts/native-release.mjs version --github-output
       - name: Install build and packaging tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig-dev \
+          scripts/ci-apt-install.sh libasound2-dev libdbus-1-dev libfontconfig-dev \
             libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libzstd-dev pkg-config desktop-file-utils dpkg-dev fakeroot squashfs-tools
       - name: Build official client
@@ -72,7 +74,15 @@ jobs:
             https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.5/Koushi-linux-x64.deb
           fakeroot spikes/gpui-client/scripts/check-linux-replacement.sh \
             stable.deb release-assets/Koushi-linux-x64.deb
+      - name: Install headless desktop and AppImage host dependencies
+        run: |
+          scripts/ci-apt-install.sh binutils dbus-daemon fonts-dejavu-core \
+            libasound2 libfontconfig1 libssl3 libvulkan1 libwayland-client0 \
+            libx11-xcb1 libxkbcommon-x11-0 mesa-vulkan-drivers xauth xdg-utils xdotool xvfb
+      - name: Check deb and AppImage ABI, install, launch and removal
+        run: spikes/gpui-client/scripts/test-linux-packages.sh release-assets
       - name: Save rehearsal packages
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-linux-x64-rehearsal
