@@ -3,6 +3,7 @@
 //! turns Core events into messages a single-threaded UI can drain. It holds no
 //! product semantics: every decision stays in `koushi-state`/`koushi-core`.
 
+pub mod access_token;
 pub mod accounts;
 pub mod assistants;
 pub mod delivery;
@@ -11,6 +12,7 @@ pub mod documents;
 pub mod drafts;
 pub mod keys;
 pub mod migration;
+pub mod receipts;
 pub mod rooms;
 pub mod sign_in;
 pub mod timeline;

@@ -67,6 +67,21 @@ pub enum SidebarEvent {
     OpenSettings,
 }
 
+/// The connection status with its reason; a reason Core does not name is left
+/// out, since it may carry server text.
+fn sync_text(plain: &str, with_reason: &str, reason: &str) -> SharedString {
+    let id = match reason {
+        "network_offline" => "sync.reasonNetworkOffline",
+        "network_error" => "sync.reasonNetworkError",
+        "sync_failed_http" => "sync.reasonHttp",
+        "sync_failed_auth" => "sync.reasonAuth",
+        "sync_failed_store" => "sync.reasonStore",
+        "sync_failed_internal" => "sync.reasonInternal",
+        _ => return t(plain),
+    };
+    tf(with_reason, &[("reason", &t(id))])
+}
+
 /// Submits a command and reports its failure as "Could not {action}".
 pub fn dispatch(
     store: &Entity<Store>,
@@ -1059,8 +1074,14 @@ impl Sidebar {
         let (text, retry) = match &state.sync {
             SyncState::Running => return None,
             SyncState::Starting => (t("sync.starting"), false),
-            SyncState::Reconnecting { .. } => (t("sync.reconnecting"), false),
-            SyncState::Failed { .. } => (t("sync.failed"), true),
+            SyncState::Reconnecting { reason } => (
+                sync_text("sync.reconnecting", "sync.reconnectingWithReason", reason),
+                false,
+            ),
+            SyncState::Failed { reason } => (
+                sync_text("sync.failed", "sync.failedWithReason", reason),
+                reason != "sync_failed_auth",
+            ),
             SyncState::Stopped => (t("sync.stopped"), true),
         };
         Some(
@@ -1329,5 +1350,34 @@ impl Sidebar {
         dispatch(store, cx, "sign out", |request_id| {
             CoreCommand::Account(AccountCommand::Logout { request_id })
         });
+    }
+}
+
+#[cfg(test)]
+mod sync_text_tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn a_named_reason_is_shown_and_any_other_text_is_left_out() {
+        for (reason, id) in [
+            ("network_offline", "sync.reasonNetworkOffline"),
+            ("sync_failed_auth", "sync.reasonAuth"),
+            ("sync_failed_store", "sync.reasonStore"),
+        ] {
+            let text = sync_text("sync.failed", "sync.failedWithReason", reason);
+            assert_eq!(
+                text,
+                tf("sync.failedWithReason", &[("reason", &t(id))]),
+                "{reason}"
+            );
+        }
+        let plain = t("sync.reconnecting");
+        for reason in ["", "Connection refused by https://example.invalid"] {
+            let text = sync_text("sync.reconnecting", "sync.reconnectingWithReason", reason);
+            assert_eq!(text, plain);
+            assert!(!text.contains("example.invalid"));
+        }
     }
 }

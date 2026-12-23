@@ -4,10 +4,11 @@
 
 use gpui_kit::{
     component::{
-        Sizable as _,
+        Disableable as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputState},
+        popover::Popover,
         v_flex,
     },
     prelude::FluentBuilder as _,
@@ -19,6 +20,7 @@ use koushi_gpui_bridge::state::{
 
 use super::{gif::GifPage, history::RoomHistory, ui};
 use crate::{
+    emoji_picker::{PickedEmoji, emoji_picker},
     i18n::{t, tf},
     store::Store,
 };
@@ -40,10 +42,21 @@ pub(crate) fn with_reaction(list: &[String], reaction: &str) -> Result<Vec<Strin
     Ok(next)
 }
 
+/// The list with the reaction at `index` moved by `delta`, or `None` at an end.
+pub(crate) fn moved(list: &[String], index: usize, delta: isize) -> Option<Vec<String>> {
+    let target = index
+        .checked_add_signed(delta)
+        .filter(|t| *t < list.len())?;
+    let mut next = list.to_vec();
+    next.swap(index, target);
+    Some(next)
+}
+
 pub struct PreferencesPage {
     store: Entity<Store>,
     reaction: Entity<InputState>,
     reaction_error: Option<SharedString>,
+    picker_open: bool,
     history: Entity<RoomHistory>,
     gif: Entity<GifPage>,
     _subscriptions: Vec<Subscription>,
@@ -66,6 +79,7 @@ impl PreferencesPage {
             store,
             reaction,
             reaction_error: None,
+            picker_open: false,
             history,
             gif,
             _subscriptions: vec![observe, typing],
@@ -113,17 +127,6 @@ impl PreferencesPage {
         )
     }
 
-    fn reactions(&self, cx: &App) -> Option<Vec<String>> {
-        self.store
-            .read(cx)
-            .state()
-            .settings
-            .values
-            .quick_reactions
-            .reactions
-            .clone()
-    }
-
     fn save_reactions(&self, reactions: Option<Vec<String>>, cx: &mut App) {
         ui::update_settings(
             &self.store,
@@ -135,15 +138,31 @@ impl PreferencesPage {
         );
     }
 
+    /// The list the timeline uses: the chosen one, or the default Core derives.
+    fn effective_reactions(&self, cx: &App) -> Vec<String> {
+        koushi_gpui_bridge::state::resolve_quick_reactions_profile(
+            &self.store.read(cx).state().settings.values,
+        )
+        .reactions
+    }
+
     fn add_reaction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.reaction.read(cx).value().to_string();
-        let current = self.reactions(cx).unwrap_or_default();
-        match with_reaction(&current, &text) {
+        if self.add_text(&text, cx) {
+            self.reaction
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    }
+
+    /// Adds `text`; whether it was added.
+    fn add_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let current = self.effective_reactions(cx);
+        let mut added = false;
+        match with_reaction(&current, text) {
             Ok(next) => {
                 self.save_reactions(Some(next), cx);
-                self.reaction
-                    .update(cx, |input, cx| input.set_value("", window, cx));
                 self.reaction_error = None;
+                added = true;
             }
             Err("") => {}
             Err(id) => {
@@ -156,6 +175,7 @@ impl PreferencesPage {
             }
         }
         cx.notify();
+        added
     }
 }
 
@@ -163,9 +183,9 @@ impl Render for PreferencesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let values = self.store.read(cx).state().settings.values.clone();
         let display = values.display;
-        let reactions = values.quick_reactions.reactions;
-        let custom = reactions.is_some();
-        let list = reactions.unwrap_or_default();
+        let custom = values.quick_reactions.reactions.is_some();
+        let list = self.effective_reactions(cx);
+        let at_limit = list.len() >= MAX_QUICK_REACTIONS;
 
         let toggle = |id: &'static str,
                       icon: &'static str,
@@ -192,28 +212,75 @@ impl Render for PreferencesPage {
                 cx,
             )
         };
-        let chips = list
+        let last = list.len().saturating_sub(1);
+        let rows = list
             .iter()
             .enumerate()
             .map(|(index, reaction)| {
-                let label = reaction.clone();
-                Button::new(("quick-reaction", index))
-                    .outline()
-                    .small()
-                    .label(format!("{label} ×"))
-                    .accessibility_label(tf(
-                        "settings.quickReactionsRemove",
-                        &[("reaction", &label)],
+                let name = |id: &str| tf(id, &[("reaction", reaction)]);
+                let step = |id: &'static str,
+                            icon: IconName,
+                            delta: isize,
+                            off: bool,
+                            label: SharedString,
+                            cx: &mut Context<Self>| {
+                    Button::new((id, index))
+                        .ghost()
+                        .small()
+                        .icon(icon)
+                        .disabled(off)
+                        .accessibility_label(label.clone())
+                        .tooltip(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let current = this.effective_reactions(cx);
+                            if let Some(next) = moved(&current, index, delta) {
+                                this.save_reactions(Some(next), cx);
+                            }
+                        }))
+                };
+                let remove_label = name("settings.quickReactionsRemove");
+                h_flex()
+                    .id(("quick-reaction", index))
+                    .w_full()
+                    .gap_1()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().truncate().child(reaction.clone()))
+                    .child(step(
+                        "quick-reaction-up",
+                        IconName::ArrowUp,
+                        -1,
+                        index == 0,
+                        name("settings.quickReactionsMoveUp"),
+                        cx,
                     ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut next = this.reactions(cx).unwrap_or_default();
-                        if index < next.len() {
-                            next.remove(index);
-                        }
-                        this.save_reactions(Some(next), cx);
-                    }))
+                    .child(step(
+                        "quick-reaction-down",
+                        IconName::ArrowDown,
+                        1,
+                        index == last,
+                        name("settings.quickReactionsMoveDown"),
+                        cx,
+                    ))
+                    .child(
+                        Button::new(("quick-reaction-remove", index))
+                            .ghost()
+                            .small()
+                            .icon(IconName::Delete)
+                            .accessibility_label(remove_label.clone())
+                            .tooltip(remove_label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut next = this.effective_reactions(cx);
+                                if index < next.len() {
+                                    next.remove(index);
+                                }
+                                this.save_reactions(Some(next), cx);
+                            })),
+                    )
             })
             .collect::<Vec<_>>();
+        let this = cx.entity();
+        let pick_store = self.store.clone();
+        let picker_open = self.picker_open;
 
         v_flex()
             .gap_5()
@@ -269,11 +336,52 @@ impl Render for PreferencesPage {
                     .when(custom && list.is_empty(), |this| {
                         this.child(crate::ui::muted(t("settings.quickReactionsEmpty"), cx))
                     })
-                    .child(h_flex().flex_wrap().gap_1().children(chips))
+                    .child(v_flex().gap_1().children(rows))
                     .child(
                         h_flex()
                             .gap_2()
                             .child(div().flex_1().min_w_0().child(Input::new(&self.reaction)))
+                            .child({
+                                let (open_view, pick_view) = (this.clone(), this.clone());
+                                Popover::new("quick-reaction-picker")
+                                    .open(picker_open)
+                                    .on_open_change(move |open, _, cx| {
+                                        let open = *open;
+                                        open_view.update(cx, |this, cx| {
+                                            this.picker_open = open;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .trigger(
+                                        Button::new("pick-reaction")
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::Plus)
+                                            .disabled(at_limit)
+                                            .accessibility_label(t(
+                                                "settings.quickReactionsPickEmoji",
+                                            ))
+                                            .tooltip(t("settings.quickReactionsPickEmoji")),
+                                    )
+                                    .content(move |_, _, _| {
+                                        let pick_view = pick_view.clone();
+                                        emoji_picker(
+                                            "quick-reaction-emoji",
+                                            pick_store.clone(),
+                                            move |picked, _, cx| {
+                                                let key = match picked {
+                                                    PickedEmoji::Unicode(text) => text,
+                                                    PickedEmoji::Custom { mxc_uri, .. } => mxc_uri,
+                                                };
+                                                pick_view.update(cx, |this, cx| {
+                                                    this.add_text(&key, cx);
+                                                    this.picker_open = false;
+                                                    cx.notify();
+                                                });
+                                            },
+                                        )
+                                    })
+                            })
                             .child(
                                 Button::new("add-reaction")
                                     .small()
@@ -307,6 +415,15 @@ impl Render for PreferencesPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[core::prelude::v1::test]
+    fn a_reaction_moves_one_place_and_stops_at_the_ends() {
+        let list: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        assert_eq!(moved(&list, 1, -1).unwrap(), ["b", "a", "c"]);
+        assert_eq!(moved(&list, 1, 1).unwrap(), ["a", "c", "b"]);
+        assert!(moved(&list, 0, -1).is_none());
+        assert!(moved(&list, 2, 1).is_none());
+    }
 
     #[core::prelude::v1::test]
     fn a_reaction_is_added_once_and_up_to_the_limit() {

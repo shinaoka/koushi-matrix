@@ -225,3 +225,49 @@ fn the_sink_editor_shows_core_s_preview(cx: &mut TestAppContext) {
     settle(cx);
     assert!(exists(cx, "sink-preview"), "the editor shows a preview");
 }
+
+/// A settings dialog on a new destination of the `kind`-th service, with the
+/// way to answer for Core.
+fn new_sink_editor<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &'static str,
+    kind: usize,
+) -> (
+    Entity<Store>,
+    futures::channel::mpsc::UnboundedSender<BridgeMsg>,
+    &'a mut VisualTestContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir =
+        std::env::temp_dir().join(format!("koushi-gpui-settings-{tag}-{}", std::process::id()));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    tx.unbounded_send(BridgeMsg::State(Arc::new(AppState::default())))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|_| Empty);
+        Root::new(view, window, cx)
+    });
+    let shared = store.clone();
+    cx.update(|window, cx| SettingsDialog::open_page(shared, Page::Notifications, window, cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("notifications-tab-1", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("sink-add", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(("sink-kind", kind), cx));
+    settle(cx);
+    (store, tx, cx)
+}
+
+#[gpui::test]
+fn the_advanced_part_holds_the_endpoint(cx: &mut TestAppContext) {
+    let (_store, _tx, cx) = new_sink_editor(cx, "advanced", 0);
+    assert!(!exists(cx, "sink-endpoint"));
+    cx.update(|window, cx| window.click("sink-advanced", cx));
+    settle(cx);
+    assert!(exists(cx, "sink-endpoint"));
+}

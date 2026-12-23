@@ -10,6 +10,7 @@ koushi-core = { path = "../../../crates/koushi-core" }
 koushi-diagnostics = { path = "../../../crates/koushi-diagnostics" }
 koushi-key = { path = "../../../crates/koushi-key" }
 koushi-mcp-host = { path = "../../../crates/koushi-mcp-host" }
+koushi-notify = { path = "../../../crates/koushi-notify" }
 koushi-migration = { path = "../../../crates/koushi-migration" }
 koushi-protocol = { path = "../../../crates/koushi-protocol" }
 koushi-store = { path = "../../../crates/koushi-store" }

@@ -12,9 +12,12 @@ use gpui_kit::*;
 use crate::{
     Login,
     accounts::AccountTabs,
+    layout,
     shell::{self, Shell},
     tray::Tray,
 };
+
+const MIN_SIZE: (f32, f32) = (640., 420.);
 
 /// What the tray, or a second start of the app, asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,12 +134,17 @@ fn open(cx: &mut App) {
         resident.bounds.take(),
     );
     let bounds = bounds.unwrap_or_else(|| {
-        WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(800.)), cx))
+        // A screen may be gone since the window was last seen.
+        let saved = layout::saved(cx).window;
+        match saved.map(|saved| layout::fit(saved, &layout::screens(cx), MIN_SIZE)) {
+            Some(fitted) => fitted.bounds(),
+            None => WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(800.)), cx)),
+        }
     });
     let opened = gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(bounds),
-            window_min_size: Some(size(px(640.), px(420.))),
+            window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
             ..shell::window_options()
         },
         cx,

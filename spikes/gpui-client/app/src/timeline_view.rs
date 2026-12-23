@@ -60,6 +60,20 @@ fn profile_fingerprint(state: &koushi_gpui_bridge::state::AppState) -> u64 {
     hasher.finish()
 }
 
+/// The parts of Core's state that change what rows show, as two numbers: the
+/// history-key request of the room, and whether its gaps are being repaired.
+fn chrome_fingerprint(state: &koushi_gpui_bridge::state::AppState, room_id: &str) -> (u64, u64) {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut history = std::collections::hash_map::DefaultHasher::new();
+    if let Some(keys) = state.room_management.history_keys.get(room_id) {
+        keys.generation.hash(&mut history);
+        format!("{:?}", keys.status).hash(&mut history);
+    }
+    let mut gaps = std::collections::hash_map::DefaultHasher::new();
+    row::bars::repair_failed(&state.timeline.continuity).hash(&mut gaps);
+    (history.finish(), gaps.finish())
+}
+
 /// The list as its scrollbar moves it. The list tells its scroll handler only
 /// about the wheel, so a move by the bar is noted here for the next frame.
 #[derive(Clone)]
@@ -123,6 +137,9 @@ pub struct TimelineView {
     /// What Core's profile cache held at the last paint: a quote names its sender
     /// from that cache, so a new or changed profile repaints the rows.
     profiles_seen: u64,
+    /// What rows draw from Core's state alone: history-key requests and the
+    /// repair of gaps. A change repaints and measures the rows that show it.
+    chrome_seen: (u64, u64),
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -172,6 +189,7 @@ impl TimelineView {
             }),
             // Media arriving can only change what a row draws, not its height.
             cx.observe(&media, |_, _, cx| cx.notify()),
+            cx.observe(&store, |this, _, cx| this.state_changed(cx)),
         ];
         let this = Self {
             store,
@@ -192,11 +210,51 @@ impl TimelineView {
             open_groups: HashSet::new(),
             previews_requested: HashSet::new(),
             profiles_seen: 0,
+            chrome_seen: (0, 0),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         this.replay(cx);
         this
+    }
+
+    /// A new snapshot of Core's state: repaint rows whose extra lines changed,
+    /// and measure them again; the reader's place is kept.
+    fn state_changed(&mut self, cx: &mut Context<Self>) {
+        let seen = chrome_fingerprint(self.store.read(cx).state(), self.model.key.room_id());
+        if seen == self.chrome_seen {
+            return;
+        }
+        let (history_changed, gaps_changed) =
+            (seen.0 != self.chrome_seen.0, seen.1 != self.chrome_seen.1);
+        self.chrome_seen = seen;
+        let rows: Vec<usize> = self
+            .model
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(ix, item)| {
+                (history_changed && item.unable_to_decrypt.is_some())
+                    || (gaps_changed
+                        && self.model.gaps.iter().any(|gap| {
+                            gap.before_item_index
+                                .min(self.model.items.len().saturating_sub(1))
+                                == *ix
+                        }))
+            })
+            .map(|(ix, _)| ix)
+            .collect();
+        if !rows.is_empty() {
+            if !self.follows_tail {
+                self.hold_position();
+            }
+            self.painted.borrow_mut().clear();
+            for ix in rows {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+            self.schedule_report(cx);
+        }
+        cx.notify();
     }
 
     pub fn key(&self) -> &TimelineKey {
@@ -205,6 +263,14 @@ impl TimelineView {
 
     pub fn items(&self) -> &[TimelineItem] {
         &self.model.items
+    }
+
+    /// What Core lists the readers of `event_id` by.
+    pub fn receipt_source(
+        &self,
+        event_id: &str,
+    ) -> Option<koushi_gpui_bridge::protocol::view::ReceiptSourceRef> {
+        self.model.receipt_source(event_id)
     }
 
     /// Older messages were asked for and are not here yet.
@@ -505,7 +571,11 @@ impl TimelineView {
             self.unmeasured = true;
             return;
         };
-        self.visible = first..last + 1;
+        if self.visible != (first..last + 1) {
+            // Rows ask for their pictures only while inside the viewport.
+            self.visible = first..last + 1;
+            cx.notify();
+        }
         if std::mem::take(&mut self.page_after_report) {
             self.page_near_edge(cx);
         }
@@ -623,6 +693,33 @@ impl TimelineView {
                 })
             })
             .cloned();
+        let quoted_file = item
+            .reply_quote
+            .as_ref()
+            .filter(|quote| quote.media.is_some())
+            .and_then(|quote| {
+                self.model.items.iter().find_map(|candidate| {
+                    match (&candidate.id, &candidate.media) {
+                        (TimelineItemId::Event { event_id }, Some(media))
+                            if *event_id == quote.event_id =>
+                        {
+                            Some(row::QuotedFile {
+                                filename: media.filename.clone(),
+                                size: media.size,
+                                encrypted: media.source.encrypted,
+                            })
+                        }
+                        _ => None,
+                    }
+                })
+            });
+        let upload = match &item.id {
+            TimelineItemId::Transaction { transaction_id } => {
+                self.model.upload_progress.get(transaction_id).copied()
+            }
+            _ => None,
+        };
+        let on_screen = self.visible.contains(&ix);
         let props = row::RowProps {
             item: item.clone(),
             previous: previous.cloned(),
@@ -635,11 +732,35 @@ impl TimelineView {
             view: cx.entity(),
             store: self.store.clone(),
             media: self.media.clone(),
+            on_screen,
+            quoted_file,
+            upload,
         };
+        // Missing history sits above the row that follows it, whatever that
+        // row draws.
+        let last = self.model.items.len().saturating_sub(1);
+        let gap = self
+            .model
+            .gaps
+            .iter()
+            .any(|gap| gap.before_item_index.min(last) == ix)
+            .then(|| {
+                let failed =
+                    row::bars::repair_failed(&self.store.read(cx).state().timeline.continuity);
+                row::bars::gap(
+                    format!("gap-{ix}"),
+                    failed,
+                    &self.store,
+                    self.model.key.room_id().to_owned(),
+                    cx,
+                )
+            })
+            .filter(|_| matches!(self.model.key.kind, TimelineKind::Room { .. }));
         let painted = self.painted.clone();
         div()
             .relative()
             .w_full()
+            .children(gap)
             .child(row::render(props, window, cx))
             .child(
                 canvas(
@@ -671,6 +792,21 @@ impl Render for TimelineView {
             .map_or(0, |n| n.newer_event_count);
         let can_jump = self.model.loaded
             && (self.is_focused() || !self.is_at_bottom() || !self.model.at_live_end());
+        let unsent = self
+            .model
+            .navigation
+            .as_ref()
+            .map(|n| {
+                row::bars::unsent(
+                    &n.pending_send_transactions,
+                    self.store
+                        .read(cx)
+                        .state()
+                        .conversation_access()
+                        .send_admitted,
+                )
+            })
+            .unwrap_or_default();
         let status = |text: SharedString| {
             div()
                 .absolute()
@@ -695,7 +831,9 @@ impl Render for TimelineView {
                     cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx)),
                 )
                 .size_full()
-                .py_2(),
+                .pt_2()
+                // Room for the bar, so the last row is not covered by it.
+                .pb(if unsent.is_empty() { px(8.) } else { px(56.) }),
             )
             .vertical_scrollbar(&Scrolled {
                 list: self.list.clone(),
@@ -723,6 +861,21 @@ impl Render for TimelineView {
                     _ => "timeline.emptyRoom",
                 })))
             })
+            .when(!unsent.is_empty(), |this| {
+                let can_write = self
+                    .store
+                    .read(cx)
+                    .state()
+                    .conversation_access()
+                    .send_admitted;
+                this.child(row::bars::unsent_bar(
+                    unsent.clone(),
+                    can_write,
+                    self.store.clone(),
+                    self.model.key.clone(),
+                    cx,
+                ))
+            })
             .when(can_jump, |this| {
                 let label = if newer > 0 {
                     format!("{} · {newer}", t("timeline.latest"))
@@ -730,13 +883,18 @@ impl Render for TimelineView {
                     t("timeline.latest").to_string()
                 };
                 this.child(
-                    div().absolute().bottom_3().right_4().occlude().child(
-                        Button::new("jump-to-latest")
-                            .small()
-                            .icon(IconName::ArrowDown)
-                            .label(label)
-                            .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx))),
-                    ),
+                    div()
+                        .absolute()
+                        .bottom(if unsent.is_empty() { px(12.) } else { px(60.) })
+                        .right_4()
+                        .occlude()
+                        .child(
+                            Button::new("jump-to-latest")
+                                .small()
+                                .icon(IconName::ArrowDown)
+                                .label(label)
+                                .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx))),
+                        ),
                 )
             })
     }

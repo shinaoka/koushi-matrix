@@ -102,6 +102,7 @@ fn main() {
         gpui_kit::init(cx);
         koushi_gpui_client::theme::init(cx);
         koushi_gpui_client::shortcuts::init(cx);
+        cx.set_global(koushi_gpui_client::layout::Remembered::load(folder.clone()));
 
         accounts.restore();
         let version = env!("CARGO_PKG_VERSION");
@@ -109,12 +110,13 @@ fn main() {
         // The build for checks shows the dialog, without a key to update with.
         let shows_updates = OFFICIAL || cfg!(feature = "driver");
         let updates = shows_updates.then(|| UpdateCenter::start(updates, messages, cx));
-        let (assistants, states) = Assistants::start(&accounts, folder);
+        let (assistants, states) = Assistants::start(&accounts, folder.clone());
         let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
         let assistants = AssistantCenter::start(assistants, states, tabs.clone(), cx);
         cx.on_app_quit({
             let tabs = tabs.clone();
             move |cx| {
+                koushi_gpui_client::layout::write(cx);
                 if let Some(updates) = &updates {
                     updates.read(cx).stop();
                 }

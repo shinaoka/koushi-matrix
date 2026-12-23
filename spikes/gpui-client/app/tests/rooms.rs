@@ -12,11 +12,11 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
-    state::{AppState, DirectoryQueryState, SpaceMembersState},
+    state::{AppState, DirectoryQueryState, RoomJoinRule, SpaceMembersState},
 };
 use koushi_gpui_client::{
     explore::{Explore, Target, parse_target},
-    panels::{Panel, space_info},
+    panels::{Panel, room_info::RoomInfoPanel, space_info},
     room_manage::can_report,
     space_members::{SpaceMembers, busy, failure_id, matching},
     store::Store,
@@ -367,4 +367,215 @@ fn a_local_change_is_saved_only_when_core_holds_it() {
     assert_eq!(local_status(false, "old", "new"), Status::Saving);
     assert_eq!(local_status(false, " new ", "new"), Status::Saved);
     assert_eq!(local_status(true, "old", "new"), Status::Failed);
+}
+
+fn request(sequence: u64) -> koushi_gpui_bridge::protocol::RequestId {
+    koushi_gpui_bridge::protocol::RequestId {
+        connection_id: koushi_gpui_bridge::protocol::RuntimeConnectionId(1),
+        sequence,
+    }
+}
+
+#[test]
+fn a_person_is_looked_for_first_and_a_room_made_only_after_the_answer() {
+    use koushi_gpui_bridge::protocol::{
+        CoreCommand, CoreEvent, CoreFailure, DirectMessageMissingPolicy, RoomCommand, RoomEvent,
+    };
+    use koushi_gpui_client::{
+        direct_message::{Lookup, create_command, lookup_command, outcome},
+        store::StoreEvent,
+    };
+    let policy = |command: CoreCommand| match command {
+        CoreCommand::Room(RoomCommand::StartDirectMessage {
+            missing, user_id, ..
+        }) => {
+            assert_eq!(user_id, "@member1:example.invalid");
+            missing
+        }
+        other => panic!("{other:?}"),
+    };
+    let user = "@member1:example.invalid";
+    assert_eq!(
+        policy(lookup_command(request(1), user)),
+        DirectMessageMissingPolicy::Report
+    );
+    assert_eq!(
+        policy(create_command(request(2), user)),
+        DirectMessageMissingPolicy::Create
+    );
+    let room = |event: RoomEvent| StoreEvent::Core(CoreEvent::Room(event));
+    let missing = room(RoomEvent::DirectMessageMissing {
+        request_id: request(1),
+    });
+    assert_eq!(outcome(request(1), &missing), Lookup::Missing);
+    // Another press's answer neither asks nor ends this one.
+    assert_eq!(outcome(request(5), &missing), Lookup::Other);
+    let started = room(RoomEvent::DirectMessageStarted {
+        request_id: request(1),
+        room_id: "!dm:example.invalid".into(),
+    });
+    assert_eq!(outcome(request(1), &started), Lookup::Done);
+    let failed = StoreEvent::Failed {
+        request_id: request(1),
+        failure: CoreFailure::SessionRequired,
+    };
+    assert_eq!(outcome(request(1), &failed), Lookup::Done);
+}
+
+#[test]
+fn leaving_a_space_leaves_the_chosen_rooms_in_cores_order() {
+    use koushi_gpui_bridge::state::SpaceLeaveCandidate;
+    use koushi_gpui_client::spaces::{LeaveChoice, rooms_to_leave};
+    let candidates: Vec<SpaceLeaveCandidate> = ["!a", "!b", "!c"]
+        .iter()
+        .map(|id| {
+            serde_json::from_value(serde_json::json!({
+                "room_id": format!("{id}:example.invalid"),
+                "display_name": "Room",
+                "avatar": null,
+                "in_other_space": false,
+            }))
+            .unwrap()
+        })
+        .collect();
+    let ticked = ["!c:example.invalid", "!a:example.invalid"]
+        .map(String::from)
+        .into_iter()
+        .collect();
+    let ids = |choice| rooms_to_leave(choice, &candidates, &ticked);
+    assert!(ids(LeaveChoice::SpaceOnly).is_empty());
+    assert_eq!(ids(LeaveChoice::All).len(), 3);
+    assert_eq!(
+        ids(LeaveChoice::Selected),
+        ["!a:example.invalid", "!c:example.invalid"]
+    );
+}
+
+const ROOM: &str = "!room:example.invalid";
+
+/// A room whose join rule is restricted to `SPACE`, as Core reports it.
+fn restricted_room(draft: Option<(Option<RoomJoinRule>, Vec<&str>)>) -> AppState {
+    use koushi_gpui_bridge::state::{
+        RestrictedConditions, RoomAccessCondition, RoomAccessDraft, RoomAccessDraftScope,
+        RoomAllowTarget, RoomAllowTargetKind,
+    };
+    let mut state = space_state(true);
+    let mut settings: koushi_gpui_bridge::state::RoomSettingsSnapshot =
+        serde_json::from_value(serde_json::json!({
+            "room_id": ROOM,
+            "name": "Room",
+            "topic": "Topic",
+            "avatar_url": null,
+            "join_rule": "restricted",
+            "history_visibility": "shared",
+            "permissions": {
+                "can_edit_settings": true, "can_change_join_rule": true,
+                "can_change_topic": true, "can_edit_roles": false, "can_invite": false,
+                "can_kick": false, "can_ban": false, "can_unban": false,
+            },
+            "members": [],
+        }))
+        .unwrap();
+    settings.access = RoomAccessCondition {
+        join_rule: Some(RoomJoinRule::Restricted),
+        restricted: Some(RestrictedConditions::MembershipOnly),
+        allow_targets: vec![RoomAllowTarget {
+            kind: RoomAllowTargetKind::Space,
+            room_id: SPACE.into(),
+        }],
+    };
+    state.room_management.selected_room_id = Some(ROOM.into());
+    state.room_management.settings = Some(settings);
+    if let Some((rule, targets)) = draft {
+        let mut draft = RoomAccessDraft::new(RoomAccessDraftScope::Room {
+            room_id: ROOM.into(),
+        });
+        draft.rule = rule;
+        draft.allow_targets = targets.into_iter().map(String::from).collect();
+        draft.touched = true;
+        state.room_management.draft = Some(draft);
+    }
+    state
+}
+
+/// Whether the panel shows the first space's tick, Save and Cancel of the join rule.
+fn join_rule_controls(state: AppState, cx: &mut TestAppContext) -> (bool, bool, bool) {
+    let store = store(state, cx);
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| RoomInfoPanel::new(store.clone(), ROOM.into(), window, cx));
+        let pane = cx.new(|_| Pane(view, 420.));
+        Root::new(pane, window, cx)
+    });
+    settle(cx);
+    cx.update(|window, _| {
+        (
+            !window.find_all(("allow-space", 0usize)).is_empty(),
+            !window
+                .find_all(gpui_kit::SharedString::from("save-join-rule"))
+                .is_empty(),
+            !window
+                .find_all(gpui_kit::SharedString::from("cancel-join-rule"))
+                .is_empty(),
+        )
+    })
+}
+
+#[gpui::test]
+fn a_restricted_room_is_shown_restricted_with_its_spaces(cx: &mut TestAppContext) {
+    let (space, save, cancel) = join_rule_controls(restricted_room(None), cx);
+    assert!(
+        space,
+        "the joined space is offered, ticked as the room has it"
+    );
+    assert!(!save && !cancel, "nothing to save yet");
+}
+
+#[gpui::test]
+fn the_join_rule_is_saved_only_when_it_differs(cx: &mut TestAppContext) {
+    // The same rule and space chosen again is no change.
+    let same = restricted_room(Some((Some(RoomJoinRule::Restricted), vec![SPACE])));
+    let (_, save, _) = join_rule_controls(same, cx);
+    assert!(!save);
+    // Another rule is a change; so is a restricted rule without its space.
+    let other = restricted_room(Some((Some(RoomJoinRule::Invite), vec![])));
+    let (_, save, cancel) = join_rule_controls(other, cx);
+    assert!(save && cancel);
+}
+
+/// Who can read is never changed by the choice alone.
+#[gpui::test]
+fn who_can_read_waits_for_save(cx: &mut TestAppContext) {
+    use koushi_gpui_bridge::state::RoomHistoryVisibility;
+    let shown = |history, cx: &mut TestAppContext| {
+        let mut state = restricted_room(Some((Some(RoomJoinRule::Restricted), vec![SPACE])));
+        state.room_management.draft.as_mut().unwrap().history = history;
+        let store = store(state, cx);
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| RoomInfoPanel::new(store.clone(), ROOM.into(), window, cx));
+            let pane = cx.new(|_| Pane(view, 420.));
+            Root::new(pane, window, cx)
+        });
+        settle(cx);
+        cx.update(|window, _| {
+            !window
+                .find_all(gpui_kit::SharedString::from("save-history"))
+                .is_empty()
+        })
+    };
+    assert!(!shown(None, cx));
+    assert!(!shown(Some(RoomHistoryVisibility::Shared), cx));
+    assert!(shown(Some(RoomHistoryVisibility::WorldReadable), cx));
+}
+
+#[test]
+fn saving_is_off_for_a_policy_that_cannot_be_sent() {
+    use koushi_gpui_bridge::state::RoomAccessPolicy;
+    use koushi_gpui_client::panels::room_info::access_save;
+    let confirmed = RoomAccessPolicy::new(RoomJoinRule::Restricted, vec![SPACE.into()]);
+    assert_eq!(access_save(&confirmed, &confirmed, false), None);
+    let empty = RoomAccessPolicy::new(RoomJoinRule::Restricted, vec![]);
+    assert_eq!(access_save(&empty, &confirmed, false), Some(false));
+    let invite = RoomAccessPolicy::new(RoomJoinRule::Invite, vec![]);
+    assert_eq!(access_save(&invite, &confirmed, false), Some(true));
+    assert_eq!(access_save(&invite, &confirmed, true), Some(false));
 }

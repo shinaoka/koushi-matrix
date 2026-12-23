@@ -6,6 +6,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon,
         button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
         radio::RadioGroup,
@@ -14,10 +15,15 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{CoreCommand, RoomCommand},
+    protocol::{
+        AppCommand, CoreCommand, CoreEvent, RequestId, RoomAccessDraftCommand, RoomCommand,
+        RoomEvent,
+    },
     state::{
-        RoomHistoryVisibility, RoomJoinRule, RoomManagementOperationKind,
-        RoomManagementOperationState, RoomNotificationMode, RoomSettingChange,
+        HistoryKeyRecoveryFailure, HistoryKeyRecoveryStatus, RestrictedConditions,
+        RoomAccessDraftScope, RoomAccessPolicy, RoomHistoryVisibility, RoomJoinRule,
+        RoomManagementOperationKind, RoomManagementOperationState, RoomNotificationMode,
+        RoomSettingChange, RoomSettingsSnapshot, confirmed_access_policy,
     },
 };
 
@@ -29,15 +35,15 @@ use crate::{
     picture::PictureEditor,
     settings::{HistoryExportTarget, open_history_export},
     sidebar::{confirm_leave, dispatch},
-    store::Store,
+    store::{Store, StoreEvent},
 };
 
-/// Rules a person may pick here. Restricted access needs Space targets and
-/// stays with the shipping editor.
-const JOIN_RULES: [(RoomJoinRule, &str); 3] = [
+/// Rules a person may pick here; a rule outside the list is shown, not edited.
+const JOIN_RULES: [(RoomJoinRule, &str); 4] = [
     (RoomJoinRule::Public, "room.joinRulePublic"),
-    (RoomJoinRule::Knock, "room.joinRuleKnock"),
     (RoomJoinRule::Invite, "room.joinRuleInvite"),
+    (RoomJoinRule::Knock, "room.joinRuleKnock"),
+    (RoomJoinRule::Restricted, "room.accessChoiceSpaceMembers"),
 ];
 
 const HISTORY: [(RoomHistoryVisibility, &str); 4] = [
@@ -83,6 +89,75 @@ struct Synced {
     server: Option<String>,
 }
 
+type Confirmed = (RoomAccessPolicy, RoomHistoryVisibility);
+
+/// Whether a draft no longer starts from what the room has: it was saved, or
+/// somebody else changed the room.
+fn outdated(before: Option<&Confirmed>, now: Option<&Confirmed>) -> bool {
+    matches!((before, now), (Some(before), Some(now)) if before != now)
+}
+
+/// Discarding the outbound key: asked first, then Core's answer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Rotation {
+    #[default]
+    Idle,
+    Confirm,
+    Pending(RequestId),
+    Done,
+    Failed,
+}
+
+/// How a rotation reacts to an event of Core: its answer, or its failure.
+fn rotation_after(rotation: Rotation, event: &StoreEvent) -> Rotation {
+    let Rotation::Pending(request) = rotation else {
+        return rotation;
+    };
+    match event {
+        StoreEvent::Core(CoreEvent::Room(RoomEvent::OutboundSessionRotationForced {
+            request_id,
+            ..
+        })) if *request_id == request => Rotation::Done,
+        StoreEvent::Failed { request_id, .. } if *request_id == request => Rotation::Failed,
+        _ => rotation,
+    }
+}
+
+/// The Save of the join rule: absent while the policy is the one the room
+/// has, else on only for a policy that may be sent.
+pub fn access_save(
+    policy: &RoomAccessPolicy,
+    confirmed: &RoomAccessPolicy,
+    busy: bool,
+) -> Option<bool> {
+    (policy != confirmed).then(|| policy.is_submittable() && !busy)
+}
+
+/// The allowed rooms and spaces that are none of the user's own spaces.
+fn unnamed<'a>(
+    targets: &'a [String],
+    state: &'a koushi_gpui_bridge::state::AppState,
+) -> impl Iterator<Item = &'a str> {
+    targets
+        .iter()
+        .filter(|id| !state.spaces.iter().any(|space| space.space_id == **id))
+        .map(String::as_str)
+}
+
+fn history_key_failure(reason: HistoryKeyRecoveryFailure) -> &'static str {
+    match reason {
+        HistoryKeyRecoveryFailure::VerificationRequired => "historyKeys.verify",
+        HistoryKeyRecoveryFailure::Network => "historyKeys.network",
+        HistoryKeyRecoveryFailure::MembershipChanged => "historyKeys.membership",
+        HistoryKeyRecoveryFailure::HistoryNotShared => "historyKeys.visibility",
+        HistoryKeyRecoveryFailure::TooLarge => "historyKeys.limit",
+        HistoryKeyRecoveryFailure::NoRecipients => "historyKeys.noRecipients",
+        HistoryKeyRecoveryFailure::RateLimited => "historyKeys.rateLimit",
+        HistoryKeyRecoveryFailure::Storage => "historyKeys.storage",
+        HistoryKeyRecoveryFailure::InvalidResponse => "historyKeys.invalid",
+    }
+}
+
 pub struct RoomInfoPanel {
     store: Entity<Store>,
     room_id: String,
@@ -91,6 +166,10 @@ pub struct RoomInfoPanel {
     invitee: Entity<InputState>,
     picture: Entity<PictureEditor>,
     invite_error: Option<SharedString>,
+    rotation: Rotation,
+    /// Who may join and read as Core last had it: a draft made against
+    /// anything else is given up.
+    confirmed: Option<Confirmed>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -104,6 +183,36 @@ fn text_input(
         let _ = grow;
         InputState::new(window, cx).placeholder(placeholder)
     })
+}
+
+/// What the room has now, once Core has read it.
+fn confirmed(store: &Entity<Store>, room_id: &str, cx: &App) -> Option<Confirmed> {
+    store
+        .read(cx)
+        .state()
+        .room_management
+        .settings
+        .as_ref()
+        .filter(|settings| settings.room_id == room_id)
+        .map(|settings| {
+            (
+                confirmed_access_policy(settings),
+                settings.history_visibility,
+            )
+        })
+}
+
+/// Gives up the unsaved access and history choice of the room, if any.
+fn reset_access(store: &Entity<Store>, room_id: &str, cx: &mut App) {
+    let scope = RoomAccessDraftScope::Room {
+        room_id: room_id.to_owned(),
+    };
+    dispatch(store, cx, "read the access settings", |request_id| {
+        CoreCommand::Room(RoomCommand::SetRoomAccessDraft {
+            request_id,
+            command: RoomAccessDraftCommand::Reset { scope },
+        })
+    });
 }
 
 impl RoomInfoPanel {
@@ -124,7 +233,17 @@ impl RoomInfoPanel {
         let topic = text_input(t("room.topicLabel"), true, window, cx);
         let invitee = text_input(t("dialog.inviteSearch"), false, window, cx);
         let picture = cx.new(|cx| PictureEditor::new(store.clone(), room_id.clone(), cx));
-        let observe = cx.observe(&store, |_, _, cx| cx.notify());
+        // A change that was not saved ends with the panel it was made in.
+        reset_access(&store, &room_id, cx);
+        let confirmed = confirmed(&store, &room_id, cx);
+        let observe = cx.observe(&store, |this, store, cx| {
+            let now = self::confirmed(&store, &this.room_id, cx);
+            if outdated(this.confirmed.as_ref(), now.as_ref()) {
+                reset_access(&store, &this.room_id, cx);
+            }
+            this.confirmed = now.or(this.confirmed.take());
+            cx.notify();
+        });
         let typing = cx.subscribe_in(
             &invitee,
             window,
@@ -141,6 +260,13 @@ impl RoomInfoPanel {
                 _ => {}
             },
         );
+        let answers = cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
+            let next = rotation_after(this.rotation, event);
+            if next != this.rotation {
+                this.rotation = next;
+                cx.notify();
+            }
+        });
         let edits = [&name, &topic]
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
             .into_iter();
@@ -158,7 +284,12 @@ impl RoomInfoPanel {
             invitee,
             picture,
             invite_error: None,
-            _subscriptions: [observe, typing].into_iter().chain(edits).collect(),
+            rotation: Rotation::Idle,
+            confirmed,
+            _subscriptions: [observe, typing, answers]
+                .into_iter()
+                .chain(edits)
+                .collect(),
         }
     }
 
@@ -188,6 +319,244 @@ impl RoomInfoPanel {
                 request_id,
                 room_id,
                 change,
+            })
+        });
+    }
+
+    fn draft_command(&self, command: RoomAccessDraftCommand, cx: &mut Context<Self>) {
+        dispatch(
+            &self.store,
+            cx,
+            "change the access settings",
+            |request_id| {
+                CoreCommand::Room(RoomCommand::SetRoomAccessDraft {
+                    request_id,
+                    command,
+                })
+            },
+        );
+    }
+
+    /// Who can join. The draft is Core's; a restricted room keeps its
+    /// allowed spaces unless the person edits them here.
+    fn access_section(
+        &self,
+        state: &koushi_gpui_bridge::state::AppState,
+        settings: &RoomSettingsSnapshot,
+        can_edit: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let scope = RoomAccessDraftScope::Room {
+            room_id: self.room_id.clone(),
+        };
+        let draft = state
+            .room_management
+            .draft
+            .as_ref()
+            .filter(|draft| draft.scope == scope);
+        let access = &settings.access;
+        let confirmed = confirmed_access_policy(settings);
+        let selected = draft
+            .and_then(|draft| draft.rule)
+            .or(access.join_rule)
+            .unwrap_or(settings.join_rule);
+        let targets: Vec<String> = match draft {
+            Some(draft) if draft.rule.is_some() || !draft.allow_targets.is_empty() => {
+                draft.allow_targets.clone()
+            }
+            _ => confirmed.allow_targets.clone(),
+        };
+        let policy = RoomAccessPolicy::new(
+            selected,
+            if selected == RoomJoinRule::Restricted {
+                targets.clone()
+            } else {
+                Vec::new()
+            },
+        );
+        // A rule this app cannot rewrite faithfully is shown, never replaced.
+        let rejection = match (access.join_rule, access.restricted) {
+            (None, _) => Some("room.accessUnavailableNotInspected"),
+            (
+                Some(RoomJoinRule::Restricted | RoomJoinRule::KnockRestricted),
+                Some(
+                    RestrictedConditions::MembershipPlusUnsupported
+                    | RestrictedConditions::UnsupportedOnly,
+                ),
+            ) => Some("room.accessUnavailableUnsupported"),
+            (
+                Some(RoomJoinRule::Restricted | RoomJoinRule::KnockRestricted),
+                Some(RestrictedConditions::NotInspected) | None,
+            ) => Some("room.accessUnavailableNotInspected"),
+            _ => None,
+        };
+        let listed = JOIN_RULES.iter().position(|(rule, _)| *rule == selected);
+        let muted = cx.theme().muted_foreground;
+        let mut section = section(t("room.joinRule"), cx);
+        let Some(index) = listed else {
+            return section
+                .child(fact(t("room.joinRule"), join_rule_label(selected), cx))
+                .child(note(t("room.accessUnavailableNotSettable"), cx));
+        };
+        if !can_edit && rejection.is_none() && selected != RoomJoinRule::Restricted {
+            // The facts above say it already.
+            return div();
+        }
+        if !can_edit || rejection.is_some() {
+            section = section.child(fact(t("room.joinRule"), join_rule_label(selected), cx));
+            if let Some(reason) = rejection {
+                section = section.child(note(t(reason), cx));
+            }
+            if selected == RoomJoinRule::Restricted {
+                for space in state
+                    .spaces
+                    .iter()
+                    .filter(|s| targets.contains(&s.space_id))
+                {
+                    section =
+                        section.child(div().truncate().text_sm().child(space.display_name.clone()));
+                }
+                section = section.children(
+                    unnamed(&targets, state)
+                        .map(|target| div().truncate().text_sm().child(target.to_owned())),
+                );
+            }
+            return section;
+        }
+        section = section.child(
+            RadioGroup::new("join-rule")
+                .children(JOIN_RULES.map(|(_, id)| t(id)))
+                .selected_index(Some(index))
+                .disabled(busy)
+                .on_change(cx.listener({
+                    let scope = scope.clone();
+                    move |this, index: &usize, _, cx| {
+                        this.draft_command(
+                            RoomAccessDraftCommand::Rule {
+                                scope: scope.clone(),
+                                rule: Some(JOIN_RULES[*index].0),
+                            },
+                            cx,
+                        )
+                    }
+                })),
+        );
+        if selected == RoomJoinRule::Restricted {
+            section = section.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(t("room.accessAllowTargetsHint")),
+            );
+            if state.spaces.is_empty() {
+                section = section.child(note(t("room.accessNoJoinedSpaces"), cx));
+            }
+            for (i, space) in state.spaces.iter().enumerate() {
+                let (scope, target) = (scope.clone(), space.space_id.clone());
+                section = section.child(
+                    Checkbox::new(("allow-space", i))
+                        .checked(targets.contains(&space.space_id))
+                        .label(space.display_name.clone())
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            this.draft_command(
+                                RoomAccessDraftCommand::ToggleAllowTarget {
+                                    scope: scope.clone(),
+                                    target: target.clone(),
+                                    selected: *checked,
+                                },
+                                cx,
+                            )
+                        })),
+                );
+            }
+        }
+        // Kept as they are: this app cannot name them, but they let people in.
+        if selected == RoomJoinRule::Restricted {
+            section = section.children(unnamed(&targets, state).enumerate().map(|(i, target)| {
+                Checkbox::new(("allow-other", i))
+                    .checked(true)
+                    .disabled(true)
+                    .label(target.to_owned())
+            }));
+        }
+        if let Some(save) = access_save(&policy, &confirmed, busy) {
+            let reset = scope.clone();
+            section = section.child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("cancel-join-rule")
+                            .label(t("action.cancel"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.draft_command(
+                                    RoomAccessDraftCommand::Open {
+                                        scope: reset.clone(),
+                                        create: None,
+                                    },
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        Button::new("save-join-rule")
+                            .primary()
+                            .label(t("room.saveJoinRule"))
+                            .disabled(!save)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.change(RoomSettingChange::AccessPolicy(policy.clone()), cx)
+                            })),
+                    ),
+            );
+        }
+        section
+    }
+
+    fn rotate(&mut self, cx: &mut Context<Self>) {
+        let room_id = self.room_id.clone();
+        let request = self.store.update(cx, |store, _| {
+            // Not watched: the panel shows this failure itself.
+            store.bridge().send(|request_id| {
+                CoreCommand::Room(RoomCommand::ForceRotateOutboundSession {
+                    request_id,
+                    room_id,
+                })
+            })
+        });
+        self.rotation = Rotation::Pending(request);
+        cx.notify();
+    }
+
+    fn repair(&self, cx: &mut Context<Self>) {
+        let room_id = self.room_id.clone();
+        dispatch(&self.store, cx, "repair the timeline", |request_id| {
+            CoreCommand::App(AppCommand::RepairRoomTimeline {
+                request_id,
+                room_id,
+            })
+        });
+    }
+
+    fn request_keys(&self, cx: &mut Context<Self>) {
+        let room_id = self.room_id.clone();
+        dispatch(&self.store, cx, "request the keys", |request_id| {
+            CoreCommand::Room(RoomCommand::RequestHistoryKeys {
+                request_id,
+                room_id,
+                force_all: true,
+            })
+        });
+    }
+
+    fn set_url_previews(&self, enabled: bool, cx: &mut App) {
+        let room_id = self.room_id.clone();
+        dispatch(&self.store, cx, "change link previews", |request_id| {
+            CoreCommand::App(AppCommand::SetRoomUrlPreviewOverride {
+                request_id,
+                room_id,
+                enabled,
             })
         });
     }
@@ -456,33 +825,30 @@ impl Render for RoomInfoPanel {
                     )))
                 })
                 .child(self.picture.clone())
-                .when(
-                    can_join
-                        && settings.is_some_and(|s| {
-                            JOIN_RULES.iter().any(|(rule, _)| *rule == s.join_rule)
-                        }),
-                    |this| {
-                        let current = settings.map(|s| s.join_rule);
-                        let index = JOIN_RULES.iter().position(|(r, _)| Some(*r) == current);
-                        this.child(
-                            section(t("room.joinRule"), cx).child(
-                                RadioGroup::new("join-rule")
-                                    .children(JOIN_RULES.map(|(_, id)| t(id)))
-                                    .selected_index(index)
-                                    .disabled(busy)
-                                    .on_change(cx.listener(|this, index: &usize, _, cx| {
-                                        this.change(
-                                            RoomSettingChange::JoinRule(JOIN_RULES[*index].0),
-                                            cx,
-                                        )
-                                    })),
-                            ),
-                        )
-                    },
-                )
+                .when_some(settings, |this, settings| {
+                    this.child(self.access_section(&state, settings, can_join, busy, cx))
+                })
                 .when(can_name, |this| {
                     let current = settings.map(|s| s.history_visibility);
-                    let index = HISTORY.iter().position(|(h, _)| Some(*h) == current);
+                    let scope = RoomAccessDraftScope::Room {
+                        room_id: self.room_id.clone(),
+                    };
+                    // Who can read cannot be taken back, so it waits for Save.
+                    let chosen = state
+                        .room_management
+                        .draft
+                        .as_ref()
+                        .filter(|draft| draft.scope == scope)
+                        .and_then(|draft| draft.history)
+                        .filter(|chosen| Some(*chosen) != current);
+                    let shown = chosen.or(current);
+                    let index = HISTORY.iter().position(|(h, _)| Some(*h) == shown);
+                    let choose = |history| RoomAccessDraftCommand::History {
+                        scope: scope.clone(),
+                        history,
+                    };
+                    let choices = HISTORY.map(|(history, _)| choose(Some(history)));
+                    let cancel = choose(None);
                     this.child(
                         section(t("room.historyVisibility"), cx)
                             .child(
@@ -490,13 +856,38 @@ impl Render for RoomInfoPanel {
                                     .children(HISTORY.map(|(_, id)| t(id)))
                                     .selected_index(index)
                                     .disabled(busy)
-                                    .on_change(cx.listener(|this, index: &usize, _, cx| {
-                                        this.change(
-                                            RoomSettingChange::HistoryVisibility(HISTORY[*index].0),
-                                            cx,
-                                        )
+                                    .on_change(cx.listener(move |this, index: &usize, _, cx| {
+                                        this.draft_command(choices[*index].clone(), cx)
                                     })),
                             )
+                            .when_some(chosen, |this, history| {
+                                this.child(
+                                    h_flex()
+                                        .gap_2()
+                                        .justify_end()
+                                        .child(
+                                            Button::new("cancel-history")
+                                                .label(t("action.cancel"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.draft_command(cancel.clone(), cx)
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("save-history")
+                                                .primary()
+                                                .label(t("room.saveHistoryVisibility"))
+                                                .disabled(busy)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.change(
+                                                        RoomSettingChange::HistoryVisibility(
+                                                            history,
+                                                        ),
+                                                        cx,
+                                                    )
+                                                })),
+                                        ),
+                                )
+                            })
                             .child(
                                 div()
                                     .text_xs()
@@ -543,6 +934,222 @@ impl Render for RoomInfoPanel {
                             ),
                         )),
                 );
+        }
+
+        let parents: Vec<(String, String)> = summary
+            .map(|room| {
+                state
+                    .spaces
+                    .iter()
+                    .filter(|space| room.parent_space_ids.contains(&space.space_id))
+                    .map(|space| (space.display_name.clone(), space.space_id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        view = view.child(
+            section(t("room.spaces"), cx)
+                .children(parents.iter().map(|(name, id)| {
+                    v_flex()
+                        .child(div().truncate().text_sm().child(name.clone()))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(id.clone()),
+                        )
+                }))
+                .when(parents.is_empty(), |this| {
+                    this.child(div().text_sm().text_color(muted).child(t("room.noSpaces")))
+                }),
+        );
+
+        let display = &state.settings.values.display;
+        let global = if encrypted {
+            display.encrypted_url_previews_enabled
+        } else {
+            display.url_previews_enabled
+        };
+        let previews = state
+            .link_preview_settings
+            .room_overrides
+            .get(&self.room_id)
+            .copied()
+            .unwrap_or(global);
+        let this = cx.weak_entity();
+        view = view.child(
+            section(t("settings.urlPreviews"), cx)
+                .child(crate::settings::ui::switch_card(
+                    "room-url-previews",
+                    Some("icons/link.svg"),
+                    t("settings.urlPreviewsEnabledForRoom"),
+                    None,
+                    previews,
+                    false,
+                    move |enabled, _, cx| {
+                        let _ = this.update(cx, |this, cx| this.set_url_previews(enabled, cx));
+                    },
+                    cx,
+                ))
+                .when(encrypted, |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(t("settings.urlPreviewsEncryptedNotice")),
+                    )
+                }),
+        );
+
+        let allowed = |yes: bool| {
+            t(if yes {
+                "settings.current"
+            } else {
+                "auth.notChecked"
+            })
+        };
+        view = view.child(
+            section(t("room.rolePermissions"), cx)
+                .child(fact(
+                    t("room.editSettings"),
+                    allowed(can(|p| p.can_edit_settings)),
+                    cx,
+                ))
+                .child(fact(
+                    t("room.editRoles"),
+                    allowed(can(|p| p.can_edit_roles)),
+                    cx,
+                ))
+                .child(fact(t("room.kick"), allowed(can(|p| p.can_kick)), cx))
+                .child(fact(t("room.ban"), allowed(can(|p| p.can_ban)), cx))
+                .child(fact(t("room.unban"), allowed(can(|p| p.can_unban)), cx)),
+        );
+
+        if encrypted {
+            let status = state
+                .room_management
+                .history_keys
+                .get(&self.room_id)
+                .map(|keys| keys.status.clone())
+                .unwrap_or_default();
+            let sending = matches!(status, HistoryKeyRecoveryStatus::Sending);
+            let requested = matches!(
+                status,
+                HistoryKeyRecoveryStatus::Requested { .. }
+                    | HistoryKeyRecoveryStatus::Partial { .. }
+            );
+            let failure = match &status {
+                HistoryKeyRecoveryStatus::Failed { reason }
+                | HistoryKeyRecoveryStatus::Partial { reason, .. } => Some(*reason),
+                _ => None,
+            };
+            view = view.child(
+                section(t("historyKeys.troubleshooting"), cx)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(t("historyKeys.warning")),
+                    )
+                    .when(requested, |this| {
+                        this.child(div().text_sm().child(t("historyKeys.requested")))
+                    })
+                    .child(
+                        h_flex().child(
+                            Button::new("request-history-keys")
+                                .label(t(if sending {
+                                    "historyKeys.sending"
+                                } else {
+                                    "historyKeys.requestAll"
+                                }))
+                                .disabled(sending)
+                                .on_click(cx.listener(|this, _, _, cx| this.request_keys(cx))),
+                        ),
+                    )
+                    .when_some(failure, |this, reason| {
+                        this.child(problem(t(history_key_failure(reason)), cx))
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(t("historyKeys.explanation")),
+                    ),
+            );
+        }
+
+        view = view.child(
+            section(t("room.repair"), cx)
+                .child(
+                    h_flex().child(
+                        Button::new("repair-timeline")
+                            .label(t("room.repairTimeline"))
+                            .on_click(cx.listener(|this, _, _, cx| this.repair(cx))),
+                    ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t("room.repairTimelineHint")),
+                ),
+        );
+
+        if encrypted {
+            let rotation = self.rotation;
+            let pending = matches!(rotation, Rotation::Pending(_));
+            view = view.child(
+                section(t("room.encryptionDebugging"), cx)
+                    .child(
+                        h_flex().child(
+                            Button::new("rotate-key")
+                                .label(t("room.forceEncryptionKeyRotation"))
+                                .disabled(pending)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.rotation = Rotation::Confirm;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(t("room.forceEncryptionKeyRotationHint")),
+                    )
+                    .when(rotation == Rotation::Confirm, |this| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .child(t("room.forceEncryptionKeyRotationConfirm")),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(
+                                    Button::new("rotate-confirm")
+                                        .danger()
+                                        .label(t("room.confirmRotation"))
+                                        .on_click(cx.listener(|this, _, _, cx| this.rotate(cx))),
+                                )
+                                .child(
+                                    Button::new("rotate-cancel")
+                                        .label(t("action.cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.rotation = Rotation::Idle;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(rotation == Rotation::Done, |this| {
+                        this.child(div().text_sm().child(t("room.rotationDiscardCompleted")))
+                    })
+                    .when(rotation == Rotation::Failed, |this| {
+                        this.child(problem(t("room.rotationDiscardFailed"), cx))
+                    }),
+            );
         }
 
         let target = HistoryExportTarget::Room {
@@ -592,5 +1199,55 @@ impl Render for RoomInfoPanel {
                     }),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(request_id: RequestId) -> StoreEvent {
+        StoreEvent::Core(CoreEvent::Room(RoomEvent::OutboundSessionRotationForced {
+            request_id,
+            room_id: "!room:example.invalid".into(),
+        }))
+    }
+
+    fn id(sequence: u64) -> RequestId {
+        RequestId {
+            connection_id: koushi_gpui_bridge::protocol::RuntimeConnectionId(1),
+            sequence,
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn a_draft_ends_when_the_room_changes_under_it() {
+        let had = |rule, history| Some((RoomAccessPolicy::new(rule, Vec::new()), history));
+        let invite = had(RoomJoinRule::Invite, RoomHistoryVisibility::Shared);
+        let public = had(RoomJoinRule::Public, RoomHistoryVisibility::Shared);
+        let joined = had(RoomJoinRule::Invite, RoomHistoryVisibility::Joined);
+        assert!(outdated(invite.as_ref(), public.as_ref()));
+        assert!(outdated(invite.as_ref(), joined.as_ref()));
+        assert!(!outdated(invite.as_ref(), invite.as_ref()));
+        // Read for the first time, or while it is read again.
+        assert!(!outdated(None, public.as_ref()));
+        assert!(!outdated(invite.as_ref(), None));
+    }
+
+    #[core::prelude::v1::test]
+    fn a_rotation_waits_for_its_own_answer() {
+        let pending = Rotation::Pending(id(2));
+        assert_eq!(rotation_after(pending, &event(id(2))), Rotation::Done);
+        assert_eq!(rotation_after(pending, &event(id(3))), pending);
+        let failed = StoreEvent::Failed {
+            request_id: id(2),
+            failure: koushi_gpui_bridge::protocol::CoreFailure::SessionRequired,
+        };
+        assert_eq!(rotation_after(pending, &failed), Rotation::Failed);
+        // Nothing asked, nothing answered.
+        assert_eq!(
+            rotation_after(Rotation::Confirm, &event(id(2))),
+            Rotation::Confirm
+        );
     }
 }

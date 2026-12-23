@@ -1,15 +1,20 @@
 //! Draws one timeline item.
 
 mod actions;
+mod advisory;
+pub(crate) mod bars;
 pub(crate) mod body;
 mod controls;
 pub(crate) mod file_text;
 mod header;
 pub(crate) mod link_preview;
+pub(crate) mod links;
 mod media_view;
 mod metrics;
 mod poll;
 mod quote;
+mod readers;
+mod recovery;
 mod status;
 pub(crate) mod text;
 mod toolbar;
@@ -34,6 +39,7 @@ use koushi_gpui_bridge::protocol::{
     TimelineMessageKind, TimelineSendFailureReason, TimelineSendState,
     TimelineUnableToDecryptReason,
 };
+use koushi_gpui_bridge::state::MediaTransferProgress;
 
 use crate::{
     avatar,
@@ -92,6 +98,21 @@ pub struct RowProps {
     pub view: Entity<TimelineView>,
     pub store: Entity<Store>,
     pub media: Entity<MediaCache>,
+    /// The row is inside the viewport, not only drawn for the list's overscan:
+    /// only then does it ask Core for pictures.
+    pub on_screen: bool,
+    /// The file a reply quotes, when that message is loaded.
+    pub quoted_file: Option<QuotedFile>,
+    /// How far this pending media message has been uploaded.
+    pub upload: Option<MediaTransferProgress>,
+}
+
+/// What the viewer shows about a quoted picture that the quote does not carry.
+#[derive(Clone)]
+pub struct QuotedFile {
+    pub filename: String,
+    pub size: Option<u64>,
+    pub encrypted: bool,
 }
 
 /// What a row's controls need to act on Core.
@@ -474,6 +495,7 @@ fn notice_row(
 fn body_view(
     item: &TimelineItem,
     id: &str,
+    upload: Option<MediaTransferProgress>,
     ui: &Entity<RowUi>,
     m: &metrics::Metrics,
     env: &Env,
@@ -539,6 +561,7 @@ fn body_view(
     let mut column = v_flex().min_w_0().gap_1();
     if let Some(media) = &item.media {
         column = column.child(media_view::render(item, media, id, env, window, cx));
+        column = column.children(upload.and_then(|progress| upload_line(progress, id, cx)));
     }
     if let Some(poll) = &item.poll {
         column = column.child(poll::render(item, poll, id, env, cx));
@@ -580,6 +603,57 @@ fn body_view(
     Some(column.into_any_element())
 }
 
+/// Whole percent of an upload; `None` until the size is known.
+fn upload_percent(progress: MediaTransferProgress) -> Option<u32> {
+    (progress.total > 0).then(|| {
+        (progress.current.min(progress.total) as f64 * 100. / progress.total as f64).round() as u32
+    })
+}
+
+/// How far a pending attachment has been uploaded: a percentage and a thin bar.
+fn upload_line(progress: MediaTransferProgress, id: &str, cx: &App) -> Option<AnyElement> {
+    let percent = upload_percent(progress)?;
+    let theme = cx.theme();
+    Some(
+        v_flex()
+            .id(SharedString::from(format!("{id}:upload")))
+            .debug_selector(|| "upload-progress".to_owned())
+            .test_support()
+            .role(Role::ProgressIndicator)
+            .aria_label(tf(
+                "timeline.mediaUploadProgress",
+                &[("percent", &percent.to_string())],
+            ))
+            .w(px(240.))
+            .max_w_full()
+            .gap(px(3.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .child(tf(
+                        "timeline.mediaUploadProgress",
+                        &[("percent", &percent.to_string())],
+                    )),
+            )
+            .child(
+                div()
+                    .h(px(4.))
+                    .w_full()
+                    .rounded_full()
+                    .bg(theme.muted)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(percent as f32 / 100.))
+                            .bg(theme.primary),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
 /// A message that could not be decrypted: why, where the key hunt stands, and
 /// the request Core allows.
 fn undecryptable(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> AnyElement {
@@ -588,10 +662,24 @@ fn undecryptable(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> AnyEleme
         .unable_to_decrypt
         .as_ref()
         .is_some_and(|u| u.can_request_keys);
-    let status = item
-        .request_state
-        .as_ref()
-        .map(|state| t(request_status_id(state)));
+    let status = item.request_state.as_ref().map(|state| {
+        let stuck = matches!(
+            state.stage,
+            RoomKeyRequestStage::Withheld | RoomKeyRequestStage::StillWaiting
+        );
+        (t(request_status_id(state)), stuck)
+    });
+    let history = env
+        .store
+        .read(cx)
+        .state()
+        .room_management
+        .history_keys
+        .get(env.key.room_id())
+        .cloned();
+    let (stage, guidance) = item.unable_to_decrypt.as_ref().map_or((None, None), |u| {
+        (u.recovery_stage.as_deref(), u.recovery_guidance.as_deref())
+    });
     let event_id = match &item.id {
         TimelineItemId::Event { event_id } => Some(event_id.clone()),
         _ => None,
@@ -638,18 +726,25 @@ fn undecryptable(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> AnyEleme
                 .child(actions::icon("lock").size_3p5())
                 .child(t("timeline.pinnedEventUnableToDecrypt")),
         )
-        .children(status.map(|text| {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        }))
+        .child(recovery::history_keys(id, history.as_ref(), env, cx))
         .child(
             controls::row()
                 .flex_wrap()
                 .children(button)
                 .children(import),
         )
+        .children(recovery::stage_line(stage, cx))
+        .children(recovery::guidance_line(guidance, cx))
+        .children(status.map(|(text, stuck)| {
+            div()
+                .text_xs()
+                .text_color(if stuck {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
+                })
+                .child(text)
+        }))
         .into_any_element()
 }
 
@@ -674,8 +769,8 @@ fn escape_name(item: &TimelineItem) -> String {
     body::escape(&sender_name(item))
 }
 
-/// Resend and delete under a message that did not go out, cancel under one
-/// still going.
+/// Resend and delete under a message that did not go out. One still going has
+/// its cancel in the header: a line here would come and go with every message.
 fn send_actions(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyElement> {
     let TimelineItemId::Transaction { transaction_id } = &item.id else {
         return None;
@@ -725,28 +820,11 @@ fn send_actions(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<An
                     .into_any_element(),
             )
         }
-        TimelineSendState::Sending => {
-            let env = env.clone();
-            Some(
-                controls::row()
-                    .child(
-                        controls::action(
-                            format!("{id}:cancel"),
-                            "circle-x",
-                            t("timeline.cancelSend"),
-                            false,
-                            cx,
-                        )
-                        .on_click(move |_, _, cx| cancel_send(&env, &txn, cx)),
-                    )
-                    .into_any_element(),
-            )
-        }
         _ => None,
     }
 }
 
-fn cancel_send(env: &Env, transaction_id: &str, cx: &mut App) {
+pub(crate) fn cancel_send(env: &Env, transaction_id: &str, cx: &mut App) {
     let key = env.key.clone();
     let transaction_id = transaction_id.to_owned();
     env.command("cancel sending", cx, move |request_id| {
@@ -801,14 +879,23 @@ fn message_row(
                 .as_deref()
                 .and_then(|id| avatar::user_avatar(state, id))
         });
-        div().w(px(m.column())).flex_none().child(avatar::avatar(
+        let face = avatar::avatar(
             &env.store,
             picture.as_ref(),
             &name,
             item.sender.as_deref().unwrap_or(&name),
             m.avatar,
             cx,
-        ))
+        );
+        div()
+            .w(px(m.column()))
+            .flex_none()
+            .child(header::profile_button(
+                item,
+                &format!("{id}:avatar"),
+                face,
+                env,
+            ))
     };
 
     let mut column = v_flex().flex_1().min_w_0();
@@ -817,15 +904,24 @@ fn message_row(
     }
     column = column
         .child(header::render(item, id, 16., !grouped, env, cx))
-        .children(quote::view(item, id, env, cx))
-        .children(body_view(item, id, &ui, &m, env, window, cx).map(|body| {
-            div()
-                .debug_selector(|| "row-body".to_owned())
-                .mt(px(3.))
-                .text_size(px(m.body))
-                .line_height(px(m.line_height()))
-                .child(body)
-        }))
+        .children(quote::view(
+            item,
+            id,
+            props.quoted_file.as_ref(),
+            props.on_screen,
+            env,
+            cx,
+        ))
+        .children(
+            body_view(item, id, props.upload, &ui, &m, env, window, cx).map(|body| {
+                div()
+                    .debug_selector(|| "row-body".to_owned())
+                    .mt(px(3.))
+                    .text_size(px(m.body))
+                    .line_height(px(m.line_height()))
+                    .child(body)
+            }),
+        )
         .children(thread_reply.then(|| thread_open(props, id, env, cx)))
         .children(link_preview::render(item, id, env, cx))
         .children(send_actions(item, id, env, cx))
@@ -834,7 +930,7 @@ fn message_row(
         } else {
             status::thread_summary(item, id, env, cx)
         })
-        .children(status::row(item, id, env, cx));
+        .children(status::row(item, id, m.strip, env, cx));
 
     let show_toolbar = (hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. });
     let hover_ui = ui.clone();
@@ -845,7 +941,8 @@ fn message_row(
         .relative()
         .w_full()
         .px(px(20.))
-        .py(px(m.pad_y))
+        .pt(px(m.pad_top))
+        .pb(px(m.pad_bottom))
         .when(grouped, |this| this.pt(px(2.)))
         .when(hovered || popup_open, |this| this.bg(theme.muted))
         .when(thread_reply, |this| {

@@ -11,7 +11,10 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::protocol::{ReactionGroup, TimelineItem, TimelineItemId};
 
-use super::{Env, RowEvent, actions};
+use super::{
+    Env, RowEvent, actions,
+    readers::{Person, open_reactors, open_readers},
+};
 use crate::{
     avatar,
     i18n::{t, tf},
@@ -47,6 +50,29 @@ fn display_key(key: &str) -> String {
     } else {
         key.to_owned()
     }
+}
+
+/// The dialog of everyone who reacted with `group`'s emoji.
+fn reactors(env: &Env, group: &ReactionGroup, window: &mut Window, cx: &mut App) {
+    let me = super::actions::own_user_id(env.store.read(cx).state()).map(str::to_owned);
+    let people = group
+        .sender_preview
+        .iter()
+        .map(|s| Person {
+            user_id: s.user_id.clone(),
+            name: s.display_label.clone().unwrap_or_else(|| s.user_id.clone()),
+            meta: (Some(&s.user_id) == me.as_ref()).then(|| t("people.you").to_string()),
+        })
+        .collect();
+    open_reactors(
+        env.store.clone(),
+        env.room_id(),
+        &display_key(&group.key),
+        people,
+        u64::from(group.count),
+        window,
+        cx,
+    );
 }
 
 fn reaction_pill(
@@ -99,7 +125,7 @@ fn reaction_pill(
         .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(format!("{} {}", group.key, group.count)))
-        .h(px(24.))
+        .h(px(STRIP))
         .px(px(8.))
         .gap(px(5.))
         .items_center()
@@ -137,7 +163,15 @@ fn reaction_pill(
         .when_some(tip, |this, tip| {
             this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         })
-        .on_click(move |_, _, cx| env.toggle_reaction(&item, &emoji, cx))
+        .on_click({
+            let (env, item, emoji) = (env.clone(), item.clone(), emoji.clone());
+            move |_, _, cx| env.toggle_reaction(&item, &emoji, cx)
+        })
+        // The list of who reacted; a click has its own meaning here.
+        .on_mouse_down(MouseButton::Right, {
+            let (env, group) = (env.clone(), group.clone());
+            move |_, window, cx| reactors(&env, &group, window, cx)
+        })
         .into_any_element()
 }
 
@@ -242,6 +276,33 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
         .flex_none()
         .h(px(22.))
         .items_center()
+        .cursor_pointer()
+        .on_click({
+            let (env, event_id) = (env.clone(), event_id.clone());
+            let shown: Vec<Person> = summary
+                .readers
+                .iter()
+                .map(|r| Person {
+                    user_id: r.user_id.clone(),
+                    name: r.display_name.clone().unwrap_or_else(|| r.user_id.clone()),
+                    meta: r.timestamp_ms.map(crate::format::moment),
+                })
+                .collect();
+            let total = summary.total_count;
+            move |_, window, cx| {
+                // Read now, not while the row is drawn: the list is being updated then.
+                let source = env.view.read(cx).receipt_source(&event_id);
+                open_readers(
+                    env.store.clone(),
+                    env.room_id(),
+                    source,
+                    shown.clone(),
+                    total,
+                    window,
+                    cx,
+                );
+            }
+        })
         .children(faces)
         .when(summary.overflow_count > 0, |this| {
             this.child(
@@ -348,8 +409,18 @@ fn pinned(item: &TimelineItem, env: &Env, cx: &App) -> bool {
         .is_some_and(|r| r.pinned_events.iter().any(|p| p.event_id == *event_id))
 }
 
-/// The row under the text: pin badge, reactions, then the readers at the end.
-pub(crate) fn row(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<AnyElement> {
+/// Height of the strip under the text, which holds one line of what it shows.
+const STRIP: f32 = 22.;
+
+/// The strip under the text: pin badge, reactions, then the readers at the
+/// end. With `reserve` it is there when empty too.
+pub(crate) fn row(
+    item: &TimelineItem,
+    id: &str,
+    reserve: bool,
+    env: &Env,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let pin = pinned(item, env, cx).then(|| {
         h_flex()
             .flex_none()
@@ -363,13 +434,14 @@ pub(crate) fn row(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Opt
     });
     let reactions = reactions(item, id, env, cx);
     let receipts = receipts(item, id, env, cx);
-    if pin.is_none() && reactions.is_none() && receipts.is_none() {
+    if !reserve && pin.is_none() && reactions.is_none() && receipts.is_none() {
         return None;
     }
     Some(
         h_flex()
-            .mt(px(6.))
-            .min_h(px(22.))
+            .debug_selector(|| "row-strip".to_owned())
+            .mt(px(if reserve { 2. } else { 6. }))
+            .min_h(px(STRIP))
             .gap(px(10.))
             .items_center()
             .children(pin)

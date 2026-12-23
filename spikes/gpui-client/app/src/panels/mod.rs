@@ -13,7 +13,7 @@ mod files;
 mod lists;
 mod member;
 mod people;
-mod room_info;
+pub mod room_info;
 pub mod saved;
 pub mod scheduled;
 pub mod space_info;
@@ -252,7 +252,7 @@ pub fn close(cx: &mut App) {
 }
 
 /// Deferred, because the caller may be a view the window is updating.
-fn with_app(
+pub(crate) fn with_app(
     cx: &mut App,
     run: impl FnOnce(&mut crate::app::KoushiApp, &mut Window, &mut Context<crate::app::KoushiApp>)
     + 'static,

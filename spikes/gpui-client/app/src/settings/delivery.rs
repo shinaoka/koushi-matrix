@@ -7,7 +7,7 @@
 
 use gpui_kit::{
     component::{
-        Disableable as _, Sizable as _,
+        Disableable as _, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
@@ -19,7 +19,8 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{AppCommand, CoreCommand},
+    delivery::{ServerChanSendKeyError, validate_serverchan_sendkey},
+    protocol::{AppCommand, CoreCommand, CoreEvent, RequestId, event::IntentOutcome},
     state::{
         AuthSecret, DEFAULT_NOTIFICATION_DELIVERY_PREFIX_GRAPHEMES,
         DEFAULT_NOTIFICATION_SENDER_NAME, DEFAULT_RESEND_FROM_ADDRESS, DEFAULT_SERVERCHAN_ENDPOINT,
@@ -36,10 +37,11 @@ use koushi_gpui_bridge::{
 use super::ui;
 
 const DEFAULT_RESEND_ENDPOINT: &str = "https://api.resend.com/emails";
+const SERVERCHAN_SETUP_URL: &str = "https://sct.ftqq.com";
 
 use crate::{
     i18n::{t, tf},
-    store::Store,
+    store::{Store, StoreEvent},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -395,8 +397,36 @@ impl Render for DeliveryPage {
     }
 }
 
-/// The one-line summary of what a destination gets.
-fn chips(sink: &NotificationSinkSettings) -> SharedString {
+/// Seconds as minutes with at most one decimal.
+fn minutes(secs: u64) -> String {
+    let tenths = (secs * 10 + 30) / 60;
+    if tenths.is_multiple_of(10) {
+        (tenths / 10).to_string()
+    } else {
+        format!("{}.{}", tenths / 10, tenths % 10)
+    }
+}
+
+/// What is wrong with a typed SendKey, before it is sent anywhere.
+pub(crate) fn send_key_problem(typed: &str) -> Option<&'static str> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return None;
+    }
+    match validate_serverchan_sendkey(typed) {
+        Ok(()) => None,
+        Err(ServerChanSendKeyError::ServerChan3Key) => {
+            Some("settings.notificationDeliveryServerChanKeySctp")
+        }
+        Err(ServerChanSendKeyError::Malformed) => {
+            Some("settings.notificationDeliveryServerChanKeyMalformed")
+        }
+    }
+}
+
+/// The one-line summary of what a destination gets: for whom, how much of the
+/// text, and after how long.
+pub(crate) fn chips(sink: &NotificationSinkSettings) -> SharedString {
     let targets = &sink.targets;
     let mut parts = Vec::new();
     if targets.direct_messages {
@@ -418,13 +448,39 @@ fn chips(sink: &NotificationSinkSettings) -> SharedString {
         );
     }
     if parts.is_empty() {
-        t("settings.notificationDeliveryChipNoTargets")
-    } else {
-        parts.join(" · ").into()
+        parts.push(t("settings.notificationDeliveryChipNoTargets").to_string());
     }
+    parts.push(
+        match sink.effective_content() {
+            NotificationDeliveryContent::NamesOnly => {
+                t("settings.notificationDeliveryChipNamesOnly")
+            }
+            NotificationDeliveryContent::Prefix { graphemes } => tf(
+                "settings.notificationDeliveryChipPrefix",
+                &[("count", &graphemes.to_string())],
+            ),
+            NotificationDeliveryContent::Full => t("settings.notificationDeliveryChipFull"),
+        }
+        .to_string(),
+    );
+    parts.push(
+        tf(
+            "settings.notificationDeliveryChipDwell",
+            &[("minutes", &minutes(sink.timing.dwell_secs))],
+        )
+        .to_string(),
+    );
+    parts.join(" · ").into()
 }
 
 struct Done;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Saving {
+    Idle,
+    Asked(RequestId),
+    Failed,
+}
 
 pub struct SinkEditor {
     store: Entity<Store>,
@@ -436,6 +492,10 @@ pub struct SinkEditor {
     host: Entity<InputState>,
     port: Entity<InputState>,
     username: Entity<InputState>,
+    endpoint: Entity<InputState>,
+    advanced: bool,
+    saving: Saving,
+    testing: Option<RequestId>,
     secret: Entity<InputState>,
     dwell: Entity<InputState>,
     interval: Entity<InputState>,
@@ -500,6 +560,14 @@ impl SinkEditor {
             cx,
         );
         let watch_typing = cx.observe(&watch_filter, |_, _, cx| cx.notify());
+        let endpoint = match &draft.config {
+            NotificationSinkConfig::Resend { endpoint }
+            | NotificationSinkConfig::ServerChan { endpoint } => endpoint.clone(),
+            NotificationSinkConfig::Smtp { .. } => String::new(),
+        };
+        let answers = cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
+            this.answered(event, cx)
+        });
         let secret = ui::secret_input(secret_id(&draft.config), window, cx);
         let secret_typing = ui::watch_input(
             &secret,
@@ -508,6 +576,7 @@ impl SinkEditor {
             |this, cx| {
                 this.secret_filled = !this.secret.read(cx).value().is_empty();
                 this.problem = None;
+                this.edited();
             },
             |_, _, _| {},
         );
@@ -520,6 +589,10 @@ impl SinkEditor {
             host: field(host, "", window, cx),
             port: field(port, "", window, cx),
             username: field(username, "", window, cx),
+            endpoint: field(endpoint, "", window, cx),
+            advanced: false,
+            saving: Saving::Idle,
+            testing: None,
             secret,
             dwell,
             interval,
@@ -530,7 +603,7 @@ impl SinkEditor {
             consent: false,
             problem: None,
             confirming_delete: false,
-            _subscriptions: vec![secret_typing, watch_typing],
+            _subscriptions: vec![secret_typing, watch_typing, answers],
         }
     }
 
@@ -541,16 +614,19 @@ impl SinkEditor {
         sink.destination = text(&self.to);
         sink.from_address = text(&self.from);
         sink.sender_name = text(&self.name);
-        if let NotificationSinkConfig::Smtp {
-            host,
-            port,
-            username,
-            ..
-        } = &mut sink.config
-        {
-            *host = text(&self.host);
-            *port = text(&self.port).parse().unwrap_or(0);
-            *username = text(&self.username);
+        match &mut sink.config {
+            NotificationSinkConfig::Smtp {
+                host,
+                port,
+                username,
+                ..
+            } => {
+                *host = text(&self.host);
+                *port = text(&self.port).parse().unwrap_or(0);
+                *username = text(&self.username);
+            }
+            NotificationSinkConfig::Resend { endpoint }
+            | NotificationSinkConfig::ServerChan { endpoint } => *endpoint = text(&self.endpoint),
         }
         if let Ok(secs) = text(&self.dwell).parse::<u64>() {
             sink.timing.dwell_secs = secs.min(MAX_NOTIFICATION_DELIVERY_MIN_INTERVAL_SECS);
@@ -579,7 +655,56 @@ impl SinkEditor {
             .cloned()
     }
 
+    /// Core's answer to a save or a test. The editor closes only once the save
+    /// is stored, so a refusal leaves what was typed in place.
+    fn answered(&mut self, event: &StoreEvent, cx: &mut Context<Self>) {
+        let (request, stored) = match event {
+            StoreEvent::Core(CoreEvent::IntentLifecycle {
+                request_id,
+                outcome,
+                ..
+            }) => (*request_id, *outcome == IntentOutcome::Committed),
+            StoreEvent::Failed { request_id, .. } => (*request_id, false),
+            // The answer may be among what was dropped.
+            StoreEvent::Lagged => {
+                if matches!(self.saving, Saving::Asked(_)) {
+                    self.saving = Saving::Idle;
+                }
+                self.testing = None;
+                cx.notify();
+                return;
+            }
+            _ => return,
+        };
+        if self.saving == Saving::Asked(request) {
+            if stored {
+                cx.emit(Done);
+            } else {
+                self.saving = Saving::Failed;
+            }
+            cx.notify();
+        }
+        if self.testing == Some(request) {
+            self.testing = None;
+            cx.notify();
+        }
+    }
+
+    fn edited(&mut self) {
+        if self.saving == Saving::Failed {
+            self.saving = Saving::Idle;
+        }
+    }
+
+    /// Whether there is anything to save.
+    fn dirty(&self, composed: &NotificationSinkSettings) -> bool {
+        self.saved.as_ref() != Some(composed) || self.secret_filled || self.consent
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.saving, Saving::Asked(_)) {
+            return;
+        }
         let sink = self.composed(cx);
         if !fields_ready(&sink) {
             self.problem = Some(t("settings.notificationDeliveryFieldsRequired"));
@@ -592,6 +717,10 @@ impl SinkEditor {
             .as_ref()
             .is_some_and(|saved| saved.credential_identity() != sink.credential_identity());
         let serverchan = matches!(sink.config, NotificationSinkConfig::ServerChan { .. });
+        if serverchan && send_key_problem(&self.secret.read(cx).value()).is_some() {
+            // Said under the field already.
+            return;
+        }
         let text_mode = sink.content.carries_text();
         // A stored consent that still names this kind, endpoint and recipient
         // covers it; a new ServerChan key is a new recipient.
@@ -627,7 +756,7 @@ impl SinkEditor {
         self.secret_filled = false;
         let secret = (!typed.is_empty()).then(|| AuthSecret::new(typed.trim().to_owned()));
         let accept = needs_consent && self.consent;
-        ui::send(
+        let request = ui::send(
             &self.store,
             cx,
             t("settings.notificationDeliverySave"),
@@ -640,8 +769,8 @@ impl SinkEditor {
                 })
             },
         );
-        // The list shows what Core stored; a refusal is reported as a notice.
-        cx.emit(Done);
+        self.saving = Saving::Asked(request);
+        cx.notify();
     }
 
     fn remove(&mut self, cx: &mut Context<Self>) {
@@ -680,9 +809,9 @@ impl SinkEditor {
         cx.emit(Done);
     }
 
-    fn test(&self, cx: &mut Context<Self>) {
+    fn test(&mut self, cx: &mut Context<Self>) {
         let sink_id = self.draft.id.clone();
-        ui::send(
+        let request = ui::send(
             &self.store,
             cx,
             t("settings.notificationDeliverySinkTest"),
@@ -693,6 +822,8 @@ impl SinkEditor {
                 })
             },
         );
+        self.testing = Some(request);
+        cx.notify();
     }
 
     fn watched_label(&self, target: &NotificationDeliveryTarget, cx: &App) -> Option<String> {
@@ -748,6 +879,7 @@ impl SinkEditor {
     ) {
         update(&mut self.draft);
         self.problem = None;
+        self.edited();
         cx.notify();
     }
 }
@@ -973,6 +1105,26 @@ impl Render for SinkEditor {
             _ => None,
         };
         let setup = setup_of(&composed, sink_state.as_ref());
+        let preset = match &composed.config {
+            NotificationSinkConfig::Smtp {
+                preset: Some(id), ..
+            } => presets.iter().find(|p| &p.id == id),
+            _ => None,
+        };
+        let key_problem = serverchan
+            .then(|| send_key_problem(&self.secret.read(cx).value()))
+            .flatten();
+        let dirty = self.dirty(&composed);
+        let in_minutes = |hint: &str, secs: u64| {
+            format!(
+                "{} {}",
+                t(hint),
+                tf(
+                    "settings.notificationDeliverySecondsAsMinutes",
+                    &[("minutes", &minutes(secs))],
+                )
+            )
+        };
         let outcome = sink_state.as_ref().and_then(|s| s.last_outcome.as_ref());
         v_flex()
             .gap_4()
@@ -1004,6 +1156,34 @@ impl Render for SinkEditor {
                             t("settings.notificationDeliveryServerChanIntro"),
                             cx,
                         ))
+                        .children(
+                            [
+                                "settings.notificationDeliveryServerChanStepLogin",
+                                "settings.notificationDeliveryServerChanStepSendKey",
+                                "settings.notificationDeliveryServerChanStepChannel",
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ix, step)| {
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_start()
+                                    .gap_2()
+                                    .text_sm()
+                                    .child(div().flex_none().child(format!("{}.", ix + 1)))
+                                    .child(div().flex_1().min_w_0().child(t(step)))
+                            }),
+                        )
+                        .child(
+                            h_flex().child(
+                                Button::new("sink-serverchan-open")
+                                    .small()
+                                    .outline()
+                                    .label(t("settings.notificationDeliveryServerChanOpen"))
+                                    .on_click(|_, _, cx| cx.open_url(SERVERCHAN_SETUP_URL)),
+                            ),
+                        )
                         .child(crate::ui::muted(
                             t("settings.notificationDeliveryServerChanLimits"),
                             cx,
@@ -1092,8 +1272,24 @@ impl Render for SinkEditor {
                             &self.username,
                             false,
                         ))
+                        .when(preset.is_some_and(|p| p.username_is_full_address), |this| {
+                            this.child(crate::ui::muted(
+                                t("settings.notificationDeliverySinkUsernameFullAddress"),
+                                cx,
+                            ))
+                        })
+                        .when_some(preset, |this, preset| {
+                            this.child(crate::ui::muted(t(&preset.secret_hint), cx))
+                        })
                     })
                     .child(ui::labelled(label.clone(), &self.secret, false))
+                    .when_some(key_problem, |this, id| {
+                        this.child(
+                            crate::ui::problem(t(id), cx)
+                                .id("sink-key-problem")
+                                .test_support(),
+                        )
+                    })
                     .when(!is_new, |this| {
                         this.child(crate::ui::muted(
                             if identity_changed {
@@ -1119,7 +1315,8 @@ impl Render for SinkEditor {
                                 cx,
                             ))
                         },
-                    ),
+                    )
+                    .when(!smtp, |this| this.child(self.advanced(serverchan, cx))),
             )
             .child(
                 crate::ui::section(t("settings.notificationDeliveryTriggers"), cx)
@@ -1316,7 +1513,10 @@ impl Render for SinkEditor {
                         false,
                     ))
                     .child(crate::ui::muted(
-                        t("settings.notificationDeliveryDwellDescription"),
+                        in_minutes(
+                            "settings.notificationDeliveryDwellDescription",
+                            composed.timing.dwell_secs,
+                        ),
                         cx,
                     ))
                     .child(ui::labelled(
@@ -1325,7 +1525,10 @@ impl Render for SinkEditor {
                         false,
                     ))
                     .child(crate::ui::muted(
-                        t("settings.notificationDeliveryIntervalDescription"),
+                        in_minutes(
+                            "settings.notificationDeliveryIntervalDescription",
+                            composed.timing.min_interval_secs,
+                        ),
                         cx,
                     ))
                     .child({
@@ -1374,9 +1577,16 @@ impl Render for SinkEditor {
                                     .small()
                                     .outline()
                                     .disabled(
-                                        !sink_state.as_ref().is_some_and(|s| s.secret_configured),
+                                        self.testing.is_some()
+                                            || !sink_state
+                                                .as_ref()
+                                                .is_some_and(|s| s.secret_configured),
                                     )
-                                    .label(t("settings.notificationDeliverySinkTest"))
+                                    .label(t(if self.testing.is_some() {
+                                        "settings.notificationDeliverySinkTestSending"
+                                    } else {
+                                        "settings.notificationDeliverySinkTest"
+                                    }))
                                     .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
                             ),
                         )
@@ -1394,12 +1604,86 @@ impl Render for SinkEditor {
             .when_some(self.problem.clone(), |this, text| {
                 this.child(crate::ui::problem(text, cx))
             })
-            .child(self.footer(is_new, service, cx))
+            .when(self.saving == Saving::Failed, |this| {
+                this.child(
+                    crate::ui::problem(t("settings.notificationDeliverySaveFailed"), cx)
+                        .id("sink-save-failed")
+                        .test_support(),
+                )
+            })
+            .when(
+                !is_new && dirty && self.problem.is_none() && self.saving == Saving::Idle,
+                |this| {
+                    this.child(crate::ui::muted(
+                        t("settings.notificationDeliveryUnsaved"),
+                        cx,
+                    ))
+                },
+            )
+            .child(self.footer(is_new, dirty, service, cx))
     }
 }
 
 impl SinkEditor {
-    fn footer(&self, is_new: bool, service: SharedString, cx: &mut Context<Self>) -> Div {
+    /// The sender of a Resend destination, and the service's address for tests
+    /// against a stub. Folded until asked for.
+    fn advanced(&self, serverchan: bool, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex().child(
+                    Button::new("sink-advanced")
+                        .small()
+                        .ghost()
+                        .selected(self.advanced)
+                        .label(t("settings.notificationDeliveryAdvanced"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.advanced = !this.advanced;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(self.advanced, |this| {
+                this.when(!serverchan, |this| {
+                    this.child(ui::labelled(
+                        t("settings.notificationDeliverySinkFrom"),
+                        &self.from,
+                        false,
+                    ))
+                    .child(ui::labelled(
+                        t("settings.notificationDeliverySinkName"),
+                        &self.name,
+                        false,
+                    ))
+                    .child(crate::ui::muted(
+                        t("settings.notificationDeliveryResendHint"),
+                        cx,
+                    ))
+                })
+                .child(
+                    ui::labelled(
+                        t("settings.notificationDeliverySinkEndpoint"),
+                        &self.endpoint,
+                        false,
+                    )
+                    .id("sink-endpoint")
+                    .test_support(),
+                )
+                .child(crate::ui::muted(
+                    t("settings.notificationDeliverySinkEndpointDefault"),
+                    cx,
+                ))
+            })
+    }
+
+    fn footer(
+        &self,
+        is_new: bool,
+        dirty: bool,
+        service: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let saving = matches!(self.saving, Saving::Asked(_));
         if self.confirming_delete {
             return v_flex()
                 .gap_2()
@@ -1442,6 +1726,7 @@ impl SinkEditor {
                     Button::new("sink-delete")
                         .small()
                         .ghost()
+                        .disabled(saving)
                         .label(t("settings.notificationDeliverySinkDelete"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirming_delete = true;
@@ -1460,7 +1745,12 @@ impl SinkEditor {
                 Button::new("sink-save")
                     .small()
                     .primary()
-                    .label(t("settings.notificationDeliverySave"))
+                    .disabled(saving || !dirty)
+                    .label(t(if saving {
+                        "settings.notificationDeliverySaving"
+                    } else {
+                        "settings.notificationDeliverySave"
+                    }))
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
             )
     }
@@ -1563,5 +1853,169 @@ impl SinkEditor {
                     cx,
                 ))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // `gpui_kit` has a `test` of its own.
+    use core::prelude::v1::test;
+    use std::sync::Arc;
+
+    use gpui_kit::{TestAppContext, VisualTestContext, component::Root};
+    use koushi_gpui_bridge::{Bridge, BridgeMsg};
+
+    use super::*;
+
+    #[test]
+    fn minutes_have_at_most_one_decimal() {
+        assert_eq!(minutes(60), "1");
+        assert_eq!(minutes(90), "1.5");
+        assert_eq!(minutes(100), "1.7");
+        assert_eq!(minutes(0), "0");
+    }
+
+    #[test]
+    fn a_wrong_send_key_is_named_before_it_is_sent() {
+        assert_eq!(send_key_problem(""), None);
+        assert_eq!(send_key_problem(" SCT000example "), None);
+        assert_eq!(
+            send_key_problem("sctp000example"),
+            Some("settings.notificationDeliveryServerChanKeySctp")
+        );
+        assert_eq!(
+            send_key_problem("example"),
+            Some("settings.notificationDeliveryServerChanKeyMalformed")
+        );
+    }
+
+    fn editor<'a>(
+        cx: &'a mut TestAppContext,
+        tag: &str,
+        sink: NotificationSinkSettings,
+        saved: bool,
+    ) -> (
+        Entity<SinkEditor>,
+        futures::channel::mpsc::UnboundedSender<BridgeMsg>,
+        &'a mut VisualTestContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir =
+            std::env::temp_dir().join(format!("koushi-gpui-sink-{tag}-{}", std::process::id()));
+        let (bridge, rx) = Bridge::start(dir).unwrap();
+        let (tx, extra) = futures::channel::mpsc::unbounded();
+        let store = cx.new(|cx| Store::new(bridge, futures::stream::select(rx, extra), cx));
+        let mut made = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(|cx| SinkEditor::new(store, sink, saved, window, cx));
+            made = Some(editor.clone());
+            Root::new(editor, window, cx)
+        });
+        (made.unwrap(), tx, cx)
+    }
+
+    fn type_into(
+        cx: &mut VisualTestContext,
+        input: impl Fn(&SinkEditor) -> Entity<InputState>,
+        editor: &Entity<SinkEditor>,
+        text: &'static str,
+    ) {
+        let input = editor.read_with(cx, |editor, _| input(editor));
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        });
+        editor.update(cx, |editor, cx| {
+            editor.secret_filled = !editor.secret.read(cx).value().is_empty();
+        });
+    }
+
+    fn count_done(
+        cx: &mut VisualTestContext,
+        editor: &Entity<SinkEditor>,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(editor, move |_, _: &Done, _| {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })
+            .detach()
+        });
+        count
+    }
+
+    /// Core refuses: nobody is signed in. What was typed stays, the secret
+    /// does not.
+    #[gpui::test]
+    fn a_refused_save_keeps_the_editor_open(cx: &mut TestAppContext) {
+        let sink = new_sink("sink-example".into(), Kind::Resend);
+        let (editor, _tx, cx) = editor(cx, "refused", sink, false);
+        let done = count_done(cx, &editor);
+        type_into(cx, |e| e.to.clone(), &editor, "member@example.invalid");
+        type_into(cx, |e| e.secret.clone(), &editor, "example-key");
+        cx.update(|window, cx| editor.update(cx, |e, cx| e.save(window, cx)));
+        assert!(editor.read_with(cx, |e, _| matches!(e.saving, Saving::Asked(_))));
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if editor.read_with(cx, |e, _| e.saving == Saving::Failed) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        editor.read_with(cx, |e, cx| {
+            assert!(e.saving == Saving::Failed);
+            assert_eq!(e.to.read(cx).value(), "member@example.invalid");
+            assert!(e.secret.read(cx).value().is_empty());
+        });
+        assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[gpui::test]
+    fn a_stored_save_closes_the_editor(cx: &mut TestAppContext) {
+        let sink = new_sink("sink-example".into(), Kind::Resend);
+        let (editor, tx, cx) = editor(cx, "stored", sink, false);
+        let done = count_done(cx, &editor);
+        let request_id = RequestId {
+            connection_id: koushi_gpui_bridge::protocol::RuntimeConnectionId(77),
+            sequence: 9,
+        };
+        editor.update(cx, |e, _| e.saving = Saving::Asked(request_id));
+        tx.unbounded_send(BridgeMsg::Event(CoreEvent::IntentLifecycle {
+            request_id,
+            outcome: IntentOutcome::Committed,
+            published_generation: 1,
+        }))
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[gpui::test]
+    fn an_unchanged_destination_has_nothing_to_save(cx: &mut TestAppContext) {
+        let mut sink = new_sink("sink-example".into(), Kind::Resend);
+        sink.destination = "member@example.invalid".into();
+        let (editor, _tx, cx) = editor(cx, "dirty", sink, true);
+        editor.read_with(cx, |e, cx| assert!(!e.dirty(&e.composed(cx))));
+        type_into(cx, |e| e.from.clone(), &editor, "koushi@example.invalid");
+        editor.read_with(cx, |e, cx| {
+            let sink = e.composed(cx);
+            assert_eq!(sink.from_address, "koushi@example.invalid");
+            assert!(e.dirty(&sink));
+        });
+    }
+
+    #[test]
+    fn the_summary_says_what_is_sent_and_when() {
+        let mut sink = new_sink("sink-example".into(), Kind::Resend);
+        sink.targets = NotificationDeliveryTargets {
+            mentions: true,
+            ..Default::default()
+        };
+        sink.targets.direct_messages = false;
+        sink.targets.keywords = false;
+        let text = chips(&sink);
+        assert!(text.contains(t("settings.notificationDeliveryChipNamesOnly").as_ref()));
+        assert_eq!(text.matches(" · ").count(), 2, "{text}");
     }
 }

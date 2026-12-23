@@ -360,3 +360,94 @@ fn a_broken_message_does_not_promise_that_keys_help(cx: &mut TestAppContext) {
     let (_room, vcx) = open(cx, "broken", vec![undecryptable(1, "malformed")]);
     assert!(vcx.debug_bounds("import-keys").is_none());
 }
+
+/// How high one message is drawn.
+fn height(
+    cx: &mut TestAppContext,
+    tag: &str,
+    compact: bool,
+    item: TimelineItem,
+    read: bool,
+) -> f32 {
+    let mut state = AppState::default();
+    state.settings.values.appearance.density =
+        serde_json::from_value(serde_json::json!(if compact {
+            "compact"
+        } else {
+            "default"
+        }))
+        .unwrap();
+    if read {
+        let room = state
+            .live_signals
+            .rooms
+            .entry("!room:example.invalid".into());
+        room.or_default().receipts_by_event.insert(
+            event_id(1),
+            serde_json::from_value(serde_json::json!({
+                "readers": [{ "user_id": "@reader:example.invalid", "display_name": "Reader",
+                              "avatar": null, "timestamp_ms": null }],
+                "total_count": 1,
+                "overflow_count": 0,
+            }))
+            .unwrap(),
+        );
+    }
+    let (_room, vcx) = open_as(cx, tag, state, vec![item]);
+    f32::from(bounds(vcx, "row").size.height)
+}
+
+#[gpui_kit::test]
+fn a_message_keeps_its_height_when_it_is_sent_read_or_reacted_to(cx: &mut TestAppContext) {
+    let own = |id: TimelineItemId, state: &str| {
+        message(
+            1,
+            serde_json::json!({ "id": id, "send_state": { "kind": state } }),
+        )
+    };
+    let going = || {
+        own(
+            TimelineItemId::Transaction {
+                transaction_id: "txn-1".into(),
+            },
+            "sending",
+        )
+    };
+    let event = || TimelineItemId::Event {
+        event_id: event_id(1),
+    };
+    let plain = height(
+        cx,
+        "h-plain",
+        false,
+        message(1, serde_json::json!({})),
+        false,
+    );
+    assert_eq!(height(cx, "h-sending", false, going(), false), plain);
+    assert_eq!(
+        height(cx, "h-sent", false, own(event(), "sent"), false),
+        plain
+    );
+    assert_eq!(
+        height(cx, "h-read", false, message(1, serde_json::json!({})), true),
+        plain
+    );
+    let reacted = message(
+        1,
+        serde_json::json!({ "reactions": [
+            { "key": "👍", "count": 1, "reacted_by_me": true, "my_reaction_event_id": "$r",
+              "sender_preview": [] },
+        ] }),
+    );
+    assert_eq!(height(cx, "h-reacted", false, reacted, true), plain);
+
+    // Compact keeps no room under a message, but sending does not move it.
+    let plain = height(
+        cx,
+        "h-compact",
+        true,
+        message(1, serde_json::json!({})),
+        false,
+    );
+    assert_eq!(height(cx, "h-compact-sending", true, going(), false), plain);
+}

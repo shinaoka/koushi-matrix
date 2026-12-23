@@ -7,8 +7,21 @@ use gpui_kit::{
     test::TestWindowExt as _,
 };
 use koushi_gpui_bridge::Bridge;
+use koushi_gpui_bridge::{
+    BridgeMsg,
+    protocol::AccountKey,
+    state::{
+        AppState, MediaGalleryPagination, TimelineMediaGalleryItem, TimelineMediaGalleryMedia,
+        TimelineMediaGallerySource, TimelineMediaKind,
+    },
+};
 use koushi_gpui_client::{
-    date_jump::DateJump, media::MediaCache, pdf::Document, pdf_viewer::PdfViewer, store::Store,
+    date_jump::DateJump,
+    image_viewer::{Paging, Picture, Viewer},
+    media::{MediaCache, MediaState, Variant},
+    pdf::Document,
+    pdf_viewer::PdfViewer,
+    store::Store,
 };
 
 /// `count` empty pages, 600 points wide.
@@ -130,4 +143,220 @@ fn a_chosen_date_is_a_time_on_this_computers_clock(cx: &mut TestAppContext) {
         .unwrap()
         .to_zoned_datetime(jiff::tz::TimeZone::system());
     assert_eq!(there.datetime(), chosen);
+}
+
+const ROOM: &str = "!room:example.invalid";
+
+fn item(n: usize, kind: TimelineMediaKind) -> TimelineMediaGalleryItem {
+    TimelineMediaGalleryItem {
+        event_id: format!("$e{n}"),
+        room_id: ROOM.into(),
+        sender: None,
+        sender_label: None,
+        timestamp_ms: 1000 - n as u64,
+        media: TimelineMediaGalleryMedia {
+            kind,
+            filename: format!("picture{n}.png"),
+            source: TimelineMediaGallerySource {
+                mxc_uri: format!("mxc://example.invalid/{n}"),
+                encrypted: false,
+                encryption_version: None,
+            },
+            mimetype: None,
+            size: None,
+            width: Some(800),
+            height: Some(400),
+            thumbnail: None,
+        },
+    }
+}
+
+/// A viewer over a gallery of pictures `$e0` (newest) to `$e{n-1}`, with a
+/// video in between. Core's states are sent through the returned sender.
+fn viewer<'a>(
+    cx: &'a mut TestAppContext,
+    count: usize,
+    open: &str,
+) -> (
+    Entity<Viewer>,
+    Entity<MediaCache>,
+    &'a mut VisualTestContext,
+    futures::channel::mpsc::UnboundedSender<BridgeMsg>,
+) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    // Tests run side by side in one process.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "koushi-gpui-viewer-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let mut state = AppState::default();
+    state.timeline.room_id = Some(ROOM.into());
+    state.timeline.media_gallery = (0..count)
+        .map(|n| item(n, TimelineMediaKind::Image))
+        .collect();
+    tx.unbounded_send(BridgeMsg::State(std::sync::Arc::new(state)))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, rx, cx));
+    let (mut media_out, mut viewer_out) = (None, None);
+    let opened = open.to_owned();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let media = cx.new(|_| MediaCache::new(store.clone()));
+        let picture = Picture {
+            event_id: opened,
+            filename: "opened.png".into(),
+            size: None,
+            dimensions: Some((800, 400)),
+            encrypted: false,
+        };
+        let view = cx.new(|cx| {
+            Viewer::new(
+                store.clone(),
+                media.clone(),
+                ROOM.into(),
+                Some(AccountKey("@me:example.invalid".into())),
+                picture,
+                cx,
+            )
+        });
+        window.focus(&gpui_kit::Focusable::focus_handle(&view, cx), cx);
+        media_out = Some(media);
+        viewer_out = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (viewer_out.unwrap(), media_out.unwrap(), vcx, tx)
+}
+
+fn showing(vcx: &mut VisualTestContext, viewer: &Entity<Viewer>) -> String {
+    vcx.read(|cx| viewer.read(cx).showing().0.to_owned())
+}
+
+#[gpui_kit::test]
+fn the_viewer_moves_through_the_pictures_and_stops_at_both_ends(cx: &mut TestAppContext) {
+    let (viewer, media, vcx, _tx) = viewer(cx, 3, "$e0");
+    for n in 0..3 {
+        vcx.update(|_, cx| {
+            media.update(cx, |media, cx| {
+                media.answer(
+                    &format!("$e{n}"),
+                    Variant::Original,
+                    MediaState::Loading,
+                    cx,
+                )
+            })
+        });
+    }
+    settle(vcx);
+    assert_eq!(showing(vcx, &viewer), "$e0");
+    // Before the newest there is nothing.
+    vcx.update(|window, cx| window.press("left", cx));
+    settle(vcx);
+    assert_eq!(showing(vcx, &viewer), "$e0");
+    vcx.update(|window, cx| window.click("viewer-next", cx));
+    settle(vcx);
+    assert_eq!(showing(vcx, &viewer), "$e1");
+    vcx.update(|window, cx| window.press("right", cx));
+    vcx.update(|window, cx| window.press("right", cx));
+    settle(vcx);
+    assert_eq!(showing(vcx, &viewer), "$e2");
+    vcx.update(|window, cx| window.press("home", cx));
+    settle(vcx);
+    assert_eq!(showing(vcx, &viewer), "$e0");
+    vcx.update(|window, cx| window.press("end", cx));
+    settle(vcx);
+    assert_eq!(showing(vcx, &viewer), "$e2");
+}
+
+#[gpui_kit::test]
+fn a_late_answer_for_a_picture_left_behind_does_not_replace_the_one_shown(cx: &mut TestAppContext) {
+    let (viewer, media, vcx, _tx) = viewer(cx, 3, "$e0");
+    let answer = |vcx: &mut VisualTestContext, id: &str, state: MediaState| {
+        vcx.update(|_, cx| {
+            media.update(cx, |media, cx| {
+                media.answer(id, Variant::Original, state, cx)
+            })
+        });
+    };
+    answer(vcx, "$e0", MediaState::Loading);
+    answer(vcx, "$e1", MediaState::Ready("/synthetic/one.png".into()));
+    settle(vcx);
+    vcx.update(|window, cx| window.press("right", cx));
+    settle(vcx);
+    assert_eq!(
+        vcx.read(|cx| viewer.read(cx).showing().1.map(|p| p.to_path_buf())),
+        Some("/synthetic/one.png".into())
+    );
+    // The answer for the first picture comes after the reader left it.
+    answer(vcx, "$e0", MediaState::Ready("/synthetic/zero.png".into()));
+    settle(vcx);
+    let (id, path) = vcx.read(|cx| {
+        let (id, path) = viewer.read(cx).showing();
+        (id.to_owned(), path.map(|p| p.to_path_buf()))
+    });
+    assert_eq!(id, "$e1");
+    assert_eq!(path, Some("/synthetic/one.png".into()));
+}
+
+#[gpui_kit::test]
+fn older_media_are_asked_for_once_near_the_old_end(cx: &mut TestAppContext) {
+    let (viewer, _media, vcx, tx) = viewer(cx, 6, "$e0");
+    settle(vcx);
+    // Far from the old end: nothing is asked.
+    assert_eq!(vcx.read(|cx| viewer.read(cx).older_requests()), 0);
+    for _ in 0..4 {
+        vcx.update(|window, cx| window.press("right", cx));
+    }
+    settle(vcx);
+    assert_eq!(showing(vcx, &viewer), "$e4");
+    assert_eq!(vcx.read(|cx| viewer.read(cx).older_requests()), 1);
+    // More state arrives and redraws; the standing request is not repeated.
+    let mut state = AppState::default();
+    state.timeline.room_id = Some(ROOM.into());
+    state.timeline.media_gallery = (0..6).map(|n| item(n, TimelineMediaKind::Image)).collect();
+    for _ in 0..3 {
+        tx.unbounded_send(BridgeMsg::State(std::sync::Arc::new(state.clone())))
+            .unwrap();
+        settle(vcx);
+    }
+    assert_eq!(vcx.read(|cx| viewer.read(cx).older_requests()), 1);
+}
+
+#[core::prelude::v1::test]
+fn paging_rules() {
+    use MediaGalleryPagination::*;
+    let mut paging = Paging::default();
+    assert!(!paging.wanted(false, Idle, 6));
+    assert!(paging.wanted(true, Idle, 6));
+    assert!(!paging.wanted(true, Idle, 6));
+    assert!(!paging.wanted(true, Loading, 6));
+    // Failed shows Retry and does not retry on its own; the end asks no more.
+    assert!(!paging.wanted(true, Failed, 6));
+    assert!(!paging.wanted(true, ReachedStart, 6));
+}
+
+#[gpui_kit::test]
+fn zoom_buttons_stop_at_the_limits_and_fit_returns(cx: &mut TestAppContext) {
+    let (viewer, media, vcx, _tx) = viewer(cx, 1, "$e0");
+    vcx.update(|_, cx| {
+        media.update(cx, |media, cx| {
+            media.answer("$e0", Variant::Original, MediaState::Loading, cx)
+        })
+    });
+    settle(vcx);
+    let scale = |vcx: &mut VisualTestContext| vcx.read(|cx| viewer.read(cx).zoom().scale());
+    for _ in 0..20 {
+        vcx.update(|window, cx| window.press("+", cx));
+    }
+    assert_eq!(scale(vcx), 3.);
+    for _ in 0..20 {
+        vcx.update(|window, cx| window.press("-", cx));
+    }
+    assert_eq!(scale(vcx), 0.5);
+    vcx.update(|window, cx| window.press("0", cx));
+    assert_eq!(scale(vcx), 1.);
 }

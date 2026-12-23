@@ -10,6 +10,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
+        radio::RadioGroup,
         v_flex,
     },
     *,
@@ -17,8 +18,9 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, RoomCommand},
     state::{
-        AppState, InviteOperationState, InviteScopeSelection, InviteTargetCandidate,
-        InviteTargetCandidateStatus, RoomMemberMembership, RoomMemberRole, RoomMemberSummary,
+        AppState, InviteHistoryReadiness, InviteOperationState, InviteScopeSelection,
+        InviteTargetCandidate, InviteTargetCandidateStatus, InviteWorkflowState,
+        RoomHistoryVisibility, RoomMemberMembership, RoomMemberRole, RoomMemberSummary,
         RoomModerationAction, SessionState,
     },
 };
@@ -149,6 +151,7 @@ impl PeoplePanel {
         let name = member.display_label.clone();
         let user_id = member.user_id.clone();
         let (room_id, dm_user) = (self.room_id.clone(), member.user_id.clone());
+        let dm_name = name.to_string();
         let store = self.store.clone();
         let muted = cx.theme().muted_foreground;
         list_row(
@@ -159,62 +162,60 @@ impl PeoplePanel {
         .h(rems(ROW_HEIGHT))
         .px_3()
         .gap_3()
-            .on_click(move |_, _, cx| {
-                super::open(
-                    Panel::Member {
-                        room_id: room_id.clone(),
-                        user_id: user_id.clone(),
-                    },
-                    cx,
-                )
-            })
-            .child(avatar::avatar(&store, picture.as_ref(), &name, &member.user_id, 32., cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().truncate().text_sm().child(name))
-                            .when(me, |this| {
-                                this.child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(t("people.you")),
-                                )
-                            }),
-                    )
-                    .child(
-                        div().truncate().text_xs().text_color(muted).child(format!(
-                            "{} · {}",
-                            membership_label(member.membership),
-                            role_label(member.role)
-                        )),
-                    ),
+        .on_click(move |_, _, cx| {
+            super::open(
+                Panel::Member {
+                    room_id: room_id.clone(),
+                    user_id: user_id.clone(),
+                },
+                cx,
             )
-            .when(!me, |this| {
-                this.child(
-                    Button::new(SharedString::from(format!("dm-{dm_user}")))
-                        .ghost()
-                        .small()
-                        .icon(gpui_kit::component::Icon::empty().path("icons/message-square.svg"))
-                        .tooltip(t("people.sendMessage"))
-                        .on_click(move |_, _, cx| {
-                            let user_id = dm_user.clone();
-                            dispatch(&store, cx, "start the conversation", |request_id| {
-                                CoreCommand::Room(RoomCommand::StartDirectMessage {
-                                    request_id,
-                                    user_id,
-                                    missing: koushi_gpui_bridge::protocol::DirectMessageMissingPolicy::Create,
-                                })
-                            });
+        })
+        .child(avatar::avatar(
+            &store,
+            picture.as_ref(),
+            &name,
+            &member.user_id,
+            32.,
+            cx,
+        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().truncate().text_sm().child(name))
+                        .when(me, |this| {
+                            this.child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(t("people.you")),
+                            )
                         }),
                 )
-            })
-            .into_any_element()
+                .child(div().truncate().text_xs().text_color(muted).child(format!(
+                    "{} · {}",
+                    membership_label(member.membership),
+                    role_label(member.role)
+                ))),
+        )
+        .when(!me, |this| {
+            this.child(
+                Button::new(SharedString::from(format!("dm-{dm_user}")))
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::component::Icon::empty().path("icons/message-square.svg"))
+                    .tooltip(t("people.sendMessage"))
+                    .on_click(move |_, _, cx| {
+                        crate::direct_message::start(&store, dm_user.clone(), dm_name.clone(), cx);
+                    }),
+            )
+        })
+        .into_any_element()
     }
 
     fn resolve_knock(&self, user_id: String, accept: bool, cx: &mut Context<Self>) {
@@ -382,6 +383,38 @@ struct InviteDialog {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The choice made, else Core's default for this destination.
+fn selected_scope(workflow: &InviteWorkflowState) -> InviteScopeSelection {
+    workflow
+        .selected_scope
+        .clone()
+        .or_else(|| {
+            workflow
+                .scope_plan
+                .as_ref()
+                .map(|p| p.default_scope.clone())
+        })
+        .unwrap_or(InviteScopeSelection::RoomOnly)
+}
+
+/// The note on what the invited person can read.
+fn history_note(visibility: RoomHistoryVisibility) -> &'static str {
+    match visibility {
+        RoomHistoryVisibility::Shared | RoomHistoryVisibility::WorldReadable => {
+            "dialog.inviteHistoryShared"
+        }
+        RoomHistoryVisibility::Invited => "dialog.inviteHistoryInvited",
+        RoomHistoryVisibility::Joined => "dialog.inviteHistoryJoined",
+    }
+}
+
+fn includes_earlier(visibility: RoomHistoryVisibility) -> bool {
+    matches!(
+        visibility,
+        RoomHistoryVisibility::Shared | RoomHistoryVisibility::WorldReadable
+    )
+}
+
 const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl InviteDialog {
@@ -455,6 +488,17 @@ impl InviteDialog {
         });
     }
 
+    fn set_scope(&self, scope: InviteScopeSelection, cx: &mut Context<Self>) {
+        let room_id = self.room_id.clone();
+        dispatch(&self.store, cx, "choose where to invite", |request_id| {
+            CoreCommand::App(AppCommand::SetInviteScope {
+                request_id,
+                room_id,
+                scope,
+            })
+        });
+    }
+
     fn send(&self, cx: &mut Context<Self>) {
         let state = self.store.read(cx).state().clone();
         let user_ids: Vec<String> = state
@@ -466,11 +510,7 @@ impl InviteDialog {
         if user_ids.is_empty() {
             return;
         }
-        let scope = state
-            .invite_workflow
-            .selected_scope
-            .clone()
-            .unwrap_or(InviteScopeSelection::RoomOnly);
+        let scope = selected_scope(&state.invite_workflow);
         let room_id = self.room_id.clone();
         dispatch(&self.store, cx, "send the invitations", |request_id| {
             CoreCommand::Room(RoomCommand::InviteTargets {
@@ -603,6 +643,106 @@ impl Render for InviteDialog {
             )
             .when(candidates.is_empty() && has_query, |this| {
                 this.child(note(t("dialog.inviteNoResults"), cx))
+            })
+            .when_some(workflow.history_policy, |this, policy| {
+                let room_id = self.room_id.clone();
+                let open_store = store.clone();
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted)
+                                .child(t("dialog.inviteHistory")),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(t(history_note(policy.current_visibility))),
+                        )
+                        .when(
+                            policy.encrypted && includes_earlier(policy.current_visibility),
+                            |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(t("dialog.inviteHistoryEncryptedShared")),
+                                )
+                            },
+                        )
+                        .when(policy.can_edit, |this| {
+                            this.child(
+                                Button::new("invite-history-change")
+                                    .link()
+                                    .small()
+                                    .label(t("dialog.inviteHistoryChange"))
+                                    .on_click(move |_, window, cx| {
+                                        crate::ui::close_dialog(window, cx);
+                                        super::open(
+                                            Panel::RoomInfo {
+                                                room_id: room_id.clone(),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                            )
+                        })
+                        .when(
+                            policy.readiness == InviteHistoryReadiness::RecoveryRequired,
+                            |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(t("dialog.inviteHistoryRecovery")),
+                                )
+                                .child(
+                                    Button::new("invite-open-recovery")
+                                        .link()
+                                        .small()
+                                        .label(t("settings.openRecovery"))
+                                        .on_click(move |_, window, cx| {
+                                            crate::ui::close_dialog(window, cx);
+                                            crate::settings::SettingsDialog::open_page(
+                                                open_store.clone(),
+                                                crate::settings::Page::Encryption,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                )
+                            },
+                        ),
+                )
+            })
+            .when_some(workflow.scope_plan.clone(), |this, plan| {
+                let chosen = selected_scope(workflow);
+                let selected = plan.options.iter().position(|o| o.scope == chosen);
+                let options = plan.options.clone();
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted)
+                                .child(t("dialog.inviteScope")),
+                        )
+                        .child(
+                            RadioGroup::new("invite-scope")
+                                .children(plan.options.iter().map(|o| o.label.clone()))
+                                .when_some(selected, |group, at| group.selected_index(Some(at)))
+                                .on_change(cx.listener(move |this, index: &usize, _, cx| {
+                                    if let Some(option) = options.get(*index) {
+                                        this.set_scope(option.scope.clone(), cx);
+                                    }
+                                })),
+                        ),
+                )
             })
             .when(failed, |this| {
                 this.child(problem(t("room.operationFailed"), cx))

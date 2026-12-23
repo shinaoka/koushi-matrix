@@ -15,10 +15,19 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, SearchCommand, SearchScope},
-    state::{SearchResult, SearchRoomFilter, SearchState, TextRange, search_query_too_short},
+    state::{
+        SearchCrawlerRoomState, SearchCrawlerState, SearchResult, SearchRoomFilter, SearchState,
+        TextRange, search_query_too_short,
+    },
 };
 
-use crate::{avatar, format, i18n::t, sidebar::dispatch, store::Store, ui};
+use crate::{
+    avatar, format,
+    i18n::{t, tf},
+    sidebar::dispatch,
+    store::Store,
+    ui,
+};
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const QUICK_SWITCH_ROWS: usize = 12;
@@ -282,20 +291,55 @@ impl SearchDialog {
         }
     }
 
-    fn status(&self, cx: &App) -> Option<SharedString> {
+    /// The lines under the list: how it went, and what may still change it.
+    fn status(&self, cx: &App) -> Vec<SharedString> {
         let query = self.query(cx);
         if query.is_empty() {
-            return None;
+            return Vec::new();
         }
         if search_query_too_short(&query).is_some() {
-            return Some(t("search.tooShort"));
+            return vec![t("search.tooShort")];
         }
-        match &self.store.read(cx).state().search {
-            SearchState::Searching { .. } => Some(t("search.searching")),
-            SearchState::Failed { .. } => Some(t("search.failed")),
-            _ => None,
+        let state = self.store.read(cx).state();
+        match &state.search {
+            SearchState::Searching { .. } => vec![t("search.searching")],
+            SearchState::Failed { .. } => vec![t("search.failed")],
+            SearchState::Results {
+                query: answered,
+                results,
+                ..
+            } if *answered == query => {
+                let mut lines = vec![result_count(results.len(), &query)];
+                if indexing_pending(&state.search, &state.search_crawler) {
+                    lines.push(t("search.indexingPending"));
+                }
+                lines
+            }
+            _ => Vec::new(),
         }
     }
+}
+
+fn result_count(count: usize, query: &str) -> SharedString {
+    if count == 1 {
+        tf("search.resultCountOne", &[("query", query)])
+    } else {
+        tf(
+            "search.resultCountMany",
+            &[("count", &count.to_string()), ("query", query)],
+        )
+    }
+}
+
+/// An answer without a match may still come: the history is being indexed.
+fn indexing_pending(search: &SearchState, crawler: &SearchCrawlerState) -> bool {
+    matches!(search, SearchState::Results { results, .. } if results.is_empty())
+        && crawler.rooms.values().any(|room| {
+            matches!(
+                room,
+                SearchCrawlerRoomState::Queued | SearchCrawlerRoomState::Running { .. }
+            )
+        })
 }
 
 /// The byte range of a UTF-16 range of `text`, clamped to the text.
@@ -478,7 +522,12 @@ impl Render for SearchDialog {
                 }
             }
         }
-        if hits.is_empty() {
+        // The line below says that the history is still being indexed.
+        let indexing = indexing_pending(
+            &self.store.read(cx).state().search,
+            &self.store.read(cx).state().search_crawler,
+        );
+        if hits.is_empty() && !indexing {
             list = list.child(
                 div()
                     .px_3()
@@ -539,8 +588,70 @@ impl Render for SearchDialog {
                 )
             })
             .child(list)
-            .when_some(status, |this, text| {
-                this.child(div().px_1().text_xs().text_color(muted).child(text))
-            })
+            .children(
+                status
+                    .into_iter()
+                    .map(|text| div().px_1().text_xs().text_color(muted).child(text)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+    use koushi_gpui_bridge::state::SearchScope as StateScope;
+
+    fn answer(results: Vec<SearchResult>) -> SearchState {
+        SearchState::Results {
+            request_id: 1,
+            query: "needle".into(),
+            scope: StateScope::AllRooms,
+            results,
+        }
+    }
+
+    fn crawler(room: SearchCrawlerRoomState) -> SearchCrawlerState {
+        let mut state = SearchCrawlerState::default();
+        state.rooms.insert("!room:example.invalid".into(), room);
+        state
+    }
+
+    #[test]
+    fn an_empty_answer_waits_for_the_index_only_while_it_is_built() {
+        let none = answer(Vec::new());
+        let running = SearchCrawlerRoomState::Running {
+            processed: 1,
+            indexed: 0,
+        };
+        assert!(indexing_pending(&none, &crawler(running)));
+        assert!(indexing_pending(
+            &none,
+            &crawler(SearchCrawlerRoomState::Queued)
+        ));
+        assert!(!indexing_pending(
+            &none,
+            &crawler(SearchCrawlerRoomState::Completed { indexed: 3 })
+        ));
+        assert!(!indexing_pending(&none, &SearchCrawlerState::default()));
+        assert!(!indexing_pending(
+            &SearchState::Searching {
+                request_id: 1,
+                query: "needle".into(),
+                scope: StateScope::AllRooms,
+            },
+            &crawler(SearchCrawlerRoomState::Queued)
+        ));
+    }
+
+    #[test]
+    fn results_are_counted_in_the_one_and_the_many_form() {
+        assert_eq!(
+            result_count(1, "needle"),
+            tf("search.resultCountOne", &[("query", "needle")])
+        );
+        let many = result_count(0, "needle");
+        assert!(many.contains('0') && many.contains("needle"));
     }
 }

@@ -12,7 +12,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{actions, body};
+use super::{actions, body, links};
 use crate::{i18n::t, math, store::Store};
 
 pub(crate) fn hex(colour: Hsla) -> u32 {
@@ -121,9 +121,15 @@ pub(crate) fn typeset(
                 math::source(uri).unwrap_or_else(|| ImageSource::Custom(Arc::new(|_, _| None)))
             }
         })
-        .on_link_click(|url, _, _, cx| {
-            if body::is_openable(url) {
-                cx.open_url(url);
+        .on_link_click({
+            let store = store.clone();
+            move |url, _, _, cx| {
+                if links::open(url, &store, cx) {
+                    return;
+                }
+                if body::is_openable(url) {
+                    cx.open_url(url);
+                }
             }
         })
 }

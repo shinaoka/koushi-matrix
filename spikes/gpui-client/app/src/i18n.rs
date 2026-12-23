@@ -146,9 +146,28 @@ pub fn t(id: &str) -> SharedString {
 /// The text of `id` with its `{name}` placeholders filled. Values are
 /// inserted as they are, never searched for placeholders themselves.
 pub fn tf(id: &str, values: &[(&str, &str)]) -> SharedString {
-    let template = t(id);
+    fill(&t(id), values)
+}
+
+/// `tf` in the language with `tag`, for a text written to someone who reads
+/// another one than the user. An unknown tag or id falls back to English.
+pub fn tf_in(tag: &str, id: &str, values: &[(&str, &str)]) -> SharedString {
+    let language = LANGUAGES
+        .iter()
+        .find(|l| l.tag == tag)
+        .unwrap_or(&LANGUAGES[0]);
+    let template = language
+        .texts()
+        .get(id)
+        .or_else(|| LANGUAGES[0].texts().get(id))
+        .cloned()
+        .unwrap_or_else(|| id.to_owned().into());
+    fill(&template, values)
+}
+
+fn fill(template: &str, values: &[(&str, &str)]) -> SharedString {
     let mut out = String::with_capacity(template.len());
-    let mut rest: &str = &template;
+    let mut rest: &str = template;
     while let Some(open) = rest.find('{') {
         let after = &rest[open + 1..];
         let hit = after.find('}').and_then(|close| {
