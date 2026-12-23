@@ -1128,6 +1128,11 @@ export type MessageId =
   | "settings.updateCheckFailed"
   | "settings.updateInstallFailed"
   | "settings.notificationDesktopDescription"
+  | "settings.notificationOsBannerBlocked"
+  | "settings.notificationOsSoundBlocked"
+  | "settings.notificationOsBadgeBlocked"
+  | "settings.notificationOsNotNow"
+  | "settings.notificationOsDontRemind"
   | "settings.notificationOsPermissionDenied"
   | "settings.notificationOsPermissionNotDetermined"
   | "settings.notificationOsPermissionAllow"
@@ -3906,6 +3911,11 @@ const en: Catalog = {
   "settings.notificationOsPermissionNotDetermined": "macOS has not confirmed notification permissions for Koushi yet.",
   "settings.notificationOsPermissionAllow": "Allow notifications",
   "settings.notificationOsPermissionOpenSettings": "Open System Settings",
+  "settings.notificationOsBannerBlocked": "Notification banners will not appear.",
+  "settings.notificationOsSoundBlocked": "Notification sounds will not play.",
+  "settings.notificationOsBadgeBlocked": "The unread count will not appear on the Dock icon.",
+  "settings.notificationOsNotNow": "Not now",
+  "settings.notificationOsDontRemind": "Don't remind me",
   "settings.notificationRetry": "Retry",
   "settings.notificationLoading": "Loading notification settings…",
   "settings.notificationCategories": "What to notify about",
@@ -6703,6 +6713,11 @@ const ja: Catalog = {
   "settings.notificationOsPermissionNotDetermined": "macOS で Koushi の通知の許可がまだ確認されていません。許可すると通知が届くようになります。",
   "settings.notificationOsPermissionAllow": "通知を許可する",
   "settings.notificationOsPermissionOpenSettings": "システム設定を開く",
+  "settings.notificationOsBannerBlocked": "通知バナーは表示されません。",
+  "settings.notificationOsSoundBlocked": "通知音は鳴りません。",
+  "settings.notificationOsBadgeBlocked": "Dock アイコンに未読件数は表示されません。",
+  "settings.notificationOsNotNow": "今はしない",
+  "settings.notificationOsDontRemind": "この案内を今後表示しない",
   "settings.notificationRetry": "再試行",
   "settings.notificationLoading": "通知設定を読み込み中…",
   "settings.notificationCategories": "通知する内容",

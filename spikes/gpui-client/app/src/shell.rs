@@ -25,7 +25,8 @@ use crate::{
     app::KoushiApp,
     assistants, avatar,
     i18n::{t, tf},
-    settings,
+    notification_permission::CONSEQUENCES,
+    notifications, settings,
     store::Store,
     theme, updates,
 };
@@ -44,6 +45,7 @@ struct Shown {
     signed_out: bool,
     store: Entity<Store>,
     app: Entity<KoushiApp>,
+    _observe_store: Subscription,
 }
 
 pub struct Shell {
@@ -225,11 +227,13 @@ impl Shell {
         let (bridge, rx) = self.tabs.read(cx).accounts().open();
         let store = cx.new(|cx| Store::new(bridge, rx, cx));
         let app = cx.new(|cx| KoushiApp::new(store.clone(), login, window, cx));
+        let observe_store = cx.observe(&store, |_, _, cx| cx.notify());
         self.shown = Some(Shown {
             signed_out: signed_out(self.tabs.read(cx).tab(tab.as_str())),
             tab,
             store,
             app,
+            _observe_store: observe_store,
         });
         self.run_next(window, cx);
         cx.notify();
@@ -513,6 +517,71 @@ fn sign_in_again(tab: &AccountTabSummary) -> Option<Login> {
     })
 }
 
+impl Shell {
+    fn notification_notice(&self, cx: &Context<Self>) -> Option<Div> {
+        let state = self.shown.as_ref()?.store.read(cx).state();
+        if !matches!(
+            state.session,
+            koushi_gpui_bridge::state::SessionState::Ready(_)
+        ) {
+            return None;
+        }
+        let n = &state.settings.values.notifications;
+        let missing =
+            self.tabs
+                .read(cx)
+                .missing_notifications([n.desktop_notifications, n.sound, n.badges]);
+        if !missing.contains(&true) {
+            return None;
+        }
+        let tabs = self.tabs.clone();
+        let dismiss = move |permanently, cx: &mut App| {
+            tabs.update(cx, |tabs, cx| {
+                tabs.dismiss_notification_notice(permanently, cx)
+            });
+        };
+        let not_now = dismiss.clone();
+        Some(
+            v_flex()
+                .px_4()
+                .py_2()
+                .gap_2()
+                .bg(cx.theme().muted)
+                .children(
+                    CONSEQUENCES
+                        .into_iter()
+                        .zip(missing)
+                        .filter(|(_, blocked)| *blocked)
+                        .map(|(text, _)| div().text_sm().child(t(text))),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new("notification-notice-settings")
+                                .small()
+                                .outline()
+                                .label(t("settings.notificationOsPermissionOpenSettings"))
+                                .on_click(|_, _, _| notifications::open_system_settings()),
+                        )
+                        .child(
+                            Button::new("notification-notice-later")
+                                .small()
+                                .label(t("settings.notificationOsNotNow"))
+                                .on_click(move |_, _, cx| not_now(None, cx)),
+                        )
+                        .child(
+                            Button::new("notification-notice-never")
+                                .small()
+                                .label(t("settings.notificationOsDontRemind"))
+                                .on_click(move |_, _, cx| dismiss(Some(missing), cx)),
+                        ),
+                ),
+        )
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::ui::refresh_placeholders(window, cx);
@@ -537,6 +606,7 @@ impl Render for Shell {
                             .children(tools),
                     ),
             )
+            .children(self.notification_notice(cx))
             .child(div().flex_1().min_h_0().w_full().map(|this| {
                 match &self.shown {
                     Some(shown) => this.child(shown.app.clone()),
