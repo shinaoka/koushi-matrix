@@ -28,6 +28,15 @@ use matrix_sdk_base::{
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 use matrix_sdk_ui::timeline::{Timeline, TimelineFocus};
 
+/// Runs a step that drops a scoped mock without tokio's cooperative budget.
+///
+/// wiremock drops such a mock by blocking the thread on the mock server's lock.
+/// Once the test's task has used up its budget, tokio refuses that lock until
+/// the task yields, which a blocked thread never does: it spins forever.
+async fn with_scoped_mocks<T>(step: impl Future<Output = T>) -> T {
+    tokio::task::unconstrained(step).await
+}
+
 struct EncryptedThreadFixture {
     server: MatrixMockServer,
     alice: Client,
@@ -79,6 +88,10 @@ fn thread_reply_content(root_id: &EventId, sender: &UserId) -> RoomMessageEventC
 /// root; the thread reply uses a fresh Megolm session whose key Bob does not
 /// have yet, and the reply has not been synced to Bob yet.
 async fn encrypted_thread_fixture() -> EncryptedThreadFixture {
+    with_scoped_mocks(build_encrypted_thread_fixture()).await
+}
+
+async fn build_encrypted_thread_fixture() -> EncryptedThreadFixture {
     let room_id = room_id!("!thread-utd:localhost");
     let alice_id = user_id!("@alice:localhost");
     let bob_id = user_id!("@bob:localhost");
@@ -185,24 +198,18 @@ async fn encrypted_thread_fixture() -> EncryptedThreadFixture {
 impl EncryptedThreadFixture {
     async fn sync_reply(&self) {
         let event = self.reply_event.clone();
-        self.server
-            .mock_sync()
-            .ok_and_run(&self.bob, |builder| {
-                builder.add_joined_room(
-                    JoinedRoomBuilder::new(self.room_id).add_timeline_event(event),
-                );
-            })
-            .await;
+        with_scoped_mocks(self.server.mock_sync().ok_and_run(&self.bob, |builder| {
+            builder.add_joined_room(JoinedRoomBuilder::new(self.room_id).add_timeline_event(event));
+        }))
+        .await;
     }
 
     async fn sync_reply_key(&self) {
         let key = self.reply_key.clone();
-        self.server
-            .mock_sync()
-            .ok_and_run(&self.bob, |builder| {
-                builder.add_to_device_event(key.deserialize_as().unwrap());
-            })
-            .await;
+        with_scoped_mocks(self.server.mock_sync().ok_and_run(&self.bob, |builder| {
+            builder.add_to_device_event(key.deserialize_as().unwrap());
+        }))
+        .await;
     }
 
     async fn thread_timeline(&self) -> Timeline {
@@ -595,14 +602,12 @@ impl EncryptedThreadFixture {
             .redaction(self.reply_id.clone())
             .event_id(event_id!("$reply-redaction:localhost"))
             .into_raw();
-        self.server
-            .mock_sync()
-            .ok_and_run(&self.bob, |builder| {
-                builder.add_joined_room(
-                    JoinedRoomBuilder::new(self.room_id).add_timeline_event(redaction),
-                );
-            })
-            .await;
+        with_scoped_mocks(self.server.mock_sync().ok_and_run(&self.bob, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(self.room_id).add_timeline_event(redaction),
+            );
+        }))
+        .await;
     }
 }
 
