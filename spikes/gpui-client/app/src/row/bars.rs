@@ -1,14 +1,15 @@
-//! Timeline chrome that is not a message: the gap in the history and the bar
-//! for messages that were not sent.
+//! Timeline chrome that is not a message: the gap in the history, the read
+//! state sync notice, and the bar for messages that were not sent.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{ActiveTheme as _, h_flex},
     *,
 };
 use koushi_gpui_bridge::{
     protocol::{
-        AppCommand, CoreCommand, TimelineCommand, TimelineKey, TimelinePendingSendTransaction,
-        TimelineSendState,
+        AppCommand, CoreCommand, ReadStateFailureKind, TimelineCommand, TimelineKey,
+        TimelinePendingSendTransaction, TimelineReadStateSync, TimelineSendState,
     },
     state::TimelineContinuityState,
 };
@@ -189,6 +190,63 @@ pub(crate) fn unsent_bar(
         .into_any_element()
 }
 
+/// The catalogue id for why Core could not sync read state.
+fn read_state_reason_key(kind: ReadStateFailureKind) -> &'static str {
+    match kind {
+        ReadStateFailureKind::Authentication => "timeline.readStateReasonAuthentication",
+        ReadStateFailureKind::RateLimited => "timeline.readStateReasonRateLimited",
+        ReadStateFailureKind::Timeout => "timeline.readStateReasonTimeout",
+        ReadStateFailureKind::Transport => "timeline.readStateReasonTransport",
+        ReadStateFailureKind::Server => "timeline.readStateReasonServer",
+        ReadStateFailureKind::Capacity => "timeline.readStateReasonCapacity",
+        ReadStateFailureKind::Sdk => "timeline.readStateReasonSdk",
+    }
+}
+
+/// What to tell the reader about read-state sync, and whether it failed.
+/// `None` once synced or before any sync was requested.
+pub(crate) fn read_state_status(sync: TimelineReadStateSync) -> Option<(SharedString, bool)> {
+    match sync {
+        TimelineReadStateSync::Synced | TimelineReadStateSync::NotRequested => None,
+        TimelineReadStateSync::Pending => Some((t("timeline.readStateSyncing"), false)),
+        TimelineReadStateSync::Failed { kind } => Some((
+            format!(
+                "{}: {}",
+                t("timeline.readStateNotSynced"),
+                t(read_state_reason_key(kind)),
+            )
+            .into(),
+            true,
+        )),
+    }
+}
+
+/// `.timeline-read-state-status`: docked at the top of the timeline while read
+/// state is syncing or failed, so appearing and disappearing never shifts rows.
+pub(crate) fn read_state_bar(text: SharedString, failed: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id("timeline-read-state-status")
+        .debug_selector(|| "timeline-read-state-status".to_owned())
+        .max_w_full()
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if failed { theme.danger } else { theme.border })
+        .bg(theme.background)
+        .text_xs()
+        .text_center()
+        .text_color(if failed {
+            theme.danger
+        } else {
+            theme.muted_foreground
+        })
+        .child(text.clone())
+        .test_text(text)
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +279,55 @@ mod tests {
         assert_eq!(unsent(&pending, true), ["b", "c"]);
         // Sending is waiting, not going, while the room cannot be written to.
         assert_eq!(unsent(&pending, false), ["b", "a", "c"]);
+    }
+
+    #[core::prelude::v1::test]
+    fn read_state_status_covers_every_state_and_catalogue() {
+        assert_eq!(read_state_status(TimelineReadStateSync::Synced), None);
+        assert_eq!(read_state_status(TimelineReadStateSync::NotRequested), None);
+        assert_eq!(
+            read_state_status(TimelineReadStateSync::Pending),
+            Some((t("timeline.readStateSyncing"), false))
+        );
+        let reasons = [
+            (
+                ReadStateFailureKind::Authentication,
+                "timeline.readStateReasonAuthentication",
+            ),
+            (
+                ReadStateFailureKind::RateLimited,
+                "timeline.readStateReasonRateLimited",
+            ),
+            (
+                ReadStateFailureKind::Timeout,
+                "timeline.readStateReasonTimeout",
+            ),
+            (
+                ReadStateFailureKind::Transport,
+                "timeline.readStateReasonTransport",
+            ),
+            (
+                ReadStateFailureKind::Server,
+                "timeline.readStateReasonServer",
+            ),
+            (
+                ReadStateFailureKind::Capacity,
+                "timeline.readStateReasonCapacity",
+            ),
+            (ReadStateFailureKind::Sdk, "timeline.readStateReasonSdk"),
+        ];
+        for (kind, reason_key) in reasons {
+            assert_eq!(
+                read_state_status(TimelineReadStateSync::Failed { kind }),
+                Some((
+                    format!("{}: {}", t("timeline.readStateNotSynced"), t(reason_key)).into(),
+                    true,
+                ))
+            );
+            crate::i18n::assert_in_every_catalogue(reason_key);
+        }
+        for id in ["timeline.readStateSyncing", "timeline.readStateNotSynced"] {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
     }
 }

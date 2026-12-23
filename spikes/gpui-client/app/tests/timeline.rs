@@ -2,16 +2,19 @@ extern crate gpui_kit as gpui;
 
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ListOffset, ParentElement as _, Render,
-    Styled as _, TestAppContext, VisualTestContext, Window, component::Root, div, px,
+    Styled as _, TestAppContext, VisualTestContext, Window, base::test_support::texts,
+    component::Root, div, px, test::TestWindowExt as _,
 };
 use koushi_gpui_bridge::{
     Bridge,
     protocol::{
-        AccountKey, TimelineBatchId, TimelineDiff, TimelineEvent, TimelineGeneration, TimelineItem,
-        TimelineItemId, TimelineKey,
+        AccountKey, ReadStateFailureKind, TimelineBatchId, TimelineDiff, TimelineEvent,
+        TimelineGeneration, TimelineItem, TimelineItemId, TimelineKey, TimelineNavigationSnapshot,
+        TimelineReadStateSync, TimelineUnreadPosition,
     },
 };
 use koushi_gpui_client::{
+    i18n::t,
     media::MediaCache,
     store::{Store, StoreEvent},
     timeline_view::TimelineView,
@@ -460,4 +463,107 @@ fn the_scrollbar_moves_the_timeline_and_loads_older_messages(cx: &mut TestAppCon
     let (after, _) = h.first_visible(vcx);
     assert_eq!(after, "$event-00000");
     assert!(vcx.read(|cx| h.view.read(cx).loads_older()));
+}
+
+fn navigation_snapshot(read_state_sync: TimelineReadStateSync) -> TimelineNavigationSnapshot {
+    TimelineNavigationSnapshot {
+        display_window: None,
+        pending_send_transactions: Vec::new(),
+        read_marker_event_id: None,
+        read_marker_display_event_id: None,
+        first_unread_event_id: None,
+        first_unread_display_event_id: None,
+        unread_event_count: 0,
+        unread_position: TimelineUnreadPosition::None,
+        newer_event_count: 0,
+        can_jump_to_bottom: false,
+        local_viewed_event_id: None,
+        server_confirmed_read_event_id: None,
+        read_state_sync,
+    }
+}
+
+fn painted_texts(vcx: &mut VisualTestContext) -> Vec<String> {
+    vcx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn the_timeline_shows_read_state_sync_status_and_failure_reason(cx: &mut TestAppContext) {
+    let (mut h, vcx) = open(cx, "read-state-sync", 0..80);
+    h.scroll_to(vcx, 30);
+    let (anchor, offset) = h.first_visible(vcx);
+
+    let feed_sync = |h: &mut Harness, vcx: &mut VisualTestContext, sync: TimelineReadStateSync| {
+        let event = TimelineEvent::NavigationUpdated {
+            key: h.key.clone(),
+            snapshot: Box::new(navigation_snapshot(sync)),
+        };
+        h.feed(vcx, event);
+    };
+
+    // Not requested: no banner.
+    feed_sync(&mut h, vcx, TimelineReadStateSync::NotRequested);
+    assert!(vcx.update(|window, _| window.try_find("timeline-read-state-status").is_none()));
+
+    // Pending: shows syncing notice without moving the reader's row.
+    feed_sync(&mut h, vcx, TimelineReadStateSync::Pending);
+    assert!(vcx.update(|window, _| window.try_find("timeline-read-state-status").is_some()));
+    let shown = painted_texts(vcx);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == t("timeline.readStateSyncing").as_ref()),
+        "{shown:?}"
+    );
+    let (after, after_offset) = h.first_visible(vcx);
+    assert_eq!(after, anchor, "read-state banner moved the reader");
+    assert!((after_offset - offset).abs() < 1.0);
+
+    // Failed: shows failure notice with reason.
+    feed_sync(
+        &mut h,
+        vcx,
+        TimelineReadStateSync::Failed {
+            kind: ReadStateFailureKind::Timeout,
+        },
+    );
+    assert!(vcx.update(|window, _| window.try_find("timeline-read-state-status").is_some()));
+    let expected_timeout = format!(
+        "{}: {}",
+        t("timeline.readStateNotSynced"),
+        t("timeline.readStateReasonTimeout"),
+    );
+    let shown = painted_texts(vcx);
+    assert!(shown.contains(&expected_timeout), "{shown:?}");
+
+    // Another failure reason updates the text.
+    feed_sync(
+        &mut h,
+        vcx,
+        TimelineReadStateSync::Failed {
+            kind: ReadStateFailureKind::Transport,
+        },
+    );
+    let expected_transport = format!(
+        "{}: {}",
+        t("timeline.readStateNotSynced"),
+        t("timeline.readStateReasonTransport"),
+    );
+    let shown = painted_texts(vcx);
+    assert!(shown.contains(&expected_transport), "{shown:?}");
+    assert!(!shown.contains(&expected_timeout), "{shown:?}");
+
+    // Synced: banner clears and the reader stays in place.
+    feed_sync(&mut h, vcx, TimelineReadStateSync::Synced);
+    assert!(vcx.update(|window, _| window.try_find("timeline-read-state-status").is_none()));
+    let shown = painted_texts(vcx);
+    assert!(!shown.contains(&expected_transport), "{shown:?}");
+    let (after, after_offset) = h.first_visible(vcx);
+    assert_eq!(after, anchor, "clearing read-state banner moved the reader");
+    assert!((after_offset - offset).abs() < 1.0);
 }

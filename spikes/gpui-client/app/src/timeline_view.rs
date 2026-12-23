@@ -12,7 +12,6 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, IconName, Sizable as _,
         button::Button,
-        h_flex,
         scroll::{ScrollableElement as _, ScrollbarHandle},
         spinner::Spinner,
         v_flex,
@@ -845,6 +844,12 @@ impl Render for TimelineView {
                 )
             })
             .unwrap_or_default();
+        let read_state = self
+            .model
+            .navigation
+            .as_ref()
+            .and_then(|n| row::bars::read_state_status(n.read_state_sync));
+        let paginating_top = self.model.back == PaginationState::Paginating && self.visible.start == 0;
         let status = |text: SharedString| {
             div()
                 .absolute()
@@ -877,19 +882,21 @@ impl Render for TimelineView {
                 list: self.list.clone(),
                 moved: self.moved_by_bar.clone(),
             })
-            .when(
-                self.model.back == PaginationState::Paginating && self.visible.start == 0,
-                |this| {
-                    this.child(
-                        h_flex()
-                            .absolute()
-                            .top_2()
-                            .w_full()
-                            .justify_center()
-                            .child(Spinner::new().small()),
-                    )
-                },
-            )
+            .when(paginating_top || read_state.is_some(), |this| {
+                this.child(
+                    v_flex()
+                        .absolute()
+                        .top_2()
+                        .w_full()
+                        .px(px(16.))
+                        .gap_1()
+                        .items_center()
+                        .when(paginating_top, |top| top.child(Spinner::new().small()))
+                        .when_some(read_state, |top, (text, failed)| {
+                            top.child(row::bars::read_state_bar(text, failed, cx))
+                        }),
+                )
+            })
             .when(!self.model.loaded, |this| {
                 this.child(status(t("timeline.loading")))
             })
