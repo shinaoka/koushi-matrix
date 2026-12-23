@@ -9,6 +9,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
         v_flex,
     },
     *,
@@ -587,7 +588,13 @@ impl Render for SearchDialog {
                         ),
                 )
             })
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(list)
+                    .vertical_scrollbar(&self.scroll),
+            )
             .children(
                 status
                     .into_iter()
