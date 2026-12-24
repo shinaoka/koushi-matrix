@@ -2,20 +2,28 @@
 
 extern crate gpui_kit as gpui;
 
-use futures::channel::mpsc::unbounded;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext, component::Root};
+use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, component::Root};
 use koushi_gpui_bridge::{
     accounts::{Accounts, Credentials},
     updates::{
         DesktopUpdateFailureStage as Stage, DesktopUpdateState as State, UpdateMsg, Updates,
     },
 };
-use koushi_gpui_client::{accounts::AccountTabs, shell::Shell, updates::UpdateCenter};
+use koushi_gpui_client::{
+    accounts::AccountTabs,
+    i18n::{t, tf},
+    settings::HELP_REPOSITORY_URL,
+    shell::Shell,
+    updates::UpdateCenter,
+};
 
-const ACTIONS: [&str; 4] = [
+const ACTIONS: [&str; 5] = [
     "update-check",
     "update-download",
+    "update-release-page",
     "update-ignore",
     "update-restart",
 ];
@@ -31,12 +39,14 @@ fn available(ignored: bool) -> State {
     }
 }
 
-#[gpui::test]
-fn a_new_version_is_offered_once_and_each_state_has_its_action(cx: &mut TestAppContext) {
+fn setup<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+) -> (UnboundedSender<UpdateMsg>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     // Core wakes tasks from threads of its own.
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("koushi-gpui-updates-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-updates-{tag}-{}", std::process::id()));
     let (accounts, events) = Accounts::start(dir, Credentials::Files).unwrap();
     let (updates, _) = Updates::start(&accounts, None, "1.0.0");
     assert!(
@@ -57,6 +67,12 @@ fn a_new_version_is_offered_once_and_each_state_has_its_action(cx: &mut TestAppC
         let view = cx.new(|cx| Shell::new(tabs, None, window, cx));
         Root::new(view, window, cx)
     });
+    (states, cx)
+}
+
+#[gpui::test]
+fn a_new_version_is_offered_once_and_each_state_has_its_action(cx: &mut TestAppContext) {
+    let (states, cx) = setup(cx, "actions");
     let mut shown = |state: State| -> Vec<&'static str> {
         states.unbounded_send(UpdateMsg::State(state)).unwrap();
         cx.run_until_parked();
@@ -84,4 +100,78 @@ fn a_new_version_is_offered_once_and_each_state_has_its_action(cx: &mut TestAppC
     assert!(shown(State::Installing { version: version() }).is_empty());
     let stage = Stage::Install;
     assert_eq!(shown(State::Failed { stage }), ["update-check"]);
+}
+
+#[gpui::test]
+fn notification_only_update_shows_manual_text_and_opens_release_page(cx: &mut TestAppContext) {
+    let (states, cx) = setup(cx, "manual");
+    let release_page = format!("{HELP_REPOSITORY_URL}/releases");
+    let tag_url = format!("{release_page}/tag/v2.0.0");
+
+    let send = |cx: &mut VisualTestContext, state: State| -> (Vec<&'static str>, Vec<String>) {
+        states.unbounded_send(UpdateMsg::State(state)).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, _| {
+            let buttons = ACTIONS
+                .into_iter()
+                .filter(|id| window.try_find(*id).is_some())
+                .collect();
+            let lines = texts(window)
+                .iter()
+                .map(|line| line.text().to_string())
+                .collect();
+            (buttons, lines)
+        })
+    };
+
+    let (buttons, lines) = send(
+        cx,
+        State::Available {
+            version: "2.0.0".into(),
+            generation: 1,
+            notification_only: true,
+            release_url: Some(tag_url.clone()),
+            ignored: false,
+            check_failed: false,
+        },
+    );
+    assert_eq!(buttons, ["update-release-page", "update-ignore"]);
+    let manual_text = tf("settings.updateAvailableManual", &[("version", "2.0.0")]);
+    let auto_text = tf("settings.updateAvailable", &[("version", "2.0.0")]);
+    assert!(
+        lines.iter().any(|line| line == manual_text.as_ref()),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line == auto_text.as_ref()),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == t("settings.updateReleasePage").as_ref())
+            || cx.update(|window, _| window.try_find("update-release-page").is_some())
+    );
+
+    cx.update(|window, cx| window.click("update-release-page", cx));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some(tag_url.as_str()));
+
+    let (buttons, _) = send(
+        cx,
+        State::Available {
+            version: "2.0.0".into(),
+            generation: 1,
+            notification_only: true,
+            release_url: None,
+            ignored: true,
+            check_failed: false,
+        },
+    );
+    assert_eq!(buttons, ["update-release-page"]);
+
+    cx.update(|window, cx| window.click("update-release-page", cx));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some(release_page.as_str()));
 }

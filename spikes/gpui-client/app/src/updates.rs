@@ -3,6 +3,7 @@
 
 use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver};
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         Disableable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -132,6 +133,11 @@ fn status(state: &State) -> SharedString {
         State::Idle => t("settings.updateIdle"),
         State::UpToDate { version } => with("settings.updateUpToDate", version),
         State::Checking => t("settings.updateChecking"),
+        State::Available {
+            version,
+            notification_only: true,
+            ..
+        } => with("settings.updateAvailableManual", version),
         State::Available { version, .. } => with("settings.updateAvailable", version),
         State::Downloading { version } => with("settings.updateDownloading", version),
         State::Ready { version } => with("settings.updateReady", version),
@@ -141,6 +147,23 @@ fn status(state: &State) -> SharedString {
         } => t("settings.updateInstallFailed"),
         State::Failed { .. } => t("settings.updateCheckFailed"),
     }
+}
+
+fn is_http_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    rest.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        && !url.chars().any(char::is_whitespace)
+}
+
+fn release_page_url(release_url: Option<&str>) -> String {
+    release_url
+        .map(str::trim)
+        .filter(|url| is_http_url(url))
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{}/releases", crate::settings::HELP_REPOSITORY_URL))
 }
 
 impl UpdatesView {
@@ -192,18 +215,27 @@ impl Render for UpdatesView {
             State::Available {
                 version,
                 generation,
+                notification_only,
+                release_url,
                 ignored,
                 ..
             } => {
                 let (version, generation) = (version.clone(), *generation);
-                let mut buttons = vec![
+                let primary = if *notification_only {
+                    let url = release_page_url(release_url.as_deref());
+                    Button::new("update-release-page")
+                        .label(t("settings.updateReleasePage"))
+                        .primary()
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                } else {
                     self.button(
                         "update-download",
                         "settings.updateDownload",
                         move |updates| updates.download(generation),
                     )
-                    .primary(),
-                ];
+                    .primary()
+                };
+                let mut buttons = vec![primary];
                 if !ignored {
                     buttons.push(self.button(
                         "update-ignore",
@@ -231,6 +263,7 @@ impl Render for UpdatesView {
             } => (ignored, check_failed),
             _ => (false, false),
         };
+        let status_text = status(&state);
         v_flex()
             .w_full()
             .gap_3()
@@ -257,12 +290,61 @@ impl Render for UpdatesView {
             .when(check_failed, |this| {
                 this.child(crate::ui::problem(t("settings.updateCheckFailed"), cx))
             })
-            .child(div().text_sm().child(status(&state)))
+            .child(
+                div()
+                    .text_sm()
+                    .child(status_text.clone())
+                    .test_text(status_text),
+            )
             .when(ignored, |this| {
                 this.child(crate::ui::muted(t("settings.updateIgnored"), cx))
             })
             .when(!buttons.is_empty(), |this| {
                 this.child(h_flex().gap_2().flex_wrap().children(buttons))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn manual_update_texts_are_in_every_catalogue() {
+        crate::i18n::assert_in_every_catalogue("settings.updateAvailableManual");
+        crate::i18n::assert_in_every_catalogue("settings.updateReleasePage");
+    }
+
+    #[core::prelude::v1::test]
+    fn manual_update_status_and_release_page_url() {
+        let manual = State::Available {
+            version: "2.0.0".into(),
+            generation: 1,
+            notification_only: true,
+            release_url: None,
+            ignored: false,
+            check_failed: false,
+        };
+        let downloadable = State::Available {
+            notification_only: false,
+            ..manual.clone()
+        };
+        assert_eq!(
+            status(&manual),
+            tf("settings.updateAvailableManual", &[("version", "2.0.0")])
+        );
+        assert_eq!(
+            status(&downloadable),
+            tf("settings.updateAvailable", &[("version", "2.0.0")])
+        );
+        assert_ne!(status(&manual), status(&downloadable));
+
+        let default_page = format!("{}/releases", crate::settings::HELP_REPOSITORY_URL);
+        let tag_page = format!("{default_page}/tag/v2.0.0");
+        assert_eq!(release_page_url(Some(&tag_page)), tag_page);
+        assert_eq!(release_page_url(None), default_page);
+        assert_eq!(release_page_url(Some("   ")), default_page);
+        assert_eq!(release_page_url(Some("javascript:alert(1)")), default_page);
+        assert_eq!(release_page_url(Some("https://")), default_page);
     }
 }
