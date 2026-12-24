@@ -1625,6 +1625,70 @@ fn automatic_offscreen_allowance_is_renewed_only_by_demand() {
 }
 
 #[test]
+fn a_deferred_answer_survives_a_live_edge_attempt_on_another_gap() {
+    let mut tracker = TimelineGapRepairTracker::default();
+    let visible = AccountWorkKind::VisibleGapRepair;
+    let automatic_gap = projected_gap_id(7, 0);
+    tracker.admit_gap_attempt(automatic_gap, 0);
+    tracker.record_automatic_deferred();
+
+    // Live-edge inspection admits its own gap before checking its budget, and
+    // may then start no batch.
+    tracker.admit_gap_attempt(projected_gap_id(7, 1), 0);
+    // The next ordinary observation selects the deferred gap again.
+    tracker.admit_gap_attempt(automatic_gap, 0);
+    assert!(!tracker.admits_automatic_batch(visible));
+
+    tracker.admit_gap_attempt(projected_gap_id(8, 0), 0);
+    assert!(
+        tracker.admits_automatic_batch(visible),
+        "a changed topology is a new request"
+    );
+
+    let revision = tracker.begin_explicit_demand();
+    tracker.admit_gap_attempt(automatic_gap, revision);
+    assert!(
+        tracker.admits_automatic_batch(visible),
+        "new user demand asks again"
+    );
+}
+
+#[test]
+fn a_gap_brought_into_view_by_row_range_renews_the_automatic_allowance() {
+    let offscreen = AccountWorkKind::OffscreenGapRepair;
+    let id = projected_gap_id(7, 0);
+    let mut tracker = TimelineGapRepairTracker::default();
+    tracker.replace_projected_gaps(
+        vec![(0, projected_gap_position(7, 0, 3))],
+        Some((15, 20)),
+        &[],
+    );
+    for _ in 0..MAX_AUTOMATIC_OFFSCREEN_GAP_REPAIR_BATCHES {
+        tracker.record_automatic_batch(offscreen);
+    }
+    assert!(!tracker.admits_automatic_batch(offscreen));
+
+    assert!(matches!(
+        tracker.evaluate_viewport_wake(Some((1, 5)), &[]),
+        GapRepairViewportWakeDecision::Wake { .. }
+    ));
+    assert!(tracker.admits_automatic_batch(offscreen));
+    let revision = tracker.demand_revision;
+
+    // The same gap, still in view, is not newly visible.
+    let _ = tracker.evaluate_viewport_wake(Some((2, 6)), &[]);
+    let _ = tracker.evaluate_viewport_wake(Some((1, 5)), &[id]);
+    let _ = tracker.evaluate_viewport_wake(Some((1, 5)), &[]);
+    assert_eq!(tracker.demand_revision, revision);
+
+    // Leaving and coming back is.
+    let _ = tracker.evaluate_viewport_wake(Some((15, 20)), &[]);
+    assert_eq!(tracker.demand_revision, revision);
+    let _ = tracker.evaluate_viewport_wake(Some((1, 5)), &[]);
+    assert_eq!(tracker.demand_revision, revision + 1);
+}
+
+#[test]
 fn gap_repair_attempt_diagnostics_classify_attempt_resets() {
     let mut tracker = TimelineGapRepairTracker::default();
 

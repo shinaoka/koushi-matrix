@@ -12,7 +12,7 @@ use koushi_protocol::{
     event::{CoreEvent, PaginationDirection, TimelineEvent, TimelineViewportObservation},
     ids::{AccountKey, TimelineKey},
 };
-use koushi_sdk::MatrixClientSession;
+use koushi_sdk::{MatrixClientSession, MatrixCommittedRoomTimelineCheckpoint};
 use koushi_state::{AppAction, SessionInfo};
 use matrix_sdk::{
     Client, Room,
@@ -33,8 +33,6 @@ use super::super::{
 
 const GAP_TOKEN: &str = "stored-gap-token";
 const EVENTS_PER_CHUNK: usize = 25;
-/// More stored chunks above the gap than the 32-batch no-progress ceiling.
-const DEEP_CHUNKS: usize = 40;
 const OBSERVATION_ROUNDS: usize = 8;
 
 struct Fixture {
@@ -188,11 +186,22 @@ impl Fixture {
                 InitialBackfillPolicy::Disabled,
             )
             .await;
-        // The harness has no room-list service, so the startup live-edge
-        // inspection waits for a checkpoint that never comes. Ending demand
-        // clears that pending trigger, as a room switch does.
-        self.send(TimelineActorMessage::EndGapRepairDemand).await;
-        self.send(TimelineActorMessage::BeginGapRepairDemand).await;
+        // The startup live-edge inspection stays queued until the room
+        // subscription checkpoint arrives. The harness has no room-list
+        // service, so deliver the one an unchanged room produces and let the
+        // queued selection run.
+        self.send(TimelineActorMessage::UpdateSubscriptionGeneration(1))
+            .await;
+        self.send(TimelineActorMessage::RoomSubscriptionCheckpoint(
+            MatrixCommittedRoomTimelineCheckpoint::for_testing(
+                self.room.room_id().to_owned(),
+                1,
+                1,
+                None,
+            ),
+        ))
+        .await;
+        self.wait_for_release().await;
     }
 
     async fn send(&self, message: TimelineActorMessage) {
@@ -328,13 +337,24 @@ impl Fixture {
     }
 }
 
+/// More stored chunks above the gap than the 32-batch no-progress ceiling.
 #[tokio::test]
-async fn selecting_a_room_does_not_walk_stored_history_to_an_offscreen_gap() {
-    let mut fixture = Fixture::new(room_id!("!deep-gap:example.invalid"), Some(DEEP_CHUNKS)).await;
+async fn selecting_a_room_does_not_walk_40_stored_chunks_to_an_offscreen_gap() {
+    assert_offscreen_gap_is_not_walked(40).await;
+}
+
+/// Four times the depth leaves the same resident history.
+#[tokio::test]
+async fn selecting_a_room_does_not_walk_160_stored_chunks_to_an_offscreen_gap() {
+    assert_offscreen_gap_is_not_walked(160).await;
+}
+
+async fn assert_offscreen_gap_is_not_walked(chunks: usize) {
+    let mut fixture = Fixture::new(room_id!("!deep-gap:example.invalid"), Some(chunks)).await;
     fixture.select().await;
     let opened = fixture.residency().await;
     let stored = fixture.stored_events().await;
-    let newest = stored_event_id(DEEP_CHUNKS - 1, EVENTS_PER_CHUNK - 1);
+    let newest = stored_event_id(chunks - 1, EVENTS_PER_CHUNK - 1);
 
     let settled = fixture.observe_without_user_demand(&newest).await;
 
@@ -342,9 +362,10 @@ async fn selecting_a_room_does_not_walk_stored_history_to_an_offscreen_gap() {
         "#2701 offscreen gap: opened={opened:?} settled={settled:?} repairs={}",
         fixture.repairs_started
     );
+    assert_eq!(opened.events, EVENTS_PER_CHUNK, "one chunk at open");
     assert_eq!(
         settled.events,
-        opened.events + OBSERVATION_ROUNDS,
+        EVENTS_PER_CHUNK + OBSERVATION_ROUNDS,
         "only the synced reactions may join the resident history"
     );
     assert_eq!(settled.history_requests, 0);
@@ -451,6 +472,7 @@ async fn automatic_progress_is_bounded_for_one_offscreen_demand() {
         .run_backwards_once(3)
         .await
         .expect("one scroll-back page");
+    let unselected = fixture.residency().await;
     fixture.select().await;
     let opened = fixture.residency().await;
 
@@ -461,8 +483,9 @@ async fn automatic_progress_is_bounded_for_one_offscreen_demand() {
         fixture.repairs_started
     );
     assert_eq!(
-        settled.history_requests - opened.history_requests,
+        settled.history_requests - unselected.history_requests,
         4,
         "progress must not renew the automatic allowance"
     );
+    assert_eq!(fixture.repairs_started, 4);
 }

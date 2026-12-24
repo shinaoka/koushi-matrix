@@ -3568,9 +3568,9 @@ repair retains the zero cached-chunk budget; viewport motion cannot silently
 turn it into cache hydration or an unbounded background backfill loop.
 Selecting a room is not demand for its stored history: automatic repair never
 selects a gap without a projected boundary, and spends at most four batches on
-gaps outside the viewport per user demand (selection, a newly visible gap, or a
-manual retry), whether or not they make progress. Scroll-back, jump, and manual
-retry reach deeper history (#2701).
+gaps outside the viewport per user demand (selection, a gap newly brought into
+view by its row or the visible row range, or a manual retry), whether or not they
+make progress. Scroll-back, jump, and manual retry reach deeper history (#2701).
 
 Every SDK gap-repair publication is causally tagged through the UI timeline
 relay. Core fences continuation on the exact actor/timeline/repair/minimum-batch

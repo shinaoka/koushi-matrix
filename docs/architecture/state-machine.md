@@ -3360,7 +3360,9 @@ stateDiagram-v2
   boundary stays `Incomplete` until live-edge recovery, scroll-back, or manual
   retry reaches it. Offscreen automatic batches are capped at four per demand
   revision. Progress does not renew the cap; room selection, a newly visible
-  gap, and manual retry do.
+  gap, and manual retry do. A gap is newly visible when a viewport report
+  brings it into view, by its row or by the visible row range, after it was out
+  of view.
 - `ObserveViewport` selects a projected gap candidate by viewport intersection,
   then live-edge proximity. A candidate/relation change queues automatic
   inspection; repeating the same candidate is idle. The queue survives an

@@ -1429,6 +1429,13 @@ enum ProjectedGapRelation {
     NearestLiveEdge,
 }
 
+impl ProjectedGapRelation {
+    /// The reader can see the gap: by its row or by the visible row range.
+    fn is_in_view(self) -> bool {
+        matches!(self, Self::ExplicitVisible | Self::IntersectsViewport)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum GapRepairViewportWakeDecision {
     Wake { candidate: ProjectedGapCandidate },
@@ -1740,9 +1747,10 @@ pub(super) struct TimelineGapRepairTracker {
     /// Offscreen automatic batches since the last user demand. Progress does
     /// not renew it (#2701).
     automatic_offscreen_batches: u32,
-    /// The SDK answered `Deferred` for the current attempt. Repeating the same
-    /// automatic request would only read the stored room again (#2701).
-    automatic_deferred: bool,
+    /// The gap and demand revision of the automatic request the SDK answered
+    /// with `Deferred`. Repeating it would only read the stored room again
+    /// (#2701). Attempts admitted by other triggers leave it in place.
+    automatic_deferred: Option<(TimelineGapId, u64)>,
     last_live_edge_selection: Option<LiveEdgeGapSelection>,
     continuity: Option<MatrixTimelineContinuity>,
 }
@@ -1831,15 +1839,12 @@ impl TimelineGapRepairTracker {
             visible_gap_ids,
             self.last_projected_candidate,
         );
-        if matches!(
-            decision,
-            GapRepairViewportWakeDecision::Wake {
-                candidate: ProjectedGapCandidate {
-                    relation: ProjectedGapRelation::ExplicitVisible,
-                    ..
-                }
-            }
-        ) {
+        if let GapRepairViewportWakeDecision::Wake { candidate } = decision
+            && candidate.relation.is_in_view()
+            && !self.last_projected_candidate.is_some_and(|previous| {
+                previous.id == candidate.id && previous.relation.is_in_view()
+            })
+        {
             self.advance_demand_revision();
         }
         self.last_projected_candidate = match decision {
@@ -1932,7 +1937,6 @@ impl TimelineGapRepairTracker {
         self.attempt_demand_revision = Some(demand_revision);
         self.batches_processed = 0;
         self.consecutive_no_progress_batches = 0;
-        self.automatic_deferred = false;
         // A repair page can change the SDK topology without moving the live
         // edge. Keep the live-edge budget and fingerprint across those pages.
         Some(TimelineGapAttemptAdmission {
@@ -1957,7 +1961,10 @@ impl TimelineGapRepairTracker {
 
     /// Whether automatic repair may spend another batch without user demand.
     fn admits_automatic_batch(&self, work_kind: AccountWorkKind) -> bool {
-        !self.automatic_deferred
+        let current = self.attempt_gap_id.map(|id| (id, self.demand_revision));
+        !self
+            .automatic_deferred
+            .is_some_and(|deferred| Some(deferred) == current)
             && (work_kind != AccountWorkKind::OffscreenGapRepair
                 || self.automatic_offscreen_batches < MAX_AUTOMATIC_OFFSCREEN_GAP_REPAIR_BATCHES)
     }
@@ -1966,6 +1973,10 @@ impl TimelineGapRepairTracker {
         if work_kind == AccountWorkKind::OffscreenGapRepair {
             self.automatic_offscreen_batches = self.automatic_offscreen_batches.saturating_add(1);
         }
+    }
+
+    fn record_automatic_deferred(&mut self) {
+        self.automatic_deferred = self.attempt_gap_id.zip(self.attempt_demand_revision);
     }
 
     fn record_batch_error(&mut self) {
@@ -3038,7 +3049,7 @@ impl TimelineActor {
                 MatrixTimelineGapRepairOutcome::Deferred { .. }
             );
         if automatic_deferred {
-            self.gap_repair.automatic_deferred = true;
+            self.gap_repair.record_automatic_deferred();
         }
         if automatic_deferred
             || (matches!(trigger, TimelineGapRepairTrigger::LiveEdge)
