@@ -316,6 +316,26 @@ struct CrawlPage {
     reached_start: bool,
 }
 
+enum CrawlPageOutcome {
+    Page(CrawlPage),
+    /// A persisted cursor was invalidated under the store read lock (for
+    /// example after a timeline reset): do not record completion; reset and
+    /// re-scan from the newest event.
+    CursorInvalidated,
+}
+
+fn reset_invalidated_persisted_cursor(checkpoint: &mut HistoryCrawlCheckpoint) {
+    checkpoint.first_page = true;
+    checkpoint.persisted_cursor = None;
+    checkpoint.persisted_cursor_anchor_event_id = None;
+    checkpoint.crossed_store_gap = false;
+    checkpoint.processed = 0;
+    checkpoint.indexed = 0;
+    checkpoint.pending_redactions.clear();
+    checkpoint.resume_cursor_needs_validation = false;
+    checkpoint.resumed_from_durable = false;
+}
+
 fn trace_crawler_page(
     level: DiagnosticLevel,
     outcome: &'static str,
@@ -391,61 +411,20 @@ async fn run_history_crawl_page(
     // still fetched through SDK back-pagination, which is what reaches
     // `/messages`.
     let work_permit = account_work.acquire_crawl_page(checkpoint.manual).await;
-    // Validate a durable mid-crawl cursor once before trusting it (#2688): if
-    // the room's linked chunk was reset while the app was closed, restart from
-    // the newest chunk instead of falsely concluding the walk reached the end.
-    if checkpoint.resume_cursor_needs_validation {
-        let validation = match (
-            checkpoint.persisted_cursor,
-            checkpoint.persisted_cursor_anchor_event_id.as_deref(),
-        ) {
-            (Some(cursor), Some(anchor)) => {
-                tokio::select! {
-                    biased;
-                    _ = work_permit.cancelled() => {
-                        startup_trace::trace_crawler_preempted();
-                        return HistoryCrawlPageResult::Preempted { checkpoint };
-                    }
-                    result = koushi_sdk::validate_persisted_room_cursor(
-                        &session,
-                        &checkpoint.room_id,
-                        cursor,
-                        anchor,
-                    ) => result,
-                }
-            }
-            _ => Ok(false),
+    // A durable resume without both a cursor and its anchor cannot be
+    // validated under the store read lock; reset and re-scan without recording
+    // completion (#2688).
+    if checkpoint.resume_cursor_needs_validation
+        && (checkpoint.persisted_cursor.is_none()
+            || checkpoint.persisted_cursor_anchor_event_id.is_none())
+    {
+        reset_invalidated_persisted_cursor(&mut checkpoint);
+        return HistoryCrawlPageResult::Success {
+            checkpoint,
+            messages: Vec::new(),
+            completed: false,
+            work_permit: Some(work_permit),
         };
-        match validation {
-            Ok(true) => {
-                checkpoint.resume_cursor_needs_validation = false;
-            }
-            Ok(false) => {
-                checkpoint.first_page = true;
-                checkpoint.persisted_cursor = None;
-                checkpoint.persisted_cursor_anchor_event_id = None;
-                checkpoint.crossed_store_gap = false;
-                checkpoint.processed = 0;
-                checkpoint.indexed = 0;
-                checkpoint.pending_redactions.clear();
-                checkpoint.resume_cursor_needs_validation = false;
-                checkpoint.resumed_from_durable = false;
-            }
-            Err(_) => {
-                trace_crawler_page(
-                    DiagnosticLevel::Warn,
-                    "failed",
-                    checkpoint.history_source,
-                    checkpoint.processed,
-                    checkpoint.indexed,
-                    0,
-                );
-                return HistoryCrawlPageResult::Failed {
-                    checkpoint,
-                    kind: SearchCrawlerFailureKind::Sdk,
-                };
-            }
-        }
     }
 
     // Snapshot the last committed checkpoint so a store-mode preemption or an
@@ -491,6 +470,7 @@ async fn run_history_crawl_page(
         // must run its first-page work (cached events, catch-up boundary) again.
         let first_page = checkpoint.first_page;
         let persisted_cursor = checkpoint.persisted_cursor;
+        let persisted_anchor = checkpoint.persisted_cursor_anchor_event_id.clone();
         let crossed_store_gap = checkpoint.crossed_store_gap;
         let page_started = Some(startup_trace::now());
         let page_result = tokio::select! {
@@ -507,9 +487,14 @@ async fn run_history_crawl_page(
             }
             result = async {
                 // #996: events that sync already put in the cache are never
-                // returned by backward pagination, so the first page of a crawl
-                // indexes them too. Reading them does not load anything new.
-                let mut cached = if first_page {
+                // returned by backward pagination, so the first page of a
+                // network crawl indexes them too. Persisted-store crawls start
+                // at `load_last_chunk`, which already covers synced events in
+                // strict newest-first order.
+                let cached = if first_page
+                    && batch_source == CrawlHistorySource::Network
+                    && catch_up_after.is_none()
+                {
                     let (event_cache, _drop_handles) = room
                         .client()
                         .event_cache()
@@ -521,14 +506,6 @@ async fn run_history_crawl_page(
                 } else {
                     Vec::new()
                 };
-                // The resident read above cannot prove the boundary is
-                // contiguous with the newest event: it flattens the linked
-                // chunk, so a gap between resident chunks is invisible, and it
-                // cannot be sliced safely for a catch-up. The persisted page
-                // reports that topology, so a catch-up decides from pages only.
-                if catch_up_after.is_some() {
-                    cached.clear();
-                }
                 match batch_source {
                     CrawlHistorySource::Network => {
                         let (event_cache, _drop_handles) = room
@@ -543,43 +520,81 @@ async fn run_history_crawl_page(
                             .run_backwards_once(batch_size as u16)
                             .await
                             .map_err(|_| ())?;
-                        Ok::<_, ()>(CrawlPage {
+                        Ok::<_, ()>(CrawlPageOutcome::Page(CrawlPage {
                             cached,
                             events: page.events,
                             next: None,
                             gap_at: None,
                             reached_start: page.reached_start,
-                        })
+                        }))
                     }
                     CrawlHistorySource::Store => {
-                        let page = koushi_sdk::persisted_room_event_page(
+                        // Re-validate the cursor against its anchor under the
+                        // exact same store lock that reads the page (#2688).
+                        let validated_cursor = match (persisted_cursor, persisted_anchor.as_deref())
+                        {
+                            (Some(cursor), Some(anchor)) => Some((cursor, anchor)),
+                            (Some(_), None) => {
+                                return Ok::<_, ()>(CrawlPageOutcome::CursorInvalidated);
+                            }
+                            (None, _) => None,
+                        };
+                        let outcome = koushi_sdk::persisted_room_event_page_validated(
                             &session,
                             &checkpoint.room_id,
-                            persisted_cursor,
+                            validated_cursor,
                             batch_size as usize,
                         )
                         .await
                         .map_err(|_| ())?;
+                        let page = match outcome {
+                            koushi_sdk::MatrixPersistedEventPageOutcome::Page(page) => page,
+                            koushi_sdk::MatrixPersistedEventPageOutcome::CursorInvalidated => {
+                                return Ok::<_, ()>(CrawlPageOutcome::CursorInvalidated);
+                            }
+                        };
                         // The persisted walk is complete only when it reaches
                         // the oldest stored chunk without crossing a gap. A gap
                         // proves the store does not hold the history in between,
                         // so the crawl must continue through the network.
                         let gap_seen = crossed_store_gap || page.gap_at.is_some();
                         let reached_start = page.next.is_none() && !gap_seen;
-                        Ok::<_, ()>(CrawlPage {
+                        Ok::<_, ()>(CrawlPageOutcome::Page(CrawlPage {
                             cached,
                             events: page.events,
                             next: page.next,
                             gap_at: page.gap_at,
                             reached_start,
-                        })
+                        }))
                     }
                 }
             } => result,
         };
         startup_trace::trace_phase(StartupPhase::CrawlerPage, page_started);
         let page = match page_result {
-            Ok(page) => page,
+            Ok(CrawlPageOutcome::Page(page)) => {
+                checkpoint.resume_cursor_needs_validation = false;
+                page
+            }
+            Ok(CrawlPageOutcome::CursorInvalidated) => {
+                // Do not commit a partial pre-reset batch and do not record
+                // `backfill_complete`: reset to a fresh scan from newest.
+                reset_invalidated_persisted_cursor(&mut checkpoint);
+                trace_crawler_page(
+                    DiagnosticLevel::Warn,
+                    "cursor_invalidated",
+                    batch_source,
+                    0,
+                    0,
+                    0,
+                );
+                return HistoryCrawlPageResult::Success {
+                    checkpoint,
+                    messages: Vec::new(),
+                    completed: false,
+                    work_permit: Some(work_permit),
+                };
+            }
             Err(_) => {
                 trace_crawler_page(
                     DiagnosticLevel::Warn,

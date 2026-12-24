@@ -1098,18 +1098,33 @@ async fn stale_durable_resume_cursor_restarts_instead_of_dropping_history() {
         (100, 100),
     );
     let HistoryCrawlPageResult::Success {
-        checkpoint,
-        completed,
+        checkpoint: reset_cp,
+        completed: invalidated_completed,
         ..
     } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp).await
     else {
         panic!("stale cursor recovery should succeed");
     };
-    assert!(completed);
     assert!(
-        !checkpoint.resumed_from_durable,
+        !invalidated_completed,
+        "an invalidated cursor must not report completion"
+    );
+    assert!(
+        !reset_cp.resumed_from_durable,
         "stale cursor must fall back to a fresh crawl from the newest event"
     );
+    assert!(reset_cp.first_page);
+    assert!(reset_cp.persisted_cursor.is_none());
+
+    let HistoryCrawlPageResult::Success {
+        checkpoint,
+        completed,
+        ..
+    } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), reset_cp).await
+    else {
+        panic!("fresh re-scan after stale cursor should succeed");
+    };
+    assert!(completed);
     assert_eq!(checkpoint.processed, TOTAL_EVENTS as u64);
     assert_eq!(segment_ids_on_disk(index_dir.path(), room_id).len(), 1);
     assert!(
@@ -1118,6 +1133,199 @@ async fn stale_durable_resume_cursor_restarts_instead_of_dropping_history() {
             .is_empty(),
         "oldest history must be indexed after stale-cursor fallback"
     );
+}
+
+/// #2688: when a timeline reset lands between cursor validation and the page
+/// read, re-validating under the read lock must detect invalidation, refuse to
+/// record `backfill_complete`, clear the stale cursor, and re-scan the reset
+/// room history cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reset_between_cursor_validation_and_page_read_rescans_without_completing() {
+    use crate::search::{CrawlerRoomsNotification, SearchActor};
+    use crate::store::test_support::{file_store_actor, make_key_id};
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
+
+    const TOTAL_EVENTS: usize = 300;
+    let room_id = room_id!("!reset-race:example.invalid");
+    let (_server, client, session, index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, TOTAL_EVENTS, "before-reset").await;
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let cred_dir = tempfile::tempdir().unwrap();
+    let key_id = make_key_id();
+    let store = file_store_actor(&data_dir, &cred_dir);
+    let instance = store.search_index_instance(&key_id).unwrap();
+    let settings = SearchCrawlerSettings::default();
+
+    let (action_tx, _action_rx) = tokio::sync::mpsc::channel(128);
+    let (event_tx, _event_rx) = tokio::sync::broadcast::channel(32);
+    let (_tx, msg_rx) = tokio::sync::mpsc::channel(32);
+    let mut actor = SearchActor::new_for_crawl_test(
+        session.clone(),
+        action_tx,
+        event_tx,
+        msg_rx,
+        AccountWorkScheduler::default(),
+        (store.clone(), key_id.clone(), instance),
+    );
+    actor
+        .handle_rooms_available_for_test(CrawlerRoomsNotification {
+            room_ids: vec![room_id.to_string()],
+            latest_event_ids: [(
+                room_id.to_string(),
+                "$hist-newest:example.invalid".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            settings: settings.clone(),
+        })
+        .await;
+
+    // Commit Batch 1 so a valid cursor + anchor are persisted.
+    let mut batch1_cp = actor.pop_crawl_checkpoint_for_test().unwrap();
+    batch1_cp.commit_limits.max_events = 100;
+    let batch1_res =
+        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), batch1_cp).await;
+    assert!(matches!(
+        batch1_res,
+        HistoryCrawlPageResult::Success {
+            completed: false,
+            ..
+        }
+    ));
+    actor.handle_crawl_result_for_test(batch1_res).await;
+
+    let mut next_cp = actor.pop_crawl_checkpoint_for_test().unwrap();
+    let cursor = next_cp.persisted_cursor.expect("batch 1 saved a cursor");
+    let anchor = next_cp
+        .persisted_cursor_anchor_event_id
+        .clone()
+        .expect("batch 1 saved an anchor");
+
+    // Step 1: Separate validation succeeds right before the reset.
+    assert!(
+        koushi_sdk::validate_persisted_room_cursor(&session, room_id.as_str(), cursor, &anchor)
+            .await
+            .unwrap(),
+        "cursor is valid before the reset"
+    );
+
+    // Step 2: A timeline reset lands AFTER validation and BEFORE the page read,
+    // replacing the linked chunks with a fresh timeline (even reusing chunk 0).
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let reset_events = (0..40)
+        .map(|n| {
+            let id =
+                matrix_sdk::ruma::OwnedEventId::try_from(format!("$reset{n:03}:example.invalid"))
+                    .unwrap();
+            TimelineEvent::from_plaintext(
+                f.text_msg(format!("afterreset body{n:03}"))
+                    .event_id(&id)
+                    .into_raw(),
+            )
+        })
+        .collect::<Vec<_>>();
+    {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        let chunk_id = ChunkIdentifier::new(0);
+        guard
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(room_id),
+                vec![
+                    Update::Clear,
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: chunk_id,
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(chunk_id, 0),
+                        items: reset_events,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+    }
+
+    // Step 3: Even with `resume_cursor_needs_validation == false` (modeling the
+    // exact window after validation already passed), the page read re-validates
+    // under its store lock and must NOT treat the missing cursor as completion.
+    next_cp.resume_cursor_needs_validation = false;
+    let invalidated_res =
+        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), next_cp).await;
+    assert!(
+        matches!(
+            invalidated_res,
+            HistoryCrawlPageResult::Success {
+                completed: false,
+                ..
+            }
+        ),
+        "reset between validate and read must not report completion"
+    );
+    actor.handle_crawl_result_for_test(invalidated_res).await;
+
+    let mid_saved = store.load_search_progress(&key_id).unwrap().unwrap();
+    let mid_room = mid_saved.room(room_id.as_str()).unwrap();
+    assert!(
+        !mid_room.backfill_complete,
+        "cursor invalidation must NOT record backfill_complete"
+    );
+    assert!(
+        mid_room.resume_checkpoint.is_none(),
+        "cursor invalidation must clear the stale resume checkpoint"
+    );
+
+    // Step 4: The re-queued fresh checkpoint re-scans the reset timeline and
+    // indexes every new event.
+    let rescan_cp = actor
+        .pop_crawl_checkpoint_for_test()
+        .expect("invalidation must re-queue a fresh re-scan");
+    assert!(rescan_cp.first_page);
+    assert!(rescan_cp.persisted_cursor.is_none());
+    let rescan_res =
+        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), rescan_cp).await;
+    let HistoryCrawlPageResult::Success {
+        checkpoint: done_cp,
+        completed: done_completed,
+        messages: done_messages,
+        work_permit: done_permit,
+    } = rescan_res
+    else {
+        panic!("fresh re-scan after reset should succeed");
+    };
+    assert!(done_completed);
+    assert_eq!(done_cp.processed, 40);
+    actor
+        .handle_crawl_result_for_test(HistoryCrawlPageResult::Success {
+            checkpoint: done_cp,
+            messages: done_messages,
+            completed: true,
+            work_permit: done_permit,
+        })
+        .await;
+
+    let final_saved = store.load_search_progress(&key_id).unwrap().unwrap();
+    assert!(
+        final_saved
+            .room(room_id.as_str())
+            .unwrap()
+            .backfill_complete
+    );
+    assert_eq!(segment_ids_on_disk(index_dir.path(), room_id).len(), 1);
+    for needle in ["body000", "body039"] {
+        assert!(
+            !count_search_hits(&session, room_id, needle)
+                .await
+                .is_empty(),
+            "reset timeline event {needle} must be searchable after re-scan"
+        );
+    }
 }
 
 /// #2688: while the checkpoint cannot be written, no further batch is fetched
