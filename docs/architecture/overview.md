@@ -850,7 +850,12 @@ Each account remains an in-process actor system in `koushi-core`:
   bytes, and elapsed time. The durable crawl checkpoint advances only through
   committed batches, carrying the room's starting newest event id so an
   interrupted persisted-store crawl resumes without re-indexing committed pages
-  and still catches up any events that arrived while closed. The index merges
+  and still catches up any events that arrived while closed. Two exceptions
+  apply. Network back-pagination still commits one page per batch. A crawl that
+  moves from the persisted store to the network clears its durable cursor, so
+  an interruption after that point starts the room again from its newest event.
+  While the checkpoint cannot be written, no further automatic batch starts.
+  The index merges
   its segments every few commits while a room is crawled and into one segment
   when the crawl of its history completes, and an event that both the crawler
   and the SDK's own indexer deliver is written once. After each automatic crawl

@@ -247,6 +247,7 @@ impl HistoryCrawlCheckpoint {
             resume_cursor_needs_validation: true,
             resumed_from_durable: true,
             crossed_store_gap: resume.crossed_store_gap,
+            pending_redactions: resume.pending_redactions.iter().cloned().collect(),
             ..Self::new(room_id, settings, settings_generation, false)
         }
     }

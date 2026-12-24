@@ -834,7 +834,7 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
     // Simulate a failed next batch: durable record must NOT advance.
     actor1
         .handle_crawl_result_for_test(HistoryCrawlPageResult::Failed {
-            checkpoint: after_batch1,
+            checkpoint: after_batch1.clone(),
             kind: SearchCrawlerFailureKind::IndexUnavailable,
         })
         .await;
@@ -844,22 +844,61 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
         "failed batch must not advance durable progress"
     );
 
-    // While closed, a new event arrives in the room.
+    // The crash window: the next batch's index commit is acknowledged, but the
+    // app dies before its checkpoint is saved.
+    let mut batch2_cp = after_batch1;
+    batch2_cp.commit_limits.max_events = 100;
+    let HistoryCrawlPageResult::Success {
+        completed: batch2_completed,
+        ..
+    } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), batch2_cp).await
+    else {
+        panic!("second batch should commit");
+    };
+    assert!(!batch2_completed);
+    assert_eq!(
+        store.load_search_progress(&key_id).unwrap().as_ref(),
+        Some(&saved),
+        "an unhandled batch leaves the durable checkpoint behind the index"
+    );
+    drop(actor1);
+
+    // While closed, more events arrive than one sync carries: a limited sync
+    // leaves a gap that only back-pagination can fill.
     let f = EventFactory::new()
         .room(room_id)
         .sender(user_id!("@writer:example.invalid"));
     server
+        .mock_room_messages()
+        .match_from("closed-prev")
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            f.text_msg("hiddeningap")
+                .event_id(event_id!("$in-gap:example.invalid")),
+            f.text_msg("resumable payload newest")
+                .event_id(event_id!("$hist-newest:example.invalid")),
+        ]))
+        .mount()
+        .await;
+    server
         .mock_sync()
         .ok_and_run(&client, |builder| {
             builder.add_joined_room(
-                JoinedRoomBuilder::new(room_id).add_timeline_event(
-                    f.text_msg("arrivedwhileclosed")
-                        .event_id(event_id!("$while-closed:example.invalid")),
-                ),
+                JoinedRoomBuilder::new(room_id)
+                    .set_timeline_limited()
+                    .set_timeline_prev_batch("closed-prev")
+                    .add_timeline_event(
+                        f.text_msg("arrivedwhileclosed")
+                            .event_id(event_id!("$while-closed:example.invalid")),
+                    ),
             );
         })
         .await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        count_search_hits(&session, room_id, "hiddeningap")
+            .await
+            .is_empty(),
+        "the gap is not local until the catch-up fetches it"
+    );
 
     // Session 2: reload durable progress and resume.
     let loaded = store.load_search_progress(&key_id).unwrap().unwrap();
@@ -872,7 +911,7 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
         event_tx2,
         msg_rx2,
         AccountWorkScheduler::default(),
-        (store.clone(), key_id.clone(), instance),
+        (store.clone(), key_id.clone(), instance.clone()),
     );
     actor2.adopt_loaded_progress(loaded, store.search_index_instance(&key_id).unwrap());
     actor2
@@ -884,7 +923,7 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
             )]
             .into_iter()
             .collect(),
-            settings,
+            settings: settings.clone(),
         })
         .await;
 
@@ -948,9 +987,81 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
         catch_up_cp.catch_up_after.as_deref(),
         Some("$hist-newest:example.invalid")
     );
+    assert!(final_room.catch_up_required);
+    drop(actor2);
 
-    // All oldest, middle, newest, and arrived-while-closed events are searchable.
-    for needle in ["token00000", "newest", "arrivedwhileclosed"] {
+    // Die again before that catch-up runs. Live indexing already holds the
+    // newest event, which must not hide the gap beneath it.
+    let (action_tx3, _action_rx3) = tokio::sync::mpsc::channel(128);
+    let (event_tx3, _event_rx3) = tokio::sync::broadcast::channel(32);
+    let (_tx3, msg_rx3) = tokio::sync::mpsc::channel(32);
+    let mut actor3 = SearchActor::new_for_crawl_test(
+        session.clone(),
+        action_tx3,
+        event_tx3,
+        msg_rx3,
+        AccountWorkScheduler::default(),
+        (store.clone(), key_id.clone(), instance.clone()),
+    );
+    actor3.adopt_loaded_progress(final_saved, instance);
+    actor3.project_live_event_for_test(SearchIndexMessage::Upsert {
+        room_id: room_id.to_string(),
+        event_id: "$while-closed:example.invalid".to_owned(),
+        sender: "@writer:example.invalid".to_owned(),
+        timestamp_ms: 1,
+        body: Some("arrivedwhileclosed".to_owned()),
+        attachment_filename: None,
+        attachment: None,
+        canonical: true,
+        edit: None,
+    });
+    actor3
+        .handle_rooms_available_for_test(CrawlerRoomsNotification {
+            room_ids: vec![room_id.to_string()],
+            latest_event_ids: [(
+                room_id.to_string(),
+                "$while-closed:example.invalid".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            settings,
+        })
+        .await;
+
+    let mut catch_up = actor3
+        .pop_crawl_checkpoint_for_test()
+        .expect("the owed catch-up survives a restart");
+    assert_eq!(
+        catch_up.catch_up_after.as_deref(),
+        Some("$hist-newest:example.invalid")
+    );
+    let mut turns = 0;
+    loop {
+        turns += 1;
+        assert!(turns <= 10, "catch-up did not finish");
+        let result =
+            run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), catch_up)
+                .await;
+        let HistoryCrawlPageResult::Success { completed, .. } = &result else {
+            panic!("catch-up batch should succeed");
+        };
+        let completed = *completed;
+        actor3.handle_crawl_result_for_test(result).await;
+        if completed {
+            break;
+        }
+        catch_up = actor3.pop_crawl_checkpoint_for_test().unwrap();
+    }
+    let caught_up = store.load_search_progress(&key_id).unwrap().unwrap();
+    let caught_up_room = caught_up.room(room_id.as_str()).unwrap();
+    assert!(!caught_up_room.catch_up_required);
+    assert_eq!(
+        caught_up_room.latest_event_id.as_deref(),
+        Some("$while-closed:example.invalid")
+    );
+
+    // All oldest, newest, gap and arrived-while-closed events are searchable.
+    for needle in ["token00000", "newest", "hiddeningap", "arrivedwhileclosed"] {
         assert!(
             !count_search_hits(&session, room_id, needle)
                 .await
@@ -976,6 +1087,7 @@ async fn stale_durable_resume_cursor_restarts_instead_of_dropping_history() {
         anchor_event_id: "$nonexistent-anchor:example.invalid".to_owned(),
         latest_event_id_at_start: "$hist-newest:example.invalid".to_owned(),
         crossed_store_gap: false,
+        pending_redactions: Default::default(),
     };
     let cp = HistoryCrawlCheckpoint::resume(
         room_id.to_string(),
@@ -1005,6 +1117,264 @@ async fn stale_durable_resume_cursor_restarts_instead_of_dropping_history() {
             .await
             .is_empty(),
         "oldest history must be indexed after stale-cursor fallback"
+    );
+}
+
+/// #2688: while the checkpoint cannot be written, no further batch is fetched
+/// or committed, so at most one batch is ever replayed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_checkpoint_write_holds_the_next_batch_until_it_is_saved() {
+    use crate::search::{CrawlerRoomsNotification, SearchActor};
+    use crate::store::test_support::{file_store_actor, make_key_id};
+
+    let room_id = room_id!("!save-failure:example.invalid");
+    let (_server, _client, session, _index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 600, "savefail payload").await;
+    let data_dir = tempfile::tempdir().unwrap();
+    let cred_dir = tempfile::tempdir().unwrap();
+    let key_id = make_key_id();
+    let store = file_store_actor(&data_dir, &cred_dir);
+    let instance = store.search_index_instance(&key_id).unwrap();
+    let notification = || CrawlerRoomsNotification {
+        room_ids: vec![room_id.to_string()],
+        latest_event_ids: [(
+            room_id.to_string(),
+            "$hist-newest:example.invalid".to_owned(),
+        )]
+        .into_iter()
+        .collect(),
+        settings: SearchCrawlerSettings::default(),
+    };
+
+    let (action_tx, _action_rx) = tokio::sync::mpsc::channel(128);
+    let (event_tx, _event_rx) = tokio::sync::broadcast::channel(32);
+    let (_tx, msg_rx) = tokio::sync::mpsc::channel(32);
+    let mut actor = SearchActor::new_for_crawl_test(
+        session.clone(),
+        action_tx,
+        event_tx,
+        msg_rx,
+        AccountWorkScheduler::default(),
+        (store.clone(), key_id.clone(), instance),
+    );
+    actor.handle_rooms_available_for_test(notification()).await;
+    let mut checkpoint = actor.pop_crawl_checkpoint_for_test().unwrap();
+    checkpoint.commit_limits.max_events = 100;
+    let result =
+        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint).await;
+
+    // A directory where the record belongs makes the write fail.
+    let record_path = store.account_search_progress_path(&key_id);
+    std::fs::create_dir_all(record_path.join("blocker")).unwrap();
+    actor.handle_crawl_result_for_test(result).await;
+    assert!(
+        !actor.pump_starts_page_for_test().await,
+        "no batch may start while the previous checkpoint is unsaved"
+    );
+    actor.handle_rooms_available_for_test(notification()).await;
+    assert!(!actor.pump_starts_page_for_test().await);
+
+    std::fs::remove_dir_all(&record_path).unwrap();
+    actor.handle_rooms_available_for_test(notification()).await;
+    let saved = store.load_search_progress(&key_id).unwrap().unwrap();
+    assert!(
+        saved
+            .room(room_id.as_str())
+            .unwrap()
+            .resume_checkpoint
+            .is_some(),
+        "the owed checkpoint is written before the crawl continues"
+    );
+    assert!(actor.pump_starts_page_for_test().await);
+}
+
+/// #2688: a resume cursor is only trusted when its anchor event is stored in the
+/// chunk it names, not merely somewhere in the room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_cursor_anchor_must_lie_in_the_named_chunk() {
+    let room_id = room_id!("!anchor-chunk:example.invalid");
+    let (_server, _client, session, _index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 600, "anchorcheck payload").await;
+    let page = koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), None, 100)
+        .await
+        .unwrap();
+    let cursor = page.next.expect("older chunks remain");
+    let anchor = page.events.last().unwrap().event_id().unwrap().to_string();
+    let validate = |anchor: String| {
+        let session = session.clone();
+        async move {
+            koushi_sdk::validate_persisted_room_cursor(&session, room_id.as_str(), cursor, &anchor)
+                .await
+                .unwrap()
+        }
+    };
+
+    assert!(validate(anchor).await);
+    assert!(
+        !validate("$hist-newest:example.invalid".to_owned()).await,
+        "an event of another chunk must not validate the cursor"
+    );
+}
+
+/// #2688: a redaction read in the committed prefix still suppresses an original
+/// that the crawl only reaches after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumed_crawl_applies_redactions_from_the_committed_prefix() {
+    use crate::search::{CrawlerRoomsNotification, SearchActor};
+    use crate::store::test_support::{file_store_actor, make_key_id};
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
+
+    let server = MatrixMockServer::new().await;
+    let index_dir = tempfile::tempdir().unwrap();
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let store_kind = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        index_dir.path().to_owned(),
+        "synthetic-redaction-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder
+                .sqlite_store_with_cache_path(
+                    sdk_dir.path(),
+                    cache_dir.path(),
+                    Some("synthetic-sdk-key"),
+                )
+                .search_index_store(store_kind)
+        })
+        .build()
+        .await;
+    let room_id = room_id!("!resume-redaction:example.invalid");
+    server.sync_joined_room(&client, room_id).await;
+
+    // Chunk 0 (older) holds the original; chunk 1 (newer) holds its redaction.
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let chunk = |prefix: &str, special: TimelineEvent| {
+        let mut items = vec![special];
+        for n in 0..99 {
+            let id =
+                matrix_sdk::ruma::OwnedEventId::try_from(format!("${prefix}{n}:example.invalid"))
+                    .unwrap();
+            items.push(TimelineEvent::from_plaintext(
+                f.text_msg(format!("{prefix} filler"))
+                    .event_id(&id)
+                    .into_raw(),
+            ));
+        }
+        items
+    };
+    let target = event_id!("$gone:example.invalid");
+    let older = chunk(
+        "older",
+        TimelineEvent::from_plaintext(f.text_msg("secretdeletedbody").event_id(target).into_raw()),
+    );
+    let newer = chunk(
+        "newer",
+        TimelineEvent::from_plaintext(
+            f.redaction(target)
+                .event_id(event_id!("$redaction:example.invalid"))
+                .into_raw(),
+        ),
+    );
+    {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        let mut updates = vec![Update::Clear];
+        let mut previous = None;
+        for (index, items) in [older, newer].into_iter().enumerate() {
+            let id = ChunkIdentifier::new(index as u64);
+            updates.push(Update::NewItemsChunk {
+                previous,
+                new: id,
+                next: None,
+            });
+            updates.push(Update::PushItems {
+                at: Position::new(id, 0),
+                items,
+            });
+            previous = Some(id);
+        }
+        guard
+            .handle_linked_chunk_updates(LinkedChunkId::Room(room_id), updates)
+            .await
+            .unwrap();
+    }
+
+    let session = session_for(&client, &server);
+    let data_dir = tempfile::tempdir().unwrap();
+    let cred_dir = tempfile::tempdir().unwrap();
+    let key_id = make_key_id();
+    let store = file_store_actor(&data_dir, &cred_dir);
+    let instance = store.search_index_instance(&key_id).unwrap();
+    let new_actor = || {
+        let (action_tx, action_rx) = tokio::sync::mpsc::channel(128);
+        let (event_tx, event_rx) = tokio::sync::broadcast::channel(32);
+        let (tx, msg_rx) = tokio::sync::mpsc::channel(32);
+        let actor = SearchActor::new_for_crawl_test(
+            session.clone(),
+            action_tx,
+            event_tx,
+            msg_rx,
+            AccountWorkScheduler::default(),
+            (store.clone(), key_id.clone(), instance.clone()),
+        );
+        (actor, (action_rx, event_rx, tx))
+    };
+    let notification = || CrawlerRoomsNotification {
+        room_ids: vec![room_id.to_string()],
+        latest_event_ids: [(room_id.to_string(), "$newer98:example.invalid".to_owned())]
+            .into_iter()
+            .collect(),
+        settings: SearchCrawlerSettings::default(),
+    };
+
+    let (mut actor1, _channels1) = new_actor();
+    actor1.handle_rooms_available_for_test(notification()).await;
+    let mut checkpoint = actor1.pop_crawl_checkpoint_for_test().unwrap();
+    checkpoint.commit_limits.max_events = 1;
+    let result =
+        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint).await;
+    assert!(matches!(
+        result,
+        HistoryCrawlPageResult::Success {
+            completed: false,
+            ..
+        }
+    ));
+    actor1.handle_crawl_result_for_test(result).await;
+    drop(actor1);
+
+    let (mut actor2, _channels2) = new_actor();
+    actor2.adopt_loaded_progress(
+        store.load_search_progress(&key_id).unwrap().unwrap(),
+        instance.clone(),
+    );
+    actor2.handle_rooms_available_for_test(notification()).await;
+    let resumed = actor2.pop_crawl_checkpoint_for_test().unwrap();
+    assert!(resumed.resumed_from_durable);
+    let HistoryCrawlPageResult::Success { completed, .. } =
+        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), resumed).await
+    else {
+        panic!("resumed batch should succeed");
+    };
+    assert!(completed);
+    assert!(
+        !count_search_hits(&session, room_id, "older filler")
+            .await
+            .is_empty()
+    );
+    assert!(
+        count_search_hits(&session, room_id, "secretdeletedbody")
+            .await
+            .is_empty(),
+        "an original redacted in the committed prefix must stay unsearchable"
     );
 }
 

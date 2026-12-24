@@ -20,7 +20,7 @@
 use super::{CoreFailure, StoreActor};
 use koushi_protocol::SessionKeyId;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 const SEARCH_PROGRESS_FILE_MAGIC: &[u8] = b"KOUSHI-SEARCH-PROGRESS-V1\0";
@@ -69,6 +69,10 @@ pub(crate) struct RoomCrawlResumeCheckpoint {
     pub latest_event_id_at_start: String,
     /// Whether the committed prefix crossed a store gap chunk.
     pub crossed_store_gap: bool,
+    /// Targets of redactions read in the committed prefix whose originals may
+    /// still lie older than the cursor. Event ids only.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pending_redactions: BTreeSet<String>,
 }
 
 /// What is known about one room's crawl.
@@ -94,6 +98,11 @@ pub(crate) struct RoomCrawlProgress {
     /// Cleared on completion, invalidation, or when a reread is owed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_checkpoint: Option<RoomCrawlResumeCheckpoint>,
+    /// The room completed from a resumed cursor, so its next newer event needs
+    /// a catch-up even if live indexing already holds it. Cleared when a crawl
+    /// that did not resume completes.
+    #[serde(default)]
+    pub catch_up_required: bool,
 }
 
 impl RoomCrawlProgress {

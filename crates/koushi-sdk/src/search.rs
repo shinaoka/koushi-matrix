@@ -754,8 +754,8 @@ pub async fn persisted_room_event_page(
 ///
 /// [`persisted_room_event_page`] reports `next == None` both when a cursor
 /// names the oldest chunk and when that chunk disappeared (for example after a
-/// timeline reset). Checking chunk metadata plus the cursor's anchor event id
-/// ensures a reset room restarts cleanly from its newest event instead of
+/// timeline reset). Checking that the cursor's anchor event lies in the named
+/// chunk ensures a reset room restarts cleanly from its newest event instead of
 /// falsely claiming completion.
 pub async fn validate_persisted_room_cursor(
     session: &MatrixClientSession,
@@ -780,22 +780,15 @@ pub async fn validate_persisted_room_cursor(
         EventCacheStoreLockState::Clean(guard) | EventCacheStoreLockState::Dirty(guard) => guard,
     };
 
-    let chunk_exists = guard
-        .load_all_chunks_metadata(linked_chunk_id)
+    // The anchor must sit in the chunk the cursor names: a reset timeline can
+    // reuse chunk ids while the same event is stored elsewhere.
+    let positions = guard
+        .filter_duplicated_events(linked_chunk_id, vec![anchor_event_id])
         .await
-        .map_err(|_| MatrixSearchError::Internal)?
+        .map_err(|_| MatrixSearchError::Internal)?;
+    Ok(positions
         .iter()
-        .any(|metadata| metadata.identifier == cursor.0);
-    if !chunk_exists {
-        return Ok(false);
-    }
-
-    let anchor_exists = guard
-        .find_event(&room_id, &anchor_event_id)
-        .await
-        .map_err(|_| MatrixSearchError::Internal)?
-        .is_some();
-    Ok(anchor_exists)
+        .any(|(_, position)| position.chunk_identifier() == cursor.0))
 }
 
 /// Index a room's events in the persistent ngram index now, awaiting the commit.
