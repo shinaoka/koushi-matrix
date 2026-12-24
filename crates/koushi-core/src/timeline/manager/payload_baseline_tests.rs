@@ -158,8 +158,8 @@ async fn seed(client: &Client, room: &RoomId, events: usize, gap: GapVariant) {
     };
     let store = client.event_cache_store().lock().await.expect("store");
     let store = store.as_clean().expect("clean store");
+    let mut updates = Vec::new();
     for chunk in 0..chunks {
-        let mut updates = Vec::new();
         if gap_before == Some(chunk) {
             let (previous, new) = link();
             updates.push(Update::NewGapChunk {
@@ -184,10 +184,16 @@ async fn seed(client: &Client, room: &RoomId, events: usize, gap: GapVariant) {
                 .map(|index| stored_event(&factory, index))
                 .collect(),
         });
-        store
-            .handle_linked_chunk_updates(LinkedChunkId::Room(room), updates)
-            .await
-            .expect("seed chunk");
+        // One transaction per 100 chunks: each one syncs the disk.
+        if chunk % 100 == 99 || chunk + 1 == chunks {
+            store
+                .handle_linked_chunk_updates(
+                    LinkedChunkId::Room(room),
+                    std::mem::take(&mut updates),
+                )
+                .await
+                .expect("seed chunks");
+        }
     }
 }
 
@@ -198,6 +204,8 @@ struct Reader {
     events: broadcast::Receiver<CoreEvent>,
     account: AccountKey,
     sequence: u64,
+    /// History requests already attributed to a reported step.
+    requests_seen: usize,
     actor: executor::JoinHandle<()>,
     drain: executor::JoinHandle<()>,
 }
@@ -232,6 +240,7 @@ impl Reader {
             events,
             account: AccountKey(user),
             sequence: 0,
+            requests_seen: 0,
             actor: executor::spawn(manager.run()),
             drain,
         }
@@ -484,7 +493,8 @@ mod baseline {
 
     async fn report(
         step: &str,
-        reader: &Reader,
+        reader: &mut Reader,
+        server: &MatrixMockServer,
         extra: serde_json::Value,
     ) -> RoomPayloadDiagnostics {
         // Peak since the previous step, then restart the high-water mark.
@@ -495,6 +505,17 @@ mod baseline {
             .into_iter()
             .max_by_key(|room| room.core_projection.events)
             .unwrap_or_default();
+        // A renderer reads the event bus; unread events would count as heap.
+        while !matches!(
+            reader.events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed)
+        ) {}
+        let requests = history_requests(server).await;
+        for request in &requests[reader.requests_seen..] {
+            eprintln!("{step}: {request}");
+        }
+        let new_requests = requests.len() - reader.requests_seen;
+        reader.requests_seen = requests.len();
         let peak = status_bytes("VmHWM:");
         std::fs::write("/proc/self/clear_refs", "5").expect("reset peak RSS");
         let cached = room.cached_chunks.unwrap_or_default();
@@ -514,23 +535,26 @@ mod baseline {
                 "heap": live_heap_bytes(),
                 "rss": status_bytes("VmRSS:"),
                 "peak_rss": peak,
+                "history_requests": new_requests,
                 "extra": extra,
             })
         );
         room
     }
 
-    async fn history_requests(server: &MatrixMockServer) -> usize {
+    /// Path and query of every history request so far. All ids are synthetic.
+    async fn history_requests(server: &MatrixMockServer) -> Vec<String> {
         server
             .received_requests()
             .await
             .expect("recorded requests")
             .iter()
-            .filter(|request| {
-                let path = request.url.path();
-                path.ends_with("/messages") || path.contains("/context/")
+            .map(|request| {
+                let url = &request.url;
+                format!("{}?{}", url.path(), url.query().unwrap_or_default())
             })
-            .count()
+            .filter(|request| request.contains("/messages?") || request.contains("/context/"))
+            .collect()
     }
 
     #[tokio::test]
@@ -631,11 +655,11 @@ mod baseline {
 
         let mut reader = Reader::new(client.clone());
         reader.select(main_room()).await;
-        report("open", &reader, serde_json::json!({})).await;
+        report("open", &mut reader, &server, serde_json::json!({})).await;
 
         // Left alone.
         tokio::time::sleep(Duration::from_secs(3)).await;
-        report("idle", &reader, serde_json::json!({})).await;
+        report("idle", &mut reader, &server, serde_json::json!({})).await;
 
         take_copied_rows();
         for index in 0..SMALL_UPDATES {
@@ -675,7 +699,8 @@ mod baseline {
         drop(updated);
         report(
             "updates",
-            &reader,
+            &mut reader,
+            &server,
             serde_json::json!({ "copied_rows": copied_rows }),
         )
         .await;
@@ -709,12 +734,12 @@ mod baseline {
         let p95 = page_ms[(page_ms.len() * 95).div_ceil(100) - 1];
         report(
             "scrolled",
-            &reader,
+            &mut reader,
+            &server,
             serde_json::json!({
                 "pages": pages,
                 "loading_pages": page_ms.len(),
                 "load_p95_ms": p95,
-                "history_requests": history_requests(&server).await,
             }),
         )
         .await;
@@ -724,9 +749,8 @@ mod baseline {
         reader
             .command(TimelineCommand::ReturnToLive { request_id, key })
             .await;
-        report("live_edge", &reader, serde_json::json!({})).await;
+        report("live_edge", &mut reader, &server, serde_json::json!({})).await;
 
-        let before = history_requests(&server).await;
         let focused = TimelineKey {
             account_key: reader.account.clone(),
             kind: TimelineKind::Focused {
@@ -743,13 +767,7 @@ mod baseline {
             })
             .await;
         reader.initial_items(&focused).await;
-        let requests = history_requests(&server).await - before;
-        report(
-            "jumped",
-            &reader,
-            serde_json::json!({ "history_requests": requests }),
-        )
-        .await;
+        report("jumped", &mut reader, &server, serde_json::json!({})).await;
         let request_id = fake_rid(reader.next_sequence());
         reader
             .command(TimelineCommand::Unsubscribe {
@@ -773,7 +791,8 @@ mod baseline {
             .await;
         report(
             "switched",
-            &reader,
+            &mut reader,
+            &server,
             serde_json::json!({ "cache_events_all_rooms": cache.events }),
         )
         .await;
@@ -795,13 +814,7 @@ mod baseline {
         );
         let mut reader = Reader::new(client);
         reader.select(main_room()).await;
-        let requests = history_requests(&server).await;
-        let room = report(
-            "offline",
-            &reader,
-            serde_json::json!({ "history_requests": requests }),
-        )
-        .await;
+        let room = report("offline", &mut reader, &server, serde_json::json!({})).await;
         assert!(
             room.core_projection.events > 0,
             "stored history is readable offline"

@@ -102,8 +102,8 @@ try {
     `Host: ${cpus()[0].model}, ${cpus().length} CPUs, ${Math.round(totalmem() / 2 ** 30)} GiB, Linux ${release()}. ` +
       `Release profile, ${runs} runs, up to ${parallel} at once; median (range).`,
     "",
-    "| Room | Step | Cached chunks | Cache events | Cache JSON MiB | SDK timeline events | SDK timeline JSON MiB | Core events | Core struct + text MiB | Live heap MiB | RSS MiB | Peak RSS MiB | Notes |",
-    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
+    "| Room | Step | Cached chunks | Cache events | Cache JSON MiB | SDK timeline events | SDK timeline JSON MiB | Core events | Core struct + text MiB | Live heap MiB | RSS MiB | Peak RSS MiB | History requests | Notes |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
   ];
   ROOMS.forEach((room, slot) => {
     samples[slot][0].forEach(({ step }, index) => {
@@ -119,7 +119,7 @@ try {
         `| ${room.events / 1_000}k, gap ${room.gap} | ${step} | ${range(at("chunks"))} | ${range(at("cache_events"))} | ` +
           `${range(at("cache_json"), mib)} | ${range(at("timeline_events"))} | ${range(at("timeline_json"), mib)} | ` +
           `${range(at("core_events"))} | ${range(core, mib)} | ${range(at("heap"), mib)} | ${range(at("rss"), mib)} | ` +
-          `${range(at("peak_rss"), mib)} | ${extra} |`
+          `${range(at("peak_rss"), mib)} | ${range(at("history_requests"))} | ${extra} |`
       );
     });
   });
