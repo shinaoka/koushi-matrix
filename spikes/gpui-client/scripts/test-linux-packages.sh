@@ -2,14 +2,21 @@
 # Run on a disposable Ubuntu 22.04 runner, after release-linux.sh.
 set -euo pipefail
 
-assets=$(realpath "${1:?usage: $0 RELEASE-ASSETS}")
+mode=full
+case ${1:-} in
+  --deb-only|--appimage-only) mode=$1; shift ;;
+  -*) echo "usage: $0 [--deb-only|--appimage-only] RELEASE-ASSETS" >&2; exit 2 ;;
+esac
+assets=$(realpath "${1:?usage: $0 [--deb-only|--appimage-only] RELEASE-ASSETS}")
 root=$(realpath "$(dirname "$0")/../../..")
 deb="$assets/Koushi-linux-x64.deb"
 image="$assets/Koushi-linux-x64.AppImage"
-package=$(dpkg-deb --field "$deb" Package)
-if dpkg-query -W "$package" >/dev/null 2>&1; then
-  echo "$package already exists; use a clean runner" >&2
-  exit 1
+if [[ $mode != --appimage-only ]]; then
+  package=$(dpkg-deb --field "$deb" Package)
+  if dpkg-query -W "$package" >/dev/null 2>&1; then
+    echo "$package already exists; use a clean runner" >&2
+    exit 1
+  fi
 fi
 work=$(mktemp -d)
 installed=false
@@ -42,15 +49,21 @@ check_abi() {
   done <<< "$versions"
 }
 
-cp -- "$image" "$work/Koushi.AppImage"
-chmod +x "$work/Koushi.AppImage"
-(cd "$work" && ./Koushi.AppImage --appimage-extract >/dev/null)
-dpkg-deb --extract "$deb" "$work/deb"
-check_abi AppImage/runtime "$work/Koushi.AppImage"
-for program in koushi-desktop koushi-mcp koushi; do
-  check_abi "AppImage/$program" "$work/squashfs-root/usr/bin/$program"
-  check_abi "deb/$program" "$work/deb/usr/bin/$program"
-done
+if [[ $mode != --deb-only ]]; then
+  cp -- "$image" "$work/Koushi.AppImage"
+  chmod +x "$work/Koushi.AppImage"
+  (cd "$work" && ./Koushi.AppImage --appimage-extract >/dev/null)
+  check_abi AppImage/runtime "$work/Koushi.AppImage"
+  for program in koushi-desktop koushi-mcp koushi; do
+    check_abi "AppImage/$program" "$work/squashfs-root/usr/bin/$program"
+  done
+fi
+if [[ $mode != --appimage-only ]]; then
+  dpkg-deb --extract "$deb" "$work/deb"
+  for program in koushi-desktop koushi-mcp koushi; do
+    check_abi "deb/$program" "$work/deb/usr/bin/$program"
+  done
+fi
 
 launch() {
   local label=$1 executable=$2 profile="$work/$1"
@@ -90,10 +103,14 @@ launch() {
   echo "$label opened the Koushi window"
 }
 
-# Test the portable image before installing the deb or any of its dependencies.
-launch AppImage "$work/Koushi.AppImage"
-rm -f -- "$work/Koushi.AppImage"
-rm -rf -- "$work/AppImage" "$work/squashfs-root"
+# In a full run, launch the AppImage before APT changes the host for the deb.
+if [[ $mode != --deb-only ]]; then
+  launch AppImage "$work/Koushi.AppImage"
+  rm -f -- "$work/Koushi.AppImage"
+  rm -rf -- "$work/AppImage" "$work/squashfs-root"
+fi
+if [[ $mode == --appimage-only ]]; then exit 0; fi
+
 installed=true
 "$root/scripts/ci-apt-install.sh" "$deb"
 [[ $(dpkg-query -W -f='${Status}' "$package") == 'install ok installed' ]]
@@ -101,3 +118,4 @@ launch deb /usr/bin/koushi-desktop
 sudo dpkg --purge "$package"
 installed=false
 [[ ! -e /usr/bin/koushi-desktop ]]
+echo 'deb purge removed /usr/bin/koushi-desktop'
