@@ -215,7 +215,7 @@ impl DisplayProjectionState {
     }
 
     pub(super) fn reproject(&mut self, context: &DisplayProjectionContext) -> Vec<TimelineDiff> {
-        self.render(context, false).0
+        self.render_display_items(context, false).0
     }
 
     /// Oldest canonical index the display currently reaches, or `None` when it
@@ -309,7 +309,7 @@ impl DisplayProjectionState {
         self.refresh_gap_ends(canonical);
         self.canonical_len = canonical.len();
         self.window_revision = self.window_revision.saturating_add(1);
-        self.render(context, false).0
+        self.render_display_items(context, false).0
     }
 
     /// #1443: re-materialize `window` of the canonical run in place, keeping
@@ -328,7 +328,7 @@ impl DisplayProjectionState {
         self.slots = rebuilt.slots;
         self.gap_after = rebuilt.gap_after;
         self.canonical_len = rebuilt.canonical_len;
-        self.render(context, false).0
+        self.render_display_items(context, false).0
     }
 
     pub(super) fn pending_items(&self) -> &[TimelineItem] {
@@ -364,7 +364,7 @@ impl DisplayProjectionState {
         context: &DisplayProjectionContext,
     ) -> Vec<TimelineDiff> {
         self.set_pending_inputs(pending_items, suppressed_transaction_ids);
-        self.render(context, false).0
+        self.render_display_items(context, false).0
     }
 }
 
@@ -1239,7 +1239,8 @@ fn project_sdk_batch(
     display_state.bound_slots_after_batch(canonical_items, context);
     // The one render of the batch: until here `display_items` is still the
     // display the published diffs start from.
-    let (display_diffs, used_reset_fallback) = display_state.render(context, translation_ambiguous);
+    let (display_diffs, used_reset_fallback) =
+        display_state.render_display_items(context, translation_ambiguous);
 
     DisplayProjectionBatch {
         display_diffs,
@@ -1757,7 +1758,7 @@ pub(super) fn apply_non_sdk_item_set_diffs_to_display_items(
             existing.item = Arc::new(item.clone());
         }
     }
-    display_projection.render(context, false).0
+    display_projection.render_display_items(context, false).0
 }
 
 #[cfg(test)]

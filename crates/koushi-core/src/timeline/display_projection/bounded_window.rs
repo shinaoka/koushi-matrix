@@ -25,7 +25,7 @@ impl DisplayProjectionState {
         context: &DisplayProjectionContext,
     ) {
         self.reset_bounded_slots(canonical, context);
-        self.render(context, false);
+        self.render_display_items(context, false);
     }
 
     /// [`Self::reset_bounded`] without the render, for a batch that goes on.
@@ -152,7 +152,7 @@ impl DisplayProjectionState {
         context: &DisplayProjectionContext,
     ) -> Vec<TimelineDiff> {
         self.select_live_slots(canonical);
-        self.render(context, false).0
+        self.render_display_items(context, false).0
     }
 
     fn select_live_slots(&mut self, canonical: &[TimelineItem]) {
@@ -343,7 +343,7 @@ impl DisplayProjectionState {
         self.trim_slots(&observation_context, backwards);
         self.refresh_gap_ends(canonical);
         self.window_revision = self.window_revision.wrapping_add(1);
-        self.render(context, false).0
+        self.render_display_items(context, false).0
     }
 
     fn trim_slots(&mut self, context: &DisplayProjectionContext, keep_older: bool) {

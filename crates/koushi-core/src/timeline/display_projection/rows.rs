@@ -29,7 +29,7 @@ enum Placed {
 impl DisplayProjectionState {
     /// Brings `display_items` up to date with the slots and returns the diffs
     /// from the previous display, and whether they had to fall back to a Reset.
-    pub(super) fn render(
+    pub(super) fn render_display_items(
         &mut self,
         context: &DisplayProjectionContext,
         translation_ambiguous: bool,
@@ -42,7 +42,7 @@ impl DisplayProjectionState {
                 Some((item.display_metadata.as_ref()?.row_id.as_str(), index))
             })
             .collect::<HashMap<_, _>>();
-        let placed = display_rows(self, context)
+        let placed = project_display_rows(self, context)
             .into_iter()
             .map(|row| {
                 // Taken out of the map: a displayed row is kept at most once.
@@ -279,7 +279,7 @@ impl<'a> DisplayRow<'a> {
 }
 
 /// Every publish boundary renders through here.
-fn display_rows<'a>(
+fn project_display_rows<'a>(
     state: &'a DisplayProjectionState,
     context: &DisplayProjectionContext,
 ) -> Vec<DisplayRow<'a>> {

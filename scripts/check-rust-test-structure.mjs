@@ -2614,6 +2614,10 @@ export function checkCoreTimelineThreadComposerRoute() {
 /// render time. Everything else must derive.
 const ROW_SEND_STATE_WRITERS = new Map([
   ["item_projection.rs", new Set(["sdk_item_to_timeline_item_with_send_states", "apply_all"])],
+  // #2701: a row is described before it is copied. `event` starts from the row's
+  // own report, `project_display_rows` replaces it with the derivation (rule 3),
+  // `into_item` copies the result out and `is_shown_by` only reads it.
+  ["display_projection/rows.rs", new Set(["event", "project_display_rows", "into_item", "is_shown_by"])],
   [
     "outbound_send.rs",
     new Set(["pending_send_item", "mark_retry_sending", "mark_hydrated", "apply_terminal"])
@@ -2785,14 +2789,20 @@ const DISPLAY_ROW_SEEDS = new Map([
 
 /// The only function allowed to assemble rows for publication.
 const DISPLAY_ROW_ASSEMBLERS = new Map([
-  ["display_projection.rs", new Set(["project_display_items"])]
+  ["display_projection/rows.rs", new Set(["project_display_rows"])]
+]);
+
+/// The only function allowed to replace the public row list. It has to project
+/// the rows before it writes them.
+const DISPLAY_ROW_WRITERS = new Map([
+  ["display_projection/rows.rs", new Set(["render_display_items"])]
 ]);
 
 /// Every call that turns slots and pending inputs into public rows. A window
 /// built by a constructor publishes nothing until one of these runs, so the
 /// function that builds one has to reach one of them.
 const DISPLAY_PROJECTION_ENTRY_POINTS = new Set([
-  "project_display_items",
+  "render_display_items",
   "reproject",
   "reset_bounded",
   "return_to_live_window",
@@ -2842,6 +2852,8 @@ export function findUnprojectedDisplayRowPublishes(sources) {
     const tokens = lexRust(source).filter((token) => token.kind !== "comment");
     const owners = enclosingFunctionNames(tokens);
     const { openToClose, closeToOpen } = delimiterPairs(tokens);
+    // 2a. The functions that have projected rows by the time a token is reached.
+    const rowsProjectedIn = new Set();
     // 4. The projection each function actually calls (a definition is not a call).
     const projectedOwners = new Set();
     for (let index = 0; index < tokens.length; index += 1) {
@@ -2858,6 +2870,14 @@ export function findUnprojectedDisplayRowPublishes(sources) {
       const token = tokens[index];
       if (token.kind !== "identifier") continue;
       const owner = owners[index] ?? "";
+      if (token.value === "fn") rowsProjectedIn.delete(tokens[index + 1]?.value);
+      if (
+        token.value === "project_display_rows" &&
+        tokens[index + 1]?.value === "(" &&
+        tokens[index - 1]?.value !== "fn"
+      ) {
+        rowsProjectedIn.add(owner);
+      }
       // 4. A window that is built and never projected publishes the constructor's
       //    copy of the canonical rows.
       if (
@@ -2906,11 +2926,11 @@ export function findUnprojectedDisplayRowPublishes(sources) {
         }
         continue;
       }
-      if (token.value !== "display_items" && token.value !== "assemble_display_items") continue;
+      if (token.value !== "display_items" && token.value !== "assemble_display_rows") continue;
       const previous = tokens[index - 1];
       const next = tokens[index + 1];
       // 3. Rows assembled for publication outside the projection.
-      if (token.value === "assemble_display_items") {
+      if (token.value === "assemble_display_rows") {
         if (next?.value !== "(" || previous?.value === "fn") continue;
         const assemblers = DISPLAY_ROW_ASSEMBLERS.get(relative) ?? new Set();
         if (!assemblers.has(owner)) {
@@ -2920,9 +2940,9 @@ export function findUnprojectedDisplayRowPublishes(sources) {
         }
         continue;
       }
-      // 2a. `rows.display_items = ..` must be the projection.
+      // 2a. `rows.display_items = ..` belongs to the renderer, after it projected.
       if (previous?.value === "." && next?.value === "=" && tokens[index + 2]?.value !== "=") {
-        const projected = tokens[index + 2]?.value === "project_display_items" && tokens[index + 3]?.value === "(";
+        const projected = DISPLAY_ROW_WRITERS.get(relative)?.has(owner) && rowsProjectedIn.has(owner);
         if (!projected) {
           offenders.push(
             `${relative}:${token.line} (${owner || "unknown function"}) writes the public row list without the projection`
@@ -2957,9 +2977,8 @@ export function checkCoreTimelineSendStateDerivation(options = {}) {
   const derive = timelineItemBody("item_projection.rs", "fn derive(");
   const deriveForItem = timelineItemBody("item_projection.rs", "fn derive_for_item(");
   const roomBlocked = timelineItemBody("item_projection.rs", "fn room_blocked(");
-  const applyAll = timelineItemBody("item_projection.rs", "fn apply_all(");
   const admission = timelineItemBody("item_projection.rs", "fn retry_admission(");
-  const projection = timelineItemBody("display_projection.rs", "fn project_display_items(");
+  const projection = timelineItemBody("display_projection/rows.rs", "fn project_display_rows<");
   const actor = options.actorSource ?? timelineSource("actor.rs");
   const status = rustItemBody(actor, "fn update_send_status(");
   const spawn = rustItemBody(actor, "pub(super) async fn spawn(");
@@ -2980,14 +2999,12 @@ export function checkCoreTimelineSendStateDerivation(options = {}) {
   // decide it, or a window rebuild would change what a surviving row means.
   if (derive?.includes("blocked: bool") || derive?.includes("rows")) failures.push(sourceContractFailure(rule, "the derivation accepts row evidence for blocking"));
   if (!roomBlocked?.includes("self.statuses") || roomBlocked.includes("TimelineItem")) failures.push(sourceContractFailure(rule, "blocking evidence is not the actor's send table alone"));
-  if (applyAll?.includes("is_recoverable_failure")) failures.push(sourceContractFailure(rule, "a projection derives blocking from the rows it renders"));
-  if (!applyAll?.includes("derive_for_item")) failures.push(sourceContractFailure(rule, "the projection does not derive each row through the row derivation"));
+  if (projection?.includes("is_recoverable_failure")) failures.push(sourceContractFailure(rule, "a projection derives blocking from the rows it renders"));
   if (!deriveForItem?.includes("derive(")) failures.push(sourceContractFailure(rule, "the row derivation is not the one derivation"));
   if (!authority?.includes("self.statuses.get")) failures.push(sourceContractFailure(rule, "the derivation does not read the actor's send table"));
-  if (!authority?.includes("fn apply_all(")) failures.push(sourceContractFailure(rule, "the authority does not derive a whole projection"));
   if (!authority.includes("is_recoverable_failure")) failures.push(sourceContractFailure(rule, "the authority cannot tell a stopped room"));
   // 3. Every publish boundary renders through the projection.
-  if (!projection?.includes("send_states.apply_all")) failures.push(sourceContractFailure(rule, "the display projection copies a row's send state instead of deriving it"));
+  if (!projection?.includes("row.send_state = context.send_states.derive_for_item(row.item)")) failures.push(sourceContractFailure(rule, "the display projection copies a row's send state instead of deriving it"));
   // 4. Recording a state never patches a row: it reprojects.
   if (status?.includes(".send_state")) failures.push(sourceContractFailure(rule, "recording a send state writes a row"));
   if (!status?.includes("reproject_display_items")) failures.push(sourceContractFailure(rule, "recording a send state does not reproject"));

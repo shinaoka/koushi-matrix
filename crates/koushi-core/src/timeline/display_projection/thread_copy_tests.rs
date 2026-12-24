@@ -184,7 +184,7 @@ fn a_display_that_keeps_rows_equals_one_rendered_from_nothing() {
             assert_eq!(desktop, state.display_items(), "{diffs:?}");
             let mut from_nothing = state.clone();
             from_nothing.display_items.clear();
-            from_nothing.render(&context, false);
+            from_nothing.render_display_items(&context, false);
             assert_eq!(
                 state.display_items(),
                 from_nothing.display_items(),
