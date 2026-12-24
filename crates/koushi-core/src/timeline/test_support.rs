@@ -38,6 +38,22 @@ pub(super) fn fake_rid(seq: u64) -> RequestId {
     }
 }
 
+/// Load the gap nearest the live edge into the room event cache and leave it
+/// unfilled. Call it before `/messages` is mocked: the scroll-back request must
+/// fail. Automatic repair works on loaded gaps only (#2701).
+pub(super) async fn load_gap_without_network(
+    client: &matrix_sdk::Client,
+    room_id: &matrix_sdk::ruma::RoomId,
+) {
+    let (cache, _drop_handles) = client
+        .event_cache()
+        .expect("event cache")
+        .room(room_id)
+        .await
+        .expect("room event cache");
+    assert!(cache.pagination().run_backwards_once(1).await.is_err());
+}
+
 pub(super) fn room_key() -> TimelineKey {
     TimelineKey::room(AccountKey("@a:test".to_owned()), "!r:test")
 }

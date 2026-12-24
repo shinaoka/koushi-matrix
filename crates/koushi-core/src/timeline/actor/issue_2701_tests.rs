@@ -101,7 +101,7 @@ async fn seed_gap_behind_chunks(client: &Client, room_id: &RoomId, sender: &User
                 .map(|index| {
                     factory
                         .text_msg(format!("stored {chunk}/{index} {}", "x".repeat(200)))
-                        .event_id(&stored_event_id(chunk, index))
+                        .event_id(stored_event_id(chunk, index))
                         .into_event()
                 })
                 .collect(),
@@ -418,7 +418,7 @@ async fn automatic_progress_is_bounded_for_one_offscreen_demand() {
                         .map(|index| {
                             factory
                                 .text_msg("page")
-                                .event_id(&stored_event_id(page, index))
+                                .event_id(stored_event_id(page, index))
                         })
                         .collect::<Vec<_>>(),
                 )

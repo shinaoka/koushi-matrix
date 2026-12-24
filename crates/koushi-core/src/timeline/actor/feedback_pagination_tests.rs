@@ -29,7 +29,9 @@ use super::super::{
     gap_repair::{TestGapRepairAdmissionPause, TimelineGapRepairTrigger},
     manager::{TimelineManagerControl, TimelineMessage},
     relay::koushi_timeline_builder,
-    test_support::{fake_rid, live_tail_test_manager, test_timeline_actor_handle},
+    test_support::{
+        fake_rid, live_tail_test_manager, load_gap_without_network, test_timeline_actor_handle,
+    },
 };
 use crate::{account_work::AccountWorkKind, executor, link_preview::LinkPreviewContext};
 
@@ -132,6 +134,7 @@ async fn selected_room_publishes_from_in_flight_same_room_repair_without_second_
             .expect("seed room B gap");
     }
     let room = server.sync_joined_room(&client, room_b).await;
+    load_gap_without_network(&client, room_b).await;
     server
         .mock_room_messages()
         .match_from("room-b-in-flight-repair-token")

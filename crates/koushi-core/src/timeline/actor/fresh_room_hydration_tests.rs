@@ -28,7 +28,7 @@ use super::super::{
     actor::TimelineActor,
     navigation::ROOM_REPLAY_INITIAL_ITEMS_MAX,
     relay::koushi_timeline_builder,
-    test_support::{fake_rid, live_tail_test_manager},
+    test_support::{fake_rid, live_tail_test_manager, load_gap_without_network},
 };
 use crate::{executor, link_preview::LinkPreviewContext};
 
@@ -995,17 +995,7 @@ async fn selected_room_under_repair_fetches_only_after_empty_repair_settles_and_
             .expect("seed room B gaps");
     }
     let room = server.sync_joined_room(&client, room_b).await;
-    // Automatic repair works on loaded gaps only (#2701). A scroll-back whose
-    // request fails (no endpoint is mounted yet) leaves the interior gap loaded.
-    {
-        let (cache, _drop_handles) = client
-            .event_cache()
-            .expect("event cache")
-            .room(room_b)
-            .await
-            .expect("room event cache");
-        assert!(cache.pagination().run_backwards_once(1).await.is_err());
-    }
+    load_gap_without_network(&client, room_b).await;
     let messages_requests = || async {
         server
             .server()
