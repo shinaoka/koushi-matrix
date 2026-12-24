@@ -307,6 +307,9 @@ struct CrawlPage {
     cached: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
     /// Events the source returned, newest first.
     events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
+    /// Chunk cursor for each event in `events` when reading from the persisted
+    /// store; empty for network pages.
+    event_cursors: Vec<koushi_sdk::MatrixPersistedEventCursor>,
     /// Persisted cursor to resume from, when the source walks the store.
     next: Option<koushi_sdk::MatrixPersistedEventCursor>,
     /// Position in `events` at which the persisted walk crossed a gap chunk,
@@ -458,10 +461,12 @@ async fn run_history_crawl_page(
         limits.max_pages.max(1)
     };
 
+    let max_events = limits.max_events.max(1);
+    let max_bytes = limits.max_bytes.max(1);
     let mut seen_event_ids = HashSet::new();
     let mut index_messages = Vec::new();
     let mut index_events = Vec::new();
-    let mut estimated_bytes = 0usize;
+    let mut committed_bytes = 0usize;
     let mut total_chunk_len = 0u64;
     let mut completed = false;
 
@@ -523,6 +528,7 @@ async fn run_history_crawl_page(
                         Ok::<_, ()>(CrawlPageOutcome::Page(CrawlPage {
                             cached,
                             events: page.events,
+                            event_cursors: Vec::new(),
                             next: None,
                             gap_at: None,
                             reached_start: page.reached_start,
@@ -562,6 +568,7 @@ async fn run_history_crawl_page(
                         Ok::<_, ()>(CrawlPageOutcome::Page(CrawlPage {
                             cached,
                             events: page.events,
+                            event_cursors: page.event_cursors,
                             next: page.next,
                             gap_at: page.gap_at,
                             reached_start,
@@ -614,6 +621,7 @@ async fn run_history_crawl_page(
         let CrawlPage {
             cached,
             events: page_events_owned,
+            event_cursors: page_event_cursors_owned,
             next,
             gap_at,
             reached_start,
@@ -649,6 +657,11 @@ async fn run_history_crawl_page(
             Some(position) => &page_events[..position],
             None => page_events,
         };
+        let page_event_cursors = if batch_source == CrawlHistorySource::Store {
+            &page_event_cursors_owned[..page_events.len()]
+        } else {
+            &[]
+        };
         let page_completed = reached_catch_up_boundary || reached_start;
         if !page_completed && batch_source == CrawlHistorySource::Network && chunk_len == 0 {
             // A fetched page with no events that did not report the start of the
@@ -667,6 +680,126 @@ async fn run_history_crawl_page(
                 checkpoint: committed_checkpoint,
                 kind: SearchCrawlerFailureKind::Sdk,
             };
+        }
+
+        // Network crawls prepend first-page resident cached events (non-empty
+        // only on Network first page).
+        for timeline_event in &cached {
+            let event_id = timeline_event.event_id().map(ToString::to_string);
+            if event_id
+                .as_ref()
+                .is_some_and(|id| !seen_event_ids.insert(id.clone()))
+            {
+                continue;
+            }
+            checkpoint.processed += 1;
+            let json = timeline_event.kind.raw().json().get();
+            if timeline_event.kind.is_utd() {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(json) else {
+                continue;
+            };
+            let will_commit = is_sdk_indexable_event(&value, &checkpoint.pending_redactions);
+            let message = event_value_to_index_message(
+                &checkpoint.room_id,
+                &value,
+                &checkpoint.settings,
+                &mut checkpoint.pending_redactions,
+            );
+            if will_commit {
+                committed_bytes = committed_bytes.saturating_add(json.len());
+                index_events.push(timeline_event.clone());
+            }
+            if let Some(message) = message
+                && !message_already_redacted(&message, &checkpoint.pending_redactions)
+            {
+                checkpoint.indexed += 1;
+                index_messages.push(message);
+            }
+        }
+
+        // Process page events in order, enforcing the count and 2 MiB byte caps
+        // strictly on what is actually committed (the first N entries of a
+        // page), never on scanned non-indexable events (#2688).
+        let mut consumed = 0usize;
+        let mut hit_commit_cap = false;
+        for (idx, timeline_event) in page_events.iter().enumerate() {
+            let event_id = timeline_event.event_id().map(ToString::to_string);
+            if event_id
+                .as_ref()
+                .is_some_and(|id| seen_event_ids.contains(id))
+            {
+                consumed = idx + 1;
+                continue;
+            }
+            let json = timeline_event.kind.raw().json().get();
+            let parsed_value = if timeline_event.kind.is_utd() {
+                None
+            } else {
+                serde_json::from_str::<Value>(json).ok()
+            };
+            let will_commit = parsed_value
+                .as_ref()
+                .is_some_and(|value| is_sdk_indexable_event(value, &checkpoint.pending_redactions));
+            let event_bytes = json.len();
+
+            if batch_source == CrawlHistorySource::Store
+                && will_commit
+                && !index_events.is_empty()
+                && (index_events.len() >= max_events
+                    || committed_bytes.saturating_add(event_bytes) > max_bytes)
+            {
+                let can_stop_here = consumed == 0 || page_events[consumed - 1].event_id().is_some();
+                if can_stop_here {
+                    hit_commit_cap = true;
+                    break;
+                }
+            }
+
+            if let Some(id) = event_id {
+                seen_event_ids.insert(id);
+            }
+            checkpoint.processed += 1;
+            consumed = idx + 1;
+
+            let Some(value) = parsed_value else {
+                continue;
+            };
+            let message = event_value_to_index_message(
+                &checkpoint.room_id,
+                &value,
+                &checkpoint.settings,
+                &mut checkpoint.pending_redactions,
+            );
+            if will_commit {
+                committed_bytes = committed_bytes.saturating_add(event_bytes);
+                index_events.push(timeline_event.clone());
+            }
+
+            let Some(message) = message else {
+                continue;
+            };
+            if message_already_redacted(&message, &checkpoint.pending_redactions) {
+                continue;
+            }
+
+            checkpoint.indexed += 1;
+            index_messages.push(message);
+        }
+
+        if hit_commit_cap {
+            if consumed > 0 {
+                checkpoint.first_page = false;
+                checkpoint.persisted_cursor = Some(page_event_cursors[consumed - 1]);
+                checkpoint.persisted_cursor_anchor_event_id = page_events[consumed - 1]
+                    .event_id()
+                    .map(ToString::to_string);
+                checkpoint.crossed_store_gap =
+                    crossed_store_gap || gap_at.is_some_and(|gap| gap < consumed);
+                total_chunk_len += consumed as u64;
+            }
+            break;
         }
 
         checkpoint.first_page = false;
@@ -695,53 +828,6 @@ async fn run_history_crawl_page(
             checkpoint.persisted_cursor_anchor_event_id = None;
         }
 
-        let events = cached
-            .iter()
-            .chain(page_events.iter())
-            .filter(|event| {
-                event
-                    .event_id()
-                    .is_none_or(|event_id| seen_event_ids.insert(event_id.to_string()))
-            })
-            .collect::<Vec<_>>();
-        checkpoint.processed += events.len() as u64;
-
-        for timeline_event in events {
-            let json = timeline_event.kind.raw().json().get();
-            estimated_bytes = estimated_bytes.saturating_add(json.len());
-            if timeline_event.kind.is_utd() {
-                continue;
-            }
-            let Ok(value) = serde_json::from_str::<Value>(json) else {
-                continue;
-            };
-            let message = event_value_to_index_message(
-                &checkpoint.room_id,
-                &value,
-                &checkpoint.settings,
-                &mut checkpoint.pending_redactions,
-            );
-            if is_sdk_indexable_event(&value, &checkpoint.pending_redactions) {
-                index_events.push(timeline_event.clone());
-            }
-
-            let Some(message) = message else {
-                continue;
-            };
-            let already_redacted = match &message {
-                SearchIndexMessage::Upsert { event_id, .. } => {
-                    checkpoint.pending_redactions.contains(event_id)
-                }
-                _ => false,
-            };
-            if already_redacted {
-                continue;
-            }
-
-            checkpoint.indexed += 1;
-            index_messages.push(message);
-        }
-
         total_chunk_len += chunk_len;
 
         if page_completed {
@@ -751,8 +837,8 @@ async fn run_history_crawl_page(
         if switched_to_network {
             break;
         }
-        if index_events.len() >= limits.max_events.max(1)
-            || estimated_bytes >= limits.max_bytes.max(1)
+        if index_events.len() >= max_events
+            || committed_bytes >= max_bytes
             || clock.now().saturating_sub(batch_started) >= limits.max_elapsed
         {
             break;
@@ -772,7 +858,8 @@ async fn run_history_crawl_page(
     // batch. The SDK's own indexing runs in a background subscriber that can
     // lag or drop failures, so advancing without this acknowledgement can lose
     // history for search permanently.
-    if let Err(kind) = index_page_events(&session, &checkpoint.room_id, index_events).await {
+    if let Err(kind) = index_page_events(&session, &checkpoint.room_id, index_events, limits).await
+    {
         trace_crawler_page(
             DiagnosticLevel::Warn,
             "index_failed",
@@ -814,7 +901,30 @@ async fn run_history_crawl_page(
     }
 }
 
-/// Commit one crawled page's events to the persistent index, or say why not.
+fn message_already_redacted(
+    message: &SearchIndexMessage,
+    pending_redactions: &HashSet<String>,
+) -> bool {
+    match message {
+        SearchIndexMessage::Upsert { event_id, .. } => pending_redactions.contains(event_id),
+        SearchIndexMessage::Edit {
+            edit_event_id,
+            target_event_id,
+            ..
+        } => {
+            pending_redactions.contains(edit_event_id)
+                || pending_redactions.contains(target_event_id)
+        }
+        SearchIndexMessage::Redact { .. } => false,
+    }
+}
+
+/// Commit one crawled batch's events to the persistent index, enforcing
+/// `limits.max_events` and `limits.max_bytes` per commit transaction (#2688).
+///
+/// Persisted-store batches already arrive within `limits`, so they commit in
+/// one transaction. Network pages (which cannot split mid-page cursor) are
+/// sub-chunked here if a single `/messages` response exceeds either cap.
 ///
 /// The caller must not advance its in-session crawl checkpoint unless this returns
 /// `Ok`.
@@ -822,20 +932,48 @@ async fn index_page_events(
     session: &Arc<koushi_sdk::MatrixClientSession>,
     room_id: &str,
     events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
+    limits: HistoryCommitLimits,
 ) -> Result<(), SearchCrawlerFailureKind> {
     if events.is_empty() {
         return Ok(());
     }
 
-    koushi_sdk::index_room_events_now(session, room_id, events)
-        .await
-        .map_err(|error| match error {
-            koushi_sdk::MatrixSearchError::IndexUnavailable => {
-                SearchCrawlerFailureKind::IndexUnavailable
-            }
-            koushi_sdk::MatrixSearchError::Query => SearchCrawlerFailureKind::RoomNotFound,
-            koushi_sdk::MatrixSearchError::Internal => SearchCrawlerFailureKind::Sdk,
-        })
+    let max_events = limits.max_events.max(1);
+    let max_bytes = limits.max_bytes.max(1);
+    let mut batch = Vec::new();
+    let mut batch_bytes = 0usize;
+
+    for event in events {
+        let event_bytes = event.kind.raw().json().get().len();
+        if !batch.is_empty()
+            && (batch.len() >= max_events || batch_bytes.saturating_add(event_bytes) > max_bytes)
+        {
+            let to_commit = std::mem::take(&mut batch);
+            batch_bytes = 0;
+            koushi_sdk::index_room_events_now(session, room_id, to_commit)
+                .await
+                .map_err(map_search_error)?;
+        }
+        batch_bytes = batch_bytes.saturating_add(event_bytes);
+        batch.push(event);
+    }
+
+    if !batch.is_empty() {
+        koushi_sdk::index_room_events_now(session, room_id, batch)
+            .await
+            .map_err(map_search_error)?;
+    }
+    Ok(())
+}
+
+fn map_search_error(error: koushi_sdk::MatrixSearchError) -> SearchCrawlerFailureKind {
+    match error {
+        koushi_sdk::MatrixSearchError::IndexUnavailable => {
+            SearchCrawlerFailureKind::IndexUnavailable
+        }
+        koushi_sdk::MatrixSearchError::Query => SearchCrawlerFailureKind::RoomNotFound,
+        koushi_sdk::MatrixSearchError::Internal => SearchCrawlerFailureKind::Sdk,
+    }
 }
 
 /// The shared scheduler controls work rate; this controls one bounded fetch

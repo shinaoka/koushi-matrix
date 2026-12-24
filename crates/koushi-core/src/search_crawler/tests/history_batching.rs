@@ -398,6 +398,270 @@ async fn history_batch_caps_by_event_count_estimated_bytes_and_injectable_clock(
     );
 }
 
+/// #2688: count and 2 MiB byte caps must bound what is actually committed (the
+/// first N entries of a page), NOT what was scanned. Excess entries carry over
+/// to the next batch with no skips or duplicates, and non-indexable scanned
+/// events must not trip the 2 MiB commit cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commit_count_and_two_mib_byte_caps_bound_committed_entries_not_scanned() {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
+
+    let server = MatrixMockServer::new().await;
+    let index_dir = tempfile::tempdir().unwrap();
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let store_kind = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        index_dir.path().to_owned(),
+        "synthetic-cap-exact-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder
+                .sqlite_store_with_cache_path(
+                    sdk_dir.path(),
+                    cache_dir.path(),
+                    Some("synthetic-sdk-key"),
+                )
+                .search_index_store(store_kind)
+        })
+        .build()
+        .await;
+
+    // --- Part 1: Exact count cap inside ONE 100-event persisted chunk ---
+    let count_room = room_id!("!cap-count-exact:example.invalid");
+    server.sync_joined_room(&client, count_room).await;
+    let f = EventFactory::new()
+        .room(count_room)
+        .sender(user_id!("@writer:example.invalid"));
+    let count_items = (0..100)
+        .map(|n| {
+            let id =
+                matrix_sdk::ruma::OwnedEventId::try_from(format!("$cnt{n:03}:example.invalid"))
+                    .unwrap();
+            TimelineEvent::from_plaintext(
+                f.text_msg(format!("countcap item{n:03}"))
+                    .event_id(&id)
+                    .into_raw(),
+            )
+        })
+        .collect::<Vec<_>>();
+    {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        let chunk_id = ChunkIdentifier::new(0);
+        guard
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(count_room),
+                vec![
+                    Update::Clear,
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: chunk_id,
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(chunk_id, 0),
+                        items: count_items,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+    }
+
+    let session = session_for(&client, &server);
+    let mut cp = HistoryCrawlCheckpoint::new(
+        count_room.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    cp.commit_limits = HistoryCommitLimits {
+        max_events: 30,
+        max_bytes: usize::MAX,
+        max_elapsed: Duration::from_secs(3600),
+        ..HistoryCommitLimits::default()
+    };
+
+    let mut per_batch_counts = Vec::new();
+    let mut all_upserted = Vec::new();
+    loop {
+        let HistoryCrawlPageResult::Success {
+            checkpoint: next,
+            messages,
+            completed,
+            ..
+        } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp).await
+        else {
+            panic!("exact count-capped crawl should succeed");
+        };
+        per_batch_counts.push(messages.len());
+        all_upserted.extend(upserted_ids(&messages).into_iter().map(str::to_owned));
+        if per_batch_counts.len() == 1 {
+            assert!(!completed);
+            assert!(
+                !count_search_hits(&session, count_room, "item099")
+                    .await
+                    .is_empty()
+            );
+            assert!(
+                !count_search_hits(&session, count_room, "item070")
+                    .await
+                    .is_empty()
+            );
+            assert!(
+                count_search_hits(&session, count_room, "item069")
+                    .await
+                    .is_empty(),
+                "entries beyond the first 30 must wait for the next batch"
+            );
+        }
+        cp = next;
+        if completed {
+            break;
+        }
+    }
+    assert_eq!(
+        per_batch_counts,
+        vec![30, 30, 30, 10],
+        "100-event chunk with max_events=30 must commit strictly 30, 30, 30, 10"
+    );
+    assert_eq!(cp.processed, 100);
+    assert_eq!(cp.indexed, 100);
+    let unique_upserted: BTreeSet<String> = all_upserted.iter().cloned().collect();
+    assert_eq!(unique_upserted.len(), 100);
+    assert!(
+        !count_search_hits(&session, count_room, "item000")
+            .await
+            .is_empty()
+    );
+
+    // --- Part 2: Exact 2 MiB byte cap on committed entries, ignoring scanned
+    //     non-indexable events (state events) ---
+    let byte_room = room_id!("!cap-2mib-exact:example.invalid");
+    server.sync_joined_room(&client, byte_room).await;
+    let fb = EventFactory::new()
+        .room(byte_room)
+        .sender(user_id!("@writer:example.invalid"));
+    let big_pad = "x".repeat(60_000);
+    // Stored oldest-first inside one chunk:
+    // - indices 0..60: 60 indexable messages (~60 KiB each => ~3.6 MiB total)
+    // - indices 60..110: 50 non-indexable state events (~60 KiB each => ~3 MiB
+    //   scanned FIRST when walking newest-first!)
+    let mut byte_items = Vec::with_capacity(110);
+    let mut single_msg_json_len = 0usize;
+    for n in 0..60 {
+        let id = matrix_sdk::ruma::OwnedEventId::try_from(format!("$bigmsg{n:03}:example.invalid"))
+            .unwrap();
+        let ev = TimelineEvent::from_plaintext(
+            fb.text_msg(format!("twomib{n:03} {big_pad}"))
+                .event_id(&id)
+                .into_raw(),
+        );
+        single_msg_json_len = ev.kind.raw().json().get().len();
+        byte_items.push(ev);
+    }
+    for n in 0..50 {
+        let id =
+            matrix_sdk::ruma::OwnedEventId::try_from(format!("$bigstate{n:03}:example.invalid"))
+                .unwrap();
+        byte_items.push(TimelineEvent::from_plaintext(
+            fb.room_topic(format!("topic{n:03} {big_pad}"))
+                .event_id(&id)
+                .into_raw(),
+        ));
+    }
+    let expected_first_batch_max = DEFAULT_HISTORY_COMMIT_MAX_BYTES / single_msg_json_len;
+    assert!(
+        expected_first_batch_max > 0 && expected_first_batch_max < 60,
+        "fixture must span > 2 MiB across 60 messages (fit {expected_first_batch_max})"
+    );
+    {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        let chunk_id = ChunkIdentifier::new(0);
+        guard
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(byte_room),
+                vec![
+                    Update::Clear,
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: chunk_id,
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(chunk_id, 0),
+                        items: byte_items,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+    }
+
+    let mut cp = HistoryCrawlCheckpoint::new(
+        byte_room.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    cp.commit_limits = HistoryCommitLimits {
+        max_events: DEFAULT_HISTORY_COMMIT_MAX_EVENTS,
+        max_bytes: DEFAULT_HISTORY_COMMIT_MAX_BYTES,
+        max_elapsed: Duration::from_secs(3600),
+        ..HistoryCommitLimits::default()
+    };
+
+    let mut byte_batch_counts = Vec::new();
+    let mut byte_upserted = Vec::new();
+    loop {
+        let HistoryCrawlPageResult::Success {
+            checkpoint: next,
+            messages,
+            completed,
+            ..
+        } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp).await
+        else {
+            panic!("2 MiB byte-capped crawl should succeed");
+        };
+        let committed_in_batch = messages.len();
+        assert!(
+            committed_in_batch * single_msg_json_len <= DEFAULT_HISTORY_COMMIT_MAX_BYTES,
+            "committed bytes in batch ({}) must not exceed 2 MiB ({})",
+            committed_in_batch * single_msg_json_len,
+            DEFAULT_HISTORY_COMMIT_MAX_BYTES
+        );
+        byte_batch_counts.push(committed_in_batch);
+        byte_upserted.extend(upserted_ids(&messages).into_iter().map(str::to_owned));
+        cp = next;
+        if completed {
+            break;
+        }
+    }
+    assert_eq!(
+        byte_batch_counts,
+        vec![expected_first_batch_max, 60 - expected_first_batch_max],
+        "50 state events (~3 MiB scanned) must not trip the 2 MiB cap, and committed messages must split strictly at 2 MiB"
+    );
+    assert_eq!(cp.processed, 110);
+    assert_eq!(cp.indexed, 60);
+    assert_eq!(byte_upserted.len(), 60);
+    for needle in ["twomib000", "twomib059"] {
+        assert!(
+            !count_search_hits(&session, byte_room, needle)
+                .await
+                .is_empty(),
+            "message {needle} must be searchable after 2 MiB batched commits"
+        );
+    }
+}
+
 /// #2688: pages holding only non-indexable events (such as state events) must
 /// skip local index commits completely and not create an empty room index.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1546,7 +1810,9 @@ async fn resumed_crawl_applies_redactions_from_the_committed_prefix() {
     let (mut actor1, _channels1) = new_actor();
     actor1.handle_rooms_available_for_test(notification()).await;
     let mut checkpoint = actor1.pop_crawl_checkpoint_for_test().unwrap();
-    checkpoint.commit_limits.max_events = 1;
+    // Commit all 100 events of the newer chunk (including the redaction at its
+    // oldest slot) in Batch 1 so the redaction is persisted in the checkpoint.
+    checkpoint.commit_limits.max_events = 100;
     let result =
         run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint).await;
     assert!(matches!(
@@ -1557,6 +1823,18 @@ async fn resumed_crawl_applies_redactions_from_the_committed_prefix() {
         }
     ));
     actor1.handle_crawl_result_for_test(result).await;
+    let saved_prefix = store.load_search_progress(&key_id).unwrap().unwrap();
+    assert!(
+        saved_prefix
+            .room(room_id.as_str())
+            .unwrap()
+            .resume_checkpoint
+            .as_ref()
+            .unwrap()
+            .pending_redactions
+            .contains(target.as_str()),
+        "batch 1 must persist the redaction from the committed prefix"
+    );
     drop(actor1);
 
     let (mut actor2, _channels2) = new_actor();
