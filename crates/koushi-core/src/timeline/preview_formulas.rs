@@ -25,14 +25,16 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
     walk.nodes(Html::parse(&html).children(), masked);
     let mut found: Vec<PreviewFormula> = Vec::new();
     let mut from = 0;
+    // Where the HTML text after the last found formula starts.
+    let mut walk_from = 0;
     let link_destinations = std::cell::OnceCell::new();
-    for formula in walk.formulas {
+    for formula in &walk.formulas {
         let range = if masked {
             // A different projection can shift offsets around the mask.
-            (preview == walk.text && !formula.range.is_empty()).then_some(formula.range)
+            (preview == walk.text && !formula.range.is_empty()).then(|| formula.range.clone())
         } else {
-            // If the inner text is TeX, use its occurrence to avoid grabbing
-            // a literal repetition. A different fallback need not occur at all.
+            // A prose repetition of a different HTML fallback ("α") says
+            // nothing about where the TeX is written, so look for the TeX.
             let same_text = formula
                 .text
                 .split_whitespace()
@@ -46,16 +48,22 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
                             .any(|link| link.start <= range.start && range.end <= link.end)
                 })
                 .nth(formula.nth);
-            (!same_text || expected.is_some())
-                .then(|| delimited(preview, from, &formula.tex, expected.as_ref()))
-                .flatten()
-                .or_else(|| expected.filter(|range| range.start >= from))
+            let written = if same_text {
+                // Use the occurrence to avoid grabbing a literal repetition.
+                expected
+                    .as_ref()
+                    .and_then(|expected| delimited(preview, from, &formula.tex, Some(expected)))
+            } else {
+                walk.written(preview, from, walk_from, formula, expected.is_some())
+            };
+            written.or_else(|| expected.filter(|range| range.start >= from))
         };
         if let Some(range) = range {
             from = range.end;
+            walk_from = formula.range.end;
             found.push(PreviewFormula {
                 range,
-                tex: formula.tex,
+                tex: formula.tex.clone(),
             });
         }
     }
@@ -77,6 +85,35 @@ struct Walk {
 }
 
 impl Walk {
+    /// Where `preview` writes `formula` with delimiters, after skipping the
+    /// repetitions that are literal text in the HTML.
+    fn written(
+        &self,
+        preview: &str,
+        from: usize,
+        walk_from: usize,
+        formula: &Formula,
+        fallback_shown: bool,
+    ) -> Option<Range<usize>> {
+        let literals: Vec<usize> = all_delimited(&self.text, walk_from, &formula.tex)
+            .filter(|literal| {
+                !self.formulas.iter().any(|marked| {
+                    literal.start < marked.range.end && marked.range.start < literal.end
+                })
+            })
+            .map(|literal| literal.start)
+            .collect();
+        // With only the literals in sight, a visible fallback is the formula.
+        if fallback_shown && all_delimited(preview, from, &formula.tex).count() <= literals.len() {
+            return None;
+        }
+        let before = literals
+            .iter()
+            .filter(|start| **start < formula.range.start)
+            .count();
+        all_delimited(preview, from, &formula.tex).nth(before)
+    }
+
     fn nodes(&mut self, nodes: impl Iterator<Item = NodeRef>, masked: bool) {
         for node in nodes {
             if let Some(text) = node.as_text() {
@@ -181,6 +218,16 @@ fn markdown_link_destinations(text: &str) -> Vec<Range<usize>> {
     destinations
 }
 
+fn all_delimited<'a>(
+    text: &'a str,
+    from: usize,
+    tex: &'a str,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    std::iter::successors(delimited(text, from, tex, None), move |last| {
+        delimited(text, last.end, tex, None)
+    })
+}
+
 fn delimited(
     text: &str,
     from: usize,
@@ -272,6 +319,28 @@ mod tests {
             found(
                 r"literal $\alpha$; formula α",
                 r#"literal $\alpha$; formula <span data-mx-maths="\alpha">α</span>"#,
+            ),
+            [pair("α", r"\alpha")],
+        );
+    }
+
+    #[test]
+    fn a_prose_repetition_of_the_html_fallback_does_not_steal_the_formula() {
+        assert_eq!(
+            found(
+                r"see $\alpha$, the α case",
+                r#"see <span data-mx-maths="\alpha">α</span>, the α case"#,
+            ),
+            [pair(r"$\alpha$", r"\alpha")],
+        );
+    }
+
+    #[test]
+    fn a_later_literal_does_not_steal_a_formula_shown_as_its_html_fallback() {
+        assert_eq!(
+            found(
+                r"**formula** α; literal $\alpha$",
+                r#"<b>formula</b> <span data-mx-maths="\alpha">α</span>; literal $\alpha$"#,
             ),
             [pair("α", r"\alpha")],
         );
