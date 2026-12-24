@@ -186,6 +186,7 @@ impl Fixture {
                 InitialBackfillPolicy::Disabled,
             )
             .await;
+        self.send(TimelineActorMessage::BeginGapRepairDemand).await;
         // The startup live-edge inspection stays queued until the room
         // subscription checkpoint arrives. The harness has no room-list
         // service, so deliver the one an unchanged room produces and let the
