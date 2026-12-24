@@ -330,7 +330,7 @@ async fn persist_bundled_replacement(
     let Some(replacement) = find(root)
         .await?
         .and_then(|root| root.bundled_replacement())
-        .filter(|replacement| replacement.event_id().as_deref() == Some(current))
+        .filter(|replacement| replacement.event_id() == Some(current))
     else {
         return Ok(());
     };
