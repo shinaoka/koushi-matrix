@@ -328,6 +328,23 @@ client leaves that feed alone; its clients still read `latest.json`.
 Publication also requires the Ubuntu 22.04 Linux x64 AppImage and deb. The feed
 lists the signed AppImage at the same version; Linux users install it by hand.
 
+For the Linux rehearsal (#2660), use a disposable Ubuntu 22.04 x64 container
+without GitHub or production signing credentials. Build the official client
+and helpers with the workflow's Cargo commands. Stage the pinned downloads
+and npm dependencies, then disable networking. Generate a throwaway Tauri
+keypair in a private temporary directory; use its public-key fingerprint for
+preflight. Use the workflow's package, sign/verify, and manifest commands with
+`target/release`, `runtime-x86_64`, `release-assets`, and `latest-beta.json`
+unchanged. Use a synthetic macOS signature input and a dummy repository for
+manifest generation; do not run the upload or publish steps. Delete the
+throwaway key afterwards.
+
+The `0.43.0-beta.2` rehearsal produced `Koushi-linux-x64.AppImage` and
+`Koushi-linux-x64.deb`; both checksums and the AppImage's minisign verification
+passed. `latest-beta.json` contained `darwin-aarch64` (fixture) and
+`linux-x86_64`; the latter matched the packaged AppImage URL and signature.
+This did not test macOS signing or Linux installation and launch.
+
 `spikes/gpui-client/scripts/release-macos.sh --dry-run` rehearses the packaging
 with a throwaway updater key and without Apple. Do not open its result on a
 computer whose Koushi data is in use.
