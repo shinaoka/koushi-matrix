@@ -24,6 +24,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--prerelease") {
       options.prerelease = true;
+    } else if (arg === "--forbid-linux-assets") {
+      options.forbidLinuxAssets = true;
     } else if (arg === "--asset") {
       const value = argv[i + 1];
       if (value === undefined) fail("missing --asset value");
@@ -53,15 +55,12 @@ function gh(args) {
 }
 
 function findRelease(repo, tag) {
-  // Filter server-side with --jq so a long release history never has to fit
-  // the child process stdout buffer.
-  const filter = `.[] | select(.tag_name == ${JSON.stringify(tag)}) | [.draft, .target_commitish] | @tsv`;
+  // Keep only the matching release in the child process stdout buffer.
+  const filter = `.[] | select(.tag_name == ${JSON.stringify(tag)}) | {draft, targetCommitish: .target_commitish, assets: [.assets[].name]}`;
   const result = gh(["api", "--paginate", `repos/${repo}/releases`, "--jq", filter]);
   if (result.status !== 0) fail(result.stderr || `gh api failed for ${repo}/releases`);
-  const line = result.stdout.split("\n").find((entry) => entry.length > 0);
-  if (!line) return undefined;
-  const [draft, targetCommitish] = line.split("\t");
-  return { draft: draft === "true", targetCommitish };
+  const release = result.stdout.trim();
+  return release ? JSON.parse(release) : undefined;
 }
 
 const options = parseArgs(process.argv.slice(2));
@@ -74,6 +73,10 @@ if (existing && existing.targetCommitish !== options.target) {
   fail(
     `draft release ${options.tag} targets ${existing.targetCommitish}, not ${options.target}; refusing to mix assets from another commit`
   );
+}
+
+if (options.forbidLinuxAssets && existing?.assets.some((name) => name.startsWith("Koushi-linux-"))) {
+  fail(`release ${options.tag} already has Linux files, but linux is off`);
 }
 
 let result;

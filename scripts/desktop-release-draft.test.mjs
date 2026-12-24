@@ -15,7 +15,7 @@ import { test } from "node:test";
 const script = resolve(dirname(fileURLToPath(import.meta.url)), "desktop-release-draft.mjs");
 const assets = ["release-assets/a.dmg", "release-assets/latest.json"];
 
-function runWithFakeGh(apiOutput) {
+function runWithFakeGh(apiOutput, { forbidLinux = false, apiStatus = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "koushi-release-draft-"));
   const log = join(root, "gh.log");
   const gh = join(root, "gh");
@@ -25,7 +25,7 @@ function runWithFakeGh(apiOutput) {
 printf '%s\\n' "$*" >> "${log}"
 if [ "$1" = "api" ]; then
   printf '%s' '${apiOutput}'
-  exit 0
+  exit ${apiStatus}
 fi
 exit 0
 `
@@ -46,6 +46,7 @@ exit 0
       "--notes-file",
       "release-notes.md",
       "--prerelease",
+      ...(forbidLinux ? ["--forbid-linux-assets"] : []),
       ...assets.flatMap((asset) => ["--asset", asset])
     ],
     { encoding: "utf8", env: { ...process.env, PATH: `${root}:${process.env.PATH}` } }
@@ -56,7 +57,10 @@ exit 0
 }
 
 test("rerunning with an existing draft uploads assets only instead of creating", () => {
-  const { result, calls } = runWithFakeGh("true\tabc123\n");
+  const { result, calls } = runWithFakeGh(
+    JSON.stringify({ draft: true, targetCommitish: "abc123", assets: ["Koushi-macos-arm64.dmg"] }),
+    { forbidLinux: true }
+  );
   assert.equal(result.status, 0, result.stderr);
   assert.equal(calls.length, 2);
   assert.match(calls[0], /^api --paginate repos\/shinaoka\/koushi-matrix\/releases --jq /);
@@ -77,7 +81,32 @@ test("with no existing release it creates a hidden draft with the stable assets"
 });
 
 test("an existing draft built from another commit is refused", () => {
-  const { result, calls } = runWithFakeGh("true\tother-sha\n");
+  const { result, calls } = runWithFakeGh(
+    JSON.stringify({ draft: true, targetCommitish: "other-sha", assets: [] })
+  );
   assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /refusing to mix assets/);
+  assert.equal(calls.length, 1);
+});
+
+test("a Mac-only run refuses to resume a draft that contains Linux assets", () => {
+  const draft = JSON.stringify({
+    draft: true, targetCommitish: "abc123", assets: ["Koushi-linux-x64.AppImage"]
+  });
+  const { result, calls } = runWithFakeGh(draft, { forbidLinux: true });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /already has Linux files/);
+  assert.equal(calls.length, 1);
+
+  const linuxRun = runWithFakeGh(draft);
+  assert.equal(linuxRun.result.status, 0, linuxRun.result.stderr);
+  assert.equal(linuxRun.calls.length, 2);
+  assert.match(linuxRun.calls[1], /^release upload /);
+});
+
+test("a failed lookup stops the Mac-only run before any release mutation", () => {
+  const { result, calls } = runWithFakeGh("", { forbidLinux: true, apiStatus: 1 });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /gh api failed/);
   assert.equal(calls.length, 1);
 });

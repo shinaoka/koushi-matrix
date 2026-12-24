@@ -119,6 +119,9 @@ compatibility for already-installed macOS and Windows clients.
     `TAURI_SIGNING_PRIVATE_KEY` (secret), and
     `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (secret), loaded from the existing
     offline backup — never extracted or copied from another GitHub Environment.
+    It also supplies the updater key to the Linux job of
+    [`release-native.yml`](../../.github/workflows/release-native.yml), when
+    that run has `linux` on.
 - **Fail-closed preflight and cross-platform guard:** Record the SHA-256 hex
   fingerprint of the trimmed shared public key once in the repository variable
   `KOUSHI_UPDATER_PUBLIC_KEY_SHA256` (or commit it in
@@ -297,7 +300,8 @@ such as `0.10.0+nightly.1`, does not make a release a beta.
 
 The GPUI client that replaces the Tauri client (#2566) is released by hand, as a
 pre-release for Macs with Apple silicon, from
-[`release-native.yml`](../../.github/workflows/release-native.yml).
+[`release-native.yml`](../../.github/workflows/release-native.yml). The same
+workflow can also publish Linux x64; that is [off by default](#linux-x64-off-by-default).
 
 Before the first one, a stable release of the Tauri client must be out that
 passes over releases without a package for its system. Older Windows versions
@@ -325,6 +329,49 @@ client leaves that feed alone; its clients still read `latest.json`.
 `spikes/gpui-client/scripts/release-macos.sh --dry-run` rehearses the packaging
 with a throwaway updater key and without Apple. Do not open its result on a
 computer whose Koushi data is in use.
+
+### Linux x64 (off by default)
+
+The workflow input `linux` is `false` unless you set it. The Linux job is then
+skipped, and neither the release nor `latest-beta.json` has anything for Linux.
+Do not switch it on before the notifications that
+[#2660](https://github.com/shinaoka/koushi-matrix/issues/2660) requires for the
+first Linux beta are in, so that a Mac beta never waits for them.
+
+To publish Linux as well:
+
+1. In the release PR, announce it in [`native-beta.md`](native-beta.md) and the
+   `README.md`: Linux x64 (Ubuntu 22.04 baseline), installed and updated by hand,
+   no in-app updates.
+2. Start the workflow with the input on, and approve `release-macos` and
+   `release-windows`. The latter supplies the same updater key to the Linux job;
+   it does not build a Windows beta.
+
+   ```bash
+   gh workflow run release-native.yml --ref main -f linux=true
+   ```
+
+The release then also has the AppImage and deb, and the feed lists the signed
+AppImage at the same version. A failed Linux build stops the whole publication,
+the Mac one included. A run with `linux` off refuses to resume a draft that
+already has Linux files.
+
+For the Linux rehearsal (#2660), use a disposable Ubuntu 22.04 x64 container
+without GitHub or production signing credentials. Build the official client
+and helpers with the workflow's Cargo commands. Stage the pinned downloads
+and npm dependencies, then disable networking. Generate a throwaway Tauri
+keypair in a private temporary directory; use its public-key fingerprint for
+preflight. Use the workflow's package, sign/verify, and manifest commands with
+`target/release`, `runtime-x86_64`, `release-assets`, and `latest-beta.json`
+unchanged, with `PUBLISH_LINUX=true`. Use a synthetic macOS signature input and a dummy repository for
+manifest generation; do not run the upload or publish steps. Delete the
+throwaway key afterwards.
+
+The `0.43.0-beta.2` rehearsal produced `Koushi-linux-x64.AppImage` and
+`Koushi-linux-x64.deb`; both checksums and the AppImage's minisign verification
+passed. `latest-beta.json` contained `darwin-aarch64` (fixture) and
+`linux-x86_64`; the latter matched the packaged AppImage URL and signature.
+This did not test macOS signing or Linux installation and launch.
 
 ## Native client Linux packaging rehearsal (#2660)
 
