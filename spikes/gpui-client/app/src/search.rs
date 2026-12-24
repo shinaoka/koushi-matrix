@@ -486,6 +486,9 @@ impl Render for SearchDialog {
                             cx,
                         )
                         .selectable(false)
+                        // The line clamp of the box around it does not reach
+                        // into a text view.
+                        .max_lines(2)
                         .into_any_element()
                     };
                     self.child_of_hit.push(children);
@@ -531,6 +534,7 @@ impl Render for SearchDialog {
                                         .text_sm()
                                         .text_ellipsis()
                                         .line_clamp(2)
+                                        .debug_selector(move || format!("search-snippet-{index}"))
                                         .child(snippet),
                                 ),
                         ),
@@ -748,7 +752,7 @@ mod tests {
                 timestamp_ms: 1_700_000_000_000,
                 score_millis: 1000,
                 snippet: if index == 0 {
-                    format!("needle ${TEX}$")
+                    format!("needle ${TEX}$ {}", "and more words ".repeat(40))
                 } else {
                     "needle".into()
                 },
@@ -798,6 +802,12 @@ mod tests {
         assert!(
             crate::math::has_rendered_formula(TEX),
             "SearchDialog did not rasterize the formula in its first result"
+        );
+        let snippet = vcx.debug_bounds("search-snippet-0").expect("first snippet");
+        assert!(
+            snippet.size.height < px(60.),
+            "a long formula snippet is not clamped to two lines: {:?}",
+            snippet.size.height
         );
         let overlay = vcx
             .debug_bounds("scrollbar-overlay")
