@@ -157,6 +157,9 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
       - name: Submodule sync guard
         run: node scripts/check-sdk-submodule.mjs
       - name: Preflight shared updater public key
@@ -168,7 +171,12 @@ jobs:
         run: |
           scripts/ci-apt-install.sh libasound2-dev libdbus-1-dev libfontconfig-dev \
             libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
-            libzstd-dev pkg-config desktop-file-utils dpkg-dev fakeroot squashfs-tools minisign
+            libzstd-dev pkg-config desktop-file-utils dpkg-dev fakeroot squashfs-tools
+          # Jammy does not package the minisign CLI. Pin the upstream static binary.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/minisign.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
+          tar --warning=no-unknown-keyword -xf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign
           npm --prefix apps/desktop ci
       - name: Build the client
         working-directory: spikes/gpui-client
@@ -189,7 +197,8 @@ jobs:
           npm --prefix apps/desktop exec -- tauri signer sign "$image" >/dev/null
           printf '%s' "$KOUSHI_UPDATER_PUBLIC_KEY" | base64 --decode > "$RUNNER_TEMP/linux-updater.pub"
           base64 --decode "$image.sig" > "$RUNNER_TEMP/linux-updater.sig"
-          minisign -Vm "$image" -p "$RUNNER_TEMP/linux-updater.pub" -x "$RUNNER_TEMP/linux-updater.sig"
+          "$RUNNER_TEMP/minisign-linux/x86_64/minisign" -Vm "$image" \
+            -p "$RUNNER_TEMP/linux-updater.pub" -x "$RUNNER_TEMP/linux-updater.sig"
       - name: Upload verified release assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
