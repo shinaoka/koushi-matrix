@@ -686,7 +686,7 @@ async fn run_history_crawl_page(
             event_cursors: page_event_cursors,
             next,
             gap_at,
-            gap_position,
+            mut gap_position,
         } = page;
         let page_events = page_events_owned.as_slice();
         // Catch-up completes when a page holds the boundary and the range from
@@ -826,7 +826,7 @@ async fn run_history_crawl_page(
             // it, and the walk continues from there.
             advance_cursor(&mut checkpoint, page_events, &page_event_cursors);
             checkpoint.history_source = CrawlHistorySource::Network;
-            checkpoint.gap_position = gap_position;
+            checkpoint.gap_position = gap_position.take();
         } else {
             checkpoint.persisted_cursor = next;
             checkpoint.persisted_cursor_anchor_event_id = next.and_then(|_| {
@@ -861,6 +861,15 @@ async fn run_history_crawl_page(
                     && clock.now().saturating_sub(batch_started) < limits.max_elapsed
                 {
                     continue;
+                }
+                // The catch-up page can see the remaining gap below its
+                // boundary, even when the batch cap prevents reading from
+                // the restored cursor. Keep the pagination position in that
+                // case; unloading it here can make each subsequent turn
+                // reload the same persisted page instead of fetching history.
+                if checkpoint.network_pin.is_some() && gap_position.is_some() {
+                    checkpoint.history_source = CrawlHistorySource::Network;
+                    checkpoint.gap_position = gap_position;
                 }
                 break;
             }

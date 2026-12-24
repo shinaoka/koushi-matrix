@@ -3159,10 +3159,18 @@ async fn duplicate_sdk_delivery_after_receipt_eviction_replaces_without_duplicat
         segment_ids_on_disk(index_dir.path(), room_id),
         segments_before
     );
-    assert_eq!(
-        count_search_hits(&session, room_id, "editedevictionword").await,
-        ["$hist-newest:example.invalid"]
-    );
+    let candidates = count_search_hits(&session, room_id, "editedevictionword").await;
+    let [candidate] = candidates.as_slice() else {
+        panic!("expected exactly one index candidate after replay: {candidates:?}");
+    };
+    // Literal candidates retain the current revision ID for pagination.
+    // Resolve it as production search does to verify the displayed root ID.
+    let hit = koushi_sdk::resolve_cached_message(&session, room_id.as_str(), candidate)
+        .await
+        .unwrap()
+        .expect("the replayed candidate resolves to its cached message");
+    assert_eq!(hit.event_id, "$hist-newest:example.invalid");
+    assert_eq!(hit.current_event_id, "$receipt-edit:example.invalid");
     assert!(
         count_search_hits(&session, room_id, "newest")
             .await
