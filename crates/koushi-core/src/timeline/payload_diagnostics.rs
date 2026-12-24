@@ -102,7 +102,10 @@ impl TimelineResidencySample {
                 if let Some(timeline) = &probe.timeline {
                     room.sdk_timeline = Some(sdk_timeline_payload(timeline).await);
                 }
-                room.cached_chunks = cached_chunks_payload(&probe.session, &probe.room).await;
+                // Boxed: the SDK's cache lookup is a large future, and every
+                // caller up to the exporter would hold it by value.
+                room.cached_chunks =
+                    Box::pin(cached_chunks_payload(&probe.session, &probe.room)).await;
             }
         })
         .await;

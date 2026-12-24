@@ -511,10 +511,7 @@ mod baseline {
             Err(broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed)
         ) {}
         let requests = history_requests(server).await;
-        for request in &requests[reader.requests_seen..] {
-            eprintln!("{step}: {request}");
-        }
-        let new_requests = requests.len() - reader.requests_seen;
+        let new_requests = &requests[reader.requests_seen..];
         reader.requests_seen = requests.len();
         let peak = status_bytes("VmHWM:");
         std::fs::write("/proc/self/clear_refs", "5").expect("reset peak RSS");
@@ -535,7 +532,8 @@ mod baseline {
                 "heap": live_heap_bytes(),
                 "rss": status_bytes("VmRSS:"),
                 "peak_rss": peak,
-                "history_requests": new_requests,
+                "history_requests": new_requests.len(),
+                "history_request_urls": new_requests,
                 "extra": extra,
             })
         );
