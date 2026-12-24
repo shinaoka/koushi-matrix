@@ -159,6 +159,18 @@ fn distant_changes_in_one_batch_do_not_copy_the_rows_between_them() {
     for history in [1_000, 10_000] {
         let last = history - 1;
         let far = history - 6;
+        // Exact endpoints: removing the last then first row (e.g. 9,999 then 0
+        // at 10,000 rows) keeps every interior row without copying it.
+        assert_eq!(
+            copied_by_batch(
+                history,
+                &[
+                    TimelineDiff::Remove { index: last },
+                    TimelineDiff::Remove { index: 0 },
+                ],
+            ),
+            (0, vec![("remove", last), ("remove", 0)]),
+        );
         assert_eq!(
             copied_by_batch(
                 history,

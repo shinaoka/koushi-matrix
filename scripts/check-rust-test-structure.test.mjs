@@ -584,9 +584,19 @@ test("the public row list is not mutated in place before the renderer projected 
     "    let displayed = std::mem::replace(&mut self.display_items, Vec::new());",
     "    place_rows(&mut self.display_items, placed);",
     "    let rows = &mut state.rows.display_items[1..];",
+    "    let rows = &mut (self.display_items);",
+    "    let rows = &mut ((self.display_items[0]));",
+    "    let rows = &mut (*self).display_items;",
+    "    let rows = &raw mut (self.display_items);",
+    "    let ref mut rows = self.display_items;",
+    "    let ref mut row = self.display_items[0];",
     "    self.display_items = Vec::new();",
     "    self.display_items[0] = row;",
     "    self.display_items[0].send_state = None;",
+    "    self.display_items[0].is_hidden ^= true;",
+    "    self.display_items[0].timestamp_ms += 1;",
+    "    (self.display_items[0].is_hidden) |= true;",
+    "    (self.display_items).clear();",
     "    self.display_items.clear();",
     "    let rows = self.display_items.drain(..);",
     "    for row in self.display_items[1..].iter_mut() {}"
@@ -606,8 +616,14 @@ test("the public row list is not mutated in place before the renderer projected 
   // Reading the list is not a write, wherever it happens.
   for (const read of [
     "    let rows = &self.display_items;",
+    "    let rows = &(self.display_items);",
+    "    let mut hidden = self.display_items[0].is_hidden;",
+    "    let ref mut count = self.display_items.len();",
     "    let hidden = self.display_items[0].is_hidden;",
+    "    let flipped = self.display_items[0].is_hidden ^ true;",
     "    let same = self.display_items[0].body == other.body;",
+    "    let matched = match true { x if x == self.display_items[0].is_hidden => true, _ => false };",
+    "    let count = (self.display_items).len();",
     "    let count = self.display_items[..index].iter().rev().count();",
     "    let found = self.display_items.iter().position(|item| shows(item));"
   ]) {

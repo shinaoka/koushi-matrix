@@ -2816,25 +2816,112 @@ const DISPLAY_ROW_READERS = new Set([
   "as_slice", "clone", "first", "get", "is_empty", "iter", "last", "len", "to_vec"
 ]);
 
+const COMPOUND_ASSIGN_OPERATORS = new Set(["+", "-", "*", "/", "%", "^", "&", "|"]);
+
+const RECEIVER_STOP_KEYWORDS = new Set([
+  "as", "async", "await", "break", "const", "continue", "else", "enum", "extern",
+  "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+  "mut", "pub", "raw", "ref", "return", "static", "struct", "trait", "true", "type",
+  "unsafe", "use", "where", "while"
+]);
+
+/// True when `tokens` before `start` is a mutable borrow (`&mut` or `&raw mut`),
+/// optionally dereferencing the place (`&mut *...`).
+function hasMutBorrowPrefix(tokens, start) {
+  let before = start;
+  while (tokens[before - 1]?.value === "*") before -= 1;
+  if (tokens[before - 1]?.value !== "mut") return false;
+  return (
+    tokens[before - 2]?.value === "&" ||
+    (tokens[before - 2]?.value === "raw" && tokens[before - 3]?.value === "&")
+  );
+}
+
+/// True when `tokens` before `start` binds the place by mutable reference
+/// (`let ref mut rows = self.display_items`).
+function hasMutBindingPrefix(tokens, start) {
+  return (
+    tokens[start - 1]?.value === "=" &&
+    tokens[start - 2]?.kind === "identifier" &&
+    tokens[start - 3]?.value === "mut" &&
+    tokens[start - 4]?.value === "ref"
+  );
+}
+
+/// True when `tokens` at `cursor` starts an assignment or compound-assignment
+/// operator (`=`, `+=`, `-=`, `*=`, `/=`, `%=`, `^=`, `&=`, `|=`, `<<=`, `>>=`),
+/// and not a comparison (`==`) or match arm (`=>`).
+function isAssignmentOperator(tokens, cursor) {
+  const first = tokens[cursor]?.value;
+  const second = tokens[cursor + 1]?.value;
+  if (first === "=") return second !== "=" && second !== ">";
+  if (COMPOUND_ASSIGN_OPERATORS.has(first)) return second === "=";
+  if ((first === "<" || first === ">") && second === first) {
+    return tokens[cursor + 2]?.value === "=";
+  }
+  return false;
+}
+
 /// True when the `.display_items` at `index` can change the list: a `&mut`
-/// borrow (`mem::take(&mut self.display_items)`), an assignment to the list, a
-/// row or a row's field, or a call to anything but a known reader.
-function writesDisplayRows(tokens, index, openToClose) {
+/// borrow (`mem::take(&mut self.display_items)` or `&mut (self.display_items)`),
+/// an assignment or compound assignment to the list, a row or a row's field, or
+/// a call to anything but a known reader.
+function writesDisplayRows(tokens, index, openToClose, closeToOpen) {
   let start = index;
-  while (tokens[start - 1]?.value === "." && tokens[start - 2]?.kind === "identifier") start -= 2;
-  if (tokens[start - 1]?.value === "mut" && tokens[start - 2]?.value === "&") return true;
-  let cursor = index + 1;
-  for (;;) {
-    if (tokens[cursor]?.value === "[") {
-      cursor = (openToClose.get(cursor) ?? cursor) + 1;
-    } else if (tokens[cursor]?.value === "." && tokens[cursor + 1]?.kind === "identifier") {
-      if (tokens[cursor + 2]?.value === "(") return !DISPLAY_ROW_READERS.has(tokens[cursor + 1].value);
-      cursor += 2;
+  while (tokens[start - 1]?.value === ".") {
+    const receiver = tokens[start - 2];
+    if (receiver?.kind === "identifier" || receiver?.kind === "number") {
+      start -= 2;
+    } else if (receiver?.value === ")" || receiver?.value === "]") {
+      const open = closeToOpen.get(start - 2);
+      if (open === undefined) break;
+      start = open;
+      while (
+        (tokens[start - 1]?.value === ")" || tokens[start - 1]?.value === "]") &&
+        closeToOpen.has(start - 1)
+      ) {
+        start = closeToOpen.get(start - 1);
+      }
+      if (
+        tokens[start - 1]?.kind === "identifier" &&
+        !RECEIVER_STOP_KEYWORDS.has(tokens[start - 1].value)
+      ) {
+        start -= 1;
+      }
     } else {
       break;
     }
   }
-  return tokens[cursor]?.value === "=" && tokens[cursor + 1]?.value !== "=";
+  let cursor = index + 1;
+  for (;;) {
+    if (hasMutBorrowPrefix(tokens, start)) return true;
+    if (tokens[cursor]?.value === "[") {
+      cursor = (openToClose.get(cursor) ?? cursor) + 1;
+    } else if (
+      tokens[cursor]?.value === "." &&
+      (tokens[cursor + 1]?.kind === "identifier" || tokens[cursor + 1]?.kind === "number")
+    ) {
+      const afterName = tokens[cursor + 2]?.value;
+      const isMethodCall =
+        afterName === "(" ||
+        (afterName === ":" && tokens[cursor + 3]?.value === ":" && tokens[cursor + 4]?.value === "<");
+      if (isMethodCall) return !DISPLAY_ROW_READERS.has(tokens[cursor + 1].value);
+      cursor += 2;
+    } else if (tokens[start - 1]?.value === "(" && openToClose.get(start - 1) === cursor) {
+      start -= 1;
+      cursor += 1;
+    } else if (
+      tokens[start - 1]?.value === "*" &&
+      tokens[start - 2]?.value === "(" &&
+      openToClose.get(start - 2) === cursor
+    ) {
+      start -= 2;
+      cursor += 1;
+    } else {
+      break;
+    }
+  }
+  return isAssignmentOperator(tokens, cursor) || hasMutBindingPrefix(tokens, start);
 }
 
 /// The innermost delimiter that encloses `index`, skipping over the groups
@@ -2970,7 +3057,7 @@ export function findUnprojectedDisplayRowPublishes(sources) {
       }
       // 2a. Changing `rows.display_items` in any form belongs to the renderer,
       //     after it projected.
-      if (previous?.value === "." && writesDisplayRows(tokens, index, openToClose)) {
+      if (previous?.value === "." && writesDisplayRows(tokens, index, openToClose, closeToOpen)) {
         const projected = DISPLAY_ROW_WRITERS.get(relative)?.has(owner) && rowsProjectedIn.has(owner);
         if (!projected) {
           offenders.push(
