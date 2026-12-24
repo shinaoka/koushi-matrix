@@ -120,6 +120,84 @@ fn a_small_thread_batch_copies_only_the_rows_it_changes() {
     assert_eq!([1_000, 10_000].map(copied_rows), [[4, 4, 0, 4]; 2]);
 }
 
+/// Row payloads copied by one batch in a thread of `history` rows, and the
+/// published diffs as `(operation, index)`.
+fn copied_by_batch(history: usize, diffs: &[TimelineDiff]) -> (usize, Vec<(&'static str, usize)>) {
+    let context = DisplayProjectionContext::for_timeline(
+        &thread_key().kind,
+        &TimelineViewportObservation::default(),
+    );
+    let mut canonical = (0..history).map(|id| row(id, "a")).collect::<Vec<_>>();
+    let mut state = DisplayProjectionState::from_canonical_window(&canonical, 0..history);
+    let mut desktop = state.display_items().to_vec();
+    // The first projection only gives the rows their display metadata.
+    let first = state.reproject(&context);
+    apply_timeline_diffs_to_items(&mut desktop, &first);
+    BODIES.set(0);
+    let batch = project_sdk_batch(&mut canonical, &mut state, diffs, &context);
+    let copied = BODIES.get();
+    assert!(!batch.used_reset_fallback);
+    apply_timeline_diffs_to_items(&mut desktop, &batch.display_diffs);
+    assert!(desktop == state.display_items());
+    assert_eq!(desktop.len(), canonical.len());
+    let published = batch
+        .display_diffs
+        .iter()
+        .map(|diff| match diff {
+            TimelineDiff::Remove { index } => ("remove", *index),
+            TimelineDiff::Insert { index, .. } => ("insert", *index),
+            TimelineDiff::Set { index, .. } => ("set", *index),
+            _ => ("other", 0),
+        })
+        .collect();
+    (copied, published)
+}
+
+/// The rows between two distant changes are neither copied nor published.
+#[test]
+fn distant_changes_in_one_batch_do_not_copy_the_rows_between_them() {
+    for history in [1_000, 10_000] {
+        let last = history - 1;
+        let far = history - 6;
+        assert_eq!(
+            copied_by_batch(
+                history,
+                &[
+                    TimelineDiff::Remove { index: far },
+                    TimelineDiff::Remove { index: 5 },
+                ],
+            ),
+            (0, vec![("remove", far), ("remove", 5)]),
+        );
+        // The same length before and after: every row between them shifts.
+        assert_eq!(
+            copied_by_batch(
+                history,
+                &[
+                    TimelineDiff::Remove { index: 5 },
+                    TimelineDiff::PushBack {
+                        item: row(history, "a"),
+                    },
+                ],
+            ),
+            (4, vec![("remove", 5), ("insert", last)]),
+        );
+        assert_eq!(
+            copied_by_batch(
+                history,
+                &[
+                    TimelineDiff::Remove { index: 5 },
+                    TimelineDiff::Set {
+                        index: far,
+                        item: row(far + 1, "b"),
+                    },
+                ],
+            ),
+            (4, vec![("remove", 5), ("set", far)]),
+        );
+    }
+}
+
 /// A row kept from the previous display must be the row a render from nothing
 /// builds, whatever the batch and whatever changed in the display-only fields.
 #[test]
