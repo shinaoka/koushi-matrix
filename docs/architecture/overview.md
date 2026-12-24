@@ -855,13 +855,15 @@ Each account remains an in-process actor system in `koushi-core`:
   crawl then reads the repaired range from the store: it advances and certifies
   only over what it read there, and keeps its durable cursor across the repair.
   The one replay case is a batch that committed but whose checkpoint was not
-  saved: after a restart that batch is delivered again, and the SDK's in-memory
-  receipts no longer cover it, so an edit in it can be rewritten.
+  saved: after a restart that batch is delivered again. The crawler's write asks
+  the committed index which document versions it holds and writes only the rest;
+  if other commits keep overtaking that lookup, it writes the whole batch.
   While the checkpoint cannot be written, no further automatic batch starts.
   The index merges
   its segments every few commits while a room is crawled and into one segment
-  when the crawl of its history completes, and, within one process, an event that
-  both the crawler and the SDK's own indexer deliver is written once. After each automatic crawl
+  when the crawl of its history completes. The SDK's own indexer relies on its
+  in-memory receipts and not on that lookup, so an event both deliver can still
+  be written again. After each automatic crawl
   batch, all accounts together pause in proportion to the time that batch took,
   so the speed setting is a share of time: about a quarter for `Standard`, a
   tenth for `Slow`, no pause for `Fast`. A slower speed lengthens the pause and

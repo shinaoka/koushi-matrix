@@ -8,7 +8,8 @@
 //!
 //! The SDK exposes no lookup under its write lock. The lookup therefore runs
 //! first and is accepted only if the room's commit record is still the same
-//! once the lock is held; every commit rewrites that record.
+//! once the lock is held; every commit rewrites that record. After
+//! `LOOKUP_ATTEMPTS` overtaken lookups everything is written.
 
 use std::{
     collections::HashSet,
@@ -73,36 +74,46 @@ pub async fn index_room_events_now(
     let record: Option<PathBuf> = session
         .search_index_directory()
         .map(|directory| directory.join(room_id.as_str()).join("meta.json"));
-    if let Some(record) = record {
-        for _ in 0..LOOKUP_ATTEMPTS {
-            let Ok(before) = read_record(&record) else {
-                break;
-            };
-            let missing = unindexed_events(&room, &room_cache, &redaction_rules, &events).await?;
-            let mut guard = client.search_index().lock().await;
-            if read_record(&record).ok().as_ref() != Some(&before) {
-                continue;
-            }
-            if missing.is_empty() {
-                return Ok(());
-            }
-            return guard
-                .bulk_handle_timeline_event(
-                    missing.into_iter(),
-                    &room_cache,
-                    &room_id,
-                    &redaction_rules,
-                )
-                .await
-                .map_err(|error| matrix_search_error_from_index(&error));
-        }
+    let (mut guard, missing) = lookup_under_lock(
+        record.as_deref(),
+        || unindexed_events(&room, &room_cache, &redaction_rules, &events),
+        || client.search_index().lock(),
+    )
+    .await?;
+    let events = missing.unwrap_or(events);
+    if events.is_empty() {
+        return Ok(());
     }
-
-    let mut guard = client.search_index().lock().await;
     guard
         .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
         .await
         .map_err(|error| matrix_search_error_from_index(&error))
+}
+
+/// Run `lookup`, then take the writer lock. The result is returned only if no
+/// commit landed in between; `None` means there is no trustworthy lookup.
+async fn lookup_under_lock<G, T, E, L, W>(
+    record: Option<&Path>,
+    mut lookup: impl FnMut() -> L,
+    mut lock: impl FnMut() -> W,
+) -> Result<(G, Option<T>), E>
+where
+    L: Future<Output = Result<T, E>>,
+    W: Future<Output = G>,
+{
+    if let Some(record) = record {
+        for _ in 0..LOOKUP_ATTEMPTS {
+            let Ok(before) = read_record(record) else {
+                break;
+            };
+            let found = lookup().await?;
+            let guard = lock().await;
+            if read_record(record).ok().as_ref() == Some(&before) {
+                return Ok((guard, Some(found)));
+            }
+        }
+    }
+    Ok((lock().await, None))
 }
 
 /// The room's commit record, `None` while the room has no index.
@@ -207,7 +218,7 @@ async fn unindexed_events(
 }
 
 /// The message `event_id` belongs to: the one it replaces, or itself. `None`
-/// when the cache can no longer tell (a missing or redacted event).
+/// when the cache can no longer tell (a missing, redacted or encrypted event).
 async fn replaced_message(
     room_cache: &RoomEventCache,
     event_id: &EventId,
@@ -226,13 +237,28 @@ async fn replaced_message(
     else {
         return Ok(None);
     };
-    Ok(match event.raw().deserialize() {
+    Ok(cached_root(event_id, &event))
+}
+
+/// The message a cached event belongs to, as far as its cached form says.
+///
+/// Redaction strips the relation and ciphertext is not a message yet, so
+/// neither proves the event is a message of its own. The form is judged here,
+/// on the copy just read: a redaction can land after `redacted_event_ids`.
+fn cached_root(event_id: &EventId, event: &TimelineEvent) -> Option<OwnedEventId> {
+    match event.raw().deserialize() {
+        Ok(AnySyncTimelineEvent::MessageLike(message))
+            if message.is_redacted()
+                || matches!(message, AnySyncMessageLikeEvent::RoomEncrypted(_)) =>
+        {
+            None
+        }
         Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message))) => {
             Some(message_root(&message).unwrap_or_else(|| event_id.to_owned()))
         }
         Ok(_) => Some(event_id.to_owned()),
         Err(_) => None,
-    })
+    }
 }
 
 /// The message an edit replaces.
@@ -367,4 +393,93 @@ async fn bundled_replacement_is_redacted(
         .await
         .map_err(|_| MatrixSearchError::Internal)?;
     Ok(redacted.contains(&id))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use matrix_sdk::{deserialized_responses::TimelineEvent, ruma::event_id, ruma::serde::Raw};
+    use serde_json::{Value, json};
+
+    use super::{LOOKUP_ATTEMPTS, cached_root, lookup_under_lock};
+
+    /// Look up while the first `overtaking` lookups each see another commit.
+    async fn overtaken_lookup(overtaking: usize) -> (usize, Option<usize>) {
+        let directory = tempfile::tempdir().unwrap();
+        let record = directory.path().join("meta.json");
+        let lookups = Cell::new(0);
+        let ((), found) = lookup_under_lock(
+            Some(&record),
+            || {
+                lookups.set(lookups.get() + 1);
+                if lookups.get() <= overtaking {
+                    std::fs::write(&record, lookups.get().to_string()).unwrap();
+                }
+                std::future::ready(Ok::<_, ()>(lookups.get()))
+            },
+            || std::future::ready(()),
+        )
+        .await
+        .unwrap();
+        (lookups.get(), found)
+    }
+
+    /// #2688: an overtaken lookup is repeated; after the last attempt there is
+    /// none to trust, so the caller writes the whole batch.
+    #[tokio::test]
+    async fn an_overtaken_lookup_is_retried_and_then_abandoned() {
+        assert_eq!(overtaken_lookup(1).await, (2, Some(2)));
+        assert_eq!(
+            overtaken_lookup(LOOKUP_ATTEMPTS).await,
+            (LOOKUP_ATTEMPTS, None)
+        );
+    }
+
+    fn cached(kind: &str, content: Value, unsigned: Value) -> TimelineEvent {
+        let json = json!({
+            "type": kind,
+            "event_id": "$hit:example.invalid",
+            "sender": "@writer:example.invalid",
+            "origin_server_ts": 1000,
+            "content": content,
+            "unsigned": unsigned,
+        });
+        TimelineEvent::from_plaintext(Raw::from_json_string(json.to_string()).unwrap())
+    }
+
+    /// #2688: redaction strips the relation, so a redacted hit may have edited
+    /// any message and must not be mistaken for a message of its own.
+    #[test]
+    fn a_redacted_hit_does_not_say_which_message_it_belongs_to() {
+        let hit = event_id!("$hit:example.invalid");
+        let redacted = json!({ "redacted_because": {
+            "type": "m.room.redaction",
+            "event_id": "$redaction:example.invalid",
+            "sender": "@writer:example.invalid",
+            "origin_server_ts": 2000,
+            "redacts": "$hit:example.invalid",
+            "content": {},
+        }});
+        for kind in ["m.room.message", "m.room.encrypted"] {
+            let event = cached(kind, json!({}), redacted.clone());
+            assert_eq!(cached_root(hit, &event), None, "redacted {kind}");
+        }
+
+        let original = json!({ "msgtype": "m.text", "body": "synthetic" });
+        let event = cached("m.room.message", original, json!({}));
+        assert_eq!(cached_root(hit, &event).as_deref(), Some(hit));
+
+        let edit = json!({
+            "msgtype": "m.text",
+            "body": "* synthetic",
+            "m.new_content": { "msgtype": "m.text", "body": "synthetic" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": "$root:example.invalid" },
+        });
+        let event = cached("m.room.message", edit, json!({}));
+        assert_eq!(
+            cached_root(hit, &event).as_deref(),
+            Some(event_id!("$root:example.invalid"))
+        );
+    }
 }
