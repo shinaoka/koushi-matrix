@@ -288,11 +288,8 @@ jobs:
             args+=(--asset "$asset")
           done
           # A draft left by a run with `linux` on keeps its Linux files.
-          if [[ "$PUBLISH_LINUX" != true ]] &&
-            gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --json assets --jq '.assets[].name' 2>/dev/null | grep -q '^Koushi-linux-'; then
-            echo "Release $RELEASE_TAG already has Linux files, but linux is off" >&2
-            exit 1
+          if [[ "$PUBLISH_LINUX" != true ]]; then
+            args+=(--forbid-linux-assets)
           fi
           node scripts/desktop-release-draft.mjs "${args[@]}"
 
