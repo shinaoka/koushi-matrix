@@ -935,6 +935,13 @@ fn room_key_request_session_id(request: &wiremock::Request) -> Option<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn same_event_rerequest_aborts_held_outbound_send_and_completes_replacement() {
+    // Cover setup, actor mailbox sends, and shutdown as well as the timed observations.
+    tokio::time::timeout(Duration::from_secs(60), check_same_event_rerequest())
+        .await
+        .expect("timed out waiting for the same-event re-request to abort the held send, complete its replacement, and stop the actor");
+}
+
+async fn check_same_event_rerequest() {
     let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
     let mut fixture = RequestRoomKeyFixture::with_two_utd_events().await;
     let mut finished_rx = fixture.observe_decrypt_retry_network_finished().await;
