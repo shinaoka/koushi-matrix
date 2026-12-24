@@ -1762,14 +1762,6 @@ impl SearchActor {
     /// and process one `/messages` page at a time. If a page has a continuation
     /// token, push_back(next_checkpoint) so other rooms get a turn first.
     async fn handle_rooms_available(&mut self, notification: CrawlerRoomsNotification) {
-        if self.admit_available_rooms(notification).await {
-            self.start_next_history_crawl_page();
-        }
-    }
-
-    /// Queue the crawls one room-list notification calls for. Returns whether
-    /// the crawl pump may run.
-    async fn admit_available_rooms(&mut self, notification: CrawlerRoomsNotification) -> bool {
         let CrawlerRoomsNotification {
             room_ids,
             latest_event_ids,
@@ -1799,7 +1791,7 @@ impl SearchActor {
 
         if settings.speed == SearchCrawlerSpeed::Paused {
             self.stop_all_history_crawls().await;
-            return false;
+            return;
         }
 
         for room_id in room_ids {
@@ -1824,7 +1816,7 @@ impl SearchActor {
             self.enqueue_history_crawl(checkpoint, 0, CrawlEnqueueCause::Initial)
                 .await;
         }
-        true
+        self.start_next_history_crawl_page();
     }
 
     async fn enqueue_history_crawl(
@@ -2316,9 +2308,15 @@ impl SearchActor {
         &mut self,
         notification: CrawlerRoomsNotification,
     ) {
-        // Enqueue without spawning background crawl tasks so callers can drive
-        // individual crawl batches deterministically.
-        self.admit_available_rooms(notification).await;
+        // The production handler with the pump held as during the startup
+        // delay, so no background page spawns and callers can drive individual
+        // crawl batches deterministically.
+        let delay_elapsed = std::mem::replace(&mut self.crawl_delay_elapsed, false);
+        self.handle_rooms_available(notification).await;
+        self.crawl_delay_elapsed = delay_elapsed;
+        if let Some(timer) = self.crawl_delay_timer.take() {
+            abort_and_await_task(timer).await;
+        }
     }
 
     /// Run the crawl pump once and report whether it started a page. The page
