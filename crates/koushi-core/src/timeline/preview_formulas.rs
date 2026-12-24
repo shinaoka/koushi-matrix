@@ -20,43 +20,41 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
         return Vec::new();
     };
     let html = super::html_sanitize::sanitize_matrix_html(html, &[]);
+    let dom = Html::parse(&html);
+    let masked = preview.contains(SPOILER_PREVIEW_MASK) && has_spoiler_element(dom.children());
     let mut walk = Walk::default();
-    let masked = preview.contains(SPOILER_PREVIEW_MASK);
-    walk.nodes(Html::parse(&html).children(), masked);
+    walk.nodes(dom.children(), masked);
     let mut found: Vec<PreviewFormula> = Vec::new();
     let mut from = 0;
     // Where the HTML text after the last found formula starts.
     let mut walk_from = 0;
-    let link_destinations = std::cell::OnceCell::new();
+    let markdown_skipped = std::cell::OnceCell::new();
     for formula in &walk.formulas {
         let range = if masked {
-            // A different projection can shift offsets around the mask.
-            (preview == walk.text && !formula.range.is_empty()).then(|| formula.range.clone())
-        } else {
-            // A prose repetition of a different HTML fallback ("α") says
-            // nothing about where the TeX is written, so look for the TeX.
-            let same_text = formula
-                .text
-                .split_whitespace()
-                .eq(formula.tex.split_whitespace());
-            let expected = occurrences(preview, &formula.text)
-                .filter(|range| {
-                    !same_text
-                        || !link_destinations
-                            .get_or_init(|| markdown_link_destinations(preview))
-                            .iter()
-                            .any(|link| link.start <= range.start && range.end <= link.end)
+            // A different projection can shift offsets around the mask, so bare
+            // matches require the exact masked walk text; delimited TeX can
+            // still be matched after skipping literal repetitions.
+            (preview == walk.text && !formula.range.is_empty())
+                .then(|| formula.range.clone())
+                .or_else(|| {
+                    let skipped =
+                        markdown_skipped.get_or_init(|| markdown_non_text_ranges(preview));
+                    walk.written(preview, from, walk_from, formula, None, skipped)
                 })
+        } else {
+            let skipped = markdown_skipped.get_or_init(|| markdown_non_text_ranges(preview));
+            let expected = occurrences(preview, &formula.text)
+                .filter(|range| !within_any(range, skipped))
                 .nth(formula.nth);
-            let written = if same_text {
-                // Use the occurrence to avoid grabbing a literal repetition.
-                expected
-                    .as_ref()
-                    .and_then(|expected| delimited(preview, from, &formula.tex, Some(expected)))
-            } else {
-                walk.written(preview, from, walk_from, formula, expected.is_some())
-            };
-            written.or_else(|| expected.filter(|range| range.start >= from))
+            walk.written(
+                preview,
+                from,
+                walk_from,
+                formula,
+                expected.as_ref(),
+                skipped,
+            )
+            .or_else(|| expected.filter(|range| range.start >= from))
         };
         if let Some(range) = range {
             from = range.end;
@@ -68,6 +66,24 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
         }
     }
     found
+}
+
+fn has_spoiler_element(nodes: impl Iterator<Item = NodeRef>) -> bool {
+    for node in nodes {
+        let Some(element) = node.as_element() else {
+            continue;
+        };
+        if element
+            .attrs
+            .borrow()
+            .iter()
+            .any(|attr| attr.name.local.as_ref() == "data-mx-spoiler")
+            || has_spoiler_element(node.children())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 struct Formula {
@@ -93,9 +109,10 @@ impl Walk {
         from: usize,
         walk_from: usize,
         formula: &Formula,
-        fallback_shown: bool,
+        expected: Option<&Range<usize>>,
+        skipped: &[Range<usize>],
     ) -> Option<Range<usize>> {
-        let literals: Vec<usize> = all_delimited(&self.text, walk_from, &formula.tex)
+        let literals: Vec<usize> = all_delimited(&self.text, walk_from, &formula.tex, &[])
             .filter(|literal| {
                 !self.formulas.iter().any(|marked| {
                     literal.start < marked.range.end && marked.range.start < literal.end
@@ -103,15 +120,20 @@ impl Walk {
             })
             .map(|literal| literal.start)
             .collect();
-        // With only the literals in sight, a visible fallback is the formula.
-        if fallback_shown && all_delimited(preview, from, &formula.tex).count() <= literals.len() {
-            return None;
-        }
         let before = literals
             .iter()
             .filter(|start| **start < formula.range.start)
             .count();
-        all_delimited(preview, from, &formula.tex).nth(before)
+        let candidate = all_delimited(preview, from, &formula.tex, skipped).nth(before)?;
+        // With only the literals in sight, an earlier visible fallback is the formula.
+        if let Some(expected) = expected
+            && expected.start >= from
+            && expected.end <= candidate.start
+            && all_delimited(preview, from, &formula.tex, skipped).count() <= literals.len()
+        {
+            return None;
+        }
+        Some(candidate)
     }
 
     fn nodes(&mut self, nodes: impl Iterator<Item = NodeRef>, masked: bool) {
@@ -184,56 +206,66 @@ fn occurrences<'a>(text: &'a str, words: &'a str) -> impl Iterator<Item = Range<
         .filter_map(move |(start, _)| Some(start..start + words_end(&text[start..], words)?))
 }
 
-// The HTML walk counts link labels, but not Markdown link destinations.
-fn markdown_link_destinations(text: &str) -> Vec<Range<usize>> {
+fn within_any(range: &Range<usize>, skipped: &[Range<usize>]) -> bool {
+    skipped
+        .iter()
+        .any(|skip| skip.start <= range.start && range.end <= skip.end)
+}
+
+// The HTML walk counts link labels, but not Markdown link destinations or
+// image syntax (`<img>` has no child text nodes).
+fn markdown_non_text_ranges(text: &str) -> Vec<Range<usize>> {
     use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
 
-    if !text.contains("](") {
+    if !text.contains('[') {
         return Vec::new();
     }
-    let mut destinations = Vec::new();
-    let mut label_end = None;
+    let mut skipped = Vec::new();
+    let mut link_label_ends: Vec<Option<usize>> = Vec::new();
     for (event, range) in Parser::new(text).into_offset_iter() {
         match event {
-            Event::Start(Tag::Link {
-                link_type: LinkType::Inline,
-                ..
-            }) => {
-                label_end = Some(range.start + 1);
+            Event::Start(Tag::Link { link_type, .. }) => {
+                link_label_ends.push((link_type == LinkType::Inline).then_some(range.start + 1));
             }
             Event::End(TagEnd::Link) => {
-                if let Some(end) = label_end.take()
+                if let Some(Some(end)) = link_label_ends.pop()
                     && let Some(offset) = text[end..range.end].find("](")
                 {
-                    destinations.push(end + offset + 2..range.end);
+                    skipped.push(end + offset + 2..range.end);
+                }
+                if let Some(Some(parent_end)) = link_label_ends.last_mut() {
+                    *parent_end = (*parent_end).max(range.end);
+                }
+            }
+            Event::End(TagEnd::Image) => {
+                skipped.push(range.clone());
+                if let Some(Some(parent_end)) = link_label_ends.last_mut() {
+                    *parent_end = (*parent_end).max(range.end);
                 }
             }
             _ => {
-                if let Some(end) = &mut label_end {
+                if let Some(Some(end)) = link_label_ends.last_mut() {
                     *end = (*end).max(range.end);
                 }
             }
         }
     }
-    destinations
+    skipped
 }
 
 fn all_delimited<'a>(
     text: &'a str,
     from: usize,
     tex: &'a str,
+    skipped: &'a [Range<usize>],
 ) -> impl Iterator<Item = Range<usize>> + 'a {
-    std::iter::successors(delimited(text, from, tex, None), move |last| {
-        delimited(text, last.end, tex, None)
+    std::iter::successors(delimited(text, from, tex), move |last| {
+        delimited(text, last.end, tex)
     })
+    .filter(move |range| !within_any(range, skipped))
 }
 
-fn delimited(
-    text: &str,
-    from: usize,
-    tex: &str,
-    expected: Option<&Range<usize>>,
-) -> Option<Range<usize>> {
+fn delimited(text: &str, from: usize, tex: &str) -> Option<Range<usize>> {
     DELIMITERS
         .iter()
         .filter_map(|(open, close)| {
@@ -243,9 +275,7 @@ fn delimited(
                 let after = inside[words_end(inside, tex)?..].trim_start();
                 let rest = after.strip_prefix(close)?;
                 let end = text.len() - rest.len();
-                expected
-                    .is_none_or(|r| start <= r.start && r.end <= end)
-                    .then_some(start..end)
+                Some(start..end)
             })
         })
         .min_by_key(|r| (r.start, usize::MAX - r.end))
@@ -410,6 +440,46 @@ mod tests {
         );
         assert_eq!(formulas.len(), 1);
         assert_eq!(formulas[0].range, 33..34);
+    }
+
+    #[test]
+    fn an_image_destination_does_not_steal_the_x_formula() {
+        let preview = "see ![docs](https://example.org/image.png) then $x$";
+        let html = r#"see <img src="https://example.org/image.png" alt="docs"> then <span data-mx-maths="x">x</span>"#;
+        let formulas = preview_formulas(preview, Some(html));
+        assert_eq!(formulas.len(), 1);
+        assert_eq!(&preview[formulas[0].range.clone()], "$x$");
+        assert_eq!(formulas[0].range, 48..51);
+
+        let bare_preview = "see ![box](https://example.org/image.png) then x";
+        let bare_html = r#"see <img src="https://example.org/image.png" alt="box"> then <span data-mx-maths="x">x</span>"#;
+        let bare = preview_formulas(bare_preview, Some(bare_html));
+        assert_eq!(bare.len(), 1);
+        assert_eq!(bare[0].range, 47..48);
+
+        let linked_img = "[![docs](https://example.org/x.png)](https://example.com/$x$) $x$";
+        let linked_html = r#"<a href="https://example.com/$x$"><img src="https://example.org/x.png" alt="docs"></a> <span data-mx-maths="x">x</span>"#;
+        let linked = preview_formulas(linked_img, Some(linked_html));
+        assert_eq!(linked.len(), 1);
+        assert_eq!(linked[0].range, 62..65);
+    }
+
+    #[test]
+    fn literal_block_characters_do_not_drop_a_delimited_formula() {
+        let preview = format!("{SPOILER_PREVIEW_MASK} $x$");
+        let html = format!(r#"{SPOILER_PREVIEW_MASK} <span data-mx-maths="x">x</span>"#);
+        assert_eq!(found(&preview, &html), [pair("$x$", "x")]);
+
+        let spoiler_html =
+            r#"<span data-mx-spoiler>hidden</span> <span data-mx-maths="x">x</span>"#;
+        assert_eq!(found(&preview, spoiler_html), [pair("$x$", "x")]);
+
+        let truncated_preview = "formula $x$ …";
+        let later_literal_html = r#"formula <span data-mx-maths="x">x</span> literal $x$"#;
+        assert_eq!(
+            found(truncated_preview, later_literal_html),
+            [pair("$x$", "x")]
+        );
     }
 
     #[test]
