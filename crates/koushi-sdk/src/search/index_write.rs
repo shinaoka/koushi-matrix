@@ -69,6 +69,10 @@ pub async fn index_room_events_now(
         .map_err(|_| MatrixSearchError::Internal)?;
     let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
     let client = session.client();
+    let mut events = events;
+    let roots = roots_to_refresh(&room, &room_cache, &redaction_rules, &events).await?;
+    // After the redactions, so each root is rewritten in the same commit.
+    events.extend(roots);
 
     // Without the record nothing can be left out safely: write everything.
     let record: Option<PathBuf> = session
@@ -88,6 +92,107 @@ pub async fn index_room_events_now(
         .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
         .await
         .map_err(|error| matrix_search_error_from_index(&error))
+}
+
+/// The cached messages whose document a redaction in `events` can leave stale.
+///
+/// A replacement indexed from its root's bundle may be keyed by the root, and
+/// redacting it strips its relation, so neither the index nor the redacted copy
+/// leads back to the root. The SDK's writer then removes by the replacement's
+/// id and changes nothing. The root's own bundle still names it.
+async fn roots_to_refresh(
+    room: &matrix_sdk::Room,
+    room_cache: &RoomEventCache,
+    redaction_rules: &RedactionRules,
+    events: &[TimelineEvent],
+) -> Result<Vec<TimelineEvent>, MatrixSearchError> {
+    let mut roots = HashSet::new();
+    let mut unresolved = HashSet::new();
+    for event in events {
+        let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomRedaction(
+            redaction,
+        ))) = event.raw().deserialize()
+        else {
+            continue;
+        };
+        let Some(target) = redaction.redacts(redaction_rules) else {
+            continue;
+        };
+        let Some(cached) = room_cache
+            .find_event(target)
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?
+        else {
+            unresolved.insert(target.to_owned());
+            continue;
+        };
+        match cached_root(target, &cached) {
+            Some(root) if root != target => {
+                roots.insert(root);
+            }
+            Some(_) => {}
+            // Only a message can have been an edit: a redacted reaction, the
+            // common case, needs no search for its root.
+            None if may_be_message(&cached) => {
+                unresolved.insert(target.to_owned());
+            }
+            None => {}
+        }
+    }
+
+    if !unresolved.is_empty() {
+        // The store has no index over bundles. One pass over the room's
+        // messages per batch, and only for targets that may have been edits.
+        let client = room.client();
+        let state = client
+            .event_cache_store()
+            .lock()
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?;
+        let store = match state {
+            EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => store,
+        };
+        let messages = store
+            .get_room_events(room.room_id(), Some("m.room.message"), None)
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?;
+        roots.extend(messages.iter().filter_map(|message| {
+            let bundled = message.bundled_replacement()?;
+            unresolved
+                .contains(bundled.event_id()?)
+                .then(|| message.event_id().map(ToOwned::to_owned))?
+        }));
+    }
+
+    for event in events {
+        if let Some(id) = event.event_id() {
+            roots.remove(id);
+        }
+    }
+    let mut found = Vec::with_capacity(roots.len());
+    for root in roots {
+        // A redacted root has no document to restore.
+        if let Some(event) = room_cache
+            .find_event(&root)
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?
+            && cached_root(&root, &event).is_some()
+        {
+            found.push(event);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a cached event is, or may once have been, a room message.
+fn may_be_message(event: &TimelineEvent) -> bool {
+    matches!(
+        event.raw().deserialize(),
+        Err(_)
+            | Ok(AnySyncTimelineEvent::MessageLike(
+                AnySyncMessageLikeEvent::RoomMessage(_) | AnySyncMessageLikeEvent::RoomEncrypted(_)
+            ))
+    )
 }
 
 /// Run `lookup`, then take the writer lock. The result is returned only if no

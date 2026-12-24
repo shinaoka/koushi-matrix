@@ -351,3 +351,71 @@ async fn redaction_of_a_root_is_kept_when_its_edit_shares_the_batch() {
 
     assert_eq!(hit_count(&session, room_id, "editedneedle").await, 0);
 }
+
+/// #2688: an edit indexed from its root's bundle is keyed by the root, so its
+/// redaction alone names no document. The root must be rewritten from the cache.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redaction_of_a_bundle_only_edit_restores_the_surviving_text() {
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
+
+    let room_id = room_id!("!bundle-redaction:example.invalid");
+    let root = event_id!("$root:example.invalid");
+    let edit = event_id!("$edit:example.invalid");
+    let writer = user_id!("@writer:example.invalid");
+    let factory = EventFactory::new().room(room_id).sender(writer);
+    let (server, client, session, _directory) = indexed_v11_room(
+        room_id,
+        vec![
+            factory
+                .text_msg("originalwording")
+                .server_ts(50_u64)
+                .event_id(root)
+                .with_bundled_edit(
+                    factory
+                        .text_msg("* deletedsecret")
+                        .server_ts(100_u64)
+                        .event_id(edit)
+                        .edit(
+                            root,
+                            RoomMessageEventContentWithoutRelation::text_plain("deletedsecret"),
+                        ),
+                )
+                .into(),
+        ],
+    )
+    .await;
+    wait_for_hit(&session, room_id, "deletedsecret").await;
+    let (cache, _handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+    assert!(
+        cache.find_event(edit).await.unwrap().is_none(),
+        "the replacement must be bundle-only"
+    );
+
+    let redaction_id = event_id!("$redaction:example.invalid");
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(factory.redaction(edit).event_id(redaction_id)),
+            );
+        })
+        .await;
+    let redaction = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            if let Some(event) = cache.find_event(redaction_id).await.unwrap() {
+                break event;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the event cache stores the redaction");
+
+    koushi_sdk::index_room_events_now(&session, room_id.as_str(), vec![redaction])
+        .await
+        .unwrap();
+
+    assert_eq!(hit_count(&session, room_id, "deletedsecret").await, 0);
+    assert_eq!(hit_count(&session, room_id, "originalwording").await, 1);
+}
