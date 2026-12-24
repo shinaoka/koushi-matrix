@@ -50,7 +50,6 @@ struct Fixture {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Residency {
     events: usize,
-    bytes: usize,
     history_requests: usize,
 }
 
@@ -253,10 +252,6 @@ impl Fixture {
             .count();
         Residency {
             events: events.len(),
-            bytes: events
-                .iter()
-                .map(|event| event.raw().json().get().len())
-                .sum(),
             history_requests,
         }
     }
@@ -359,10 +354,6 @@ async fn assert_offscreen_gap_is_not_walked(chunks: usize) {
 
     let settled = fixture.observe_without_user_demand(&newest).await;
 
-    eprintln!(
-        "#2701 offscreen gap: opened={opened:?} settled={settled:?} repairs={}",
-        fixture.repairs_started
-    );
     assert_eq!(opened.events, EVENTS_PER_CHUNK, "one chunk at open");
     assert_eq!(
         settled.events,
@@ -394,10 +385,6 @@ async fn a_deferred_automatic_repair_is_not_restarted_by_repeated_observations()
     // The gap touches the oldest loaded row, but its own chunk is not loaded.
     let settled = fixture.observe_without_user_demand(&newest).await;
 
-    eprintln!(
-        "#2701 deferred gap: opened={opened:?} settled={settled:?} repairs={}",
-        fixture.repairs_started
-    );
     assert_eq!(settled.history_requests, 0);
     assert_eq!(settled.events, opened.events + OBSERVATION_ROUNDS);
     assert_eq!(
@@ -475,14 +462,9 @@ async fn automatic_progress_is_bounded_for_one_offscreen_demand() {
         .expect("one scroll-back page");
     let unselected = fixture.residency().await;
     fixture.select().await;
-    let opened = fixture.residency().await;
 
     let settled = fixture.observe_without_user_demand(&newest).await;
 
-    eprintln!(
-        "#2701 endless gap: opened={opened:?} settled={settled:?} repairs={}",
-        fixture.repairs_started
-    );
     assert_eq!(
         settled.history_requests - unselected.history_requests,
         4,
