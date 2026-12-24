@@ -5,8 +5,10 @@ and browser tests of the **Migrate to Koushi** surface in Account Settings →
 Encryption, mounted again next to **Set up secure backup** on a first sign-in.
 The existing Account Settings and first-sign-in surfaces are not the Phase B
 migration wizard. Under the owner decision in #1879, the wizard must not start
-until all six real-Element macOS observations are complete. The shipped surfaces
-and their browser tests do not satisfy that gate; #1879 stays open.
+until all six real-Element macOS observations tracked in
+[#2272](https://github.com/shinaoka/koushi-matrix/issues/2272) are complete.
+The shipped surfaces and their browser tests do not satisfy that gate; #1879
+stays open.
 
 The route order is a product decision, not a capability order, and it changed
 after the engine landed: the key-file import is offered first and marked, the
@@ -198,7 +200,8 @@ The adapter cannot use SDK types, so it hands Core a private file:
 Reported numbers, which the surface must not conflate:
 
 - `migration_import_element_desktop` returns `staged_keys`, `staged_rooms` —
-  what Element exported, before Core saw it.
+  what Element exported, before Core saw it. The SDK rejects a staging file
+  with no keys (including `{"version":1}`); it is not a successful import.
 - `RoomKeyImported { imported_count, total_count }` — what the crypto store
   actually took. A key this device already had is attempted and not imported.
 - `MigratedRoomKeysSummary::imported_rooms` — rooms that actually received a key,
