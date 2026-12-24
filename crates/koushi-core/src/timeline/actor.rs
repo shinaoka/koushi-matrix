@@ -4031,6 +4031,10 @@ mod issue_2092_tests;
 mod issue_1783_tests;
 
 #[cfg(test)]
+#[path = "actor/issue_2701_tests.rs"]
+mod issue_2701_tests;
+
+#[cfg(test)]
 #[path = "actor/own_avatar_tests.rs"]
 mod own_avatar_tests;
 
