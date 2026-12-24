@@ -479,8 +479,11 @@ async fn export_time_timeline_residency_sample_answers_the_resident_set() {
         executor::timeout(Duration::from_secs(2), response_rx)
             .await
             .unwrap()
-            .unwrap(),
-        Some(crate::timeline::TimelineResidencyDiagnostics::default())
+            .unwrap()
+            .expect("the resident set is available")
+            .resolve()
+            .await,
+        crate::timeline::TimelineResidencyDiagnostics::default()
     );
 
     // A second sample is answered too, so one outstanding sample does not
@@ -497,8 +500,11 @@ async fn export_time_timeline_residency_sample_answers_the_resident_set() {
         executor::timeout(Duration::from_secs(2), second_rx)
             .await
             .unwrap()
-            .unwrap(),
-        Some(crate::timeline::TimelineResidencyDiagnostics::default())
+            .unwrap()
+            .expect("the resident set is available")
+            .resolve()
+            .await,
+        crate::timeline::TimelineResidencyDiagnostics::default()
     );
 }
 

@@ -482,7 +482,7 @@ pub(crate) enum AccountMessage {
     /// Export-time resident-set sample (#1394): forwarded to the timeline
     /// manager, which answers from its own handles without awaiting an actor.
     TimelineResidencyDiagnostics {
-        response: oneshot::Sender<Option<crate::timeline::TimelineResidencyDiagnostics>>,
+        response: oneshot::Sender<Option<crate::timeline::TimelineResidencySample>>,
     },
     /// A Search or Files request with the account's content policy at submission,
     /// instead of waiting for a crawler notification behind a busy mailbox.

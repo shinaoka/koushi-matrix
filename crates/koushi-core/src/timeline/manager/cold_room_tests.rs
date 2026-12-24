@@ -74,6 +74,8 @@ async fn residency(control: &mpsc::Sender<TimelineManagerControl>) -> TimelineRe
         .await
         .expect("manager replies")
         .expect("live manager")
+        .resolve()
+        .await
 }
 
 async fn wait_for_released_room(

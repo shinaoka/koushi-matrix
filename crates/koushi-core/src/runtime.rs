@@ -364,9 +364,7 @@ enum CoreCommandEnvelope {
     RetentionDiagnostics(oneshot::Sender<Option<crate::search::AccountRetentionDiagnostics>>),
     /// Export-time resident-set sample (#1394). Answered with the account's
     /// resident timeline counts or `None`; the caller bounds the wait.
-    TimelineResidencyDiagnostics(
-        oneshot::Sender<Option<crate::timeline::TimelineResidencyDiagnostics>>,
-    ),
+    TimelineResidencyDiagnostics(oneshot::Sender<Option<crate::timeline::TimelineResidencySample>>),
     /// An attachment fetch for an out-of-band caller (#1524). Answered on the
     /// reply channel only; no timeline subscription or GUI event is produced.
     DirectAttachment {
@@ -514,7 +512,7 @@ impl TimelineResidencyProbe {
         )
         .await
         {
-            Ok(Ok(reply)) => reply,
+            Ok(Ok(Some(sample))) => Some(sample.resolve().await),
             _ => None,
         }
     }
@@ -3247,7 +3245,7 @@ impl AppActor {
 
     async fn handle_timeline_residency_diagnostics(
         &mut self,
-        response: oneshot::Sender<Option<crate::timeline::TimelineResidencyDiagnostics>>,
+        response: oneshot::Sender<Option<crate::timeline::TimelineResidencySample>>,
     ) -> bool {
         // A diagnostic sample changes no app state: never report state
         // changed, so the command loop skips the state-delta publication work.

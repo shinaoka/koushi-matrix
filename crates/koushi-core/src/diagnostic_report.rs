@@ -191,6 +191,53 @@ pub fn record_timeline_residency_summaries(
                     diagnostics.resident_item_text_bytes,
                 )),
         );
+        record_room_payloads(*account_index, &diagnostics.room_payloads);
+    }
+}
+
+/// Rooms reported per account, so one export cannot flood the record ring.
+const ROOM_PAYLOAD_ROWS_MAX: usize = 8;
+
+/// #2701: what the deepest resident rooms hold in each payload layer. A room is
+/// named by its rank in this one sample only; ranks do not match between
+/// samples. A layer that could not be read is left out, not reported as zero.
+fn record_room_payloads(account_index: usize, rooms: &[crate::timeline::RoomPayloadDiagnostics]) {
+    let mut rooms = rooms.iter().collect::<Vec<_>>();
+    rooms.sort_by_key(|room| {
+        std::cmp::Reverse(
+            room.cached_chunks
+                .map_or(0, |cached| cached.payload.events)
+                .max(room.sdk_timeline.map_or(0, |timeline| timeline.events))
+                .max(room.core_projection.events),
+        )
+    });
+    for (rank, room) in rooms.iter().take(ROOM_PAYLOAD_ROWS_MAX).enumerate() {
+        let count = DiagnosticField::count;
+        let mut event =
+            DiagnosticEvent::new(DiagnosticLevel::Info, "core.timeline_payload", "room")
+                .field(count("account_index", account_index as u64))
+                .field(count("depth_rank", rank as u64))
+                .field(count("rooms_total", rooms.len() as u64));
+        if let Some(cached) = room.cached_chunks {
+            event = event
+                .field(count("cached_chunks", cached.chunks))
+                .field(count("cached_events", cached.payload.events))
+                .field(count("cached_json_bytes", cached.payload.json_bytes));
+        }
+        if let Some(timeline) = room.sdk_timeline {
+            event = event
+                .field(count("sdk_timeline_events", timeline.events))
+                .field(count("sdk_timeline_json_bytes", timeline.json_bytes));
+        }
+        koushi_diagnostics::record(
+            event
+                .field(count("core_events", room.core_projection.events))
+                .field(count(
+                    "core_struct_bytes",
+                    room.core_projection.struct_bytes,
+                ))
+                .field(count("core_text_bytes", room.core_projection.text_bytes)),
+        );
     }
 }
 
