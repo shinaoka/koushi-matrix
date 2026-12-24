@@ -304,14 +304,15 @@ fn expected_log_display_structural_visit_bound(
 fn assert_display_projection_converges(
     display_before: Vec<TimelineItem>,
     projection: &DisplayProjectionBatch,
+    display_after: &[TimelineItem],
 ) {
     let mut desktop_model = display_before;
     apply_timeline_diffs_to_items(&mut desktop_model, &projection.display_diffs);
-    assert_eq!(desktop_model, projection.display_after);
+    assert_eq!(desktop_model, display_after);
 }
 
 fn displayed(item: &TimelineItem) -> TimelineItem {
-    super::decorate_event_item(item).expect("test item must be displayable")
+    super::rows::DisplayRow::event(item).into_item()
 }
 
 #[test]
@@ -332,7 +333,7 @@ fn display_projection_retains_duplicate_identity_until_its_last_owner_is_removed
     );
 
     assert!(!projection.used_reset_fallback);
-    assert_display_projection_converges(display_before, &projection);
+    assert_display_projection_converges(display_before, &projection, state.display_items());
     assert_eq!(
         state.display_items(),
         &[displayed(&neighbor), displayed(&second_owner)]
@@ -406,7 +407,7 @@ fn display_projection_media_duplicate_keeps_indexed_confirmation_in_display_spac
         &historical_display_projection_context(),
     );
 
-    assert_display_projection_converges(display_before, &projection);
+    assert_display_projection_converges(display_before, &projection, state.display_items());
     assert_eq!(
         state.display_items(),
         &[
@@ -471,8 +472,8 @@ fn display_projection_ignores_out_of_window_index_mutations() {
     );
 
     assert!(!projection.used_reset_fallback);
-    assert_display_projection_converges(display_before.clone(), &projection);
-    assert_eq!(projection.display_after, display_before);
+    assert_display_projection_converges(display_before.clone(), &projection, state.display_items());
+    assert_eq!(state.display_items(), display_before);
 }
 
 #[test]
@@ -493,7 +494,7 @@ fn display_projection_includes_boundary_adjacent_insert() {
     );
 
     assert!(!projection.used_reset_fallback);
-    assert_display_projection_converges(display_before, &projection);
+    assert_display_projection_converges(display_before, &projection, state.display_items());
     assert_eq!(state.display_items().first(), Some(&displayed(&boundary)));
 }
 
@@ -512,7 +513,7 @@ fn display_projection_live_edge_push_back_stays_bounded() {
     );
 
     assert!(!projection.used_reset_fallback);
-    assert_display_projection_converges(display_before, &projection);
+    assert_display_projection_converges(display_before, &projection, state.display_items());
     assert_eq!(state.display_items().len(), ROOM_REPLAY_INITIAL_ITEMS_MAX);
     assert_eq!(state.display_items().last(), Some(&displayed(&live)));
     assert_eq!(
@@ -551,7 +552,7 @@ fn display_projection_live_edge_backfill_fills_an_underfilled_window() {
     );
 
     assert!(!projection.used_reset_fallback);
-    assert_display_projection_converges(display_before, &projection);
+    assert_display_projection_converges(display_before, &projection, state.display_items());
     assert_eq!(canonical_items.len(), 62);
     assert_eq!(state.display_items().len(), 62);
     assert_eq!(
@@ -624,7 +625,7 @@ fn display_projection_live_edge_backfill_stays_bounded_and_contiguous() {
     );
 
     assert!(!projection.used_reset_fallback);
-    assert_display_projection_converges(display_before, &projection);
+    assert_display_projection_converges(display_before, &projection, state.display_items());
     assert_eq!(state.display_items().len(), ROOM_REPLAY_INITIAL_ITEMS_MAX);
     // The window is the contiguous canonical suffix: 20 of the older page, then
     // the original 100 rows. A page behind an already trimmed prefix stays out.
@@ -709,7 +710,7 @@ fn display_projection_payload_work_does_not_rescan_window_per_indexed_diff() {
     );
 
     assert!(!projection.used_reset_fallback);
-    assert_eq!(projection.display_after, display_before);
+    assert_eq!(state.display_items(), display_before);
     assert!(
         projection.display_payload_visits <= additive_display_payload_visit_bound(diffs.len()),
         "indexed diffs must not rescan all visible payloads per operation"
@@ -781,7 +782,7 @@ fn display_projection_front_insertion_requires_adjacency_to_the_displayed_window
     );
 
     assert!(!projection.used_reset_fallback);
-    assert_display_projection_converges(display_before.clone(), &projection);
+    assert_display_projection_converges(display_before.clone(), &projection, state.display_items());
     assert_eq!(state.display_items(), display_before.as_slice());
     assert!(
         state
@@ -916,7 +917,7 @@ fn display_projection_clear_and_reset_replace_authoritative_display() {
         &historical_display_projection_context(),
     );
     assert!(!cleared.used_reset_fallback);
-    assert_display_projection_converges(clear_before, &cleared);
+    assert_display_projection_converges(clear_before, &cleared, state.display_items());
     assert!(state.display_items().is_empty());
 
     let reset_items = vec![
@@ -933,7 +934,7 @@ fn display_projection_clear_and_reset_replace_authoritative_display() {
         &historical_display_projection_context(),
     );
     assert!(!reset.used_reset_fallback);
-    assert_display_projection_converges(reset_before, &reset);
+    assert_display_projection_converges(reset_before, &reset, state.display_items());
     assert_eq!(
         state.display_items(),
         reset_items.iter().map(displayed).collect::<Vec<_>>()
@@ -961,9 +962,9 @@ fn display_projection_invalid_translation_uses_validated_reset_fallback() {
     assert!(projection.used_reset_fallback);
     assert!(matches!(
         projection.display_diffs.as_slice(),
-        [TimelineDiff::Reset { items }] if items == &projection.display_after
+        [TimelineDiff::Reset { items }] if items == state.display_items()
     ));
-    assert_display_projection_converges(display_before, &projection);
+    assert_display_projection_converges(display_before, &projection, state.display_items());
 }
 
 #[tokio::test]
@@ -1486,7 +1487,7 @@ fn edited_thread_root_keeps_latest_document_through_service_and_display() {
         service.seed_canonical_root("!room:example.test", &root);
         let data = service.display_data_for_room("!room:example.test");
         assert_eq!(data.len(), 1);
-        let display = super::root_display_item(&data[0], &root);
+        let display = super::rows::DisplayRow::thread_root(&data[0], &root).into_item();
         assert_eq!(
             display.actions.editable_document.unwrap().plain_body(),
             body

@@ -1019,10 +1019,11 @@ pub(super) fn overlay_thread_root_reactions_diff(
 /// #2080: the thread roots whose reaction groups this room batch changed. The
 /// room actor owns them, so it is the one that tells a matching thread pane to
 /// repaint instead of the pane waiting for unrelated activity.
-pub(super) fn thread_root_reaction_change_event_ids(
-    previous: &[TimelineItem],
-    next: &[TimelineItem],
+pub(super) fn thread_root_reaction_change_event_ids<'a>(
+    previous: impl IntoIterator<Item = &'a TimelineItem>,
+    next: impl IntoIterator<Item = &'a TimelineItem>,
 ) -> Vec<String> {
+    let previous = previous.into_iter().collect::<Vec<_>>();
     let mut changed = Vec::new();
     for item in next {
         if item.thread_root.is_some() || item.thread_summary.is_none() {
@@ -1393,17 +1394,19 @@ pub(crate) enum ThreadSummaryActivityObservation {
     },
 }
 
-pub(super) fn thread_summary_affected_root_event_ids(
+pub(super) fn thread_summary_affected_root_event_ids<'a>(
     key: &TimelineKey,
-    before: &[TimelineItem],
-    after: &[TimelineItem],
+    before: impl IntoIterator<Item = &'a TimelineItem>,
+    after: impl IntoIterator<Item = &'a TimelineItem>,
 ) -> HashSet<String> {
     if !matches!(key.kind, TimelineKind::Room { .. }) {
         return HashSet::new();
     }
-    let collect = |items: &[TimelineItem]| {
+    fn collect<'a>(
+        items: impl IntoIterator<Item = &'a TimelineItem>,
+    ) -> HashMap<String, (String, &'a TimelineItem)> {
         items
-            .iter()
+            .into_iter()
             .filter_map(|item| {
                 let event_id = timeline_item_event_id(item)?.to_owned();
                 let root_event_id = item
@@ -1412,10 +1415,10 @@ pub(super) fn thread_summary_affected_root_event_ids(
                     .filter(|root| !root.trim().is_empty())
                     .map(str::to_owned)
                     .or_else(|| item.thread_summary.as_ref().map(|_| event_id.clone()))?;
-                Some((event_id, (root_event_id, item.clone())))
+                Some((event_id, (root_event_id, item)))
             })
-            .collect::<HashMap<_, _>>()
-    };
+            .collect()
+    }
     let before_by_event = collect(before);
     let after_by_event = collect(after);
     let mut affected = HashSet::new();
@@ -1435,15 +1438,17 @@ pub(super) fn thread_summary_affected_root_event_ids(
     affected
 }
 
-pub(super) fn thread_summary_observations_for_windows(
+pub(super) fn thread_summary_observations_for_windows<'a>(
     key: &TimelineKey,
-    before: &[TimelineItem],
-    after: &[TimelineItem],
+    before: impl IntoIterator<Item = &'a TimelineItem>,
+    after: impl IntoIterator<Item = &'a TimelineItem>,
 ) -> Vec<ThreadSummaryActivityObservation> {
     let TimelineKind::Thread { root_event_id, .. } = &key.kind else {
         return Vec::new();
     };
-    let collect = |items: &[TimelineItem]| {
+    let before = before.into_iter().collect::<Vec<_>>();
+    let after = after.into_iter().collect::<Vec<_>>();
+    let collect = |items: &[&TimelineItem]| {
         items
             .iter()
             .filter_map(|item| thread_root_projection_activity_from_item(key.room_id(), item))
@@ -1451,11 +1456,11 @@ pub(super) fn thread_summary_observations_for_windows(
             .map(|activity| (activity.activity_event_id.clone(), activity))
             .collect::<HashMap<_, _>>()
     };
-    let before_by_event = collect(before);
-    let after_by_event = collect(after);
+    let before_by_event = collect(&before);
+    let after_by_event = collect(&after);
     let after_items_by_event = after
         .iter()
-        .filter_map(|item| Some((timeline_item_event_id(item)?.to_owned(), item)))
+        .filter_map(|item| Some((timeline_item_event_id(item)?.to_owned(), *item)))
         .collect::<HashMap<_, _>>();
     let mut observations = Vec::new();
     for activity in after_by_event.values() {

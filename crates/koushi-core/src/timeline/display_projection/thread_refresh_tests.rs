@@ -1,4 +1,4 @@
-use super::root_display_item;
+use super::rows::DisplayRow;
 use crate::threads_list::{
     AggregateRefreshCause, AuthoritativeThreadAggregate, ThreadRootProjectionActivity,
     ThreadRootProjectionRefreshResult, ThreadRootProjectionService,
@@ -63,7 +63,7 @@ fn thread_refresh_keeps_loaded_root_visible_while_pending_and_after_failure() {
                 .display_data_for_room(&activity.room_id)
                 .pop()
                 .unwrap();
-            let rendered = root_display_item(&root, &item);
+            let rendered = DisplayRow::thread_root(&root, &item).into_item();
             assert_eq!(rendered.body, item.body);
             assert_eq!(
                 rendered.display_metadata.unwrap().kind,
@@ -93,7 +93,7 @@ fn thread_refresh_keeps_loaded_root_visible_while_pending_and_after_failure() {
             .display_data_for_room(&activity.room_id)
             .pop()
             .unwrap();
-        let rendered = root_display_item(&root, &item);
+        let rendered = DisplayRow::thread_root(&root, &item).into_item();
         assert_eq!(rendered.body, item.body);
         assert_eq!(rendered.thread_summary.unwrap().reply_count, 2);
         assert_eq!(

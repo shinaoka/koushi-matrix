@@ -4226,7 +4226,8 @@ impl SendStateAuthority {
         self.statuses.values().any(is_recoverable_failure)
     }
 
-    /// Derives every rendered row of one projection from the room's authority.
+    /// Derives every row in place, as a projection derives its rendered rows.
+    #[cfg(test)]
     pub(super) fn apply_all(&self, rows: &mut [TimelineItem]) {
         for item in rows {
             item.send_state = self.derive_for_item(item);

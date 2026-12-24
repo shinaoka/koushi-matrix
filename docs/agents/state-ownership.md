@@ -659,7 +659,7 @@ npm --prefix apps/desktop run test -- --run src/components/TimelineView.live-sta
   the SDK's sender avatar (including a room-specific one) wins, a self-authored
   row with none takes the session user's account avatar, and any other sender
   stays empty. `DisplayProjectionContext` carries that input and
-  `apply_own_avatar_fallback` fills it inside `project_display_items`, so every
+  `own_avatar_fallback` fills it inside `project_display_rows`, so every
   publish path — first window, live diff batch, overflow recovery, lagged send
   table — renders the same sender image. React never substitutes an avatar for a
   sender Core left empty, and the account avatar never reaches another sender

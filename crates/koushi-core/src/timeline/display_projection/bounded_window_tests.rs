@@ -151,7 +151,7 @@ fn sdk_growth_is_trimmed_around_the_observed_anchor() {
     let canonical = items(1000);
     let mut state = DisplayProjectionState::from_canonical_window(&canonical, 0..1000);
     let observation = observe(&state, 400, 410);
-    state.bound_after_batch(&canonical, &context(&observation));
+    state.bound_slots_after_batch(&canonical, &context(&observation));
     assert_eq!(state.slots.len(), 240);
     assert!(state.slots.iter().any(|slot| slot.canonical_index == 400));
     assert!(state.slots.iter().any(|slot| slot.canonical_index == 410));
@@ -232,7 +232,8 @@ fn cached_window_movement_preserves_manager_owned_pending_sends() {
 fn reply_identity_is_a_valid_pagination_anchor() {
     let canonical = items(1000);
     let mut state = DisplayProjectionState::from_canonical_window(&canonical, 880..1000);
-    state.slots[0].item.thread_root = Some("$root:example.invalid".to_owned());
+    std::sync::Arc::make_mut(&mut state.slots[0].item).thread_root =
+        Some("$root:example.invalid".to_owned());
     let observation = TimelineViewportObservation {
         display_window_revision: Some(state.window_revision),
         first_visible_event_id: Some("$event880:example.invalid".to_owned()),

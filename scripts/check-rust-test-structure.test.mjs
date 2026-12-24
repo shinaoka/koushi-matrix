@@ -397,8 +397,8 @@ test("the send-state tripwire rejects a row write outside the derivation", () =>
     // The boundary files are exempt only inside the functions that own the write.
     "crates/koushi-core/src/timeline/item_projection.rs": [
       "impl SendStateAuthority {",
-      "    fn apply_all(&self, rows: &mut [TimelineItem]) {",
-      "        item.send_state = self.derive(item.send_state.as_ref(), None, false);",
+      "    fn sdk_item_to_timeline_item_with_send_states() {",
+      "        item.send_state = timeline_send_state_from_sdk(event_item.send_state());",
       "    }",
       "}",
       "fn somewhere_else(item: &mut TimelineItem) {",
@@ -483,16 +483,13 @@ test("the display-row gate rejects a publish that skips the projection", () => {
       "    }",
       "    pub(super) fn reproject(&mut self, context: &DisplayProjectionContext) -> Vec<TimelineDiff> {",
       "        self",
-      "            .display_items",
-      "            = project_display_items(self, context);",
+      "            .render_display_items",
+      "            (context, false);",
       "        Vec::new()",
       "    }",
       "}",
-      "fn assemble_display_items(state: &DisplayProjectionState) -> Vec<TimelineItem> { Vec::new() }",
-      "fn project_display_items(state: &DisplayProjectionState, context: &DisplayProjectionContext) -> Vec<TimelineItem> {",
-      "    let mut items = assemble_display_items(state, context);",
-      "    context.send_states.apply_all(&mut items);",
-      "    items",
+      "fn projected_elsewhere(&mut self, context: &DisplayProjectionContext) {",
+      "    self.display_items = project_display_rows(self, context);",
       "}",
       "fn context(kind: &TimelineKind, observation: &TimelineViewportObservation) -> DisplayProjectionContext {",
       "    DisplayProjectionContext::for_timeline(kind, observation)",
@@ -508,13 +505,32 @@ test("the display-row gate rejects a publish that skips the projection", () => {
       "    rebuilt.reproject(context)",
       "}"
     ].join("\n"),
+    "crates/koushi-core/src/timeline/display_projection/rows.rs": [
+      "fn render_display_items(&mut self, context: &DisplayProjectionContext) {",
+      "    let rows = project_display_rows(self, context);",
+      "    self.display_items = rows;",
+      "}",
+      "fn project_display_rows(state: &DisplayProjectionState, context: &DisplayProjectionContext) {",
+      "    assemble_display_rows(state, context)",
+      "}",
+      "fn assemble_display_rows(state: &DisplayProjectionState) {}",
+      "fn another_writer(&mut self, context: &DisplayProjectionContext) {",
+      "    let rows = project_display_rows(self, context);",
+      "    self.display_items = rows;",
+      "}",
+      // The renderer itself may not write rows it has not projected yet.
+      "fn render_display_items(&mut self, context: &DisplayProjectionContext) {",
+      "    self.display_items = Vec::new();",
+      "    let rows = project_display_rows(self, context);",
+      "}"
+    ].join("\n"),
     "crates/koushi-core/src/timeline/relay.rs": [
       "fn publish(state: &DisplayProjectionState, context: &DisplayProjectionContext) {",
-      "    assemble_display_items",
+      "    assemble_display_rows",
       "        (state, context);",
       "}",
       "fn copy(state: &DisplayProjectionState, context: &DisplayProjectionContext) {",
-      "    self.display_items = assemble_display_items(state, context);",
+      "    self.display_items = assemble_display_rows(state, context);",
       "}",
       "fn rebuild(items: &[TimelineItem]) -> DisplayProjectionState {",
       "    DisplayProjectionState { display_items: items.to_vec(), ..Default::default() }",
@@ -537,7 +553,10 @@ test("the display-row gate rejects a publish that skips the projection", () => {
   // Each entry names the line that publishes, and the function that owns it. A
   // copy that also assembles rows is refused by both rules, on the same line.
   assert.deepEqual(offenders, [
-    "display_projection.rs:35 (context_without_avatar) builds a projection context without the account avatar",
+    "display_projection.rs:24 (projected_elsewhere) writes the public row list without the projection",
+    "display_projection.rs:32 (context_without_avatar) builds a projection context without the account avatar",
+    "display_projection/rows.rs:11 (another_writer) writes the public row list without the projection",
+    "display_projection/rows.rs:14 (render_display_items) writes the public row list without the projection",
     "relay.rs:2 (publish) assembles public rows outside the projection",
     "relay.rs:6 (copy) writes the public row list without the projection",
     "relay.rs:6 (copy) assembles public rows outside the projection",
@@ -547,6 +566,69 @@ test("the display-row gate rejects a publish that skips the projection", () => {
     "relay.rs:16 (commit_without_projection) builds a window and never projects it",
     "relay.rs:20 (reset_bounded) builds a window and never projects it"
   ]);
+});
+
+test("the public row list is not mutated in place before the renderer projected (#2701)", () => {
+  const file = "crates/koushi-core/src/timeline/display_projection/rows.rs";
+  const renderer = (...body) => ({
+    [file]: ["fn render_display_items(&mut self, context: &DisplayProjectionContext) {", ...body, "}"].join("\n")
+  });
+  const project = "    let placed = project_display_rows(self, context);";
+  const refused = (line) => [
+    `display_projection/rows.rs:${line} (render_display_items) writes the public row list without the projection`
+  ];
+
+  // Every form that can change the list, not only a direct assignment.
+  for (const write of [
+    "    let displayed = std::mem::take(&mut self.display_items);",
+    "    let displayed = std::mem::replace(&mut self.display_items, Vec::new());",
+    "    place_rows(&mut self.display_items, placed);",
+    "    let rows = &mut state.rows.display_items[1..];",
+    "    let rows = &mut (self.display_items);",
+    "    let rows = &mut ((self.display_items[0]));",
+    "    let rows = &mut (*self).display_items;",
+    "    let rows = &raw mut (self.display_items);",
+    "    let ref mut rows = self.display_items;",
+    "    let ref mut row = self.display_items[0];",
+    "    self.display_items = Vec::new();",
+    "    self.display_items[0] = row;",
+    "    self.display_items[0].send_state = None;",
+    "    self.display_items[0].is_hidden ^= true;",
+    "    self.display_items[0].timestamp_ms += 1;",
+    "    (self.display_items[0].is_hidden) |= true;",
+    "    (self.display_items).clear();",
+    "    self.display_items.clear();",
+    "    let rows = self.display_items.drain(..);",
+    "    for row in self.display_items[1..].iter_mut() {}"
+  ]) {
+    assert.deepEqual(findUnprojectedDisplayRowPublishes(renderer(write, project)), refused(2), write);
+    assert.deepEqual(findUnprojectedDisplayRowPublishes(renderer(project, write)), [], write);
+    // Projecting first does not make another function a writer.
+    assert.deepEqual(
+      findUnprojectedDisplayRowPublishes({
+        "crates/koushi-core/src/timeline/relay.rs": ["fn publish(&mut self) {", project, write, "}"].join("\n")
+      }),
+      ["relay.rs:3 (publish) writes the public row list without the projection"],
+      write
+    );
+  }
+
+  // Reading the list is not a write, wherever it happens.
+  for (const read of [
+    "    let rows = &self.display_items;",
+    "    let rows = &(self.display_items);",
+    "    let mut hidden = self.display_items[0].is_hidden;",
+    "    let ref mut count = self.display_items.len();",
+    "    let hidden = self.display_items[0].is_hidden;",
+    "    let flipped = self.display_items[0].is_hidden ^ true;",
+    "    let same = self.display_items[0].body == other.body;",
+    "    let matched = match true { x if x == self.display_items[0].is_hidden => true, _ => false };",
+    "    let count = (self.display_items).len();",
+    "    let count = self.display_items[..index].iter().rev().count();",
+    "    let found = self.display_items.iter().position(|item| shows(item));"
+  ]) {
+    assert.deepEqual(findUnprojectedDisplayRowPublishes(renderer(read, project)), [], read);
+  }
 });
 
 test("timeline source-contract failures stay closed-token and private-data-free", () => {

@@ -24,9 +24,19 @@ impl DisplayProjectionState {
         canonical: &[TimelineItem],
         context: &DisplayProjectionContext,
     ) {
+        self.reset_bounded_slots(canonical, context);
+        self.render_display_items(context, false);
+    }
+
+    /// [`Self::reset_bounded`] without the render, for a batch that goes on.
+    pub(super) fn reset_bounded_slots(
+        &mut self,
+        canonical: &[TimelineItem],
+        context: &DisplayProjectionContext,
+    ) {
         self.canonical_len = canonical.len();
         if context.viewport.at_bottom || canonical.is_empty() {
-            self.return_to_live_window(canonical, context);
+            self.select_live_slots(canonical);
             return;
         }
         let same_positions = !self.slots.is_empty()
@@ -53,12 +63,11 @@ impl DisplayProjectionState {
         };
         if same_positions && !newly_visible_owner {
             for slot in &mut self.slots {
-                slot.item = canonical[slot.canonical_index].clone();
+                slot.item = Arc::new(canonical[slot.canonical_index].clone());
             }
             // The replacement may change the unrepresented runs (#1692).
             self.refresh_gap_ends(canonical);
             self.window_revision = self.window_revision.saturating_add(1);
-            self.rebuild_window_items(context);
             return;
         }
         let represented = self
@@ -81,7 +90,7 @@ impl DisplayProjectionState {
         let first = endpoint(context.viewport.first_visible_event_id.as_deref());
         let last = endpoint(context.viewport.last_visible_event_id.as_deref());
         let Some(anchor) = first.or(last).or_else(|| retained.first().copied()) else {
-            self.return_to_live_window(canonical, context);
+            self.select_live_slots(canonical);
             return;
         };
         let first_index = first.unwrap_or(anchor);
@@ -129,13 +138,12 @@ impl DisplayProjectionState {
             .into_iter()
             .map(|canonical_index| DisplayProjectionSlot {
                 canonical_index,
-                item: canonical[canonical_index].clone(),
+                item: Arc::new(canonical[canonical_index].clone()),
                 gap_before: GapEnds::default(),
             })
             .collect();
         self.refresh_gap_ends(canonical);
         self.window_revision = self.window_revision.saturating_add(1);
-        self.rebuild_window_items(context);
     }
 
     pub(in crate::timeline) fn return_to_live_window(
@@ -143,7 +151,11 @@ impl DisplayProjectionState {
         canonical: &[TimelineItem],
         context: &DisplayProjectionContext,
     ) -> Vec<TimelineDiff> {
-        let before = self.display_items.clone();
+        self.select_live_slots(canonical);
+        self.render_display_items(context, false).0
+    }
+
+    fn select_live_slots(&mut self, canonical: &[TimelineItem]) {
         self.canonical_len = canonical.len();
         let mut slots = Vec::with_capacity(WINDOW_SLOTS);
         let mut rows = 0;
@@ -154,7 +166,7 @@ impl DisplayProjectionState {
             if terminal || row {
                 slots.push(DisplayProjectionSlot {
                     canonical_index: index,
-                    item: item.clone(),
+                    item: Arc::new(item.clone()),
                     gap_before: GapEnds::default(),
                 });
             }
@@ -169,8 +181,6 @@ impl DisplayProjectionState {
         self.slots = slots;
         self.refresh_gap_ends(canonical);
         self.window_revision = self.window_revision.saturating_add(1);
-        self.rebuild_window_items(context);
-        finalize_display_projection_diffs(&before, &self.display_items, false).0
     }
 
     pub(in crate::timeline) fn window_reaches_live_end(&self, canonical_len: usize) -> bool {
@@ -282,7 +292,6 @@ impl DisplayProjectionState {
         if (backwards && start == 0) || (forwards && end >= canonical.len()) {
             return Vec::new();
         }
-        let before = self.display_items.clone();
         self.canonical_len = canonical.len();
         let mut page = Vec::with_capacity(PAGE_ROWS + 1);
         let mut rows = 0;
@@ -299,7 +308,7 @@ impl DisplayProjectionState {
             if item_occupies_display_row(&canonical[index]) {
                 page.push(DisplayProjectionSlot {
                     canonical_index: index,
-                    item: canonical[index].clone(),
+                    item: Arc::new(canonical[index].clone()),
                     gap_before: GapEnds::default(),
                 });
                 rows += 1;
@@ -313,7 +322,7 @@ impl DisplayProjectionState {
         {
             page.push(DisplayProjectionSlot {
                 canonical_index: index,
-                item: canonical[index].clone(),
+                item: Arc::new(canonical[index].clone()),
                 gap_before: GapEnds::default(),
             });
         }
@@ -334,12 +343,7 @@ impl DisplayProjectionState {
         self.trim_slots(&observation_context, backwards);
         self.refresh_gap_ends(canonical);
         self.window_revision = self.window_revision.wrapping_add(1);
-        self.rebuild_window_items(context);
-        finalize_display_projection_diffs(&before, &self.display_items, false).0
-    }
-
-    fn rebuild_window_items(&mut self, context: &DisplayProjectionContext) {
-        self.display_items = project_display_items(self, context);
+        self.render_display_items(context, false).0
     }
 
     fn trim_slots(&mut self, context: &DisplayProjectionContext, keep_older: bool) {
@@ -363,7 +367,8 @@ impl DisplayProjectionState {
         self.slots.drain(..start);
     }
 
-    pub(in crate::timeline) fn bound_after_batch(
+    /// Bounds the slots; the caller renders them.
+    pub(super) fn bound_slots_after_batch(
         &mut self,
         canonical: &[TimelineItem],
         context: &DisplayProjectionContext,
@@ -375,6 +380,5 @@ impl DisplayProjectionState {
         // Only the edge runs absorbed dropped slots (#1692).
         self.refresh_edge_gap_ends(canonical);
         self.window_revision = self.window_revision.wrapping_add(1);
-        self.rebuild_window_items(context);
     }
 }

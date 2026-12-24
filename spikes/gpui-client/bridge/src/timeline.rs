@@ -1,7 +1,7 @@
 //! Applies Core timeline events to an item list and reports each change as an
 //! operation on a self-measuring virtual list.
 
-use std::{collections::HashMap, ops::Range};
+use std::{borrow::Borrow, collections::HashMap, ops::Range};
 
 use koushi_protocol::{
     PaginationDirection, PaginationState, RequestId, TimelineDiff, TimelineEvent,
@@ -106,9 +106,11 @@ impl TimelineModel {
                 diffs,
                 ..
             } if *key == self.key && self.generation == Some(*generation) => {
-                let old = self.items.clone();
-                self.needs_replay |= !diffs.iter().all(|diff| self.apply_diff(diff));
-                reconcile(&old, &self.items)
+                let mut before = RowsBefore::new(self.items.len());
+                self.needs_replay |= !diffs
+                    .iter()
+                    .all(|diff| apply_diff(&mut self.items, diff, &mut before));
+                reconcile(&before.rows(&self.items), &self.items)
             }
             TimelineEvent::PaginationStateChanged {
                 key,
@@ -230,37 +232,88 @@ impl TimelineModel {
             |item| matches!(&item.id, TimelineItemId::Event { event_id: id } if id == event_id),
         )
     }
+}
 
-    /// False when the diff does not fit the current list.
-    fn apply_diff(&mut self, diff: &TimelineDiff) -> bool {
-        let len = self.items.len();
-        match diff {
-            TimelineDiff::PushFront { item } => self.items.insert(0, item.clone()),
-            TimelineDiff::PushBack { item } => self.items.push(item.clone()),
-            TimelineDiff::Insert { index, item } if *index <= len => {
-                self.items.insert(*index, item.clone());
-            }
-            TimelineDiff::Set { index, item } if *index < len => self.items[*index] = item.clone(),
-            TimelineDiff::Remove { index } if *index < len => {
-                self.items.remove(*index);
-            }
-            TimelineDiff::Insert { .. }
-            | TimelineDiff::Set { .. }
-            | TimelineDiff::Remove { .. } => {
-                return false;
-            }
-            TimelineDiff::Truncate { length } => self.items.truncate(*length),
-            TimelineDiff::Clear => self.items.clear(),
-            TimelineDiff::Reset { items } => self.items.clone_from(items),
+/// The rows as they were before a batch, without copying them (#2701): where
+/// each current row came from, and the rows the batch took out.
+struct RowsBefore {
+    /// Parallel to the current rows; `None` for a row the batch brought.
+    origins: Vec<Option<usize>>,
+    taken: Vec<(usize, TimelineItem)>,
+}
+
+impl RowsBefore {
+    fn new(len: usize) -> Self {
+        Self {
+            origins: (0..len).map(Some).collect(),
+            taken: Vec::new(),
         }
-        true
     }
+
+    fn take(&mut self, origin: Option<usize>, item: TimelineItem) {
+        self.taken.extend(origin.map(|origin| (origin, item)));
+    }
+
+    /// The previous rows in their order. `current` is the list after the batch.
+    fn rows<'a>(&'a self, current: &'a [TimelineItem]) -> Vec<&'a TimelineItem> {
+        let mut rows: Vec<(usize, &TimelineItem)> = self
+            .origins
+            .iter()
+            .zip(current)
+            .filter_map(|(origin, item)| Some(((*origin)?, item)))
+            .chain(self.taken.iter().map(|(origin, item)| (*origin, item)))
+            .collect();
+        rows.sort_unstable_by_key(|(origin, _)| *origin);
+        rows.into_iter().map(|(_, item)| item).collect()
+    }
+}
+
+/// False when the diff does not fit the current list.
+fn apply_diff(items: &mut Vec<TimelineItem>, diff: &TimelineDiff, before: &mut RowsBefore) -> bool {
+    let len = items.len();
+    // Replaces the rows from `start` on.
+    let mut replace_tail = |start: usize, new: &[TimelineItem]| {
+        let origins = before.origins.split_off(start);
+        for (origin, item) in origins.into_iter().zip(items.split_off(start)) {
+            before.take(origin, item);
+        }
+        items.extend_from_slice(new);
+        before.origins.resize(items.len(), None);
+    };
+    match diff {
+        TimelineDiff::PushBack { item } => replace_tail(len, std::slice::from_ref(item)),
+        TimelineDiff::Truncate { length } => replace_tail((*length).min(len), &[]),
+        TimelineDiff::Clear => replace_tail(0, &[]),
+        TimelineDiff::Reset { items } => replace_tail(0, items),
+        TimelineDiff::PushFront { item } => {
+            items.insert(0, item.clone());
+            before.origins.insert(0, None);
+        }
+        TimelineDiff::Insert { index, item } if *index <= len => {
+            items.insert(*index, item.clone());
+            before.origins.insert(*index, None);
+        }
+        TimelineDiff::Set { index, item } if *index < len => {
+            let old = std::mem::replace(&mut items[*index], item.clone());
+            let origin = before.origins[*index].take();
+            before.take(origin, old);
+        }
+        TimelineDiff::Remove { index } if *index < len => {
+            let old = items.remove(*index);
+            let origin = before.origins.remove(*index);
+            before.take(origin, old);
+        }
+        TimelineDiff::Insert { .. } | TimelineDiff::Set { .. } | TimelineDiff::Remove { .. } => {
+            return false;
+        }
+    }
+    true
 }
 
 /// The list operations that turn `old` into `new` while keeping every row that
 /// is in both. Core moves its bounded window by removing and inserting rows that
 /// stay, so replaying its diffs on the list would lose the row being read.
-fn reconcile(old: &[TimelineItem], new: &[TimelineItem]) -> Vec<ListOp> {
+fn reconcile<T: Borrow<TimelineItem>>(old: &[T], new: &[TimelineItem]) -> Vec<ListOp> {
     let positions: HashMap<&TimelineItemId, usize> = new
         .iter()
         .enumerate()
@@ -269,7 +322,7 @@ fn reconcile(old: &[TimelineItem], new: &[TimelineItem]) -> Vec<ListOp> {
     let common: Vec<(usize, usize)> = old
         .iter()
         .enumerate()
-        .filter_map(|(ix, item)| positions.get(&item.id).map(|new_ix| (ix, *new_ix)))
+        .filter_map(|(ix, item)| positions.get(&item.borrow().id).map(|new_ix| (ix, *new_ix)))
         .collect();
     let kept = longest_increasing(&common);
     let mut ops = Vec::new();
@@ -291,7 +344,7 @@ fn reconcile(old: &[TimelineItem], new: &[TimelineItem]) -> Vec<ListOp> {
     }
     ops.extend(
         kept.iter()
-            .filter(|&&(o, n)| old[o] != new[n])
+            .filter(|&&(o, n)| *old[o].borrow() != new[n])
             .map(|&(_, n)| ListOp::Remeasure(n..n + 1)),
     );
     ops
@@ -389,6 +442,38 @@ mod tests {
         let mut model = TimelineModel::new(key);
         model.items = rows(ids);
         model
+    }
+
+    /// The rows before a batch are the old rows, whatever the batch did.
+    #[test]
+    fn the_rows_before_a_batch_are_recovered() {
+        let mut seed = 2701_u64;
+        let mut next = move |bound: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % bound
+        };
+        for _ in 0..2000 {
+            let old = rows(&(0..next(8) as u32).collect::<Vec<_>>());
+            let mut items = old.clone();
+            let mut before = RowsBefore::new(items.len());
+            for id in 0..next(6) as u32 {
+                let item = rows(&[100 + id]).remove(0);
+                let index = next(9);
+                let diff = match next(8) {
+                    0 => TimelineDiff::PushFront { item },
+                    1 => TimelineDiff::PushBack { item },
+                    2 => TimelineDiff::Insert { index, item },
+                    3 | 4 => TimelineDiff::Set { index, item },
+                    5 => TimelineDiff::Remove { index },
+                    6 => TimelineDiff::Truncate { length: index },
+                    _ if index < 4 => TimelineDiff::Clear,
+                    _ => TimelineDiff::Reset { items: vec![item] },
+                };
+                apply_diff(&mut items, &diff, &mut before);
+            }
+            let recovered: Vec<_> = before.rows(&items).into_iter().cloned().collect();
+            assert_eq!(recovered, old);
+        }
     }
 
     fn gaps_event(key: &TimelineKey, generation: u64, at: &[usize]) -> TimelineEvent {

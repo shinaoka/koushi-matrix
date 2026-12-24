@@ -27,7 +27,9 @@ use super::markdown_document::is_markdown_document_media;
 
 struct DisplayProjectionSlot {
     canonical_index: usize,
-    item: TimelineItem,
+    /// Shared, so that rebuilding the membership per batch moves a pointer and
+    /// not the row (#2701).
+    item: Arc<TimelineItem>,
     /// The canonical run between the previous slot (or canonical 0) and this
     /// one.
     gap_before: GapEnds,
@@ -94,13 +96,15 @@ impl DisplayProjectionState {
             .enumerate()
             .map(|(offset, item)| DisplayProjectionSlot {
                 canonical_index: start + offset,
-                item,
+                item: Arc::new(item),
                 gap_before: GapEnds::default(),
             })
             .collect::<Vec<_>>();
-        let display_items = normalize_display_projection_slots(&slots)
+        let mut seen = HashSet::new();
+        let display_items = slots
             .iter()
-            .filter_map(decorate_event_item)
+            .filter(|slot| seen.insert(timeline_item_render_id(&slot.item)))
+            .map(|slot| rows::DisplayRow::event(&slot.item).into_item())
             .collect();
         let mut state = Self {
             slots,
@@ -211,9 +215,7 @@ impl DisplayProjectionState {
     }
 
     pub(super) fn reproject(&mut self, context: &DisplayProjectionContext) -> Vec<TimelineDiff> {
-        let before = self.display_items.clone();
-        self.display_items = project_display_items(self, context);
-        finalize_display_projection_diffs(&before, &self.display_items, false).0
+        self.render_display_items(context, false).0
     }
 
     /// Oldest canonical index the display currently reaches, or `None` when it
@@ -243,7 +245,6 @@ impl DisplayProjectionState {
         canonical: &[TimelineItem],
         context: &DisplayProjectionContext,
     ) -> Vec<TimelineDiff> {
-        let before = self.display_items.clone();
         let range = self.canonical_window_range(canonical.len());
         let cursor = range
             .end
@@ -301,15 +302,14 @@ impl DisplayProjectionState {
             .take(240)
             .map(|canonical_index| DisplayProjectionSlot {
                 canonical_index,
-                item: canonical[canonical_index].clone(),
+                item: Arc::new(canonical[canonical_index].clone()),
                 gap_before: GapEnds::default(),
             })
             .collect();
         self.refresh_gap_ends(canonical);
         self.canonical_len = canonical.len();
         self.window_revision = self.window_revision.saturating_add(1);
-        self.display_items = project_display_items(self, context);
-        finalize_display_projection_diffs(&before, &self.display_items, false).0
+        self.render_display_items(context, false).0
     }
 
     /// #1443: re-materialize `window` of the canonical run in place, keeping
@@ -323,14 +323,12 @@ impl DisplayProjectionState {
         window: std::ops::Range<usize>,
         context: &DisplayProjectionContext,
     ) -> Vec<TimelineDiff> {
-        let before = self.display_items.clone();
         self.window_revision = self.window_revision.saturating_add(1);
         let rebuilt = Self::from_canonical_window(canonical_items, window);
         self.slots = rebuilt.slots;
         self.gap_after = rebuilt.gap_after;
         self.canonical_len = rebuilt.canonical_len;
-        self.display_items = project_display_items(self, context);
-        finalize_display_projection_diffs(&before, &self.display_items, false).0
+        self.render_display_items(context, false).0
     }
 
     pub(super) fn pending_items(&self) -> &[TimelineItem] {
@@ -365,10 +363,8 @@ impl DisplayProjectionState {
         suppressed_transaction_ids: HashSet<String>,
         context: &DisplayProjectionContext,
     ) -> Vec<TimelineDiff> {
-        let before = self.display_items.clone();
         self.set_pending_inputs(pending_items, suppressed_transaction_ids);
-        self.display_items = project_display_items(self, context);
-        finalize_display_projection_diffs(&before, &self.display_items, false).0
+        self.render_display_items(context, false).0
     }
 }
 
@@ -398,17 +394,13 @@ fn flush_pending_canonical_push_fronts(
 /// `Vec<TimelineItem>` still pays its normal Vec costs for prefix/interior
 /// Insert/Remove and scans a Reset payload once; none of those costs is hidden
 /// in the projection counter or repeated as a projection scan per diff.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "cells already live in boxed treap nodes over a window capped at 120 items; boxing Slot would add a second allocation per visible item"
-)]
 enum DisplayMembershipCell {
     /// A trimmed canonical run: a front insertion next to it stays hidden.
     Gap(usize),
     /// A policy-hidden run occupies no display row. It is not a trimmed prefix, so
     /// adjacency looks through it to the nearest `Gap` or `Slot`.
     Suppressed(usize),
-    Slot(TimelineItem),
+    Slot(Arc<TimelineItem>),
 }
 
 impl DisplayMembershipCell {
@@ -651,7 +643,7 @@ impl DisplayMembershipRope {
         let mut cells = Vec::with_capacity(end.saturating_sub(start).saturating_add(2));
         cells.push(DisplayMembershipCell::Gap(start));
         for item in canonical_items[start..end].iter().cloned() {
-            cells.push(DisplayMembershipCell::Slot(item));
+            cells.push(DisplayMembershipCell::Slot(Arc::new(item)));
         }
         cells.push(DisplayMembershipCell::Gap(canonical_items.len() - end));
         Self::from_cells(cells, end - start)
@@ -818,7 +810,7 @@ impl DisplayMembershipRope {
             {
                 self.display_payload_visits = self.display_payload_visits.saturating_add(1);
             }
-            DisplayMembershipCell::Slot(item)
+            DisplayMembershipCell::Slot(Arc::new(item))
         } else {
             DisplayMembershipCell::hidden(&item)
         };
@@ -862,7 +854,7 @@ impl DisplayMembershipRope {
                     self.display_payload_visits = self.display_payload_visits.saturating_add(1);
                 }
                 let valid = timeline_item_render_id(old_item) == expected_render_id;
-                *old_item = item;
+                *old_item = Arc::new(item);
                 valid
             }
         };
@@ -944,11 +936,8 @@ impl DisplayMembershipRope {
         self.root = root;
     }
 
-    fn materialize(
-        mut self,
-        display_state: &mut DisplayProjectionState,
-        context: &DisplayProjectionContext,
-    ) -> (usize, usize) {
+    /// Writes the slots back; the caller renders them.
+    fn materialize(mut self, display_state: &mut DisplayProjectionState) -> (usize, usize) {
         let visible_len = self.visible_len();
         let mut slots = Vec::with_capacity(visible_len);
         let mut canonical_index = 0_usize;
@@ -997,7 +986,6 @@ impl DisplayMembershipRope {
         display_state.gap_after = run_ends(lead, trail, trimmed);
         display_state.slots = slots;
         display_state.canonical_len = canonical_index;
-        display_state.display_items = project_display_items(display_state, context);
         #[cfg(test)]
         {
             (self.display_payload_visits, self.structural_node_visits)
@@ -1099,7 +1087,6 @@ impl DisplayProjectionContext {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct DisplayProjectionBatch {
-    display_after: Vec<TimelineItem>,
     pub(super) display_diffs: Vec<TimelineDiff>,
     used_reset_fallback: bool,
     #[cfg(test)]
@@ -1138,7 +1125,6 @@ fn project_sdk_batch(
     canonical_diffs: &[TimelineDiff],
     context: &DisplayProjectionContext,
 ) -> DisplayProjectionBatch {
-    let display_before = display_state.display_items.clone();
     if context.room_window && !canonical_diffs.is_empty() {
         display_state.window_revision = display_state.window_revision.saturating_add(1);
     }
@@ -1185,11 +1171,11 @@ fn project_sdk_batch(
             TimelineDiff::Set { index, item } => {
                 // Read the pre-batch owner before changing canonical state. A
                 // Set may change render identity (notably Transaction -> Event).
-                let Some(old_item) = canonical_items.get(*index).cloned() else {
+                let Some(old_item) = canonical_items.get(*index) else {
                     translation_ambiguous = true;
                     continue;
                 };
-                let old_render_identity = timeline_item_render_id(&old_item);
+                let old_render_identity = timeline_item_render_id(old_item);
                 canonical_items[*index] = item.clone();
                 if !membership.set(*index, item.clone(), &old_render_identity) {
                     translation_ambiguous = true;
@@ -1197,11 +1183,11 @@ fn project_sdk_batch(
             }
             TimelineDiff::Remove { index } => {
                 // Capture the removed canonical identity before the Vec shifts.
-                let Some(old_item) = canonical_items.get(*index).cloned() else {
+                let Some(old_item) = canonical_items.get(*index) else {
                     translation_ambiguous = true;
                     continue;
                 };
-                let old_render_identity = timeline_item_render_id(&old_item);
+                let old_render_identity = timeline_item_render_id(old_item);
                 if !membership.remove(*index, &old_render_identity) {
                     translation_ambiguous = true;
                 }
@@ -1221,7 +1207,7 @@ fn project_sdk_batch(
             TimelineDiff::Reset { items } => {
                 *canonical_items = items.clone();
                 if context.room_window {
-                    display_state.reset_bounded(canonical_items, context);
+                    display_state.reset_bounded_slots(canonical_items, context);
                     let (rebuilt, ambiguous) = DisplayMembershipRope::from_projection_state(
                         canonical_items.len(),
                         display_state,
@@ -1247,17 +1233,16 @@ fn project_sdk_batch(
     if membership.canonical_len() != canonical_items.len() {
         translation_ambiguous = true;
     }
-    let (display_payload_visits, structural_node_visits) =
-        membership.materialize(display_state, context);
+    let (display_payload_visits, structural_node_visits) = membership.materialize(display_state);
     #[cfg(not(test))]
     let _ = (display_payload_visits, structural_node_visits);
-    display_state.bound_after_batch(canonical_items, context);
-    let display_after = display_state.display_items.clone();
+    display_state.bound_slots_after_batch(canonical_items, context);
+    // The one render of the batch: until here `display_items` is still the
+    // display the published diffs start from.
     let (display_diffs, used_reset_fallback) =
-        finalize_display_projection_diffs(&display_before, &display_after, translation_ambiguous);
+        display_state.render_display_items(context, translation_ambiguous);
 
     DisplayProjectionBatch {
-        display_after,
         display_diffs,
         used_reset_fallback,
         #[cfg(test)]
@@ -1265,15 +1250,6 @@ fn project_sdk_batch(
         #[cfg(test)]
         structural_node_visits,
     }
-}
-
-fn normalize_display_projection_slots(slots: &[DisplayProjectionSlot]) -> Vec<TimelineItem> {
-    let mut seen = HashSet::new();
-    slots
-        .iter()
-        .filter(|slot| seen.insert(timeline_item_render_id(&slot.item)))
-        .map(|slot| slot.item.clone())
-        .collect()
 }
 
 /// #2267: merge `receipts` into a row's reader set, keeping one entry per user
@@ -1342,298 +1318,16 @@ pub(super) fn live_edge_window_start(items: &[TimelineItem], max_items: usize) -
     0
 }
 
-fn project_display_items(
-    state: &DisplayProjectionState,
-    context: &DisplayProjectionContext,
-) -> Vec<TimelineItem> {
-    // #1846: every publish boundary renders through here, so a row's send state
-    // comes from the room's current authority instead of a copied value. The
-    // authority is rebuilt per projection and never stored in a row.
-    let mut items = assemble_display_items(state, context);
-    context.send_states.apply_all(&mut items);
-    apply_own_avatar_fallback(&mut items, context);
-    // #2041: display-only grouping, after every row has its metadata.
-    if context.room_window {
-        group_consecutive_notices(&mut items);
-    }
-    // #2097: annotate `.md` attachments that share an exact filename within one thread.
-    annotate_markdown_document_versions(&mut items);
-    items
-}
-
-/// #2097: compute Rust-owned version chains for Markdown file attachments
-/// sharing an exact (case-sensitive, unstripped) filename in the same thread
-/// (root message included).
-fn annotate_markdown_document_versions(items: &mut [TimelineItem]) {
-    for item in items.iter_mut() {
-        if let Some(media) = item.media.as_mut() {
-            media.document_version = None;
-        }
-    }
-
-    let mut chains: HashMap<(String, String), Vec<(usize, String)>> = HashMap::new();
-    for (index, item) in items.iter().enumerate() {
-        if item.is_redacted || item.is_hidden {
-            continue;
-        }
-        let TimelineItemId::Event { event_id } = &item.id else {
-            continue;
-        };
-        let Some(media) = item.media.as_ref() else {
-            continue;
-        };
-        if !is_markdown_document_media(media) {
-            continue;
-        }
-        let thread_id = item
-            .thread_root
-            .as_deref()
-            .unwrap_or(event_id.as_str())
-            .to_owned();
-        chains
-            .entry((thread_id, media.filename.clone()))
-            .or_default()
-            .push((index, event_id.clone()));
-    }
-
-    for entries in chains.into_values() {
-        if entries.len() < 2 {
-            continue;
-        }
-        for (position, (item_index, _)) in entries.iter().enumerate() {
-            let version = u32::try_from(position + 1).unwrap_or(u32::MAX);
-            let previous_event_id = position.checked_sub(1).map(|prev| entries[prev].1.clone());
-            if let Some(media) = items[*item_index].media.as_mut() {
-                media.document_version = Some(MarkdownDocumentVersion {
-                    version,
-                    previous_event_id,
-                });
-            }
-        }
-    }
-}
-
-/// #2059: give a self-authored row the account avatar when the SDK had none.
-///
-/// The SDK's sender profile for the session user can be unavailable, pending or
-/// without an avatar while the account avatar is known. Only the session user's
-/// own rows take this fallback, and only when nothing else filled the slot, so a
-/// room-specific avatar stays authoritative and another sender never receives it.
-fn apply_own_avatar_fallback(items: &mut [TimelineItem], context: &DisplayProjectionContext) {
-    let Some((own_user_id, own_avatar_mxc_uri)) = context.own_avatar.as_ref() else {
-        return;
-    };
-    for item in items {
-        if item.sender.as_deref() != Some(own_user_id) || item.sender_avatar.is_some() {
-            continue;
-        }
-        item.sender_avatar = Some(AvatarImage {
-            mxc_uri: own_avatar_mxc_uri.to_owned(),
-            thumbnail: AvatarThumbnailState::NotRequested,
-        });
-    }
-}
-
-/// #2041: how far apart two notices may be and still count as one burst.
-///
-/// The single source of the grouping threshold: the tests read it from here
-/// instead of repeating the number.
-pub(super) const NOTICE_GROUP_MAX_GAP_MS: u64 = 5 * 60 * 1_000;
-
-/// #2041: collapse a run of same-kind notices into one display row plus a count.
-///
-/// Only the row metadata changes: every notice keeps its own row here, in the
-/// canonical timeline and in the DTO stream, so search, read state, pins and
-/// reactions still address the individual event. The renderer draws the head
-/// row alone until the group is expanded, and Core is the one that decides
-/// which rows form a group (row visibility and order are Core-owned).
-fn group_consecutive_notices(items: &mut [TimelineItem]) {
-    let mut run: Vec<usize> = Vec::new();
-    for index in 0..items.len() {
-        let continues = run
-            .last()
-            .is_some_and(|previous| notice_continues_group(&items[*previous], &items[index]));
-        if continues {
-            run.push(index);
-            continue;
-        }
-        apply_notice_group(items, &run);
-        run.clear();
-        if notice_can_join_group(&items[index]) {
-            run.push(index);
-        }
-    }
-    apply_notice_group(items, &run);
-}
-
-/// Whether `item` is a notice the grouping rule may hide behind a count.
-///
-/// #2041: a notice whose row carries per-event work stays a row of its own —
-/// an undecryptable message keeps its key-request control, a call or a poll
-/// keeps its own wording, and a malformed or unsupported event keeps its
-/// explanation. Everything else is a state notice, where a burst is noise.
-fn notice_can_join_group(item: &TimelineItem) -> bool {
-    if item.is_hidden || item.sender.is_none() || item.timestamp_ms.is_none() {
-        return false;
-    }
-    if item.message_kind != TimelineMessageKind::Notice {
-        return false;
-    }
-    if !matches!(item.id, TimelineItemId::Event { .. }) {
-        return false;
-    }
-    let Some(notice) = item.notice_i18n.as_ref() else {
-        return false;
-    };
-    !matches!(
-        notice.key,
-        TimelineNoticeI18nKey::UnableToDecrypt
-            | TimelineNoticeI18nKey::Call
-            | TimelineNoticeI18nKey::Poll
-            | TimelineNoticeI18nKey::LiveLocation
-            | TimelineNoticeI18nKey::MalformedEvent
-            | TimelineNoticeI18nKey::UnsupportedMessage
-    )
-}
-
-/// Whether `item` repeats `previous`'s sentence close enough in time.
-///
-/// The grouping key is the structured notice (kind plus its parameters), never
-/// the rendered body, so two different renames never collapse into one line.
-/// A date divider, the read marker or any other row breaks the run before this
-/// check runs, which is what keeps a group inside one day and on one side of the
-/// unread divider. A repair gap is not visible here: the desktop inserts its
-/// placeholder after this projection, so a group can span one.
-fn notice_continues_group(previous: &TimelineItem, item: &TimelineItem) -> bool {
-    if !notice_can_join_group(item) {
-        return false;
-    }
-    if previous.sender != item.sender || previous.notice_i18n != item.notice_i18n {
-        return false;
-    }
-    let (Some(previous_at), Some(at)) = (previous.timestamp_ms, item.timestamp_ms) else {
-        return false;
-    };
-    at >= previous_at && at - previous_at <= NOTICE_GROUP_MAX_GAP_MS
-}
-
-fn apply_notice_group(items: &mut [TimelineItem], run: &[usize]) {
-    if run.len() < 2 {
-        return;
-    }
-    let Some(head_event_id) = timeline_item_event_id(&items[run[0]]) else {
-        return;
-    };
-    let group_id = format!("notice-group:{head_event_id}");
-    let count = run.len() as u32;
-    for (position, index) in run.iter().copied().enumerate() {
-        if let Some(metadata) = items[index].display_metadata.as_mut() {
-            metadata.group_count = count;
-            metadata.group_position = position as u32;
-            metadata.group_id = Some(group_id.clone());
-        }
-    }
-}
-
-fn assemble_display_items(
-    state: &DisplayProjectionState,
-    context: &DisplayProjectionContext,
-) -> Vec<TimelineItem> {
-    let roots: HashMap<_, _> = context
-        .thread_roots
-        .iter()
-        .map(|root| (root.root_event_id.as_str(), root))
-        .collect();
-    let mut rendered_ids = HashSet::new();
-    state
-        .slots
-        .iter()
-        .map(|slot| &slot.item)
-        .chain(&state.pending_items)
-        .filter(|item| {
-            !matches!(&item.id, TimelineItemId::Transaction { transaction_id }
-            if state.suppressed_transaction_ids.contains(transaction_id))
-        })
-        .filter(|item| rendered_ids.insert(timeline_item_render_id(item)))
-        .filter_map(|item| {
-            if context.project_thread_roots
-                && let Some(root) = timeline_item_event_id(item).and_then(|id| roots.get(id))
-            {
-                return Some(root_display_item(root, item));
-            }
-            decorate_event_item(item)
-        })
-        .collect()
-}
-
-fn decorate_event_item(item: &TimelineItem) -> Option<TimelineItem> {
-    let mut item = item.clone();
-    let (content_event_id, row_id) = match &item.id {
-        TimelineItemId::Event { event_id } => (Some(event_id.clone()), event_id.clone()),
-        TimelineItemId::Transaction { transaction_id } => (None, format!("txn:{transaction_id}")),
-        TimelineItemId::Synthetic { synthetic_id } => (None, format!("syn:{synthetic_id}")),
-    };
-    let timestamp = item.timestamp_ms;
-    item.display_metadata = Some(TimelineDisplayMetadata {
-        row_id,
-        kind: TimelineDisplayKind::Event,
-        content_event_id: content_event_id.clone(),
-        activity_event_id: content_event_id,
-        display_timestamp_ms: timestamp,
-        group_count: 1,
-        group_position: 0,
-        group_id: None,
-    });
-    Some(item)
-}
-
-/// Overlay the thread aggregate on its actual canonical root.
-fn root_display_item(root: &ThreadRootDisplayData, content: &TimelineItem) -> TimelineItem {
-    let mut item = content.clone();
-    let summary = item
-        .thread_summary
-        .get_or_insert(koushi_protocol::event::ThreadSummaryDto {
-            latest_preview_formulas: Vec::new(),
-            reply_count: 0,
-            unread_count: 0,
-            latest_event_id: None,
-            latest_sender: None,
-            latest_sender_label: None,
-            latest_body_preview: None,
-            latest_timestamp_ms: None,
-        });
-    summary.reply_count = root.aggregate.reply_count;
-    // #1259: the chip dot comes from the root's stored SDK thread-cache unread, so the
-    // initial window carries it too.
-    summary.unread_count = root.unread;
-    summary.latest_event_id = root.aggregate.latest_event_id.clone();
-    summary.latest_sender = root.aggregate.latest_sender.clone();
-    summary.latest_sender_label = root.aggregate.latest_sender_label.clone();
-    summary.latest_body_preview = root.aggregate.latest_body_preview.clone();
-    summary.latest_preview_formulas = root.aggregate.latest_preview_formulas.clone();
-    summary.latest_timestamp_ms = root.aggregate.latest_timestamp_ms;
-    item.display_metadata = Some(TimelineDisplayMetadata {
-        row_id: root.root_event_id.clone(),
-        kind: TimelineDisplayKind::ThreadRoot,
-        content_event_id: Some(root.root_event_id.clone()),
-        activity_event_id: Some(root.root_event_id.clone()),
-        display_timestamp_ms: content.timestamp_ms,
-        group_count: 1,
-        group_position: 0,
-        group_id: None,
-    });
-    item
-}
-
 /// Diff program produced by the one projection builder. Keeping the wrapper's
 /// field private prevents the validator from silently becoming a generic
-/// arbitrary-diff interpreter: the builder emits only a constant number of
-/// structural groups, so validation is `O(W + D)` rather than `O(W * D)`.
+/// arbitrary-diff interpreter: the builder emits its removals back to front and
+/// then its inserts front to back, and the validator replays each such run in one
+/// pass, so validation is `O(W + D)` rather than `O(W * D)`.
 struct BuiltDisplayProjectionDiffs(Vec<TimelineDiff>);
 
 fn finalize_display_projection_diffs(
     display_before: &[TimelineItem],
-    display_after: &[TimelineItem],
+    display_after: &[&TimelineItem],
     translation_ambiguous: bool,
 ) -> (Vec<TimelineDiff>, bool) {
     let mut display_diffs = build_display_projection_diffs(display_before, display_after);
@@ -1644,7 +1338,7 @@ fn finalize_display_projection_diffs(
     let display_diffs = if used_reset_fallback {
         record_display_projection_reset_fallback();
         vec![TimelineDiff::Reset {
-            items: display_after.to_vec(),
+            items: display_after.iter().copied().cloned().collect(),
         }]
     } else {
         display_diffs
@@ -1657,11 +1351,11 @@ fn finalize_display_projection_diffs(
 
 fn build_display_projection_diffs(
     display_before: &[TimelineItem],
-    display_after: &[TimelineItem],
+    display_after: &[&TimelineItem],
 ) -> Option<BuiltDisplayProjectionDiffs> {
     let unique_after = display_after
         .iter()
-        .map(timeline_item_render_id)
+        .map(|item| timeline_item_render_id(item))
         .collect::<HashSet<_>>();
     if unique_after.len() != display_after.len() {
         return None;
@@ -1679,14 +1373,14 @@ fn build_display_projection_diffs(
     let prefix_len = display_before
         .iter()
         .zip(display_after)
-        .take_while(|(before, after)| before == after)
+        .take_while(|(before, after)| same_row(before, after))
         .count();
     let suffix_len = display_before[prefix_len..]
         .iter()
         .rev()
         .zip(display_after[prefix_len..].iter().rev())
         .take(common_limit.saturating_sub(prefix_len))
-        .take_while(|(before, after)| before == after)
+        .take_while(|(before, after)| same_row(before, after))
         .count();
     let before_middle_end = display_before.len() - suffix_len;
     let after_middle_end = display_after.len() - suffix_len;
@@ -1694,38 +1388,24 @@ fn build_display_projection_diffs(
     let after_middle = &display_after[prefix_len..after_middle_end];
     let mut diffs = Vec::new();
 
-    if before_middle.len() != after_middle.len() {
-        diffs.extend((0..before_middle.len()).map(|_| TimelineDiff::Remove { index: prefix_len }));
-        diffs.extend(
-            after_middle
-                .iter()
-                .cloned()
-                .enumerate()
-                .map(|(offset, item)| TimelineDiff::Insert {
-                    index: prefix_len + offset,
-                    item,
-                }),
-        );
-        return Some(BuiltDisplayProjectionDiffs(diffs));
-    }
-
     let before_ids = before_middle
         .iter()
         .map(timeline_item_render_id)
         .collect::<HashSet<_>>();
-    let positional_sets_are_safe = before_middle
-        .iter()
-        .zip(after_middle)
-        .all(|(before, after)| {
-            timeline_item_render_id(before) == timeline_item_render_id(after)
-                || !before_ids.contains(&timeline_item_render_id(after))
-        });
+    let positional_sets_are_safe = before_middle.len() == after_middle.len()
+        && before_middle
+            .iter()
+            .zip(after_middle)
+            .all(|(before, after)| {
+                timeline_item_render_id(before) == timeline_item_render_id(after)
+                    || !before_ids.contains(&timeline_item_render_id(after))
+            });
     if positional_sets_are_safe {
         for (offset, (before, after)) in before_middle.iter().zip(after_middle).enumerate() {
-            if before != after {
+            if !same_row(before, after) {
                 diffs.push(TimelineDiff::Set {
                     index: prefix_len + offset,
-                    item: after.clone(),
+                    item: (*after).clone(),
                 });
             }
         }
@@ -1733,80 +1413,88 @@ fn build_display_projection_diffs(
     }
 
     // Identity movement cannot use positional Set: the desktop's duplicate
-    // defense would update the existing owner instead of moving it. Retain the
-    // longest contiguous identity run, then remove/insert only around it.
+    // defense would update the existing owner instead of moving it. Keep the
+    // most rows that are still in order, so that distant changes do not copy the
+    // rows between them, and remove/insert only around those.
     let before_index_by_id = before_middle
         .iter()
         .enumerate()
         .map(|(index, item)| (timeline_item_render_id(item), index))
         .collect::<HashMap<_, _>>();
-    let mut best = (0, 0, 0);
-    let mut current = (0, 0, 0);
-    let mut previous_before_index = None;
-    for (after_index, item) in after_middle.iter().enumerate() {
-        let Some(&before_index) = before_index_by_id.get(&timeline_item_render_id(item)) else {
-            previous_before_index = None;
-            current = (0, 0, 0);
-            continue;
-        };
-        if previous_before_index.is_some_and(|previous| previous + 1 == before_index) {
-            current.2 += 1;
-        } else {
-            current = (before_index, after_index, 1);
-        }
-        previous_before_index = Some(before_index);
-        if current.2 > best.2 {
-            best = current;
+    let kept = longest_kept_order(after_middle.iter().map(|item| {
+        before_index_by_id
+            .get(&timeline_item_render_id(item))
+            .copied()
+    }));
+    // Back to front, so that a removal does not shift the ones after it.
+    let mut end = before_middle.len();
+    for start in kept.iter().rev().map(|(before, _)| before + 1).chain([0]) {
+        diffs.extend((start..end).map(|_| TimelineDiff::Remove {
+            index: prefix_len + start,
+        }));
+        end = start.saturating_sub(1);
+    }
+    // Front to back, so that each index is already the final one.
+    let mut kept_rows = kept.iter().peekable();
+    for (offset, item) in after_middle.iter().enumerate() {
+        if kept_rows.next_if(|(_, after)| *after == offset).is_none() {
+            diffs.push(TimelineDiff::Insert {
+                index: prefix_len + offset,
+                item: (*item).clone(),
+            });
         }
     }
-    let (before_keep, after_keep, keep_len) = best;
-    let kept_end = before_keep + keep_len;
-    diffs.extend(
-        (kept_end..before_middle.len()).map(|_| TimelineDiff::Remove {
-            index: prefix_len + kept_end,
-        }),
-    );
-    diffs.extend((0..before_keep).map(|_| TimelineDiff::Remove { index: prefix_len }));
-    diffs.extend(
-        after_middle[..after_keep]
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(offset, item)| TimelineDiff::Insert {
-                index: prefix_len + offset,
-                item,
-            }),
-    );
-    diffs.extend(
-        after_middle[after_keep + keep_len..]
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(offset, item)| TimelineDiff::Insert {
-                index: prefix_len + after_keep + keep_len + offset,
-                item,
-            }),
-    );
-    for offset in 0..keep_len {
-        let before = &before_middle[before_keep + offset];
-        let after = &after_middle[after_keep + offset];
-        if before != after {
+    for (before, after) in kept {
+        if !same_row(&before_middle[before], after_middle[after]) {
             diffs.push(TimelineDiff::Set {
-                index: prefix_len + after_keep + offset,
-                item: after.clone(),
+                index: prefix_len + after,
+                item: after_middle[after].clone(),
             });
         }
     }
     Some(BuiltDisplayProjectionDiffs(diffs))
 }
 
+/// The most rows that can stay where they are, as `(before, after)` indices in
+/// order: the longest increasing subsequence of the previous indices. A new row
+/// has none.
+fn longest_kept_order(before_indices: impl Iterator<Item = Option<usize>>) -> Vec<(usize, usize)> {
+    // `ends[n]` is the row with the lowest previous index that ends an ordered
+    // choice of `n + 1` rows; `previous` links each row to the one before it.
+    let mut ends: Vec<(usize, usize)> = Vec::new();
+    let mut previous = Vec::new();
+    for (after, before) in before_indices.enumerate() {
+        let Some(before) = before else {
+            previous.push(None);
+            continue;
+        };
+        let length = ends.partition_point(|(end, _)| *end < before);
+        previous.push(length.checked_sub(1).map(|shorter| ends[shorter]));
+        match ends.get_mut(length) {
+            Some(end) => *end = (before, after),
+            None => ends.push((before, after)),
+        }
+    }
+    let mut kept = std::iter::successors(ends.last().copied(), |(_, after)| previous[*after])
+        .collect::<Vec<_>>();
+    kept.reverse();
+    kept
+}
+
+/// A row a batch left alone is the same row in memory, so its payload is not
+/// compared again.
+fn same_row(before: &TimelineItem, after: &TimelineItem) -> bool {
+    std::ptr::eq(before, after) || before == after
+}
+
+/// Replays the diffs over borrowed rows: nothing is copied.
 fn validate_display_projection_diffs(
     display_before: &[TimelineItem],
     diffs: &BuiltDisplayProjectionDiffs,
-    expected_after: &[TimelineItem],
+    expected_after: &[&TimelineItem],
 ) -> bool {
     let diffs = &diffs.0;
-    let mut items = display_before.to_vec();
+    let mut items = display_before.iter().collect::<Vec<_>>();
     let mut index_by_id = items
         .iter()
         .enumerate()
@@ -1824,7 +1512,7 @@ fn validate_display_projection_diffs(
                     if index_by_id.contains_key(&item_id) || !prefix_ids.insert(item_id) {
                         return false;
                     }
-                    prefix.push(item.clone());
+                    prefix.push(item);
                 }
                 cursor += prefix.len();
                 prefix.reverse();
@@ -1839,35 +1527,33 @@ fn validate_display_projection_diffs(
                         return false;
                     }
                     index_by_id.insert(item_id, items.len());
-                    items.push(item.clone());
+                    items.push(item);
                     cursor += 1;
                 }
                 if items.len() == start {
                     return false;
                 }
             }
-            TimelineDiff::Insert { index, .. } => {
-                let start = *index;
-                if start > items.len() {
-                    return false;
-                }
-                let mut inserted = Vec::new();
+            TimelineDiff::Insert { .. } => {
+                // One pass over a run of ascending inserts.
+                let mut rest = std::mem::take(&mut items).into_iter();
                 let mut inserted_ids = HashSet::new();
                 while let Some(TimelineDiff::Insert { index, item }) = diffs.get(cursor) {
-                    if *index != start + inserted.len() {
+                    let Some(kept) = index.checked_sub(items.len()) else {
                         break;
-                    }
+                    };
+                    items.extend(rest.by_ref().take(kept));
                     let item_id = timeline_item_render_id(item);
-                    if index_by_id.contains_key(&item_id) || !inserted_ids.insert(item_id) {
+                    if items.len() != *index
+                        || index_by_id.contains_key(&item_id)
+                        || !inserted_ids.insert(item_id)
+                    {
                         return false;
                     }
-                    inserted.push(item.clone());
+                    items.push(item);
                     cursor += 1;
                 }
-                if inserted.is_empty() {
-                    return false;
-                }
-                items.splice(start..start, inserted);
+                items.extend(rest);
                 rebuild_display_projection_index(&items, &mut index_by_id);
             }
             TimelineDiff::Set { index, item } => {
@@ -1880,28 +1566,31 @@ fn validate_display_projection_diffs(
                     .copied()
                     .filter(|existing_index| *existing_index != *index)
                     .unwrap_or(*index);
-                let old_id = timeline_item_render_id(&items[target_index]);
-                items[target_index] = item.clone();
+                let old_id = timeline_item_render_id(items[target_index]);
+                items[target_index] = item;
                 if index_by_id.get(&old_id) == Some(&target_index) {
                     index_by_id.remove(&old_id);
                 }
                 index_by_id.insert(item_id, target_index);
                 cursor += 1;
             }
-            TimelineDiff::Remove { index } => {
-                let start = *index;
-                let mut count = 0;
-                while matches!(
-                    diffs.get(cursor + count),
-                    Some(TimelineDiff::Remove { index }) if *index == start
-                ) {
-                    count += 1;
+            TimelineDiff::Remove { .. } => {
+                // One pass over a run of descending removals: `behind` holds
+                // the rows after the last removed one, nearest last.
+                let mut behind = Vec::new();
+                while let Some(TimelineDiff::Remove { index }) = diffs.get(cursor) {
+                    if *index > items.len() && !behind.is_empty() {
+                        break;
+                    }
+                    if *index < items.len() {
+                        behind.extend(items.drain(*index..).rev());
+                    }
+                    if *index != items.len() || behind.pop().is_none() {
+                        return false;
+                    }
+                    cursor += 1;
                 }
-                if start >= items.len() || count > items.len() - start {
-                    return false;
-                }
-                items.drain(start..start + count);
-                cursor += count;
+                items.extend(behind.into_iter().rev());
                 rebuild_display_projection_index(&items, &mut index_by_id);
             }
             TimelineDiff::Truncate { length } => {
@@ -1922,18 +1611,21 @@ fn validate_display_projection_diffs(
                 items = reset_items
                     .iter()
                     .filter(|item| seen.insert(timeline_item_render_id(item)))
-                    .cloned()
                     .collect();
                 cursor += 1;
                 rebuild_display_projection_index(&items, &mut index_by_id);
             }
         }
     }
-    items == expected_after
+    items.len() == expected_after.len()
+        && items
+            .iter()
+            .zip(expected_after)
+            .all(|(item, expected)| same_row(item, expected))
 }
 
 fn rebuild_display_projection_index(
-    items: &[TimelineItem],
+    items: &[&TimelineItem],
     index_by_id: &mut HashMap<String, usize>,
 ) {
     index_by_id.clear();
@@ -1960,9 +1652,9 @@ fn record_display_projection_reset_fallback() {
     );
 }
 
-/// Applies an SDK/Core diff batch to a canonical item copy. Production uses
-/// this before summary overlay to retain the raw affected-root evidence; tests
-/// also use it as the compact desktop-model oracle.
+/// Applies an SDK/Core diff batch to an item list: the compact desktop-model
+/// oracle of the tests.
+#[cfg(test)]
 pub(super) fn apply_timeline_diffs_to_items(items: &mut Vec<TimelineItem>, diffs: &[TimelineDiff]) {
     for diff in diffs {
         match diff {
@@ -2040,7 +1732,6 @@ pub(super) fn apply_non_sdk_item_set_diffs_to_display_items(
     diffs: &[TimelineDiff],
     context: &DisplayProjectionContext,
 ) -> Vec<TimelineDiff> {
-    let display_before = display_projection.display_items.clone();
     for diff in diffs {
         let TimelineDiff::Set { index, item } = diff else {
             continue;
@@ -2050,12 +1741,10 @@ pub(super) fn apply_non_sdk_item_set_diffs_to_display_items(
             .iter_mut()
             .find(|slot| slot.canonical_index == *index)
         {
-            existing.item = item.clone();
+            existing.item = Arc::new(item.clone());
         }
     }
-    display_projection.display_items = project_display_items(display_projection, context);
-    let display_after = display_projection.display_items.clone();
-    finalize_display_projection_diffs(&display_before, &display_after, false).0
+    display_projection.render_display_items(context, false).0
 }
 
 #[cfg(test)]
@@ -2112,6 +1801,10 @@ fn timeline_item_render_id(item: &TimelineItem) -> String {
     }
 }
 
+mod rows;
+#[cfg(test)]
+pub(super) use rows::NOTICE_GROUP_MAX_GAP_MS;
+
 #[cfg(test)]
 mod issue_1110_tests;
 #[cfg(test)]
@@ -2163,3 +1856,6 @@ mod thread_root_live_item_tests;
 #[cfg(test)]
 #[path = "display_projection/markdown_version_tests.rs"]
 mod markdown_version_tests;
+
+#[cfg(test)]
+mod thread_copy_tests;
