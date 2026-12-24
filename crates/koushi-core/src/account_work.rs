@@ -315,7 +315,7 @@ struct ActiveWork {
     repair_settlement: Option<watch::Sender<bool>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct WaitingWork {
     id: u64,
     kind: AccountWorkKind,
@@ -1230,13 +1230,7 @@ impl WaitingSlot {
     fn enter(inner: Arc<SchedulerInner>, work: WaitingWork) -> Self {
         {
             let mut state = lock_state(&inner);
-            state.waiting.push(WaitingWork {
-                id: work.id,
-                kind: work.kind,
-                account_tab_id: work.account_tab_id.clone(),
-                seq: work.seq,
-                manual: false,
-            });
+            state.waiting.push(work.clone());
             state.preempt_locked();
         }
         inner.notify.notify_waiters();
