@@ -71,6 +71,16 @@ pub(super) const MEDIA_DOWNLOAD_STAGING_STALE_AFTER: Duration = Duration::from_s
 
 const STAGING_SUFFIX: &str = ".part";
 
+/// Suffix of the record kept beside an entry whose original fetch is confirmed
+/// (#2674). It is not a budget entry: it lives and goes with its entry.
+const CONFIRMATION_SUFFIX: &str = ".confirmed";
+
+pub(super) fn confirmation_path(entry: &Path) -> PathBuf {
+    let mut path = entry.as_os_str().to_owned();
+    path.push(CONFIRMATION_SUFFIX);
+    PathBuf::from(path)
+}
+
 /// Serialises budget enforcement so concurrent downloads cannot each evict
 /// against a stale scan of the directory.
 static EVICTION_LOCK: Mutex<()> = Mutex::new(());
@@ -1283,6 +1293,10 @@ fn evict_managed_media_download_cache_at(
             continue;
         }
         let removed = std::fs::remove_file(&entry.path);
+        if removed.is_ok() {
+            // Best effort: a leftover record only matches the bytes it names.
+            let _ = std::fs::remove_file(confirmation_path(&entry.path));
+        }
         drop(pinned);
         match removed {
             Ok(()) => {
@@ -1327,7 +1341,12 @@ fn scan_cache_entries(root: &Path) -> io::Result<(Vec<CacheEntry>, Vec<CacheEntr
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            if !metadata.is_file() {
+            if !metadata.is_file()
+                || file
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(CONFIRMATION_SUFFIX)
+            {
                 continue;
             }
             let entry = CacheEntry {

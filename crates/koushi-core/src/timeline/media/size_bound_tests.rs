@@ -1075,3 +1075,137 @@ async fn reply_quote_oversized_cached_original_falls_back_to_bounded_thumbnail_f
         "quote thumbnail byte_count ({byte_count}) must match the bounded thumbnail response"
     );
 }
+
+fn synthetic_png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("encode synthetic png");
+    bytes.into_inner()
+}
+
+async fn download_selection(
+    session: &Arc<MatrixClientSession>,
+    data_dir: &Path,
+    entry: &PrivateMediaEntry,
+    selection: &MediaDownloadSelection,
+) -> std::path::PathBuf {
+    let request = media_request_for_download(entry, selection).expect("request");
+    let outcome = TimelineActor::download_media_for(
+        Arc::clone(session),
+        Some(data_dir.to_path_buf()),
+        "!room:example.invalid".to_owned(),
+        "$image:example.invalid".to_owned(),
+        entry.clone(),
+        selection,
+        request,
+    )
+    .await;
+    match outcome {
+        MediaDownloadOutcome::Ready(ready) => ready.path,
+        MediaDownloadOutcome::Failed(kind) => panic!("download failed: {kind:?}"),
+    }
+}
+
+/// #2674: a pre-#1771 build could leave a thumbnail at the original's path. It
+/// must not answer a `File` request, and the two selections keep separate files.
+#[tokio::test]
+async fn a_thumbnail_left_at_the_original_path_is_fetched_again() {
+    let original = synthetic_png(64, 48);
+    let stale = synthetic_png(16, 12);
+    let server = LocalMediaServer::start(ServerBehavior::ExactBytes(original.clone())).await;
+    let session = local_session(&server.base_url).await;
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let mut entry = plain_media_entry("mxc://example.invalid/image", original.len() as u64);
+    entry.mimetype = Some("image/png".to_owned());
+    entry.width = Some(64);
+    entry.height = Some(48);
+    let file = MediaDownloadSelection::File;
+    let thumbnail = MediaDownloadSelection::Thumbnail {
+        width: 800,
+        height: 800,
+    };
+    let (_, original_path) = super::managed_media_download_entry(
+        data_dir.path(),
+        &super::sanitize_matrix_id_for_path("!room:example.invalid"),
+        &super::sanitize_matrix_id_for_path("$image:example.invalid"),
+        &file,
+    )
+    .expect("original entry");
+    std::fs::create_dir_all(original_path.parent().expect("room dir")).expect("room dir");
+    std::fs::write(&original_path, &stale).expect("plant stale thumbnail");
+
+    let thumbnail_path = download_selection(&session, data_dir.path(), &entry, &thumbnail).await;
+    assert_ne!(thumbnail_path, original_path);
+    assert_eq!(server.media_requests(), 1);
+
+    let served = download_selection(&session, data_dir.path(), &entry, &file).await;
+    assert_eq!(served, original_path);
+    assert_eq!(std::fs::read(&served).expect("original"), original);
+    assert_eq!(server.media_requests(), 2);
+
+    // The fresh original is a cache hit, and the thumbnail keeps its own file.
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    assert_eq!(server.media_requests(), 2);
+    assert!(thumbnail_path.is_file());
+}
+
+/// #2674: one wrong sender-declared value alone never discards a cached file.
+#[tokio::test]
+async fn a_cached_original_survives_one_wrong_declared_value() {
+    let cached = synthetic_png(64, 48);
+    let server = LocalMediaServer::start(ServerBehavior::ExactBytes(cached.clone())).await;
+    let session = local_session(&server.base_url).await;
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let file = MediaDownloadSelection::File;
+    let mut entry = plain_media_entry("mxc://example.invalid/image", cached.len() as u64);
+    // First fetch fills the cache; the declared dimensions are too large.
+    entry.width = Some(640);
+    entry.height = Some(480);
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    // The declared size is wrong and the dimensions are swapped (EXIF rotation).
+    entry.size += 1;
+    entry.width = Some(48);
+    entry.height = Some(64);
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    assert_eq!(server.media_requests(), 1);
+}
+
+/// #2674: a real original whose event overstates its dimensions and size is
+/// fetched once more, then stays a hit without the server.
+#[tokio::test]
+async fn a_refetched_original_with_wrong_metadata_hits_offline() {
+    let original = synthetic_png(64, 48);
+    let server = LocalMediaServer::start(ServerBehavior::ExactBytes(original.clone())).await;
+    let session = local_session(&server.base_url).await;
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let file = MediaDownloadSelection::File;
+    let mut entry = plain_media_entry("mxc://example.invalid/image", original.len() as u64 + 1);
+    entry.width = Some(640);
+    entry.height = Some(480);
+    let path = download_selection(&session, data_dir.path(), &entry, &file).await;
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    assert_eq!(server.media_requests(), 1);
+
+    // Other bytes at the path are not vouched for by the earlier fetch.
+    std::fs::write(&path, synthetic_png(16, 12)).expect("replace with a thumbnail");
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    assert_eq!(server.media_requests(), 2);
+
+    server.task.abort();
+    download_selection(&session, data_dir.path(), &entry, &file).await;
+    assert_eq!(std::fs::read(&path).expect("original"), original);
+}
+
+#[tokio::test]
+async fn the_thumbnail_probe_read_is_bounded() {
+    const CAP: u64 = 8;
+    let exact = std::io::Cursor::new([0_u8; 8]);
+    assert_eq!(super::read_at_most_from(exact, CAP).await, Some(vec![0; 8]));
+
+    // Leave bytes beyond the sentinel so a read to EOF advances too far.
+    let mut oversized = std::io::Cursor::new([0_u8; 16]);
+    assert_eq!(super::read_at_most_from(&mut oversized, CAP).await, None);
+    assert_eq!(oversized.position(), CAP + 1);
+}

@@ -14,6 +14,8 @@ use koushi_state::{
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk_ui::timeline::TimelineItem as SdkTimelineItem;
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
 
 use crate::executor;
 use crate::media_download::{
@@ -268,11 +270,75 @@ pub(super) const REPLY_QUOTE_PREVIEW_SELECTION: MediaDownloadSelection =
 /// just the header. Renderable images must carry their type for the platform
 /// protocol that serves them (#1619).
 async fn sniff_image_mime(path: &Path) -> Option<String> {
-    use tokio::io::AsyncReadExt;
     let mut file = tokio::fs::File::open(path).await.ok()?;
     let mut header = [0u8; MEDIA_DOWNLOAD_MIME_SNIFF_BYTES];
     let read = file.read(&mut header).await.ok()?;
     koushi_media::image_kind(&header[..read]).map(|kind| kind.mime_type.to_owned())
+}
+
+/// The bytes of the file at an original's path, when they look like a thumbnail
+/// (#2674). Both the byte count and the pixel size must contradict the event:
+/// event metadata is sender-declared, so one wrong value alone never discards a
+/// real original. An event that declares neither keeps its hit.
+async fn thumbnail_shaped_bytes(entry: &PrivateMediaEntry, path: &Path) -> Option<Vec<u8>> {
+    let (width, height) = (entry.width?, entry.height?);
+    if entry.size == 0 {
+        return None;
+    }
+    // Thumbnails are bounded, so a larger file is never one.
+    let bytes = read_at_most(path, MEDIA_DOWNLOAD_THUMBNAIL_MAX_BYTES).await?;
+    if bytes.len() as u64 == entry.size {
+        return None;
+    }
+    let (stored_width, stored_height) = koushi_media::probe_image_dimensions(&bytes)?;
+    let (stored_width, stored_height) = (u64::from(stored_width), u64::from(stored_height));
+    // Long and short edges, because EXIF rotation can swap the declared pair.
+    (stored_width.max(stored_height) < width.max(height)
+        && stored_width.min(stored_height) < width.min(height))
+    .then_some(bytes)
+}
+
+/// The whole file, or `None` when it holds more than `cap` bytes. The bound is
+/// on the read itself, so a file replaced meanwhile cannot widen it.
+async fn read_at_most(path: &Path, cap: u64) -> Option<Vec<u8>> {
+    let file = tokio::fs::File::open(path).await.ok()?;
+    read_at_most_from(file, cap).await
+}
+
+async fn read_at_most_from(reader: impl tokio::io::AsyncRead + Unpin, cap: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    (bytes.len() as u64 <= cap).then_some(bytes)
+}
+
+/// Whether the file at an original's path is a thumbnail a pre-#1771 build
+/// wrote there (#2674): it looks like one and no original fetch produced it.
+async fn is_thumbnail_left_at_original_path(entry: &PrivateMediaEntry, path: &Path) -> bool {
+    let Some(bytes) = thumbnail_shaped_bytes(entry, path).await else {
+        return false;
+    };
+    tokio::fs::read(media_cache_budget::confirmation_path(path))
+        .await
+        .map_or(true, |recorded| {
+            recorded != Sha256::digest(&bytes).as_slice()
+        })
+}
+
+/// After an original fetch: when the fetched bytes still look like a thumbnail,
+/// the event's metadata is what is wrong. Record their hash so the next request
+/// hits, offline too. The hash ties the record to these bytes, so it never
+/// vouches for a file that replaced them.
+async fn record_fetched_original(entry: &PrivateMediaEntry, path: &Path) {
+    let confirmation = media_cache_budget::confirmation_path(path);
+    // A failed write or removal costs one more fetch, never a wrong file.
+    let _ = match thumbnail_shaped_bytes(entry, path).await {
+        Some(bytes) => tokio::fs::write(confirmation, Sha256::digest(&bytes).as_slice()).await,
+        None => tokio::fs::remove_file(confirmation).await,
+    };
 }
 
 fn media_download_selection_token(selection: &MediaDownloadSelection) -> &'static str {
@@ -710,6 +776,7 @@ async fn remove_reply_quote_cached_media(data_dir: &Path, room_id: &str, quoted_
         if let Some((_, path)) =
             managed_media_download_entry(data_dir, &room_hash, &event_hash, &selection)
         {
+            let _ = tokio::fs::remove_file(media_cache_budget::confirmation_path(&path)).await;
             let _ = tokio::fs::remove_file(path).await;
         }
     }
@@ -941,11 +1008,13 @@ impl TimelineActor {
         let pin = media_cache_budget::MediaCachePin::acquire(&path);
         // A hit means this selection was requested before, so a thumbnail no
         // longer answers a `File` request (#1770). The `File` name is unchanged,
-        // so existing caches keep hitting — including one a pre-fix thumbnail
-        // already overwrote, which keeps serving that JPEG until it is cleared.
+        // so existing caches keep hitting — except an entry a pre-#1771 build
+        // filled with a thumbnail, which is fetched again (#2674).
         if let Ok(metadata) = tokio::fs::metadata(&path).await
             && metadata.is_file()
             && metadata.len() > 0
+            && !(matches!(selection, MediaDownloadSelection::File)
+                && is_thumbnail_left_at_original_path(&entry, &path).await)
         {
             let byte_count = metadata.len();
             if byte_count > max_bytes {
@@ -1065,6 +1134,9 @@ impl TimelineActor {
                 Some(&path),
             );
             return MediaDownloadOutcome::Failed(TimelineFailureKind::Sdk);
+        }
+        if matches!(selection, MediaDownloadSelection::File) {
+            record_fetched_original(&entry, &path).await;
         }
 
         trace_media_download_worker("completed", &request, Some(byte_count), None, None);
