@@ -451,3 +451,168 @@ fn a_message_keeps_its_height_when_it_is_sent_read_or_reacted_to(cx: &mut TestAp
     );
     assert_eq!(height(cx, "h-compact-sending", true, going(), false), plain);
 }
+
+const BARE_URL: &str = "https://example.invalid/docs/123";
+
+#[gpui_kit::test]
+fn a_bare_https_url_in_a_thread_reply_opens_only_the_url(cx: &mut TestAppContext) {
+    let text = format!("{BARE_URL} See details");
+    let reply = message(
+        2,
+        serde_json::json!({
+            "thread_root": event_id(1),
+            "body": text,
+            "link_ranges": [{ "start_utf16": 0, "end_utf16": BARE_URL.len(), "url": BARE_URL }],
+        }),
+    );
+    let (_room, vcx) = open(cx, "bare-url-thread-reply", vec![reply]);
+    assert!(vcx.debug_bounds("row-thread").is_some());
+    let body = bounds(vcx, "row-body");
+
+    // Clicking the trailing prose after the URL must not open a link.
+    vcx.simulate_click(
+        gpui_kit::point(body.origin.x + px(360.), body.center().y),
+        Default::default(),
+    );
+    assert_eq!(
+        vcx.opened_url(),
+        None,
+        "prose after URL should not be linked"
+    );
+
+    // Clicking the URL itself opens exactly the URL without the following prose.
+    vcx.simulate_click(
+        gpui_kit::point(body.origin.x + px(16.), body.center().y),
+        Default::default(),
+    );
+    assert_eq!(vcx.opened_url().as_deref(), Some(BARE_URL));
+}
+
+#[gpui_kit::test]
+fn a_bare_https_url_below_a_formatted_blockquote_opens_only_the_url(cx: &mut TestAppContext) {
+    let text = format!("{BARE_URL} See details");
+    let quoted = message(
+        1,
+        serde_json::json!({
+            "body": format!("> Quoted text\n\n{text}"),
+            "formatted": {
+                "html": format!("<blockquote><p>Quoted text</p></blockquote>\n<p>{text}</p>"),
+                "plain_text": format!("Quoted text\n{text}"),
+                "code_blocks": [],
+            },
+        }),
+    );
+    let (_room, vcx) = open(cx, "bare-url-blockquote", vec![quoted]);
+    let body = bounds(vcx, "row-body");
+
+    // Clicking inside the blockquote must not open a URL.
+    vcx.simulate_click(
+        gpui_kit::point(body.origin.x + px(16.), body.origin.y + px(10.)),
+        Default::default(),
+    );
+    assert_eq!(
+        vcx.opened_url(),
+        None,
+        "blockquote text should not open a URL"
+    );
+
+    // Clicking the trailing prose on the paragraph line must not open a URL.
+    let line_y = body.origin.y + body.size.height - px(8.);
+    vcx.simulate_click(
+        gpui_kit::point(body.origin.x + px(360.), line_y),
+        Default::default(),
+    );
+    assert_eq!(
+        vcx.opened_url(),
+        None,
+        "prose after URL should not be linked"
+    );
+
+    // Clicking the bare URL below the blockquote opens exactly the URL.
+    vcx.simulate_click(
+        gpui_kit::point(body.origin.x + px(16.), line_y),
+        Default::default(),
+    );
+    assert_eq!(vcx.opened_url().as_deref(), Some(BARE_URL));
+}
+
+#[gpui_kit::test]
+fn an_existing_anchor_and_a_bare_https_url_below_a_blockquote_both_open_their_targets(
+    cx: &mut TestAppContext,
+) {
+    let existing_url = "https://example.invalid/target";
+    let quoted = message(
+        1,
+        serde_json::json!({
+            "body": format!("> Quoted text\n\nExisting\n{BARE_URL} See details"),
+            "formatted": {
+                "html": format!(
+                    "<blockquote><p>Quoted text</p></blockquote>\n<p><a href=\"{existing_url}\">Existing</a></p>\n<p>{BARE_URL} See details</p>"
+                ),
+                "plain_text": format!("Quoted text\nExisting\n{BARE_URL} See details"),
+                "code_blocks": [],
+            },
+        }),
+    );
+    let (_room, vcx) = open(cx, "bare-url-existing-anchor", vec![quoted]);
+    let body = bounds(vcx, "row-body");
+
+    // Existing anchor in the middle paragraph opens its explicit href.
+    vcx.simulate_click(
+        gpui_kit::point(body.origin.x + px(16.), body.center().y),
+        Default::default(),
+    );
+    assert_eq!(vcx.opened_url().as_deref(), Some(existing_url));
+
+    // Bare URL in the following paragraph opens exactly the bare URL.
+    let last_line_y = body.origin.y + body.size.height - px(8.);
+    vcx.simulate_click(
+        gpui_kit::point(body.origin.x + px(16.), last_line_y),
+        Default::default(),
+    );
+    assert_eq!(vcx.opened_url().as_deref(), Some(BARE_URL));
+}
+
+#[gpui_kit::test]
+fn a_bare_https_url_in_inline_code_does_not_open(cx: &mut TestAppContext) {
+    let msg = message(
+        1,
+        serde_json::json!({
+            "body": BARE_URL,
+            "formatted": {
+                "html": format!("<p><code>{BARE_URL}</code></p>"),
+                "plain_text": BARE_URL,
+                "code_blocks": [],
+            },
+        }),
+    );
+    let (_room, vcx) = open(cx, "bare-url-inline-code", vec![msg]);
+    let body = bounds(vcx, "row-body");
+    vcx.simulate_click(
+        gpui_kit::point(body.origin.x + px(16.), body.center().y),
+        Default::default(),
+    );
+    assert_eq!(vcx.opened_url(), None, "inline code URL must not open");
+}
+
+#[gpui_kit::test]
+fn a_disallowed_scheme_anchor_in_formatted_body_does_not_open(cx: &mut TestAppContext) {
+    let msg = message(
+        1,
+        serde_json::json!({
+            "body": "click",
+            "formatted": {
+                "html": "<p><a href=\"javascript:alert(1)\">click</a></p>",
+                "plain_text": "click",
+                "code_blocks": [],
+            },
+        }),
+    );
+    let (_room, vcx) = open(cx, "disallowed-scheme", vec![msg]);
+    let body = bounds(vcx, "row-body");
+    vcx.simulate_click(
+        gpui_kit::point(body.origin.x + px(10.), body.center().y),
+        Default::default(),
+    );
+    assert_eq!(vcx.opened_url(), None, "javascript: link must not open");
+}
