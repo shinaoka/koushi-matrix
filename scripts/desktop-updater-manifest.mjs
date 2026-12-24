@@ -33,7 +33,7 @@ if (!entries.length) fail("missing --target");
 const platforms = {};
 for (const entry of entries) {
   const target = entry.target;
-  if (!["darwin-aarch64", "windows-x86_64"].includes(target) || Object.hasOwn(platforms, target)) {
+  if (!["darwin-aarch64", "windows-x86_64", "linux-x86_64"].includes(target) || Object.hasOwn(platforms, target)) {
     fail(`invalid or duplicate target: ${target}`);
   }
   const url = entry["--url"];

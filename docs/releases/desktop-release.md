@@ -293,10 +293,12 @@ this purpose when its SemVer prerelease field is non-empty, such as
 `0.10.0-alpha.1`, `0.10.0-beta.1`, or `0.10.0-rc.1`. Build metadata alone,
 such as `0.10.0+nightly.1`, does not make a release a beta.
 
-## Native client: Mac beta
+## Native client: macOS and Linux beta
+
+<a id="native-client-mac-beta"></a>
 
 The GPUI client that replaces the Tauri client (#2566) is released by hand, as a
-pre-release for Macs with Apple silicon, from
+pre-release for Apple silicon Macs and Linux x64, from
 [`release-native.yml`](../../.github/workflows/release-native.yml).
 
 Before the first one, a stable release of the Tauri client must be out that
@@ -310,7 +312,8 @@ Windows, and then miss stable releases as well.
    checks that. Raise it in a PR for every release.
 2. Update [`native-beta.md`](native-beta.md), the text of the release.
 3. After the merge, start the workflow from `main` and approve the
-   `release-macos` environment:
+   `release-macos` and `release-windows` environments (the latter supplies the
+   same updater key to the Linux job; it does not build a Windows beta):
 
    ```bash
    gh workflow run release-native.yml --ref main
@@ -321,6 +324,9 @@ with `Koushi-macos-arm64.dmg` and the updater archive, and then puts
 `latest-beta.json` on the `latest-beta` Release. From then on every Mac that
 includes pre-releases is offered the native client. A later release of the Tauri
 client leaves that feed alone; its clients still read `latest.json`.
+
+Publication also requires the Ubuntu 22.04 Linux x64 AppImage and deb. The feed
+lists the signed AppImage at the same version; Linux users install it by hand.
 
 `spikes/gpui-client/scripts/release-macos.sh --dry-run` rehearses the packaging
 with a throwaway updater key and without Apple. Do not open its result on a

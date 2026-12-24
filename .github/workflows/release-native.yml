@@ -1,9 +1,5 @@
 name: Release native client
 
-# The GPUI client that replaces the Tauri client (#2566): pre-releases for Macs
-# with Apple silicon. Only by hand, and only from main; the signing keys are in
-# the environment `release-macos`, which a maintainer has to approve. The
-# procedure is in docs/releases/desktop-release.md.
 on:
   workflow_dispatch:
 
@@ -145,9 +141,68 @@ jobs:
             "$RUNNER_TEMP/koushi-developer-id.p12" \
             "$RUNNER_TEMP/koushi-notarization-key.p8"
 
+  build-linux:
+    name: Linux x64 AppImage and deb
+    needs: prepare
+    environment: release-windows
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: "8"
+      RUST_TEST_THREADS: "4"
+      KOUSHI_UPDATER_PUBLIC_KEY: ${{ vars.KOUSHI_UPDATER_PUBLIC_KEY }}
+      KOUSHI_UPDATER_PUBLIC_KEY_SHA256: ${{ vars.KOUSHI_UPDATER_PUBLIC_KEY_SHA256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Submodule sync guard
+        run: node scripts/check-sdk-submodule.mjs
+      - name: Preflight shared updater public key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/desktop-release-preflight.mjs --windows-updater
+      - name: Install build and packaging tools
+        run: |
+          scripts/ci-apt-install.sh libasound2-dev libdbus-1-dev libfontconfig-dev \
+            libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
+            libzstd-dev pkg-config desktop-file-utils dpkg-dev fakeroot squashfs-tools minisign
+          npm --prefix apps/desktop ci
+      - name: Build the client
+        working-directory: spikes/gpui-client
+        run: cargo build --release --locked -p koushi-gpui-client --features official
+      - name: Build the programs for assistants
+        run: cargo build --release --locked -p koushi-mcp --bins
+      - name: Package and verify Linux archives
+        run: |
+          curl -fsSL --retry 3 -o runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          spikes/gpui-client/scripts/release-linux.sh target/release runtime-x86_64 release-assets
+      - name: Sign and verify AppImage updater payload
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          image="$PWD/release-assets/Koushi-linux-x64.AppImage"
+          npm --prefix apps/desktop exec -- tauri signer sign "$image" >/dev/null
+          printf '%s' "$KOUSHI_UPDATER_PUBLIC_KEY" | base64 --decode > "$RUNNER_TEMP/linux-updater.pub"
+          base64 --decode "$image.sig" > "$RUNNER_TEMP/linux-updater.sig"
+          minisign -Vm "$image" -p "$RUNNER_TEMP/linux-updater.pub" -x "$RUNNER_TEMP/linux-updater.sig"
+      - name: Upload verified release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-linux-x64
+          path: |
+            release-assets/Koushi-linux-x64.AppImage*
+            release-assets/Koushi-linux-x64.deb*
+          if-no-files-found: error
+          retention-days: 14
+
   publish-release:
     name: Publish GitHub pre-release
-    needs: [prepare, build-macos]
+    needs: [prepare, build-macos, build-linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -162,6 +217,10 @@ jobs:
         with:
           name: release-macos-arm64
           path: release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-linux-x64
+          path: release-assets
       - name: Verify downloaded checksums
         run: cd release-assets && sha256sum --check ./*.sha256
 
@@ -173,6 +232,9 @@ jobs:
           --target darwin-aarch64
           --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/Koushi-macos-arm64.app.tar.gz"
           --signature-file release-assets/Koushi-macos-arm64.app.tar.gz.sig
+          --target linux-x86_64
+          --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/Koushi-linux-x64.AppImage"
+          --signature-file release-assets/Koushi-linux-x64.AppImage.sig
           --output latest-beta.json
 
       - name: Create or resume hidden draft
