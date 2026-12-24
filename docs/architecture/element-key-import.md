@@ -3,11 +3,10 @@
 Status: implemented for #1871 — the engine and IPC, plus the React surface, copy
 and browser tests of the **Migrate to Koushi** surface in Account Settings →
 Encryption, mounted again next to **Set up secure backup** on a first sign-in.
-The six real-Element macOS observations listed on `#1879` are not covered by
-that work. Under the owner decision of `#1879`, completing all six observations
-is the condition for starting Phase B (the migration wizard): Phase B must not be
-started until all six observations are done. `#1879` stays open as that
-prerequisite.
+The existing Account Settings and first-sign-in surfaces are not the Phase B
+migration wizard. Under the owner decision in #1879, the wizard must not start
+until all six real-Element macOS observations are complete. The shipped surfaces
+and their browser tests do not satisfy that gate; #1879 stays open.
 
 The route order is a product decision, not a capability order, and it changed
 after the engine landed: the key-file import is offered first and marked, the
@@ -187,11 +186,14 @@ The adapter cannot use SDK types, so it hands Core a private file:
   import, on success and on failure, and the artifact kind
   (`NativeArtifactKind::MigratedRoomKeysStaging`) deletes it when Core rejects the
   command before the handler runs (a session that is not ready), which is what a
-  rejected import needs: nothing else would ever read that file. The adapter
-  deletes it when the command could not be submitted at all, and the app sweeps
-  every leftover at startup. The one-hour sweep on the next detection or staging
-  call is a crash backstop, not the cleanup: it leaves a rejected file in place
-  for up to an hour, which is why it is not the mechanism the rejection relies on.
+  rejected import needs: nothing else would ever read that file. If the account
+  queue drops the command before the handler takes the file, the queued artifact
+  guard deletes it. The adapter deletes the file on a failed submission; on a
+  submit timeout it abandons the registration so a late rejection cannot leave
+  an unclaimed rejection record. Dropping the registry deletes any remaining
+  migration staging files, and the app sweeps leftovers at startup. The one-hour
+  sweep on the next detection or staging call is a crash backstop, not the
+  rejection cleanup.
 
 Reported numbers, which the surface must not conflate:
 
