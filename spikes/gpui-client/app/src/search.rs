@@ -765,7 +765,14 @@ mod tests {
                     Vec::new()
                 },
                 match_field: SearchMatchField::MessageBody,
-                highlights: vec![],
+                highlights: if index == 0 {
+                    vec![TextRange {
+                        start_utf16: 0,
+                        end_utf16: 6,
+                    }]
+                } else {
+                    vec![]
+                },
                 match_kind: SearchMatchKind::Exact,
             })
             .collect();
@@ -780,16 +787,27 @@ mod tests {
                 cx,
             )
         });
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut subscription = None;
         let mut view = None;
         let (_, vcx) = cx.add_window_view(|window, cx| {
             Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
             let dialog = cx.new(|cx| SearchDialog::new(store, None, window, cx));
+            let opened = opened.clone();
+            subscription = Some(cx.subscribe(&dialog, move |_, _, event: &SearchEvent, _| {
+                if let SearchEvent::OpenEvent { room_id, event_id } = event {
+                    opened
+                        .borrow_mut()
+                        .push((room_id.clone(), event_id.clone()));
+                }
+            }));
             dialog.read(cx).input.clone().update(cx, |input, cx| {
                 input.set_value("needle", window, cx);
             });
             view = Some(dialog.clone());
             Root::new(dialog, window, cx)
         });
+        std::mem::forget(subscription);
         let view = view.unwrap();
         let redraw = |vcx: &mut VisualTestContext| {
             vcx.update(|window, cx| {
@@ -808,6 +826,13 @@ mod tests {
             snippet.size.height < px(60.),
             "a long formula snippet is not clamped to two lines: {:?}",
             snippet.size.height
+        );
+        vcx.simulate_click(snippet.center(), Modifiers::default());
+        redraw(vcx);
+        assert_eq!(
+            opened.borrow().as_slice(),
+            [("!room:example.invalid".to_owned(), "$hit-0".to_owned())],
+            "clicking a formula snippet must open the matching event"
         );
         let overlay = vcx
             .debug_bounds("scrollbar-overlay")

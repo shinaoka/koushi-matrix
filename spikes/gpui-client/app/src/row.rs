@@ -603,34 +603,45 @@ fn body_view(
         };
         column = column.child(view.min_w_0());
     }
-    for (index, open) in spoiler_controls {
-        let ui = ui.clone();
-        column = column.child(
-            Button::new(SharedString::from(format!("{id}:spoiler:{index}")))
-                .debug_selector(move || {
-                    format!("spoiler-{index}-{}", if open { "open" } else { "closed" })
-                })
-                .xsmall()
-                .ghost()
-                .label(if open {
-                    t("accessToken.hide")
-                } else {
-                    t("timeline.revealSpoiler")
-                })
-                .on_click(move |_, _, cx| {
-                    ui.update(cx, |ui, cx| {
-                        if ui.spoiler_scope != scope {
-                            return;
-                        }
-                        if open {
-                            ui.spoilers.remove(&index);
-                        } else {
-                            ui.spoilers.insert(index);
-                        }
-                        cx.notify();
+    if !spoiler_controls.is_empty() {
+        let numbered = spoiler_controls.len() > 1;
+        let mut toggles = h_flex().flex_wrap().gap_1();
+        for (ordinal, (index, open)) in spoiler_controls.into_iter().enumerate() {
+            let ui = ui.clone();
+            let base = if open {
+                t("accessToken.hide")
+            } else {
+                t("timeline.revealSpoiler")
+            };
+            let label = if numbered {
+                SharedString::from(format!("{base} ({})", ordinal + 1))
+            } else {
+                base
+            };
+            toggles = toggles.child(
+                Button::new(SharedString::from(format!("{id}:spoiler:{index}")))
+                    .debug_selector(move || {
+                        format!("spoiler-{index}-{}", if open { "open" } else { "closed" })
                     })
-                }),
-        );
+                    .xsmall()
+                    .ghost()
+                    .label(label)
+                    .on_click(move |_, _, cx| {
+                        ui.update(cx, |ui, cx| {
+                            if ui.spoiler_scope != scope {
+                                return;
+                            }
+                            if open {
+                                ui.spoilers.remove(&index);
+                            } else {
+                                ui.spoilers.insert(index);
+                            }
+                            cx.notify();
+                        })
+                    }),
+            );
+        }
+        column = column.child(toggles);
     }
     Some(column.into_any_element())
 }

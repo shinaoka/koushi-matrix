@@ -145,6 +145,12 @@ fn revealing_a_spoiler_keeps_its_sibling_closed(cx: &mut TestAppContext) {
     assert!(vcx.debug_bounds("spoiler-0-open").is_some());
     assert!(vcx.debug_bounds("spoiler-1-closed").is_some());
     assert!(vcx.debug_bounds("spoiler-1-open").is_none());
+    click(vcx, "spoiler-1-closed");
+    assert!(vcx.debug_bounds("spoiler-0-open").is_some());
+    assert!(vcx.debug_bounds("spoiler-1-open").is_some());
+    click(vcx, "spoiler-0-open");
+    assert!(vcx.debug_bounds("spoiler-0-closed").is_some());
+    assert!(vcx.debug_bounds("spoiler-1-open").is_some());
 }
 
 #[gpui_kit::test]
