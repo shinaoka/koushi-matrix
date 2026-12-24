@@ -272,7 +272,10 @@ Crate responsibilities:
   event-cache and media stores for the whole life of an idle session. Every other
   entry point — QA, smoke, tests, `KOUSHI_QA_DATA_DIR` reuse — keeps the SDK's
   cross-process coordination, because those can be pointed at a store root another
-  process already owns.
+  process already owns. The native client follows the same rule (#2692): only an
+  official build on its default data folder passes `StoreRoot::Exclusive` to
+  `Accounts::start_in`, after it holds that folder's lock and has kept the Tauri
+  client out; `--data-dir` and file credentials stay shared.
 - `koushi-key` — platform-neutral credential-store port, key derivation (HKDF
   from the local unlock secret), and zeroizing secret wrappers. The OS keyring
   backend lives in Tauri.
