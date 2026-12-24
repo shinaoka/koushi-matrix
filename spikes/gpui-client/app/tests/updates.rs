@@ -46,7 +46,8 @@ fn setup<'a>(
     cx.update(gpui_kit::init);
     // Core wakes tasks from threads of its own.
     cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!("koushi-gpui-updates-{tag}-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("koushi-gpui-updates-{tag}-{}", std::process::id()));
     let (accounts, events) = Accounts::start(dir, Credentials::Files).unwrap();
     let (updates, _) = Updates::start(&accounts, None, "1.0.0");
     assert!(
@@ -147,11 +148,14 @@ fn notification_only_update_shows_manual_text_and_opens_release_page(cx: &mut Te
         !lines.iter().any(|line| line == auto_text.as_ref()),
         "{lines:?}"
     );
-    assert!(
-        lines
-            .iter()
-            .any(|line| line == t("settings.updateReleasePage").as_ref())
-            || cx.update(|window, _| window.try_find("update-release-page").is_some())
+    assert_eq!(
+        cx.update(|window, _| {
+            window
+                .find("update-release-page")
+                .label()
+                .map(str::to_owned)
+        }),
+        Some(t("settings.updateReleasePage").to_string())
     );
 
     cx.update(|window, cx| window.click("update-release-page", cx));

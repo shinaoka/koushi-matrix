@@ -326,8 +326,12 @@ mod tests {
             check_failed: false,
         };
         let downloadable = State::Available {
+            version: "2.0.0".into(),
+            generation: 1,
             notification_only: false,
-            ..manual.clone()
+            release_url: None,
+            ignored: false,
+            check_failed: false,
         };
         assert_eq!(
             status(&manual),
