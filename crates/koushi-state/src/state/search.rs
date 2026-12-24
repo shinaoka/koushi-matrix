@@ -98,6 +98,8 @@ pub struct SearchResult {
     pub timestamp_ms: u64,
     pub score_millis: u32,
     pub snippet: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snippet_formulas: Vec<super::PreviewFormula>,
     pub match_field: SearchMatchField,
     pub highlights: Vec<TextRange>,
     pub match_kind: SearchMatchKind,

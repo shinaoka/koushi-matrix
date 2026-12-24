@@ -2925,9 +2925,12 @@ async fn verify_literal_candidates(
                 event_id: resolved.event_id,
                 score_millis: 0,
             };
-            if let Some(result) =
-                koushi_search::verify_candidate(&resolved_candidate, &event, query)
-            {
+            if let Some(result) = verify_search_candidate(
+                &resolved_candidate,
+                &event,
+                query,
+                resolved.formatted_body.as_deref(),
+            ) {
                 // An edit event id and its root can both come back from the
                 // index. Deduplicate by the resolved identity before the result
                 // counts toward the quota, so a duplicate cannot consume a slot
@@ -2951,6 +2954,20 @@ async fn verify_literal_candidates(
     }
 
     Ok(verification)
+}
+
+fn verify_search_candidate(
+    candidate: &SearchCandidate,
+    event: &SearchableEvent,
+    query: &str,
+    formatted_body: Option<&str>,
+) -> Option<koushi_state::SearchResult> {
+    let mut result = koushi_search::verify_candidate(candidate, event, query)?;
+    if result.match_field == koushi_state::SearchMatchField::MessageBody {
+        result.snippet_formulas =
+            crate::timeline::preview_formulas(&result.snippet, formatted_body);
+    }
+    Some(result)
 }
 
 fn search_preview_body(body: Option<String>, formatted_body: Option<&str>) -> Option<String> {

@@ -390,8 +390,9 @@ impl Render for SearchDialog {
             .active_room_id
             .is_some();
         let muted = cx.theme().muted_foreground;
+        let highlight_colour = cx.theme().warning.opacity(0.35);
         let highlight = HighlightStyle {
-            background_color: Some(cx.theme().warning.opacity(0.35)),
+            background_color: Some(highlight_colour),
             font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         };
@@ -464,12 +465,32 @@ impl Render for SearchDialog {
                         .clone()
                         .unwrap_or_else(|| self.room_name(&result.room_id, cx));
                     let sender = self.sender_name(&result.room_id, &result.sender, cx);
-                    let highlights: Vec<_> = result
-                        .highlights
-                        .iter()
-                        .filter_map(|range| byte_range(&result.snippet, range))
-                        .map(|range| (range, highlight))
-                        .collect();
+                    let snippet = if result.snippet_formulas.is_empty() {
+                        let highlights: Vec<_> = result
+                            .highlights
+                            .iter()
+                            .filter_map(|range| byte_range(&result.snippet, range))
+                            .map(|range| (range, highlight))
+                            .collect();
+                        StyledText::new(result.snippet.clone())
+                            .with_highlights(highlights)
+                            .into_any_element()
+                    } else {
+                        let colour = u32::from(Rgba::from(highlight_colour));
+                        crate::row::text::typeset(
+                            &format!("search-hit-{index}:snippet"),
+                            snippet_html(result, colour),
+                            false,
+                            14.,
+                            &self.store,
+                            cx,
+                        )
+                        .selectable(false)
+                        // The line clamp of the box around it does not reach
+                        // into a text view.
+                        .max_lines(2)
+                        .into_any_element()
+                    };
                     self.child_of_hit.push(children);
                     children += 1;
                     list = list.child(
@@ -513,10 +534,8 @@ impl Render for SearchDialog {
                                         .text_sm()
                                         .text_ellipsis()
                                         .line_clamp(2)
-                                        .child(
-                                            StyledText::new(result.snippet.clone())
-                                                .with_highlights(highlights),
-                                        ),
+                                        .debug_selector(move || format!("search-snippet-{index}"))
+                                        .child(snippet),
                                 ),
                         ),
                     );
@@ -603,6 +622,66 @@ impl Render for SearchDialog {
     }
 }
 
+fn snippet_html(result: &SearchResult, colour: u32) -> String {
+    use crate::{
+        preview::{Piece, pieces},
+        row::body::escape,
+    };
+
+    let ranges: Vec<_> = result
+        .highlights
+        .iter()
+        .filter_map(|range| byte_range(&result.snippet, range))
+        .collect();
+    let mark = format!("<mark color=\"#{colour:08x}\"><strong>");
+    let mut at = 0;
+    let mut html = String::new();
+    for piece in pieces(&result.snippet, &result.snippet_formulas) {
+        let (source, tex) = match piece {
+            Piece::Text(source) => (source, None),
+            Piece::Formula(source, tex) => (source, Some(tex)),
+        };
+        let end = at + source.len();
+        if let Some(tex) = tex {
+            let matched = ranges.iter().any(|r| r.start < end && at < r.end);
+            if matched {
+                html.push_str(&mark);
+            }
+            html.push_str(&format!(
+                r#"<span data-mx-maths="{}">{}</span>"#,
+                escape(tex),
+                escape(source)
+            ));
+            if matched {
+                html.push_str("</strong></mark>");
+            }
+        } else {
+            let mut boundaries = vec![at, end];
+            for range in &ranges {
+                boundaries.extend(
+                    [range.start, range.end]
+                        .into_iter()
+                        .filter(|&i| at < i && i < end),
+                );
+            }
+            boundaries.sort_unstable();
+            boundaries.dedup();
+            for pair in boundaries.windows(2) {
+                let matched = ranges.iter().any(|r| r.contains(&pair[0]));
+                if matched {
+                    html.push_str(&mark);
+                }
+                html.push_str(&escape(&result.snippet[pair[0]..pair[1]]).replace('\n', "<br>"));
+                if matched {
+                    html.push_str("</strong></mark>");
+                }
+            }
+        }
+        at = end;
+    }
+    html
+}
+
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
@@ -619,8 +698,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn result_snippet_typesets_formulas_and_keeps_text_highlights() {
+        use koushi_gpui_bridge::state::{SearchMatchField, SearchMatchKind};
+        let snippet = "式 $x^2$ here";
+        let result = SearchResult {
+            room_id: "!room:example.invalid".into(),
+            event_id: "$formula".into(),
+            context_label: None,
+            sender: "@member:example.invalid".into(),
+            timestamp_ms: 0,
+            score_millis: 0,
+            snippet: snippet.into(),
+            snippet_formulas: koushi_gpui_bridge::preview_formulas(
+                snippet,
+                Some(r#"式 <span data-mx-maths="x^2">x^2</span> here"#),
+            ),
+            match_field: SearchMatchField::MessageBody,
+            highlights: vec![TextRange {
+                start_utf16: 2,
+                end_utf16: 12,
+            }],
+            match_kind: SearchMatchKind::Exact,
+        };
+        let html = crate::math::formulas(&snippet_html(&result, 0xffaa0059), 14., 0);
+        assert!(html.contains("<img src=\"koushi-tex:i:14:"), "{html}");
+        assert!(!html.contains("$x^2$"), "{html}");
+        assert!(
+            html.contains("<mark color=\"#ffaa0059\"><strong> here</strong></mark>"),
+            "{html}"
+        );
+    }
+
     #[gpui_kit::test]
-    fn dragging_the_search_results_scrollbar_moves_the_list(cx: &mut TestAppContext) {
+    fn search_dialog_renders_formula_results_and_scrolls(cx: &mut TestAppContext) {
+        const TEX: &str = "q_{307}";
         use gpui_kit::component::{Root, Theme, scroll::ScrollbarMode};
         use koushi_gpui_bridge::{
             Bridge, BridgeMsg,
@@ -639,9 +751,28 @@ mod tests {
                 sender: "@member:example.invalid".into(),
                 timestamp_ms: 1_700_000_000_000,
                 score_millis: 1000,
-                snippet: "needle".into(),
+                snippet: if index == 0 {
+                    format!("needle ${TEX}$ {}", "and more words ".repeat(40))
+                } else {
+                    "needle".into()
+                },
+                snippet_formulas: if index == 0 {
+                    vec![koushi_gpui_bridge::state::PreviewFormula {
+                        range: 7..9 + TEX.len(),
+                        tex: TEX.into(),
+                    }]
+                } else {
+                    Vec::new()
+                },
                 match_field: SearchMatchField::MessageBody,
-                highlights: vec![],
+                highlights: if index == 0 {
+                    vec![TextRange {
+                        start_utf16: 0,
+                        end_utf16: 6,
+                    }]
+                } else {
+                    vec![]
+                },
                 match_kind: SearchMatchKind::Exact,
             })
             .collect();
@@ -656,16 +787,27 @@ mod tests {
                 cx,
             )
         });
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut subscription = None;
         let mut view = None;
         let (_, vcx) = cx.add_window_view(|window, cx| {
             Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
             let dialog = cx.new(|cx| SearchDialog::new(store, None, window, cx));
+            let opened = opened.clone();
+            subscription = Some(cx.subscribe(&dialog, move |_, _, event: &SearchEvent, _| {
+                if let SearchEvent::OpenEvent { room_id, event_id } = event {
+                    opened
+                        .borrow_mut()
+                        .push((room_id.clone(), event_id.clone()));
+                }
+            }));
             dialog.read(cx).input.clone().update(cx, |input, cx| {
                 input.set_value("needle", window, cx);
             });
             view = Some(dialog.clone());
             Root::new(dialog, window, cx)
         });
+        std::mem::forget(subscription);
         let view = view.unwrap();
         let redraw = |vcx: &mut VisualTestContext| {
             vcx.update(|window, cx| {
@@ -675,6 +817,23 @@ mod tests {
         };
         vcx.run_until_parked();
         redraw(vcx);
+        assert!(
+            crate::math::has_rendered_formula(TEX),
+            "SearchDialog did not rasterize the formula in its first result"
+        );
+        let snippet = vcx.debug_bounds("search-snippet-0").expect("first snippet");
+        assert!(
+            snippet.size.height < px(60.),
+            "a long formula snippet is not clamped to two lines: {:?}",
+            snippet.size.height
+        );
+        vcx.simulate_click(snippet.center(), Modifiers::default());
+        redraw(vcx);
+        assert_eq!(
+            opened.borrow().as_slice(),
+            [("!room:example.invalid".to_owned(), "$hit-0".to_owned())],
+            "clicking a formula snippet must open the matching event"
+        );
         let overlay = vcx
             .debug_bounds("scrollbar-overlay")
             .expect("search results scrollbar overlay");

@@ -10,12 +10,12 @@ use crate::{
     store::Store,
 };
 
-enum Piece<'a> {
+pub(crate) enum Piece<'a> {
     Text(&'a str),
     Formula(&'a str, &'a str),
 }
 
-fn pieces<'a>(preview: &'a str, formulas: &'a [PreviewFormula]) -> Vec<Piece<'a>> {
+pub(crate) fn pieces<'a>(preview: &'a str, formulas: &'a [PreviewFormula]) -> Vec<Piece<'a>> {
     let mut out = Vec::new();
     let mut at = 0;
     for formula in formulas {

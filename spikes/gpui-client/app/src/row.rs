@@ -224,7 +224,8 @@ pub(crate) struct RowUi {
     pub hovered: bool,
     pub menu_open: bool,
     pub more_open: bool,
-    pub spoilers: bool,
+    spoilers: std::collections::HashSet<usize>,
+    spoiler_scope: u64,
 }
 
 impl RowUi {
@@ -518,12 +519,25 @@ fn body_view(
     if item.unable_to_decrypt.is_some() {
         return Some(undecryptable(item, id, env, cx));
     }
-    let reveal = ui.read(cx).spoilers;
-    let has_spoiler = !item.spoiler_spans.is_empty()
-        || item
-            .formatted
-            .as_ref()
-            .is_some_and(|f| f.html.contains("data-mx-spoiler"));
+    let scope = {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut hash = DefaultHasher::new();
+        id.hash(&mut hash);
+        item.body.hash(&mut hash);
+        item.formatted.as_ref().map(|f| &f.html).hash(&mut hash);
+        for span in &item.spoiler_spans {
+            (span.start_utf16, span.end_utf16).hash(&mut hash);
+        }
+        hash.finish()
+    };
+    if ui.read(cx).spoiler_scope != scope {
+        ui.update(cx, |ui, _| {
+            ui.spoilers.clear();
+            ui.spoiler_scope = scope;
+        });
+    }
+    let revealed = &ui.read(cx).spoilers;
+    let mut spoiler_controls = Vec::new();
     let name = escape_name(item);
     let emote = item.message_kind == TimelineMessageKind::Emote;
     let prefix = if emote {
@@ -542,13 +556,19 @@ fn body_view(
         if let Some(formatted) = &item.formatted {
             Some(format!(
                 "{prefix}{}",
-                body::sanitize_html(&formatted.html, reveal)
+                body::formatted_html(&formatted.html, revealed, &mut spoiler_controls)
             ))
         } else {
             item.body.as_ref().map(|text| {
                 format!(
                     "{prefix}{}",
-                    body::plain_html(text, &item.link_ranges, &item.spoiler_spans, reveal)
+                    body::plain_html(
+                        text,
+                        &item.link_ranges,
+                        &item.spoiler_spans,
+                        revealed,
+                        &mut spoiler_controls
+                    )
                 )
             })
         }
@@ -583,24 +603,45 @@ fn body_view(
         };
         column = column.child(view.min_w_0());
     }
-    if has_spoiler {
-        let ui = ui.clone();
-        column = column.child(
-            Button::new(SharedString::from(format!("{id}:spoiler")))
-                .xsmall()
-                .ghost()
-                .label(if reveal {
-                    t("accessToken.hide")
-                } else {
-                    t("timeline.revealSpoiler")
-                })
-                .on_click(move |_, _, cx| {
-                    ui.update(cx, |ui, cx| {
-                        ui.spoilers = !ui.spoilers;
-                        cx.notify();
+    if !spoiler_controls.is_empty() {
+        let numbered = spoiler_controls.len() > 1;
+        let mut toggles = h_flex().flex_wrap().gap_1();
+        for (ordinal, (index, open)) in spoiler_controls.into_iter().enumerate() {
+            let ui = ui.clone();
+            let base = if open {
+                t("accessToken.hide")
+            } else {
+                t("timeline.revealSpoiler")
+            };
+            let label = if numbered {
+                SharedString::from(format!("{base} ({})", ordinal + 1))
+            } else {
+                base
+            };
+            toggles = toggles.child(
+                Button::new(SharedString::from(format!("{id}:spoiler:{index}")))
+                    .debug_selector(move || {
+                        format!("spoiler-{index}-{}", if open { "open" } else { "closed" })
                     })
-                }),
-        );
+                    .xsmall()
+                    .ghost()
+                    .label(label)
+                    .on_click(move |_, _, cx| {
+                        ui.update(cx, |ui, cx| {
+                            if ui.spoiler_scope != scope {
+                                return;
+                            }
+                            if open {
+                                ui.spoilers.remove(&index);
+                            } else {
+                                ui.spoilers.insert(index);
+                            }
+                            cx.notify();
+                        })
+                    }),
+            );
+        }
+        column = column.child(toggles);
     }
     Some(column.into_any_element())
 }

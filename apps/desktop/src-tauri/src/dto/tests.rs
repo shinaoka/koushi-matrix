@@ -2752,6 +2752,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
             timestamp_ms: 600_000,
             score_millis: 950,
             snippet: "Fixture search snippet".to_owned(),
+            snippet_formulas: Vec::new(),
             match_field: SearchMatchField::MessageBody,
             highlights: vec![TextRange {
                 start_utf16: 8,

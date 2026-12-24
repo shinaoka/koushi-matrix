@@ -33,6 +33,7 @@ fn result(event_id: &str) -> SearchResult {
         timestamp_ms: 1_700_000_000_000,
         score_millis: 900,
         snippet: "再アンケートです".to_owned(),
+        snippet_formulas: Vec::new(),
         match_field: SearchMatchField::MessageBody,
         highlights: vec![TextRange {
             start_utf16: 1,
@@ -79,6 +80,7 @@ fn attachment_filename_result(event_id: &str) -> SearchResult {
         timestamp_ms: 1_700_000_000_000,
         score_millis: 875,
         snippet: "seminar_schedule.pdf".to_owned(),
+        snippet_formulas: Vec::new(),
         match_field: SearchMatchField::AttachmentFileName,
         highlights: vec![TextRange {
             start_utf16: 8,
