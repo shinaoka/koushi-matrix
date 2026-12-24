@@ -114,6 +114,23 @@ impl Walk {
             .filter(|start| **start < formula.range.start)
             .count();
         let candidate = all_delimited(preview, from, &formula.tex, skipped).nth(before)?;
+        // A later identical formula can have delimiters even if this one does not.
+        if let Some(expected) = expected
+            && expected.start >= from
+            && expected.end <= candidate.start
+            && let Some(later) = self.formulas.iter().find(|later| {
+                later.range.start >= formula.range.end
+                    && later.nth > formula.nth
+                    && later.tex == formula.tex
+                    && later.text == formula.text
+            })
+            && let Some(range) = occurrences(preview, &later.text)
+                .filter(|range| !within_any(range, skipped))
+                .nth(later.nth)
+            && within_any(&range, std::slice::from_ref(&candidate))
+        {
+            return None;
+        }
         // With only the literals in sight, an earlier visible fallback is the formula.
         if let Some(expected) = expected
             && expected.start >= from

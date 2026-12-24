@@ -111,6 +111,18 @@ fn a_formula_without_marks_is_the_same_occurrence_as_in_the_formatted_text() {
 }
 
 #[test]
+fn identical_bare_and_delimited_formulas_keep_their_order() {
+    let html = r#"<span data-mx-maths="x">x</span> <span data-mx-maths="x">x</span>"#;
+    for (preview, ranges) in [("x $x$", [0..1, 2..5]), ("$x$ x", [0..3, 4..5])] {
+        let formulas = preview_formulas(preview, Some(html));
+        assert_eq!(
+            formulas.into_iter().map(|f| f.range).collect::<Vec<_>>(),
+            ranges
+        );
+    }
+}
+
+#[test]
 fn visible_formula_is_matched_after_a_spoiler_or_a_literal_repetition() {
     let html = r#"<span data-mx-spoiler>hidden</span> <span data-mx-maths="x">x</span>"#;
     assert_eq!(
