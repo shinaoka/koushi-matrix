@@ -123,6 +123,55 @@ fn identical_bare_and_delimited_formulas_keep_their_order() {
 }
 
 #[test]
+fn masked_identical_bare_and_delimited_formulas_keep_their_order() {
+    let html = r#"<span data-mx-spoiler>hidden</span> <span data-mx-maths="x">x</span> <span data-mx-maths="x">x</span>"#;
+    let first_bare = format!("{SPOILER_PREVIEW_MASK} x $x$");
+    let first_delimited = format!("{SPOILER_PREVIEW_MASK} $x$ x");
+    for (preview, ranges, texts) in [
+        (&first_bare, [16..17, 18..21], ["x", "$x$"]),
+        (&first_delimited, [16..19, 20..21], ["$x$", "x"]),
+    ] {
+        let formulas = preview_formulas(preview, Some(html));
+        assert_eq!(
+            formulas.iter().map(|f| f.range.clone()).collect::<Vec<_>>(),
+            ranges,
+            "{preview:?}"
+        );
+        assert_eq!(
+            formulas
+                .iter()
+                .map(|f| &preview[f.range.clone()])
+                .collect::<Vec<_>>(),
+            texts,
+            "{preview:?}"
+        );
+    }
+
+    let alpha_html = r#"<span data-mx-spoiler>hidden</span> <span data-mx-maths="\alpha">α</span> <span data-mx-maths="\alpha">α</span>"#;
+    let alpha_first_bare = format!(r"{SPOILER_PREVIEW_MASK} α $\alpha$");
+    let alpha_first_delimited = format!(r"{SPOILER_PREVIEW_MASK} $\alpha$ α");
+    for (preview, ranges, texts) in [
+        (&alpha_first_bare, [16..18, 19..27], ["α", r"$\alpha$"]),
+        (&alpha_first_delimited, [16..24, 25..27], [r"$\alpha$", "α"]),
+    ] {
+        let formulas = preview_formulas(preview, Some(alpha_html));
+        assert_eq!(
+            formulas.iter().map(|f| f.range.clone()).collect::<Vec<_>>(),
+            ranges,
+            "{preview:?}"
+        );
+        assert_eq!(
+            formulas
+                .iter()
+                .map(|f| &preview[f.range.clone()])
+                .collect::<Vec<_>>(),
+            texts,
+            "{preview:?}"
+        );
+    }
+}
+
+#[test]
 fn visible_formula_is_matched_after_a_spoiler_or_a_literal_repetition() {
     let html = r#"<span data-mx-spoiler>hidden</span> <span data-mx-maths="x">x</span>"#;
     assert_eq!(

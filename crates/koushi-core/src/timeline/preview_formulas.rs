@@ -33,22 +33,15 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
     let mut walk_from = 0;
     let markdown_skipped = std::cell::OnceCell::new();
     for formula in &walk.formulas {
-        let range = if masked {
-            // A different projection can shift offsets around the mask, so bare
-            // matches require the exact masked walk text; delimited TeX can
-            // still be matched after skipping literal repetitions.
-            (preview == walk.text && !formula.range.is_empty())
-                .then(|| formula.range.clone())
-                .or_else(|| {
-                    let skipped =
-                        markdown_skipped.get_or_init(|| markdown_non_text_ranges(preview));
-                    walk.written(preview, from, walk_from, formula, None, skipped)
-                })
+        let range = if masked && preview == walk.text && !formula.range.is_empty() {
+            Some(formula.range.clone())
         } else {
             let skipped = markdown_skipped.get_or_init(|| markdown_non_text_ranges(preview));
-            let expected = occurrences(preview, &formula.text)
+            let before =
+                occurrences(&walk.text[walk_from..formula.range.start], &formula.text).count();
+            let expected = occurrences_from(preview, from, &formula.text)
                 .filter(|range| !within_any(range, skipped))
-                .nth(formula.nth);
+                .nth(before);
             walk.written(
                 preview,
                 from,
@@ -57,7 +50,7 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
                 expected.as_ref(),
                 skipped,
             )
-            .or_else(|| expected.filter(|range| range.start >= from))
+            .or(expected)
         };
         if let Some(range) = range {
             from = range.end;
@@ -74,8 +67,6 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
 struct Formula {
     tex: String,
     text: String,
-    /// How often `text` occurs before this formula.
-    nth: usize,
     range: Range<usize>,
 }
 
@@ -104,7 +95,9 @@ impl Walk {
         let literals: Vec<usize> = all_delimited(&self.text, walk_from, &formula.tex, &[])
             .filter(|literal| {
                 !self.formulas.iter().any(|marked| {
-                    literal.start < marked.range.end && marked.range.start < literal.end
+                    marked.tex == formula.tex
+                        && literal.start < marked.range.end
+                        && marked.range.start < literal.end
                 })
             })
             .map(|literal| literal.start)
@@ -114,30 +107,21 @@ impl Walk {
             .filter(|start| **start < formula.range.start)
             .count();
         let candidate = all_delimited(preview, from, &formula.tex, skipped).nth(before)?;
-        // A later identical formula can have delimiters even if this one does not.
+        // With only literals and later identical formulas in sight, an earlier
+        // visible fallback is this formula.
         if let Some(expected) = expected
             && expected.start >= from
             && expected.end <= candidate.start
-            && let Some(later) = self.formulas.iter().find(|later| {
-                later.range.start >= formula.range.end
-                    && later.nth > formula.nth
-                    && later.tex == formula.tex
-                    && later.text == formula.text
-            })
-            && let Some(range) = occurrences(preview, &later.text)
-                .filter(|range| !within_any(range, skipped))
-                .nth(later.nth)
-            && within_any(&range, std::slice::from_ref(&candidate))
         {
-            return None;
-        }
-        // With only the literals in sight, an earlier visible fallback is the formula.
-        if let Some(expected) = expected
-            && expected.start >= from
-            && expected.end <= candidate.start
-            && all_delimited(preview, from, &formula.tex, skipped).count() <= literals.len()
-        {
-            return None;
+            let later = self
+                .formulas
+                .iter()
+                .filter(|later| later.range.start >= formula.range.end && later.tex == formula.tex)
+                .count();
+            if all_delimited(preview, from, &formula.tex, skipped).count() <= literals.len() + later
+            {
+                return None;
+            }
         }
         Some(candidate)
     }
@@ -184,11 +168,9 @@ impl Walk {
             // spoiler is never walked.
             if self.spoilers == spoilers {
                 let text = self.text[start..].to_owned();
-                let nth = occurrences(&self.text[..start], &text).count();
                 self.formulas.push(Formula {
                     tex,
                     text,
-                    nth,
                     range: start..self.text.len(),
                 });
             }
@@ -225,6 +207,14 @@ fn occurrences<'a>(text: &'a str, words: &'a str) -> impl Iterator<Item = Range<
         .into_iter()
         .flat_map(|first| text.match_indices(first))
         .filter_map(move |(start, _)| Some(start..start + words_end(&text[start..], words)?))
+}
+
+fn occurrences_from<'a>(
+    text: &'a str,
+    from: usize,
+    words: &'a str,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    occurrences(&text[from..], words).map(move |range| from + range.start..from + range.end)
 }
 
 fn within_any(range: &Range<usize>, skipped: &[Range<usize>]) -> bool {
