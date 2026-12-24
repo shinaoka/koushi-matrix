@@ -3647,3 +3647,61 @@ async fn cold_restart_at_network_handoff(save_progress: bool) {
         1
     );
 }
+
+/// #2688: other commits to the room can overtake every lookup. The crawler must
+/// then still write only what the index lacks, not the whole batch: here the
+/// receipts of 300 unchanged messages are evicted, so nothing else hides them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replay_overtaken_by_other_commits_writes_only_the_missing_documents() {
+    let room_id = room_id!("!contended-replay:example.invalid");
+    let (_server, client, session, index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 300, "contendedword").await;
+    let mut events = koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), None, 300)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(events.len(), 300);
+    koushi_sdk::index_room_events_now(&session, room_id.as_str(), events.clone())
+        .await
+        .unwrap();
+
+    let contender = ContendingWriter::start(&client, index_dir.path(), room_id).await;
+    let before = contender.commits();
+    koushi_sdk::index_room_events_now(&session, room_id.as_str(), events.clone())
+        .await
+        .unwrap();
+    assert!(contender.commits() > before, "the replay must be contended");
+    assert_eq!(
+        contender.foreign_commits().await,
+        0,
+        "an overtaken replay of unchanged history must not commit"
+    );
+
+    let missing = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"))
+        .text_msg("missingneedle")
+        .event_id(event_id!("$missing:example.invalid"))
+        .into_event();
+    {
+        let store = client.event_cache_store().lock().await.unwrap();
+        let store = store.as_clean().unwrap();
+        store.save_event(room_id, missing.clone()).await.unwrap();
+    }
+    events.push(missing);
+    let contender = ContendingWriter::start(&client, index_dir.path(), room_id).await;
+    for _ in 0..2 {
+        koushi_sdk::index_room_events_now(&session, room_id.as_str(), events.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        contender.foreign_commits().await,
+        1,
+        "one missing document is one commit, and its replay is none"
+    );
+    assert_eq!(
+        count_search_hits(&session, room_id, "missingneedle").await,
+        ["$missing:example.invalid"]
+    );
+}

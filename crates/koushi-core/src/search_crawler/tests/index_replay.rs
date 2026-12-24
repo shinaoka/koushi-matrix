@@ -1,21 +1,38 @@
 use super::*;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn catchup_of_a_live_indexed_message_reads_the_room_index_once_and_commits_nothing() {
+/// #2688: the catch-up's index commit is acknowledged, but the app dies before
+/// its checkpoint is saved. The new process has no write receipts, so only the
+/// committed index can tell that the replayed message is unchanged, whether the
+/// room is idle or live commits keep overtaking the crawler.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn catchup_replayed_after_a_restart_before_its_checkpoint_save_commits_nothing() {
     let server = MatrixMockServer::new().await;
     let directory = tempfile::tempdir().unwrap();
-    let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
-        directory.path().to_owned(),
-        "synthetic-key".into(),
-        2,
-        4,
-    )
-    .unwrap();
-    let client = server
-        .client_builder()
-        .on_builder(|b| b.search_index_store(store))
-        .build()
-        .await;
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let open_client = async || {
+        let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+            directory.path().to_owned(),
+            "synthetic-key".into(),
+            2,
+            4,
+        )
+        .unwrap();
+        server
+            .client_builder()
+            .on_builder(|builder| {
+                builder
+                    .sqlite_store_with_cache_path(
+                        sdk_dir.path(),
+                        cache_dir.path(),
+                        Some("synthetic-sdk-key"),
+                    )
+                    .search_index_store(store)
+            })
+            .build()
+            .await
+    };
+    let client = open_client().await;
     let room_id = room_id!("!catchup-replay:example.invalid");
     let session = indexed_session_for(&client, &server, directory.path());
     let events = EventFactory::new()
@@ -50,47 +67,68 @@ async fn catchup_of_a_live_indexed_message_reads_the_room_index_once_and_commits
     .await
     .expect("SDK live indexing should commit the arrival");
 
+    // Every commit, an empty one included, rewrites this file.
+    let commit_record =
+        || std::fs::read(directory.path().join(room_id.as_str()).join("meta.json")).unwrap();
+    let committed = commit_record();
+    // The checkpoint every process starts from: no turn's result is saved.
+    let catch_up = async |session: &Arc<MatrixClientSession>| {
+        let checkpoint = HistoryCrawlCheckpoint::catch_up(
+            room_id.to_string(),
+            SearchCrawlerSettings::default(),
+            1,
+            "$boundary".to_owned(),
+            0,
+            0,
+        );
+        let HistoryCrawlPageResult::Success {
+            completed,
+            messages,
+            ..
+        } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint)
+            .await
+        else {
+            panic!("catch-up should complete from the cache");
+        };
+        assert!(completed);
+        assert_eq!(upserted_ids(&messages), ["$arrival"]);
+    };
+    catch_up(&session).await;
+    assert_eq!(commit_record(), committed);
+
+    drop(session);
+    drop(client);
+    let client = open_client().await;
+    let session = indexed_session_for(&client, &server, directory.path());
+
     let index = client.search_index();
     let before = index.diagnostics().await;
+    assert_eq!(before.rooms_total, 0, "the restart must drop every receipt");
     assert!(find_arrival(&session, room_id).await);
     let after_query = index.diagnostics().await;
     let reader_bytes = after_query.decrypted_bytes_total - before.decrypted_bytes_total;
     assert!(reader_bytes > 0);
 
-    // Every commit, an empty one included, rewrites this file.
-    let commit_record =
-        || std::fs::read(directory.path().join(room_id.as_str()).join("meta.json")).unwrap();
-    let commit_before = commit_record();
-
-    let checkpoint = HistoryCrawlCheckpoint::catch_up(
-        room_id.to_string(),
-        SearchCrawlerSettings::default(),
-        1,
-        "$boundary".to_owned(),
-        0,
-        0,
-    );
-    let result =
-        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint).await;
-    let HistoryCrawlPageResult::Success {
-        completed,
-        messages,
-        ..
-    } = result
-    else {
-        panic!("catch-up should complete from the cache");
-    };
-    assert!(completed);
-    assert_eq!(upserted_ids(&messages), ["$arrival"]);
+    catch_up(&session).await;
     let after = index.diagnostics().await;
     let replay_bytes = after.decrypted_bytes_total - after_query.decrypted_bytes_total;
-    // #2688: one lookup of what the index already holds, and no write.
+    // One lookup of what the index already holds, and no write.
     assert!(
         replay_bytes <= reader_bytes,
         "catch-up decrypted {replay_bytes} bytes, a query read {reader_bytes}"
     );
     assert_eq!(after.live_decrypted_capacity_bytes, 0);
-    assert_eq!(commit_record(), commit_before);
+    assert_eq!(commit_record(), committed);
+
+    let contender = ContendingWriter::start(&client, directory.path(), room_id).await;
+    let before = contender.commits();
+    catch_up(&session).await;
+    assert!(contender.commits() > before, "the replay must be contended");
+    assert_eq!(
+        contender.foreign_commits().await,
+        0,
+        "a replay without receipts must not write the unchanged message"
+    );
     assert!(find_arrival(&session, room_id).await);
 }
 

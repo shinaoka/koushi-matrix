@@ -6,15 +6,19 @@
 //! record that stays atomic with its own commits, so ask it which versions it
 //! holds and write only the rest.
 //!
-//! The SDK exposes no lookup under its write lock. The lookup therefore runs
-//! first and is accepted only if the room's commit record is still the same
-//! once the lock is held; every commit rewrites that record. After
-//! `LOOKUP_ATTEMPTS` overtaken lookups everything is written.
+//! The lookup normally runs before the writer lock is taken, so searches do not
+//! wait for it, and is accepted only if the room's commit record is still the
+//! same once the lock is held; every commit rewrites that record. Otherwise the
+//! index is searched again with no commit possible between that search and the
+//! write (`search_then_lock`), and the events are judged under the lock.
 
 use std::{
     collections::HashSet,
+    future::poll_fn,
     io,
     path::{Path, PathBuf},
+    pin::pin,
+    task::Poll,
 };
 
 use matrix_sdk::{
@@ -28,14 +32,12 @@ use matrix_sdk::{
         },
         room_version_rules::RedactionRules,
     },
+    search_index::{SearchIndex, SearchIndexGuard},
 };
 use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
 
 use super::{MatrixSearchError, matrix_search_error_from_index};
 use crate::MatrixClientSession;
-
-/// Lookups overtaken by another commit before everything is written instead.
-const LOOKUP_ATTEMPTS: usize = 4;
 
 /// Index a room's events in the persistent ngram index now, awaiting the commit.
 ///
@@ -74,17 +76,30 @@ pub async fn index_room_events_now(
     // After the redactions, so each root is rewritten in the same commit.
     events.extend(roots);
 
-    // Without the record nothing can be left out safely: write everything.
     let record: Option<PathBuf> = session
         .search_index_directory()
         .map(|directory| directory.join(room_id.as_str()).join("meta.json"));
-    let (mut guard, missing) = lookup_under_lock(
-        record.as_deref(),
-        || unindexed_events(&room, &room_cache, &redaction_rules, &events),
-        || client.search_index().lock(),
-    )
-    .await?;
-    let events = missing.unwrap_or(events);
+    let query = document_query(&redaction_rules, &events);
+    let optimistic = async || {
+        let held = match &query {
+            Some(query) => held_documents(&room, query).await?,
+            None => HashSet::new(),
+        };
+        unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await
+    };
+    let index = client.search_index();
+    let (mut guard, missing) =
+        lookup_then_lock(record.as_deref(), optimistic, || index.lock()).await?;
+    let events = match (missing, &query) {
+        (Some(missing), _) => missing,
+        // Nothing in the batch names a document that could be held already.
+        (None, None) => events,
+        (None, Some(query)) => {
+            let held;
+            (guard, held) = search_then_lock(index, guard, held_documents(&room, query)).await?;
+            unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await?
+        }
+    };
     if events.is_empty() {
         return Ok(());
     }
@@ -199,28 +214,52 @@ fn may_be_message(event: &TimelineEvent) -> bool {
 
 /// Run `lookup`, then take the writer lock. The result is returned only if no
 /// commit landed in between; `None` means there is no trustworthy lookup.
-async fn lookup_under_lock<G, T, E, L, W>(
+async fn lookup_then_lock<G, T, E, L, W>(
     record: Option<&Path>,
-    mut lookup: impl FnMut() -> L,
-    mut lock: impl FnMut() -> W,
+    lookup: impl FnOnce() -> L,
+    lock: impl FnOnce() -> W,
 ) -> Result<(G, Option<T>), E>
 where
     L: Future<Output = Result<T, E>>,
     W: Future<Output = G>,
 {
-    if let Some(record) = record {
-        for _ in 0..LOOKUP_ATTEMPTS {
-            let Ok(before) = read_record(record) else {
-                break;
-            };
-            let found = lookup().await?;
-            let guard = lock().await;
-            if read_record(record).ok().as_ref() == Some(&before) {
-                return Ok((guard, Some(found)));
-            }
-        }
-    }
-    Ok((lock().await, None))
+    let Some((record, before)) =
+        record.and_then(|record| Some((record, read_record(record).ok()?)))
+    else {
+        return Ok((lock().await, None));
+    };
+    let found = lookup().await?;
+    let guard = lock().await;
+    let current = read_record(record).ok().as_ref() == Some(&before);
+    Ok((guard, current.then_some(found)))
+}
+
+/// Run `search`, which takes the index lock itself, and return with the lock
+/// held and no commit made in between.
+///
+/// The SDK exposes no search on its guard. Its lock is a tokio mutex, which is
+/// granted strictly in the order of the requests: queueing the search and then
+/// our own request while the lock is still held leaves no place for a writer
+/// between the two. Writers queued earlier commit before the search sees the
+/// index.
+async fn search_then_lock<'a, T, E>(
+    index: &'a SearchIndex,
+    held: SearchIndexGuard<'a>,
+    search: impl Future<Output = Result<T, E>>,
+) -> Result<(SearchIndexGuard<'a>, T), E> {
+    // Unconstrained: an exhausted task budget would return before queueing.
+    let mut search = pin!(tokio::task::unconstrained(search));
+    let mut lock = pin!(tokio::task::unconstrained(index.lock()));
+    poll_fn(|cx| {
+        // Neither can finish while `held` is alive.
+        assert!(search.as_mut().poll(cx).is_pending());
+        assert!(lock.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    drop(held);
+    let found = search.await?;
+    Ok((lock.await, found))
 }
 
 /// The room's commit record, `None` while the room has no index.
@@ -230,6 +269,56 @@ fn read_record(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The message, sticker or poll whose documents `event` can change: every
+/// version of a message is stored under the message it replaces. It follows
+/// from the event alone, so a search for it cannot be outdated by the cache.
+fn document_root(rules: &RedactionRules, event: &AnySyncTimelineEvent) -> Option<OwnedEventId> {
+    let AnySyncTimelineEvent::MessageLike(event) = event else {
+        return None;
+    };
+    let root = match event {
+        AnySyncMessageLikeEvent::RoomRedaction(redaction) => redaction.redacts(rules)?.to_owned(),
+        AnySyncMessageLikeEvent::RoomMessage(message) => {
+            message_root(message).unwrap_or_else(|| message.event_id().to_owned())
+        }
+        AnySyncMessageLikeEvent::Sticker(_)
+        | AnySyncMessageLikeEvent::PollStart(_)
+        | AnySyncMessageLikeEvent::UnstablePollStart(_) => event.event_id().to_owned(),
+        _ => return None,
+    };
+    // The id is quoted into a query.
+    (!root.as_str().contains(['"', '\\'])).then_some(root)
+}
+
+/// One query for every document the batch can change: each query opens (and
+/// decrypts) the whole index.
+fn document_query(rules: &RedactionRules, events: &[TimelineEvent]) -> Option<String> {
+    let roots: HashSet<OwnedEventId> = events
+        .iter()
+        .filter_map(|event| document_root(rules, &event.raw().deserialize().ok()?))
+        .collect();
+    let terms: Vec<String> = roots
+        .iter()
+        .map(|root| format!("event_id:\"{root}\" OR original_event_id:\"{root}\""))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+/// The ids of the documents the committed index holds for `query`.
+async fn held_documents(
+    room: &matrix_sdk::Room,
+    query: &str,
+) -> Result<HashSet<OwnedEventId>, MatrixSearchError> {
+    Ok(room
+        .search(query, 10_000, None)
+        .await
+        .map_err(|error| matrix_search_error_from_index(&error))?
+        .events
+        .into_iter()
+        .map(|(_, event_id)| event_id)
+        .collect())
 }
 
 /// What the committed index must say before an event is written.
@@ -246,42 +335,19 @@ enum IndexCheck {
     Redaction(OwnedEventId),
 }
 
-/// The events of `events` whose effect the committed index does not show yet.
+/// The events of `events` whose effect the committed index, holding `held` for
+/// them, does not show yet.
 async fn unindexed_events(
     room: &matrix_sdk::Room,
     room_cache: &RoomEventCache,
     redaction_rules: &RedactionRules,
     events: &[TimelineEvent],
+    held: &HashSet<OwnedEventId>,
 ) -> Result<Vec<TimelineEvent>, MatrixSearchError> {
     let mut checks = Vec::with_capacity(events.len());
     for event in events {
         checks.push(index_check(room, room_cache, redaction_rules, event).await?);
     }
-
-    // One query for the batch: each query opens (and decrypts) the whole index.
-    // An edit's document names the message it replaces.
-    let terms: Vec<String> = checks
-        .iter()
-        .flat_map(|check| match check {
-            IndexCheck::Write { .. } => Vec::new(),
-            IndexCheck::UnlessHolds { current, .. } => vec![format!("event_id:\"{current}\"")],
-            IndexCheck::Redaction(target) => vec![
-                format!("event_id:\"{target}\""),
-                format!("original_event_id:\"{target}\""),
-            ],
-        })
-        .collect();
-    if terms.is_empty() {
-        return Ok(events.to_vec());
-    }
-    let held: HashSet<OwnedEventId> = room
-        .search(&terms.join(" OR "), 10_000, None)
-        .await
-        .map_err(|error| matrix_search_error_from_index(&error))?
-        .events
-        .into_iter()
-        .map(|(_, event_id)| event_id)
-        .collect();
 
     // The messages whose documents a redaction would touch: every hit and the
     // message it replaces, and whatever this batch is about to write.
@@ -291,7 +357,7 @@ async fn unindexed_events(
         .iter()
         .any(|check| matches!(check, IndexCheck::Redaction(_)))
     {
-        for hit in &held {
+        for hit in held {
             match replaced_message(room_cache, hit).await? {
                 Some(root) => {
                     touched.insert(root);
@@ -391,30 +457,25 @@ async fn index_check(
     };
     // The same parse, including the room version's redaction target, as the
     // SDK's writer.
-    let Ok(AnySyncTimelineEvent::MessageLike(parsed)) = event.raw().deserialize() else {
+    let Ok(parsed) = event.raw().deserialize() else {
         return Ok(write());
     };
-    // The id is quoted into a query.
-    let quotable = |id: &EventId| !id.as_str().contains(['"', '\\']);
-    let event_id = parsed.event_id().to_owned();
-    if !quotable(&event_id) {
+    let Some(root) = document_root(redaction_rules, &parsed) else {
         return Ok(write());
-    }
+    };
+    let AnySyncTimelineEvent::MessageLike(parsed) = parsed else {
+        return Ok(write());
+    };
+    let event_id = parsed.event_id().to_owned();
     Ok(match parsed {
-        AnySyncMessageLikeEvent::RoomRedaction(redaction) => {
-            match redaction.redacts(redaction_rules) {
-                Some(target) if quotable(target) => IndexCheck::Redaction(target.to_owned()),
-                _ => write(),
-            }
-        }
+        AnySyncMessageLikeEvent::RoomRedaction(_) => IndexCheck::Redaction(root),
         AnySyncMessageLikeEvent::Sticker(_)
         | AnySyncMessageLikeEvent::PollStart(_)
         | AnySyncMessageLikeEvent::UnstablePollStart(_) => IndexCheck::UnlessHolds {
             current: event_id.clone(),
             ids: vec![event_id],
         },
-        AnySyncMessageLikeEvent::RoomMessage(message) => {
-            let root = message_root(&message).unwrap_or_else(|| event_id.clone());
+        AnySyncMessageLikeEvent::RoomMessage(_) => {
             let ids = vec![event_id, root.clone()];
             let Some(resolved) = room
                 .resolve_cached_message(&root)
@@ -424,9 +485,6 @@ async fn index_check(
                 return Ok(IndexCheck::Write { ids });
             };
             let current = resolved.current_event_id;
-            if !quotable(&current) {
-                return Ok(IndexCheck::Write { ids });
-            }
             if current != root {
                 persist_bundled_replacement(room, room_cache, &root, &current).await?;
             } else if bundled_replacement_is_redacted(room_cache, &root).await? {
@@ -504,43 +562,45 @@ async fn bundled_replacement_is_redacted(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use matrix_sdk::{deserialized_responses::TimelineEvent, ruma::event_id, ruma::serde::Raw};
     use serde_json::{Value, json};
 
-    use super::{LOOKUP_ATTEMPTS, cached_root, lookup_under_lock};
+    use super::{cached_root, lookup_then_lock};
 
-    /// Look up while the first `overtaking` lookups each see another commit.
-    async fn overtaken_lookup(overtaking: usize) -> (usize, Option<usize>) {
+    /// Whether a lookup is trusted, with or without a commit landing after it.
+    async fn trusted(overtaken: bool) -> bool {
         let directory = tempfile::tempdir().unwrap();
         let record = directory.path().join("meta.json");
-        let lookups = Cell::new(0);
-        let ((), found) = lookup_under_lock(
+        let ((), found) = lookup_then_lock(
             Some(&record),
             || {
-                lookups.set(lookups.get() + 1);
-                if lookups.get() <= overtaking {
-                    std::fs::write(&record, lookups.get().to_string()).unwrap();
+                if overtaken {
+                    std::fs::write(&record, "another commit").unwrap();
                 }
-                std::future::ready(Ok::<_, ()>(lookups.get()))
+                std::future::ready(Ok::<_, ()>(()))
             },
             || std::future::ready(()),
         )
         .await
         .unwrap();
-        (lookups.get(), found)
+        found.is_some()
     }
 
-    /// #2688: an overtaken lookup is repeated; after the last attempt there is
-    /// none to trust, so the caller writes the whole batch.
+    /// #2688: a lookup overtaken by another commit is not trusted, nor is
+    /// there one without a commit record; the caller then judges the batch
+    /// under the lock.
     #[tokio::test]
-    async fn an_overtaken_lookup_is_retried_and_then_abandoned() {
-        assert_eq!(overtaken_lookup(1).await, (2, Some(2)));
-        assert_eq!(
-            overtaken_lookup(LOOKUP_ATTEMPTS).await,
-            (LOOKUP_ATTEMPTS, None)
-        );
+    async fn an_overtaken_lookup_is_not_trusted() {
+        assert!(trusted(false).await);
+        assert!(!trusted(true).await);
+        let ((), found) = lookup_then_lock(
+            None,
+            || std::future::ready(Ok::<_, ()>(())),
+            || std::future::ready(()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found, None);
     }
 
     fn cached(kind: &str, content: Value, unsigned: Value) -> TimelineEvent {

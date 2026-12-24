@@ -422,6 +422,108 @@ fn indexed_session_for(
     Arc::new(session.with_search_index_directory_for_testing(index_dir))
 }
 
+/// A second writer that never leaves the room index idle (#2688).
+///
+/// It takes the index lock again as soon as it releases it, and every turn
+/// commits a new document, so each search is overtaken before a caller that
+/// asks for the writer lock afterwards gets it. While it holds the lock it also
+/// compares the commit record with the one it left: any difference is a commit
+/// made by somebody else.
+struct ContendingWriter {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    commits: Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<usize>,
+}
+
+impl ContendingWriter {
+    async fn start(
+        client: &matrix_sdk::Client,
+        index_dir: &std::path::Path,
+        room_id: &matrix_sdk::ruma::RoomId,
+    ) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Unique across writers: a repeated document would not commit.
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let commits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let record = index_dir.join(room_id.as_str()).join("meta.json");
+        let task = tokio::spawn({
+            let (stop, commits) = (stop.clone(), commits.clone());
+            let (client, room_id) = (client.clone(), room_id.to_owned());
+            async move {
+                let rules = client
+                    .get_room(&room_id)
+                    .unwrap()
+                    .clone_info()
+                    .room_version_rules_or_default()
+                    .redaction;
+                let (cache, _handles) = client.event_cache().unwrap().room(&room_id).await.unwrap();
+                let factory = EventFactory::new()
+                    .room(&room_id)
+                    .sender(user_id!("@contender:example.invalid"));
+                let mut foreign = 0;
+                let mut left = None;
+                loop {
+                    let mut guard = client.search_index().lock().await;
+                    let found = std::fs::read(&record).unwrap();
+                    foreign += usize::from(left.is_some_and(|left| left != found));
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let id = matrix_sdk::ruma::OwnedEventId::try_from(format!(
+                        "$contender{}:example.invalid",
+                        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+                    ))
+                    .unwrap();
+                    let event = factory
+                        .poll_start("contender", "contender", vec!["yes"])
+                        .event_id(&id)
+                        .into_event();
+                    guard
+                        .bulk_handle_timeline_event(
+                            std::iter::once(event),
+                            &cache,
+                            &room_id,
+                            &rules,
+                        )
+                        .await
+                        .unwrap();
+                    let written = std::fs::read(&record).unwrap();
+                    assert!(written != found, "every turn must commit");
+                    left = Some(written);
+                    commits.fetch_add(1, Ordering::SeqCst);
+                }
+                foreign
+            }
+        });
+        let writer = Self {
+            stop,
+            commits,
+            task,
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while writer.commits() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the contending writer should start committing");
+        writer
+    }
+
+    fn commits(&self) -> usize {
+        self.commits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Stop, returning how many commits somebody else made meanwhile.
+    async fn foreign_commits(self) -> usize {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.task.await.unwrap()
+    }
+}
+
 fn upserted_ids(messages: &[SearchIndexMessage]) -> Vec<&str> {
     messages
         .iter()
