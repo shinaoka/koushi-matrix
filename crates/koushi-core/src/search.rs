@@ -1920,11 +1920,8 @@ impl SearchActor {
             settings.clone(),
             self.crawl_settings_generation,
             cursor,
-            resume.anchor_event_id.clone(),
-            resume.latest_event_id_at_start.clone(),
-            resume.crossed_store_gap,
-            room.processed,
-            room.indexed,
+            resume,
+            (room.processed, room.indexed),
         ))
     }
 
@@ -2286,17 +2283,19 @@ impl SearchActor {
     }
 
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_for_crawl_test(
         session: Arc<MatrixClientSession>,
         action_tx: mpsc::Sender<Vec<AppAction>>,
         event_tx: broadcast::Sender<CoreEvent>,
         msg_rx: mpsc::Receiver<SearchActorMessage>,
         account_work: AccountWorkScheduler,
-        store: crate::store::StoreActor,
-        key_id: koushi_protocol::SessionKeyId,
-        index_instance: String,
+        progress_store: (
+            crate::store::StoreActor,
+            koushi_protocol::SessionKeyId,
+            String,
+        ),
     ) -> Self {
+        let (store, key_id, index_instance) = progress_store;
         let mut actor = Self::new(session, action_tx, event_tx, msg_rx, account_work);
         actor.crawl_delay_elapsed = true;
         actor.search_progress_writer = Some((store, key_id));

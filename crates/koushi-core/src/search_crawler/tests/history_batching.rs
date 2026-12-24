@@ -754,9 +754,7 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
         event_tx,
         msg_rx,
         AccountWorkScheduler::default(),
-        store.clone(),
-        key_id.clone(),
-        instance.clone(),
+        (store.clone(), key_id.clone(), instance.clone()),
     );
     actor1
         .handle_rooms_available_for_test(CrawlerRoomsNotification {
@@ -874,9 +872,7 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
         event_tx2,
         msg_rx2,
         AccountWorkScheduler::default(),
-        store.clone(),
-        key_id.clone(),
-        instance,
+        (store.clone(), key_id.clone(), instance),
     );
     actor2.adopt_loaded_progress(loaded, store.search_index_instance(&key_id).unwrap());
     actor2
@@ -975,16 +971,19 @@ async fn stale_durable_resume_cursor_restarts_instead_of_dropping_history() {
         setup_persisted_room(room_id, TOTAL_EVENTS, "stalecheck payload").await;
 
     let bogus_cursor = koushi_sdk::MatrixPersistedEventCursor::from_stable_id("999999").unwrap();
+    let bogus_resume = crate::store::search_progress::RoomCrawlResumeCheckpoint {
+        persisted_cursor: bogus_cursor.as_stable_id(),
+        anchor_event_id: "$nonexistent-anchor:example.invalid".to_owned(),
+        latest_event_id_at_start: "$hist-newest:example.invalid".to_owned(),
+        crossed_store_gap: false,
+    };
     let cp = HistoryCrawlCheckpoint::resume(
         room_id.to_string(),
         SearchCrawlerSettings::default(),
         1,
         bogus_cursor,
-        "$nonexistent-anchor:example.invalid".to_owned(),
-        "$hist-newest:example.invalid".to_owned(),
-        false,
-        100,
-        100,
+        &bogus_resume,
+        (100, 100),
     );
     let HistoryCrawlPageResult::Success {
         checkpoint,
@@ -1138,9 +1137,7 @@ async fn batch_crawl_preserves_room_fairness_and_pause_resume() {
         event_tx,
         msg_rx,
         AccountWorkScheduler::default(),
-        store,
-        key_id,
-        instance,
+        (store, key_id, instance),
     );
     actor
         .handle_rooms_available_for_test(CrawlerRoomsNotification {
@@ -1268,10 +1265,10 @@ fn p95_ms(samples: &mut [f64]) -> f64 {
 
 /// Repeatable synthetic benchmark comparing post-#2646 baseline (1 page = 100
 /// events per commit) against multi-page history batching (500, 1000, 2000
-/// events per commit) across:
+/// events per commit) through the real `run_history_crawl_page` path over
+/// encrypted SQLite persisted chunks and an encrypted Tantivy ngram(2, 4) index:
 /// - 1 room × 10,000 events (with 6% edits/redactions)
 /// - 200 rooms × 700 events (completed and interrupted mid-crawl)
-/// - 1 room × 100,000 events (reported separately)
 ///
 /// Run in release mode for realistic CPU numbers:
 /// `cargo test --release -p koushi-core --lib search_crawler::tests::history_batching::benchmark_ -- --ignored --nocapture --test-threads=1`
@@ -1279,7 +1276,92 @@ fn p95_ms(samples: &mut [f64]) -> f64 {
 #[ignore = "explicit #2688 synthetic history-batching benchmark"]
 async fn benchmark_history_commit_batching_single_room_and_multi_room() {
     use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
     use matrix_sdk::ruma::{OwnedRoomId, events::AnySyncTimelineEvent, serde::Raw};
+
+    async fn seed_persisted_chunks(
+        client: &matrix_sdk::Client,
+        room_ids: &[OwnedRoomId],
+        events_per_room: usize,
+        include_edits_and_redactions: bool,
+    ) {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        for (r_idx, room_id) in room_ids.iter().enumerate() {
+            let mut updates = vec![Update::Clear];
+            let mut prev_chunk: Option<ChunkIdentifier> = None;
+            let mut chunk_seq = 0u64;
+            let mut idx = 0usize;
+            while idx < events_per_room {
+                let end = (idx + 100).min(events_per_room);
+                let mut items = Vec::with_capacity(end - idx);
+                for n in idx..end {
+                    let event_id = format!("$b{r_idx}e{n}:example.invalid");
+                    let raw_json = if include_edits_and_redactions && n > 10 && n % 33 == 0 {
+                        let target = format!("$b{r_idx}e{}:example.invalid", n - 3);
+                        serde_json::json!({
+                            "type": "m.room.redaction",
+                            "event_id": event_id,
+                            "sender": "@bench:example.invalid",
+                            "origin_server_ts": (n + 1) as u64 * 1000,
+                            "redacts": target,
+                            "content": {}
+                        })
+                    } else if include_edits_and_redactions && n > 10 && n % 33 == 1 {
+                        let target = format!("$b{r_idx}e{}:example.invalid", n - 2);
+                        serde_json::json!({
+                            "type": "m.room.message",
+                            "event_id": event_id,
+                            "sender": "@bench:example.invalid",
+                            "origin_server_ts": (n + 1) as u64 * 1000,
+                            "content": {
+                                "msgtype": "m.text",
+                                "body": format!("* edited synthetic benchword room{r_idx} msg{n}"),
+                                "m.new_content": {
+                                    "msgtype": "m.text",
+                                    "body": format!("edited synthetic benchword room{r_idx} msg{n}")
+                                },
+                                "m.relates_to": {
+                                    "rel_type": "m.replace",
+                                    "event_id": target
+                                }
+                            }
+                        })
+                    } else {
+                        serde_json::json!({
+                            "type": "m.room.message",
+                            "event_id": event_id,
+                            "sender": "@bench:example.invalid",
+                            "origin_server_ts": (n + 1) as u64 * 1000,
+                            "content": {
+                                "msgtype": "m.text",
+                                "body": format!("synthetic history benchword room{r_idx} msg{n} needle{:04}", n % 1000)
+                            }
+                        })
+                    };
+                    let raw: Raw<AnySyncTimelineEvent> = serde_json::from_value(raw_json).unwrap();
+                    items.push(TimelineEvent::from_plaintext(raw));
+                }
+                let chunk_id = ChunkIdentifier::new(chunk_seq);
+                updates.push(Update::NewItemsChunk {
+                    previous: prev_chunk,
+                    new: chunk_id,
+                    next: None,
+                });
+                updates.push(Update::PushItems {
+                    at: Position::new(chunk_id, 0),
+                    items,
+                });
+                prev_chunk = Some(chunk_id);
+                chunk_seq += 1;
+                idx = end;
+            }
+            guard
+                .handle_linked_chunk_updates(LinkedChunkId::Room(room_id), updates)
+                .await
+                .unwrap();
+        }
+    }
 
     async fn run_room_set_workload(
         label: &str,
@@ -1324,73 +1406,20 @@ async fn benchmark_history_commit_batching_single_room_and_multi_room() {
                 }
             })
             .await;
+        seed_persisted_chunks(&client, &room_ids, events_per_room, true).await;
         let session = session_for(&client, &server);
 
-        // Pre-populate persisted chunks in SQLite directly (100 events/page,
-        // ~6% edits/redactions) outside the measured indexing window.
-        let mut per_room_pages: Vec<Vec<Vec<TimelineEvent>>> = Vec::with_capacity(rooms_count);
-        for (r_idx, room_id) in room_ids.iter().enumerate() {
-            let mut pages = Vec::new();
-            let cache_store = client.event_cache_store().lock().await.unwrap();
-            let guard = cache_store.as_clean().unwrap();
-            let mut idx = 0usize;
-            while idx < events_per_room {
-                let end = (idx + 100).min(events_per_room);
-                let mut page = Vec::with_capacity(end - idx);
-                for n in idx..end {
-                    let event_id = format!("$b{r_idx}e{n}:example.invalid");
-                    let raw_json = if n > 10 && n % 33 == 0 {
-                        let target = format!("$b{r_idx}e{}:example.invalid", n - 3);
-                        serde_json::json!({
-                            "type": "m.room.redaction",
-                            "event_id": event_id,
-                            "sender": "@bench:example.invalid",
-                            "origin_server_ts": (n + 1) as u64 * 1000,
-                            "redacts": target,
-                            "content": {}
-                        })
-                    } else if n > 10 && n % 33 == 1 {
-                        let target = format!("$b{r_idx}e{}:example.invalid", n - 2);
-                        serde_json::json!({
-                            "type": "m.room.message",
-                            "event_id": event_id,
-                            "sender": "@bench:example.invalid",
-                            "origin_server_ts": (n + 1) as u64 * 1000,
-                            "content": {
-                                "msgtype": "m.text",
-                                "body": format!("* edited synthetic benchword room{r_idx} msg{n}"),
-                                "m.new_content": {
-                                    "msgtype": "m.text",
-                                    "body": format!("edited synthetic benchword room{r_idx} msg{n}")
-                                },
-                                "m.relates_to": {
-                                    "rel_type": "m.replace",
-                                    "event_id": target
-                                }
-                            }
-                        })
-                    } else {
-                        serde_json::json!({
-                            "type": "m.room.message",
-                            "event_id": event_id,
-                            "sender": "@bench:example.invalid",
-                            "origin_server_ts": (n + 1) as u64 * 1000,
-                            "content": {
-                                "msgtype": "m.text",
-                                "body": format!("synthetic history benchword room{r_idx} msg{n} needle{:04}", n % 1000)
-                            }
-                        })
-                    };
-                    let raw: Raw<AnySyncTimelineEvent> = serde_json::from_value(raw_json).unwrap();
-                    let ev = TimelineEvent::from_plaintext(raw);
-                    guard.save_event(room_id, ev.clone()).await.unwrap();
-                    page.push(ev);
-                }
-                pages.push(page);
-                idx = end;
-            }
-            per_room_pages.push(pages);
-        }
+        let limits = HistoryCommitLimits {
+            max_events: commit_batch_events,
+            max_bytes: usize::MAX,
+            max_elapsed: Duration::from_secs(3600),
+            max_pages: if commit_batch_events <= 100 { 1 } else { 64 },
+        };
+        let target_events_per_room = if interrupt_halfway {
+            (events_per_room / 2) as u64
+        } else {
+            u64::MAX
+        };
 
         let diag_before = client.search_index().diagnostics().await;
         let cpu_before = process_cpu_seconds();
@@ -1401,45 +1430,29 @@ async fn benchmark_history_commit_batching_single_room_and_multi_room() {
         let mut segments_rewritten = 0usize;
         let mut first_searchable_ms: Option<f64> = None;
 
-        for (r_idx, room_id) in room_ids.iter().enumerate() {
-            let pages = &per_room_pages[r_idx];
-            let pages_to_run = if interrupt_halfway {
-                (pages.len() / 2).max(1)
-            } else {
-                pages.len()
-            };
+        for room_id in &room_ids {
             let mut segs_before = segment_ids_on_disk(index_dir.path(), room_id);
-            let mut batch: Vec<TimelineEvent> = Vec::new();
-            for page in pages.iter().take(pages_to_run) {
-                batch.extend(page.iter().cloned());
-                if batch.len() >= commit_batch_events {
-                    koushi_sdk::index_room_events_now(
-                        &session,
-                        room_id.as_str(),
-                        std::mem::take(&mut batch),
-                    )
-                    .await
-                    .unwrap();
-                    let segs_after = segment_ids_on_disk(index_dir.path(), room_id);
-                    if segs_after != segs_before {
-                        total_commits += 1;
-                        let vanished = segs_before.difference(&segs_after).count();
-                        if vanished > 0 {
-                            total_merges += 1;
-                            segments_rewritten += vanished;
-                        }
-                        segs_before = segs_after;
-                        if first_searchable_ms.is_none() {
-                            first_searchable_ms =
-                                Some(wall_before.elapsed().as_secs_f64() * 1000.0);
-                        }
-                    }
-                }
-            }
-            if !batch.is_empty() {
-                koushi_sdk::index_room_events_now(&session, room_id.as_str(), batch)
-                    .await
-                    .unwrap();
+            let mut checkpoint = HistoryCrawlCheckpoint::new(
+                room_id.to_string(),
+                SearchCrawlerSettings::default(),
+                1,
+                true,
+            );
+            checkpoint.commit_limits = limits;
+            loop {
+                let HistoryCrawlPageResult::Success {
+                    checkpoint: next,
+                    completed,
+                    ..
+                } = run_history_crawl_page(
+                    session.clone(),
+                    AccountWorkScheduler::default(),
+                    checkpoint,
+                )
+                .await
+                else {
+                    panic!("benchmark crawl failed for {room_id}");
+                };
                 let segs_after = segment_ids_on_disk(index_dir.path(), room_id);
                 if segs_after != segs_before {
                     total_commits += 1;
@@ -1453,16 +1466,9 @@ async fn benchmark_history_commit_batching_single_room_and_multi_room() {
                         first_searchable_ms = Some(wall_before.elapsed().as_secs_f64() * 1000.0);
                     }
                 }
-            }
-            if !interrupt_halfway {
-                koushi_sdk::merge_room_index(&session, room_id.as_str())
-                    .await
-                    .unwrap();
-                let segs_after = segment_ids_on_disk(index_dir.path(), room_id);
-                let vanished = segs_before.difference(&segs_after).count();
-                if vanished > 0 {
-                    total_merges += 1;
-                    segments_rewritten += vanished;
+                checkpoint = next;
+                if completed || checkpoint.processed >= target_events_per_room {
+                    break;
                 }
             }
         }
@@ -1478,8 +1484,6 @@ async fn benchmark_history_commit_batching_single_room_and_multi_room() {
             .max()
             .unwrap_or(0);
 
-        // Measure p95 room search latency (20 queries) and p95 global search
-        // latency (5 queries across all rooms).
         let mut room_search_ms = Vec::new();
         for q in 0..20 {
             let needle = format!("needle{:04}", (q * 17) % 1000);
@@ -1532,6 +1536,7 @@ async fn benchmark_history_commit_batching_single_room_and_multi_room() {
 #[ignore = "explicit #2688 synthetic 100k-event history-batching benchmark"]
 async fn benchmark_history_commit_batching_100k_single_room() {
     use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
     use matrix_sdk::ruma::{events::AnySyncTimelineEvent, serde::Raw};
 
     for commit_batch_events in [100, 1_000, 2_000] {
@@ -1567,26 +1572,22 @@ async fn benchmark_history_commit_batching_100k_single_room() {
                 builder.add_joined_room(JoinedRoomBuilder::new(room_id));
             })
             .await;
-        let session = session_for(&client, &server);
 
+        // Seed 100k events into SQLite in 100-event chunks (1,000 linked chunks).
         let total_events = 100_000usize;
-        let diag_before = client.search_index().diagnostics().await;
-        let cpu_before = process_cpu_seconds();
-        let wall_before = std::time::Instant::now();
-
-        let mut total_commits = 0usize;
-        let mut total_merges = 0usize;
-        let mut segments_rewritten = 0usize;
-        let mut first_searchable_ms: Option<f64> = None;
-        let mut segs_before = segment_ids_on_disk(index_dir.path(), room_id);
-
-        let mut idx = 0usize;
-        while idx < total_events {
-            let end = (idx + commit_batch_events).min(total_events);
-            let mut batch = Vec::with_capacity(end - idx);
-            {
-                let cache_store = client.event_cache_store().lock().await.unwrap();
-                let guard = cache_store.as_clean().unwrap();
+        {
+            let cache_store = client.event_cache_store().lock().await.unwrap();
+            let guard = cache_store.as_clean().unwrap();
+            guard
+                .handle_linked_chunk_updates(LinkedChunkId::Room(room_id), vec![Update::Clear])
+                .await
+                .unwrap();
+            let mut prev_chunk: Option<ChunkIdentifier> = None;
+            let mut chunk_seq = 0u64;
+            let mut idx = 0usize;
+            while idx < total_events {
+                let end = (idx + 100).min(total_events);
+                let mut items = Vec::with_capacity(end - idx);
                 for n in idx..end {
                     let event_id = format!("$b100k_{n}:example.invalid");
                     let raw: Raw<AnySyncTimelineEvent> = serde_json::from_value(serde_json::json!({
@@ -1600,14 +1601,71 @@ async fn benchmark_history_commit_batching_100k_single_room() {
                         }
                     }))
                     .unwrap();
-                    let ev = TimelineEvent::from_plaintext(raw);
-                    guard.save_event(room_id, ev.clone()).await.unwrap();
-                    batch.push(ev);
+                    items.push(TimelineEvent::from_plaintext(raw));
                 }
+                let chunk_id = ChunkIdentifier::new(chunk_seq);
+                guard
+                    .handle_linked_chunk_updates(
+                        LinkedChunkId::Room(room_id),
+                        vec![
+                            Update::NewItemsChunk {
+                                previous: prev_chunk,
+                                new: chunk_id,
+                                next: None,
+                            },
+                            Update::PushItems {
+                                at: Position::new(chunk_id, 0),
+                                items,
+                            },
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                prev_chunk = Some(chunk_id);
+                chunk_seq += 1;
+                idx = end;
             }
-            koushi_sdk::index_room_events_now(&session, room_id.as_str(), batch)
-                .await
-                .unwrap();
+        }
+
+        let session = session_for(&client, &server);
+        let limits = HistoryCommitLimits {
+            max_events: commit_batch_events,
+            max_bytes: usize::MAX,
+            max_elapsed: Duration::from_secs(3600),
+            max_pages: if commit_batch_events <= 100 { 1 } else { 64 },
+        };
+
+        let diag_before = client.search_index().diagnostics().await;
+        let cpu_before = process_cpu_seconds();
+        let wall_before = std::time::Instant::now();
+
+        let mut total_commits = 0usize;
+        let mut total_merges = 0usize;
+        let mut segments_rewritten = 0usize;
+        let mut first_searchable_ms: Option<f64> = None;
+        let mut segs_before = segment_ids_on_disk(index_dir.path(), room_id);
+
+        let mut checkpoint = HistoryCrawlCheckpoint::new(
+            room_id.to_string(),
+            SearchCrawlerSettings::default(),
+            1,
+            true,
+        );
+        checkpoint.commit_limits = limits;
+        loop {
+            let HistoryCrawlPageResult::Success {
+                checkpoint: next,
+                completed,
+                ..
+            } = run_history_crawl_page(
+                session.clone(),
+                AccountWorkScheduler::default(),
+                checkpoint,
+            )
+            .await
+            else {
+                panic!("100k benchmark crawl failed");
+            };
             let segs_after = segment_ids_on_disk(index_dir.path(), room_id);
             if segs_after != segs_before {
                 total_commits += 1;
@@ -1621,16 +1679,10 @@ async fn benchmark_history_commit_batching_100k_single_room() {
                     first_searchable_ms = Some(wall_before.elapsed().as_secs_f64() * 1000.0);
                 }
             }
-            idx = end;
-        }
-        koushi_sdk::merge_room_index(&session, room_id.as_str())
-            .await
-            .unwrap();
-        let segs_after = segment_ids_on_disk(index_dir.path(), room_id);
-        let vanished = segs_before.difference(&segs_after).count();
-        if vanished > 0 {
-            total_merges += 1;
-            segments_rewritten += vanished;
+            checkpoint = next;
+            if completed {
+                break;
+            }
         }
 
         let cpu_s = process_cpu_seconds() - cpu_before;
@@ -1638,6 +1690,7 @@ async fn benchmark_history_commit_batching_100k_single_room() {
         let diag_after = client.search_index().diagnostics().await;
         let decrypted_bytes = diag_after.decrypted_bytes_total - diag_before.decrypted_bytes_total;
         let disk_bytes = dir_size_bytes(index_dir.path());
+        let final_segs = segment_ids_on_disk(index_dir.path(), room_id).len();
         let mut room_search_ms = Vec::new();
         for q in 0..20 {
             let needle = format!("needle{:04}", (q * 17) % 1000);
@@ -1657,10 +1710,9 @@ async fn benchmark_history_commit_batching_100k_single_room() {
         println!(
             "BENCH workload=1room_100k batch_events={commit_batch_events} \
              commits={total_commits} merges={total_merges} segs_rewritten={segments_rewritten} \
-             final_segs={} cpu_s={cpu_s:.3} wall_s={wall_s:.3} first_searchable_ms={:.1} \
+             final_segs={final_segs} cpu_s={cpu_s:.3} wall_s={wall_s:.3} first_searchable_ms={:.1} \
              disk_bytes={disk_bytes} decrypted_bytes={decrypted_bytes} \
              peak_rss_kib={} room_p95_ms={:.2}",
-            segs_after.len(),
             first_searchable_ms.unwrap_or(0.0),
             process_peak_rss_kib(),
             p95_ms(&mut room_search_ms),

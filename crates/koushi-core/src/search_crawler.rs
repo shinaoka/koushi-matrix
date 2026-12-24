@@ -44,12 +44,13 @@ const BATCH_SIZE_STANDARD: u32 = 100;
 ///
 /// Decoupled from `BATCH_SIZE_STANDARD` / `BATCH_SIZE_FAST` so history stays
 /// fetched in bounded pages while local indexing commits far less frequently.
+/// Applied to persisted-store crawls (`CrawlHistorySource::Store`), where
+/// reading chunks does not trigger the SDK's per-page `search_indexing_task`.
+/// Network back-pagination (`CrawlHistorySource::Network`) stays at one bounded
+/// `/messages` page per `AccountWorkPermit` so homeserver pacing is preserved
+/// and each page (`<= BATCH_SIZE_FAST = 200`) stays below the pinned SDK's
+/// `RoomIndex` recent-root dedup window (256).
 pub(crate) const DEFAULT_HISTORY_COMMIT_MAX_EVENTS: usize = 1_000;
-/// Cap for network-pagination batches, kept below the pinned SDK's `RoomIndex`
-/// recent-root dedup window (256) so pages also delivered by the SDK's
-/// `search_indexing_task` are not evicted and rewritten when the crawler
-/// confirms its commit.
-pub(crate) const DEFAULT_NETWORK_COMMIT_MAX_EVENTS: usize = 200;
 pub(crate) const DEFAULT_HISTORY_COMMIT_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const DEFAULT_HISTORY_COMMIT_MAX_ELAPSED: Duration = Duration::from_secs(2);
 /// Upper bound on bounded fetch pages per crawl turn even when pages hold only
@@ -61,7 +62,6 @@ pub(crate) const DEFAULT_HISTORY_COMMIT_MAX_PAGES: usize = 32;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HistoryCommitLimits {
     pub max_events: usize,
-    pub max_network_events: usize,
     pub max_bytes: usize,
     pub max_elapsed: Duration,
     pub max_pages: usize,
@@ -71,7 +71,6 @@ impl Default for HistoryCommitLimits {
     fn default() -> Self {
         Self {
             max_events: DEFAULT_HISTORY_COMMIT_MAX_EVENTS,
-            max_network_events: DEFAULT_NETWORK_COMMIT_MAX_EVENTS,
             max_bytes: DEFAULT_HISTORY_COMMIT_MAX_BYTES,
             max_elapsed: DEFAULT_HISTORY_COMMIT_MAX_ELAPSED,
             max_pages: DEFAULT_HISTORY_COMMIT_MAX_PAGES,
@@ -229,29 +228,25 @@ impl HistoryCrawlCheckpoint {
 
     /// Resume checkpoint for an unfinished persisted-store crawl whose prefix
     /// up to `persisted_cursor` already committed to the local index (#2688).
-    #[allow(clippy::too_many_arguments)]
     pub fn resume(
         room_id: String,
         settings: SearchCrawlerSettings,
         settings_generation: u64,
         persisted_cursor: koushi_sdk::MatrixPersistedEventCursor,
-        anchor_event_id: String,
-        latest_event_id_at_start: String,
-        crossed_store_gap: bool,
-        processed: u64,
-        indexed: u64,
+        resume: &crate::store::search_progress::RoomCrawlResumeCheckpoint,
+        counts: (u64, u64),
     ) -> Self {
         Self {
-            processed,
-            indexed,
+            processed: counts.0,
+            indexed: counts.1,
             first_page: false,
-            latest_event_id_at_start: Some(latest_event_id_at_start),
+            latest_event_id_at_start: Some(resume.latest_event_id_at_start.clone()),
             history_source: CrawlHistorySource::Store,
             persisted_cursor: Some(persisted_cursor),
-            persisted_cursor_anchor_event_id: Some(anchor_event_id),
+            persisted_cursor_anchor_event_id: Some(resume.anchor_event_id.clone()),
             resume_cursor_needs_validation: true,
             resumed_from_durable: true,
-            crossed_store_gap,
+            crossed_store_gap: resume.crossed_store_gap,
             ..Self::new(room_id, settings, settings_generation, false)
         }
     }
@@ -473,13 +468,20 @@ async fn run_history_crawl_page(
     };
     let batch_started = clock.now();
     let limits = checkpoint.commit_limits;
-    let max_pages = limits.max_pages.max(1);
+    // Network pagination triggers one `/messages` request and one SDK
+    // `search_indexing_task` delivery per page, so keep it at one bounded page
+    // per permit; persisted-store crawls batch up to `limits.max_pages` pages
+    // into one local Tantivy commit.
+    let max_pages = if batch_source == CrawlHistorySource::Network {
+        1
+    } else {
+        limits.max_pages.max(1)
+    };
 
     let mut seen_event_ids = HashSet::new();
     let mut index_messages = Vec::new();
     let mut index_events = Vec::new();
     let mut estimated_bytes = 0usize;
-    let mut batch_pages_fetched = 0usize;
     let mut total_chunk_len = 0u64;
     let mut completed = false;
 
@@ -493,19 +495,14 @@ async fn run_history_crawl_page(
         let page_result = tokio::select! {
             biased;
             // A waiting timeline pagination cancels the crawler: yield the gate
-            // immediately. In Store mode the persisted cursor is pure and
-            // replayable, so discarding uncommitted pages loses no progress and
-            // avoids holding the permit across a Tantivy commit. In Network mode
-            // already-fetched pages advanced the SDK's back-pagination cursor,
-            // so break to commit them before yielding.
+            // immediately and return the last committed checkpoint so no
+            // uncommitted pages advance progress or hold the permit across a
+            // Tantivy commit.
             _ = work_permit.cancelled() => {
-                if batch_pages_fetched == 0 || batch_source == CrawlHistorySource::Store {
-                    startup_trace::trace_crawler_preempted();
-                    return HistoryCrawlPageResult::Preempted {
-                        checkpoint: committed_checkpoint,
-                    };
-                }
-                break;
+                startup_trace::trace_crawler_preempted();
+                return HistoryCrawlPageResult::Preempted {
+                    checkpoint: committed_checkpoint,
+                };
             }
             result = async {
                 // #996: events that sync already put in the cache are never
@@ -583,23 +580,18 @@ async fn run_history_crawl_page(
         let page = match page_result {
             Ok(page) => page,
             Err(_) => {
-                if batch_pages_fetched == 0 || batch_source == CrawlHistorySource::Store {
-                    trace_crawler_page(
-                        DiagnosticLevel::Warn,
-                        "failed",
-                        batch_source,
-                        committed_checkpoint.processed,
-                        committed_checkpoint.indexed,
-                        0,
-                    );
-                    return HistoryCrawlPageResult::Failed {
-                        checkpoint: committed_checkpoint,
-                        kind: SearchCrawlerFailureKind::Sdk,
-                    };
-                }
-                // Network pages already fetched in this batch advanced the
-                // SDK's pagination cursor: commit them instead of dropping them.
-                break;
+                trace_crawler_page(
+                    DiagnosticLevel::Warn,
+                    "failed",
+                    batch_source,
+                    committed_checkpoint.processed,
+                    committed_checkpoint.indexed,
+                    0,
+                );
+                return HistoryCrawlPageResult::Failed {
+                    checkpoint: committed_checkpoint,
+                    kind: SearchCrawlerFailureKind::Sdk,
+                };
             }
         };
 
@@ -647,21 +639,18 @@ async fn run_history_crawl_page(
             // room is not evidence of completion: the SDK can hold that token
             // and still have older history behind it. Marking the room done here
             // would skip that history durably.
-            if batch_pages_fetched == 0 {
-                trace_crawler_page(
-                    DiagnosticLevel::Warn,
-                    "empty_page",
-                    batch_source,
-                    committed_checkpoint.processed,
-                    committed_checkpoint.indexed,
-                    chunk_len,
-                );
-                return HistoryCrawlPageResult::Failed {
-                    checkpoint: committed_checkpoint,
-                    kind: SearchCrawlerFailureKind::Sdk,
-                };
-            }
-            break;
+            trace_crawler_page(
+                DiagnosticLevel::Warn,
+                "empty_page",
+                batch_source,
+                committed_checkpoint.processed,
+                committed_checkpoint.indexed,
+                chunk_len,
+            );
+            return HistoryCrawlPageResult::Failed {
+                checkpoint: committed_checkpoint,
+                kind: SearchCrawlerFailureKind::Sdk,
+            };
         }
 
         checkpoint.first_page = false;
@@ -737,7 +726,6 @@ async fn run_history_crawl_page(
             index_messages.push(message);
         }
 
-        batch_pages_fetched += 1;
         total_chunk_len += chunk_len;
 
         if page_completed {
@@ -747,15 +735,7 @@ async fn run_history_crawl_page(
         if switched_to_network {
             break;
         }
-        let event_limit = if batch_source == CrawlHistorySource::Network {
-            limits.max_network_events.max(1)
-        } else {
-            limits.max_events.max(1)
-        };
-        let network_next_would_overflow = batch_source == CrawlHistorySource::Network
-            && index_events.len().saturating_add(batch_size as usize) > event_limit;
-        if index_events.len() >= event_limit
-            || network_next_would_overflow
+        if index_events.len() >= limits.max_events.max(1)
             || estimated_bytes >= limits.max_bytes.max(1)
             || clock.now().saturating_sub(batch_started) >= limits.max_elapsed
         {
@@ -842,8 +822,9 @@ async fn index_page_events(
         })
 }
 
-/// The shared scheduler controls work rate; this controls one admitted page's
-/// bounded size. A slower speed does not shrink it: every page costs a commit.
+/// The shared scheduler controls work rate; this controls one bounded fetch
+/// page's size. Local index commits are batched separately across persisted
+/// pages via [`HistoryCommitLimits`].
 fn crawl_batch_size(speed: SearchCrawlerSpeed) -> u32 {
     match speed {
         SearchCrawlerSpeed::Fast => BATCH_SIZE_FAST,
