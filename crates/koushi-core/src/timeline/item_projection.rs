@@ -3928,7 +3928,7 @@ fn mask_spoiler_spans(text: &str, spans: &[TimelineSpoilerSpan]) -> Option<Strin
     Some(preview)
 }
 
-fn spoiler_spans_from_html(html: &Html) -> Vec<TimelineSpoilerSpan> {
+pub(super) fn spoiler_spans_from_html(html: &Html) -> Vec<TimelineSpoilerSpan> {
     let mut spans = Vec::new();
     let mut offset_utf16 = 0;
     collect_spoiler_spans_from_nodes(html.children(), &mut offset_utf16, &mut spans);

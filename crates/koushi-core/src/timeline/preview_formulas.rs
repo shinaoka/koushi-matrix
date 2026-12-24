@@ -7,7 +7,7 @@ use std::ops::Range;
 use koushi_state::PreviewFormula;
 use matrix_sdk::ruma::html::{Html, NodeRef};
 
-use super::item_projection::SPOILER_PREVIEW_MASK;
+use super::item_projection::{SPOILER_PREVIEW_MASK, spoiler_spans_from_html};
 
 const MARK: &str = "data-mx-maths";
 /// How plain fallbacks write a formula, the longer marks first.
@@ -21,7 +21,10 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
     };
     let html = super::html_sanitize::sanitize_matrix_html(html, &[]);
     let dom = Html::parse(&html);
-    let masked = preview.contains(SPOILER_PREVIEW_MASK) && has_spoiler_element(dom.children());
+    // The projection's own spans say whether it masked anything: block
+    // characters alone may be the sender's text.
+    let masked =
+        preview.contains(SPOILER_PREVIEW_MASK) && !spoiler_spans_from_html(&dom).is_empty();
     let mut walk = Walk::default();
     walk.nodes(dom.children(), masked);
     let mut found: Vec<PreviewFormula> = Vec::new();
@@ -68,24 +71,6 @@ pub fn preview_formulas(preview: &str, html: Option<&str>) -> Vec<PreviewFormula
     found
 }
 
-fn has_spoiler_element(nodes: impl Iterator<Item = NodeRef>) -> bool {
-    for node in nodes {
-        let Some(element) = node.as_element() else {
-            continue;
-        };
-        if element
-            .attrs
-            .borrow()
-            .iter()
-            .any(|attr| attr.name.local.as_ref() == "data-mx-spoiler")
-            || has_spoiler_element(node.children())
-        {
-            return true;
-        }
-    }
-    false
-}
-
 struct Formula {
     tex: String,
     text: String,
@@ -98,6 +83,10 @@ struct Formula {
 struct Walk {
     text: String,
     formulas: Vec<Formula>,
+    /// The spoiler elements passed so far.
+    spoilers: usize,
+    /// Where the last mask ends: spoilers with nothing between share one.
+    mask_end: Option<usize>,
 }
 
 impl Walk {
@@ -150,8 +139,13 @@ impl Walk {
                 .iter()
                 .any(|attr| attr.name.local.as_ref() == "data-mx-spoiler")
             {
-                if !self.text.ends_with(SPOILER_PREVIEW_MASK) {
-                    self.text.push_str(SPOILER_PREVIEW_MASK);
+                self.spoilers += 1;
+                // As in the projection, a spoiler without text masks nothing.
+                if has_text(node.children()) {
+                    if self.mask_end != Some(self.text.len()) {
+                        self.text.push_str(SPOILER_PREVIEW_MASK);
+                    }
+                    self.mask_end = Some(self.text.len());
                 }
                 continue;
             }
@@ -165,21 +159,31 @@ impl Walk {
                 self.nodes(node.children(), masked);
                 continue;
             };
-            let mut inner = Walk::default();
-            inner.nodes(node.children(), masked);
-            let nth = occurrences(&self.text, &inner.text).count();
-            let start = self.text.len();
-            self.text.push_str(&inner.text);
-            if !inner.text.contains(SPOILER_PREVIEW_MASK) {
+            let (start, spoilers, formulas) = (self.text.len(), self.spoilers, self.formulas.len());
+            self.nodes(node.children(), masked);
+            // A formula marked inside this one is part of it.
+            self.formulas.truncate(formulas);
+            // A formula with a spoiler inside is not shown; one inside a
+            // spoiler is never walked.
+            if self.spoilers == spoilers {
+                let text = self.text[start..].to_owned();
+                let nth = occurrences(&self.text[..start], &text).count();
                 self.formulas.push(Formula {
                     tex,
-                    text: inner.text,
+                    text,
                     nth,
                     range: start..self.text.len(),
                 });
             }
         }
     }
+}
+
+fn has_text(mut nodes: impl Iterator<Item = NodeRef>) -> bool {
+    nodes.any(|node| match node.as_text() {
+        Some(text) => !text.borrow().is_empty(),
+        None => has_text(node.children()),
+    })
 }
 
 /// The end of `words` at the start of `text`, with any white space between.

@@ -209,3 +209,44 @@ fn plain_dollars_hidden_and_cut_formulas_stay_text() {
         .is_empty()
     );
 }
+
+#[test]
+fn literal_block_characters_in_a_formula_fallback_do_not_hide_it() {
+    assert_eq!(
+        found("$x$", r#"<span data-mx-maths="x">█████</span>"#),
+        [pair("$x$", "x")]
+    );
+}
+
+/// The preview the projection really makes, with its formulas.
+fn projected(body: &str, html: &str) -> (String, Vec<(String, String)>) {
+    let preview = crate::timeline::spoiler_masked_preview(body, Some(html))
+        .unwrap_or_else(|| body.to_owned());
+    let formulas = found(&preview, html);
+    (preview, formulas)
+}
+
+#[test]
+fn formulas_follow_the_spoiler_ranges_of_the_projection() {
+    let mask = SPOILER_PREVIEW_MASK;
+    // A literal mask before a spoiler is not merged with the spoiler's mask.
+    let html =
+        format!(r#"{mask}<span data-mx-spoiler>hidden</span> <span data-mx-maths="x">x</span>"#);
+    assert_eq!(
+        projected("fallback", &html),
+        (format!("{mask}{mask} x"), vec![pair("x", "x")])
+    );
+    // Adjacent spoilers share one mask, also across a formula's boundary, and
+    // no formula that a spoiler covers is shown.
+    let html = r#"<span data-mx-spoiler>a</span><span data-mx-maths="s"><span data-mx-spoiler>s</span></span> <span data-mx-spoiler><span data-mx-maths="h">h</span></span> <span data-mx-maths="x">x</span>"#;
+    assert_eq!(
+        projected("fallback", html),
+        (format!("{mask} {mask} x"), vec![pair("x", "x")])
+    );
+    // A spoiler without text masks nothing.
+    let html = r#"<span data-mx-spoiler></span><span data-mx-maths="x">x</span>"#;
+    assert_eq!(
+        projected("$x$", html),
+        ("$x$".to_owned(), vec![pair("$x$", "x")])
+    );
+}
