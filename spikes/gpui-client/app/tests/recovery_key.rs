@@ -4,6 +4,7 @@ extern crate gpui_kit as gpui;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, component::Root};
 use koushi_gpui_bridge::{
@@ -11,6 +12,7 @@ use koushi_gpui_bridge::{
     state::{AppState, RecoveryKeyDeliveryState, RecoveryKeyMaterial, SecureBackupSetupState},
 };
 use koushi_gpui_client::{
+    i18n::t,
     recovery_key::{KeySaved, RecoveryKeyView},
     store::Store,
 };
@@ -19,11 +21,21 @@ use koushi_gpui_client::{
 const KEY: &str = "Test Test Test";
 
 type Saved = Rc<RefCell<Vec<u64>>>;
+type LaunchPasswords = fn();
 
 fn open<'a>(
     cx: &'a mut TestAppContext,
     tag: &str,
     delivery: RecoveryKeyDeliveryState,
+) -> (Saved, &'a mut VisualTestContext) {
+    open_on(cx, tag, delivery, None)
+}
+
+fn open_on<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    delivery: RecoveryKeyDeliveryState,
+    macos: Option<Option<LaunchPasswords>>,
 ) -> (Saved, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     // Core wakes tasks from threads of its own.
@@ -45,7 +57,10 @@ fn open<'a>(
     let saved = Saved::default();
     let seen = saved.clone();
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| RecoveryKeyView::new(store, cx));
+        let view = cx.new(|cx| match macos {
+            Some(launch) => RecoveryKeyView::for_platform_test(store, launch, cx),
+            None => RecoveryKeyView::new(store, cx),
+        });
         cx.subscribe(&view, move |_, _, event: &KeySaved, _| {
             seen.borrow_mut().push(event.0)
         })
@@ -64,6 +79,15 @@ fn draw(cx: &mut VisualTestContext) {
 fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.update(|window, cx| window.click(id, cx));
     draw(cx);
+}
+
+fn painted_texts(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    })
 }
 
 #[gpui::test]
@@ -98,4 +122,82 @@ fn a_failed_file_does_not_count(cx: &mut TestAppContext) {
     let (saved, cx) = open(cx, "failed", RecoveryKeyDeliveryState::WriteFailed);
     click(cx, "saved");
     assert!(saved.borrow().is_empty());
+}
+
+#[gpui::test]
+fn macos_without_passwords_uses_generic_guidance_and_file_primary(cx: &mut TestAppContext) {
+    let guide = t("gate.recoveryKeySaveGuide").to_string();
+    let paste = t("gate.recoveryKeyPasteNow").to_string();
+    let keep_first = t("gate.recoveryKeyKeepFirst").to_string();
+
+    let (_, cx) = open_on(
+        cx,
+        "guidance-copy",
+        RecoveryKeyDeliveryState::NotWritten,
+        Some(None),
+    );
+    let before = painted_texts(cx);
+    assert!(before.iter().any(|text| text == "save-key"));
+    assert!(!before.iter().any(|text| text == "open-passwords"));
+    assert!(before.contains(&guide), "missing guide: {before:?}");
+    assert!(
+        before.contains(&keep_first),
+        "missing keep-first: {before:?}"
+    );
+    assert!(!before.contains(&paste), "unexpected paste: {before:?}");
+
+    click(cx, "copy-key");
+    let after_copy = painted_texts(cx);
+    assert!(
+        after_copy.contains(&guide),
+        "guide vanished after copy: {after_copy:?}"
+    );
+    assert!(
+        after_copy.contains(&paste),
+        "missing paste reminder: {after_copy:?}"
+    );
+}
+
+#[gpui::test]
+fn macos_passwords_primary_action_copies_the_key(cx: &mut TestAppContext) {
+    let (_, cx) = open_on(
+        cx,
+        "passwords-primary",
+        RecoveryKeyDeliveryState::NotWritten,
+        Some(Some(|| {})),
+    );
+    let before = painted_texts(cx);
+    assert!(before.iter().any(|text| text == "open-passwords"));
+    assert!(!before.iter().any(|text| text == "save-key"));
+    assert!(before.contains(&t("gate.recoveryKeySaveGuideMacos").to_string()));
+    click(cx, "open-passwords");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(KEY)
+    );
+    assert!(painted_texts(cx).contains(&t("gate.recoveryKeyPasteNowMacos").to_string()));
+}
+
+#[gpui::test]
+fn guidance_remains_visible_after_file_save(cx: &mut TestAppContext) {
+    let guide = t("gate.recoveryKeySaveGuide").to_string();
+    let saved_note = t("gate.secureBackupRecoveryKeySavedToFile").to_string();
+
+    let (_, cx) = open_on(
+        cx,
+        "guidance-written",
+        RecoveryKeyDeliveryState::Written,
+        Some(None),
+    );
+    let painted = painted_texts(cx);
+    assert!(
+        painted.contains(&guide),
+        "guide vanished after file save: {painted:?}"
+    );
+    assert!(
+        painted.contains(&saved_note),
+        "missing file-saved note: {painted:?}"
+    );
 }

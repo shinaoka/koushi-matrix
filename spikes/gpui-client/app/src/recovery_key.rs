@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, IconName,
         button::{Button, ButtonVariants as _},
@@ -138,6 +139,29 @@ fn open_passwords_app() {
         .spawn();
 }
 
+/// The catalogue id telling the user where to store the recovery key on `os`
+/// (`std::env::consts::OS`), plus on paper, and that a lost key cannot be
+/// recovered by the project.
+fn save_guidance_id(os: &str, passwords_app: bool) -> &'static str {
+    match os {
+        "macos" if passwords_app => "gate.recoveryKeySaveGuideMacos",
+        "windows" => "gate.recoveryKeySaveGuideWindows",
+        "linux" => "gate.recoveryKeySaveGuideLinux",
+        _ => "gate.recoveryKeySaveGuide",
+    }
+}
+
+/// The catalogue id shown right after the key is copied to the clipboard on
+/// `os` (`std::env::consts::OS`).
+fn paste_now_id(os: &str, passwords_app: bool) -> &'static str {
+    match os {
+        "macos" if passwords_app => "gate.recoveryKeyPasteNowMacos",
+        "windows" => "gate.recoveryKeyPasteNowWindows",
+        "linux" => "gate.recoveryKeyPasteNowLinux",
+        _ => "gate.recoveryKeyPasteNow",
+    }
+}
+
 /// A key shown as dots, grouped like the key itself.
 fn masked(key: &str) -> String {
     key.split(' ')
@@ -151,6 +175,8 @@ pub struct KeySaved(pub u64);
 
 pub struct RecoveryKeyView {
     store: Entity<Store>,
+    os: &'static str,
+    launch_passwords: Option<fn()>,
     show: bool,
     /// The reveal whose key the user copied.
     copied: Option<u64>,
@@ -166,6 +192,29 @@ impl EventEmitter<KeySaved> for RecoveryKeyView {}
 
 impl RecoveryKeyView {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        Self::with_platform(
+            store,
+            std::env::consts::OS,
+            has_passwords_app().then_some(open_passwords_app),
+            cx,
+        )
+    }
+
+    #[cfg(feature = "local-qa")]
+    pub fn for_platform_test(
+        store: Entity<Store>,
+        launch_passwords: Option<fn()>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_platform(store, "macos", launch_passwords, cx)
+    }
+
+    fn with_platform(
+        store: Entity<Store>,
+        os: &'static str,
+        launch_passwords: Option<fn()>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&store, |this, store, cx| {
             // Another key, or a confirmation Core could not record.
             let now = revealed(store.read(cx).state());
@@ -177,6 +226,8 @@ impl RecoveryKeyView {
         .detach();
         Self {
             store,
+            os,
+            launch_passwords,
             show: false,
             copied: None,
             just_copied: None,
@@ -244,10 +295,29 @@ impl Render for RecoveryKeyView {
         let kept = written || copied;
         let confirming = self.confirming == Some(request_id);
         let just_copied = self.just_copied.is_some();
+        let passwords_app = self.launch_passwords.is_some();
+        let save_guide = t(save_guidance_id(self.os, passwords_app));
+        let (status_text, status_problem) = if written {
+            (t("gate.secureBackupRecoveryKeySavedToFile"), false)
+        } else if reveal.delivery == RecoveryKeyDeliveryState::WriteFailed {
+            (t("gate.secureBackupRecoveryKeySaveFailed"), true)
+        } else if copied {
+            (t(paste_now_id(self.os, passwords_app)), false)
+        } else {
+            (t("gate.recoveryKeyKeepFirst"), false)
+        };
         let theme = cx.theme();
         v_flex()
             .w_full()
             .gap_2()
+            .child(
+                div()
+                    .id("recovery-key-guidance")
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(save_guide.clone())
+                    .test_text(save_guide),
+            )
             .child(
                 div()
                     .id("recovery-key")
@@ -298,27 +368,24 @@ impl Render for RecoveryKeyView {
                                 "gate.secureBackupCopyRecoveryKey"
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| this.copy(request_id, cx))),
-                    )
-                    .when(has_passwords_app(), |row| {
-                        row.child(
-                            Button::new("open-passwords")
-                                .outline()
-                                .label(t("gate.copyAndOpenPasswords"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.copy(request_id, cx);
-                                    open_passwords_app();
-                                })),
-                        )
-                    }),
+                    ),
             )
-            .child(if written {
-                crate::ui::muted(t("gate.secureBackupRecoveryKeySavedToFile"), cx)
-            } else if reveal.delivery == RecoveryKeyDeliveryState::WriteFailed {
-                crate::ui::problem(t("gate.secureBackupRecoveryKeySaveFailed"), cx)
-            } else if copied {
-                crate::ui::muted(t("gate.recoveryKeyPasteNow"), cx)
+            .child(if status_problem {
+                crate::ui::problem(status_text.clone(), cx).test_text(status_text)
             } else {
-                crate::ui::muted(t("gate.recoveryKeyKeepFirst"), cx)
+                crate::ui::muted(status_text.clone(), cx).test_text(status_text)
+            })
+            .when_some(self.launch_passwords, |this, launch_passwords| {
+                // On macOS with the Passwords app, copying and opening it leads
+                // until the key is kept.
+                let open = Button::new("open-passwords")
+                    .w_full()
+                    .label(t("gate.copyAndOpenPasswords"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy(request_id, cx);
+                        launch_passwords();
+                    }));
+                this.child(save_action(open, !kept, "open-passwords"))
             })
             .child({
                 // The way to keep it comes first, going on only after that.
@@ -326,7 +393,7 @@ impl Render for RecoveryKeyView {
                     .w_full()
                     .label(t("gate.secureBackupSaveRecoveryKeyToFile"))
                     .on_click(cx.listener(move |this, _, _, cx| this.save_to_file(request_id, cx)));
-                if kept { save.outline() } else { save.primary() }
+                save_action(save, !kept && !passwords_app, "save-key")
             })
             .child(keep_here(
                 self.keep,
@@ -384,6 +451,15 @@ impl Render for RecoveryKeyView {
     }
 }
 
+/// Observe which save action uses the primary style in headless UI tests.
+fn save_action(button: Button, primary: bool, id: &'static str) -> impl IntoElement {
+    if primary {
+        button.primary().test_text(id).into_any_element()
+    } else {
+        button.outline().into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,5 +469,59 @@ mod tests {
         let masked = masked("EsTc 4k9X zzzz");
         assert_eq!(masked, "•••• •••• ••••");
         assert!(!masked.contains('E'));
+    }
+
+    #[core::prelude::v1::test]
+    fn guidance_for_each_os_exists_in_every_catalogue_and_never_promises_cloud_sync() {
+        let os_cases = [
+            (
+                "macos",
+                true,
+                "gate.recoveryKeySaveGuideMacos",
+                "gate.recoveryKeyPasteNowMacos",
+            ),
+            (
+                "macos",
+                false,
+                "gate.recoveryKeySaveGuide",
+                "gate.recoveryKeyPasteNow",
+            ),
+            (
+                "windows",
+                false,
+                "gate.recoveryKeySaveGuideWindows",
+                "gate.recoveryKeyPasteNowWindows",
+            ),
+            (
+                "linux",
+                false,
+                "gate.recoveryKeySaveGuideLinux",
+                "gate.recoveryKeyPasteNowLinux",
+            ),
+            (
+                "freebsd",
+                false,
+                "gate.recoveryKeySaveGuide",
+                "gate.recoveryKeyPasteNow",
+            ),
+        ];
+        for (os, passwords_app, guide, paste) in os_cases {
+            assert_eq!(save_guidance_id(os, passwords_app), guide);
+            assert_eq!(paste_now_id(os, passwords_app), paste);
+            crate::i18n::assert_in_every_catalogue(guide);
+            crate::i18n::assert_in_every_catalogue(paste);
+            for language in &crate::i18n::LANGUAGES {
+                for id in [guide, paste] {
+                    let text = crate::i18n::tf_in(language.tag, id, &[]);
+                    let lower = text.to_lowercase();
+                    assert!(
+                        !lower.contains("icloud") && !lower.contains("sync"),
+                        "{} {id} must not promise cloud sync: {text}",
+                        language.tag
+                    );
+                }
+            }
+        }
+        crate::i18n::assert_in_every_catalogue("gate.copyAndOpenPasswords");
     }
 }

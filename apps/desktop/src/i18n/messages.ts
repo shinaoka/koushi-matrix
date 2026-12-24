@@ -1859,7 +1859,14 @@ export type MessageId =
   | "gate.secureBackupCopyRecoveryKey"
   | "gate.secureBackupRecoveryKeyCopied"
   | "gate.recoveryKeyKeepFirst"
+  | "gate.recoveryKeySaveGuide"
+  | "gate.recoveryKeySaveGuideMacos"
+  | "gate.recoveryKeySaveGuideWindows"
+  | "gate.recoveryKeySaveGuideLinux"
   | "gate.recoveryKeyPasteNow"
+  | "gate.recoveryKeyPasteNowMacos"
+  | "gate.recoveryKeyPasteNowWindows"
+  | "gate.recoveryKeyPasteNowLinux"
   | "gate.newKeyTitle"
   | "gate.newKeyCopy"
   | "gate.createRecoveryKey"
@@ -4770,7 +4777,14 @@ const en: Catalog = {
   "gate.secureBackupCopyRecoveryKey": "Copy",
   "gate.secureBackupRecoveryKeyCopied": "Copied",
   "gate.recoveryKeyKeepFirst": "You will need this key when you change computers or reinstall Koushi. Without it, your past encrypted messages may become unreadable. Save it now: it cannot be shown again.",
-  "gate.recoveryKeyPasteNow": "Copied, but not kept yet: paste it into a password manager or another safe place now.",
+  "gate.recoveryKeySaveGuide": "Copy this recovery key, save it in your password manager, and also write a copy on paper. If you lose it, the Koushi project cannot recover it for you.",
+  "gate.recoveryKeySaveGuideMacos": "Copy this recovery key, save it in the macOS Passwords app, and also write a copy on paper. If you lose it, the Koushi project cannot recover it for you.",
+  "gate.recoveryKeySaveGuideWindows": "Copy this recovery key, save it in Windows Credential Manager or your password manager, and also write a copy on paper. If you lose it, the Koushi project cannot recover it for you.",
+  "gate.recoveryKeySaveGuideLinux": "Copy this recovery key, save it in your system's password manager (such as Passwords and Keys or KWallet), and also write a copy on paper. If you lose it, the Koushi project cannot recover it for you.",
+  "gate.recoveryKeyPasteNow": "Copied, but not saved yet: paste it into your password manager and write a copy on paper now.",
+  "gate.recoveryKeyPasteNowMacos": "Copied, but not saved yet: paste it into the macOS Passwords app and write a copy on paper now.",
+  "gate.recoveryKeyPasteNowWindows": "Copied, but not saved yet: paste it into Windows Credential Manager or your password manager and write a copy on paper now.",
+  "gate.recoveryKeyPasteNowLinux": "Copied, but not saved yet: paste it into your system's password manager and write a copy on paper now.",
   "gate.newKeyTitle": "Create your recovery key",
   "gate.newKeyCopy": "Your messages are encrypted, and only you hold the key. Koushi makes it now; save it, and you can read your messages on another computer too.",
   "gate.createRecoveryKey": "Create recovery key",
@@ -7564,7 +7578,14 @@ const ja: Catalog = {
   "gate.secureBackupCopyRecoveryKey": "コピー",
   "gate.secureBackupRecoveryKeyCopied": "コピーしました",
   "gate.recoveryKeyKeepFirst": "パソコンの買い替えや Koushi の入れ直しのときに必要です。なくすと、過去の暗号化メッセージを読めなくなることがあります。もう一度表示することはできないので、今すぐ保存してください。",
-  "gate.recoveryKeyPasteNow": "コピーしただけでは残りません。今すぐパスワードマネージャーなどの安全な場所に貼り付けて保存してください。",
+  "gate.recoveryKeySaveGuide": "このリカバリーキーをコピーしてパスワードマネージャーに保存し、紙にも書き留めて保管してください。紛失した場合、Koushi プロジェクトでは復旧できません。",
+  "gate.recoveryKeySaveGuideMacos": "このリカバリーキーをコピーして macOS の「パスワード」アプリに保存し、紙にも書き留めて保管してください。紛失した場合、Koushi プロジェクトでは復旧できません。",
+  "gate.recoveryKeySaveGuideWindows": "このリカバリーキーをコピーして Windows 資格情報マネージャーなどのパスワードマネージャーに保存し、紙にも書き留めて保管してください。紛失した場合、Koushi プロジェクトでは復旧できません。",
+  "gate.recoveryKeySaveGuideLinux": "このリカバリーキーをコピーしてシステムのパスワードマネージャー（Passwords and Keys や KWallet など）に保存し、紙にも書き留めて保管してください。紛失した場合、Koushi プロジェクトでは復旧できません。",
+  "gate.recoveryKeyPasteNow": "コピーしただけでは保存されません。今すぐパスワードマネージャーに貼り付けて保存し、紙にも書き留めてください。",
+  "gate.recoveryKeyPasteNowMacos": "コピーしただけでは保存されません。今すぐ macOS の「パスワード」アプリに貼り付けて保存し、紙にも書き留めてください。",
+  "gate.recoveryKeyPasteNowWindows": "コピーしただけでは保存されません。今すぐ Windows 資格情報マネージャーなどのパスワードマネージャーに貼り付けて保存し、紙にも書き留めてください。",
+  "gate.recoveryKeyPasteNowLinux": "コピーしただけでは保存されません。今すぐシステムのパスワードマネージャーに貼り付けて保存し、紙にも書き留めてください。",
   "gate.newKeyTitle": "リカバリーキーを作りましょう",
   "gate.newKeyCopy": "メッセージは暗号化され、開く鍵を持つのはあなただけです。今ここでキーを作って保存しておけば、別のパソコンでもメッセージを読めます。",
   "gate.createRecoveryKey": "リカバリーキーを作成",
