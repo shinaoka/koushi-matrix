@@ -5,8 +5,9 @@ extern crate gpui_kit as gpui;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
-    Styled as _, TestAppContext, VisualTestContext, Window, component::Root, div, px,
+    AppContext as _, Bounds, Context, Entity, IntoElement, MouseButton, ParentElement as _, Pixels,
+    Point, Render, Styled as _, TestAppContext, VisualTestContext, Window, base::TextSelection,
+    component::Root, div, point, px,
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
@@ -450,4 +451,275 @@ fn a_message_keeps_its_height_when_it_is_sent_read_or_reacted_to(cx: &mut TestAp
         false,
     );
     assert_eq!(height(cx, "h-compact-sending", true, going(), false), plain);
+}
+
+const BARE_URL: &str = "https://example.invalid/docs/123";
+const TRAILING_PROSE: &str = "See details";
+
+/// Returns a click point centered on `span` inside the rendered `row-body`.
+///
+/// Finds both the line's vertical center and the span's horizontal bounds directly from
+/// the rendered `TextView`'s hit-tested selection layout, without hardcoded pixel offsets
+/// or font-size assumptions.
+fn rendered_span_point(
+    vcx: &mut VisualTestContext,
+    body: Bounds<Pixels>,
+    span: &str,
+) -> Point<Pixels> {
+    assert!(!span.is_empty(), "span must be non-empty");
+    let before_url = vcx.opened_url();
+    let right_edge = body.right() - px(1.);
+
+    let selectable_left = |vcx: &mut VisualTestContext, y: Pixels| -> Option<Pixels> {
+        let mut x = body.left() + px(0.5);
+        let limit = (body.left() + px(64.)).min(right_edge);
+        while x <= limit {
+            let pt = point(x, y);
+            vcx.simulate_mouse_move(pt, None, Default::default());
+            if vcx.update(|window, cx| TextSelection::is_selectable_at(pt, window, cx)) {
+                return Some(x);
+            }
+            x += px(2.);
+        }
+        None
+    };
+
+    let probe_line = |vcx: &mut VisualTestContext, left_edge: Pixels, y: Pixels| -> String {
+        let start = point(left_edge, y);
+        let end = point(right_edge, y);
+        vcx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let text = vcx.update(TextSelection::selected_text);
+        vcx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            TextSelection::clear(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        text
+    };
+
+    let mut matched = Vec::new();
+    let mut y = body.top() + px(2.);
+    while y <= body.bottom() - px(2.) {
+        if let Some(left_edge) = selectable_left(vcx, y) {
+            let line = probe_line(vcx, left_edge, y);
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.contains('\n') && trimmed.contains(span) {
+                matched.push((y, left_edge));
+            }
+        }
+        y += px(4.);
+    }
+    assert!(
+        !matched.is_empty(),
+        "no rendered line inside {body:?} contained {span:?}"
+    );
+    let (line_y, left_edge) = matched[matched.len() / 2];
+
+    let anchor = point(left_edge, line_y);
+    let full_end = point(right_edge, line_y);
+    vcx.simulate_mouse_down(anchor, MouseButton::Left, Default::default());
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let select_to = |vcx: &mut VisualTestContext, x: Pixels| -> String {
+        vcx.simulate_mouse_move(point(x, line_y), MouseButton::Left, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            TextSelection::selected_text(window, cx)
+        })
+    };
+
+    let full_line = select_to(vcx, right_edge);
+    let trimmed_line = full_line.trim_end_matches('\n');
+    let start = trimmed_line.find(span).unwrap_or_else(|| {
+        panic!("rendered line at y={line_y:?} ({trimmed_line:?}) does not contain {span:?}")
+    });
+    let first_char_end = start + span.chars().next().unwrap().len_utf8();
+    let span_end = start + span.len();
+
+    let find_x = |vcx: &mut VisualTestContext, target_bytes: usize| -> Pixels {
+        let mut lo = left_edge;
+        let mut hi = right_edge;
+        for _ in 0..16 {
+            let mid = (lo + hi) / 2.;
+            if select_to(vcx, mid).trim_end_matches('\n').len() >= target_bytes {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        hi
+    };
+
+    let first_char_x = find_x(vcx, first_char_end);
+    let last_char_x = find_x(vcx, span_end);
+
+    // Release while the full line is selected so probing never triggers a link click,
+    // then clear selection before the caller performs its real click.
+    let _ = select_to(vcx, right_edge);
+    vcx.simulate_mouse_up(full_end, MouseButton::Left, Default::default());
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        TextSelection::clear(window, cx);
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(
+        vcx.opened_url(),
+        before_url,
+        "probing rendered span bounds must not trigger a link click"
+    );
+
+    let center = point((first_char_x + last_char_x) / 2., line_y);
+    vcx.simulate_mouse_move(center, None, Default::default());
+    assert!(
+        vcx.update(|window, cx| TextSelection::is_selectable_at(center, window, cx)),
+        "expected {span:?} center {center:?} (span x {first_char_x:?}..{last_char_x:?}) to hit rendered text"
+    );
+    center
+}
+
+#[gpui_kit::test]
+fn a_bare_https_url_in_a_thread_reply_opens_only_the_url(cx: &mut TestAppContext) {
+    let text = format!("{BARE_URL} {TRAILING_PROSE}");
+    let reply = message(
+        2,
+        serde_json::json!({
+            "thread_root": event_id(1),
+            "body": text,
+            "link_ranges": [{ "start_utf16": 0, "end_utf16": BARE_URL.len(), "url": BARE_URL }],
+        }),
+    );
+    let (_room, vcx) = open(cx, "bare-url-thread-reply", vec![reply]);
+    assert!(vcx.debug_bounds("row-thread").is_some());
+    let body = bounds(vcx, "row-body");
+    let prose_pt = rendered_span_point(vcx, body, TRAILING_PROSE);
+    let url_pt = rendered_span_point(vcx, body, BARE_URL);
+
+    // Clicking the trailing prose after the URL must not open a link.
+    vcx.simulate_click(prose_pt, Default::default());
+    assert_eq!(
+        vcx.opened_url(),
+        None,
+        "prose after URL should not be linked"
+    );
+
+    // Clicking the URL itself opens exactly the URL without the following prose.
+    vcx.simulate_click(url_pt, Default::default());
+    assert_eq!(vcx.opened_url().as_deref(), Some(BARE_URL));
+}
+
+#[gpui_kit::test]
+fn a_bare_https_url_below_a_formatted_blockquote_opens_only_the_url(cx: &mut TestAppContext) {
+    let text = format!("{BARE_URL} {TRAILING_PROSE}");
+    let quoted = message(
+        1,
+        serde_json::json!({
+            "body": format!("> Quoted text\n\n{text}"),
+            "formatted": {
+                "html": format!("<blockquote><p>Quoted text</p></blockquote>\n<p>{text}</p>"),
+                "plain_text": format!("Quoted text\n{text}"),
+                "code_blocks": [],
+            },
+        }),
+    );
+    let (_room, vcx) = open(cx, "bare-url-blockquote", vec![quoted]);
+    let body = bounds(vcx, "row-body");
+
+    // Clicking inside the blockquote must not open a URL.
+    let quote_pt = rendered_span_point(vcx, body, "Quoted text");
+    vcx.simulate_click(quote_pt, Default::default());
+    assert_eq!(
+        vcx.opened_url(),
+        None,
+        "blockquote text should not open a URL"
+    );
+
+    // Clicking the trailing prose on the paragraph line must not open a URL.
+    let prose_pt = rendered_span_point(vcx, body, TRAILING_PROSE);
+    let url_pt = rendered_span_point(vcx, body, BARE_URL);
+    vcx.simulate_click(prose_pt, Default::default());
+    assert_eq!(
+        vcx.opened_url(),
+        None,
+        "prose after URL should not be linked"
+    );
+
+    // Clicking the bare URL below the blockquote opens exactly the URL.
+    vcx.simulate_click(url_pt, Default::default());
+    assert_eq!(vcx.opened_url().as_deref(), Some(BARE_URL));
+}
+
+#[gpui_kit::test]
+fn an_existing_anchor_and_a_bare_https_url_below_a_blockquote_both_open_their_targets(
+    cx: &mut TestAppContext,
+) {
+    let existing_url = "https://example.invalid/target";
+    let quoted = message(
+        1,
+        serde_json::json!({
+            "body": format!("> Quoted text\n\nExisting\n{BARE_URL} {TRAILING_PROSE}"),
+            "formatted": {
+                "html": format!(
+                    "<blockquote><p>Quoted text</p></blockquote>\n<p><a href=\"{existing_url}\">Existing</a></p>\n<p>{BARE_URL} {TRAILING_PROSE}</p>"
+                ),
+                "plain_text": format!("Quoted text\nExisting\n{BARE_URL} {TRAILING_PROSE}"),
+                "code_blocks": [],
+            },
+        }),
+    );
+    let (_room, vcx) = open(cx, "bare-url-existing-anchor", vec![quoted]);
+    let body = bounds(vcx, "row-body");
+
+    // Existing anchor in the middle paragraph opens its explicit href.
+    let existing_pt = rendered_span_point(vcx, body, "Existing");
+    vcx.simulate_click(existing_pt, Default::default());
+    assert_eq!(vcx.opened_url().as_deref(), Some(existing_url));
+
+    // Bare URL in the following paragraph opens exactly the bare URL.
+    let bare_pt = rendered_span_point(vcx, body, BARE_URL);
+    vcx.simulate_click(bare_pt, Default::default());
+    assert_eq!(vcx.opened_url().as_deref(), Some(BARE_URL));
+}
+
+#[gpui_kit::test]
+fn a_bare_https_url_in_inline_code_does_not_open(cx: &mut TestAppContext) {
+    let msg = message(
+        1,
+        serde_json::json!({
+            "body": BARE_URL,
+            "formatted": {
+                "html": format!("<p><code>{BARE_URL}</code></p>"),
+                "plain_text": BARE_URL,
+                "code_blocks": [],
+            },
+        }),
+    );
+    let (_room, vcx) = open(cx, "bare-url-inline-code", vec![msg]);
+    let body = bounds(vcx, "row-body");
+    let code_pt = rendered_span_point(vcx, body, BARE_URL);
+    vcx.simulate_click(code_pt, Default::default());
+    assert_eq!(vcx.opened_url(), None, "inline code URL must not open");
+}
+
+#[gpui_kit::test]
+fn a_disallowed_scheme_anchor_in_formatted_body_does_not_open(cx: &mut TestAppContext) {
+    let msg = message(
+        1,
+        serde_json::json!({
+            "body": "click",
+            "formatted": {
+                "html": "<p><a href=\"javascript:alert(1)\">click</a></p>",
+                "plain_text": "click",
+                "code_blocks": [],
+            },
+        }),
+    );
+    let (_room, vcx) = open(cx, "disallowed-scheme", vec![msg]);
+    let body = bounds(vcx, "row-body");
+    let anchor_pt = rendered_span_point(vcx, body, "click");
+    vcx.simulate_click(anchor_pt, Default::default());
+    assert_eq!(vcx.opened_url(), None, "javascript: link must not open");
 }
