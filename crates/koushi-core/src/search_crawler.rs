@@ -19,7 +19,8 @@
 //! unfinished crawl alongside the room's starting newest event
 //! id so an interrupted crawl resumes below the last saved checkpoint without
 //! dropping events. A batch committed but not yet saved in the checkpoint is
-//! delivered again after a restart, where an edit in it can be rewritten.
+//! delivered again after a restart, and the document versions the committed
+//! index already holds are not written again.
 //!
 //! Media file bytes are never fetched; only MXC URIs, filenames, captions and
 //! metadata are indexed. This keeps the crawler a text-only backfill worker.

@@ -37,6 +37,109 @@ fn dir_size_bytes(path: &Path) -> u64 {
         .sum()
 }
 
+/// The index's commit record. Every Tantivy commit, an empty one included,
+/// rewrites it (under a fresh nonce), so an unchanged record means no commit.
+fn commit_record(index_dir: &Path, room_id: &matrix_sdk::ruma::RoomId) -> Vec<u8> {
+    std::fs::read(index_dir.join(room_id.as_str()).join("meta.json")).unwrap()
+}
+
+/// Run one room's history crawl to completion, returning its commit count.
+async fn crawl_counting_commits(
+    session: &Arc<MatrixClientSession>,
+    index_dir: &Path,
+    room_id: &matrix_sdk::ruma::RoomId,
+) -> usize {
+    let mut checkpoint = HistoryCrawlCheckpoint::new(
+        room_id.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    checkpoint.commit_limits.max_events = 100;
+    let record = || std::fs::read(index_dir.join(room_id.as_str()).join("meta.json")).ok();
+    let mut commits = 0;
+    for _ in 0..20 {
+        let before = record();
+        let result =
+            run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint)
+                .await;
+        let HistoryCrawlPageResult::Success {
+            checkpoint: next,
+            completed,
+            ..
+        } = result
+        else {
+            panic!("the persisted walk should succeed");
+        };
+        commits += usize::from(record() != before);
+        if completed {
+            return commits;
+        }
+        checkpoint = next;
+    }
+    panic!("the crawl did not complete");
+}
+
+/// #2688: replaying a whole room (a cold replay from the newest event, with far
+/// more roots than the SDK's 256 receipts) writes each document version once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replayed_history_after_receipt_eviction_commits_nothing() {
+    let room_id = room_id!("!replay-commits:example.invalid");
+    let (server, client, session, index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 600, "replayword").await;
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(
+                        f.text_msg("* editedreplayword")
+                            .edit(
+                                event_id!("$hist00010:example.invalid"),
+                                matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation::text_plain("editedreplayword"),
+                            )
+                            .event_id(event_id!("$replay-edit:example.invalid")),
+                    )
+                    .add_timeline_event(
+                        f.redaction(event_id!("$hist00020:example.invalid"))
+                            .event_id(event_id!("$replay-redaction:example.invalid")),
+                    ),
+            );
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while count_search_hits(&session, room_id, "editedreplayword")
+            .await
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("SDK subscriber indexes the synced edit");
+
+    assert!(crawl_counting_commits(&session, index_dir.path(), room_id).await > 0);
+    assert_eq!(
+        crawl_counting_commits(&session, index_dir.path(), room_id).await,
+        0,
+        "a replay of unchanged history must not commit"
+    );
+    assert_eq!(
+        count_search_hits(&session, room_id, "editedreplayword")
+            .await
+            .len(),
+        1
+    );
+    assert!(
+        count_search_hits(&session, room_id, "token00020")
+            .await
+            .is_empty()
+    );
+}
+
 /// Deterministic injectable clock that advances by `step_ms` on every `now()`
 /// call after the initial timestamp.
 struct SteppingFakeClock {
@@ -3105,7 +3208,7 @@ async fn gap_repaired_by_the_timeline_first_still_crawls_the_resident_older_even
 }
 
 #[tokio::test]
-async fn duplicate_sdk_delivery_after_receipt_eviction_replaces_without_duplicate_hits() {
+async fn duplicate_delivery_after_receipt_eviction_commits_nothing() {
     let room_id = room_id!("!evicted-receipt:example.invalid");
     let (server, client, session, index_dir, _sdk_dir, _cache_dir) =
         setup_persisted_room(room_id, 300, "evictionword").await;
@@ -3151,13 +3254,14 @@ async fn duplicate_sdk_delivery_after_receipt_eviction_replaces_without_duplicat
     )
     .await
     .unwrap();
-    let segments_before = segment_ids_on_disk(index_dir.path(), room_id);
+    let commit_before = commit_record(index_dir.path(), room_id);
     koushi_sdk::index_room_events_now(&session, room_id.as_str(), vec![duplicate])
         .await
         .unwrap();
-    assert_ne!(
-        segment_ids_on_disk(index_dir.path(), room_id),
-        segments_before
+    assert_eq!(
+        commit_record(index_dir.path(), room_id),
+        commit_before,
+        "an evicted receipt must not turn an unchanged edit into another commit"
     );
     let candidates = count_search_hits(&session, room_id, "editedevictionword").await;
     let [candidate] = candidates.as_slice() else {
@@ -3196,7 +3300,7 @@ async fn cold_restart_after_the_network_handoff_does_not_rewrite_committed_edits
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cold_restart_between_index_commit_and_progress_save_replays_the_batch() {
+async fn cold_restart_between_index_commit_and_progress_save_rewrites_nothing() {
     cold_restart_at_network_handoff(false).await;
 }
 
@@ -3369,6 +3473,7 @@ async fn cold_restart_at_network_handoff(save_progress: bool) {
 
     // Find the gap (replaying the batch if not saved), advance the empty
     // page's continuation, then fetch and index older history.
+    let commit_before = commit_record(index_dir.path(), room_id);
     for turn in 0..3 {
         let checkpoint = actor.pop_crawl_checkpoint_for_test().unwrap();
         assert_eq!(checkpoint.resumed_from_durable, save_progress);
@@ -3393,6 +3498,13 @@ async fn cold_restart_at_network_handoff(save_progress: bool) {
             assert!(checkpoint.network_pin.is_some());
         }
         actor.handle_crawl_result_for_test(result).await;
+        if turn == 0 {
+            assert_eq!(
+                commit_record(index_dir.path(), room_id),
+                commit_before,
+                "a cold replay of the committed batch must not commit"
+            );
+        }
     }
 
     let checkpoint = actor.pop_crawl_checkpoint_for_test().unwrap();
@@ -3400,19 +3512,12 @@ async fn cold_restart_at_network_handoff(save_progress: bool) {
         checkpoint.processed, 3,
         "only the older event is read after the restart"
     );
-    let deletes_after = delete_files_on_disk(index_dir.path(), room_id);
-    if save_progress {
-        assert!(segment_ids_on_disk(index_dir.path(), room_id).is_superset(&segments_before));
-        assert_eq!(
-            deletes_after, deletes_before,
-            "the saved prefix is not replayed"
-        );
-    } else {
-        assert_ne!(
-            deletes_after, deletes_before,
-            "cold replay may replace a document"
-        );
-    }
+    assert!(segment_ids_on_disk(index_dir.path(), room_id).is_superset(&segments_before));
+    assert_eq!(
+        delete_files_on_disk(index_dir.path(), room_id),
+        deletes_before,
+        "neither the saved nor the unsaved prefix is rewritten"
+    );
     assert_eq!(
         count_search_hits(&session, room_id, "editedversion")
             .await

@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn catchup_of_a_live_indexed_message_reads_less_than_opening_the_room_index() {
+async fn catchup_of_a_live_indexed_message_reads_the_room_index_once_and_commits_nothing() {
     let server = MatrixMockServer::new().await;
     let directory = tempfile::tempdir().unwrap();
     let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
@@ -57,6 +57,11 @@ async fn catchup_of_a_live_indexed_message_reads_less_than_opening_the_room_inde
     let reader_bytes = after_query.decrypted_bytes_total - before.decrypted_bytes_total;
     assert!(reader_bytes > 0);
 
+    // Every commit, an empty one included, rewrites this file.
+    let commit_record =
+        || std::fs::read(directory.path().join(room_id.as_str()).join("meta.json")).unwrap();
+    let commit_before = commit_record();
+
     let checkpoint = HistoryCrawlCheckpoint::catch_up(
         room_id.to_string(),
         SearchCrawlerSettings::default(),
@@ -79,11 +84,13 @@ async fn catchup_of_a_live_indexed_message_reads_less_than_opening_the_room_inde
     assert_eq!(upserted_ids(&messages), ["$arrival"]);
     let after = index.diagnostics().await;
     let replay_bytes = after.decrypted_bytes_total - after_query.decrypted_bytes_total;
+    // #2688: one lookup of what the index already holds, and no write.
     assert!(
-        replay_bytes < reader_bytes,
+        replay_bytes <= reader_bytes,
         "catch-up decrypted {replay_bytes} bytes, a query read {reader_bytes}"
     );
     assert_eq!(after.live_decrypted_capacity_bytes, 0);
+    assert_eq!(commit_record(), commit_before);
     assert!(find_arrival(&session, room_id).await);
 }
 
