@@ -114,6 +114,17 @@ pub(crate) enum CrawlHistorySource {
     Network,
 }
 
+/// Validated older resume cursor saved while a resumed crawl first catches up
+/// newer events / sync gaps above the committed prefix (#2688).
+#[derive(Clone)]
+pub(crate) struct DeferredResumeCheckpoint {
+    pub persisted_cursor: koushi_sdk::MatrixPersistedEventCursor,
+    pub anchor_event_id: String,
+    pub original_latest_event_id_at_start: String,
+    pub original_store_tail_event_id: Option<String>,
+    pub crossed_store_gap: bool,
+}
+
 #[derive(Clone)]
 pub(crate) struct HistoryCrawlCheckpoint {
     pub room_id: String,
@@ -132,6 +143,12 @@ pub(crate) struct HistoryCrawlCheckpoint {
     /// The room's latest event id (from the room list) when the first page
     /// started; recorded as the room's catch-up boundary on completion.
     pub latest_event_id_at_start: Option<String>,
+    /// Newest event id present in the persisted store when the committed prefix
+    /// was scanned; checked under the store lock on resume to detect sync gaps
+    /// or newer events (including redactions) that arrived while stopped (#2688).
+    pub store_tail_event_id: Option<String>,
+    /// Older resume cursor waiting behind a tail/gap catch-up (#2688).
+    pub deferred_resume: Option<DeferredResumeCheckpoint>,
     /// Where this crawl is reading from.
     pub history_source: CrawlHistorySource,
     /// Next persisted chunk to read, while the source is
@@ -214,6 +231,8 @@ impl HistoryCrawlCheckpoint {
             first_page: true,
             catch_up_after: None,
             latest_event_id_at_start: None,
+            store_tail_event_id: None,
+            deferred_resume: None,
             history_source: CrawlHistorySource::Store,
             persisted_cursor: None,
             persisted_cursor_anchor_event_id: None,
@@ -241,6 +260,11 @@ impl HistoryCrawlCheckpoint {
             indexed: counts.1,
             first_page: false,
             latest_event_id_at_start: Some(resume.latest_event_id_at_start.clone()),
+            store_tail_event_id: resume
+                .store_tail_event_id
+                .clone()
+                .or_else(|| Some(resume.latest_event_id_at_start.clone())),
+            deferred_resume: None,
             history_source: CrawlHistorySource::Store,
             persisted_cursor: Some(persisted_cursor),
             persisted_cursor_anchor_event_id: Some(resume.anchor_event_id.clone()),
@@ -325,12 +349,20 @@ enum CrawlPageOutcome {
     /// example after a timeline reset): do not record completion; reset and
     /// re-scan from the newest event.
     CursorInvalidated,
+    /// Newer events or a sync gap now exist above the committed cursor/tail:
+    /// catch up the new tail (and repair any sync gap) before committing older
+    /// chunks so redactions inside the gap are never missed (#2688).
+    TailAdvanced {
+        newest_event_id: Option<String>,
+    },
 }
 
 fn reset_invalidated_persisted_cursor(checkpoint: &mut HistoryCrawlCheckpoint) {
     checkpoint.first_page = true;
     checkpoint.persisted_cursor = None;
     checkpoint.persisted_cursor_anchor_event_id = None;
+    checkpoint.store_tail_event_id = None;
+    checkpoint.deferred_resume = None;
     checkpoint.crossed_store_gap = false;
     checkpoint.processed = 0;
     checkpoint.indexed = 0;
@@ -406,7 +438,7 @@ async fn run_history_crawl_page(
     };
 
     let batch_size = crawl_batch_size(checkpoint.settings.speed);
-    let catch_up_after = checkpoint.catch_up_after.clone();
+    let mut catch_up_after = checkpoint.catch_up_after.clone();
     // History comes from the room's persisted chunks, which the SDK owns and
     // which the encrypted store keeps on disk. Reading them does not insert
     // anything into the shared linked chunk, so indexing does not leave the
@@ -442,7 +474,7 @@ async fn run_history_crawl_page(
     }
 
     let default_clock;
-    let clock: &dyn CrawlClock = match checkpoint.clock.as_deref() {
+    let clock: &dyn CrawlClock = match committed_checkpoint.clock.as_deref() {
         Some(clock) => clock,
         None => {
             default_clock = ExecutorCrawlClock::new();
@@ -470,12 +502,24 @@ async fn run_history_crawl_page(
     let mut total_chunk_len = 0u64;
     let mut completed = false;
 
-    for _page_index in 0..max_pages {
+    let mut pages_read = 0usize;
+    while pages_read < max_pages {
         // Cleared only once a page succeeds: a preempted or failed first page
         // must run its first-page work (cached events, catch-up boundary) again.
         let first_page = checkpoint.first_page;
         let persisted_cursor = checkpoint.persisted_cursor;
         let persisted_anchor = checkpoint.persisted_cursor_anchor_event_id.clone();
+        let expected_tail = if persisted_cursor.is_some()
+            && catch_up_after.is_none()
+            && checkpoint.deferred_resume.is_none()
+        {
+            checkpoint
+                .store_tail_event_id
+                .clone()
+                .or_else(|| checkpoint.latest_event_id_at_start.clone())
+        } else {
+            None
+        };
         let crossed_store_gap = checkpoint.crossed_store_gap;
         let page_started = Some(startup_trace::now());
         let page_result = tokio::select! {
@@ -549,6 +593,7 @@ async fn run_history_crawl_page(
                             &session,
                             &checkpoint.room_id,
                             validated_cursor,
+                            expected_tail.as_deref(),
                             batch_size as usize,
                         )
                         .await
@@ -557,6 +602,13 @@ async fn run_history_crawl_page(
                             koushi_sdk::MatrixPersistedEventPageOutcome::Page(page) => page,
                             koushi_sdk::MatrixPersistedEventPageOutcome::CursorInvalidated => {
                                 return Ok::<_, ()>(CrawlPageOutcome::CursorInvalidated);
+                            }
+                            koushi_sdk::MatrixPersistedEventPageOutcome::TailAdvanced {
+                                newest_event_id,
+                            } => {
+                                return Ok::<_, ()>(CrawlPageOutcome::TailAdvanced {
+                                    newest_event_id,
+                                });
                             }
                         };
                         // The persisted walk is complete only when it reaches
@@ -581,7 +633,67 @@ async fn run_history_crawl_page(
         let page = match page_result {
             Ok(CrawlPageOutcome::Page(page)) => {
                 checkpoint.resume_cursor_needs_validation = false;
+                pages_read += 1;
                 page
+            }
+            Ok(CrawlPageOutcome::TailAdvanced { newest_event_id }) => {
+                // Newer events or a sync gap arrived above the committed
+                // cursor/tail (e.g. while stopped). Catch up from the current
+                // tail down to the prior tail boundary — repairing any sync gap
+                // so redactions inside it are collected — BEFORE committing
+                // older chunks below the cursor (#2688).
+                if let (Some(cursor), Some(anchor), Some(boundary)) = (
+                    committed_checkpoint.persisted_cursor,
+                    committed_checkpoint
+                        .persisted_cursor_anchor_event_id
+                        .clone(),
+                    committed_checkpoint
+                        .store_tail_event_id
+                        .clone()
+                        .or_else(|| committed_checkpoint.latest_event_id_at_start.clone()),
+                ) {
+                    let original_latest = committed_checkpoint
+                        .latest_event_id_at_start
+                        .clone()
+                        .unwrap_or_else(|| boundary.clone());
+                    let original_store_tail = committed_checkpoint.store_tail_event_id.clone();
+                    let deferred = DeferredResumeCheckpoint {
+                        persisted_cursor: cursor,
+                        anchor_event_id: anchor,
+                        original_latest_event_id_at_start: original_latest,
+                        original_store_tail_event_id: original_store_tail,
+                        crossed_store_gap: committed_checkpoint.crossed_store_gap,
+                    };
+                    checkpoint = committed_checkpoint.clone();
+                    checkpoint.deferred_resume = Some(deferred);
+                    checkpoint.catch_up_after = Some(boundary);
+                    checkpoint.latest_event_id_at_start = newest_event_id
+                        .clone()
+                        .or(checkpoint.latest_event_id_at_start);
+                    checkpoint.store_tail_event_id = newest_event_id;
+                    checkpoint.first_page = true;
+                    checkpoint.persisted_cursor = None;
+                    checkpoint.persisted_cursor_anchor_event_id = None;
+                    checkpoint.crossed_store_gap = false;
+                    checkpoint.resume_cursor_needs_validation = false;
+                    if pages_read == 0 {
+                        catch_up_after = checkpoint.catch_up_after.clone();
+                        continue;
+                    }
+                    return HistoryCrawlPageResult::Success {
+                        checkpoint,
+                        messages: Vec::new(),
+                        completed: false,
+                        work_permit: Some(work_permit),
+                    };
+                }
+                reset_invalidated_persisted_cursor(&mut checkpoint);
+                return HistoryCrawlPageResult::Success {
+                    checkpoint,
+                    messages: Vec::new(),
+                    completed: false,
+                    work_permit: Some(work_permit),
+                };
             }
             Ok(CrawlPageOutcome::CursorInvalidated) => {
                 // Do not commit a partial pre-reset batch and do not record
@@ -627,6 +739,25 @@ async fn run_history_crawl_page(
             reached_start,
         } = page;
         let page_events = page_events_owned.as_slice();
+        if first_page
+            && batch_source == CrawlHistorySource::Store
+            && checkpoint.store_tail_event_id.is_none()
+        {
+            checkpoint.store_tail_event_id = page_events
+                .first()
+                .and_then(|event| event.event_id().map(ToString::to_string));
+        } else if batch_source == CrawlHistorySource::Network
+            && checkpoint.deferred_resume.is_some()
+            && checkpoint.store_tail_event_id.is_none()
+        {
+            let first_id = page_events
+                .first()
+                .and_then(|event| event.event_id().map(ToString::to_string));
+            checkpoint.store_tail_event_id = first_id.clone();
+            if checkpoint.latest_event_id_at_start.is_none() {
+                checkpoint.latest_event_id_at_start = first_id;
+            }
+        }
         let chunk_len = page_events.len() as u64;
         // Catch-up completes when a page holds the boundary and the range from
         // the newest event down to it is continuous. Page events are newest
@@ -653,10 +784,23 @@ async fn run_history_crawl_page(
             }
         };
         let reached_catch_up_boundary = catch_up_after.is_some() && boundary_is_continuous;
-        let page_events = match boundary_in_page {
-            Some(position) => &page_events[..position],
-            None => page_events,
+        // Never commit events older than an unrepaired store gap before the
+        // gap itself is fetched via Network back-pagination: a redaction
+        // inside that gap could otherwise be missed while older originals
+        // become searchable (#2688).
+        let store_gap_stop =
+            if batch_source == CrawlHistorySource::Store && !reached_catch_up_boundary {
+                gap_at
+            } else {
+                None
+            };
+        let effective_end = match (boundary_in_page, store_gap_stop) {
+            (Some(position), Some(gap)) => position.min(gap),
+            (Some(position), None) => position,
+            (None, Some(gap)) => gap,
+            (None, None) => page_events.len(),
         };
+        let page_events = &page_events[..effective_end];
         let page_event_cursors = if batch_source == CrawlHistorySource::Store {
             &page_event_cursors_owned[..page_events.len()]
         } else {
@@ -817,12 +961,12 @@ async fn run_history_crawl_page(
             catch_up_after.is_some() && boundary_in_page.is_some() && !reached_catch_up_boundary;
         let switched_to_network = !page_completed
             && batch_source == CrawlHistorySource::Store
-            && (next.is_none() || boundary_blocks_completion);
+            && (next.is_none() || store_gap_stop.is_some() || boundary_blocks_completion);
         if switched_to_network {
-            // Either the local store is exhausted with a gap behind it, or the
-            // catch-up boundary sits beyond a gap: both mean the rest of this
-            // crawl must come from back-pagination, which is the path that
-            // repairs gaps.
+            // Either the local store is exhausted with a gap behind it, a gap
+            // chunk was reached, or the catch-up boundary sits beyond a gap:
+            // all mean the rest of this crawl must come from back-pagination,
+            // which is the path that repairs gaps.
             checkpoint.history_source = CrawlHistorySource::Network;
             checkpoint.persisted_cursor = None;
             checkpoint.persisted_cursor_anchor_event_id = None;
@@ -831,6 +975,23 @@ async fn run_history_crawl_page(
         total_chunk_len += chunk_len;
 
         if page_completed {
+            if reached_catch_up_boundary && let Some(deferred) = checkpoint.deferred_resume.take() {
+                // Tail catch-up (including any sync gap created while stopped)
+                // reached the prior start boundary continuously. Restore the
+                // older resume cursor while keeping every redaction discovered
+                // in the new tail/gap and the updated tail boundary (#2688).
+                checkpoint.history_source = CrawlHistorySource::Store;
+                checkpoint.persisted_cursor = Some(deferred.persisted_cursor);
+                checkpoint.persisted_cursor_anchor_event_id = Some(deferred.anchor_event_id);
+                checkpoint.crossed_store_gap = deferred.crossed_store_gap;
+                checkpoint.catch_up_after = None;
+                checkpoint.first_page = false;
+                checkpoint.resume_cursor_needs_validation = true;
+                checkpoint.network_pin = None;
+                break;
+            }
+            checkpoint.deferred_resume = None;
+            checkpoint.catch_up_after = None;
             completed = true;
             break;
         }

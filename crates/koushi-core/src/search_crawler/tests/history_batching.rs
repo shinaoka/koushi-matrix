@@ -1191,32 +1191,61 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
         })
         .await;
 
-    let resumed_cp = actor2.pop_crawl_checkpoint_for_test().unwrap();
+    // Session 2: reload durable progress and resume. Because a limited sync
+    // created a gap while stopped, the resumed crawl first repairs and catches
+    // up that new tail/gap, then finishes the remaining older chunks without
+    // replaying committed batch 1.
+    let mut current_cp = actor2.pop_crawl_checkpoint_for_test().unwrap();
     assert!(
-        resumed_cp.resumed_from_durable,
+        current_cp.resumed_from_durable,
         "session 2 must resume from durable checkpoint"
     );
-    assert!(resumed_cp.resume_cursor_needs_validation);
-    assert_eq!(resumed_cp.processed, batch1_processed);
+    assert!(current_cp.resume_cursor_needs_validation);
+    assert_eq!(current_cp.processed, batch1_processed);
 
-    // Finish the remaining older history from the resumed cursor.
-    let result2 =
-        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), resumed_cp).await;
-    let HistoryCrawlPageResult::Success {
-        checkpoint: finished_cp,
-        messages: finished_messages,
-        completed: finished_completed,
-        work_permit: finished_permit,
-    } = result2
-    else {
-        panic!("resumed batch should succeed");
+    let mut resume_turns = 0usize;
+    let finished_cp = loop {
+        resume_turns += 1;
+        assert!(resume_turns <= 10, "resumed crawl did not finish");
+        let result =
+            run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), current_cp)
+                .await;
+        let HistoryCrawlPageResult::Success {
+            checkpoint,
+            messages,
+            completed,
+            work_permit,
+        } = result
+        else {
+            panic!("resumed batch should succeed");
+        };
+        if completed {
+            actor2
+                .handle_crawl_result_for_test(HistoryCrawlPageResult::Success {
+                    checkpoint: checkpoint.clone(),
+                    messages,
+                    completed: true,
+                    work_permit,
+                })
+                .await;
+            break checkpoint;
+        }
+        actor2
+            .handle_crawl_result_for_test(HistoryCrawlPageResult::Success {
+                checkpoint,
+                messages,
+                completed: false,
+                work_permit,
+            })
+            .await;
+        current_cp = actor2.pop_crawl_checkpoint_for_test().unwrap();
     };
-    assert!(finished_completed);
-    // Crucial check: processed count equals TOTAL_EVENTS (did NOT re-process
-    // batch 1's already-committed events!).
+    // Crucial check: processed count equals TOTAL_EVENTS + 2 (`$while-closed`
+    // and `$in-gap`) — did NOT re-process batch 1's already-committed events!
     assert_eq!(
-        finished_cp.processed, TOTAL_EVENTS as u64,
-        "resumed crawl must process only uncommitted pages without replaying committed batch 1"
+        finished_cp.processed,
+        (TOTAL_EVENTS + 2) as u64,
+        "resumed crawl must catch up the closed gap and finish uncommitted pages without replaying committed batch 1"
     );
     assert_eq!(
         segment_ids_on_disk(index_dir.path(), room_id).len(),
@@ -1224,38 +1253,47 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
         "completed resumed crawl still merges into 1 segment"
     );
 
-    // Recording completion must clear resume_checkpoint AND enqueue a bounded
-    // catch-up for `$while-closed` because latest_event_id changed while closed!
-    actor2
-        .handle_crawl_result_for_test(HistoryCrawlPageResult::Success {
-            checkpoint: finished_cp,
-            messages: finished_messages,
-            completed: true,
-            work_permit: finished_permit,
-        })
-        .await;
     let final_saved = store.load_search_progress(&key_id).unwrap().unwrap();
     let final_room = final_saved.room(room_id.as_str()).unwrap();
     assert!(final_room.backfill_complete);
     assert!(final_room.resume_checkpoint.is_none());
     assert_eq!(
         final_room.latest_event_id.as_deref(),
-        Some("$hist-newest:example.invalid"),
-        "resumed completion certifies only up to latest_event_id_at_start"
-    );
-
-    let catch_up_cp = actor2
-        .pop_crawl_checkpoint_for_test()
-        .expect("new event while closed must queue a bounded catch-up crawl");
-    assert_eq!(
-        catch_up_cp.catch_up_after.as_deref(),
-        Some("$hist-newest:example.invalid")
+        Some("$while-closed:example.invalid"),
+        "resumed completion certifies up to the caught-up tail boundary"
     );
     assert!(final_room.catch_up_required);
     drop(actor2);
 
-    // Die again before that catch-up runs. Live indexing already holds the
-    // newest event, which must not hide the gap beneath it.
+    // Another limited sync arrives after completion and before a restart. Live
+    // indexing already holds the newest event, which must not hide the gap
+    // beneath it because `catch_up_required` survived the restart.
+    server
+        .mock_room_messages()
+        .match_from("post-complete-prev")
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            f.text_msg("hiddeninpostgap")
+                .event_id(event_id!("$in-post-gap:example.invalid")),
+            f.text_msg("arrivedwhileclosed")
+                .event_id(event_id!("$while-closed:example.invalid")),
+        ]))
+        .mount()
+        .await;
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .set_timeline_limited()
+                    .set_timeline_prev_batch("post-complete-prev")
+                    .add_timeline_event(
+                        f.text_msg("arrivedaftercomplete")
+                            .event_id(event_id!("$after-complete:example.invalid")),
+                    ),
+            );
+        })
+        .await;
+
     let (action_tx3, _action_rx3) = tokio::sync::mpsc::channel(128);
     let (event_tx3, _event_rx3) = tokio::sync::broadcast::channel(32);
     let (_tx3, msg_rx3) = tokio::sync::mpsc::channel(32);
@@ -1270,10 +1308,10 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
     actor3.adopt_loaded_progress(final_saved, instance);
     actor3.project_live_event_for_test(SearchIndexMessage::Upsert {
         room_id: room_id.to_string(),
-        event_id: "$while-closed:example.invalid".to_owned(),
+        event_id: "$after-complete:example.invalid".to_owned(),
         sender: "@writer:example.invalid".to_owned(),
         timestamp_ms: 1,
-        body: Some("arrivedwhileclosed".to_owned()),
+        body: Some("arrivedaftercomplete".to_owned()),
         attachment_filename: None,
         attachment: None,
         canonical: true,
@@ -1284,7 +1322,7 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
             room_ids: vec![room_id.to_string()],
             latest_event_ids: [(
                 room_id.to_string(),
-                "$while-closed:example.invalid".to_owned(),
+                "$after-complete:example.invalid".to_owned(),
             )]
             .into_iter()
             .collect(),
@@ -1297,7 +1335,7 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
         .expect("the owed catch-up survives a restart");
     assert_eq!(
         catch_up.catch_up_after.as_deref(),
-        Some("$hist-newest:example.invalid")
+        Some("$while-closed:example.invalid")
     );
     let mut turns = 0;
     loop {
@@ -1321,11 +1359,18 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
     assert!(!caught_up_room.catch_up_required);
     assert_eq!(
         caught_up_room.latest_event_id.as_deref(),
-        Some("$while-closed:example.invalid")
+        Some("$after-complete:example.invalid")
     );
 
     // All oldest, newest, gap and arrived-while-closed events are searchable.
-    for needle in ["token00000", "newest", "hiddeningap", "arrivedwhileclosed"] {
+    for needle in [
+        "token00000",
+        "newest",
+        "hiddeningap",
+        "arrivedwhileclosed",
+        "hiddeninpostgap",
+        "arrivedaftercomplete",
+    ] {
         assert!(
             !count_search_hits(&session, room_id, needle)
                 .await
@@ -1350,6 +1395,7 @@ async fn stale_durable_resume_cursor_restarts_instead_of_dropping_history() {
         persisted_cursor: bogus_cursor.as_stable_id(),
         anchor_event_id: "$nonexistent-anchor:example.invalid".to_owned(),
         latest_event_id_at_start: "$hist-newest:example.invalid".to_owned(),
+        store_tail_event_id: None,
         crossed_store_gap: false,
         pending_redactions: Default::default(),
     };
@@ -1862,6 +1908,326 @@ async fn resumed_crawl_applies_redactions_from_the_committed_prefix() {
             .is_empty(),
         "an original redacted in the committed prefix must stay unsearchable"
     );
+}
+
+/// #2688: a redaction created while the crawler is stopped inside a sync gap
+/// must not be missed. The resumed crawl repairs the sync gap first so the
+/// redacted original is NOT searchable immediately after ANY resumed commit
+/// (not only for already-read ranges).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumed_crawl_applies_redaction_created_inside_sync_gap_while_stopped() {
+    use crate::search::{CrawlerRoomsNotification, SearchActor};
+    use crate::store::test_support::{file_store_actor, make_key_id};
+
+    let server = MatrixMockServer::new().await;
+    let index_dir = tempfile::tempdir().unwrap();
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let store_kind = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        index_dir.path().to_owned(),
+        "synthetic-gap-redaction-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder
+                .sqlite_store_with_cache_path(
+                    sdk_dir.path(),
+                    cache_dir.path(),
+                    Some("synthetic-sdk-key"),
+                )
+                .search_index_store(store_kind)
+        })
+        .build()
+        .await;
+    let room_id = room_id!("!resume-gap-redaction:example.invalid");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let target = event_id!("$gone-in-gap:example.invalid");
+
+    // Seed 300 persisted events via normal sync + back-pagination so the SDK's
+    // chunk identifier generator stays in sync with SQLite:
+    // - Oldest event is `$gone-in-gap` ("secretdeletedbody"), followed by
+    //   99 older fillers, 100 mid fillers, 99 newer fillers, and `$hist-newest`.
+    // `/messages` returns events newest-first.
+    let mut fetched = Vec::with_capacity(299);
+    for n in (0..99).rev() {
+        let id = matrix_sdk::ruma::OwnedEventId::try_from(format!("$newer{n:02}:example.invalid"))
+            .unwrap();
+        fetched.push(
+            f.text_msg(format!("newerfiller{n:02}"))
+                .event_id(&id)
+                .server_ts(600 + n as u64)
+                .into_raw_timeline(),
+        );
+    }
+    for n in (0..100).rev() {
+        let id = matrix_sdk::ruma::OwnedEventId::try_from(format!("$mid{n:02}:example.invalid"))
+            .unwrap();
+        fetched.push(
+            f.text_msg(format!("midfiller{n:02}"))
+                .event_id(&id)
+                .server_ts(400 + n as u64)
+                .into_raw_timeline(),
+        );
+    }
+    for n in (0..99).rev() {
+        let id = matrix_sdk::ruma::OwnedEventId::try_from(format!("$older{n:02}:example.invalid"))
+            .unwrap();
+        fetched.push(
+            f.text_msg(format!("olderfiller{n:02}"))
+                .event_id(&id)
+                .server_ts(200 + n as u64)
+                .into_raw_timeline(),
+        );
+    }
+    fetched.push(
+        f.text_msg("secretdeletedbody")
+            .event_id(target)
+            .server_ts(100u64)
+            .into_raw_timeline(),
+    );
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .set_timeline_limited()
+                    .set_timeline_prev_batch("seed-gap-prev")
+                    .add_timeline_event(
+                        f.text_msg("session1newest")
+                            .event_id(event_id!("$hist-newest:example.invalid"))
+                            .server_ts(700u64),
+                    ),
+            );
+        })
+        .await;
+    server
+        .mock_room_messages()
+        .match_from("seed-gap-prev")
+        .ok(RoomMessagesResponseTemplate::default().events(fetched))
+        .mock_once()
+        .mount()
+        .await;
+    let (room_cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+    assert!(
+        room_cache
+            .pagination()
+            .run_backwards_once(300)
+            .await
+            .unwrap()
+            .reached_start
+    );
+    let (_events, subscriber) = room_cache.subscribe().await.unwrap();
+    drop(subscriber);
+    for _ in 0..100 {
+        let diag = client.event_cache().unwrap().memory_diagnostics().await;
+        if diag.events < 300 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let session = session_for(&client, &server);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while count_search_hits(&session, room_id, "secretdeletedbody")
+            .await
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("SDK search_indexing_task should finish setup indexing before clear");
+    client.search_index().clear().await.unwrap();
+    assert!(segment_ids_on_disk(index_dir.path(), room_id).is_empty());
+    let data_dir = tempfile::tempdir().unwrap();
+    let cred_dir = tempfile::tempdir().unwrap();
+    let key_id = make_key_id();
+    let store = file_store_actor(&data_dir, &cred_dir);
+    let instance = store.search_index_instance(&key_id).unwrap();
+    let new_actor = || {
+        let (action_tx, action_rx) = tokio::sync::mpsc::channel(128);
+        let (event_tx, event_rx) = tokio::sync::broadcast::channel(32);
+        let (tx, msg_rx) = tokio::sync::mpsc::channel(32);
+        let actor = SearchActor::new_for_crawl_test(
+            session.clone(),
+            action_tx,
+            event_tx,
+            msg_rx,
+            AccountWorkScheduler::default(),
+            (store.clone(), key_id.clone(), instance.clone()),
+        );
+        (actor, (action_rx, event_rx, tx))
+    };
+
+    // Session 1: commit Chunk 2 (100 events) and stop mid-crawl. No redaction
+    // exists yet, so `pending_redactions` in the durable checkpoint is empty.
+    let (mut actor1, _channels1) = new_actor();
+    actor1
+        .handle_rooms_available_for_test(CrawlerRoomsNotification {
+            room_ids: vec![room_id.to_string()],
+            latest_event_ids: [(
+                room_id.to_string(),
+                "$hist-newest:example.invalid".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            settings: SearchCrawlerSettings::default(),
+        })
+        .await;
+    let mut batch1_cp = actor1.pop_crawl_checkpoint_for_test().unwrap();
+    batch1_cp.commit_limits.max_events = 100;
+    let batch1_res =
+        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), batch1_cp).await;
+    assert!(matches!(
+        batch1_res,
+        HistoryCrawlPageResult::Success {
+            completed: false,
+            ..
+        }
+    ));
+    actor1.handle_crawl_result_for_test(batch1_res).await;
+    let saved_after_batch1 = store.load_search_progress(&key_id).unwrap().unwrap();
+    assert!(
+        saved_after_batch1
+            .room(room_id.as_str())
+            .unwrap()
+            .resume_checkpoint
+            .as_ref()
+            .unwrap()
+            .pending_redactions
+            .is_empty()
+    );
+    drop(actor1);
+
+    // While the crawler is stopped, `$gone-in-gap` is redacted INSIDE a sync
+    // gap (`stopped-gap-prev`) behind a limited sync delivering `$after-gap`.
+    server
+        .mock_room_messages()
+        .match_from("stopped-gap-prev")
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            f.redaction(target)
+                .event_id(event_id!("$gap-redact:example.invalid"))
+                .server_ts(900u64)
+                .into_raw_timeline(),
+            f.text_msg("gapmessagebody")
+                .event_id(event_id!("$gap-msg:example.invalid"))
+                .server_ts(800u64)
+                .into_raw_timeline(),
+            f.text_msg("session1newest")
+                .event_id(event_id!("$hist-newest:example.invalid"))
+                .server_ts(700u64)
+                .into_raw_timeline(),
+        ]))
+        .mock_once()
+        .mount()
+        .await;
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .set_timeline_limited()
+                    .set_timeline_prev_batch("stopped-gap-prev")
+                    .add_timeline_event(
+                        f.text_msg("aftergapbody")
+                            .event_id(event_id!("$after-gap:example.invalid"))
+                            .server_ts(1_000u64),
+                    ),
+            );
+        })
+        .await;
+
+    // Session 2: resume from durable checkpoint. Drive every commit with a
+    // 100-event cap (so Chunk 1 and Chunk 0 commit in separate turns) and
+    // assert IMMEDIATELY AFTER EACH RESUMED COMMIT that `secretdeletedbody` is
+    // NEVER searchable!
+    let (mut actor2, _channels2) = new_actor();
+    actor2.adopt_loaded_progress(
+        store.load_search_progress(&key_id).unwrap().unwrap(),
+        instance.clone(),
+    );
+    actor2
+        .handle_rooms_available_for_test(CrawlerRoomsNotification {
+            room_ids: vec![room_id.to_string()],
+            latest_event_ids: [(room_id.to_string(), "$after-gap:example.invalid".to_owned())]
+                .into_iter()
+                .collect(),
+            settings: SearchCrawlerSettings::default(),
+        })
+        .await;
+
+    let mut turn = 0usize;
+    let final_cp = loop {
+        turn += 1;
+        assert!(turn <= 10, "resumed gap-redaction crawl did not finish");
+        let mut cp = actor2.pop_crawl_checkpoint_for_test().unwrap();
+        cp.commit_limits.max_events = 100;
+        let res =
+            run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp).await;
+        // Immediately after EVERY commit — before even advancing to the next
+        // batch or post-completion catch-up — the redacted original must NEVER
+        // be searchable.
+        assert!(
+            count_search_hits(&session, room_id, "secretdeletedbody")
+                .await
+                .is_empty(),
+            "redacted original became searchable immediately after resumed commit #{turn}"
+        );
+        let HistoryCrawlPageResult::Success {
+            checkpoint,
+            messages,
+            completed,
+            work_permit,
+        } = res
+        else {
+            panic!("resumed commit #{turn} should succeed");
+        };
+        actor2
+            .handle_crawl_result_for_test(HistoryCrawlPageResult::Success {
+                checkpoint: checkpoint.clone(),
+                messages,
+                completed,
+                work_permit,
+            })
+            .await;
+        if completed {
+            break checkpoint;
+        }
+    };
+
+    assert!(
+        turn >= 4,
+        "expected tail store + gap network + chunk 1 + chunk 0 commits, got {turn}"
+    );
+    // 300 original events + `$after-gap` + `$gap-msg` + `$gap-redact` = 303
+    // (Chunk 2's 100 already-committed events were NOT replayed!).
+    assert_eq!(final_cp.processed, 303);
+    assert!(
+        count_search_hits(&session, room_id, "secretdeletedbody")
+            .await
+            .is_empty(),
+        "redacted original must stay unsearchable after completion"
+    );
+    for needle in [
+        "olderfiller00",
+        "midfiller00",
+        "newerfiller00",
+        "gapmessagebody",
+        "aftergapbody",
+    ] {
+        assert!(
+            !count_search_hits(&session, room_id, needle)
+                .await
+                .is_empty(),
+            "surviving message {needle} must be searchable"
+        );
+    }
 }
 
 /// #2688: batching preserves round-robin fairness across rooms and pause/resume.

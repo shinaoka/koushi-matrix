@@ -2385,6 +2385,22 @@ impl SearchActor {
                 // decryption that reopened it is settled by this pass.
                 room.needs_reread = false;
                 room.resume_checkpoint = None;
+            } else if !completed
+                && !owes_follow_up
+                && let Some(deferred) = checkpoint.deferred_resume.as_ref()
+            {
+                // While a resumed crawl is catching up newer events / sync gaps
+                // before continuing older chunks, keep the older durable resume
+                // cursor intact with any newly discovered pending redactions
+                // merged in so a crash mid-catch-up replays safely (#2688).
+                room.resume_checkpoint = Some(RoomCrawlResumeCheckpoint {
+                    persisted_cursor: deferred.persisted_cursor.as_stable_id(),
+                    anchor_event_id: deferred.anchor_event_id.clone(),
+                    latest_event_id_at_start: deferred.original_latest_event_id_at_start.clone(),
+                    store_tail_event_id: deferred.original_store_tail_event_id.clone(),
+                    crossed_store_gap: deferred.crossed_store_gap,
+                    pending_redactions: checkpoint.pending_redactions.iter().cloned().collect(),
+                });
             } else if !completed && !owes_follow_up && checkpoint.catch_up_after.is_none() {
                 room.resume_checkpoint = if checkpoint.history_source
                     == crate::search_crawler::CrawlHistorySource::Store
@@ -2399,6 +2415,7 @@ impl SearchActor {
                                 persisted_cursor: cursor.as_stable_id(),
                                 anchor_event_id: anchor.clone(),
                                 latest_event_id_at_start: latest_at_start.clone(),
+                                store_tail_event_id: checkpoint.store_tail_event_id.clone(),
                                 crossed_store_gap: checkpoint.crossed_store_gap,
                                 pending_redactions: checkpoint
                                     .pending_redactions

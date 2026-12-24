@@ -204,6 +204,7 @@ fn resume_checkpoint_round_trips_encrypted_and_is_optional_for_legacy_records() 
         persisted_cursor: "42".to_owned(),
         anchor_event_id: "$anchor:example.invalid".to_owned(),
         latest_event_id_at_start: "$start:example.invalid".to_owned(),
+        store_tail_event_id: Some("$start-tail:example.invalid".to_owned()),
         crossed_store_gap: false,
         pending_redactions: ["$redacted:example.invalid".to_owned()].into(),
     });

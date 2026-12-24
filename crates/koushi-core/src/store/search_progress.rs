@@ -67,6 +67,11 @@ pub(crate) struct RoomCrawlResumeCheckpoint {
     /// `latest_event_id` on completion so any events that arrived while the
     /// app was closed trigger a bounded catch-up crawl.
     pub latest_event_id_at_start: String,
+    /// Newest event id present in the persisted event cache store when the
+    /// committed prefix was scanned (defaults to `latest_event_id_at_start`
+    /// for older records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_tail_event_id: Option<String>,
     /// Whether the committed prefix crossed a store gap chunk.
     pub crossed_store_gap: bool,
     /// Targets of redactions read in the committed prefix whose originals may
