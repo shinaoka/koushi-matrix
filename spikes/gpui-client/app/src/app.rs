@@ -1268,12 +1268,17 @@ impl KoushiApp {
     }
 
     /// What the title bar offers for this account.
-    pub fn title_tools(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn title_tools(
+        &mut self,
+        layout: crate::shell::TitleBarLayout,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let store = self.store.clone();
         let report_store = store.clone();
         let diagnostics = Button::new("title-diagnostics")
             .ghost()
             .small()
+            .flex_none()
             .icon(Icon::empty().path("icons/bug.svg"))
             .tooltip(i18n::t("diagnostics.open"))
             .on_click(move |_, window, cx| {
@@ -1283,7 +1288,7 @@ impl KoushiApp {
         if !self.usable(cx) {
             return Some(
                 h_flex()
-                    .flex_1()
+                    .flex_none()
                     .justify_end()
                     .px(px(8.))
                     .child(diagnostics)
@@ -1316,82 +1321,111 @@ impl KoushiApp {
             SearchScope::Space => "search.scopeSpace",
             SearchScope::All => "search.scopeAll",
         });
+        let scope_title = i18n::t("workspace.searchScope");
+        let scope_compact_label: SharedString = format!("{scope_title}: {scope_label}").into();
         let weak = cx.weak_entity();
         let current = self.search_scope;
-        let field = h_flex()
-            .id("title-search")
-            .test_support()
-            .role(Role::Button)
-            .aria_label(i18n::t("workspace.search"))
-            .flex_1()
-            .min_w_0()
-            .max_w(px(560.))
-            .h(px(30.))
-            .px(px(12.))
-            .gap(px(10.))
-            .items_center()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .cursor_text()
-            .child(
-                Icon::new(IconName::Search)
-                    .small()
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_left()
-                    .text_sm()
-                    .text_color(rgb(tokens.faint))
-                    .child(placeholder),
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.open_scoped_search(window, cx)));
-        Some(
-            h_flex()
+        let search = if layout.compact_search {
+            Button::new("title-search")
+                .outline()
+                .small()
+                .flex_none()
+                .icon(IconName::Search)
+                .accessibility_label(i18n::t("workspace.search"))
+                .tooltip(placeholder)
+                .on_click(cx.listener(|this, _, window, cx| this.open_scoped_search(window, cx)))
+                .into_any_element()
+        } else {
+            Button::new("title-search")
+                .outline()
                 .flex_1()
                 .min_w_0()
-                .gap_2()
-                .justify_end()
-                .child(field)
+                .max_w(px(560.))
+                .h(px(30.))
+                .px(px(12.))
+                .bg(cx.theme().background)
+                .cursor_text()
+                .accessibility_label(i18n::t("workspace.search"))
+                .tooltip(placeholder.clone())
                 .child(
-                    Button::new("title-scope")
-                        .outline()
-                        .small()
-                        .flex_none()
-                        .label(scope_label)
-                        .icon(IconName::ChevronsUpDown)
-                        .tooltip(i18n::t("workspace.searchScope"))
-                        .dropdown_menu(move |menu, _, _| {
-                            [
-                                ("search.scopeRoom", SearchScope::Room),
-                                ("search.scopeSpace", SearchScope::Space),
-                                ("search.scopeAll", SearchScope::All),
-                            ]
-                            .into_iter()
-                            .fold(menu, |menu, (label, scope)| {
-                                let weak = weak.clone();
-                                menu.item(
-                                    PopupMenuItem::new(i18n::t(label))
-                                        .checked(current == scope)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = weak.update(cx, |this, cx| {
-                                                this.search_scope = scope;
-                                                cx.notify();
-                                            });
-                                        }),
-                                )
-                            })
-                        }),
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(10.))
+                        .items_center()
+                        .child(
+                            Icon::new(IconName::Search)
+                                .small()
+                                .flex_none()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_left()
+                                .text_sm()
+                                .text_color(rgb(tokens.faint))
+                                .child(placeholder),
+                        ),
                 )
+                .on_click(cx.listener(|this, _, window, cx| this.open_scoped_search(window, cx)))
+                .into_any_element()
+        };
+        let scope = Button::new("title-scope")
+            .outline()
+            .small()
+            .flex_none()
+            .icon(IconName::ChevronsUpDown)
+            .when(!layout.compact_scope, |this| {
+                this.max_w(px(layout.scope_max_width))
+                    .label(scope_label)
+                    .tooltip(scope_title)
+            })
+            .when(layout.compact_scope, |this| {
+                this.accessibility_label(scope_compact_label.clone())
+                    .tooltip(scope_compact_label)
+            })
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                [
+                    ("search.scopeRoom", SearchScope::Room),
+                    ("search.scopeSpace", SearchScope::Space),
+                    ("search.scopeAll", SearchScope::All),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (label, scope)| {
+                    let weak = weak.clone();
+                    menu.item(
+                        PopupMenuItem::new(i18n::t(label))
+                            .checked(current == scope)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.search_scope = scope;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                })
+            });
+        Some(
+            h_flex()
+                .id("title-tools")
+                .flex_none()
+                .min_w_0()
+                .when(!layout.compact_search, |this| {
+                    this.w(px(layout.tools_width))
+                })
+                .gap(px(layout.tools_gap))
+                .items_center()
+                .justify_end()
+                .child(search)
+                .child(div().flex_none().child(scope))
                 .child(
                     Button::new("title-settings")
                         .ghost()
                         .small()
+                        .flex_none()
                         .icon(IconName::Settings)
                         .tooltip(i18n::t("settings.appSettings"))
                         .on_click(move |_, window, cx| {

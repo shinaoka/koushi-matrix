@@ -32,6 +32,130 @@ use crate::{
 };
 
 const HEIGHT: f32 = 44.;
+pub const MACOS_LEADING_INSET: f32 = 96.;
+const DEFAULT_LEADING_INSET: f32 = 12.;
+const RIGHT_PADDING: f32 = 14.;
+const WINDOW_CONTROL_WIDTH: f32 = 34.;
+const ADD_ACCOUNT_WIDTH: f32 = 32.;
+const TAB_GAP: f32 = 5.;
+const WIDE_TAB_MAX_WIDTH: f32 = 190.;
+const COMPACT_TAB_MAX_WIDTH: f32 = 160.;
+const MAX_TOOLS_FULL: f32 = 740.;
+const FULL_SCOPE_MIN_TOOLS: f32 = 340.;
+const SCOPE_MAX_WIDTH: f32 = 160.;
+const FIELD_SEARCH_MIN_TOOLS: f32 = 200.;
+const ICON_TOOLS_MIN: f32 = 120.;
+
+/// Responsive width budget for the title bar row, derived from the window's
+/// current viewport width, text zoom scale, and visible account tabs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TitleBarLayout {
+    pub tab_max_width: f32,
+    pub row_gap: f32,
+    pub tools_width: f32,
+    pub tools_gap: f32,
+    pub scope_max_width: f32,
+    pub compact_scope: bool,
+    pub compact_search: bool,
+}
+
+impl TitleBarLayout {
+    /// Computes the title bar allocation for `available_width` (window width
+    /// minus platform leading inset, window controls, and right padding).
+    pub(crate) fn compute(available_width: f32, scale: f32, visible_tabs: usize) -> Self {
+        let scale = scale.max(0.5);
+        let available = available_width.max(0.);
+        let effective = available / scale;
+        let row_gap = if effective < 600. { 8. } else { 12. };
+        let tab_max_width = if effective < 650. {
+            COMPACT_TAB_MAX_WIDTH
+        } else {
+            WIDE_TAB_MAX_WIDTH
+        };
+        let usable = (available - row_gap).max(0.);
+        let tabs = visible_tabs.max(1) as f32;
+        let strip_desired = (tabs * (tab_max_width + TAB_GAP) + ADD_ACCOUNT_WIDTH).min(usable);
+        let strip_min = if visible_tabs <= 1 {
+            (tab_max_width + TAB_GAP + ADD_ACCOUNT_WIDTH).min(usable * 0.48)
+        } else {
+            (260. * scale).min(usable * 0.50)
+        };
+        let max_tools_for_strip = (usable - strip_min).max(0.);
+        let icon_floor = (ICON_TOOLS_MIN * scale).min(usable);
+        let max_tools = MAX_TOOLS_FULL * scale;
+        let leftover = (usable - strip_desired).max(0.);
+        let tools_target = if leftover >= FULL_SCOPE_MIN_TOOLS * scale {
+            leftover
+        } else {
+            (usable * 0.46).max(leftover)
+        };
+        let tools_width = tools_target
+            .min(max_tools_for_strip)
+            .min(max_tools)
+            .max(icon_floor);
+        let effective_tools = tools_width / scale;
+        let compact_scope = effective_tools < FULL_SCOPE_MIN_TOOLS;
+        let compact_search = effective_tools < FIELD_SEARCH_MIN_TOOLS;
+        let tools_gap = if compact_scope { 6. } else { 8. };
+        Self {
+            tab_max_width,
+            row_gap,
+            tools_width,
+            tools_gap,
+            scope_max_width: SCOPE_MAX_WIDTH * scale,
+            compact_scope,
+            compact_search,
+        }
+    }
+}
+
+fn supported_window_control_count(
+    buttons: [Option<WindowButton>; gpui_kit::MAX_BUTTONS_PER_SIDE],
+    supported: WindowControls,
+) -> usize {
+    buttons
+        .into_iter()
+        .flatten()
+        .filter(|button| match button {
+            WindowButton::Minimize => supported.minimize,
+            WindowButton::Maximize => supported.maximize,
+            WindowButton::Close => true,
+        })
+        .count()
+}
+
+fn window_controls_width(window: &Window, cx: &App) -> f32 {
+    if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
+        return 0.;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+            return 0.;
+        }
+        let layout = cx
+            .button_layout()
+            .unwrap_or_else(WindowButtonLayout::linux_default);
+        let supported = window.window_controls();
+        let count = supported_window_control_count(layout.left, supported)
+            + supported_window_control_count(layout.right, supported);
+        count as f32 * WINDOW_CONTROL_WIDTH
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        let supported = window.window_controls();
+        let count = supported_window_control_count(
+            [
+                Some(WindowButton::Minimize),
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Close),
+            ],
+            supported,
+        );
+        count as f32 * WINDOW_CONTROL_WIDTH
+    }
+}
 
 /// What to do once the tab it belongs to is shown.
 enum Next {
@@ -54,6 +178,8 @@ pub struct Shell {
     /// Prefills the first sign-in form.
     login: Option<Login>,
     next: Option<(AccountTabId, Next)>,
+    #[cfg(feature = "local-qa")]
+    test_leading_inset: Option<f32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -111,6 +237,8 @@ impl Shell {
             shown: None,
             login,
             next: None,
+            #[cfg(feature = "local-qa")]
+            test_leading_inset: None,
             _subscriptions: subscriptions,
         };
         if let Some(tab) = first {
@@ -229,6 +357,22 @@ impl Shell {
         self.mount(tab, store, login, window, cx);
     }
 
+    #[cfg(feature = "local-qa")]
+    pub fn set_leading_inset(&mut self, inset: f32) {
+        self.test_leading_inset = Some(inset);
+    }
+
+    #[cfg(feature = "local-qa")]
+    pub fn mount_store(
+        &mut self,
+        tab: AccountTabId,
+        store: Entity<Store>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mount(tab, store, None, window, cx);
+    }
+
     fn mount(
         &mut self,
         tab: AccountTabId,
@@ -292,7 +436,29 @@ impl Shell {
         }
     }
 
-    fn strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn visible_tab_count(&self, cx: &App) -> usize {
+        let snapshot = self.tabs.read(cx).tabs();
+        let selected = &snapshot.selected_tab_id;
+        snapshot
+            .tabs
+            .iter()
+            .filter(|tab| !tab.hidden || tab.id == *selected)
+            .count()
+    }
+
+    fn leading_inset(&self) -> (f32, bool) {
+        #[cfg(feature = "local-qa")]
+        if let Some(inset) = self.test_leading_inset {
+            return (inset, true);
+        }
+        if cfg!(target_os = "macos") {
+            (MACOS_LEADING_INSET, true)
+        } else {
+            (DEFAULT_LEADING_INSET, false)
+        }
+    }
+
+    fn strip(&self, layout: TitleBarLayout, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot = self.tabs.read(cx).tabs().clone();
         let selected = snapshot.selected_tab_id;
         let closable = snapshot.tabs.len() > 1;
@@ -300,21 +466,29 @@ impl Shell {
             .tabs
             .iter()
             .filter(|tab| !tab.hidden || tab.id == selected)
-            .map(|tab| self.tab(tab, tab.id == selected, closable, cx))
+            .map(|tab| self.tab(tab, tab.id == selected, closable, layout.tab_max_width, cx))
             .collect();
         h_flex()
-            .id("account-tabs")
-            .role(Role::TabList)
-            .aria_label(t("settings.accountSettings"))
+            .flex_1()
             .min_w_0()
-            .overflow_x_scroll()
-            .gap(px(5.))
-            .children(tabs)
+            .items_center()
+            .gap(px(TAB_GAP))
+            .child(
+                h_flex()
+                    .id("account-tabs")
+                    .test_support()
+                    .role(Role::TabList)
+                    .aria_label(t("settings.accountSettings"))
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .gap(px(TAB_GAP))
+                    .children(tabs),
+            )
             .child(
                 Button::new("add-account")
                     .ghost()
                     .flex_none()
-                    .size(px(32.))
+                    .size(px(ADD_ACCOUNT_WIDTH))
                     .border_1()
                     .border_color(cx.theme().border)
                     .icon(IconName::Plus)
@@ -330,6 +504,7 @@ impl Shell {
         tab: &AccountTabSummary,
         selected: bool,
         closable: bool,
+        max_width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let label = tab_label(tab);
@@ -381,7 +556,8 @@ impl Shell {
                 accessible
             })
             .h(px(32.))
-            .max_w(px(190.))
+            .flex_shrink_0()
+            .max_w(px(max_width))
             .min_w_0()
             .px(px(9.))
             .gap(px(6.))
@@ -604,24 +780,44 @@ mod notification_notice_tests;
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::ui::refresh_placeholders(window, cx);
+        let (leading_inset, custom_leading) = self.leading_inset();
+        let rem = f32::from(window.rem_size());
+        let scale = rem / 16.;
+        let fullscreen_inset = if window.is_fullscreen() && !custom_leading {
+            0.75 * rem
+        } else {
+            0.
+        };
+        let bar_width = (f32::from(window.viewport_size().width)
+            - leading_inset
+            - fullscreen_inset
+            - window_controls_width(window, cx))
+        .max(0.);
+        let available_width = (bar_width - RIGHT_PADDING).max(0.);
+        let layout = TitleBarLayout::compute(available_width, scale, self.visible_tab_count(cx));
         let tools = self
             .shown
             .as_ref()
-            .and_then(|shown| shown.app.update(cx, |app, cx| app.title_tools(cx)));
+            .and_then(|shown| shown.app.update(cx, |app, cx| app.title_tools(layout, cx)));
         v_flex()
             .size_full()
             .bg(cx.theme().background)
             .child(
                 TitleBar::new()
+                    .w_full()
+                    .min_w_0()
                     .h(px(HEIGHT))
                     .bg(cx.theme().title_bar)
-                    .when(cfg!(target_os = "macos"), |this| this.pl(px(96.)))
+                    .when(custom_leading, |this| this.pl(px(leading_inset)))
                     .child(
                         h_flex()
-                            .size_full()
-                            .pr(px(14.))
-                            .gap_3()
-                            .child(h_flex().flex_1().min_w_0().child(self.strip(cx)))
+                            .id("title-bar-row")
+                            .w(px(bar_width))
+                            .h_full()
+                            .min_w_0()
+                            .pr(px(RIGHT_PADDING))
+                            .gap(px(layout.row_gap))
+                            .child(self.strip(layout, cx))
                             .children(tools),
                     ),
             )
@@ -636,5 +832,48 @@ impl Render for Shell {
                         .child(Spinner::new()),
                 }
             }))
+    }
+}
+
+#[cfg(test)]
+mod title_bar_layout_tests {
+    use super::TitleBarLayout;
+
+    #[core::prelude::v1::test]
+    fn layout_budget_reserves_strip_and_trailing_controls_across_widths_and_zoom() {
+        for (label, chrome) in [("macos", 110.), ("linux-csd", 128.), ("linux-ssd", 26.)] {
+            for scale in [1.0_f32, 1.3, 1.5] {
+                for tabs in [1_usize, 3, 5] {
+                    for width in [640.0_f32, 800., 940., 1280.] {
+                        let available = width - chrome;
+                        let layout = TitleBarLayout::compute(available, scale, tabs);
+                        assert!(
+                            layout.tools_width + layout.row_gap <= available + 0.5,
+                            "{label} scale={scale} tabs={tabs} width={width}: {layout:?}"
+                        );
+                        assert!(
+                            available - layout.tools_width - layout.row_gap >= 120.,
+                            "{label} scale={scale} tabs={tabs} width={width}: strip starved: {layout:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let narrow_1x = TitleBarLayout::compute(640. - 110., 1.0, 3);
+        assert!(narrow_1x.compact_scope);
+        assert!(!narrow_1x.compact_search);
+
+        let narrow_zoom = TitleBarLayout::compute(640. - 110., 1.5, 3);
+        assert!(narrow_zoom.compact_scope);
+        assert!(narrow_zoom.compact_search);
+
+        let mid = TitleBarLayout::compute(940. - 110., 1.0, 3);
+        assert!(!mid.compact_scope);
+        assert!(!mid.compact_search);
+
+        let wide = TitleBarLayout::compute(1280. - 110., 1.0, 3);
+        assert!(!wide.compact_scope);
+        assert!(!wide.compact_search);
     }
 }
