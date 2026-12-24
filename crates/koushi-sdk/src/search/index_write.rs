@@ -1,0 +1,370 @@
+//! The crawler's write-through to the persistent index (#2688).
+//!
+//! The SDK suppresses a repeated write only while its in-memory receipt (256
+//! roots per room) survives; after that, or in a new process, it replaces an
+//! unchanged document with another commit. The committed index is the one
+//! record that stays atomic with its own commits, so ask it which versions it
+//! holds and write only the rest.
+//!
+//! The SDK exposes no lookup under its write lock. The lookup therefore runs
+//! first and is accepted only if the room's commit record is still the same
+//! once the lock is held; every commit rewrites that record.
+
+use std::{
+    collections::HashSet,
+    io,
+    path::{Path, PathBuf},
+};
+
+use matrix_sdk::{
+    deserialized_responses::TimelineEvent,
+    event_cache::RoomEventCache,
+    ruma::{
+        EventId, OwnedEventId,
+        events::{
+            AnySyncMessageLikeEvent, AnySyncTimelineEvent,
+            room::message::{Relation, SyncRoomMessageEvent},
+        },
+        room_version_rules::RedactionRules,
+    },
+};
+use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+
+use super::{MatrixSearchError, matrix_search_error_from_index};
+use crate::MatrixClientSession;
+
+/// Lookups overtaken by another commit before everything is written instead.
+const LOOKUP_ATTEMPTS: usize = 4;
+
+/// Index a room's events in the persistent ngram index now, awaiting the commit.
+///
+/// The SDK's own indexing runs in a background subscriber task that consumes
+/// linked-chunk updates and can lag (`RecvError::Lagged`) or fail silently, so a
+/// caller that needs an acknowledgement before reporting a successful crawl page
+/// must write through here instead: the fork's index guard commits synchronously, so
+/// an `Ok` return acknowledges the prepared operations. Events whose document
+/// version the committed index already holds are left out, so a replay commits
+/// nothing; the guard's mutex serialises the write with the subscriber.
+/// Unindexable events may produce no operation.
+pub async fn index_room_events_now(
+    session: &MatrixClientSession,
+    room_id: &str,
+    events: Vec<TimelineEvent>,
+) -> Result<(), MatrixSearchError> {
+    if events.is_empty() {
+        return Ok(());
+    }
+
+    let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    let Some(room) = session.client().get_room(&room_id) else {
+        return Err(MatrixSearchError::Query);
+    };
+    let (room_cache, _drop_handles) = room
+        .client()
+        .event_cache()
+        .ok_or(MatrixSearchError::Internal)?
+        .room(room.room_id())
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
+    let client = session.client();
+
+    // Without the record nothing can be left out safely: write everything.
+    let record: Option<PathBuf> = session
+        .search_index_directory()
+        .map(|directory| directory.join(room_id.as_str()).join("meta.json"));
+    if let Some(record) = record {
+        for _ in 0..LOOKUP_ATTEMPTS {
+            let Ok(before) = read_record(&record) else {
+                break;
+            };
+            let missing = unindexed_events(&room, &room_cache, &redaction_rules, &events).await?;
+            let mut guard = client.search_index().lock().await;
+            if read_record(&record).ok().as_ref() != Some(&before) {
+                continue;
+            }
+            if missing.is_empty() {
+                return Ok(());
+            }
+            return guard
+                .bulk_handle_timeline_event(
+                    missing.into_iter(),
+                    &room_cache,
+                    &room_id,
+                    &redaction_rules,
+                )
+                .await
+                .map_err(|error| matrix_search_error_from_index(&error));
+        }
+    }
+
+    let mut guard = client.search_index().lock().await;
+    guard
+        .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
+        .await
+        .map_err(|error| matrix_search_error_from_index(&error))
+}
+
+/// The room's commit record, `None` while the room has no index.
+fn read_record(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// What the committed index must say before an event is written.
+enum IndexCheck {
+    Write {
+        ids: Vec<OwnedEventId>,
+    },
+    /// A message: skip it when its current version already has a document.
+    UnlessHolds {
+        current: OwnedEventId,
+        ids: Vec<OwnedEventId>,
+    },
+    /// A redaction: skip it when the index holds nothing of its target.
+    Redaction(OwnedEventId),
+}
+
+/// The events of `events` whose effect the committed index does not show yet.
+async fn unindexed_events(
+    room: &matrix_sdk::Room,
+    room_cache: &RoomEventCache,
+    redaction_rules: &RedactionRules,
+    events: &[TimelineEvent],
+) -> Result<Vec<TimelineEvent>, MatrixSearchError> {
+    let mut checks = Vec::with_capacity(events.len());
+    for event in events {
+        checks.push(index_check(room, room_cache, redaction_rules, event).await?);
+    }
+
+    // One query for the batch: each query opens (and decrypts) the whole index.
+    // An edit's document names the message it replaces.
+    let terms: Vec<String> = checks
+        .iter()
+        .flat_map(|check| match check {
+            IndexCheck::Write { .. } => Vec::new(),
+            IndexCheck::UnlessHolds { current, .. } => vec![format!("event_id:\"{current}\"")],
+            IndexCheck::Redaction(target) => vec![
+                format!("event_id:\"{target}\""),
+                format!("original_event_id:\"{target}\""),
+            ],
+        })
+        .collect();
+    if terms.is_empty() {
+        return Ok(events.to_vec());
+    }
+    let held: HashSet<OwnedEventId> = room
+        .search(&terms.join(" OR "), 10_000, None)
+        .await
+        .map_err(|error| matrix_search_error_from_index(&error))?
+        .events
+        .into_iter()
+        .map(|(_, event_id)| event_id)
+        .collect();
+
+    // The messages whose documents a redaction would touch: every hit and the
+    // message it replaces, and whatever this batch is about to write.
+    let mut touched = HashSet::new();
+    let mut unexplained = false;
+    if checks
+        .iter()
+        .any(|check| matches!(check, IndexCheck::Redaction(_)))
+    {
+        for hit in &held {
+            match replaced_message(room_cache, hit).await? {
+                Some(root) => {
+                    touched.insert(root);
+                }
+                // The hit may be an edit of any target: keep every redaction.
+                None => unexplained = true,
+            }
+            touched.insert(hit.clone());
+        }
+    }
+    for check in &checks {
+        match check {
+            IndexCheck::UnlessHolds { current, ids } if !held.contains(current) => {
+                touched.extend(ids.iter().cloned());
+            }
+            IndexCheck::Write { ids } => touched.extend(ids.iter().cloned()),
+            _ => {}
+        }
+    }
+
+    Ok(events
+        .iter()
+        .zip(&checks)
+        .filter(|(_, check)| match check {
+            IndexCheck::Write { .. } => true,
+            IndexCheck::UnlessHolds { current, .. } => !held.contains(current),
+            IndexCheck::Redaction(target) => unexplained || touched.contains(target),
+        })
+        .map(|(event, _)| event.clone())
+        .collect())
+}
+
+/// The message `event_id` belongs to: the one it replaces, or itself. `None`
+/// when the cache can no longer tell (a missing or redacted event).
+async fn replaced_message(
+    room_cache: &RoomEventCache,
+    event_id: &EventId,
+) -> Result<Option<OwnedEventId>, MatrixSearchError> {
+    let redacted = room_cache
+        .redacted_event_ids(&[event_id.to_owned()])
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    if redacted.contains(event_id) {
+        return Ok(None);
+    }
+    let Some(event) = room_cache
+        .find_event(event_id)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?
+    else {
+        return Ok(None);
+    };
+    Ok(match event.raw().deserialize() {
+        Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message))) => {
+            Some(message_root(&message).unwrap_or_else(|| event_id.to_owned()))
+        }
+        Ok(_) => Some(event_id.to_owned()),
+        Err(_) => None,
+    })
+}
+
+/// The message an edit replaces.
+fn message_root(message: &SyncRoomMessageEvent) -> Option<OwnedEventId> {
+    match &message.as_original()?.content.relates_to {
+        Some(Relation::Replacement(replacement)) => Some(replacement.event_id.clone()),
+        _ => None,
+    }
+}
+
+async fn index_check(
+    room: &matrix_sdk::Room,
+    room_cache: &RoomEventCache,
+    redaction_rules: &RedactionRules,
+    event: &TimelineEvent,
+) -> Result<IndexCheck, MatrixSearchError> {
+    let write = || IndexCheck::Write {
+        ids: event
+            .event_id()
+            .map(ToOwned::to_owned)
+            .into_iter()
+            .collect(),
+    };
+    // The same parse, including the room version's redaction target, as the
+    // SDK's writer.
+    let Ok(AnySyncTimelineEvent::MessageLike(parsed)) = event.raw().deserialize() else {
+        return Ok(write());
+    };
+    // The id is quoted into a query.
+    let quotable = |id: &EventId| !id.as_str().contains(['"', '\\']);
+    let event_id = parsed.event_id().to_owned();
+    if !quotable(&event_id) {
+        return Ok(write());
+    }
+    Ok(match parsed {
+        AnySyncMessageLikeEvent::RoomRedaction(redaction) => {
+            match redaction.redacts(redaction_rules) {
+                Some(target) if quotable(target) => IndexCheck::Redaction(target.to_owned()),
+                _ => write(),
+            }
+        }
+        AnySyncMessageLikeEvent::Sticker(_)
+        | AnySyncMessageLikeEvent::PollStart(_)
+        | AnySyncMessageLikeEvent::UnstablePollStart(_) => IndexCheck::UnlessHolds {
+            current: event_id.clone(),
+            ids: vec![event_id],
+        },
+        AnySyncMessageLikeEvent::RoomMessage(message) => {
+            let root = message_root(&message).unwrap_or_else(|| event_id.clone());
+            let ids = vec![event_id, root.clone()];
+            let Some(resolved) = room
+                .resolve_cached_message(&root)
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?
+            else {
+                return Ok(IndexCheck::Write { ids });
+            };
+            let current = resolved.current_event_id;
+            if !quotable(&current) {
+                return Ok(IndexCheck::Write { ids });
+            }
+            if current != root {
+                persist_bundled_replacement(room, room_cache, &root, &current).await?;
+            } else if bundled_replacement_is_redacted(room_cache, &root).await? {
+                // A root-keyed document may still hold the redacted content.
+                return Ok(IndexCheck::Write { ids });
+            }
+            IndexCheck::UnlessHolds { current, ids }
+        }
+        _ => write(),
+    })
+}
+
+/// Save a replacement the cache only knows as part of its root's bundle.
+///
+/// The index stores no readable content, only ids. A bundle-only replacement is
+/// written under the root's id, the same key as the original text, so nothing
+/// durable says which of the two the index holds. Once the replacement is a
+/// cached event of its own, the SDK keys its document by its id.
+async fn persist_bundled_replacement(
+    room: &matrix_sdk::Room,
+    room_cache: &RoomEventCache,
+    root: &EventId,
+    current: &EventId,
+) -> Result<(), MatrixSearchError> {
+    let find = |id| async move {
+        room_cache
+            .find_event(id)
+            .await
+            .map_err(|_| MatrixSearchError::Internal)
+    };
+    if find(current).await?.is_some() {
+        return Ok(());
+    }
+    let Some(replacement) = find(root)
+        .await?
+        .and_then(|root| root.bundled_replacement())
+        .filter(|replacement| replacement.event_id().as_deref() == Some(current))
+    else {
+        return Ok(());
+    };
+    let client = room.client();
+    let state = client
+        .event_cache_store()
+        .lock()
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let store = match state {
+        EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => store,
+    };
+    store
+        .save_event(room.room_id(), *replacement)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)
+}
+
+async fn bundled_replacement_is_redacted(
+    room_cache: &RoomEventCache,
+    root: &EventId,
+) -> Result<bool, MatrixSearchError> {
+    let Some(id) = room_cache
+        .find_event(root)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?
+        .and_then(|root| root.bundled_replacement())
+        .and_then(|replacement| replacement.event_id().map(ToOwned::to_owned))
+    else {
+        return Ok(false);
+    };
+    let redacted = room_cache
+        .redacted_event_ids(std::slice::from_ref(&id))
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    Ok(redacted.contains(&id))
+}

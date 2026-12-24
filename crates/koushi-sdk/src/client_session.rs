@@ -87,6 +87,12 @@ impl MatrixClientStoreConfig {
         self.cache_path.as_deref()
     }
 
+    pub(crate) fn search_index_directory(&self) -> Option<PathBuf> {
+        self.search_index_store
+            .as_ref()
+            .map(|store| store.path().to_owned())
+    }
+
     pub(crate) fn sdk_store_key(&self) -> &[u8; 32] {
         self.key.expose_key()
     }
@@ -162,6 +168,8 @@ pub struct MatrixClientSession {
     pub(super) client: matrix_sdk::Client,
     pub info: SessionInfo,
     pub(super) diagnostic_counters: Arc<koushi_diagnostics::DiagnosticCounterContext>,
+    /// Where the search index is stored; the SDK does not expose it (#2688).
+    pub(super) search_index_directory: Option<PathBuf>,
 }
 
 /// Coarse result of the authenticated MSC4186 invite-list contract probe.
@@ -180,7 +188,17 @@ impl MatrixClientSession {
             client,
             info,
             diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
+            search_index_directory: None,
         }
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn with_search_index_directory_for_testing(mut self, directory: &Path) -> Self {
+        self.search_index_directory = Some(directory.to_owned());
+        self
+    }
+    pub(crate) fn search_index_directory(&self) -> Option<&Path> {
+        self.search_index_directory.as_deref()
     }
     pub fn client(&self) -> matrix_sdk::Client {
         self.client.clone()
@@ -495,6 +513,8 @@ pub async fn restore_session_with_store(
         client,
         diagnostic_counters,
         info: session.info.clone(),
+        search_index_directory: store_config
+            .and_then(MatrixClientStoreConfig::search_index_directory),
     })
 }
 

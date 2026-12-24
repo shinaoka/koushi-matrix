@@ -218,6 +218,7 @@ async fn verification_raw_redelivery_reuses_the_same_product_flow_identity() {
     let session = super::MatrixClientSession {
         client: alice.clone(),
         diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
+        search_index_directory: None,
         info: SessionInfo {
             homeserver: server.server().uri(),
             user_id: alice_user_id.to_string(),

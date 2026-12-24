@@ -46,6 +46,7 @@ fn session(client: &Client, homeserver: String) -> MatrixClientSession {
         },
         client: client.clone(),
         diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
+        search_index_directory: None,
     }
 }
 
