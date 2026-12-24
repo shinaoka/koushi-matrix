@@ -114,7 +114,12 @@ async fn non_installable_feeds_produce_notification_only_candidate_and_refuse_do
         Some("https://github.com/shinaoka/koushi-matrix/releases/tag/v1.1.0-beta.2")
     );
     assert!(feeds.download(&found.update).await.is_err());
-    assert!(super::tests::feeds("1.0.0").download(&found.update).await.is_err());
+    assert!(
+        super::tests::feeds("1.0.0")
+            .download(&found.update)
+            .await
+            .is_err()
+    );
     assert!(
         server
             .received_requests()
