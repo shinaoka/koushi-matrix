@@ -16,6 +16,11 @@ test("manifest preserves both signed platform entries and rejects duplicate targ
       "--signature-file", signature, "--target", "windows-x86_64",
       "--url", "https://example.invalid/windows.exe", "--signature-file", signature,
       "--output", output];
+    const macOnly = [...args.slice(0, args.indexOf("windows-x86_64") - 1), "--output", output];
+    const macResult = spawnSync(process.execPath, macOnly, { encoding: "utf8" });
+    assert.equal(macResult.status, 0, macResult.stderr);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(output, "utf8")).platforms),
+      ["darwin-aarch64"]);
     const macIndex = args.indexOf("darwin-aarch64");
     const otherIndex = args.indexOf("windows-x86_64");
     for (const target of ["windows-x86_64", "linux-x86_64"]) {
