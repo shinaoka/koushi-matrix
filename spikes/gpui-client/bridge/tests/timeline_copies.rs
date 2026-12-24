@@ -60,7 +60,7 @@ fn copied(model: &mut TimelineModel, diffs: serde_json::Value) -> (usize, Vec<Li
 
 #[test]
 fn a_small_update_copies_only_the_rows_it_changes() {
-    for history in [10, 1000] {
+    let copies = [10, 1000].map(|history| {
         let key: TimelineKey = serde_json::from_value(json!({
             "account_key": "@member1:example.invalid",
             "kind": {"Room": {"room_id": "!room:example.invalid"}},
@@ -69,24 +69,24 @@ fn a_small_update_copies_only_the_rows_it_changes() {
         let mut model = TimelineModel::new(key.clone());
         let rows: Vec<_> = (0..history).map(|id| row(id, "a")).collect();
         let initial: TimelineEvent = serde_json::from_value(json!({"InitialItems": {
-            "key": key, "request_id": null, "generation": 1, "items": rows,
+            "key": key, "request_id": null, "cause_request_id": null,
+            "actor_generation": 1, "generation": 1, "items": rows,
         }}))
         .unwrap();
         model.apply(&initial);
         assert_eq!(model.items.len(), history);
 
         let append = json!([{"PushBack": {"item": row(history, "a")}}]);
-        let (copies, ops) = copied(&mut model, append);
-        assert_eq!(copies, 1, "append to {history} rows");
+        let (appended, ops) = copied(&mut model, append);
         let end = history..history;
         assert_eq!(ops, [ListOp::Splice { old: end, new: 1 }]);
 
         let edit = json!([{"Set": {"index": 3, "item": row(3, "b")}}]);
-        let (copies, ops) = copied(&mut model, edit);
-        assert_eq!(copies, 1, "edit in {history} rows");
+        let (edited, ops) = copied(&mut model, edit);
         assert_eq!(ops, [ListOp::Remeasure(3..4)]);
 
-        let (copies, _) = copied(&mut model, json!([{"Remove": {"index": 0}}]));
-        assert_eq!(copies, 0, "removal from {history} rows");
-    }
+        let (removed, _) = copied(&mut model, json!([{"Remove": {"index": 0}}]));
+        (appended, edited, removed)
+    });
+    assert_eq!(copies, [(1, 1, 0), (1, 1, 0)]);
 }

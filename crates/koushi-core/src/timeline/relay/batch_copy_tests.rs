@@ -69,12 +69,18 @@ async fn copied_rows(history: usize) -> (usize, usize) {
     let room_id = room_id!("!issue-2701:example.invalid");
     let viewer = client.user_id().expect("signed in").to_owned();
     let author = user_id!("@author:example.invalid");
+    // A new sender: no earlier row loses an implicit read receipt.
+    let visitor = user_id!("@visitor:example.invalid");
     let factory = EventFactory::new().room(room_id);
     let room = server.sync_joined_room(&client, room_id).await;
     let row_id = |index: usize| {
         EventId::parse(format!("$issue-2701-{index}:example.invalid")).expect("event id")
     };
+    // Known members: the SDK re-sets every row whose sender profile is missing.
     let mut seed = JoinedRoomBuilder::new(room_id);
+    for member in [viewer.as_ref(), author, visitor] {
+        seed = seed.add_state_event(factory.member(member).into_raw_sync_state());
+    }
     for index in 0..history {
         seed = seed.add_timeline_event(
             factory
@@ -151,7 +157,6 @@ async fn copied_rows(history: usize) -> (usize, usize) {
     )
     .await;
 
-    // A new sender: no earlier row loses an implicit read receipt.
     take_copied_rows();
     let appended = event_id!("$issue-2701-appended:example.invalid");
     server
@@ -160,7 +165,7 @@ async fn copied_rows(history: usize) -> (usize, usize) {
             JoinedRoomBuilder::new(room_id).add_timeline_event(
                 factory
                     .text_msg("appended")
-                    .sender(user_id!("@visitor:example.invalid"))
+                    .sender(visitor)
                     .event_id(appended)
                     .into_raw_sync(),
             ),
@@ -175,7 +180,7 @@ async fn copied_rows(history: usize) -> (usize, usize) {
             JoinedRoomBuilder::new(room_id).add_timeline_event(
                 factory
                     .text_msg("* edited")
-                    .sender(user_id!("@visitor:example.invalid"))
+                    .sender(visitor)
                     .edit(
                         appended,
                         RoomMessageEventContentWithoutRelation::text_plain("edited"),
@@ -196,6 +201,6 @@ async fn copied_rows(history: usize) -> (usize, usize) {
 #[tokio::test]
 async fn a_small_batch_copies_only_the_rows_it_changes() {
     // An append replaces no row; an edit replaces exactly one.
-    assert_eq!(copied_rows(10).await, (0, 1), "short history");
-    assert_eq!(copied_rows(100).await, (0, 1), "long history");
+    let short_and_long = [copied_rows(10).await, copied_rows(100).await];
+    assert_eq!(short_and_long, [(0, 1), (0, 1)]);
 }

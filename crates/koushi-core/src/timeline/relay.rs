@@ -27,13 +27,13 @@ use super::actor::{
     TimelineActor, TimelinePositionIndex, canonical_activity_window_action,
     reserve_canonical_activity_action,
 };
+use super::batch_delta::BatchDelta;
 use super::diagnostics::{
     record_thread_projection, record_timeline_gap_projection_boundary, trace_timeline_diffs,
     trace_timeline_items,
 };
 use super::display_projection::{
-    DisplayProjectionContext, DisplayProjectionState, apply_timeline_diffs_to_items,
-    commit_sdk_batch_for_generation,
+    DisplayProjectionContext, DisplayProjectionState, commit_sdk_batch_for_generation,
 };
 use super::gap_repair::{
     TimelineGapRepairTrigger, observe_causal_projection, post_diff_gap_inspection_trigger,
@@ -157,20 +157,22 @@ fn profile_change_member_user_ids(
 /// published under before the batch (`before` is the display projection as
 /// committed before it), so a row that was hidden until now has the row that
 /// stood for it republished too, and not only its own.
-fn receipt_row_rekeys_for_visibility_change(
-    previous_items: &[TimelineItem],
-    batch_items: &[TimelineItem],
+///
+/// `replaced` and `added` are the rows the batch took out and put in.
+fn receipt_row_rekeys_for_visibility_change<'a>(
+    replaced: impl IntoIterator<Item = &'a TimelineItem>,
+    added: impl IntoIterator<Item = &'a TimelineItem>,
     before: &DisplayProjectionState,
 ) -> Vec<String> {
-    let previously_hidden = previous_items
-        .iter()
+    let previously_hidden = replaced
+        .into_iter()
         .filter_map(|item| {
             let event_id = timeline_item_event_id(item)?;
             Some((event_id, item.is_hidden))
         })
         .collect::<HashMap<_, _>>();
     let mut rekeys = BTreeSet::new();
-    for item in batch_items {
+    for item in added {
         let Some(event_id) = timeline_item_event_id(item) else {
             continue;
         };
@@ -679,9 +681,6 @@ impl TimelineActor {
             .iter()
             .flat_map(|diff| self.search_index_messages_for_diff(diff))
             .collect::<Vec<_>>();
-        let previous_navigation_items = self.navigation_items.clone();
-        #[cfg(test)]
-        super::batch_delta::record_copied_rows(previous_navigation_items.len());
         // Reserve the sole canonical Activity replacement before entering the
         // generation commit. The permit and lease remain live through the
         // timeline publication and the full-room replacement.
@@ -706,10 +705,11 @@ impl TimelineActor {
         else {
             return;
         };
-        let mut raw_navigation_items = previous_navigation_items.clone();
-        #[cfg(test)]
-        super::batch_delta::record_copied_rows(raw_navigation_items.len());
-        apply_timeline_diffs_to_items(&mut raw_navigation_items, &core_diffs);
+        // #2701: only the rows this batch changes are compared below; copying
+        // the whole history twice per batch made every small update cost it.
+        let previous_len = self.navigation_items.len();
+        let raw_delta = BatchDelta::new(previous_len, &core_diffs);
+        let replaced_items = raw_delta.copy_replaced(&self.navigation_items);
         // #2267: a batch can hide a row (a redaction while "Hide deleted
         // messages" is on, a message from an ignored sender) without changing
         // any receipt endpoint, so the endpoint batch below republishes
@@ -718,15 +718,17 @@ impl TimelineActor {
         // `self.display_projection` is still the pre-batch projection here, so
         // it names the row a reader is being moved off.
         let receipt_row_rekeys = receipt_row_rekeys_for_visibility_change(
-            &previous_navigation_items,
-            &raw_navigation_items,
+            &replaced_items,
+            raw_delta.added(),
             &self.display_projection,
         );
-        let mut thread_summary_affected_roots = thread_summary_affected_root_event_ids(
-            &self.key,
-            &previous_navigation_items,
-            &raw_navigation_items,
-        );
+        let mut thread_summary_affected_roots =
+            thread_summary_affected_root_event_ids(&self.key, &replaced_items, raw_delta.added());
+        let reacted_thread_roots = if matches!(self.key.kind, TimelineKind::Room { .. }) {
+            thread_root_reaction_change_event_ids(&replaced_items, raw_delta.added())
+        } else {
+            Vec::new()
+        };
         for diff in &core_diffs {
             seed_thread_summary_diff(&self.thread_root_projection_service, &self.key, diff);
         }
@@ -744,19 +746,14 @@ impl TimelineActor {
         // thread pane that is open would keep the count it saw when it opened.
         // The room actor owns the root row, so it wakes the matching thread
         // actors instead of leaving them to the next unrelated activity.
-        if matches!(self.key.kind, TimelineKind::Room { .. }) {
-            for root_event_id in thread_root_reaction_change_event_ids(
-                &previous_navigation_items,
-                &raw_navigation_items,
-            ) {
-                let _ = self
-                    .manager_tx
-                    .try_send(TimelineMessage::ThreadRootReactionsChanged {
-                        account_key: self.key.account_key.clone(),
-                        room_id: self.key.room_id().to_owned(),
-                        root_event_id,
-                    });
-            }
+        for root_event_id in reacted_thread_roots {
+            let _ = self
+                .manager_tx
+                .try_send(TimelineMessage::ThreadRootReactionsChanged {
+                    account_key: self.key.account_key.clone(),
+                    room_id: self.key.room_id().to_owned(),
+                    root_event_id,
+                });
         }
         let display_context =
             DisplayProjectionContext::for_timeline(&self.key.kind, &self.viewport_observation)
@@ -856,7 +853,8 @@ impl TimelineActor {
         self.sweep_reply_quotes_after_projection().await;
         // #1259: the batch committed; if a root's room-side summary changed, read the
         // SDK thread cache for it and repaint the chip dot. Bounded to changed roots.
-        self.refresh_thread_unread_counts(false).await;
+        // A repainted root is a changed root too, although no diff names it.
+        thread_summary_affected_roots.extend(self.refresh_thread_unread_counts(false).await);
         if matches!(self.key.kind, TimelineKind::Room { .. })
             && sdk_diffs
                 .iter()
@@ -940,8 +938,8 @@ impl TimelineActor {
 
         thread_summary_affected_roots.extend(thread_summary_affected_root_event_ids(
             &self.key,
-            &previous_navigation_items,
-            &self.navigation_items,
+            &replaced_items,
+            BatchDelta::new(previous_len, &core_diffs).added(),
         ));
 
         if let Some(activity_permit) = activity_permit {
@@ -957,8 +955,8 @@ impl TimelineActor {
             && matches!(self.key.kind, TimelineKind::Thread { .. })
             && !self
                 .publish_thread_summary_window_observations(
-                    &previous_navigation_items,
-                    &self.navigation_items,
+                    &replaced_items,
+                    BatchDelta::new(previous_len, &core_diffs).added(),
                 )
                 .await
         {

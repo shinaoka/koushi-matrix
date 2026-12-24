@@ -1491,9 +1491,11 @@ impl TimelineActor {
 
     /// #1259: read the SDK thread cache for this room's roots. A forced read
     /// also revisits tracked unread roots outside the current room window.
-    pub(super) async fn refresh_thread_unread_counts(&mut self, force: bool) {
+    ///
+    /// Returns the roots whose row was repainted.
+    pub(super) async fn refresh_thread_unread_counts(&mut self, force: bool) -> Vec<String> {
         if !matches!(self.key.kind, TimelineKind::Room { .. }) {
-            return;
+            return Vec::new();
         }
         let room_id = self.key.room_id().to_owned();
         let candidates = if force {
@@ -1520,7 +1522,7 @@ impl TimelineActor {
             }
         }
         if refreshed.is_empty() {
-            return;
+            return Vec::new();
         }
         {
             let mut service = self
@@ -1543,15 +1545,16 @@ impl TimelineActor {
                 })
                 .await
             {
-                return;
+                return Vec::new();
             }
         }
-        self.repaint_thread_unread();
+        let repainted = self.repaint_thread_unread();
         // #1634/#1636: a read that raced the receipt stored 0; arm the bounded
         // recheck unless one is already running (its caller re-arms it itself).
         if self.thread_unread_recheck.is_none() {
             self.schedule_thread_unread_recheck(1);
         }
+        repainted
     }
 
     /// #1259: the SDK learns a threaded read only from the sync echo of its receipt,
@@ -1590,11 +1593,12 @@ impl TimelineActor {
     }
 
     /// #1259: re-overlay the root items whose dot changed and emit a `Set` for each, so
-    /// a read clears the chip without waiting for the next diff batch.
-    fn repaint_thread_unread(&mut self) {
+    /// a read clears the chip without waiting for the next diff batch. Returns those roots.
+    fn repaint_thread_unread(&mut self) -> Vec<String> {
         if !matches!(self.key.kind, TimelineKind::Room { .. }) {
-            return;
+            return Vec::new();
         }
+        let mut repainted = Vec::new();
         let mut core_diffs = Vec::new();
         for (index, item) in self.navigation_items.iter_mut().enumerate() {
             if item.thread_root.is_some() || item.thread_summary.is_none() {
@@ -1615,6 +1619,7 @@ impl TimelineActor {
                 .map(|summary| summary.unread_count);
             if before != after {
                 *item = overlaid.clone();
+                repainted.extend(timeline_item_event_id(item).map(str::to_owned));
                 core_diffs.push(koushi_protocol::event::TimelineDiff::Set {
                     index,
                     item: overlaid,
@@ -1630,6 +1635,7 @@ impl TimelineActor {
         if !display_diffs.is_empty() {
             self.emit_items_updated(display_diffs);
         }
+        repainted
     }
 
     /// #2080: repaint this thread timeline's root row from the room timeline's
@@ -1763,10 +1769,10 @@ impl TimelineActor {
         }
     }
 
-    pub(super) async fn publish_thread_summary_window_observations(
+    pub(super) async fn publish_thread_summary_window_observations<'a>(
         &self,
-        before: &[TimelineItem],
-        after: &[TimelineItem],
+        before: impl IntoIterator<Item = &'a TimelineItem>,
+        after: impl IntoIterator<Item = &'a TimelineItem>,
     ) -> bool {
         for observation in thread_summary_observations_for_windows(&self.key, before, after) {
             if self
@@ -2807,9 +2813,8 @@ impl TimelineActor {
         }
         self.maybe_hydrate_reply_quotes();
         if matches!(self.key.kind, TimelineKind::Thread { .. }) {
-            let initial_items = self.navigation_items.clone();
             let _ = self
-                .publish_thread_summary_window_observations(&[], &initial_items)
+                .publish_thread_summary_window_observations(&[], &self.navigation_items)
                 .await;
         }
         let initial_trigger = if self.gap_repair.has_live_edge_target() {
