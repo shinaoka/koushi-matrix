@@ -857,7 +857,8 @@ Each account remains an in-process actor system in `koushi-core`:
   The one replay case is a batch that committed but whose checkpoint was not
   saved: after a restart that batch is delivered again. The crawler's write asks
   the committed index which document versions it holds and writes only the rest;
-  if other commits keep overtaking that lookup, it writes the whole batch.
+  if another commit overtakes that lookup, it repeats it with the index lock
+  queued directly behind it, so no commit can land between lookup and write.
   Redacting a replacement that was indexed from its root's bundle names no
   document, so the same write also rewrites that root from the cache; finding
   it reads the room's cached messages once for such a batch.
