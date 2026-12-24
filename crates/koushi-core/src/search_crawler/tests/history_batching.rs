@@ -2940,3 +2940,351 @@ async fn benchmark_history_commit_batching_100k_single_room() {
         );
     }
 }
+
+/// #2688: timeline pagination can repair the gap and load the older chunks
+/// before the crawler's repair turn runs. The room-wide paginator then reports
+/// the start of the room without returning those resident events, so the crawl
+/// must still read them from its committed position before completing.
+#[tokio::test]
+async fn gap_repaired_by_the_timeline_first_still_crawls_the_resident_older_events() {
+    let server = MatrixMockServer::new().await;
+    let index_dir = tempfile::tempdir().unwrap();
+    let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        index_dir.path().to_owned(),
+        "synthetic-resident-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|builder| builder.search_index_store(store))
+        .build()
+        .await;
+    let room_id = room_id!("!resident-gap:example.invalid");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let target = event_id!("$resident-target:example.invalid");
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(f.text_msg("secretdeletedbody").event_id(target))
+                    .add_timeline_event(
+                        f.text_msg("residentoldbody")
+                            .event_id(event_id!("$resident-old:example.invalid")),
+                    ),
+            );
+        })
+        .await;
+    let (room_cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+    let (_events, _subscriber) = room_cache.subscribe().await.unwrap();
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .set_timeline_limited()
+                    .set_timeline_prev_batch("resident-prev")
+                    .add_timeline_event(
+                        f.text_msg("residentnewbody")
+                            .event_id(event_id!("$resident-new:example.invalid")),
+                    ),
+            );
+        })
+        .await;
+    let session = session_for(&client, &server);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while count_search_hits(&session, room_id, "residentnewbody")
+            .await
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("SDK search_indexing_task should finish setup indexing before clear");
+    client.search_index().clear().await.unwrap();
+    // No end token: this one response reaches the start of the room, and it
+    // does not repeat the events older than the gap.
+    server
+        .mock_room_messages()
+        .match_from("resident-prev")
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            f.redaction(target)
+                .event_id(event_id!("$resident-redact:example.invalid"))
+                .into_raw_timeline(),
+            f.text_msg("residentgapbody")
+                .event_id(event_id!("$resident-gap-msg:example.invalid"))
+                .into_raw_timeline(),
+        ]))
+        .mock_once()
+        .mount()
+        .await;
+
+    let checkpoint = HistoryCrawlCheckpoint::new(
+        room_id.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    let HistoryCrawlPageResult::Success {
+        checkpoint,
+        completed,
+        ..
+    } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint).await
+    else {
+        panic!("the walk down to the gap should succeed");
+    };
+    assert!(!completed);
+    assert_eq!(checkpoint.history_source, CrawlHistorySource::Network);
+    assert_eq!(checkpoint.processed, 1);
+
+    // The timeline repairs the gap and loads everything below it.
+    for _ in 0..10 {
+        if room_cache
+            .pagination()
+            .run_backwards_once(100)
+            .await
+            .unwrap()
+            .reached_start
+        {
+            break;
+        }
+    }
+    assert!(
+        room_cache.events().await.unwrap().iter().any(|event| event
+            .event_id()
+            .is_some_and(|id| id.as_str() == "$resident-old:example.invalid")),
+        "the older events are resident before the crawler's repair turn"
+    );
+
+    let HistoryCrawlPageResult::Success {
+        checkpoint,
+        completed,
+        ..
+    } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint).await
+    else {
+        panic!("the repair turn should succeed");
+    };
+    assert!(completed);
+    assert_eq!(
+        checkpoint.processed, 5,
+        "the new event, the redaction, the gap message and both older events"
+    );
+    for needle in ["residentnewbody", "residentgapbody", "residentoldbody"] {
+        assert!(
+            !count_search_hits(&session, room_id, needle)
+                .await
+                .is_empty(),
+            "expected a search hit for {needle}"
+        );
+    }
+    assert!(
+        count_search_hits(&session, room_id, "secretdeletedbody")
+            .await
+            .is_empty()
+    );
+}
+
+fn delete_files_on_disk(index_dir: &Path, room_id: &matrix_sdk::ruma::RoomId) -> Vec<String> {
+    std::fs::read_dir(index_dir.join(room_id.as_str()))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".del"))
+        .collect()
+}
+
+/// #2688: the durable cursor survives the store-to-network transition, so a
+/// fresh process (without the SDK's in-memory receipts) resumes below the
+/// committed prefix and writes no replacement for its edited documents.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_restart_after_the_network_handoff_does_not_rewrite_committed_edits() {
+    use crate::search::{CrawlerRoomsNotification, SearchActor};
+    use crate::store::test_support::{file_store_actor, make_key_id};
+
+    let server = MatrixMockServer::new().await;
+    let index_dir = tempfile::tempdir().unwrap();
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let build_client = || async {
+        let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+            index_dir.path().to_owned(),
+            "synthetic-cold-key".into(),
+            2,
+            4,
+        )
+        .unwrap();
+        server
+            .client_builder()
+            .on_builder(|builder| {
+                builder
+                    .sqlite_store_with_cache_path(
+                        sdk_dir.path(),
+                        cache_dir.path(),
+                        Some("synthetic-sdk-key"),
+                    )
+                    .search_index_store(store)
+            })
+            .build()
+            .await
+    };
+    let room_id = room_id!("!cold-handoff:example.invalid");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let root = event_id!("$cold-root:example.invalid");
+
+    let client = build_client().await;
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .set_timeline_limited()
+                    .set_timeline_prev_batch("cold-prev")
+                    .add_timeline_event(f.text_msg("originalversion").event_id(root))
+                    .add_timeline_event(
+                        f.text_msg("* editedversion")
+                            .edit(
+                                root,
+                                matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation::text_plain(
+                                    "editedversion",
+                                ),
+                            )
+                            .event_id(event_id!("$cold-edit:example.invalid")),
+                    ),
+            );
+        })
+        .await;
+    let session = session_for(&client, &server);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while count_search_hits(&session, room_id, "editedversion")
+            .await
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("SDK search_indexing_task should finish setup indexing before clear");
+    client.search_index().clear().await.unwrap();
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let cred_dir = tempfile::tempdir().unwrap();
+    let key_id = make_key_id();
+    let store = file_store_actor(&data_dir, &cred_dir);
+    let instance = store.search_index_instance(&key_id).unwrap();
+    let notification = || CrawlerRoomsNotification {
+        room_ids: vec![room_id.to_string()],
+        latest_event_ids: [(room_id.to_string(), "$cold-edit:example.invalid".to_owned())]
+            .into_iter()
+            .collect(),
+        settings: SearchCrawlerSettings::default(),
+    };
+
+    let (action_tx, _action_rx) = tokio::sync::mpsc::channel(128);
+    let (event_tx, _event_rx) = tokio::sync::broadcast::channel(32);
+    let (_tx, msg_rx) = tokio::sync::mpsc::channel(32);
+    let mut actor = SearchActor::new_for_crawl_test(
+        session.clone(),
+        action_tx,
+        event_tx,
+        msg_rx,
+        AccountWorkScheduler::default(),
+        (store.clone(), key_id.clone(), instance.clone()),
+    );
+    actor.handle_rooms_available_for_test(notification()).await;
+    let checkpoint = actor.pop_crawl_checkpoint_for_test().unwrap();
+    let result =
+        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint).await;
+    let HistoryCrawlPageResult::Success { checkpoint, .. } = &result else {
+        panic!("the walk down to the gap should succeed");
+    };
+    assert_eq!(checkpoint.history_source, CrawlHistorySource::Network);
+    assert_eq!(checkpoint.processed, 2);
+    actor.handle_crawl_result_for_test(result).await;
+    drop(actor);
+    drop(session);
+    drop(client);
+
+    let client = build_client().await;
+    let session = session_for(&client, &server);
+    let segments_before = segment_ids_on_disk(index_dir.path(), room_id);
+    assert_eq!(segments_before.len(), 1);
+    // Applying the edit already deleted from the segment once.
+    let deletes_before = delete_files_on_disk(index_dir.path(), room_id);
+    let loaded = store.load_search_progress(&key_id).unwrap().unwrap();
+    assert!(
+        loaded
+            .room(room_id.as_str())
+            .unwrap()
+            .resume_checkpoint
+            .is_some(),
+        "the committed cursor must outlive the handoff to the network"
+    );
+    // An end token keeps the room incomplete, so no completion merge hides what
+    // the resumed turns wrote.
+    server
+        .mock_room_messages()
+        .match_from("cold-prev")
+        .ok(RoomMessagesResponseTemplate::default()
+            .events(vec![
+                f.text_msg("olderbody")
+                    .event_id(event_id!("$cold-older:example.invalid")),
+            ])
+            .end_token("cold-older"))
+        .mock_once()
+        .mount()
+        .await;
+    let (action_tx, _action_rx) = tokio::sync::mpsc::channel(128);
+    let (event_tx, _event_rx) = tokio::sync::broadcast::channel(32);
+    let (_tx, msg_rx) = tokio::sync::mpsc::channel(32);
+    let mut actor = SearchActor::new_for_crawl_test(
+        session.clone(),
+        action_tx,
+        event_tx,
+        msg_rx,
+        AccountWorkScheduler::default(),
+        (store.clone(), key_id.clone(), instance.clone()),
+    );
+    actor.adopt_loaded_progress(loaded, instance.clone());
+    actor.handle_rooms_available_for_test(notification()).await;
+
+    // First turn finds the gap right below the cursor; the second repairs it.
+    for _ in 0..2 {
+        let checkpoint = actor.pop_crawl_checkpoint_for_test().unwrap();
+        assert!(checkpoint.resumed_from_durable);
+        let result =
+            run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint)
+                .await;
+        assert!(matches!(
+            result,
+            HistoryCrawlPageResult::Success {
+                completed: false,
+                ..
+            }
+        ));
+        actor.handle_crawl_result_for_test(result).await;
+    }
+
+    let checkpoint = actor.pop_crawl_checkpoint_for_test().unwrap();
+    assert_eq!(
+        checkpoint.processed, 3,
+        "only the older event is read after the restart"
+    );
+    assert!(segment_ids_on_disk(index_dir.path(), room_id).is_superset(&segments_before));
+    assert_eq!(
+        delete_files_on_disk(index_dir.path(), room_id),
+        deletes_before,
+        "no committed document may be replaced"
+    );
+    assert!(
+        !count_search_hits(&session, room_id, "editedversion")
+            .await
+            .is_empty()
+    );
+}
