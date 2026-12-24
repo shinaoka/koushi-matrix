@@ -29,12 +29,15 @@ enum Placed {
 impl DisplayProjectionState {
     /// Brings `display_items` up to date with the slots and returns the diffs
     /// from the previous display, and whether they had to fall back to a Reset.
+    ///
+    /// The displayed list is only read until the next one is projected and its
+    /// diffs are built; writing it is the last step.
     pub(super) fn render_display_items(
         &mut self,
         context: &DisplayProjectionContext,
         translation_ambiguous: bool,
     ) -> (Vec<TimelineDiff>, bool) {
-        let mut displayed = std::mem::take(&mut self.display_items);
+        let displayed = &self.display_items;
         let mut displayed_by_row_id = displayed
             .iter()
             .enumerate()
@@ -59,9 +62,8 @@ impl DisplayProjectionState {
                 Placed::New(item) => item,
             })
             .collect::<Vec<_>>();
-        let result = finalize_display_projection_diffs(&displayed, &next, translation_ambiguous);
-        place_rows(&mut displayed, placed);
-        self.display_items = displayed;
+        let result = finalize_display_projection_diffs(displayed, &next, translation_ambiguous);
+        place_rows(&mut self.display_items, placed);
         result
     }
 }

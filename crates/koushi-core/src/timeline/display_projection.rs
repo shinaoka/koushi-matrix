@@ -1320,8 +1320,9 @@ pub(super) fn live_edge_window_start(items: &[TimelineItem], max_items: usize) -
 
 /// Diff program produced by the one projection builder. Keeping the wrapper's
 /// field private prevents the validator from silently becoming a generic
-/// arbitrary-diff interpreter: the builder emits only a constant number of
-/// structural groups, so validation is `O(W + D)` rather than `O(W * D)`.
+/// arbitrary-diff interpreter: the builder emits its removals back to front and
+/// then its inserts front to back, and the validator replays each such run in one
+/// pass, so validation is `O(W + D)` rather than `O(W * D)`.
 struct BuiltDisplayProjectionDiffs(Vec<TimelineDiff>);
 
 fn finalize_display_projection_diffs(
@@ -1387,33 +1388,18 @@ fn build_display_projection_diffs(
     let after_middle = &display_after[prefix_len..after_middle_end];
     let mut diffs = Vec::new();
 
-    if before_middle.len() != after_middle.len() {
-        diffs.extend((0..before_middle.len()).map(|_| TimelineDiff::Remove { index: prefix_len }));
-        diffs.extend(
-            after_middle
-                .iter()
-                .copied()
-                .cloned()
-                .enumerate()
-                .map(|(offset, item)| TimelineDiff::Insert {
-                    index: prefix_len + offset,
-                    item,
-                }),
-        );
-        return Some(BuiltDisplayProjectionDiffs(diffs));
-    }
-
     let before_ids = before_middle
         .iter()
         .map(timeline_item_render_id)
         .collect::<HashSet<_>>();
-    let positional_sets_are_safe = before_middle
-        .iter()
-        .zip(after_middle)
-        .all(|(before, after)| {
-            timeline_item_render_id(before) == timeline_item_render_id(after)
-                || !before_ids.contains(&timeline_item_render_id(after))
-        });
+    let positional_sets_are_safe = before_middle.len() == after_middle.len()
+        && before_middle
+            .iter()
+            .zip(after_middle)
+            .all(|(before, after)| {
+                timeline_item_render_id(before) == timeline_item_render_id(after)
+                    || !before_ids.contains(&timeline_item_render_id(after))
+            });
     if positional_sets_are_safe {
         for (offset, (before, after)) in before_middle.iter().zip(after_middle).enumerate() {
             if !same_row(before, after) {
@@ -1427,73 +1413,72 @@ fn build_display_projection_diffs(
     }
 
     // Identity movement cannot use positional Set: the desktop's duplicate
-    // defense would update the existing owner instead of moving it. Retain the
-    // longest contiguous identity run, then remove/insert only around it.
+    // defense would update the existing owner instead of moving it. Keep the
+    // most rows that are still in order, so that distant changes do not copy the
+    // rows between them, and remove/insert only around those.
     let before_index_by_id = before_middle
         .iter()
         .enumerate()
         .map(|(index, item)| (timeline_item_render_id(item), index))
         .collect::<HashMap<_, _>>();
-    let mut best = (0, 0, 0);
-    let mut current = (0, 0, 0);
-    let mut previous_before_index = None;
-    for (after_index, item) in after_middle.iter().enumerate() {
-        let Some(&before_index) = before_index_by_id.get(&timeline_item_render_id(item)) else {
-            previous_before_index = None;
-            current = (0, 0, 0);
-            continue;
-        };
-        if previous_before_index.is_some_and(|previous| previous + 1 == before_index) {
-            current.2 += 1;
-        } else {
-            current = (before_index, after_index, 1);
-        }
-        previous_before_index = Some(before_index);
-        if current.2 > best.2 {
-            best = current;
+    let kept = longest_kept_order(after_middle.iter().map(|item| {
+        before_index_by_id
+            .get(&timeline_item_render_id(item))
+            .copied()
+    }));
+    // Back to front, so that a removal does not shift the ones after it.
+    let mut end = before_middle.len();
+    for start in kept.iter().rev().map(|(before, _)| before + 1).chain([0]) {
+        diffs.extend((start..end).map(|_| TimelineDiff::Remove {
+            index: prefix_len + start,
+        }));
+        end = start.saturating_sub(1);
+    }
+    // Front to back, so that each index is already the final one.
+    let mut kept_rows = kept.iter().peekable();
+    for (offset, item) in after_middle.iter().enumerate() {
+        if kept_rows.next_if(|(_, after)| *after == offset).is_none() {
+            diffs.push(TimelineDiff::Insert {
+                index: prefix_len + offset,
+                item: (*item).clone(),
+            });
         }
     }
-    let (before_keep, after_keep, keep_len) = best;
-    let kept_end = before_keep + keep_len;
-    diffs.extend(
-        (kept_end..before_middle.len()).map(|_| TimelineDiff::Remove {
-            index: prefix_len + kept_end,
-        }),
-    );
-    diffs.extend((0..before_keep).map(|_| TimelineDiff::Remove { index: prefix_len }));
-    diffs.extend(
-        after_middle[..after_keep]
-            .iter()
-            .copied()
-            .cloned()
-            .enumerate()
-            .map(|(offset, item)| TimelineDiff::Insert {
-                index: prefix_len + offset,
-                item,
-            }),
-    );
-    diffs.extend(
-        after_middle[after_keep + keep_len..]
-            .iter()
-            .copied()
-            .cloned()
-            .enumerate()
-            .map(|(offset, item)| TimelineDiff::Insert {
-                index: prefix_len + after_keep + keep_len + offset,
-                item,
-            }),
-    );
-    for offset in 0..keep_len {
-        let before = &before_middle[before_keep + offset];
-        let after = &after_middle[after_keep + offset];
-        if !same_row(before, after) {
+    for (before, after) in kept {
+        if !same_row(&before_middle[before], after_middle[after]) {
             diffs.push(TimelineDiff::Set {
-                index: prefix_len + after_keep + offset,
-                item: (*after).clone(),
+                index: prefix_len + after,
+                item: after_middle[after].clone(),
             });
         }
     }
     Some(BuiltDisplayProjectionDiffs(diffs))
+}
+
+/// The most rows that can stay where they are, as `(before, after)` indices in
+/// order: the longest increasing subsequence of the previous indices. A new row
+/// has none.
+fn longest_kept_order(before_indices: impl Iterator<Item = Option<usize>>) -> Vec<(usize, usize)> {
+    // `ends[n]` is the row with the lowest previous index that ends an ordered
+    // choice of `n + 1` rows; `previous` links each row to the one before it.
+    let mut ends: Vec<(usize, usize)> = Vec::new();
+    let mut previous = Vec::new();
+    for (after, before) in before_indices.enumerate() {
+        let Some(before) = before else {
+            previous.push(None);
+            continue;
+        };
+        let length = ends.partition_point(|(end, _)| *end < before);
+        previous.push(length.checked_sub(1).map(|shorter| ends[shorter]));
+        match ends.get_mut(length) {
+            Some(end) => *end = (before, after),
+            None => ends.push((before, after)),
+        }
+    }
+    let mut kept = std::iter::successors(ends.last().copied(), |(_, after)| previous[*after])
+        .collect::<Vec<_>>();
+    kept.reverse();
+    kept
 }
 
 /// A row a batch left alone is the same row in memory, so its payload is not
@@ -1549,28 +1534,26 @@ fn validate_display_projection_diffs(
                     return false;
                 }
             }
-            TimelineDiff::Insert { index, .. } => {
-                let start = *index;
-                if start > items.len() {
-                    return false;
-                }
-                let mut inserted = Vec::new();
+            TimelineDiff::Insert { .. } => {
+                // One pass over a run of ascending inserts.
+                let mut rest = std::mem::take(&mut items).into_iter();
                 let mut inserted_ids = HashSet::new();
                 while let Some(TimelineDiff::Insert { index, item }) = diffs.get(cursor) {
-                    if *index != start + inserted.len() {
+                    let Some(kept) = index.checked_sub(items.len()) else {
                         break;
-                    }
+                    };
+                    items.extend(rest.by_ref().take(kept));
                     let item_id = timeline_item_render_id(item);
-                    if index_by_id.contains_key(&item_id) || !inserted_ids.insert(item_id) {
+                    if items.len() != *index
+                        || index_by_id.contains_key(&item_id)
+                        || !inserted_ids.insert(item_id)
+                    {
                         return false;
                     }
-                    inserted.push(item);
+                    items.push(item);
                     cursor += 1;
                 }
-                if inserted.is_empty() {
-                    return false;
-                }
-                items.splice(start..start, inserted);
+                items.extend(rest);
                 rebuild_display_projection_index(&items, &mut index_by_id);
             }
             TimelineDiff::Set { index, item } => {
@@ -1591,20 +1574,23 @@ fn validate_display_projection_diffs(
                 index_by_id.insert(item_id, target_index);
                 cursor += 1;
             }
-            TimelineDiff::Remove { index } => {
-                let start = *index;
-                let mut count = 0;
-                while matches!(
-                    diffs.get(cursor + count),
-                    Some(TimelineDiff::Remove { index }) if *index == start
-                ) {
-                    count += 1;
+            TimelineDiff::Remove { .. } => {
+                // One pass over a run of descending removals: `behind` holds
+                // the rows after the last removed one, nearest last.
+                let mut behind = Vec::new();
+                while let Some(TimelineDiff::Remove { index }) = diffs.get(cursor) {
+                    if *index > items.len() && !behind.is_empty() {
+                        break;
+                    }
+                    if *index < items.len() {
+                        behind.extend(items.drain(*index..).rev());
+                    }
+                    if *index != items.len() || behind.pop().is_none() {
+                        return false;
+                    }
+                    cursor += 1;
                 }
-                if start >= items.len() || count > items.len() - start {
-                    return false;
-                }
-                items.drain(start..start + count);
-                cursor += count;
+                items.extend(behind.into_iter().rev());
                 rebuild_display_projection_index(&items, &mut index_by_id);
             }
             TimelineDiff::Truncate { length } => {

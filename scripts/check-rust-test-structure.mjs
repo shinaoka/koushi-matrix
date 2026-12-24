@@ -2810,6 +2810,33 @@ const DISPLAY_PROJECTION_ENTRY_POINTS = new Set([
   "rematerialize_window"
 ]);
 
+/// The methods that only read the public row list or one of its rows. Any other
+/// method called on it counts as a write, so a mutating one cannot be missed.
+const DISPLAY_ROW_READERS = new Set([
+  "as_slice", "clone", "first", "get", "is_empty", "iter", "last", "len", "to_vec"
+]);
+
+/// True when the `.display_items` at `index` can change the list: a `&mut`
+/// borrow (`mem::take(&mut self.display_items)`), an assignment to the list, a
+/// row or a row's field, or a call to anything but a known reader.
+function writesDisplayRows(tokens, index, openToClose) {
+  let start = index;
+  while (tokens[start - 1]?.value === "." && tokens[start - 2]?.kind === "identifier") start -= 2;
+  if (tokens[start - 1]?.value === "mut" && tokens[start - 2]?.value === "&") return true;
+  let cursor = index + 1;
+  for (;;) {
+    if (tokens[cursor]?.value === "[") {
+      cursor = (openToClose.get(cursor) ?? cursor) + 1;
+    } else if (tokens[cursor]?.value === "." && tokens[cursor + 1]?.kind === "identifier") {
+      if (tokens[cursor + 2]?.value === "(") return !DISPLAY_ROW_READERS.has(tokens[cursor + 1].value);
+      cursor += 2;
+    } else {
+      break;
+    }
+  }
+  return tokens[cursor]?.value === "=" && tokens[cursor + 1]?.value !== "=";
+}
+
 /// The innermost delimiter that encloses `index`, skipping over the groups
 /// already closed before it.
 function enclosingDelimiterIndex(tokens, index, closeToOpen) {
@@ -2842,7 +2869,8 @@ function isTypeBodyBrace(tokens, index) {
 /// blind spot a text scan leaves open.
 ///  1. a display projection context built without the room's send authority, so
 ///     the rows it renders fall back to whatever the row itself carries,
-///  2. `display_items` written with anything but the projection,
+///  2. `display_items` written, or mutably borrowed, by anything but the
+///     renderer after it projected,
 ///  3. rows assembled for publication anywhere but the projection, and
 ///  4. a window built by a constructor in a function that never projects it.
 export function findUnprojectedDisplayRowPublishes(sources) {
@@ -2940,8 +2968,9 @@ export function findUnprojectedDisplayRowPublishes(sources) {
         }
         continue;
       }
-      // 2a. `rows.display_items = ..` belongs to the renderer, after it projected.
-      if (previous?.value === "." && next?.value === "=" && tokens[index + 2]?.value !== "=") {
+      // 2a. Changing `rows.display_items` in any form belongs to the renderer,
+      //     after it projected.
+      if (previous?.value === "." && writesDisplayRows(tokens, index, openToClose)) {
         const projected = DISPLAY_ROW_WRITERS.get(relative)?.has(owner) && rowsProjectedIn.has(owner);
         if (!projected) {
           offenders.push(

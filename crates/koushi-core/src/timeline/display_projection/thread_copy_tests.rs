@@ -17,7 +17,7 @@ use koushi_protocol::event::{
 use super::super::test_support::{room_key, thread_key, timeline_item, timeline_media_item};
 use super::{
     DisplayProjectionContext, DisplayProjectionState, apply_timeline_diffs_to_items,
-    project_sdk_batch,
+    finalize_display_projection_diffs, project_sdk_batch,
 };
 
 const BODY_LEN: usize = 4099;
@@ -195,6 +195,43 @@ fn distant_changes_in_one_batch_do_not_copy_the_rows_between_them() {
             ),
             (4, vec![("remove", 5), ("set", far)]),
         );
+    }
+}
+
+/// Any mix of moved, removed, added and edited rows is published as an
+/// incremental program that validates; none falls back to a Reset.
+#[test]
+fn scattered_moves_and_edits_never_fall_back_to_a_reset() {
+    let mut seed = 2703_u64;
+    let mut next = move |bound: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % bound
+    };
+    let item = |id: usize, body: &str| {
+        timeline_item(&format!("$row-{id}:test"), Some(body), "@a:test", false)
+    };
+    for round in 0..3_000 {
+        let before = (0..next(16)).map(|id| item(id, "a")).collect::<Vec<_>>();
+        let mut after = before.clone();
+        for change in 0..next(6) {
+            let at = next(after.len() + 1);
+            match next(4) {
+                0 => after.insert(at, item(100 + change, "a")),
+                1 if at < after.len() => after[at].body = Some("b".to_owned()),
+                2 if at < after.len() => drop(after.remove(at)),
+                3 if at < after.len() => {
+                    let moved = after.remove(at);
+                    after.insert(next(after.len() + 1), moved);
+                }
+                _ => {}
+            }
+        }
+        let expected = after.iter().collect::<Vec<_>>();
+        let (diffs, reset) = finalize_display_projection_diffs(&before, &expected, false);
+        assert!(!reset, "round {round}: {diffs:?}");
+        let mut desktop = before;
+        apply_timeline_diffs_to_items(&mut desktop, &diffs);
+        assert_eq!(desktop, after, "round {round}: {diffs:?}");
     }
 }
 
