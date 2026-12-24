@@ -15,7 +15,11 @@ fn wrapped(text: &str) -> String {
 }
 
 fn feeds(current: &str) -> Feeds {
-    Feeds::with(&wrapped(KEY), current, false).unwrap()
+    Feeds::with(&wrapped(KEY), current, true, false).unwrap()
+}
+
+fn notification_feeds(current: &str) -> Feeds {
+    Feeds::with(&wrapped(KEY), current, false, false).unwrap()
 }
 
 async fn serve(server: &MockServer, feed: &str, version: &str, archive: &str) {
@@ -50,6 +54,8 @@ async fn the_newest_release_of_all_feeds_is_downloaded_and_checked() {
     let both = [stable.as_str(), beta.as_str()];
     let found = feeds.check(&both, "darwin-aarch64").await.unwrap().unwrap();
     assert_eq!(found.version, "1.1.0-beta.2");
+    assert!(!found.notification_only);
+    assert_eq!(found.release_url, None);
     assert_eq!(feeds.download(&found.update).await.unwrap(), b"test");
 
     // Nothing newer, and nothing for this computer.
@@ -90,10 +96,40 @@ async fn a_feed_that_fails_is_not_taken_for_no_release() {
 }
 
 #[tokio::test]
+async fn non_installable_feeds_produce_notification_only_candidate_and_refuse_download() {
+    let server = MockServer::start().await;
+    serve(&server, "/stable", "1.0.0", "test").await;
+    serve(&server, "/beta", "1.1.0-beta.2", "test").await;
+    let (stable, beta) = (
+        format!("{}/stable", server.uri()),
+        format!("{}/beta", server.uri()),
+    );
+    let feeds = notification_feeds("1.0.0");
+    let both = [stable.as_str(), beta.as_str()];
+    let found = feeds.check(&both, "darwin-aarch64").await.unwrap().unwrap();
+    assert_eq!(found.version, "1.1.0-beta.2");
+    assert!(found.notification_only);
+    assert_eq!(
+        found.release_url.as_deref(),
+        Some("https://github.com/shinaoka/koushi-matrix/releases/tag/v1.1.0-beta.2")
+    );
+    assert!(feeds.download(&found.update).await.is_err());
+    assert!(super::tests::feeds("1.0.0").download(&found.update).await.is_err());
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.url.path() != "/archive")
+    );
+}
+
+#[tokio::test]
 async fn only_encrypted_connections_are_used() {
     let server = MockServer::start().await;
     serve(&server, "/feed", "2.0.0", "test").await;
-    let feeds = Feeds::new(&wrapped(KEY), "1.0.0").unwrap();
+    let feeds = Feeds::new(&wrapped(KEY), "1.0.0", true).unwrap();
     let feed = format!("{}/feed", server.uri());
     assert!(feeds.check(&[&feed], "darwin-aarch64").await.is_err());
     assert!(server.received_requests().await.unwrap().is_empty());
@@ -111,7 +147,8 @@ fn an_archive_signed_for_another_version_is_refused() {
 
 #[test]
 fn a_build_without_a_usable_key_has_no_feeds() {
-    assert!(Feeds::new("", "1.0.0").is_none());
-    assert!(Feeds::new(&wrapped("nonsense"), "1.0.0").is_none());
-    assert!(Feeds::new(&wrapped(KEY), "nonsense").is_none());
+    assert!(Feeds::new("", "1.0.0", true).is_none());
+    assert!(Feeds::new(&wrapped("nonsense"), "1.0.0", true).is_none());
+    assert!(Feeds::new(&wrapped(KEY), "nonsense", true).is_none());
+    assert!(Feeds::new("", "1.0.0", false).is_none());
 }

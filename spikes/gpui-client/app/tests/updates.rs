@@ -103,15 +103,60 @@ fn a_new_version_is_offered_once_and_each_state_has_its_action(cx: &mut TestAppC
     assert_eq!(shown(State::Failed { stage }), ["update-check"]);
 }
 
+const TEST_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRTc2MjBGMTg0MkI0RTgxRgpSV1FmNkxSQ0dBOWk1M21sWWVjTzRJelQ1MVRHUHB2V3VjTlNDaDFDQk0wUVRhTG43M1k3R0ZPMw==";
+const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkKUlVRZjZMUkNHQTlpNTU5cjNnN1YxcU55SkRBcEdpcDhNZnFjYWRJZ1Q5Q3VoVjNFTWhIb04xbUdUa1VpZEYvejdTcmxRZ1hkeThvZmpiN2JOSkp5bERPb2NyQ284S0x6WndvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNTU2MTkzMzM1CWZpbGU6dGVzdAp5L3JVdzJ5OC9oT1VZalpVNzFlSHAvV28xS1o0MGZHeTJWSkVEbDM0WE1KTStUWDQ4U3MvMTd1M0l2SWZiVlIxRmtaWlNOQ2lzUWJ1UVkrYkh3aEVCZz09";
+
 #[gpui::test]
 fn notification_only_update_shows_manual_text_and_opens_release_page(cx: &mut TestAppContext) {
-    let (states, cx) = setup(cx, "manual");
-    let release_page = format!("{HELP_REPOSITORY_URL}/releases");
-    let tag_url = format!("{release_page}/tag/v2.0.0");
-
-    let send = |cx: &mut VisualTestContext, state: State| -> (Vec<&'static str>, Vec<String>) {
-        states.unbounded_send(UpdateMsg::State(state)).unwrap();
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir =
+        std::env::temp_dir().join(format!("koushi-gpui-updates-manual-{}", std::process::id()));
+    let (accounts, events) = Accounts::start(dir, Credentials::Files).unwrap();
+    let manifest = serde_json::json!({
+        "version": "2.0.0",
+        "pub_date": "2026-01-01T00:00:00Z",
+        "platforms": {
+            "darwin-aarch64": {
+                "signature": TEST_SIGNATURE,
+                "url": "https://github.com/shinaoka/koushi-matrix/releases/download/v2.0.0/Koushi-macos-arm64.app.tar.gz",
+            },
+            "linux-x86_64": {
+                "signature": TEST_SIGNATURE,
+                "url": "https://github.com/shinaoka/koushi-matrix/releases/download/v2.0.0/Koushi-linux-x64.AppImage",
+            },
+            "windows-x86_64": {
+                "signature": TEST_SIGNATURE,
+                "url": "https://github.com/shinaoka/koushi-matrix/releases/download/v2.0.0/Koushi-windows-x64-unsigned.exe",
+            },
+        },
+    });
+    let (updates, messages) = Updates::start_with_manifests(
+        &accounts,
+        Some(TEST_PUBLIC_KEY),
+        "1.0.0",
+        vec![serde_json::to_vec(&manifest).unwrap()],
+    );
+    assert!(
+        !matches!(updates.state(), State::Unsupported { .. }),
+        "a build with a key must check for notification-only updates when it cannot replace itself"
+    );
+    accounts.restore();
+    let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
+    let start = std::time::Instant::now();
+    while tabs.read_with(cx, |tabs, _| tabs.to_show().is_none()) {
+        assert!(start.elapsed().as_secs() < 10, "no sign-in tab");
+        std::thread::sleep(std::time::Duration::from_millis(5));
         cx.run_until_parked();
+    }
+
+    let center = cx.update(|cx| UpdateCenter::start(updates, messages, cx));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Shell::new(tabs, None, window, cx));
+        Root::new(view, window, cx)
+    });
+
+    let inspect = |cx: &mut VisualTestContext| -> (Vec<&'static str>, Vec<String>) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, _| {
             let buttons = ACTIONS
@@ -126,17 +171,21 @@ fn notification_only_update_shows_manual_text_and_opens_release_page(cx: &mut Te
         })
     };
 
-    let (buttons, lines) = send(
-        cx,
-        State::Available {
-            version: "2.0.0".into(),
-            generation: 1,
-            notification_only: true,
-            release_url: Some(tag_url.clone()),
-            ignored: false,
-            check_failed: false,
-        },
-    );
+    let start = std::time::Instant::now();
+    let (buttons, lines) = loop {
+        cx.run_until_parked();
+        let (buttons, lines) = inspect(cx);
+        if !buttons.is_empty() {
+            break (buttons, lines);
+        }
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "notification-only update dialog never opened"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+
+    let tag_url = format!("{HELP_REPOSITORY_URL}/releases/tag/v2.0.0");
     assert_eq!(buttons, ["update-release-page", "update-ignore"]);
     let manual_text = tf("settings.updateAvailableManual", &[("version", "2.0.0")]);
     let auto_text = tf("settings.updateAvailable", &[("version", "2.0.0")]);
@@ -162,20 +211,14 @@ fn notification_only_update_shows_manual_text_and_opens_release_page(cx: &mut Te
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some(tag_url.as_str()));
 
-    let (buttons, _) = send(
-        cx,
-        State::Available {
-            version: "2.0.0".into(),
-            generation: 1,
-            notification_only: true,
-            release_url: None,
-            ignored: true,
-            check_failed: false,
-        },
-    );
+    cx.update(|window, cx| window.click("update-ignore", cx));
+    cx.run_until_parked();
+    let (buttons, _) = inspect(cx);
     assert_eq!(buttons, ["update-release-page"]);
 
     cx.update(|window, cx| window.click("update-release-page", cx));
     cx.run_until_parked();
-    assert_eq!(cx.opened_url().as_deref(), Some(release_page.as_str()));
+    assert_eq!(cx.opened_url().as_deref(), Some(tag_url.as_str()));
+
+    center.read_with(cx, |center, _| center.stop());
 }
