@@ -150,7 +150,9 @@ async fn roots_to_refresh(
             .await
             .map_err(|_| MatrixSearchError::Internal)?;
         let store = match state {
-            EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => store,
+            EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
+                store
+            }
         };
         let messages = store
             .get_room_events(room.room_id(), Some("m.room.message"), None)

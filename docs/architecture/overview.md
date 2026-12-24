@@ -858,6 +858,9 @@ Each account remains an in-process actor system in `koushi-core`:
   saved: after a restart that batch is delivered again. The crawler's write asks
   the committed index which document versions it holds and writes only the rest;
   if other commits keep overtaking that lookup, it writes the whole batch.
+  Redacting a replacement that was indexed from its root's bundle names no
+  document, so the same write also rewrites that root from the cache; finding
+  it reads the room's cached messages once for such a batch.
   While the checkpoint cannot be written, no further automatic batch starts.
   The index merges
   its segments every few commits while a room is crawled and into one segment
