@@ -575,7 +575,7 @@ mod baseline {
                 .ok(RoomMessagesResponseTemplate::default().events(vec![
                     factory
                         .text_msg("missing")
-                        .event_id(&OwnedEventId::try_from("$missing:example.invalid").unwrap())
+                        .event_id(OwnedEventId::try_from("$missing:example.invalid").unwrap())
                         .into_raw_timeline(),
                     stored_event(&factory, below).into_raw().cast_unchecked(),
                 ]))
@@ -590,7 +590,7 @@ mod baseline {
             .ok(RoomContextResponseTemplate::new(
                 factory
                     .text_msg("old target")
-                    .event_id(&stored_id(target))
+                    .event_id(stored_id(target))
                     .into_event(),
             ))
             .mount()
@@ -616,7 +616,7 @@ mod baseline {
         for reader in 0..200 {
             let user = OwnedUserId::try_from(format!("@reader-{reader}:example.invalid")).unwrap();
             receipts = receipts.add(
-                &stored_id(receipt_targets[reader % receipt_targets.len()]),
+                stored_id(receipt_targets[reader % receipt_targets.len()]),
                 &user,
                 ReceiptType::Read,
                 ReceiptThread::Unthreaded,

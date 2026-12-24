@@ -619,6 +619,58 @@ mod tests {
     }
 
     #[test]
+    fn room_payload_rows_start_with_the_deepest_room_and_leave_out_unread_layers() {
+        use crate::timeline::{
+            CachedChunksPayload, CoreProjectionPayload, EventPayload, RoomPayloadDiagnostics,
+        };
+        let _diagnostic_lock = koushi_diagnostics::test_support::lock();
+        let core_only = |events| RoomPayloadDiagnostics {
+            core_projection: CoreProjectionPayload {
+                events,
+                struct_bytes: 20,
+                text_bytes: 30,
+            },
+            ..Default::default()
+        };
+        let mut rooms = vec![core_only(1); ROOM_PAYLOAD_ROWS_MAX];
+        rooms.push(RoomPayloadDiagnostics {
+            cached_chunks: Some(CachedChunksPayload {
+                chunks: 2,
+                payload: EventPayload {
+                    events: 256,
+                    json_bytes: 9_000,
+                },
+            }),
+            sdk_timeline: Some(EventPayload {
+                events: 200,
+                json_bytes: 8_000,
+            }),
+            ..core_only(200)
+        });
+        // An index no other test uses picks this test's rows out of the ring.
+        record_room_payloads(2_701, &rooms);
+        let rows = koushi_diagnostics::snapshot()
+            .records
+            .iter()
+            .filter(|record| record.event.source == "core.timeline_payload")
+            .map(|record| format_event(&record.event))
+            .filter(|row| row.contains("account_index=2701 "))
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), ROOM_PAYLOAD_ROWS_MAX);
+        assert_eq!(
+            rows[0],
+            "stage=room account_index=2701 depth_rank=0 rooms_total=9 cached_chunks=2 \
+             cached_events=256 cached_json_bytes=9000 sdk_timeline_events=200 \
+             sdk_timeline_json_bytes=8000 core_events=200 core_struct_bytes=20 core_text_bytes=30"
+        );
+        assert_eq!(
+            rows[1],
+            "stage=room account_index=2701 depth_rank=1 rooms_total=9 core_events=1 \
+             core_struct_bytes=20 core_text_bytes=30"
+        );
+    }
+
+    #[test]
     fn the_report_names_states_and_never_what_is_in_them() {
         let _diagnostic_lock = koushi_diagnostics::test_support::lock();
         let secret = "private.example.invalid";

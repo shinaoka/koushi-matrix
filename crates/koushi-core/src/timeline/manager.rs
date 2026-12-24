@@ -55,8 +55,8 @@ use super::navigation::{
 };
 use super::outbound_send::{
     GlobalSendCompletionObserverFuture, SendComposerProjection, SendEnqueueWorkerSupervisor,
-    SharedSendCompletionCoordinator, SubmissionAdmissionLedger, TimelineSendEnqueueContext,
-    TimelineSendEnqueuePayload, TimelineSendTerminalHandoff, TimelineSendTerminalIngress,
+    SharedSendCompletionCoordinator, SubmissionAdmissionLedger, TimelineSendEnqueuePayload,
+    TimelineSendTerminalHandoff, TimelineSendTerminalIngress,
     apply_send_completion_observation_loss_and_handoff, poll_global_send_completion_observer,
     run_global_send_completion_observer,
 };
@@ -2719,12 +2719,7 @@ impl TimelineManagerActor {
             .iter()
             .filter(|(key, _)| matches!(key.kind, TimelineKind::Room { .. }))
             .filter_map(|(_, handle)| {
-                let context = match handle.enqueue_context.as_ref()? {
-                    TimelineSendEnqueueContext::Matrix(context) => context,
-                    #[cfg(test)]
-                    TimelineSendEnqueueContext::Synthetic { .. }
-                    | TimelineSendEnqueueContext::CleanupProbe { .. } => return None,
-                };
+                let context = handle.enqueue_context.as_ref()?.matrix()?;
                 let core_projection =
                     handle
                         .position_rx
