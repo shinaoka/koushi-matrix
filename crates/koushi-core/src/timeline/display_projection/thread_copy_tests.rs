@@ -10,9 +10,11 @@ use std::{
     cell::Cell,
 };
 
-use koushi_protocol::event::{TimelineDiff, TimelineItem, TimelineViewportObservation};
+use koushi_protocol::event::{
+    TimelineDiff, TimelineItem, TimelineMediaKind, TimelineSendState, TimelineViewportObservation,
+};
 
-use super::super::test_support::{thread_key, timeline_item};
+use super::super::test_support::{room_key, thread_key, timeline_item, timeline_media_item};
 use super::{
     DisplayProjectionContext, DisplayProjectionState, apply_timeline_diffs_to_items,
     project_sdk_batch,
@@ -116,4 +118,78 @@ fn a_small_thread_batch_copies_only_the_rows_it_changes() {
     // One copy each for the canonical list, the slot, the display row and the
     // published diff; a removal copies nothing.
     assert_eq!([1_000, 10_000].map(copied_rows), [[4, 4, 0, 4]; 2]);
+}
+
+/// A row kept from the previous display must be the row a render from nothing
+/// builds, whatever the batch and whatever changed in the display-only fields.
+#[test]
+fn a_display_that_keeps_rows_equals_one_rendered_from_nothing() {
+    let mut seed = 2701_u64;
+    let mut next = move |bound: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % bound
+    };
+    for kind in [thread_key().kind, room_key().kind] {
+        let mut canonical = Vec::new();
+        let mut state = DisplayProjectionState::from_canonical_window(&canonical, 0..0);
+        let mut fresh_id = 0;
+        for _ in 0..1500 {
+            let statuses = [(format!("txn-{}", next(6)), TimelineSendState::Sending)];
+            let avatar = ["mxc://test/a", "mxc://test/b"][next(2)];
+            let context = DisplayProjectionContext::for_timeline(
+                &kind,
+                &TimelineViewportObservation::default(),
+            )
+            .with_send_states(&statuses.into_iter().collect())
+            .with_own_avatar(Some("@me:test"), (next(3) > 0).then_some(avatar));
+            let diffs = (0..next(4))
+                .map(|_| {
+                    fresh_id += 1;
+                    // A small id space also moves and duplicates identities.
+                    let id = format!(
+                        "$row-{}:test",
+                        if next(8) == 0 { next(9) } else { fresh_id }
+                    );
+                    let sender = ["@me:test", "@a:test"][next(2)];
+                    let mut item = if next(3) == 0 {
+                        let file = TimelineMediaKind::File;
+                        let mut item = timeline_media_item(&id, sender, None, 1, "notes.md", file);
+                        let media = item.media.as_mut().expect("media");
+                        media.mimetype = Some("text/markdown".to_owned());
+                        item.thread_root = Some("$root:test".to_owned());
+                        item
+                    } else {
+                        timeline_item(&id, Some("body"), sender, next(5) == 0)
+                    };
+                    if next(6) == 0 {
+                        item.id = koushi_protocol::event::TimelineItemId::Transaction {
+                            transaction_id: format!("txn-{fresh_id}"),
+                        };
+                    }
+                    let index = next(canonical.len() + 1);
+                    match next(14) {
+                        0 | 1 => TimelineDiff::PushFront { item },
+                        2..=5 => TimelineDiff::PushBack { item },
+                        6 | 7 => TimelineDiff::Insert { index, item },
+                        8..=10 => TimelineDiff::Set { index, item },
+                        11 | 12 => TimelineDiff::Remove { index },
+                        _ if next(6) == 0 => TimelineDiff::Reset { items: vec![item] },
+                        _ => TimelineDiff::PushBack { item },
+                    }
+                })
+                .collect::<Vec<_>>();
+            let mut desktop = state.display_items().to_vec();
+            let batch = project_sdk_batch(&mut canonical, &mut state, &diffs, &context);
+            apply_timeline_diffs_to_items(&mut desktop, &batch.display_diffs);
+            assert_eq!(desktop, state.display_items(), "{diffs:?}");
+            let mut from_nothing = state.clone();
+            from_nothing.display_items.clear();
+            from_nothing.render(&context, false);
+            assert_eq!(
+                state.display_items(),
+                from_nothing.display_items(),
+                "{diffs:?}"
+            );
+        }
+    }
 }
