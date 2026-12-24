@@ -2239,6 +2239,7 @@ export const zhHans: Catalog = {
   "timeline.saveEdit": "保存编辑",
   "timeline.cancelEdit": "取消编辑",
   "timeline.redactMessage": "删除消息",
+  "timeline.redactMessageConfirm": "要为这个房间的所有人删除这条消息吗？此操作无法撤销。",
   "timeline.redactedMessage": "消息已删除",
   "timeline.revealSpoiler": "显示剧透内容",
   "timeline.pinMessage": "置顶消息",

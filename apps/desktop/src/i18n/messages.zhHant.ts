@@ -2239,6 +2239,7 @@ export const zhHant: Catalog = {
   "timeline.saveEdit": "儲存編輯",
   "timeline.cancelEdit": "取消編輯",
   "timeline.redactMessage": "刪除訊息",
+  "timeline.redactMessageConfirm": "要為這個聊天室的所有人刪除這則訊息嗎？此操作無法復原。",
   "timeline.redactedMessage": "訊息已刪除",
   "timeline.revealSpoiler": "顯示劇透內容",
   "timeline.pinMessage": "釘選訊息",

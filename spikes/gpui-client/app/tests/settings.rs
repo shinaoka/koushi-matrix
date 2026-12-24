@@ -145,6 +145,28 @@ fn the_encryption_page_names_no_credential_store_for_files(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_help_page_explains_user_trust_states(cx: &mut TestAppContext) {
+    let (_store, cx) = open(cx, "help-user-trust", AppState::default(), Page::Help);
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    for id in [
+        "help.userTrust.title",
+        "help.userTrust.unverifiedTitle",
+        "help.userTrust.unverifiedBody",
+        "help.userTrust.verifiedTitle",
+        "help.userTrust.verifiedBody",
+        "help.userTrust.identityResetTitle",
+        "help.userTrust.identityResetBody",
+    ] {
+        assert!(painted(&shown, id), "{id}: {shown:?}");
+    }
+}
+
+#[gpui::test]
 fn each_dialog_lists_its_own_pages(cx: &mut TestAppContext) {
     let (_store, cx) = open(cx, "nav", AppState::default(), Page::Privacy);
     for id in [
