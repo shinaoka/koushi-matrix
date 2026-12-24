@@ -172,6 +172,13 @@ struct Shown {
     _observe_store: Subscription,
 }
 
+#[cfg(feature = "local-qa")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TestTabAction {
+    Add,
+    Select(AccountTabId),
+}
+
 pub struct Shell {
     tabs: Entity<AccountTabs>,
     shown: Option<Shown>,
@@ -180,6 +187,8 @@ pub struct Shell {
     next: Option<(AccountTabId, Next)>,
     #[cfg(feature = "local-qa")]
     test_leading_inset: Option<f32>,
+    #[cfg(feature = "local-qa")]
+    test_tab_actions: Option<std::sync::Arc<std::sync::Mutex<Vec<TestTabAction>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -239,6 +248,8 @@ impl Shell {
             next: None,
             #[cfg(feature = "local-qa")]
             test_leading_inset: None,
+            #[cfg(feature = "local-qa")]
+            test_tab_actions: None,
             _subscriptions: subscriptions,
         };
         if let Some(tab) = first {
@@ -360,6 +371,14 @@ impl Shell {
     #[cfg(feature = "local-qa")]
     pub fn set_leading_inset(&mut self, inset: f32) {
         self.test_leading_inset = Some(inset);
+    }
+
+    #[cfg(feature = "local-qa")]
+    pub fn set_tab_action_recorder(
+        &mut self,
+        recorder: std::sync::Arc<std::sync::Mutex<Vec<TestTabAction>>>,
+    ) {
+        self.test_tab_actions = Some(recorder);
     }
 
     #[cfg(feature = "local-qa")]
@@ -494,6 +513,13 @@ impl Shell {
                     .icon(IconName::Plus)
                     .tooltip(t("accountTabs.addAccount"))
                     .on_click(cx.listener(|this, _, _, cx| {
+                        #[cfg(feature = "local-qa")]
+                        if let Some(recorder) = &this.test_tab_actions {
+                            recorder
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(TestTabAction::Add);
+                        }
                         this.tabs.read(cx).accounts().add();
                     })),
             )
@@ -586,6 +612,13 @@ impl Shell {
             // The press belongs to the tab, not to moving the window.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, _, _, cx| {
+                #[cfg(feature = "local-qa")]
+                if let Some(recorder) = &this.test_tab_actions {
+                    recorder
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(TestTabAction::Select(select.clone()));
+                }
                 this.tabs.read(cx).accounts().select(select.clone());
             }))
             .child(picture)

@@ -13,7 +13,7 @@ use std::sync::{
 
 use futures::channel::mpsc;
 use gpui_kit::{
-    AppContext as _, Bounds, Modifiers, MouseButton, Pixels, SharedString, TestAppContext,
+    AppContext as _, Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, TestAppContext,
     VisualTestContext, WindowBounds, WindowOptions,
     component::{Root, WindowExt as _},
     point, px, size,
@@ -30,7 +30,7 @@ use koushi_gpui_bridge::{
 use koushi_gpui_client::{
     accounts::AccountTabs,
     i18n, settings,
-    shell::{MACOS_LEADING_INSET, Shell},
+    shell::{MACOS_LEADING_INSET, Shell, TestTabAction},
     shortcuts,
     store::Store,
 };
@@ -60,6 +60,7 @@ struct TitleBarCase {
     _locale: LocaleGuard,
     accounts_tx: mpsc::UnboundedSender<AccountsMsg>,
     snapshots: mpsc::UnboundedSender<BridgeMsg>,
+    tab_actions: Arc<Mutex<Vec<TestTabAction>>>,
 }
 
 impl TitleBarCase {
@@ -90,15 +91,18 @@ impl TitleBarCase {
             ))),
             ..Default::default()
         };
+        let tab_actions = Arc::new(Mutex::new(Vec::new()));
         let window = cx.update(|cx| {
             let tabs = tabs.clone();
             let store = store.clone();
+            let tab_actions = Arc::clone(&tab_actions);
             cx.open_window(options, move |window, cx| {
                 let view = cx.new(|cx| {
                     let mut shell = Shell::new(tabs, None, window, cx);
                     if let Some(inset) = leading_inset {
                         shell.set_leading_inset(inset);
                     }
+                    shell.set_tab_action_recorder(tab_actions);
                     shell.mount_store(AccountTabId::from_string("tab-1".into()), store, window, cx);
                     shell
                 });
@@ -113,6 +117,7 @@ impl TitleBarCase {
                 _locale: locale,
                 accounts_tx,
                 snapshots,
+                tab_actions,
             },
             vcx,
         )
@@ -439,6 +444,42 @@ fn title_bar_fits_across_resizes_in_ja_and_en_with_macos_inset(cx: &mut TestAppC
             assert_all_title_bar_controls_fit(&mut cx, width, MACOS_LEADING_INSET, tag);
         }
     }
+
+    // Longest search scope label ("방/다이렉트 메시지" in ko) also stays in bounds.
+    case.set_tabs(three_ja_tabs(), "tab-1", &mut cx);
+    case.set_state(
+        true,
+        "ko",
+        "매우 긴 프로젝트 회의 및 공지 채널 이름",
+        &mut cx,
+    );
+    for width in [640., 800., 940., 1280.] {
+        cx.simulate_resize(size(px(width), px(420.)));
+        draw(&mut cx);
+        assert_all_title_bar_controls_fit(&mut cx, width, MACOS_LEADING_INSET, "ko-3-tabs-macos");
+    }
+}
+
+#[gpui::test]
+fn title_bar_fits_with_default_platform_chrome_across_widths(cx: &mut TestAppContext) {
+    let (case, mut cx) = TitleBarCase::open(cx, 640., 420., None);
+    case.set_tabs(three_ja_tabs(), "tab-1", &mut cx);
+    case.set_state(
+        true,
+        "ja",
+        "とても長いルーム名とプロジェクト定例会議チャンネル",
+        &mut cx,
+    );
+    let min_x = if cfg!(target_os = "macos") {
+        MACOS_LEADING_INSET
+    } else {
+        12.
+    };
+    for width in [640., 800., 940., 1280., 640.] {
+        cx.simulate_resize(size(px(width), px(420.)));
+        draw(&mut cx);
+        assert_all_title_bar_controls_fit(&mut cx, width, min_x, "ja-3-tabs-default-chrome");
+    }
 }
 
 #[gpui::test]
@@ -672,54 +713,91 @@ fn empty_title_bar_space_still_starts_window_drag(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn add_account_and_tab_switching_remain_reachable_at_640px(cx: &mut TestAppContext) {
-    let _locale = LocaleGuard::acquire();
-    cx.update(gpui_kit::init);
-    cx.executor().allow_parking();
-    let id = NEXT_CASE.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("koushi-titlebar-tabs-{id}-{}", std::process::id()));
-    let (accounts, accounts_rx) =
-        Accounts::start(dir.join("accounts"), Credentials::Files).unwrap();
-    let tabs = cx.new(|cx| AccountTabs::new(accounts, accounts_rx, cx));
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            point(px(0.), px(0.)),
-            size(px(640.), px(420.)),
-        ))),
-        ..Default::default()
-    };
-    let window = cx.update(|cx| {
-        let tabs = tabs.clone();
-        cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| {
-                let mut shell = Shell::new(tabs, None, window, cx);
-                shell.set_leading_inset(MACOS_LEADING_INSET);
-                shell
-            });
-            cx.new(|cx| Root::new(view, window, cx))
-        })
-    });
-    let window = cx.foreground_executor().block_test(window).unwrap();
-    let mut cx = VisualTestContext::from_window(window.into(), cx);
-    draw(&mut cx);
+    let (case, mut cx) = TitleBarCase::open(cx, 640., 420., Some(MACOS_LEADING_INSET));
+    let tabs = three_ja_tabs();
+    case.set_tabs(tabs.clone(), "tab-1", &mut cx);
+    case.set_state(true, "ja", "定例会議ルーム", &mut cx);
 
-    let initial_id = tabs.read_with(&cx, |t, _| t.tabs().selected_tab_id.clone());
-    cx.update(|window, _| {
+    // Three tabs keep readable widths inside the horizontally scrollable strip,
+    // while add-account remains completely inside the window and disjoint.
+    let tab2_click = cx.update(|window, _| {
+        let strip = window.find("account-tabs").bounds();
         let add = window.find("add-account");
+        let tab1 = window.find("account-tab-tab-1");
+        let tab2 = window.find("account-tab-tab-2");
+        let tab3 = window.find("account-tab-tab-3");
         assert!(add.visible());
+        assert_within_range("account-tabs", strip, MACOS_LEADING_INSET, 640.);
         assert_within_range("add-account", add.bounds(), MACOS_LEADING_INSET, 640.);
-        let tab = window.find(SharedString::from(format!("account-tab-{initial_id}")));
-        assert!(tab.visible());
-        assert_eq!(tab.selected(), Some(true));
-        assert_within_range("initial-tab", tab.bounds(), MACOS_LEADING_INSET, 640.);
+        assert_disjoint_x("account-tabs", strip, "add-account", add.bounds());
+        assert_eq!(tab1.selected(), Some(true));
+        assert_eq!(tab2.selected(), Some(false));
+        assert!(
+            tab1.bounds().size.width + tab2.bounds().size.width + tab3.bounds().size.width
+                > strip.size.width,
+            "expected three synthetic tabs to overflow and scroll inside #account-tabs"
+        );
+        // Click the visible portion of tab-2 inside the clipped strip.
+        let visible_right = tab2.bounds().right().min(strip.right() - px(4.));
+        assert!(
+            visible_right > tab2.bounds().left() + px(4.),
+            "tab-2 should be partially visible inside the strip before scrolling"
+        );
+        point(
+            (tab2.bounds().left() + visible_right) / 2.,
+            tab2.bounds().center().y,
+        )
     });
 
-    // Clicking Add Account at 640px stays operable without clipping.
+    // Clicking Add Account at 640px dispatches Add (overflowing tabs do not intercept it).
     cx.update(|window, cx| window.click("add-account", cx));
     draw(&mut cx);
+    assert_eq!(
+        case.tab_actions.lock().unwrap().as_slice(),
+        &[TestTabAction::Add]
+    );
+
+    // Clicking tab-2 dispatches Select("tab-2"), and updating the snapshot selects it.
+    cx.simulate_click(tab2_click, Modifiers::default());
+    draw(&mut cx);
+    assert_eq!(
+        case.tab_actions.lock().unwrap().last(),
+        Some(&TestTabAction::Select(AccountTabId::from_string(
+            "tab-2".into()
+        )))
+    );
+    case.set_tabs(tabs.clone(), "tab-2", &mut cx);
     cx.update(|window, _| {
-        let add = window.find("add-account");
-        assert!(add.visible());
-        assert_within_range("add-account", add.bounds(), MACOS_LEADING_INSET, 640.);
+        assert_eq!(window.find("account-tab-tab-1").selected(), Some(false));
+        assert_eq!(window.find("account-tab-tab-2").selected(), Some(true));
     });
+
+    // Scrolling #account-tabs horizontally brings tab-3 into view so clicking it switches to tab-3.
+    cx.update(|window, cx| {
+        window.scroll(
+            "account-tabs",
+            ScrollDelta::Pixels(point(px(-320.), px(0.))),
+            cx,
+        );
+    });
+    draw(&mut cx);
+    let tab3_click = cx.update(|window, _| {
+        let strip = window.find("account-tabs").bounds();
+        let tab3 = window.find("account-tab-tab-3").bounds();
+        let visible_left = tab3.left().max(strip.left() + px(4.));
+        let visible_right = tab3.right().min(strip.right() - px(4.));
+        assert!(
+            visible_right > visible_left + px(4.),
+            "tab-3 did not scroll into #account-tabs: strip={strip:?}, tab3={tab3:?}"
+        );
+        point((visible_left + visible_right) / 2., tab3.center().y)
+    });
+    cx.simulate_click(tab3_click, Modifiers::default());
+    draw(&mut cx);
+    assert_eq!(
+        case.tab_actions.lock().unwrap().last(),
+        Some(&TestTabAction::Select(AccountTabId::from_string(
+            "tab-3".into()
+        )))
+    );
 }
