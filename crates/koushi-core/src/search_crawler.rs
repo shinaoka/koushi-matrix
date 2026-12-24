@@ -17,8 +17,9 @@
 //! elapsed time (#2688). Only once that commit is acknowledged does the crawl
 //! checkpoint advance. A durable mid-crawl checkpoint may be recorded for an
 //! unfinished crawl alongside the room's starting newest event
-//! id so interruption replays from the last committed batch without dropping
-//! events or rewriting committed pages.
+//! id so an interrupted crawl resumes below the last saved checkpoint without
+//! dropping events. A batch committed but not yet saved in the checkpoint is
+//! delivered again after a restart, where an edit in it can be rewritten.
 //!
 //! Media file bytes are never fetched; only MXC URIs, filenames, captions and
 //! metadata are indexed. This keeps the crawler a text-only backfill worker.
