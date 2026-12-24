@@ -352,6 +352,90 @@ async fn redaction_of_a_root_is_kept_when_its_edit_shares_the_batch() {
     assert_eq!(hit_count(&session, room_id, "editedneedle").await, 0);
 }
 
+/// #2688: a redaction-only batch must restore a cached version even when
+/// the index has no hit for the readable edit being redacted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redaction_of_a_readable_edit_restores_the_surviving_text() {
+    use matrix_sdk::{
+        deserialized_responses::TimelineEvent,
+        ruma::events::room::message::RoomMessageEventContentWithoutRelation,
+    };
+
+    let room_id = room_id!("!readable-edit-redaction:example.invalid");
+    let root = event_id!("$root:example.invalid");
+    let edit = event_id!("$edit:example.invalid");
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let (_server, client, session, _directory) = indexed_v11_room(
+        room_id,
+        vec![
+            factory
+                .text_msg("seedneedle")
+                .event_id(event_id!("$seed"))
+                .into(),
+        ],
+    )
+    .await;
+    wait_for_hit(&session, room_id, "seedneedle").await;
+
+    let replacement = |text: &str| {
+        factory.text_msg(format!("* {text}")).edit(
+            root,
+            RoomMessageEventContentWithoutRelation::text_plain(text),
+        )
+    };
+    let readable = TimelineEvent::from_plaintext(
+        replacement("deletedneedle")
+            .server_ts(100_u64)
+            .event_id(edit)
+            .into_raw_sync(),
+    );
+    let original = TimelineEvent::from_plaintext(
+        factory
+            .text_msg("originalneedle")
+            .server_ts(50_u64)
+            .event_id(root)
+            .with_bundled_edit(
+                replacement("survivingneedle")
+                    .server_ts(150_u64)
+                    .event_id(event_id!("$survivor")),
+            )
+            .into_raw_sync(),
+    );
+    // Populate the cache without invoking the live indexer or applying the
+    // redaction, so the target still has its m.replace relation.
+    {
+        let store = client.event_cache_store().lock().await.unwrap();
+        let store = store.as_clean().unwrap();
+        store.save_event(room_id, original).await.unwrap();
+        store.save_event(room_id, readable.clone()).await.unwrap();
+    }
+    let (cache, _handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+    assert_eq!(
+        cache
+            .find_event(edit)
+            .await
+            .unwrap()
+            .unwrap()
+            .raw()
+            .json()
+            .get(),
+        readable.raw().json().get()
+    );
+    assert_eq!(hit_count(&session, room_id, "survivingneedle").await, 0);
+
+    koushi_sdk::index_room_events_now(
+        &session,
+        room_id.as_str(),
+        vec![unapplied_redaction(edit.as_str(), edit.as_str())],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(hit_count(&session, room_id, "survivingneedle").await, 1);
+}
+
 /// #2688: an edit indexed from its root's bundle is keyed by the root, so its
 /// redaction alone names no document. The root must be rewritten from the cache.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
