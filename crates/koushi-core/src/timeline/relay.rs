@@ -680,6 +680,8 @@ impl TimelineActor {
             .flat_map(|diff| self.search_index_messages_for_diff(diff))
             .collect::<Vec<_>>();
         let previous_navigation_items = self.navigation_items.clone();
+        #[cfg(test)]
+        super::batch_delta::record_copied_rows(previous_navigation_items.len());
         // Reserve the sole canonical Activity replacement before entering the
         // generation commit. The permit and lease remain live through the
         // timeline publication and the full-room replacement.
@@ -705,6 +707,8 @@ impl TimelineActor {
             return;
         };
         let mut raw_navigation_items = previous_navigation_items.clone();
+        #[cfg(test)]
+        super::batch_delta::record_copied_rows(raw_navigation_items.len());
         apply_timeline_diffs_to_items(&mut raw_navigation_items, &core_diffs);
         // #2267: a batch can hide a row (a redaction while "Hide deleted
         // messages" is on, a message from an ignored sender) without changing
@@ -2001,6 +2005,8 @@ pub(super) async fn run_diff_relay(
     }
 }
 
+#[cfg(test)]
+mod batch_copy_tests;
 #[cfg(test)]
 mod canonical_subscription_tests;
 #[cfg(test)]
