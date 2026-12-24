@@ -1,0 +1,119 @@
+//! #2701: a small batch in a long thread copies the rows it changes, not the
+//! loaded thread. A thread has no display window, so its list is unbounded.
+//!
+//! Every row carries a body of one unusual size, so the number of allocations
+//! of that size is the number of rows whose payload was copied, wherever in
+//! the projection the copy happens.
+
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+};
+
+use koushi_protocol::event::{TimelineDiff, TimelineItem, TimelineViewportObservation};
+
+use super::super::test_support::{thread_key, timeline_item};
+use super::{
+    DisplayProjectionContext, DisplayProjectionState, apply_timeline_diffs_to_items,
+    project_sdk_batch,
+};
+
+const BODY_LEN: usize = 4099;
+
+thread_local! {
+    static BODIES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn count(size: usize) {
+    if size == BODY_LEN {
+        BODIES.set(BODIES.get() + 1);
+    }
+}
+
+struct CountingAllocator;
+
+// SAFETY: every call is forwarded unchanged to the system allocator.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller upholds the contract of `alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller upholds the contract of `alloc_zeroed`.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count(new_size);
+        // SAFETY: `ptr` came from this allocator with this layout.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` came from this allocator with this layout.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+/// Used by the unit-test binary only.
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+fn row(id: usize, fill: &str) -> TimelineItem {
+    timeline_item(
+        &format!("$row-{id}:test"),
+        Some(&fill.repeat(BODY_LEN)),
+        "@sender:test",
+        false,
+    )
+}
+
+/// Row payloads copied by an append, an edit, a removal and an older page of
+/// one row, in a thread that already holds `history` rows.
+fn copied_rows(history: usize) -> [usize; 4] {
+    let context = DisplayProjectionContext::for_timeline(
+        &thread_key().kind,
+        &TimelineViewportObservation::default(),
+    );
+    let mut canonical = (0..history).map(|id| row(id, "a")).collect::<Vec<_>>();
+    let mut state = DisplayProjectionState::from_canonical_window(&canonical, 0..history);
+    [
+        TimelineDiff::PushBack {
+            item: row(history, "a"),
+        },
+        TimelineDiff::Set {
+            index: 3,
+            item: row(3, "b"),
+        },
+        TimelineDiff::Remove { index: 5 },
+        TimelineDiff::PushFront {
+            item: row(history + 1, "a"),
+        },
+    ]
+    .map(|diff| {
+        let mut desktop = state.display_items().to_vec();
+        BODIES.set(0);
+        let batch = project_sdk_batch(
+            &mut canonical,
+            &mut state,
+            std::slice::from_ref(&diff),
+            &context,
+        );
+        let copied = BODIES.get();
+        assert_eq!(batch.display_diffs.len(), 1);
+        apply_timeline_diffs_to_items(&mut desktop, &batch.display_diffs);
+        assert!(desktop == state.display_items());
+        assert_eq!(desktop.len(), canonical.len());
+        copied
+    })
+}
+
+#[test]
+fn a_small_thread_batch_copies_only_the_rows_it_changes() {
+    // One copy each for the canonical list, the slot, the display row and the
+    // published diff; a removal copies nothing.
+    assert_eq!([1_000, 10_000].map(copied_rows), [[4, 4, 0, 4]; 2]);
+}

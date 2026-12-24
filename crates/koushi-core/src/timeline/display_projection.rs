@@ -2163,3 +2163,6 @@ mod thread_root_live_item_tests;
 #[cfg(test)]
 #[path = "display_projection/markdown_version_tests.rs"]
 mod markdown_version_tests;
+
+#[cfg(test)]
+mod thread_copy_tests;
