@@ -761,6 +761,12 @@ async fn unknown_token_with_confirmed_session_restarts_and_recovers() {
 async fn error_before_first_reconcile_ack_still_recovers_to_running() {
     let mut harness = harness_with(true).await;
     harness.start_running().await;
+    // `Running` is projected before the reconcile request is sent, and an
+    // Error drops an unsent request. Wait until the room actor holds the first
+    // one, or it would hold the replacement's reconciliation instead.
+    harness
+        .next_reconcile("first reconcile held before the error")
+        .await;
 
     harness.fixture.update(|state| {
         state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
