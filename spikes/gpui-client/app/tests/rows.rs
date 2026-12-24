@@ -491,7 +491,7 @@ fn rendered_span_point(
         vcx.update(|window, cx| window.draw(cx).clear(cx));
         vcx.simulate_mouse_move(end, MouseButton::Left, Default::default());
         vcx.update(|window, cx| window.draw(cx).clear(cx));
-        let text = vcx.update(|window, cx| TextSelection::selected_text(window, cx));
+        let text = vcx.update(TextSelection::selected_text);
         vcx.simulate_mouse_up(end, MouseButton::Left, Default::default());
         vcx.update(|window, cx| {
             window.draw(cx).clear(cx);
