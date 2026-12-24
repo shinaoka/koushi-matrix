@@ -70,9 +70,10 @@ fn main() {
         fail(refusal.message())
     });
     let asks = futures::channel::mpsc::unbounded();
-    if OFFICIAL {
-        match predecessor::claim(asks.0.clone()) {
-            predecessor::Claim::Ours => {}
+    let predecessor = OFFICIAL.then(|| predecessor::claim(asks.0.clone()));
+    if let Some(claim) = predecessor {
+        match claim {
+            predecessor::Claim::Ours | predecessor::Claim::WithoutMark => {}
             // It shows its window now.
             predecessor::Claim::Running => std::process::exit(0),
             predecessor::Claim::Unknown => fail("another Koushi may be running"),
@@ -86,7 +87,10 @@ fn main() {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_else(|| fail("the --login file is not readable JSON"))
     });
-    let (accounts, events) = Accounts::start(data.path.clone(), credentials())
+    // After the folder's lock and, in an official build, the Tauri client's
+    // mark: `root` is `Exclusive` only when both are held.
+    let root = data.store_root(predecessor);
+    let (accounts, events) = Accounts::start_in(data.path.clone(), root, credentials())
         .unwrap_or_else(|_| fail("could not start Core"));
 
     koushi_gpui_bridge::migration::sweep_at_startup();

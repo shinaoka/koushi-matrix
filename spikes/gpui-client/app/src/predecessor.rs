@@ -9,10 +9,13 @@ use futures::channel::mpsc::UnboundedSender;
 
 use crate::resident::Ask;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Claim {
     /// The mark is this process's until it ends.
     Ours,
+    /// No Tauri client of this user runs now, but another user holds the
+    /// shared mark, so a Tauri client started later cannot be kept out.
+    WithoutMark,
     /// The other client runs, and was asked to show its window.
     Running,
     /// It cannot be told whether the other client runs.
@@ -21,6 +24,55 @@ pub enum Claim {
 
 pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
     platform::claim(asks)
+}
+
+/// Outcome of probing the macOS shared socket before trying to place our own.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum SocketProbe {
+    /// No live owner was found (absent, or a stale socket was cleared): place ours.
+    Vacant,
+    /// Outcome is final without placing a socket.
+    Done(Claim),
+}
+
+/// Interprets a `UnixStream::connect` result against the shared macOS socket.
+///
+/// The stale-socket cleanup and same-user Tauri process check are injected so
+/// the `PermissionDenied` fallback can be verified on every platform.
+#[cfg(any(target_os = "macos", test))]
+fn interpret_socket_probe(
+    connect: Result<(), std::io::ErrorKind>,
+    clear_stale: impl FnOnce() -> bool,
+    tauri_gone: impl FnOnce() -> bool,
+) -> SocketProbe {
+    use std::io::ErrorKind;
+
+    match connect {
+        // Hanging up without a word is enough to be shown its window.
+        Ok(()) => SocketProbe::Done(Claim::Running),
+        // Another person's, on this computer, with accounts of its own.
+        // The Tauri client starts then, too, but without a mark. Even when no
+        // same-user Tauri client is running right now, this process does not
+        // hold the mark and cannot keep out one started later.
+        Err(ErrorKind::PermissionDenied) => {
+            if tauri_gone() {
+                SocketProbe::Done(Claim::WithoutMark)
+            } else {
+                SocketProbe::Done(Claim::Unknown)
+            }
+        }
+        Err(ErrorKind::NotFound) => SocketProbe::Vacant,
+        // Left behind by a process that ended.
+        Err(ErrorKind::ConnectionRefused) => {
+            if clear_stale() {
+                SocketProbe::Vacant
+            } else {
+                SocketProbe::Done(Claim::Running)
+            }
+        }
+        Err(_) => SocketProbe::Done(Claim::Unknown),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -82,6 +134,9 @@ mod platform {
             .args(["-U", &user, "-o", "pid=,comm="])
             .output();
         let Ok(listed) = listed else { return true };
+        if !listed.status.success() {
+            return true;
+        }
         names_tauri(&String::from_utf8_lossy(&listed.stdout), std::process::id())
     }
 
@@ -93,26 +148,23 @@ mod platform {
     }
 
     pub(super) fn claim_at(socket: &Path, asks: UnboundedSender<Ask>) -> Claim {
-        match UnixStream::connect(socket) {
-            // Hanging up without a word is enough to be shown its window.
-            Ok(_) => return Claim::Running,
-            // Another person's, on this computer, with accounts of its own.
-            // The Tauri client starts then, too, but without a mark.
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-                return if gone(tauri_runs) {
-                    Claim::Ours
-                } else {
-                    Claim::Unknown
-                };
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            // Left behind by a process that ended.
-            Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
-                if !clear(socket) {
-                    return Claim::Running;
-                }
-            }
-            Err(_) => return Claim::Unknown,
+        claim_at_with(
+            socket,
+            asks,
+            |path| UnixStream::connect(path).map(|_| ()).map_err(|e| e.kind()),
+            || gone(tauri_runs),
+        )
+    }
+
+    pub(super) fn claim_at_with(
+        socket: &Path,
+        asks: UnboundedSender<Ask>,
+        connect: impl FnOnce(&Path) -> Result<(), ErrorKind>,
+        tauri_gone: impl FnOnce() -> bool,
+    ) -> Claim {
+        match interpret_socket_probe(connect(socket), || clear(socket), tauri_gone) {
+            SocketProbe::Done(claim) => return claim,
+            SocketProbe::Vacant => {}
         }
         // Made aside, so that this one is known by its number before anyone else
         // can find it, then put in place unless something is there by now.
@@ -224,6 +276,88 @@ mod platform {
     }
 }
 
+#[cfg(test)]
+mod probe_tests {
+    use std::io::ErrorKind;
+
+    use koushi_gpui_bridge::accounts::StoreRoot;
+
+    use super::*;
+
+    /// Regression test for #2692: when macOS returns `PermissionDenied` on the
+    /// shared socket (another user holds it), confirming no same-user Tauri
+    /// client runs now does not hold the mark, so the official default store
+    /// root must stay `StoreRoot::Shared`.
+    #[test]
+    fn permission_denied_fallback_does_not_claim_mark_or_exclusive_store_root() {
+        let fallback = interpret_socket_probe(
+            Err(ErrorKind::PermissionDenied),
+            || unreachable!("PermissionDenied must not try to clear the socket"),
+            || true,
+        );
+        assert_eq!(fallback, SocketProbe::Done(Claim::WithoutMark));
+        let SocketProbe::Done(claim) = fallback else {
+            unreachable!();
+        };
+        assert_ne!(claim, Claim::Ours);
+        assert_eq!(
+            crate::data_dir::store_root(true, false, Some(claim)),
+            StoreRoot::Shared
+        );
+        // Contrast: actually holding the mark permits exclusive ownership on
+        // the official default folder.
+        assert_eq!(
+            crate::data_dir::store_root(true, false, Some(Claim::Ours)),
+            StoreRoot::Exclusive
+        );
+
+        assert_eq!(
+            interpret_socket_probe(
+                Err(ErrorKind::PermissionDenied),
+                || unreachable!("PermissionDenied must not try to clear the socket"),
+                || false,
+            ),
+            SocketProbe::Done(Claim::Unknown)
+        );
+    }
+
+    #[test]
+    fn socket_probe_outcomes_map_to_expected_claims() {
+        assert_eq!(
+            interpret_socket_probe(Ok(()), || unreachable!(), || unreachable!()),
+            SocketProbe::Done(Claim::Running)
+        );
+        assert_eq!(
+            interpret_socket_probe(
+                Err(ErrorKind::NotFound),
+                || unreachable!(),
+                || unreachable!(),
+            ),
+            SocketProbe::Vacant
+        );
+        assert_eq!(
+            interpret_socket_probe(
+                Err(ErrorKind::ConnectionRefused),
+                || true,
+                || unreachable!(),
+            ),
+            SocketProbe::Vacant
+        );
+        assert_eq!(
+            interpret_socket_probe(
+                Err(ErrorKind::ConnectionRefused),
+                || false,
+                || unreachable!(),
+            ),
+            SocketProbe::Done(Claim::Running)
+        );
+        assert_eq!(
+            interpret_socket_probe(Err(ErrorKind::Other), || unreachable!(), || unreachable!()),
+            SocketProbe::Done(Claim::Unknown)
+        );
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use std::{
@@ -234,7 +368,7 @@ mod tests {
     };
 
     use super::{
-        platform::{claim_at, gone, names_tauri},
+        platform::{claim_at, claim_at_with, gone, names_tauri},
         *,
     };
 
@@ -309,5 +443,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn permission_denied_on_socket_returns_without_mark_and_never_places_socket() {
+        let socket = socket("denied");
+        let (asks, _asked) = futures::channel::mpsc::unbounded();
+        assert_eq!(
+            claim_at_with(
+                &socket,
+                asks.clone(),
+                |_| Err(std::io::ErrorKind::PermissionDenied),
+                || true,
+            ),
+            Claim::WithoutMark
+        );
+        assert!(!socket.exists());
+        assert_eq!(
+            claim_at_with(
+                &socket,
+                asks,
+                |_| Err(std::io::ErrorKind::PermissionDenied),
+                || false,
+            ),
+            Claim::Unknown
+        );
+        assert!(!socket.exists());
     }
 }

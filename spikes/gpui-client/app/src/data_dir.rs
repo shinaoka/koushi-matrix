@@ -8,6 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use koushi_gpui_bridge::accounts::StoreRoot;
+
+use crate::predecessor;
+
 /// The Tauri client's folder (`DATA_DIR_NAME` in `src-tauri/src/lib.rs`).
 const TAURI: &str = "koushi-desktop";
 /// This client's folder in the system's place for application data.
@@ -45,7 +49,18 @@ impl Refusal {
 #[derive(Debug)]
 pub struct DataDir {
     pub path: PathBuf,
+    /// Whether an explicit folder (`--data-dir`) was asked for.
+    asked: bool,
     _lock: File,
+}
+
+impl DataDir {
+    /// Whether the stores in this folder may be opened without cross-process
+    /// locks (#2692). Exclusive only for an official build on its default
+    /// folder that also holds the Tauri client's single-instance mark.
+    pub fn store_root(&self, predecessor: Option<predecessor::Claim>) -> StoreRoot {
+        store_root(crate::OFFICIAL, self.asked, predecessor)
+    }
 }
 
 /// The folder that [`claim`] claims.
@@ -55,9 +70,29 @@ pub fn folder(asked: Option<PathBuf>) -> Option<PathBuf> {
 
 /// Claims `asked`, or this client's own folder when none was given.
 pub fn claim(asked: Option<PathBuf>) -> Result<DataDir, Refusal> {
+    let was_asked = asked.is_some();
     let path = folder(asked).ok_or(Refusal::NoDefault)?;
     let base = dirs::data_local_dir();
-    claim_in(path, base.as_deref().filter(|_| !crate::OFFICIAL))
+    let mut claimed = claim_in(path, base.as_deref().filter(|_| !crate::OFFICIAL))?;
+    // Only now that the folder's lock is held.
+    claimed.asked = was_asked;
+    Ok(claimed)
+}
+
+/// Exclusive only for the packaged build on its default folder when it also
+/// holds the Tauri client's single-instance mark (#2692). A folder that was
+/// asked for is one that QA, tests or a user may share; without the mark
+/// (macOS `PermissionDenied` fallback), a later Tauri client is not kept out.
+pub(crate) fn store_root(
+    official: bool,
+    asked: bool,
+    predecessor: Option<predecessor::Claim>,
+) -> StoreRoot {
+    if official && !asked && predecessor == Some(predecessor::Claim::Ours) {
+        StoreRoot::Exclusive
+    } else {
+        StoreRoot::Shared
+    }
 }
 
 /// `kept_out` holds the folder of the Tauri client, which is refused.
@@ -74,7 +109,11 @@ fn claim_in(path: PathBuf, kept_out: Option<&Path>) -> Result<DataDir, Refusal> 
     std::fs::create_dir_all(&path).map_err(|_| Refusal::Unusable)?;
     let lock = File::create(path.join(LOCK)).map_err(|_| Refusal::Unusable)?;
     match lock.try_lock() {
-        Ok(()) => Ok(DataDir { path, _lock: lock }),
+        Ok(()) => Ok(DataDir {
+            path,
+            asked: true,
+            _lock: lock,
+        }),
         Err(TryLockError::WouldBlock) => Err(Refusal::InUse),
         Err(TryLockError::Error(_)) => Err(Refusal::Unusable),
     }
@@ -156,6 +195,42 @@ mod tests {
         assert_eq!(own(false), "koushi-gpui");
         let folder = folder(None).unwrap();
         assert_eq!(folder, dirs::data_local_dir().unwrap().join("koushi-gpui"));
+    }
+
+    #[test]
+    fn only_the_official_build_on_its_default_folder_owns_the_stores() {
+        use predecessor::Claim;
+
+        assert_eq!(
+            store_root(true, false, Some(Claim::Ours)),
+            StoreRoot::Exclusive
+        );
+        assert_eq!(
+            store_root(true, false, Some(Claim::WithoutMark)),
+            StoreRoot::Shared
+        );
+        assert_eq!(store_root(true, false, None), StoreRoot::Shared);
+        assert_eq!(
+            store_root(true, false, Some(Claim::Running)),
+            StoreRoot::Shared
+        );
+        assert_eq!(
+            store_root(true, false, Some(Claim::Unknown)),
+            StoreRoot::Shared
+        );
+        assert_eq!(store_root(true, true, Some(Claim::Ours)), StoreRoot::Shared);
+        assert_eq!(
+            store_root(false, false, Some(Claim::Ours)),
+            StoreRoot::Shared
+        );
+        assert_eq!(store_root(false, false, None), StoreRoot::Shared);
+        assert_eq!(store_root(false, true, None), StoreRoot::Shared);
+        let base = base("asked");
+        let claimed = claim(Some(base.join("own"))).unwrap();
+        assert_eq!(claimed.store_root(Some(Claim::Ours)), StoreRoot::Shared);
+        assert_eq!(claimed.store_root(None), StoreRoot::Shared);
+        drop(claimed);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

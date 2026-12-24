@@ -66,6 +66,11 @@ impl MatrixClientStoreConfig {
         self
     }
 
+    /// Whether [`Self::with_exclusive_store_root`] was declared.
+    pub fn is_exclusive_store_root(&self) -> bool {
+        self.exclusive_store_root
+    }
+
     pub fn with_cache_path(mut self, cache_path: impl Into<PathBuf>) -> Self {
         self.cache_path = Some(cache_path.into());
         self
