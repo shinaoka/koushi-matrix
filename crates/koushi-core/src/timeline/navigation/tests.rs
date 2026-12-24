@@ -2351,7 +2351,7 @@ async fn focused_backward_pagination_posts_anchored_page_settled_only_for_focuse
 }
 
 /// #1634 (second review of #2404, finding 5): a selection's begin inspects
-/// only visible gaps (its live-tail snapshot queues the unlocated repair), but
+/// only visible gaps (its live-tail snapshot inspects the rest), but
 /// the snapshot of a held room settled while its demand was off and queued
 /// nothing, so a resume must inspect on its own.
 #[tokio::test]

@@ -699,6 +699,8 @@ pub(super) struct TestGapRepairCompletionPause {
 const MAX_TIMELINE_GAP_REPAIR_BATCHES: u32 = 32;
 
 const MAX_LIVE_EDGE_GAP_REPAIR_BATCHES: u32 = 4;
+/// Automatic batches for a gap outside the viewport, per user demand.
+const MAX_AUTOMATIC_OFFSCREEN_GAP_REPAIR_BATCHES: u32 = 4;
 
 const TIMELINE_GAP_OBSERVABLE_SETTLEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -940,10 +942,8 @@ fn timeline_gap_repair_budget(
     MatrixTimelineGapRepairBudget {
         event_limit: work_kind.policy().batch_limit,
         cached_chunk_limit: match trigger {
-            TimelineGapRepairTrigger::LiveTailSnapshot => 0,
-            TimelineGapRepairTrigger::Automatic
-            | TimelineGapRepairTrigger::LiveEdge
-            | TimelineGapRepairTrigger::Manual => 1,
+            TimelineGapRepairTrigger::Automatic | TimelineGapRepairTrigger::LiveTailSnapshot => 0,
+            TimelineGapRepairTrigger::LiveEdge | TimelineGapRepairTrigger::Manual => 1,
         },
     }
 }
@@ -1429,6 +1429,13 @@ enum ProjectedGapRelation {
     NearestLiveEdge,
 }
 
+impl ProjectedGapRelation {
+    /// The reader can see the gap: by its row or by the visible row range.
+    fn is_in_view(self) -> bool {
+        matches!(self, Self::ExplicitVisible | Self::IntersectsViewport)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum GapRepairViewportWakeDecision {
     Wake { candidate: ProjectedGapCandidate },
@@ -1594,7 +1601,6 @@ enum GapRepairSelection {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum UnprojectedGapReason {
     LiveEdge,
-    Foreground,
     Manual,
 }
 
@@ -1632,34 +1638,6 @@ fn gap_selection_diagnostic_decision(
         "foreground_unlocated"
     } else {
         "blocked"
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum UnlocatedGapAction {
-    None,
-    QueueAutomatic,
-    RepairNewest { ordinal: usize },
-}
-
-fn unlocated_gap_action(
-    foreground_demand_active: bool,
-    trigger: TimelineGapRepairTrigger,
-    gap_count: usize,
-    projected_gap_count: usize,
-) -> UnlocatedGapAction {
-    if !foreground_demand_active || projected_gap_count > 0 {
-        return UnlocatedGapAction::None;
-    }
-    let Some(ordinal) = gap_count.checked_sub(1) else {
-        return UnlocatedGapAction::None;
-    };
-    match trigger {
-        TimelineGapRepairTrigger::Automatic => UnlocatedGapAction::RepairNewest { ordinal },
-        TimelineGapRepairTrigger::LiveTailSnapshot => UnlocatedGapAction::QueueAutomatic,
-        TimelineGapRepairTrigger::LiveEdge | TimelineGapRepairTrigger::Manual => {
-            UnlocatedGapAction::None
-        }
     }
 }
 
@@ -1766,6 +1744,13 @@ pub(super) struct TimelineGapRepairTracker {
     last_projected_candidate: Option<ProjectedGapCandidate>,
     live_edge_target: Option<String>,
     live_edge_batches_processed: u32,
+    /// Offscreen automatic batches since the last user demand. Progress does
+    /// not renew it (#2701).
+    automatic_offscreen_batches: u32,
+    /// The gap and demand revision of the automatic request the SDK answered
+    /// with `Deferred`. Repeating it would only read the stored room again
+    /// (#2701). Attempts admitted by other triggers leave it in place.
+    automatic_deferred: Option<(TimelineGapId, u64)>,
     last_live_edge_selection: Option<LiveEdgeGapSelection>,
     continuity: Option<MatrixTimelineContinuity>,
 }
@@ -1854,15 +1839,12 @@ impl TimelineGapRepairTracker {
             visible_gap_ids,
             self.last_projected_candidate,
         );
-        if matches!(
-            decision,
-            GapRepairViewportWakeDecision::Wake {
-                candidate: ProjectedGapCandidate {
-                    relation: ProjectedGapRelation::ExplicitVisible,
-                    ..
-                }
-            }
-        ) {
+        if let GapRepairViewportWakeDecision::Wake { candidate } = decision
+            && candidate.relation.is_in_view()
+            && !self.last_projected_candidate.is_some_and(|previous| {
+                previous.id == candidate.id && previous.relation.is_in_view()
+            })
+        {
             self.advance_demand_revision();
         }
         self.last_projected_candidate = match decision {
@@ -1884,6 +1866,7 @@ impl TimelineGapRepairTracker {
 
     fn advance_demand_revision(&mut self) -> u64 {
         self.demand_revision = self.demand_revision.wrapping_add(1);
+        self.automatic_offscreen_batches = 0;
         self.demand_revision
     }
 
@@ -1974,6 +1957,26 @@ impl TimelineGapRepairTracker {
             self.live_edge_batches_processed = self.live_edge_batches_processed.saturating_add(1);
         }
         Some(self.batches_processed)
+    }
+
+    /// Whether automatic repair may spend another batch without user demand.
+    fn admits_automatic_batch(&self, work_kind: AccountWorkKind) -> bool {
+        let current = self.attempt_gap_id.map(|id| (id, self.demand_revision));
+        !self
+            .automatic_deferred
+            .is_some_and(|deferred| Some(deferred) == current)
+            && (work_kind != AccountWorkKind::OffscreenGapRepair
+                || self.automatic_offscreen_batches < MAX_AUTOMATIC_OFFSCREEN_GAP_REPAIR_BATCHES)
+    }
+
+    fn record_automatic_batch(&mut self, work_kind: AccountWorkKind) {
+        if work_kind == AccountWorkKind::OffscreenGapRepair {
+            self.automatic_offscreen_batches = self.automatic_offscreen_batches.saturating_add(1);
+        }
+    }
+
+    fn record_automatic_deferred(&mut self) {
+        self.automatic_deferred = self.attempt_gap_id.zip(self.attempt_demand_revision);
     }
 
     fn record_batch_error(&mut self) {
@@ -2394,7 +2397,7 @@ impl TimelineActor {
                             .set_continuity(MatrixTimelineContinuity::Gapped);
                         self.gap_repair.gap_count = known_gap_count;
                         let mut committed_descriptor = None;
-                        let mut selection = if global_commit.is_some() {
+                        let selection = if global_commit.is_some() {
                             // A global commit proves that event-cache mutation finished for
                             // this response. It permits only the newest persisted gap to enter
                             // the existing bounded live-edge chain; viewport and foreground
@@ -2451,26 +2454,6 @@ impl TimelineActor {
                                 self.gap_repair.has_live_edge_target(),
                             )
                         };
-                        let unlocated_action = unlocated_gap_action(
-                            self.foreground_gap_demand_active,
-                            trigger,
-                            inspection.gaps.len(),
-                            projected_gaps.len(),
-                        );
-                        if let UnlocatedGapAction::RepairNewest { ordinal } = unlocated_action {
-                            selection = GapRepairSelection::Unprojected {
-                                ordinal,
-                                reason: UnprojectedGapReason::Foreground,
-                            };
-                            record_timeline_gap_repair(
-                                "selection",
-                                timeline_gap_repair_trigger_token(trigger),
-                                serial,
-                                known_gap_count,
-                                self.gap_repair.batches_processed,
-                                "foreground_unlocated_repair",
-                            );
-                        }
                         let projected_candidate = select_projected_gap_candidate(
                             &projected_gaps,
                             viewport_range,
@@ -2537,10 +2520,6 @@ impl TimelineActor {
                                     self.gap_repair.batches_processed,
                                     "offscreen",
                                 );
-                                if matches!(unlocated_action, UnlocatedGapAction::QueueAutomatic) {
-                                    self.gap_repair
-                                        .queue_inspection(TimelineGapRepairTrigger::Automatic);
-                                }
                                 self.start_pending_timeline_gap_inspection().await;
                                 self.emit_gap_repair_released_if_idle(serial);
                                 return;
@@ -2566,7 +2545,7 @@ impl TimelineActor {
                                 UnprojectedGapReason::LiveEdge => {
                                     (Some(ordinal), "live_edge_fallback", true)
                                 }
-                                UnprojectedGapReason::Foreground | UnprojectedGapReason::Manual => {
+                                UnprojectedGapReason::Manual => {
                                     (Some(ordinal), "manual_fallback", false)
                                 }
                             },
@@ -2634,6 +2613,33 @@ impl TimelineActor {
                                 id,
                                 demand_revision,
                             );
+                        }
+                        if matches!(trigger, TimelineGapRepairTrigger::Automatic) {
+                            let work_kind = gap_repair_work_kind(
+                                trigger,
+                                self.gap_repair.last_projected_candidate,
+                            );
+                            if !self.gap_repair.admits_automatic_batch(work_kind) {
+                                self.record_gap_selection_diagnostic(
+                                    trigger,
+                                    selection_decision,
+                                    false,
+                                    inspection.gaps.len(),
+                                    projected_gaps.len(),
+                                );
+                                record_timeline_gap_repair(
+                                    "selection",
+                                    timeline_gap_repair_trigger_token(trigger),
+                                    serial,
+                                    known_gap_count,
+                                    self.gap_repair.batches_processed,
+                                    "budget_exhausted",
+                                );
+                                self.start_pending_timeline_gap_inspection().await;
+                                self.emit_gap_repair_released_if_idle(serial);
+                                return;
+                            }
+                            self.gap_repair.record_automatic_batch(work_kind);
                         }
                         if matches!(trigger, TimelineGapRepairTrigger::LiveEdge) {
                             if !self.gap_repair.can_start_batch(trigger) {
@@ -3037,8 +3043,17 @@ impl TimelineActor {
             .await;
             return;
         }
-        if matches!(trigger, TimelineGapRepairTrigger::LiveEdge)
-            && !timeline_gap_repair_made_progress(&result.outcome)
+        let automatic_deferred = matches!(trigger, TimelineGapRepairTrigger::Automatic)
+            && matches!(
+                result.outcome,
+                MatrixTimelineGapRepairOutcome::Deferred { .. }
+            );
+        if automatic_deferred {
+            self.gap_repair.record_automatic_deferred();
+        }
+        if automatic_deferred
+            || (matches!(trigger, TimelineGapRepairTrigger::LiveEdge)
+                && !timeline_gap_repair_made_progress(&result.outcome))
         {
             self.gap_projection_correlation.clear(
                 self.actor_generation,

@@ -100,9 +100,9 @@ use super::thread_projection::ThreadAttentionBatchProvenance;
 const TIMELINE_ACTOR_CONTROL_QUEUE_CAPACITY: usize = 16;
 
 /// #1634: whether beginning the foreground gap demand inspects gaps now. A
-/// selection's begin inspects only visible gaps (its live-tail snapshot queues
-/// the unlocated repair); a resume after a hold always does, since the
-/// snapshot that settled while held queued nothing.
+/// selection's begin inspects only visible gaps (its live-tail snapshot
+/// inspects the rest); a resume after a hold always does, since projected gaps
+/// may have changed while held.
 pub(super) fn gap_demand_begin_inspects(resumed: bool, visible_gap_count: usize) -> bool {
     resumed || visible_gap_count > 0
 }
@@ -308,8 +308,8 @@ pub(super) enum TimelineActorMessage {
     },
     BeginGapRepairDemand,
     /// #1634: begin the foreground demand a gap-repair hold deferred. Unlike
-    /// a selection's begin it always inspects: a live-tail snapshot that
-    /// settled while the demand was held queued no unlocated-gap repair.
+    /// a selection's begin it always inspects: projected gaps may have changed
+    /// while the demand was held.
     ResumeGapRepairDemand,
     EndGapRepairDemand,
     LoadMessageSource {
@@ -555,8 +555,8 @@ pub(super) enum TimelineActorControl {
     },
     BeginGapRepairDemand,
     /// #1634: begin the foreground demand a gap-repair hold deferred. Unlike
-    /// a selection's begin it always inspects: a live-tail snapshot that
-    /// settled while the demand was held queued no unlocated-gap repair.
+    /// a selection's begin it always inspects: projected gaps may have changed
+    /// while the demand was held.
     ResumeGapRepairDemand,
     EndGapRepairDemand,
 }
@@ -3450,7 +3450,7 @@ impl TimelineActor {
                 // selection so no batch is in flight there; for an in-room jump
                 // any already-admitted worker is bounded to one batch per
                 // permit, and clearing demand + `pending_trigger` ensures its
-                // continuation inspection queues no further unlocated repair.
+                // continuation inspection starts no further repair.
                 self.foreground_gap_demand_active = false;
                 self.gap_repair.pending_trigger = None;
             }
@@ -4029,6 +4029,10 @@ mod issue_2092_tests;
 #[cfg(test)]
 #[path = "actor/issue_1783_tests.rs"]
 mod issue_1783_tests;
+
+#[cfg(test)]
+#[path = "actor/issue_2701_tests.rs"]
+mod issue_2701_tests;
 
 #[cfg(test)]
 #[path = "actor/own_avatar_tests.rs"]

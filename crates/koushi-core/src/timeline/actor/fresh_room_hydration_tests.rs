@@ -28,7 +28,7 @@ use super::super::{
     actor::TimelineActor,
     navigation::ROOM_REPLAY_INITIAL_ITEMS_MAX,
     relay::koushi_timeline_builder,
-    test_support::{fake_rid, live_tail_test_manager},
+    test_support::{fake_rid, live_tail_test_manager, load_gap_without_network},
 };
 use crate::{executor, link_preview::LinkPreviewContext};
 
@@ -995,6 +995,18 @@ async fn selected_room_under_repair_fetches_only_after_empty_repair_settles_and_
             .expect("seed room B gaps");
     }
     let room = server.sync_joined_room(&client, room_b).await;
+    load_gap_without_network(&client, room_b).await;
+    let messages_requests = || async {
+        server
+            .server()
+            .received_requests()
+            .await
+            .expect("wiremock request log")
+            .into_iter()
+            .filter(|request| request.url.path().ends_with("/messages"))
+            .count()
+    };
+    let requests_before_repair = messages_requests().await;
     // The in-flight repair joins boundaries with only hidden events (no
     // displayable row for the selected actor).
     server
@@ -1157,16 +1169,9 @@ async fn selected_room_under_repair_fetches_only_after_empty_repair_settles_and_
             }
         }) => parked.expect("selected actor parks on B's active repair"),
     }
-    let received_while_paused = server
-        .server()
-        .received_requests()
-        .await
-        .expect("wiremock request log")
-        .into_iter()
-        .filter(|request| request.url.path().ends_with("/messages"))
-        .count();
     assert_eq!(
-        received_while_paused, 0,
+        messages_requests().await,
+        requests_before_repair,
         "#2323: no /messages fetch may start while same-room repair is still held"
     );
 

@@ -1275,8 +1275,7 @@ impl TimelineManagerActor {
 
     /// Resumes the parked demand once no hold covers its room, unless this
     /// poll is already moving the foreground to another room. It resumes with
-    /// a gap inspection: a live-tail snapshot that settled while the demand
-    /// was held queued no repair of the newest unlocated gap.
+    /// a gap inspection: projected gaps may have changed while it was held.
     async fn resume_held_gap_demand(&mut self, incoming_room: Option<&TimelineKey>) {
         let Some(held) = self.held_gap_repair_demand.clone() else {
             return;
