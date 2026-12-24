@@ -749,6 +749,55 @@ pub async fn persisted_room_event_page(
     })
 }
 
+/// Validate a durable [`MatrixPersistedEventCursor`] before resuming a
+/// persisted-store history crawl across sessions (#2688).
+///
+/// [`persisted_room_event_page`] reports `next == None` both when a cursor
+/// names the oldest chunk and when that chunk disappeared (for example after a
+/// timeline reset). Checking chunk metadata plus the cursor's anchor event id
+/// ensures a reset room restarts cleanly from its newest event instead of
+/// falsely claiming completion.
+pub async fn validate_persisted_room_cursor(
+    session: &MatrixClientSession,
+    room_id: &str,
+    cursor: MatrixPersistedEventCursor,
+    anchor_event_id: &str,
+) -> Result<bool, MatrixSearchError> {
+    use matrix_sdk::linked_chunk::LinkedChunkId;
+    use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+
+    let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    let anchor_event_id =
+        matrix_sdk::ruma::EventId::parse(anchor_event_id).map_err(|_| MatrixSearchError::Query)?;
+    let linked_chunk_id = LinkedChunkId::Room(&room_id);
+    let state = session
+        .client()
+        .event_cache_store()
+        .lock()
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let guard = match state {
+        EventCacheStoreLockState::Clean(guard) | EventCacheStoreLockState::Dirty(guard) => guard,
+    };
+
+    let chunk_exists = guard
+        .load_all_chunks_metadata(linked_chunk_id)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?
+        .iter()
+        .any(|metadata| metadata.identifier == cursor.0);
+    if !chunk_exists {
+        return Ok(false);
+    }
+
+    let anchor_exists = guard
+        .find_event(&room_id, &anchor_event_id)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?
+        .is_some();
+    Ok(anchor_exists)
+}
+
 /// Index a room's events in the persistent ngram index now, awaiting the commit.
 ///
 /// The SDK's own indexing runs in a background subscriber task that consumes

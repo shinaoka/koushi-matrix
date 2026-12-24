@@ -77,7 +77,9 @@ use crate::command_policy::{SEARCH_UNAVAILABLE_MESSAGE, search_scope_to_state};
 
 use crate::executor;
 use crate::search_crawler::{HistoryCrawlCheckpoint, HistoryCrawlPageResult};
-use crate::store::search_progress::{SearchProgress, SearchProgressIdentity};
+use crate::store::search_progress::{
+    RoomCrawlResumeCheckpoint, SearchProgress, SearchProgressIdentity,
+};
 use koushi_protocol::command::{SearchCommand, SearchScope};
 use koushi_protocol::event::{CoreEvent, SearchEvent, SearchResultItem};
 use koushi_protocol::failure::{CoreFailure, SearchFailureKind};
@@ -1793,17 +1795,18 @@ impl SearchActor {
             if self.history_crawl_room_is_known(&room_id) {
                 continue;
             }
-            self.enqueue_history_crawl(
-                HistoryCrawlCheckpoint::new(
-                    room_id,
-                    settings.clone(),
-                    self.crawl_settings_generation,
-                    false,
-                ),
-                0,
-                CrawlEnqueueCause::Initial,
-            )
-            .await;
+            let checkpoint = self
+                .resumable_crawl_checkpoint(&room_id, &settings)
+                .unwrap_or_else(|| {
+                    HistoryCrawlCheckpoint::new(
+                        room_id,
+                        settings.clone(),
+                        self.crawl_settings_generation,
+                        false,
+                    )
+                });
+            self.enqueue_history_crawl(checkpoint, 0, CrawlEnqueueCause::Initial)
+                .await;
         }
         self.start_next_history_crawl_page();
     }
@@ -1851,10 +1854,19 @@ impl SearchActor {
         room_id: &str,
         settings: &SearchCrawlerSettings,
     ) -> Option<HistoryCrawlCheckpoint> {
+        self.catch_up_checkpoint_with_options(room_id, settings, false)
+    }
+
+    fn catch_up_checkpoint_with_options(
+        &self,
+        room_id: &str,
+        settings: &SearchCrawlerSettings,
+        ignore_document_store: bool,
+    ) -> Option<HistoryCrawlCheckpoint> {
         let completed = self.completed_rooms.get(room_id)?;
         let latest = self.latest_event_ids.get(room_id)?;
         if completed.latest_event_id.as_deref() == Some(latest.as_str())
-            || self.document_store.contains(latest)
+            || (!ignore_document_store && self.document_store.contains(latest))
             || self.queued_crawl_rooms.contains(room_id)
             || self
                 .active_crawl_checkpoint
@@ -1882,6 +1894,38 @@ impl SearchActor {
             ),
         };
         Some(checkpoint)
+    }
+
+    /// Build a resume checkpoint from durable progress when an unfinished
+    /// persisted-store crawl already committed earlier pages (#2688).
+    fn resumable_crawl_checkpoint(
+        &self,
+        room_id: &str,
+        settings: &SearchCrawlerSettings,
+    ) -> Option<HistoryCrawlCheckpoint> {
+        let identity = self.search_progress_identity.as_ref()?;
+        let room = self
+            .search_progress
+            .as_ref()?
+            .rooms_for(identity)
+            .get(room_id)?;
+        if room.backfill_complete || room.needs_reread {
+            return None;
+        }
+        let resume = room.resume_checkpoint.as_ref()?;
+        let cursor =
+            koushi_sdk::MatrixPersistedEventCursor::from_stable_id(&resume.persisted_cursor)?;
+        Some(HistoryCrawlCheckpoint::resume(
+            room_id.to_owned(),
+            settings.clone(),
+            self.crawl_settings_generation,
+            cursor,
+            resume.anchor_event_id.clone(),
+            resume.latest_event_id_at_start.clone(),
+            resume.crossed_store_gap,
+            room.processed,
+            room.indexed,
+        ))
     }
 
     fn history_crawl_room_is_known(&self, room_id: &str) -> bool {
@@ -1995,10 +2039,10 @@ impl SearchActor {
                 // consumes it, so a partial page keeps making progress and a
                 // stale completion never clears a newer obligation.
                 let owes_follow_up = self.pending_reread.contains(&checkpoint.room_id);
-                // The page's Tantivy commit is already acknowledged, so the
-                // record may advance. A crash between the commit and this write
-                // replays at most this page.
-                self.record_crawl_page_progress(&checkpoint, completed && !owes_follow_up)
+                // The batch's Tantivy commit is already acknowledged, so the
+                // durable record may advance. A crash between the commit and
+                // this write replays at most this batch.
+                self.record_crawl_page_progress(&checkpoint, completed, owes_follow_up)
                     .await;
                 self.queue_crawl_messages(messages);
                 let _ = self
@@ -2041,11 +2085,17 @@ impl SearchActor {
                         room_id: checkpoint.room_id.clone(),
                         indexed: checkpoint.indexed,
                     }));
-                    // An event that arrived while this crawl ran has no later
-                    // notification to trigger its catch-up; check now.
+                    // An event that arrived while this crawl ran (or while the
+                    // app was closed before a durable resume) has no later
+                    // notification to trigger its catch-up; check now. For a
+                    // resumed crawl, do not let `document_store.contains(latest)`
+                    // skip a possible limited-sync gap above the old start.
                     if self.available_crawl_rooms.contains(&checkpoint.room_id)
-                        && let Some(catch_up) =
-                            self.catch_up_checkpoint(&checkpoint.room_id, &checkpoint.settings)
+                        && let Some(catch_up) = self.catch_up_checkpoint_with_options(
+                            &checkpoint.room_id,
+                            &checkpoint.settings,
+                            checkpoint.resumed_from_durable,
+                        )
                     {
                         self.enqueue_history_crawl(catch_up, 0, CrawlEnqueueCause::CatchUp)
                             .await;
@@ -2148,8 +2198,9 @@ impl SearchActor {
         let mut newly_owed = false;
         if let Some(progress) = self.search_progress.as_mut() {
             let room = progress.room_mut(room_id);
-            newly_owed = !room.needs_reread;
+            newly_owed = !room.needs_reread || room.resume_checkpoint.is_some();
             room.needs_reread = true;
+            room.resume_checkpoint = None;
         }
         self.completed_rooms.remove(room_id);
         // The re-read rebuilds the room's rows as it goes, so the on-demand
@@ -2234,7 +2285,86 @@ impl SearchActor {
         self.search_progress_identity = None;
     }
 
-    /// Record what a committed crawl page means for the durable record.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_for_crawl_test(
+        session: Arc<MatrixClientSession>,
+        action_tx: mpsc::Sender<Vec<AppAction>>,
+        event_tx: broadcast::Sender<CoreEvent>,
+        msg_rx: mpsc::Receiver<SearchActorMessage>,
+        account_work: AccountWorkScheduler,
+        store: crate::store::StoreActor,
+        key_id: koushi_protocol::SessionKeyId,
+        index_instance: String,
+    ) -> Self {
+        let mut actor = Self::new(session, action_tx, event_tx, msg_rx, account_work);
+        actor.crawl_delay_elapsed = true;
+        actor.search_progress_writer = Some((store, key_id));
+        actor.search_progress_index_instance = index_instance;
+        actor
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn handle_rooms_available_for_test(
+        &mut self,
+        notification: CrawlerRoomsNotification,
+    ) {
+        // Test helper: enqueue rooms without spawning background crawl tasks so
+        // callers can drive individual crawl batches deterministically.
+        let CrawlerRoomsNotification {
+            room_ids,
+            latest_event_ids,
+            settings,
+        } = notification;
+        self.available_crawl_rooms = room_ids.iter().cloned().collect();
+        self.latest_event_ids = latest_event_ids;
+        self.set_crawler_settings(settings.clone());
+        let _ = self.retain_history_crawl_rooms().await;
+        if settings.speed == SearchCrawlerSpeed::Paused {
+            self.stop_all_history_crawls().await;
+            return;
+        }
+        for room_id in room_ids {
+            if let Some(checkpoint) = self.catch_up_checkpoint(&room_id, &settings) {
+                self.enqueue_history_crawl(checkpoint, 0, CrawlEnqueueCause::CatchUp)
+                    .await;
+                continue;
+            }
+            if self.history_crawl_room_is_known(&room_id) {
+                continue;
+            }
+            let checkpoint = self
+                .resumable_crawl_checkpoint(&room_id, &settings)
+                .unwrap_or_else(|| {
+                    HistoryCrawlCheckpoint::new(
+                        room_id,
+                        settings.clone(),
+                        self.crawl_settings_generation,
+                        false,
+                    )
+                });
+            self.enqueue_history_crawl(checkpoint, 0, CrawlEnqueueCause::Initial)
+                .await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pop_crawl_checkpoint_for_test(&mut self) -> Option<HistoryCrawlCheckpoint> {
+        let mut checkpoint = self.crawl_queue.pop_front()?;
+        if checkpoint.first_page {
+            checkpoint.latest_event_id_at_start =
+                self.latest_event_ids.get(&checkpoint.room_id).cloned();
+        }
+        self.queued_crawl_rooms.remove(&checkpoint.room_id);
+        Some(checkpoint)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn handle_crawl_result_for_test(&mut self, result: HistoryCrawlPageResult) {
+        self.handle_history_crawl_page_result(result).await;
+    }
+
+    /// Record what a committed crawl batch means for the durable record.
     ///
     /// Only automatic crawls are recorded: a manual probe may name a room
     /// outside the joined set, and it is pruned on the next notification anyway.
@@ -2242,6 +2372,7 @@ impl SearchActor {
         &mut self,
         checkpoint: &HistoryCrawlCheckpoint,
         completed: bool,
+        owes_follow_up: bool,
     ) {
         if checkpoint.manual || self.search_progress.is_none() {
             return;
@@ -2250,12 +2381,37 @@ impl SearchActor {
             let room = progress.room_mut(&checkpoint.room_id);
             room.processed = checkpoint.processed;
             room.indexed = checkpoint.indexed;
-            if completed {
+            if completed && !owes_follow_up {
                 room.backfill_complete = true;
                 room.latest_event_id = checkpoint.latest_event_id_at_start.clone();
                 // A completed crawl has just read the whole room, so a late
                 // decryption that reopened it is settled by this pass.
                 room.needs_reread = false;
+                room.resume_checkpoint = None;
+            } else if !completed && !owes_follow_up && checkpoint.catch_up_after.is_none() {
+                room.resume_checkpoint = if checkpoint.history_source
+                    == crate::search_crawler::CrawlHistorySource::Store
+                {
+                    match (
+                        checkpoint.persisted_cursor,
+                        checkpoint.persisted_cursor_anchor_event_id.as_ref(),
+                        checkpoint.latest_event_id_at_start.as_ref(),
+                    ) {
+                        (Some(cursor), Some(anchor), Some(latest_at_start)) => {
+                            Some(RoomCrawlResumeCheckpoint {
+                                persisted_cursor: cursor.as_stable_id(),
+                                anchor_event_id: anchor.clone(),
+                                latest_event_id_at_start: latest_at_start.clone(),
+                                crossed_store_gap: checkpoint.crossed_store_gap,
+                            })
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+            } else {
+                room.resume_checkpoint = None;
             }
         }
         self.persist_search_progress().await;
@@ -2310,6 +2466,14 @@ impl SearchActor {
                 )
             })
             .collect::<Vec<_>>();
+        let resumable_rooms = progress
+            .rooms_for(&identity)
+            .iter()
+            .filter(|(_, room)| {
+                !room.backfill_complete && !room.needs_reread && room.resume_checkpoint.is_some()
+            })
+            .map(|(room_id, _)| room_id.clone())
+            .collect::<Vec<_>>();
         for (room_id, completed) in settled {
             // A skipped room has no attachment rows in this session's body-free
             // document store; they are rebuilt from persisted store on demand.
@@ -2318,11 +2482,11 @@ impl SearchActor {
                 .or_insert(None);
             self.completed_rooms.insert(room_id, completed);
         }
-
-        // An unfinished backfill is not resumed: its position would be a
-        // persisted chunk cursor, and events that arrived while the app was
-        // closed sit above that cursor behind a gap the resumed walk never
-        // crosses. The room is crawled again from its newest event instead.
+        for room_id in resumable_rooms {
+            // A resumed crawl skips chunks committed in an earlier session, so
+            // any attachment rows in those chunks are rebuilt on demand.
+            self.files_rebuild_pending.entry(room_id).or_insert(None);
+        }
     }
 
     /// Write the durable record.

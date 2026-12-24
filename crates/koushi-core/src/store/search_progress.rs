@@ -9,12 +9,13 @@
 //! Only identifiers and counters are stored — room ids, event ids and counts,
 //! never message text.
 //!
-//! An *unfinished* backfill is deliberately not recorded. Its position would be a
-//! persisted chunk cursor, and resuming from one cannot be made sound: events
-//! that arrived while the app was closed sit above that cursor behind a gap the
-//! resumed walk never crosses, so the room could be marked complete with that gap
-//! unindexed. An interrupted room is therefore crawled again from its newest
-//! event, which is idempotent and bounded by one page per replay.
+//! An unfinished persisted-store backfill may also persist its last committed
+//! chunk cursor alongside the crawl's starting newest event id and an anchor
+//! event id (#2688). On resume, the cursor and anchor are validated against the
+//! store before continuing; when the resumed walk finishes, it certifies only
+//! up to that starting event id so any events that arrived while closed are
+//! covered by a bounded catch-up crawl. Only committed pages ever advance this
+//! checkpoint.
 
 use super::{CoreFailure, StoreActor};
 use koushi_protocol::SessionKeyId;
@@ -47,6 +48,29 @@ pub(crate) struct SearchProgressIdentity {
     pub include_filenames: bool,
 }
 
+/// Committed mid-crawl resume position for an unfinished persisted-store crawl
+/// (#2688).
+///
+/// Advances only after every page up to and including `persisted_cursor` has
+/// committed to the local Tantivy search index.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RoomCrawlResumeCheckpoint {
+    /// Stable persisted chunk id (`MatrixPersistedEventCursor::as_stable_id`)
+    /// of the oldest committed chunk. A resumed crawl begins at the chunk
+    /// immediately older than this one.
+    pub persisted_cursor: String,
+    /// Oldest event id observed in the chunk named by `persisted_cursor`,
+    /// validated against the store before resuming so a reset room restarts
+    /// from its newest event instead of claiming completion.
+    pub anchor_event_id: String,
+    /// Room's latest event id when this crawl started. Recorded as
+    /// `latest_event_id` on completion so any events that arrived while the
+    /// app was closed trigger a bounded catch-up crawl.
+    pub latest_event_id_at_start: String,
+    /// Whether the committed prefix crossed a store gap chunk.
+    pub crossed_store_gap: bool,
+}
+
 /// What is known about one room's crawl.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RoomCrawlProgress {
@@ -66,6 +90,10 @@ pub(crate) struct RoomCrawlProgress {
     /// chunks instead of being skipped. The flag is per room, so no per-event
     /// bookkeeping can grow with a session's decryption traffic.
     pub needs_reread: bool,
+    /// Committed resume checkpoint for an unfinished persisted-store crawl.
+    /// Cleared on completion, invalidation, or when a reread is owed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_checkpoint: Option<RoomCrawlResumeCheckpoint>,
 }
 
 impl RoomCrawlProgress {

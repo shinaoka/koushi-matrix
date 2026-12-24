@@ -844,16 +844,22 @@ Each account remains an in-process actor system in `koushi-core`:
   holding the shared slot; while it is queued or running, the next background
   batch is deferred, and a batch already running finishes and publishes. Same-room
   ordering stays with the SDK's per-room pagination lock.
-  First-time indexing favours low CPU use over finishing early (#2645). The
-  index merges its segments every few commits while a room is crawled and into
-  one segment when the crawl of its history completes, and an event that both
-  the crawler and the SDK's own indexer deliver is written once. After each
-  automatic page, all accounts together pause in proportion to the time that
-  page took, so the speed setting is a share of time: about a quarter for
-  `Standard`, a tenth for `Slow`, no pause for `Fast`. A slower speed lengthens
-  the pause and never shrinks the page, because each page costs a commit. A
-  pausing crawl holds no slot and does not delay other work. Manual crawls and
-  the indexing of live messages do not pause.
+  First-time indexing favours low CPU use over finishing early (#2645, #2688).
+  History is still fetched in bounded pages, while multiple pages of the same
+  room are grouped into one local index commit capped by event count, estimated
+  bytes, and elapsed time. The durable crawl checkpoint advances only through
+  committed batches, carrying the room's starting newest event id so an
+  interrupted persisted-store crawl resumes without re-indexing committed pages
+  and still catches up any events that arrived while closed. The index merges
+  its segments every few commits while a room is crawled and into one segment
+  when the crawl of its history completes, and an event that both the crawler
+  and the SDK's own indexer deliver is written once. After each automatic crawl
+  batch, all accounts together pause in proportion to the time that batch took,
+  so the speed setting is a share of time: about a quarter for `Standard`, a
+  tenth for `Slow`, no pause for `Fast`. A slower speed lengthens the pause and
+  never shrinks the page, because each commit carries fixed overhead. A pausing
+  crawl holds no slot and does not delay other work. Manual crawls and the
+  indexing of live messages do not pause.
 - `StoreActor` — credential store access, store/search keys, per-account
   paths, cleanup, debug/test secret injection policy. All account runtimes use
   the manager's shared credential-store handle. The credential backend

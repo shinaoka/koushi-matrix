@@ -221,6 +221,7 @@ pub use search::{
     cached_invalid_replacement_ids, cached_redacted_event_ids, index_room_events_now,
     merge_room_index, persisted_room_event_page, resolve_cached_message, search_message_candidates,
     search_message_candidates_blocking, search_message_candidates_scoped,
+    validate_persisted_room_cursor,
 };
 
 pub use sync::{
