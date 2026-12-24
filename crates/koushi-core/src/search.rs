@@ -2101,10 +2101,9 @@ impl SearchActor {
                     let next_checkpoint = checkpoint;
                     self.queued_crawl_rooms
                         .insert(next_checkpoint.room_id.clone());
-                    // #2614: a network crawl pins its room's resident
-                    // history until it ends, so it runs to completion before
-                    // other rooms instead of round-robin: one pinned room at a
-                    // time, not one per room with a partial network crawl.
+                    // #2614: give an ongoing pinned gap repair priority so
+                    // only one room retains pinned history. Store walks yield
+                    // to queued rooms between batches.
                     if next_checkpoint.network_pin.is_some() {
                         self.crawl_queue.push_front(next_checkpoint);
                     } else {

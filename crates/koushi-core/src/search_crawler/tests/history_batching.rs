@@ -2167,6 +2167,12 @@ async fn resumed_crawl_applies_redaction_created_inside_sync_gap_while_stopped()
         assert!(turn <= 10, "resumed gap-redaction crawl did not finish");
         let mut cp = actor2.pop_crawl_checkpoint_for_test().unwrap();
         cp.commit_limits.max_events = 100;
+        if turn == 2 {
+            // The gap repair reaches the deferred-resume boundary on its
+            // first persisted page, exactly at the elapsed limit.
+            cp.clock = Some(Arc::new(SteppingFakeClock::new(1_000)));
+            cp.commit_limits.max_elapsed = Duration::from_secs(1);
+        }
         let res =
             run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp).await;
         // Immediately after EVERY commit — before even advancing to the next
@@ -2187,6 +2193,15 @@ async fn resumed_crawl_applies_redaction_created_inside_sync_gap_while_stopped()
         else {
             panic!("resumed commit #{turn} should succeed");
         };
+        if turn == 2 {
+            assert_eq!(checkpoint.processed, 103, "no older page fits this turn");
+            assert_eq!(checkpoint.history_source, CrawlHistorySource::Store);
+            assert!(checkpoint.deferred_resume.is_none());
+            assert!(
+                checkpoint.network_pin.is_none(),
+                "store walks must yield the room queue"
+            );
+        }
         actor2
             .handle_crawl_result_for_test(HistoryCrawlPageResult::Success {
                 checkpoint: checkpoint.clone(),
@@ -3089,6 +3104,72 @@ async fn gap_repaired_by_the_timeline_first_still_crawls_the_resident_older_even
     );
 }
 
+#[tokio::test]
+async fn duplicate_sdk_delivery_after_receipt_eviction_replaces_without_duplicate_hits() {
+    let room_id = room_id!("!evicted-receipt:example.invalid");
+    let (server, client, session, index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 300, "evictionword").await;
+    let events = koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), None, 300)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(events.len(), 300);
+    let duplicate = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"))
+        .text_msg("* editedevictionword")
+        .edit(
+            event_id!("$hist-newest:example.invalid"),
+            matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation::text_plain("editedevictionword"),
+        )
+        .event_id(event_id!("$receipt-edit:example.invalid"))
+        .into_event();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(duplicate.raw().clone()),
+        )
+        .await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while count_search_hits(&session, room_id, "editedevictionword")
+            .await
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("SDK subscriber indexed the edit before evicting its receipt");
+    koushi_sdk::index_room_events_now(&session, room_id.as_str(), vec![duplicate.clone()])
+        .await
+        .unwrap();
+    // 299 distinct roots follow the target, beyond the SDK's 256 receipts.
+    koushi_sdk::index_room_events_now(
+        &session,
+        room_id.as_str(),
+        events.into_iter().skip(1).collect(),
+    )
+    .await
+    .unwrap();
+    let segments_before = segment_ids_on_disk(index_dir.path(), room_id);
+    koushi_sdk::index_room_events_now(&session, room_id.as_str(), vec![duplicate])
+        .await
+        .unwrap();
+    assert_ne!(
+        segment_ids_on_disk(index_dir.path(), room_id),
+        segments_before
+    );
+    assert_eq!(
+        count_search_hits(&session, room_id, "editedevictionword").await,
+        ["$hist-newest:example.invalid"]
+    );
+    assert!(
+        count_search_hits(&session, room_id, "newest")
+            .await
+            .is_empty()
+    );
+}
+
 fn delete_files_on_disk(index_dir: &Path, room_id: &matrix_sdk::ruma::RoomId) -> Vec<String> {
     std::fs::read_dir(index_dir.join(room_id.as_str()))
         .into_iter()
@@ -3103,6 +3184,15 @@ fn delete_files_on_disk(index_dir: &Path, room_id: &matrix_sdk::ruma::RoomId) ->
 /// committed prefix and writes no replacement for its edited documents.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cold_restart_after_the_network_handoff_does_not_rewrite_committed_edits() {
+    cold_restart_at_network_handoff(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_restart_between_index_commit_and_progress_save_replays_the_batch() {
+    cold_restart_at_network_handoff(false).await;
+}
+
+async fn cold_restart_at_network_handoff(save_progress: bool) {
     use crate::search::{CrawlerRoomsNotification, SearchActor};
     use crate::store::test_support::{file_store_actor, make_key_id};
 
@@ -3206,7 +3296,13 @@ async fn cold_restart_after_the_network_handoff_does_not_rewrite_committed_edits
     };
     assert_eq!(checkpoint.history_source, CrawlHistorySource::Network);
     assert_eq!(checkpoint.processed, 2);
-    actor.handle_crawl_result_for_test(result).await;
+    if save_progress {
+        actor.handle_crawl_result_for_test(result).await;
+    } else {
+        // Simulate interruption after the Tantivy acknowledgement but before
+        // the actor receives the result and saves its progress.
+        drop(result);
+    }
     drop(actor);
     drop(session);
     drop(client);
@@ -3217,20 +3313,27 @@ async fn cold_restart_after_the_network_handoff_does_not_rewrite_committed_edits
     assert_eq!(segments_before.len(), 1);
     // Applying the edit already deleted from the segment once.
     let deletes_before = delete_files_on_disk(index_dir.path(), room_id);
-    let loaded = store.load_search_progress(&key_id).unwrap().unwrap();
-    assert!(
+    let loaded = store.load_search_progress(&key_id).unwrap();
+    assert_eq!(
         loaded
-            .room(room_id.as_str())
-            .unwrap()
-            .resume_checkpoint
+            .as_ref()
+            .and_then(|progress| progress.room(room_id.as_str()))
+            .and_then(|room| room.resume_checkpoint.as_ref())
             .is_some(),
-        "the committed cursor must outlive the handoff to the network"
+        save_progress,
     );
-    // An end token keeps the room incomplete, so no completion merge hides what
-    // the resumed turns wrote.
+    // An empty page with a new token must keep the gap repair queued.
     server
         .mock_room_messages()
         .match_from("cold-prev")
+        .ok(RoomMessagesResponseTemplate::default().end_token("cold-advanced"))
+        .mock_once()
+        .mount()
+        .await;
+    // Keep the room incomplete so completion merge cannot hide rewrites.
+    server
+        .mock_room_messages()
+        .match_from("cold-advanced")
         .ok(RoomMessagesResponseTemplate::default()
             .events(vec![
                 f.text_msg("olderbody")
@@ -3251,13 +3354,19 @@ async fn cold_restart_after_the_network_handoff_does_not_rewrite_committed_edits
         AccountWorkScheduler::default(),
         (store.clone(), key_id.clone(), instance.clone()),
     );
-    actor.adopt_loaded_progress(loaded, instance.clone());
+    if let Some(loaded) = loaded {
+        actor.adopt_loaded_progress(loaded, instance.clone());
+    }
     actor.handle_rooms_available_for_test(notification()).await;
 
-    // First turn finds the gap right below the cursor; the second repairs it.
-    for _ in 0..2 {
+    // Find the gap (replaying the batch if not saved), advance the empty
+    // page's continuation, then fetch and index older history.
+    for turn in 0..3 {
         let checkpoint = actor.pop_crawl_checkpoint_for_test().unwrap();
-        assert!(checkpoint.resumed_from_durable);
+        assert_eq!(checkpoint.resumed_from_durable, save_progress);
+        if turn == 0 {
+            assert_eq!(checkpoint.processed, if save_progress { 2 } else { 0 });
+        }
         let result =
             run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint)
                 .await;
@@ -3268,6 +3377,13 @@ async fn cold_restart_after_the_network_handoff_does_not_rewrite_committed_edits
                 ..
             }
         ));
+        if turn == 1 {
+            let HistoryCrawlPageResult::Success { checkpoint, .. } = &result else {
+                unreachable!();
+            };
+            assert_eq!(checkpoint.processed, 2);
+            assert!(checkpoint.network_pin.is_some());
+        }
         actor.handle_crawl_result_for_test(result).await;
     }
 
@@ -3276,15 +3392,29 @@ async fn cold_restart_after_the_network_handoff_does_not_rewrite_committed_edits
         checkpoint.processed, 3,
         "only the older event is read after the restart"
     );
-    assert!(segment_ids_on_disk(index_dir.path(), room_id).is_superset(&segments_before));
+    let deletes_after = delete_files_on_disk(index_dir.path(), room_id);
+    if save_progress {
+        assert!(segment_ids_on_disk(index_dir.path(), room_id).is_superset(&segments_before));
+        assert_eq!(
+            deletes_after, deletes_before,
+            "the saved prefix is not replayed"
+        );
+    } else {
+        assert_ne!(
+            deletes_after, deletes_before,
+            "cold replay may replace a document"
+        );
+    }
     assert_eq!(
-        delete_files_on_disk(index_dir.path(), room_id),
-        deletes_before,
-        "no committed document may be replaced"
-    );
-    assert!(
-        !count_search_hits(&session, room_id, "editedversion")
+        count_search_hits(&session, room_id, "editedversion")
             .await
-            .is_empty()
+            .len(),
+        1
+    );
+    assert_eq!(
+        count_search_hits(&session, room_id, "olderbody")
+            .await
+            .len(),
+        1
     );
 }

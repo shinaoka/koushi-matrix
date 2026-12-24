@@ -164,9 +164,10 @@ pub(crate) struct HistoryCrawlCheckpoint {
     pub resumed_from_durable: bool,
     /// #2614: while the crawl fetches from the network, the room's resident
     /// history holds the back-pagination position between pages, so the
-    /// crawl pins it in the SDK. Released when the last copy of the
-    /// checkpoint is dropped: completion, failure, or abandonment.
+    /// crawl pins it in the SDK until it returns to walking the store.
     pub network_pin: Option<Arc<CrawlHistoryPin>>,
+    /// Last gap observed by the persisted walk; never saved durably.
+    gap_position: Option<koushi_sdk::MatrixPersistedGapPosition>,
     /// Bounds for grouping multiple bounded fetch pages into one index commit.
     pub commit_limits: HistoryCommitLimits,
     /// Optional injectable clock for deterministic elapsed-time cap tests.
@@ -235,6 +236,7 @@ impl HistoryCrawlCheckpoint {
             resume_cursor_needs_validation: false,
             resumed_from_durable: false,
             network_pin: None,
+            gap_position: None,
             commit_limits: HistoryCommitLimits::default(),
             clock: None,
         }
@@ -329,6 +331,7 @@ struct CrawlPage {
     /// Position in `events` at which the walk crossed a gap chunk, i.e. where
     /// the page stops being contiguous with what the crawl already consumed.
     gap_at: Option<usize>,
+    gap_position: Option<koushi_sdk::MatrixPersistedGapPosition>,
 }
 
 /// What one gap-repair back-pagination reported.
@@ -362,6 +365,9 @@ fn reset_invalidated_persisted_cursor(checkpoint: &mut HistoryCrawlCheckpoint) {
     checkpoint.pending_redactions.clear();
     checkpoint.resume_cursor_needs_validation = false;
     checkpoint.resumed_from_durable = false;
+    checkpoint.history_source = CrawlHistorySource::Store;
+    checkpoint.network_pin = None;
+    checkpoint.gap_position = None;
 }
 
 fn trace_crawler_page(
@@ -564,6 +570,7 @@ async fn run_history_crawl_page(
                             event_cursors: page.event_cursors,
                             next: page.next,
                             gap_at: page.gap_at,
+                            gap_position: page.gap_position,
                         })
                     }
                     koushi_sdk::MatrixPersistedEventPageOutcome::CursorInvalidated => {
@@ -679,6 +686,7 @@ async fn run_history_crawl_page(
             event_cursors: page_event_cursors,
             next,
             gap_at,
+            gap_position,
         } = page;
         let page_events = page_events_owned.as_slice();
         // Catch-up completes when a page holds the boundary and the range from
@@ -818,6 +826,7 @@ async fn run_history_crawl_page(
             // it, and the walk continues from there.
             advance_cursor(&mut checkpoint, page_events, &page_event_cursors);
             checkpoint.history_source = CrawlHistorySource::Network;
+            checkpoint.gap_position = gap_position;
         } else {
             checkpoint.persisted_cursor = next;
             checkpoint.persisted_cursor_anchor_event_id = next.and_then(|_| {
@@ -849,6 +858,7 @@ async fn run_history_crawl_page(
                 if pages_read < max_pages
                     && index_events.len() < max_events
                     && committed_bytes < max_bytes
+                    && clock.now().saturating_sub(batch_started) < limits.max_elapsed
                 {
                     continue;
                 }
@@ -870,12 +880,14 @@ async fn run_history_crawl_page(
         }
     }
 
-    // A repair that fetched nothing, or says it reached the start while the
-    // store still has the gap, moved the crawl nowhere. Fail rather than spin,
-    // and never treat it as completion.
+    // An empty response can still advance pagination. Only fail when there
+    // was no coverage or token progress (or the SDK cannot paginate further).
     if stopped_at_gap
         && checkpoint.processed == committed_checkpoint.processed
-        && gap_fetch.is_some_and(|fetch| fetch.empty || fetch.reached_start)
+        && gap_fetch.is_some_and(|fetch| {
+            fetch.reached_start
+                || (fetch.empty && checkpoint.gap_position == committed_checkpoint.gap_position)
+        })
     {
         trace_crawler_page(
             DiagnosticLevel::Warn,
@@ -939,6 +951,10 @@ async fn run_history_crawl_page(
         );
     }
 
+    if completed || checkpoint.history_source == CrawlHistorySource::Store {
+        checkpoint.network_pin = None;
+        checkpoint.gap_position = None;
+    }
     HistoryCrawlPageResult::Success {
         checkpoint,
         messages: index_messages,

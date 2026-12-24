@@ -636,6 +636,10 @@ impl MatrixPersistedEventCursor {
     }
 }
 
+/// Opaque pagination position of a persisted gap, comparable across reads.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MatrixPersistedGapPosition(String);
+
 /// One bounded page of a room's persisted events, newest first.
 pub struct MatrixPersistedEventPage {
     pub events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
@@ -652,6 +656,7 @@ pub struct MatrixPersistedEventPage {
     /// `events[gap_at..]` are contiguous amongst themselves but separated from
     /// the newer block by missing history. `None` when no gap was crossed.
     pub gap_at: Option<usize>,
+    pub gap_position: Option<MatrixPersistedGapPosition>,
 }
 
 /// Outcome of reading a persisted-store page after re-validating its cursor
@@ -694,6 +699,7 @@ async fn read_persisted_chunks_locked(
 
     let mut next = None;
     let mut gap_at = None;
+    let mut gap_position = None;
     while let Some(chunk) = current.take() {
         let RawChunk {
             content,
@@ -710,9 +716,10 @@ async fn read_persisted_chunks_locked(
                 events.extend(chunk_events.into_iter().rev());
                 event_cursors.extend(std::iter::repeat_n(chunk_cursor, count));
             }
-            ChunkContent::Gap(_) => {
+            ChunkContent::Gap(gap) => {
                 if gap_at.is_none() {
                     gap_at = Some(events.len());
+                    gap_position = Some(MatrixPersistedGapPosition(gap.token));
                 }
             }
         }
@@ -732,6 +739,7 @@ async fn read_persisted_chunks_locked(
         event_cursors,
         next,
         gap_at,
+        gap_position,
     })
 }
 
@@ -1059,6 +1067,7 @@ pub async fn persisted_room_event_page_validated(
                             event_cursors,
                             next,
                             gap_at: None,
+                            gap_position: None,
                         },
                     ));
                 }
