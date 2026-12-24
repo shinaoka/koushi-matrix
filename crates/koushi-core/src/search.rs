@@ -2398,36 +2398,30 @@ impl SearchActor {
                     anchor_event_id: deferred.anchor_event_id.clone(),
                     latest_event_id_at_start: deferred.original_latest_event_id_at_start.clone(),
                     store_tail_event_id: deferred.original_store_tail_event_id.clone(),
-                    crossed_store_gap: deferred.crossed_store_gap,
                     pending_redactions: checkpoint.pending_redactions.iter().cloned().collect(),
                 });
             } else if !completed && !owes_follow_up && checkpoint.catch_up_after.is_none() {
-                room.resume_checkpoint = if checkpoint.history_source
-                    == crate::search_crawler::CrawlHistorySource::Store
-                {
-                    match (
-                        checkpoint.persisted_cursor,
-                        checkpoint.persisted_cursor_anchor_event_id.as_ref(),
-                        checkpoint.latest_event_id_at_start.as_ref(),
-                    ) {
-                        (Some(cursor), Some(anchor), Some(latest_at_start)) => {
-                            Some(RoomCrawlResumeCheckpoint {
-                                persisted_cursor: cursor.as_stable_id(),
-                                anchor_event_id: anchor.clone(),
-                                latest_event_id_at_start: latest_at_start.clone(),
-                                store_tail_event_id: checkpoint.store_tail_event_id.clone(),
-                                crossed_store_gap: checkpoint.crossed_store_gap,
-                                pending_redactions: checkpoint
-                                    .pending_redactions
-                                    .iter()
-                                    .cloned()
-                                    .collect(),
-                            })
-                        }
-                        _ => None,
+                // Kept while a gap is being repaired: the committed cursor is
+                // still the crawl's position (#2688).
+                room.resume_checkpoint = match (
+                    checkpoint.persisted_cursor,
+                    checkpoint.persisted_cursor_anchor_event_id.as_ref(),
+                    checkpoint.latest_event_id_at_start.as_ref(),
+                ) {
+                    (Some(cursor), Some(anchor), Some(latest_at_start)) => {
+                        Some(RoomCrawlResumeCheckpoint {
+                            persisted_cursor: cursor.as_stable_id(),
+                            anchor_event_id: anchor.clone(),
+                            latest_event_id_at_start: latest_at_start.clone(),
+                            store_tail_event_id: checkpoint.store_tail_event_id.clone(),
+                            pending_redactions: checkpoint
+                                .pending_redactions
+                                .iter()
+                                .cloned()
+                                .collect(),
+                        })
                     }
-                } else {
-                    None
+                    _ => None,
                 };
             } else {
                 room.resume_checkpoint = None;

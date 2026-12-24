@@ -9,7 +9,7 @@
 //! Only identifiers and counters are stored — room ids, event ids and counts,
 //! never message text.
 //!
-//! An unfinished persisted-store backfill may also persist its last committed
+//! An unfinished backfill may also persist its last committed
 //! chunk cursor alongside the crawl's starting newest event id and an anchor
 //! event id (#2688). On resume, the cursor and anchor are validated against the
 //! store before continuing; when the resumed walk finishes, it certifies only
@@ -48,7 +48,7 @@ pub(crate) struct SearchProgressIdentity {
     pub include_filenames: bool,
 }
 
-/// Committed mid-crawl resume position for an unfinished persisted-store crawl
+/// Committed mid-crawl resume position for an unfinished crawl
 /// (#2688).
 ///
 /// Advances only after every page up to and including `persisted_cursor` has
@@ -72,8 +72,6 @@ pub(crate) struct RoomCrawlResumeCheckpoint {
     /// for older records).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_tail_event_id: Option<String>,
-    /// Whether the committed prefix crossed a store gap chunk.
-    pub crossed_store_gap: bool,
     /// Targets of redactions read in the committed prefix whose originals may
     /// still lie older than the cursor. Event ids only.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -99,7 +97,7 @@ pub(crate) struct RoomCrawlProgress {
     /// chunks instead of being skipped. The flag is per room, so no per-event
     /// bookkeeping can grow with a session's decryption traffic.
     pub needs_reread: bool,
-    /// Committed resume checkpoint for an unfinished persisted-store crawl.
+    /// Committed resume checkpoint for an unfinished crawl.
     /// Cleared on completion, invalidation, or when a reread is owed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_checkpoint: Option<RoomCrawlResumeCheckpoint>,

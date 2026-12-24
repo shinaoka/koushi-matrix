@@ -849,16 +849,19 @@ Each account remains an in-process actor system in `koushi-core`:
   room are grouped into one local index commit capped by event count, estimated
   bytes, and elapsed time. The durable crawl checkpoint advances only through
   committed batches, carrying the room's starting newest event id so an
-  interrupted persisted-store crawl resumes without re-indexing committed pages
-  and still catches up any events that arrived while closed. Two exceptions
-  apply. Network back-pagination still commits one page per batch. A crawl that
-  moves from the persisted store to the network clears its durable cursor, so
-  an interruption after that point starts the room again from its newest event.
+  interrupted crawl resumes without re-indexing committed pages and still
+  catches up any events that arrived while closed. A gap in the persisted
+  history is repaired by back-pagination, at most one request per batch, and the
+  crawl then reads the repaired range from the store: it advances and certifies
+  only over what it read there, and keeps its durable cursor across the repair.
+  The one replay case is a batch that committed but whose checkpoint was not
+  saved: after a restart that batch is delivered again, and the SDK's in-memory
+  receipts no longer cover it, so an edit in it can be rewritten.
   While the checkpoint cannot be written, no further automatic batch starts.
   The index merges
   its segments every few commits while a room is crawled and into one segment
-  when the crawl of its history completes, and an event that both the crawler
-  and the SDK's own indexer deliver is written once. After each automatic crawl
+  when the crawl of its history completes, and, within one process, an event that
+  both the crawler and the SDK's own indexer deliver is written once. After each automatic crawl
   batch, all accounts together pause in proportion to the time that batch took,
   so the speed setting is a share of time: about a quarter for `Standard`, a
   tenth for `Slow`, no pause for `Fast`. A slower speed lengthens the pause and

@@ -1396,7 +1396,6 @@ async fn stale_durable_resume_cursor_restarts_instead_of_dropping_history() {
         anchor_event_id: "$nonexistent-anchor:example.invalid".to_owned(),
         latest_event_id_at_start: "$hist-newest:example.invalid".to_owned(),
         store_tail_event_id: None,
-        crossed_store_gap: false,
         pending_redactions: Default::default(),
     };
     let cp = HistoryCrawlCheckpoint::resume(
