@@ -86,7 +86,7 @@ async fn copied_rows(history: usize) -> (usize, usize) {
             factory
                 .text_msg(format!("message {index}"))
                 .sender(author)
-                .event_id(&row_id(index))
+                .event_id(row_id(index))
                 .into_raw_sync(),
         );
     }
