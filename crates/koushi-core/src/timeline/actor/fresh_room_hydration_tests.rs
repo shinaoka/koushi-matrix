@@ -995,6 +995,28 @@ async fn selected_room_under_repair_fetches_only_after_empty_repair_settles_and_
             .expect("seed room B gaps");
     }
     let room = server.sync_joined_room(&client, room_b).await;
+    // Automatic repair works on loaded gaps only (#2701). A scroll-back whose
+    // request fails (no endpoint is mounted yet) leaves the interior gap loaded.
+    {
+        let (cache, _drop_handles) = client
+            .event_cache()
+            .expect("event cache")
+            .room(room_b)
+            .await
+            .expect("room event cache");
+        assert!(cache.pagination().run_backwards_once(1).await.is_err());
+    }
+    let messages_requests = || async {
+        server
+            .server()
+            .received_requests()
+            .await
+            .expect("wiremock request log")
+            .into_iter()
+            .filter(|request| request.url.path().ends_with("/messages"))
+            .count()
+    };
+    let requests_before_repair = messages_requests().await;
     // The in-flight repair joins boundaries with only hidden events (no
     // displayable row for the selected actor).
     server
@@ -1157,16 +1179,9 @@ async fn selected_room_under_repair_fetches_only_after_empty_repair_settles_and_
             }
         }) => parked.expect("selected actor parks on B's active repair"),
     }
-    let received_while_paused = server
-        .server()
-        .received_requests()
-        .await
-        .expect("wiremock request log")
-        .into_iter()
-        .filter(|request| request.url.path().ends_with("/messages"))
-        .count();
     assert_eq!(
-        received_while_paused, 0,
+        messages_requests().await,
+        requests_before_repair,
         "#2323: no /messages fetch may start while same-room repair is still held"
     );
 

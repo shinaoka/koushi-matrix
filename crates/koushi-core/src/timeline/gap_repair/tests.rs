@@ -45,22 +45,23 @@ use super::{
     GapBoundaryPresenceCounts, GapProjectionRelayed, GapRepairEvaluationDiagnosticSignature,
     GapRepairSelection, GapRepairViewportWakeDecision, GlobalCommitDecision, GlobalCommitFence,
     GlobalResponseCommit, LiveEdgeGapSelection, LiveEdgeSelectionDecision,
-    MAX_LIVE_EDGE_GAP_REPAIR_BATCHES, MAX_TIMELINE_GAP_REPAIR_BATCHES, MissingCommittedGapDecision,
-    PendingTimelineGapProjection, ProjectedGapCandidate, ProjectedGapRelation,
-    TestGapRepairCompletionPause, TimelineGapAttemptResetReason, TimelineGapObservableSettlement,
+    MAX_AUTOMATIC_OFFSCREEN_GAP_REPAIR_BATCHES, MAX_LIVE_EDGE_GAP_REPAIR_BATCHES,
+    MAX_TIMELINE_GAP_REPAIR_BATCHES, MissingCommittedGapDecision, PendingTimelineGapProjection,
+    ProjectedGapCandidate, ProjectedGapRelation, TestGapRepairCompletionPause,
+    TimelineGapAttemptResetReason, TimelineGapObservableSettlement,
     TimelineGapProjectionCompletion, TimelineGapProjectionCorrelation, TimelineGapRepairTracker,
-    TimelineGapRepairTrigger, UnlocatedGapAction, UnprojectedGapReason,
-    admit_and_record_timeline_gap_repair_attempt, evaluate_gap_repair_viewport_wake,
-    gap_projection_relay_is_current, gap_repair_continuation_trigger, gap_repair_work_kind,
-    gap_selection_diagnostic_decision, global_commit_gap_selection,
-    historical_causal_projection_operation, is_global_commit_inspection_target,
-    live_tail_completion_requires_snapshot, missing_committed_gap_decision,
-    post_diff_gap_inspection_trigger, projected_gap_id, projected_gap_identity_matches_descriptor,
-    projected_gap_insertion_index, record_timeline_gap_repair_result,
-    recover_obsolete_gap_settlement, rendered_live_edge_target, select_gap_repair_candidate,
-    select_projected_gap_candidate, select_projected_gap_id, should_record_gap_repair_evaluation,
-    summarize_gap_boundary_presence, timeline_gap_repair_budget, timeline_gap_repair_made_progress,
-    timeline_gap_repair_result_diagnostic, timeline_gap_repair_trigger_token, unlocated_gap_action,
+    TimelineGapRepairTrigger, UnprojectedGapReason, admit_and_record_timeline_gap_repair_attempt,
+    evaluate_gap_repair_viewport_wake, gap_projection_relay_is_current,
+    gap_repair_continuation_trigger, gap_repair_work_kind, gap_selection_diagnostic_decision,
+    global_commit_gap_selection, historical_causal_projection_operation,
+    is_global_commit_inspection_target, live_tail_completion_requires_snapshot,
+    missing_committed_gap_decision, post_diff_gap_inspection_trigger, projected_gap_id,
+    projected_gap_identity_matches_descriptor, projected_gap_insertion_index,
+    record_timeline_gap_repair_result, recover_obsolete_gap_settlement, rendered_live_edge_target,
+    select_gap_repair_candidate, select_projected_gap_candidate, select_projected_gap_id,
+    should_record_gap_repair_evaluation, summarize_gap_boundary_presence,
+    timeline_gap_repair_budget, timeline_gap_repair_made_progress,
+    timeline_gap_repair_result_diagnostic, timeline_gap_repair_trigger_token,
     wait_for_gap_repair_projection_with_timeout,
 };
 
@@ -469,27 +470,6 @@ fn foreground_unlocated_selection_is_distinguished_from_blocked_selection() {
         gap_selection_diagnostic_decision(GapRepairSelection::None, None, false, 4, 0,),
         "blocked"
     );
-}
-
-#[test]
-fn foreground_unlocated_gap_has_one_action_policy() {
-    assert_eq!(
-        unlocated_gap_action(true, TimelineGapRepairTrigger::Automatic, 2, 0),
-        UnlocatedGapAction::RepairNewest { ordinal: 1 }
-    );
-    assert_eq!(
-        unlocated_gap_action(true, TimelineGapRepairTrigger::LiveTailSnapshot, 4, 0),
-        UnlocatedGapAction::QueueAutomatic
-    );
-    for action in [
-        unlocated_gap_action(false, TimelineGapRepairTrigger::Automatic, 2, 0),
-        unlocated_gap_action(false, TimelineGapRepairTrigger::LiveTailSnapshot, 4, 0),
-        unlocated_gap_action(true, TimelineGapRepairTrigger::LiveTailSnapshot, 0, 0),
-        unlocated_gap_action(true, TimelineGapRepairTrigger::Automatic, 4, 1),
-        unlocated_gap_action(true, TimelineGapRepairTrigger::LiveTailSnapshot, 4, 1),
-    ] {
-        assert_eq!(action, UnlocatedGapAction::None);
-    }
 }
 
 #[test]
@@ -914,7 +894,7 @@ fn gap_repair_wake_is_retained_across_inspection_order() {
             AccountWorkKind::OffscreenGapRepair
         )
         .cached_chunk_limit,
-        1
+        0
     );
 }
 
@@ -974,37 +954,36 @@ fn repeated_gap_repair_evaluation_signature_is_deduplicated() {
 fn automatic_and_manual_repair_use_separate_cache_budgets() {
     // The event bound comes from the work policy; only the cache budget
     // varies by trigger.
-    for (trigger, work_kind) in [
+    for (trigger, work_kind, cached_chunk_limit) in [
         (
             TimelineGapRepairTrigger::Automatic,
             AccountWorkKind::OffscreenGapRepair,
+            0,
+        ),
+        (
+            TimelineGapRepairTrigger::LiveTailSnapshot,
+            AccountWorkKind::OffscreenGapRepair,
+            0,
         ),
         (
             TimelineGapRepairTrigger::LiveEdge,
             AccountWorkKind::OffscreenGapRepair,
+            1,
         ),
         (
             TimelineGapRepairTrigger::Manual,
             AccountWorkKind::VisibleGapRepair,
+            1,
         ),
     ] {
         assert_eq!(
             timeline_gap_repair_budget(trigger, work_kind),
             MatrixTimelineGapRepairBudget {
                 event_limit: work_kind.policy().batch_limit,
-                cached_chunk_limit: 1,
+                cached_chunk_limit,
             }
         );
     }
-    assert_eq!(
-        timeline_gap_repair_budget(
-            TimelineGapRepairTrigger::LiveTailSnapshot,
-            AccountWorkKind::OffscreenGapRepair
-        )
-        .cached_chunk_limit,
-        0,
-        "live-tail snapshots must not load cached chunks"
-    );
 }
 
 #[test]
@@ -1592,7 +1571,7 @@ fn historical_projection_serial_exhaustion_never_reuses_one() {
 }
 
 #[test]
-fn gap_repair_progress_budget_allows_cache_reveal_beyond_total_batch_count() {
+fn manual_repair_progress_budget_allows_cache_reveal_beyond_total_batch_count() {
     let mut tracker = TimelineGapRepairTracker::default();
     let id = projected_gap_id(7, 1);
     let demand_revision = 11;
@@ -1606,11 +1585,11 @@ fn gap_repair_progress_budget_allows_cache_reveal_beyond_total_batch_count() {
         assert_eq!(tracker.attempt_gap_id, Some(id));
         assert_eq!(tracker.attempt_demand_revision, Some(demand_revision));
         assert!(
-            tracker.can_start_batch(TimelineGapRepairTrigger::Automatic),
+            tracker.can_start_batch(TimelineGapRepairTrigger::Manual),
             "cache reveal batch {expected} must remain admissible"
         );
         assert_eq!(
-            tracker.record_batch(TimelineGapRepairTrigger::Automatic),
+            tracker.record_batch(TimelineGapRepairTrigger::Manual),
             Some(expected)
         );
         tracker.record_batch_outcome(&outcome);
@@ -1620,6 +1599,29 @@ fn gap_repair_progress_budget_allows_cache_reveal_beyond_total_batch_count() {
         tracker.batches_processed,
         MAX_TIMELINE_GAP_REPAIR_BATCHES + 1
     );
+}
+
+#[test]
+fn automatic_offscreen_allowance_is_renewed_only_by_demand() {
+    let mut tracker = TimelineGapRepairTracker::default();
+    let offscreen = AccountWorkKind::OffscreenGapRepair;
+    let visible = AccountWorkKind::VisibleGapRepair;
+    for revision in 0..u64::from(MAX_AUTOMATIC_OFFSCREEN_GAP_REPAIR_BATCHES) {
+        // Every page changes the topology and makes progress.
+        tracker.admit_gap_attempt(projected_gap_id(revision, 0), 0);
+        assert!(tracker.admits_automatic_batch(offscreen));
+        tracker.record_automatic_batch(offscreen);
+        tracker.record_batch_outcome(&MatrixTimelineGapRepairOutcome::Progress { events: 1 });
+    }
+    tracker.admit_gap_attempt(projected_gap_id(99, 0), 0);
+    assert!(!tracker.admits_automatic_batch(offscreen));
+    assert!(
+        tracker.admits_automatic_batch(visible),
+        "a gap the reader is looking at is not offscreen work"
+    );
+
+    tracker.begin_explicit_demand();
+    assert!(tracker.admits_automatic_batch(offscreen));
 }
 
 #[test]

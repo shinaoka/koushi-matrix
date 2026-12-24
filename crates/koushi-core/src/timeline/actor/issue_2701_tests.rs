@@ -426,8 +426,9 @@ async fn automatic_progress_is_bounded_for_one_offscreen_demand() {
             .mount()
             .await;
     }
-    // A limited sync leaves a loaded gap above twenty rows; the reader sits
-    // on the newest one.
+    // A limited sync leaves a gap above twenty rows, and one earlier
+    // scroll-back page leaves the next gap loaded. The reader sits on the
+    // newest row.
     let newest = OwnedEventId::try_from("$live-19:example.invalid").expect("event id");
     let mut sync = JoinedRoomBuilder::new(room_id)
         .set_timeline_limited()
@@ -438,16 +439,30 @@ async fn automatic_progress_is_bounded_for_one_offscreen_demand() {
         sync = sync.add_timeline_event(factory.text_msg("live").event_id(&id).into_raw_sync());
     }
     fixture.server.sync_room(&fixture.client, sync).await;
+    let (cache, _drop_handles) = fixture
+        .client
+        .event_cache()
+        .expect("event cache")
+        .room(room_id)
+        .await
+        .expect("room event cache");
+    cache
+        .pagination()
+        .run_backwards_once(3)
+        .await
+        .expect("one scroll-back page");
     fixture.select().await;
+    let opened = fixture.residency().await;
 
     let settled = fixture.observe_without_user_demand(&newest).await;
 
     eprintln!(
-        "#2701 endless gap: settled={settled:?} repairs={}",
+        "#2701 endless gap: opened={opened:?} settled={settled:?} repairs={}",
         fixture.repairs_started
     );
     assert_eq!(
-        settled.history_requests, 4,
+        settled.history_requests - opened.history_requests,
+        4,
         "progress must not renew the automatic allowance"
     );
 }
