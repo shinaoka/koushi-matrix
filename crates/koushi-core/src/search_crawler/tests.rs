@@ -411,6 +411,17 @@ fn session_for(client: &matrix_sdk::Client, server: &MatrixMockServer) -> Arc<Ma
     ))
 }
 
+/// [`session_for`] a client whose search index is in `index_dir`, as a real
+/// session knows it (#2688).
+fn indexed_session_for(
+    client: &matrix_sdk::Client,
+    server: &MatrixMockServer,
+    index_dir: &std::path::Path,
+) -> Arc<MatrixClientSession> {
+    let session = Arc::unwrap_or_clone(session_for(client, server));
+    Arc::new(session.with_search_index_directory_for_testing(index_dir))
+}
+
 fn upserted_ids(messages: &[SearchIndexMessage]) -> Vec<&str> {
     messages
         .iter()

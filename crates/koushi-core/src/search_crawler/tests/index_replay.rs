@@ -17,7 +17,7 @@ async fn catchup_of_a_live_indexed_message_reads_the_room_index_once_and_commits
         .build()
         .await;
     let room_id = room_id!("!catchup-replay:example.invalid");
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, directory.path());
     let events = EventFactory::new()
         .room(room_id)
         .sender(user_id!("@writer:example.invalid"));
@@ -129,7 +129,7 @@ async fn only_the_end_of_a_rooms_history_merges_its_index() {
         .build()
         .await;
     let room_id = room_id!("!segments:example.invalid");
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, directory.path());
     let events = EventFactory::new()
         .room(room_id)
         .sender(user_id!("@writer:example.invalid"));
@@ -184,4 +184,170 @@ async fn only_the_end_of_a_rooms_history_merges_its_index() {
         assert!(completed);
         assert_eq!(segments(), left);
     }
+}
+
+/// A client with a persistent index and one synced room of version 11.
+async fn indexed_v11_room(
+    room_id: &matrix_sdk::ruma::RoomId,
+    timeline: Vec<matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent>>,
+) -> (
+    MatrixMockServer,
+    matrix_sdk::Client,
+    Arc<MatrixClientSession>,
+    tempfile::TempDir,
+) {
+    let server = MatrixMockServer::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        directory.path().to_owned(),
+        "synthetic-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|b| b.search_index_store(store))
+        .build()
+        .await;
+    let session = indexed_session_for(&client, &server, directory.path());
+    let creator = user_id!("@writer:example.invalid");
+    let factory = EventFactory::new().room(room_id).sender(creator);
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            let mut room = JoinedRoomBuilder::new(room_id).add_state_event(
+                factory.create(creator.to_owned(), matrix_sdk::ruma::RoomVersionId::V11),
+            );
+            for event in timeline {
+                room = room.add_timeline_event(event);
+            }
+            builder.add_joined_room(room);
+        })
+        .await;
+    (server, client, session, directory)
+}
+
+/// A redaction handed to the crawler's writer before the SDK cache applied it.
+fn unapplied_redaction(
+    top_level: &str,
+    content: &str,
+) -> matrix_sdk::deserialized_responses::TimelineEvent {
+    let json = serde_json::json!({
+        "type": "m.room.redaction",
+        "event_id": "$redaction:example.invalid",
+        "sender": "@writer:example.invalid",
+        "origin_server_ts": 1000,
+        "redacts": top_level,
+        "content": { "redacts": content },
+    });
+    matrix_sdk::deserialized_responses::TimelineEvent::from_plaintext(
+        matrix_sdk::ruma::serde::Raw::from_json_string(json.to_string()).unwrap(),
+    )
+}
+
+async fn wait_for_hit(session: &MatrixClientSession, room_id: &matrix_sdk::ruma::RoomId, q: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while hit_count(session, room_id, q).await == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("SDK live indexing should commit the message");
+}
+
+async fn hit_count(
+    session: &MatrixClientSession,
+    room_id: &matrix_sdk::ruma::RoomId,
+    query: &str,
+) -> usize {
+    session
+        .client()
+        .get_room(room_id)
+        .unwrap()
+        .search_literal_page(query, 10, None)
+        .await
+        .unwrap()
+        .len()
+}
+
+/// #2688: the redaction target is read as the writer reads it for the room
+/// version, so a conflicting top-level `redacts` cannot drop the delete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v11_redaction_is_judged_on_its_content_target() {
+    let room_id = room_id!("!v11-redaction:example.invalid");
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let (_server, _client, session, _directory) = indexed_v11_room(
+        room_id,
+        vec![
+            factory
+                .text_msg("keptneedle")
+                .event_id(event_id!("$kept:example.invalid"))
+                .into(),
+            factory
+                .text_msg("doomedneedle")
+                .event_id(event_id!("$doomed:example.invalid"))
+                .into(),
+        ],
+    )
+    .await;
+    wait_for_hit(&session, room_id, "doomedneedle").await;
+
+    koushi_sdk::index_room_events_now(
+        &session,
+        room_id.as_str(),
+        vec![unapplied_redaction(
+            "$absent:example.invalid",
+            "$doomed:example.invalid",
+        )],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(hit_count(&session, room_id, "doomedneedle").await, 0);
+    assert_eq!(hit_count(&session, room_id, "keptneedle").await, 1);
+}
+
+/// #2688: a hit for the edit of a redacted root must not hide that the root is
+/// indexed when that edit is part of the same batch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redaction_of_a_root_is_kept_when_its_edit_shares_the_batch() {
+    let room_id = room_id!("!edit-redaction:example.invalid");
+    let root = event_id!("$root:example.invalid");
+    let edit = event_id!("$edit:example.invalid");
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let (_server, client, session, _directory) = indexed_v11_room(
+        room_id,
+        vec![
+            factory.text_msg("originalneedle").event_id(root).into(),
+            factory
+                .text_msg("* editedneedle")
+                .edit(
+                    root,
+                    matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation::text_plain(
+                        "editedneedle",
+                    ),
+                )
+                .event_id(edit)
+                .into(),
+        ],
+    )
+    .await;
+    wait_for_hit(&session, room_id, "editedneedle").await;
+    let (cache, _handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+    let edit = cache.find_event(edit).await.unwrap().unwrap();
+
+    koushi_sdk::index_room_events_now(
+        &session,
+        room_id.as_str(),
+        vec![edit, unapplied_redaction(root.as_str(), root.as_str())],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(hit_count(&session, room_id, "editedneedle").await, 0);
 }

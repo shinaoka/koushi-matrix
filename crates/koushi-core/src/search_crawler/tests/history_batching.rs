@@ -140,6 +140,122 @@ async fn replayed_history_after_receipt_eviction_commits_nothing() {
     );
 }
 
+/// #2688: a replacement known only through its root's bundle is written once,
+/// and neither receipt eviction nor a restart writes it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replayed_bundled_replacement_commits_nothing_after_eviction_and_restart() {
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
+
+    let room_id = room_id!("!bundle-replay:example.invalid");
+    // More roots than the SDK's 256 receipts.
+    let (server, client, session, index_dir, sdk_dir, cache_dir) =
+        setup_persisted_room(room_id, 600, "bundleword").await;
+    let root = event_id!("$bundle-root:example.invalid");
+    let edit = event_id!("$bundle-edit:example.invalid");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id).add_timeline_event(
+                    f.text_msg("originalneedle")
+                        .server_ts(50_u64)
+                        .event_id(root)
+                        .with_bundled_edit(
+                            f.text_msg("* currentneedle")
+                                .server_ts(100_u64)
+                                .event_id(edit)
+                                .edit(
+                                    root,
+                                    RoomMessageEventContentWithoutRelation::text_plain(
+                                        "currentneedle",
+                                    ),
+                                ),
+                        ),
+                ),
+            );
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while count_search_hits(&session, room_id, "currentneedle")
+            .await
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("SDK subscriber indexes the bundled replacement");
+    {
+        let (cache, _handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+        assert!(
+            cache.find_event(edit).await.unwrap().is_none(),
+            "the replacement must start out bundle-only"
+        );
+    }
+
+    assert!(crawl_counting_commits(&session, index_dir.path(), room_id).await > 0);
+    let committed = commit_record(index_dir.path(), room_id);
+    assert_eq!(
+        crawl_counting_commits(&session, index_dir.path(), room_id).await,
+        0,
+        "a replay after receipt eviction must not commit"
+    );
+    assert_eq!(commit_record(index_dir.path(), room_id), committed);
+
+    drop(session);
+    drop(client);
+    let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        index_dir.path().to_owned(),
+        "synthetic-batch-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder
+                .sqlite_store_with_cache_path(
+                    sdk_dir.path(),
+                    cache_dir.path(),
+                    Some("synthetic-sdk-key"),
+                )
+                .search_index_store(store)
+        })
+        .build()
+        .await;
+    let session = indexed_session_for(&client, &server, index_dir.path());
+
+    assert_eq!(
+        crawl_counting_commits(&session, index_dir.path(), room_id).await,
+        0,
+        "a cold replay must not commit"
+    );
+    assert_eq!(commit_record(index_dir.path(), room_id), committed);
+    assert_eq!(
+        count_search_hits(&session, room_id, "currentneedle")
+            .await
+            .len(),
+        1
+    );
+    assert!(
+        count_search_hits(&session, room_id, "originalneedle")
+            .await
+            .is_empty()
+    );
+    let resolved = client
+        .get_room(room_id)
+        .unwrap()
+        .resolve_cached_message(root)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.current_event_id, edit);
+}
+
 /// Deterministic injectable clock that advances by `step_ms` on every `now()`
 /// call after the initial timestamp.
 struct SteppingFakeClock {
@@ -266,7 +382,7 @@ async fn setup_persisted_room(
     // Wait deterministically for the SDK background search task to finish
     // committing the paginated setup events before clearing the index, so it
     // cannot commit behind the crawler's back during the test.
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     if total_events > 1 {
         tokio::time::timeout(Duration::from_secs(20), async {
             while count_search_hits(&session, room_id, "token00000")
@@ -577,7 +693,7 @@ async fn commit_count_and_two_mib_byte_caps_bound_committed_entries_not_scanned(
             .unwrap();
     }
 
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     let mut cp = HistoryCrawlCheckpoint::new(
         count_room.to_string(),
         SearchCrawlerSettings::default(),
@@ -805,7 +921,7 @@ async fn non_indexable_history_pages_skip_index_commit() {
         })
         .await;
 
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     let checkpoint = HistoryCrawlCheckpoint::new(
         room_id.to_string(),
         SearchCrawlerSettings::default(),
@@ -868,7 +984,7 @@ async fn duplicate_delivery_between_sdk_and_history_crawler_writes_once() {
         })
         .await;
 
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     tokio::time::timeout(Duration::from_secs(20), async {
         while count_search_hits(&session, room_id, "unique149")
             .await
@@ -1039,7 +1155,7 @@ async fn batched_history_preserves_ordered_edits_and_redactions_across_pages() {
             .unwrap()
             .reached_start
     );
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     tokio::time::timeout(Duration::from_secs(20), async {
         while count_search_hits(&session, room_id, "finalversion")
             .await
@@ -1927,7 +2043,7 @@ async fn resumed_crawl_applies_redactions_from_the_committed_prefix() {
             .unwrap();
     }
 
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     let data_dir = tempfile::tempdir().unwrap();
     let cred_dir = tempfile::tempdir().unwrap();
     let key_id = make_key_id();
@@ -2134,7 +2250,7 @@ async fn resumed_crawl_applies_redaction_created_inside_sync_gap_while_stopped()
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     tokio::time::timeout(Duration::from_secs(20), async {
         while count_search_hits(&session, room_id, "secretdeletedbody")
             .await
@@ -2431,7 +2547,7 @@ async fn batch_crawl_preserves_room_fairness_and_pause_resume() {
         let (_events, subscriber) = rc.subscribe().await.unwrap();
         drop(subscriber);
     }
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     for (room_id, needle) in [
         (room_a, "alpha message 0000"),
         (room_b, "bravo message 0000"),
@@ -2746,7 +2862,7 @@ async fn benchmark_history_commit_batching_single_room_and_multi_room() {
             })
             .await;
         seed_persisted_chunks(&client, &room_ids, events_per_room, true).await;
-        let session = session_for(&client, &server);
+        let session = indexed_session_for(&client, &server, index_dir.path());
 
         let limits = HistoryCommitLimits {
             max_events: commit_batch_events,
@@ -2966,7 +3082,7 @@ async fn benchmark_history_commit_batching_100k_single_room() {
             }
         }
 
-        let session = session_for(&client, &server);
+        let session = indexed_session_for(&client, &server, index_dir.path());
         let limits = HistoryCommitLimits {
             max_events: commit_batch_events,
             max_bytes: usize::MAX,
@@ -3113,7 +3229,7 @@ async fn gap_repaired_by_the_timeline_first_still_crawls_the_resident_older_even
             );
         })
         .await;
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     tokio::time::timeout(Duration::from_secs(20), async {
         while count_search_hits(&session, room_id, "residentnewbody")
             .await
@@ -3362,7 +3478,7 @@ async fn cold_restart_at_network_handoff(save_progress: bool) {
             );
         })
         .await;
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     tokio::time::timeout(Duration::from_secs(20), async {
         while count_search_hits(&session, room_id, "editedversion")
             .await
@@ -3420,7 +3536,7 @@ async fn cold_restart_at_network_handoff(save_progress: bool) {
     drop(client);
 
     let client = build_client().await;
-    let session = session_for(&client, &server);
+    let session = indexed_session_for(&client, &server, index_dir.path());
     let segments_before = segment_ids_on_disk(index_dir.path(), room_id);
     assert_eq!(segments_before.len(), 1);
     // Applying the edit already deleted from the segment once.
