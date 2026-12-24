@@ -274,8 +274,9 @@ Crate responsibilities:
   cross-process coordination, because those can be pointed at a store root another
   process already owns. The native client follows the same rule (#2692): only an
   official build on its default data folder passes `StoreRoot::Exclusive` to
-  `Accounts::start_in`, after it holds that folder's lock and has kept the Tauri
-  client out; `--data-dir` and file credentials stay shared.
+  `Accounts::start_in`, after it holds both that folder's lock and the Tauri
+  client's single-instance mark; `--data-dir`, file credentials, and the macOS
+  fallback where another user holds the shared socket stay shared.
 - `koushi-key` — platform-neutral credential-store port, key derivation (HKDF
   from the local unlock secret), and zeroizing secret wrappers. The OS keyring
   backend lives in Tauri.
