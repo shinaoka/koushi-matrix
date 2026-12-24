@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use koushi_gpui_bridge::accounts::StoreRoot;
+
 /// The Tauri client's folder (`DATA_DIR_NAME` in `src-tauri/src/lib.rs`).
 const TAURI: &str = "koushi-desktop";
 /// This client's folder in the system's place for application data.
@@ -45,6 +47,8 @@ impl Refusal {
 #[derive(Debug)]
 pub struct DataDir {
     pub path: PathBuf,
+    /// Whether the stores in it may be opened without cross-process locks.
+    pub root: StoreRoot,
     _lock: File,
 }
 
@@ -55,9 +59,23 @@ pub fn folder(asked: Option<PathBuf>) -> Option<PathBuf> {
 
 /// Claims `asked`, or this client's own folder when none was given.
 pub fn claim(asked: Option<PathBuf>) -> Result<DataDir, Refusal> {
+    let root = store_root(crate::OFFICIAL, asked.as_deref());
     let path = folder(asked).ok_or(Refusal::NoDefault)?;
     let base = dirs::data_local_dir();
-    claim_in(path, base.as_deref().filter(|_| !crate::OFFICIAL))
+    let mut claimed = claim_in(path, base.as_deref().filter(|_| !crate::OFFICIAL))?;
+    // Only now that the folder's lock is held.
+    claimed.root = root;
+    Ok(claimed)
+}
+
+/// Exclusive only for the packaged build on its default folder (#2692). A
+/// folder that was asked for is one that QA, tests or a user may share.
+fn store_root(official: bool, asked: Option<&Path>) -> StoreRoot {
+    if official && asked.is_none() {
+        StoreRoot::Exclusive
+    } else {
+        StoreRoot::Shared
+    }
 }
 
 /// `kept_out` holds the folder of the Tauri client, which is refused.
@@ -74,7 +92,11 @@ fn claim_in(path: PathBuf, kept_out: Option<&Path>) -> Result<DataDir, Refusal> 
     std::fs::create_dir_all(&path).map_err(|_| Refusal::Unusable)?;
     let lock = File::create(path.join(LOCK)).map_err(|_| Refusal::Unusable)?;
     match lock.try_lock() {
-        Ok(()) => Ok(DataDir { path, _lock: lock }),
+        Ok(()) => Ok(DataDir {
+            path,
+            root: StoreRoot::Shared,
+            _lock: lock,
+        }),
         Err(TryLockError::WouldBlock) => Err(Refusal::InUse),
         Err(TryLockError::Error(_)) => Err(Refusal::Unusable),
     }
@@ -156,6 +178,20 @@ mod tests {
         assert_eq!(own(false), "koushi-gpui");
         let folder = folder(None).unwrap();
         assert_eq!(folder, dirs::data_local_dir().unwrap().join("koushi-gpui"));
+    }
+
+    #[test]
+    fn only_the_official_build_on_its_default_folder_owns_the_stores() {
+        let asked = Path::new("asked");
+        assert_eq!(store_root(true, None), StoreRoot::Exclusive);
+        assert_eq!(store_root(true, Some(asked)), StoreRoot::Shared);
+        assert_eq!(store_root(false, None), StoreRoot::Shared);
+        assert_eq!(store_root(false, Some(asked)), StoreRoot::Shared);
+        let base = base("asked");
+        let claimed = claim(Some(base.join("own"))).unwrap();
+        assert_eq!(claimed.root, StoreRoot::Shared);
+        drop(claimed);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

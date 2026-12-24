@@ -87,6 +87,18 @@ pub(crate) struct Inner {
     paste_dir: PathBuf,
 }
 
+/// Who else may open the stores under the data folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreRoot {
+    /// Another process may: the SDK's cross-process store locks stay on.
+    Shared,
+    /// Only this process, for as long as it runs: the caller holds the lock on
+    /// the data folder and has kept the Tauri client out. The SDK's store locks
+    /// are switched off, so no lease is renewed while the client is idle
+    /// (#2692).
+    Exclusive,
+}
+
 /// Where the accounts' credentials are kept.
 pub enum Credentials {
     /// The system's store, such as the Keychain.
@@ -102,9 +114,16 @@ impl Credentials {
         !matches!(self, Self::System(_))
     }
 
-    fn open(self, data_dir: &Path) -> std::io::Result<StoreActor> {
+    fn open(self, data_dir: &Path, root: StoreRoot) -> std::io::Result<StoreActor> {
         Ok(match self {
-            Self::System(backend) => StoreActor::with_os_backend(data_dir, backend),
+            Self::System(backend) => {
+                let store = StoreActor::with_os_backend(data_dir, backend);
+                match root {
+                    StoreRoot::Shared => store,
+                    StoreRoot::Exclusive => store.with_exclusive_store_root(),
+                }
+            }
+            // Checks may reuse a folder, so `root` is not listened to.
             #[cfg(feature = "local-qa")]
             Self::Files => {
                 let dir = data_dir.join("credentials");
@@ -153,10 +172,19 @@ pub fn private_dir(path: &Path) -> std::io::Result<()> {
 }
 
 impl Accounts {
-    /// Opens the stores in `data_dir`. Saved accounts come back with
-    /// [`Self::restore`].
+    /// [`Self::start_in`] for a data folder that others may open too.
     pub fn start(
         data_dir: PathBuf,
+        credentials: Credentials,
+    ) -> std::io::Result<(Self, mpsc::UnboundedReceiver<AccountsMsg>)> {
+        Self::start_in(data_dir, StoreRoot::Shared, credentials)
+    }
+
+    /// Opens the stores in `data_dir`. Saved accounts come back with
+    /// [`Self::restore`].
+    pub fn start_in(
+        data_dir: PathBuf,
+        root: StoreRoot,
         credentials: Credentials,
     ) -> std::io::Result<(Self, mpsc::UnboundedReceiver<AccountsMsg>)> {
         let tokio = tokio::runtime::Builder::new_multi_thread()
@@ -165,7 +193,7 @@ impl Accounts {
             .thread_stack_size(8 * 1024 * 1024)
             .build()?;
         let local_only = credentials.is_local_only();
-        let store = credentials.open(&data_dir)?;
+        let store = credentials.open(&data_dir, root)?;
         let uses_system_credential_store = matches!(
             store.credential_store_backend(),
             CredentialStoreBackend::OsKeychain(_)
@@ -539,6 +567,41 @@ async fn picture(connection: &mut CoreConnection, state: &AppState, asked: &mut 
 #[cfg(all(test, feature = "local-qa"))]
 mod tests {
     use super::*;
+    use koushi_protocol::SessionKeyId;
+
+    /// Whether the SDK store configuration Core hands to a client of `store`
+    /// is the single-process one.
+    fn single_process(store: &StoreActor) -> bool {
+        let key = SessionKeyId {
+            homeserver: "https://example.invalid".into(),
+            user_id: "@synthetic:example.invalid".into(),
+            device_id: "SYNTHETIC".into(),
+        };
+        let config = store.account_store_config(&key).unwrap();
+        config.store_config.is_exclusive_store_root()
+    }
+
+    /// #2692.
+    #[test]
+    fn only_an_exclusive_system_store_is_single_process() {
+        let system =
+            || Credentials::System(Arc::new(koushi_key::InMemoryCredentialBackend::default()));
+        for (tag, credentials, root, single) in [
+            ("exclusive", system(), StoreRoot::Exclusive, true),
+            ("shared", system(), StoreRoot::Shared, false),
+            ("files", Credentials::Files, StoreRoot::Exclusive, false),
+            ("files-shared", Credentials::Files, StoreRoot::Shared, false),
+        ] {
+            let dir =
+                std::env::temp_dir().join(format!("koushi-gpui-root-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let store = credentials.open(&dir, root).unwrap();
+            assert_eq!(single_process(&store), single, "{tag}");
+            drop(store);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
 
     #[test]
     fn a_bridge_tells_the_system_credential_store_from_files() {
