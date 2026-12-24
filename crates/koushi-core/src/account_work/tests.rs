@@ -437,6 +437,147 @@ async fn a_pausing_crawl_delays_neither_manual_pages_nor_other_work() {
     assert!((30..31).contains(&waited.as_secs()), "waited {waited:?}");
 }
 
+#[tokio::test(start_paused = true)]
+async fn queued_manual_crawl_page_keeps_priority_and_order_during_crawl_pause() {
+    let scheduler = AccountWorkScheduler::default();
+    scheduler.set_search_crawler_speed(SearchCrawlerSpeed::Slow);
+    scheduler.set_selected_account(Some("alice"));
+    let alice = scheduler.for_account("alice");
+    let bob = scheduler.for_account("bob");
+
+    // Establish an active post-page crawl pause (~18s at Slow speed).
+    let automatic_page = alice.acquire_crawl_page(false).await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    drop(automatic_page);
+    let pause_started = Instant::now();
+
+    // Another account holds the shared slot so Alice's manual crawl page must queue.
+    let bob_repair = bob.acquire(AccountWorkKind::OffscreenGapRepair).await;
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+    let alice_manual = tokio::spawn({
+        let alice = alice.clone();
+        let entered_tx = entered_tx.clone();
+        async move {
+            let _permit = alice.acquire_crawl_page(true).await;
+            entered_tx.send("alice_manual").expect("receiver alive");
+        }
+    });
+    wait_for_waiting_count(&scheduler, 1).await;
+
+    // Release Bob's slot and immediately poll lower-priority Maintenance and
+    // an unselected account's manual crawl before Alice's spawned task runs.
+    // Neither may jump ahead of Alice's already-queued manual crawl page.
+    drop(bob_repair);
+
+    let mut maintenance = Box::pin(alice.acquire(AccountWorkKind::Maintenance));
+    tokio::select! {
+        biased;
+        _permit = &mut maintenance => {
+            panic!("lower-priority maintenance must not jump ahead of a queued manual crawl page");
+        }
+        () = std::future::ready(()) => {}
+    }
+
+    let mut bob_manual = Box::pin(bob.acquire_crawl_page(true));
+    tokio::select! {
+        biased;
+        _permit = &mut bob_manual => {
+            panic!("unselected-account manual crawl must not jump ahead of the selected account's queued manual crawl page");
+        }
+        () = std::future::ready(()) => {}
+    }
+
+    assert_eq!(
+        tokio::time::timeout(TEST_TIMEOUT, entered_rx.recv())
+            .await
+            .expect("Alice's manual crawl page must be admitted first")
+            .expect("sender alive"),
+        "alice_manual"
+    );
+    alice_manual.await.expect("Alice manual task finished");
+    assert!(
+        pause_started.elapsed() < Duration::from_millis(5),
+        "manual crawl page must not wait for the post-page crawl pause"
+    );
+
+    // Selected-account Maintenance outranks unselected-account SearchCrawl, and
+    // Bob's manual crawl page follows without waiting for the crawl pause.
+    let maintenance_permit = tokio::time::timeout(TEST_TIMEOUT, maintenance)
+        .await
+        .expect("selected-account maintenance must follow Alice's manual crawl");
+    drop(maintenance_permit);
+
+    let bob_permit = tokio::time::timeout(TEST_TIMEOUT, bob_manual)
+        .await
+        .expect("Bob's manual crawl page must follow without waiting for the crawl pause");
+    drop(bob_permit);
+    assert!(pause_started.elapsed() < Duration::from_millis(5));
+    assert!(scheduler.active_kinds().is_empty());
+    assert_eq!(scheduler.waiting_count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_manual_crawl_page_preempts_active_lower_ranked_work_during_crawl_pause() {
+    let scheduler = AccountWorkScheduler::default();
+    scheduler.set_search_crawler_speed(SearchCrawlerSpeed::Slow);
+    scheduler.set_selected_account(Some("alice"));
+    let alice = scheduler.for_account("alice");
+    let bob = scheduler.for_account("bob");
+
+    // Establish an active post-page crawl pause (~18s at Slow speed).
+    let automatic_page = alice.acquire_crawl_page(false).await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    drop(automatic_page);
+    let pause_started = Instant::now();
+
+    // Case 1: lower-priority Maintenance on the same account is active.
+    let maintenance = alice.acquire(AccountWorkKind::Maintenance).await;
+    let manual_crawl = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.acquire_crawl_page(true).await }
+    });
+    wait_for_waiting_count(&scheduler, 1).await;
+
+    tokio::time::timeout(TEST_TIMEOUT, maintenance.cancelled())
+        .await
+        .expect("queued manual crawl page must preempt active maintenance during pause");
+
+    drop(maintenance);
+    let permit = tokio::time::timeout(TEST_TIMEOUT, manual_crawl)
+        .await
+        .expect("manual crawl page must be admitted immediately once maintenance yields")
+        .expect("manual crawl task finished");
+    drop(permit);
+    assert!(
+        pause_started.elapsed() < Duration::from_millis(5),
+        "manual crawl page must not wait for the post-page crawl pause"
+    );
+
+    // Case 2: an unselected account's crawl holds the slot while the pause is still active.
+    let bob_crawl = bob.acquire_crawl_page(true).await;
+    let alice_manual = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.acquire_crawl_page(true).await }
+    });
+    wait_for_waiting_count(&scheduler, 1).await;
+
+    tokio::time::timeout(TEST_TIMEOUT, bob_crawl.cancelled())
+        .await
+        .expect(
+            "selected account's queued manual crawl must preempt unselected crawl during pause",
+        );
+
+    drop(bob_crawl);
+    let permit = tokio::time::timeout(TEST_TIMEOUT, alice_manual)
+        .await
+        .expect("selected account's manual crawl must be admitted once Bob yields")
+        .expect("Alice manual crawl task finished");
+    drop(permit);
+    assert!(pause_started.elapsed() < Duration::from_millis(5));
+    assert!(scheduler.active_kinds().is_empty());
+    assert_eq!(scheduler.waiting_count(), 0);
+}
+
 #[tokio::test]
 async fn paused_speed_blocks_search_and_media_until_resumed() {
     for kind in [AccountWorkKind::SearchCrawl, AccountWorkKind::MediaPrefetch] {
