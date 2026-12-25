@@ -14,11 +14,13 @@ use std::sync::{
 use futures::channel::mpsc;
 use gpui_kit::{
     AppContext as _, Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, TestAppContext,
-    VisualTestContext, WindowBounds, WindowOptions,
+    VisualTestContext, Window, WindowBounds, WindowOptions,
     component::{Root, WindowExt as _},
     point, px, size,
-    test::TestWindowExt as _,
+    test::{ElementSnapshot, TestWindowExt as _},
 };
+#[cfg(target_os = "linux")]
+use gpui_kit::{Decorations, Tiling};
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
     accounts::{
@@ -269,10 +271,200 @@ fn assert_within_range(id: &str, bounds: Bounds<Pixels>, min_x: f32, max_x: f32)
     );
 }
 
+fn assert_contained_in(
+    id: &str,
+    bounds: Bounds<Pixels>,
+    container_id: &str,
+    container: Bounds<Pixels>,
+    label: &str,
+) {
+    assert!(
+        bounds.size.width > px(0.) && bounds.size.height > px(0.),
+        "{label}: {id} has zero size: {bounds:?}"
+    );
+    assert!(
+        bounds.left() >= container.left() - px(0.5)
+            && bounds.right() <= container.right() + px(0.5)
+            && bounds.top() >= container.top() - px(0.5)
+            && bounds.bottom() <= container.bottom() + px(0.5),
+        "{label}: {id} ({bounds:?}) extends outside {container_id} ({container:?})"
+    );
+}
+
 fn assert_disjoint_x(left_id: &str, left: Bounds<Pixels>, right_id: &str, right: Bounds<Pixels>) {
     assert!(
         left.right() <= right.left() + px(0.5),
         "{left_id} ({left:?}) overlaps {right_id} ({right:?})"
+    );
+}
+
+fn assert_disjoint_from_window_control(
+    id: &str,
+    bounds: Bounds<Pixels>,
+    control_id: &str,
+    control: Bounds<Pixels>,
+    label: &str,
+) {
+    assert!(
+        bounds.right() <= control.left() + px(0.5) || control.right() <= bounds.left() + px(0.5),
+        "{label}: {id} ({bounds:?}) overlaps window control {control_id} ({control:?})"
+    );
+}
+
+const WINDOW_BUTTON_IDS: [&str; 4] = ["minimize", "maximize", "restore", "close"];
+
+fn rendered_window_buttons(window: &Window) -> Vec<(&'static str, Bounds<Pixels>)> {
+    WINDOW_BUTTON_IDS
+        .into_iter()
+        .filter_map(|id| {
+            let snap = window.try_find(id)?;
+            let bounds = snap.bounds();
+            (bounds.size.width > px(0.) && bounds.size.height > px(0.)).then(|| {
+                assert!(
+                    snap.visible(),
+                    "window control {id} is not visible: {bounds:?}"
+                );
+                (id, bounds)
+            })
+        })
+        .collect()
+}
+
+struct TitleBarEnvelope {
+    title_bar: Bounds<Pixels>,
+    title_row: Bounds<Pixels>,
+    usable_left: f32,
+    usable_right: f32,
+    window_buttons: Vec<(&'static str, Bounds<Pixels>)>,
+}
+
+fn title_bar_envelope(
+    window: &Window,
+    width: f32,
+    leading_inset: f32,
+    label: &str,
+) -> TitleBarEnvelope {
+    let title_bar_snap = window.find("title-bar");
+    let title_bar = title_bar_snap.bounds();
+    assert!(
+        title_bar_snap.visible(),
+        "{label}: title-bar is not visible at width {width}"
+    );
+    assert_within_range("title-bar", title_bar, 0., width);
+
+    let title_row_snap = window.find("title-bar-row");
+    let title_row = title_row_snap.bounds();
+    assert!(
+        title_row_snap.visible(),
+        "{label}: title-bar-row is not visible at width {width}"
+    );
+    assert_contained_in("title-bar-row", title_row, "title-bar", title_bar, label);
+
+    let mut usable_left = leading_inset.max(f32::from(title_row.left()));
+    let mut usable_right = width.min(f32::from(title_row.right()));
+
+    if let Some(start) = window.try_find("window-controls-start")
+        && start.bounds().size.width > px(0.)
+    {
+        assert!(
+            start.visible(),
+            "{label}: window-controls-start is not visible at width {width}"
+        );
+        assert_contained_in(
+            "window-controls-start",
+            start.bounds(),
+            "title-bar",
+            title_bar,
+            label,
+        );
+        assert_disjoint_x(
+            "window-controls-start",
+            start.bounds(),
+            "title-bar-row",
+            title_row,
+        );
+        usable_left = usable_left.max(f32::from(start.bounds().right()));
+    }
+
+    if let Some(end) = window.try_find("window-controls")
+        && end.bounds().size.width > px(0.)
+    {
+        assert!(
+            end.visible(),
+            "{label}: window-controls is not visible at width {width}"
+        );
+        assert_contained_in(
+            "window-controls",
+            end.bounds(),
+            "title-bar",
+            title_bar,
+            label,
+        );
+        assert_disjoint_x("title-bar-row", title_row, "window-controls", end.bounds());
+        usable_right = usable_right.min(f32::from(end.bounds().left()));
+    }
+
+    let window_buttons = rendered_window_buttons(window);
+    for (btn_id, btn_bounds) in &window_buttons {
+        assert_contained_in(btn_id, *btn_bounds, "title-bar", title_bar, label);
+        assert_disjoint_from_window_control("title-bar-row", title_row, btn_id, *btn_bounds, label);
+        if btn_bounds.right() <= title_row.left() + px(0.5) {
+            usable_left = usable_left.max(f32::from(btn_bounds.right()));
+        } else if btn_bounds.left() >= title_row.right() - px(0.5) {
+            usable_right = usable_right.min(f32::from(btn_bounds.left()));
+        }
+    }
+
+    assert!(
+        usable_right > usable_left,
+        "{label}: empty usable title-bar range [{usable_left}, {usable_right}] at width {width}"
+    );
+
+    TitleBarEnvelope {
+        title_bar,
+        title_row,
+        usable_left,
+        usable_right,
+        window_buttons,
+    }
+}
+
+fn assert_control_fits_in_envelope(
+    id: &str,
+    snap: &ElementSnapshot,
+    envelope: &TitleBarEnvelope,
+    width: f32,
+    label: &str,
+) {
+    assert!(
+        snap.visible(),
+        "{label}: {id} is not visible at width {width}"
+    );
+    assert_within_range(id, snap.bounds(), envelope.usable_left, envelope.usable_right);
+    assert_contained_in(
+        id,
+        snap.bounds(),
+        "title-bar-row",
+        envelope.title_row,
+        label,
+    );
+    assert_contained_in(id, snap.bounds(), "title-bar", envelope.title_bar, label);
+    for (btn_id, btn_bounds) in &envelope.window_buttons {
+        assert_disjoint_from_window_control(id, snap.bounds(), btn_id, *btn_bounds, label);
+    }
+}
+
+fn assert_scope_menu_in_bounds(window: &Window, width: f32, height: f32, label: &str) {
+    let menu = window.find("popup-menu");
+    assert!(
+        menu.visible(),
+        "{label}: scope menu not visible at width {width}"
+    );
+    assert_within_range("popup-menu", menu.bounds(), 0., width);
+    assert!(
+        menu.bounds().top() >= px(0.) && menu.bounds().bottom() <= px(height + 0.5),
+        "{label}: popup-menu overflows vertically at {width}x{height}: {:?}",
+        menu.bounds()
     );
 }
 
@@ -283,6 +475,7 @@ fn assert_all_title_bar_controls_fit(
     label: &str,
 ) {
     cx.update(|window, _| {
+        let envelope = title_bar_envelope(window, width, leading_inset, label);
         let strip = window.find("account-tabs");
         let add = window.find("add-account");
         let search = window.find("title-search");
@@ -298,11 +491,7 @@ fn assert_all_title_bar_controls_fit(
             ("title-settings", &settings),
             ("title-diagnostics", &diagnostics),
         ] {
-            assert!(
-                snap.visible(),
-                "{label}: {id} is not visible at width {width}"
-            );
-            assert_within_range(id, snap.bounds(), leading_inset, width);
+            assert_control_fits_in_envelope(id, snap, &envelope, width, label);
         }
 
         // Accessible names must remain present even in compact modes.
@@ -348,6 +537,36 @@ fn assert_all_title_bar_controls_fit(
         assert_disjoint_x(
             "title-settings",
             settings.bounds(),
+            "title-diagnostics",
+            diagnostics.bounds(),
+        );
+    });
+}
+
+fn assert_signed_out_title_bar_controls_fit(
+    cx: &mut VisualTestContext,
+    width: f32,
+    leading_inset: f32,
+    label: &str,
+) {
+    cx.update(|window, _| {
+        let envelope = title_bar_envelope(window, width, leading_inset, label);
+        let strip = window.find("account-tabs");
+        let add = window.find("add-account");
+        let diagnostics = window.find("title-diagnostics");
+
+        for (id, snap) in [
+            ("account-tabs", &strip),
+            ("add-account", &add),
+            ("title-diagnostics", &diagnostics),
+        ] {
+            assert_control_fits_in_envelope(id, snap, &envelope, width, label);
+        }
+
+        assert_disjoint_x("account-tabs", strip.bounds(), "add-account", add.bounds());
+        assert_disjoint_x(
+            "add-account",
+            add.bounds(),
             "title-diagnostics",
             diagnostics.bounds(),
         );
@@ -479,7 +698,171 @@ fn title_bar_fits_with_default_platform_chrome_across_widths(cx: &mut TestAppCon
         cx.simulate_resize(size(px(width), px(420.)));
         draw(&mut cx);
         assert_all_title_bar_controls_fit(&mut cx, width, min_x, "ja-3-tabs-default-chrome");
+        #[cfg(target_os = "windows")]
+        cx.update(|window, _| {
+            let buttons = rendered_window_buttons(window);
+            for expected in ["minimize", "maximize", "close"] {
+                assert!(
+                    buttons.iter().any(|(id, _)| *id == expected),
+                    "expected Windows title bar button {expected} at width {width}"
+                );
+            }
+        });
     }
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn title_bar_fits_and_clears_rendered_linux_csd_window_buttons(cx: &mut TestAppContext) {
+    let (case, mut cx) = TitleBarCase::open(cx, 640., 420., None);
+    case.set_tabs(three_ja_tabs(), "tab-1", &mut cx);
+    case.set_state(
+        true,
+        "ja",
+        "とても長いルーム名とプロジェクト定例会議チャンネル",
+        &mut cx,
+    );
+
+    // Enable Linux client-side decorations so TitleBar renders minimize/maximize/close.
+    let window_handle = cx.update(|window, _| window.window_handle());
+    cx.simulate_window_decorations_change(
+        window_handle,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
+    draw(&mut cx);
+
+    let assert_csd_buttons_clear = |cx: &mut VisualTestContext, width: f32, label: &str| {
+        cx.update(|window, _| {
+            let controls = window.find("window-controls");
+            assert!(
+                controls.visible() && controls.bounds().size.width >= px(100.),
+                "{label}: expected rendered Linux CSD window-controls at width {width}, got {:?}",
+                controls.bounds()
+            );
+            assert!(
+                controls.bounds().left() < px(width),
+                "{label}: window-controls not inside window at width {width}: {:?}",
+                controls.bounds()
+            );
+            let buttons = rendered_window_buttons(window);
+            for expected in ["minimize", "maximize", "close"] {
+                let (_, btn_bounds) = buttons
+                    .iter()
+                    .find(|(id, _)| *id == expected)
+                    .unwrap_or_else(|| {
+                        panic!("{label}: missing rendered Linux CSD button {expected} at {width}")
+                    });
+                assert_contained_in(
+                    expected,
+                    *btn_bounds,
+                    "window-controls",
+                    controls.bounds(),
+                    label,
+                );
+            }
+            let diagnostics = window.find("title-diagnostics").bounds();
+            assert!(
+                diagnostics.right() <= controls.bounds().left() + px(0.5),
+                "{label}: title-diagnostics ({diagnostics:?}) encroaches on window-controls ({:?})",
+                controls.bounds()
+            );
+        });
+    };
+
+    for width in [640., 800., 940., 1280., 640.] {
+        cx.simulate_resize(size(px(width), px(420.)));
+        draw(&mut cx);
+        assert_all_title_bar_controls_fit(&mut cx, width, 12., "linux-csd-ja-3-tabs");
+        assert_csd_buttons_clear(&mut cx, width, "linux-csd-ja-3-tabs");
+    }
+
+    case.set_tabs(five_en_tabs(), "tab-1", &mut cx);
+    case.set_state(
+        true,
+        "en",
+        "Quarterly Engineering Architecture Planning And Review Discussion Channel",
+        &mut cx,
+    );
+    for width in [640., 800., 940., 1280., 640.] {
+        cx.simulate_resize(size(px(width), px(420.)));
+        draw(&mut cx);
+        assert_all_title_bar_controls_fit(&mut cx, width, 12., "linux-csd-en-5-tabs");
+        assert_csd_buttons_clear(&mut cx, width, "linux-csd-en-5-tabs");
+    }
+
+    // Tightest Linux CSD combination: 640px, 1.5x zoom, five long tabs, and rendered window buttons.
+    cx.update(|_, cx| {
+        for _ in 0..3 {
+            settings::zoom_in(cx);
+        }
+    });
+    draw(&mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, 640., 12., "linux-csd-en-5-tabs-640-zoom-1.5x");
+    assert_csd_buttons_clear(&mut cx, 640., "linux-csd-en-5-tabs-640-zoom-1.5x");
+
+    // Rightmost title tool (next to minimize) stays clickable and scope menu fits inside window.
+    cx.update(|window, cx| window.click("title-diagnostics", cx));
+    draw(&mut cx);
+    cx.update(|window, cx| {
+        assert!(
+            window.try_find("diagnostics-output").is_some(),
+            "clicking title-diagnostics under Linux CSD did not open Diagnostics dialog"
+        );
+        window.close_all_dialogs(cx);
+    });
+    draw(&mut cx);
+
+    cx.update(|window, cx| window.click("title-scope", cx));
+    draw(&mut cx);
+    cx.update(|window, cx| {
+        assert_scope_menu_in_bounds(window, 640., 420., "linux-csd-en-5-tabs-640-zoom-1.5x");
+        window.press("escape", cx);
+    });
+    draw(&mut cx);
+
+    // Tiled Linux CSD (zero shadow/border inset) also fits and keeps window buttons inside title-bar.
+    cx.simulate_window_decorations_change(
+        window_handle,
+        Decorations::Client {
+            tiling: Tiling {
+                top: true,
+                left: true,
+                bottom: true,
+                right: true,
+            },
+        },
+    );
+    draw(&mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, 640., 12., "linux-csd-tiled-en-5-tabs-640-zoom-1.5x");
+    assert_csd_buttons_clear(&mut cx, 640., "linux-csd-tiled-en-5-tabs-640-zoom-1.5x");
+
+    // Signed-out state at 640px under Linux CSD also stays inside the title row and clears buttons.
+    cx.simulate_window_decorations_change(
+        window_handle,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
+    case.set_state(false, "en", "", &mut cx);
+    assert_signed_out_title_bar_controls_fit(&mut cx, 640., 12., "linux-csd-signed-out-640");
+    assert_csd_buttons_clear(&mut cx, 640., "linux-csd-signed-out-640");
+}
+
+#[test]
+#[should_panic(expected = "overlaps window control minimize")]
+fn title_tool_overlapping_window_button_inside_window_fails_check() {
+    let diagnostics = Bounds::new(point(px(518.), px(6.)), size(px(28.), px(32.)));
+    let minimize = Bounds::new(point(px(538.), px(0.)), size(px(34.), px(44.)));
+    assert_within_range("title-diagnostics", diagnostics, 12., 640.);
+    assert_disjoint_from_window_control(
+        "title-diagnostics",
+        diagnostics,
+        "minimize",
+        minimize,
+        "linux-csd-overlap-guard",
+    );
 }
 
 #[gpui::test]
@@ -622,25 +1005,7 @@ fn narrow_title_bar_actions_work_with_pointer_and_keyboard(cx: &mut TestAppConte
 
     // 3. Signed-out state at 640px still keeps diagnostics and add-account in bounds.
     case.set_state(false, "ja", "", &mut cx);
-    cx.update(|window, _| {
-        let add = window.find("add-account");
-        let diag = window.find("title-diagnostics");
-        assert!(add.visible());
-        assert!(diag.visible());
-        assert_within_range("add-account", add.bounds(), MACOS_LEADING_INSET, 640.);
-        assert_within_range(
-            "title-diagnostics",
-            diag.bounds(),
-            MACOS_LEADING_INSET,
-            640.,
-        );
-        assert_disjoint_x(
-            "add-account",
-            add.bounds(),
-            "title-diagnostics",
-            diag.bounds(),
-        );
-    });
+    assert_signed_out_title_bar_controls_fit(&mut cx, 640., MACOS_LEADING_INSET, "ja-signed-out");
 }
 
 #[gpui::test]
@@ -656,21 +1021,103 @@ fn signed_in_compact_icon_search_mode_retains_operable_controls_and_names(cx: &m
     });
     draw(&mut cx);
 
-    assert_all_title_bar_controls_fit(&mut cx, 640., MACOS_LEADING_INSET, "ja-640-zoom-1.5x");
-    cx.update(|window, _| {
-        let search = window.find("title-search");
-        assert!(
-            search.bounds().size.width < px(44.),
-            "expected compact icon-only title-search at 640px 1.5x zoom, got {:?}",
-            search.bounds()
-        );
-    });
-    cx.update(|window, cx| window.click("title-search", cx));
-    draw(&mut cx);
-    cx.update(|window, cx| {
-        assert!(window.try_find("scope-all").is_some());
-        window.close_all_dialogs(cx);
-    });
+    for (tag, tabs, locale, room_name) in [
+        ("ja-3-tabs-640-zoom-1.5x", three_ja_tabs(), "ja", "定例会議ルーム"),
+        (
+            "en-5-tabs-640-zoom-1.5x",
+            five_en_tabs(),
+            "en",
+            "Quarterly Engineering Architecture Planning And Review Discussion Channel",
+        ),
+    ] {
+        let is_five_tabs = tabs.len() == 5;
+        case.set_tabs(tabs, "tab-1", &mut cx);
+        case.set_state(true, locale, room_name, &mut cx);
+
+        assert_all_title_bar_controls_fit(&mut cx, 640., MACOS_LEADING_INSET, tag);
+        cx.update(|window, _| {
+            let search = window.find("title-search");
+            assert!(
+                search.bounds().size.width < px(44.),
+                "{tag}: expected compact icon-only title-search at 640px 1.5x zoom, got {:?}",
+                search.bounds()
+            );
+            let scope = window.find("title-scope");
+            assert!(
+                scope.bounds().size.width < px(44.),
+                "{tag}: expected compact title-scope at 640px 1.5x zoom, got {:?}",
+                scope.bounds()
+            );
+            if is_five_tabs {
+                let strip = window.find("account-tabs").bounds();
+                assert!(
+                    strip.size.width >= px(100.),
+                    "{tag}: account-tabs strip starved at 640px 1.5x zoom: {strip:?}"
+                );
+                let total_tabs_width = (1..=5).fold(px(0.), |acc, idx| {
+                    acc + window
+                        .find(format!("account-tab-tab-{idx}"))
+                        .bounds()
+                        .size
+                        .width
+                });
+                assert!(
+                    total_tabs_width > strip.size.width,
+                    "{tag}: expected five long tabs to overflow inside #account-tabs ({strip:?})"
+                );
+            }
+        });
+
+        // Pointer click on icon-only search opens Search dialog.
+        cx.update(|window, cx| window.click("title-search", cx));
+        draw(&mut cx);
+        cx.update(|window, cx| {
+            assert!(
+                window.try_find("scope-all").is_some(),
+                "{tag}: clicking icon-only title-search did not open Search dialog"
+            );
+            window.close_all_dialogs(cx);
+        });
+        draw(&mut cx);
+
+        // Keyboard Tab + Enter on icon-only search opens Search dialog.
+        focus_and_press(&mut cx, "title-search", "enter");
+        cx.update(|window, cx| {
+            assert!(
+                window.try_find("scope-all").is_some(),
+                "{tag}: Enter on focused icon-only title-search did not open Search dialog"
+            );
+            window.close_all_dialogs(cx);
+        });
+        draw(&mut cx);
+
+        // Scope menu opens inside 640x420 bounds at 1.5x via pointer and switches scope.
+        cx.update(|window, cx| window.click("title-scope", cx));
+        draw(&mut cx);
+        cx.update(|window, _| assert_scope_menu_in_bounds(window, 640., 420., tag));
+        cx.update(|window, cx| window.within("popup-menu").click(1_usize, cx));
+        draw(&mut cx);
+        assert_all_title_bar_controls_fit(&mut cx, 640., MACOS_LEADING_INSET, tag);
+        cx.update(|window, _| {
+            let scope_label = window
+                .find("title-scope")
+                .label()
+                .unwrap_or_default()
+                .to_owned();
+            let expected = i18n::t("search.scopeSpace");
+            assert!(
+                scope_label.contains(expected.as_ref()),
+                "{tag}: expected scope label to contain {expected:?}, got {scope_label:?}"
+            );
+        });
+
+        // Scope menu also opens inside bounds via keyboard Tab + Enter at 1.5x.
+        focus_and_press(&mut cx, "title-scope", "enter");
+        cx.update(|window, _| assert_scope_menu_in_bounds(window, 640., 420., tag));
+        cx.update(|window, cx| window.within("popup-menu").click(0_usize, cx));
+        draw(&mut cx);
+        assert_all_title_bar_controls_fit(&mut cx, 640., MACOS_LEADING_INSET, tag);
+    }
 }
 
 #[gpui::test]
@@ -690,6 +1137,12 @@ fn empty_title_bar_space_still_starts_window_drag(cx: &mut TestAppContext) {
         point((add.right() + search.left()) / 2., add.center().y)
     });
 
+    // Hovering or clicking empty title-bar space without dragging must not start a window move.
+    cx.simulate_mouse_move(empty_spot, None, Modifiers::default());
+    cx.simulate_mouse_down(empty_spot, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(empty_spot, MouseButton::Left, Modifiers::default());
+    draw(&mut cx);
+
     // Clicking title-search with pointer drift must not start a window drag.
     let search_center = cx.update(|window, _| window.find("title-search").bounds().center());
     let drift = point(search_center.x + px(1.), search_center.y);
@@ -703,12 +1156,12 @@ fn empty_title_bar_space_still_starts_window_drag(cx: &mut TestAppContext) {
     });
     draw(&mut cx);
 
-    // Dragging empty title-bar space reaches `window.start_window_move()`,
+    // Dragging empty title-bar space reaches `window.start_window_move()` during the mouse move,
     // which is `unimplemented!()` on GPUI's headless test platform.
     let moved = point(empty_spot.x + px(4.), empty_spot.y);
     cx.simulate_mouse_down(empty_spot, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(moved, Some(MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+    unreachable!("dragging empty title-bar space should reach window.start_window_move()");
 }
 
 #[gpui::test]

@@ -35,6 +35,7 @@ const HEIGHT: f32 = 44.;
 pub const MACOS_LEADING_INSET: f32 = 96.;
 const DEFAULT_LEADING_INSET: f32 = 12.;
 const RIGHT_PADDING: f32 = 14.;
+const WINDOW_BORDER_WIDTH: f32 = 1.;
 const WINDOW_CONTROL_WIDTH: f32 = 34.;
 const ADD_ACCOUNT_WIDTH: f32 = 32.;
 const TAB_GAP: f32 = 5.;
@@ -105,6 +106,22 @@ impl TitleBarLayout {
             scope_max_width: SCOPE_MAX_WIDTH * scale,
             compact_scope,
             compact_search,
+        }
+    }
+}
+
+fn client_frame_horizontal_inset(window: &Window) -> f32 {
+    match window.window_decorations() {
+        Decorations::Server => 0.,
+        Decorations::Client { tiling } => {
+            let paddings = gpui_kit::component::window_paddings(window);
+            let left_border = if tiling.left { 0. } else { WINDOW_BORDER_WIDTH };
+            let right_border = if tiling.right {
+                0.
+            } else {
+                WINDOW_BORDER_WIDTH
+            };
+            f32::from(paddings.left) + left_border + f32::from(paddings.right) + right_border
         }
     }
 }
@@ -821,7 +838,10 @@ impl Render for Shell {
         } else {
             0.
         };
-        let bar_width = (f32::from(window.viewport_size().width)
+        let frame_width =
+            (f32::from(window.viewport_size().width) - client_frame_horizontal_inset(window))
+                .max(0.);
+        let bar_width = (frame_width
             - leading_inset
             - fullscreen_inset
             - window_controls_width(window, cx))
@@ -845,6 +865,7 @@ impl Render for Shell {
                     .child(
                         h_flex()
                             .id("title-bar-row")
+                            .test_support()
                             .w(px(bar_width))
                             .h_full()
                             .min_w_0()
@@ -874,7 +895,12 @@ mod title_bar_layout_tests {
 
     #[core::prelude::v1::test]
     fn layout_budget_reserves_strip_and_trailing_controls_across_widths_and_zoom() {
-        for (label, chrome) in [("macos", 110.), ("linux-csd", 128.), ("linux-ssd", 26.)] {
+        for (label, chrome) in [
+            ("macos", 110.),
+            ("linux-csd", 128.),
+            ("linux-csd-untiled", 170.),
+            ("linux-ssd", 26.),
+        ] {
             for scale in [1.0_f32, 1.3, 1.5] {
                 for tabs in [1_usize, 3, 5] {
                     for width in [640.0_f32, 800., 940., 1280.] {
