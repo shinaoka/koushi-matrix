@@ -10,7 +10,7 @@ fn end_reached_is_cleared_after_a_trim() {
     // What Core publishes when it has really unloaded history: its own test
     // `trimmed_history_comes_back_from_the_store` compares it with this file.
     let trimmed: TimelineEvent = serde_json::from_str(include_str!(
-        "../../../../crates/koushi-core/src/timeline/manager/history_trim_event.json"
+        "../../../../crates/koushi-core/tests/fixtures/timeline_trim/pagination_event.json"
     ))
     .unwrap();
     let TimelineEvent::PaginationStateChanged { key, .. } = &trimmed else {

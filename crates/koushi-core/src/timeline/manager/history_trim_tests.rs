@@ -129,8 +129,10 @@ async fn trimmed_history_comes_back_from_the_store() {
         })
         .await;
     // The GPUI client's own test reads this file.
-    let expected: TimelineEvent =
-        serde_json::from_str(include_str!("history_trim_event.json")).expect("an event");
+    let expected: TimelineEvent = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/timeline_trim/pagination_event.json"
+    ))
+    .expect("an event");
     assert_eq!(told, expected);
     assert_eq!(
         events(room(&reader).await).0,
