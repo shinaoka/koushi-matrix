@@ -2,7 +2,7 @@ use crate::MatrixClientSession;
 use futures_util::{StreamExt as _, pin_mut};
 use matrix_sdk_search::error::IndexError;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt,
     path::{Path, PathBuf},
 };
@@ -885,6 +885,13 @@ pub async fn persisted_room_event_page_validated(
                 return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
             };
 
+            let tail_position = parsed_expected_tail.as_ref().and_then(|tail| {
+                let tail_id = tail.as_ref()?;
+                positions
+                    .iter()
+                    .find(|(id, _)| id == tail_id)
+                    .map(|(_, position)| *position)
+            });
             let anchor_index = anchor_position.index();
             let needs_metadata = anchor_index > 0 || parsed_expected_tail.is_some();
             let metadata = if needs_metadata {
@@ -892,13 +899,16 @@ pub async fn persisted_room_event_page_validated(
                     guard
                         .load_all_chunks_metadata(linked_chunk_id)
                         .await
-                        .map_err(|_| MatrixSearchError::Internal)?,
+                        .map_err(|_| MatrixSearchError::Internal)?
+                        .into_iter()
+                        .map(|chunk| (chunk.identifier, chunk))
+                        .collect::<HashMap<_, _>>(),
                 )
             } else {
                 None
             };
             let cursor_meta = if let Some(metadata) = metadata.as_ref() {
-                let Some(meta) = metadata.iter().find(|meta| meta.identifier == cursor.0) else {
+                let Some(meta) = metadata.get(&cursor.0) else {
                     return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
                 };
                 Some(meta)
@@ -908,7 +918,7 @@ pub async fn persisted_room_event_page_validated(
 
             // Check whether newer events or a sync gap arrived above the cursor
             // / expected tail while stopped or between batches (#2688).
-            if let (Some(expected_tail), Some(metadata), Some(cursor_meta)) = (
+            if let (Some(_), Some(metadata), Some(cursor_meta)) = (
                 parsed_expected_tail.as_ref(),
                 metadata.as_ref(),
                 cursor_meta,
@@ -921,7 +931,7 @@ pub async fn persisted_room_event_page_validated(
                         return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
                     }
                     steps += 1;
-                    let Some(meta) = metadata.iter().find(|meta| meta.identifier == id) else {
+                    let Some(meta) = metadata.get(&id) else {
                         return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
                     };
                     if meta.num_items == 0 {
@@ -957,21 +967,12 @@ pub async fn persisted_room_event_page_validated(
                     next_id = meta.next;
                 }
                 if !tail_advanced {
-                    let tail_position = expected_tail.as_ref().and_then(|tail_id| {
-                        positions
-                            .iter()
-                            .find(|(id, _)| id == tail_id)
-                            .map(|(_, position)| *position)
-                    });
                     match tail_position {
                         None => {
                             tail_advanced = true;
                         }
                         Some(tail_pos) => {
-                            match metadata
-                                .iter()
-                                .find(|meta| meta.identifier == tail_pos.chunk_identifier())
-                            {
+                            match metadata.get(&tail_pos.chunk_identifier()) {
                                 None => {
                                     tail_advanced = true;
                                 }
@@ -991,10 +992,7 @@ pub async fn persisted_room_event_page_validated(
                                                 );
                                             }
                                             tail_steps += 1;
-                                            let Some(after_meta) = metadata
-                                                .iter()
-                                                .find(|meta| meta.identifier == after_id)
-                                            else {
+                                            let Some(after_meta) = metadata.get(&after_id) else {
                                                 return Ok(
                                                     MatrixPersistedEventPageOutcome::CursorInvalidated,
                                                 );

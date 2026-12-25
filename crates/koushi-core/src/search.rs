@@ -2425,6 +2425,13 @@ impl SearchActor {
             } else {
                 room.resume_checkpoint = None;
             }
+            if room.resume_checkpoint.is_some() {
+                // A committed batch of a reread has superseded the old
+                // completion. Resume this pass after a restart. A new
+                // invalidation clears the cursor and sets needs_reread again.
+                room.backfill_complete = false;
+                room.needs_reread = false;
+            }
         }
         self.persist_search_progress().await;
     }
