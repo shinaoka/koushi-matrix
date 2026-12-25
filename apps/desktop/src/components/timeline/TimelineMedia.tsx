@@ -124,8 +124,11 @@ export function TimelineMediaAttachment({
   const previewFailed = previewState?.kind === "failed";
   const displayDownload = previewFailed && downloadState && downloadState.kind !== "notRequested"
     ? downloadState : previewState ?? downloadState;
-  const imageStatus = downloadState?.kind === "pending" || downloadState?.kind === "failed"
-    ? downloadState.kind : displayDownload?.kind;
+  const imageState = downloadState?.kind === "pending" || downloadState?.kind === "failed"
+    ? downloadState : displayDownload;
+  const imageStatus = imageState?.kind;
+  const imageFailureKind = imageState?.kind === "failed" ? imageState.failure_kind : undefined;
+  const imageTooLarge = imageFailureKind === "tooLarge";
   // Display publications own a pin already. Players and manually opened
   // files hold the original only while they can read from it.
   const heldDownloadRef =
@@ -628,11 +631,12 @@ export function TimelineMediaAttachment({
             width={media.width}
             height={media.height}
             downloadKind={imageStatus}
+            failureKind={imageFailureKind}
             progressPercent={progressPercent}
             onSave={showPlaceholderSave ? saveReadyImage : undefined}
           />
         )}
-        {!showPlaceholderSave && canDownload && imageStatus === "failed" ? (
+        {!showPlaceholderSave && canDownload && imageStatus === "failed" && !imageTooLarge ? (
           <div className="message-media-hover-actions is-visible">
             <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
               {(tooltipProps) => (
@@ -729,6 +733,7 @@ export function TimelineMediaAttachment({
               width={media.width}
               height={media.height}
               downloadKind={imageStatus}
+              failureKind={imageFailureKind}
               progressPercent={progressPercent}
               onSave={showPlaceholderSave ? saveReadyImage : undefined}
             />
@@ -760,23 +765,25 @@ export function TimelineMediaAttachment({
               )}
             </Tooltip>
             {showPlaceholderSave ? null : canDownload && imageStatus === "failed" ? (
-              <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
-                {(tooltipProps) => (
-                  <button
-                    className="message-media-hover-action"
-                    type="button"
-                    aria-label={t("timeline.mediaDownloadRetry")}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (previewFailed) onDownload();
-                      else requestDownload();
-                    }}
-                    {...tooltipProps}
-                  >
-                    <RefreshCw size={16} />
-                  </button>
-                )}
-              </Tooltip>
+              imageTooLarge ? null : (
+                <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
+                  {(tooltipProps) => (
+                    <button
+                      className="message-media-hover-action"
+                      type="button"
+                      aria-label={t("timeline.mediaDownloadRetry")}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (previewFailed) onDownload();
+                        else requestDownload();
+                      }}
+                      {...tooltipProps}
+                    >
+                      <RefreshCw size={16} />
+                    </button>
+                  )}
+                </Tooltip>
+              )
             ) : canDownload && readyImageDownload ? (
               <Tooltip
                 label={t("timeline.downloadMedia", { filename: media.filename })}
@@ -866,9 +873,12 @@ export function TimelineMediaAttachment({
   // card never prints the raw MIME type or a per-file encryption pill; the
   // size line doubles as the transfer status line.
   const FileTypeIcon = FILE_TYPE_ICONS[fileType];
+  const failed = downloadState?.kind === "failed";
+  const failedTooLarge = failed && downloadState.failure_kind === "tooLarge";
+  const canRetry = failed && !failedTooLarge;
   const statusParts =
-    downloadState?.kind === "failed"
-      ? [t("timeline.mediaDownloadFailed")]
+    failed
+      ? [t(failedTooLarge ? "timeline.mediaDownloadTooLarge" : "timeline.mediaDownloadFailed")]
       : downloadState?.kind === "pending"
         ? [
             t("timeline.mediaDownloadPending"),
@@ -903,7 +913,7 @@ export function TimelineMediaAttachment({
   // dialog).
   const cardAction: (() => void) | null = !canDownload
     ? null
-    : downloadState?.kind === "pending"
+    : downloadState?.kind === "pending" || failedTooLarge
       ? null
       : downloadState?.kind === "ready"
         ? previewState && downloadState.source_ref.startsWith("download/") ? requestDownload : () => saveAction(downloadState)
@@ -933,7 +943,7 @@ export function TimelineMediaAttachment({
     : pdfViewerOnly
       ? readyDownload !== null
         ? openPdfDialog
-        : downloadState?.kind === "pending" || !canDownload
+        : downloadState?.kind === "pending" || failedTooLarge || !canDownload
           ? null
           : onDownload
     : pdfPreviewAllowed
@@ -954,13 +964,12 @@ export function TimelineMediaAttachment({
   // #2315: the player plays a `blob:` URL built from IPC bytes (WebKitGTK
   // refuses custom schemes in media elements), so only the ref is needed here.
   const inlinePlayerRef = playsInline && readyDownload !== null ? readyDownload.source_ref : null;
-  const failed = downloadState?.kind === "failed";
-  const tileLabel = failed
+  const tileLabel = canRetry
     ? t("timeline.mediaDownloadRetry")
     : t("timeline.downloadMedia", { filename: media.filename });
   const tileContent = (
     <>
-      {failed ? (
+      {canRetry ? (
         <RefreshCw className="message-media-type-icon" size={22} aria-hidden="true" />
       ) : (
         <FileTypeIcon
@@ -1154,11 +1163,11 @@ export function TimelineMediaAttachment({
           />
         ) : null}
       </div>
-      {canDownload ? (
+      {canDownload && !failedTooLarge ? (
         <Tooltip label={tileLabel} placement="above">
           {(tooltipProps) => (
             <button
-              className={`message-media-type-tile message-media-download${failed ? " message-media-retry" : ""}`}
+              className={`message-media-type-tile message-media-download${canRetry ? " message-media-retry" : ""}`}
               type="button"
               data-file-type={fileType}
               disabled={downloadState?.kind === "pending"}

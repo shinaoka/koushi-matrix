@@ -2454,6 +2454,7 @@ export type OperationFailureKind =
   | "notFound"
   | "network"
   | "timeout"
+  | "tooLarge"
   | "invalid"
   | "sdk"
   /** The current join-rule content has allow conditions this client does not model (#1177). */

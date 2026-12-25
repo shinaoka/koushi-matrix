@@ -149,6 +149,7 @@ export type TimelineFailureKind =
   | "NotFound"
   | "Network"
   | "Timeout"
+  | "TooLarge"
   | "Sdk"
   | "QueueOverflow";
 
@@ -1380,6 +1381,7 @@ export type OperationFailureKind =
   | "notFound"
   | "network"
   | "timeout"
+  | "tooLarge"
   | "invalid"
   | "sdk";
 
