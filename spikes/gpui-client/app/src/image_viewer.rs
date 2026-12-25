@@ -27,7 +27,7 @@ use koushi_gpui_bridge::{
 };
 
 use crate::i18n::{t, tf};
-use crate::media::{ImageStore, MediaCache, MediaFailure, MediaState, SaveState, Variant};
+use crate::media::{ImageStore, MediaCache, MediaState, SaveState, Variant};
 use crate::player::{self, Kind, Player};
 use crate::store::Store;
 
@@ -678,7 +678,7 @@ impl Render for Viewer {
             .as_ref()
             .filter(|(event_id, _)| *event_id == self.current)
             .map(|(_, player)| player.clone());
-        let loaded_too_large = matches!(loaded, MediaState::Failed(MediaFailure::TooLarge));
+        let loaded_too_large = matches!(loaded, MediaState::TooLarge);
         let body = match loaded {
             _ if playing.is_some() => div()
                 .absolute()
@@ -723,7 +723,7 @@ impl Render for Viewer {
                 .justify_center()
                 .child(Spinner::new())
                 .into_any_element(),
-            MediaState::Failed(MediaFailure::TooLarge) => v_flex()
+            MediaState::TooLarge => v_flex()
                 .debug_selector(|| "viewer-too-large".to_owned())
                 .size_full()
                 .items_center()
@@ -732,7 +732,7 @@ impl Render for Viewer {
                 .text_color(muted)
                 .child(t("timeline.mediaDownloadTooLarge"))
                 .into_any_element(),
-            MediaState::Failed(MediaFailure::Other) => {
+            MediaState::Failed => {
                 let (media, id) = (self.media.clone(), self.current.clone());
                 v_flex()
                     .size_full()

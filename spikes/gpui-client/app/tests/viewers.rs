@@ -18,7 +18,7 @@ use koushi_gpui_bridge::{
 use koushi_gpui_client::{
     date_jump::DateJump,
     image_viewer::{Paging, Picture, Viewer},
-    media::{MediaCache, MediaFailure, MediaState, Variant},
+    media::{MediaCache, MediaState, Variant},
     pdf::Document,
     pdf_viewer::PdfViewer,
     store::Store,
@@ -368,18 +368,8 @@ fn a_too_large_picture_in_viewer_hides_retry_while_generic_failure_shows_retry(
     let (_viewer, media, vcx, _tx) = viewer(cx, 2, "$e0");
     vcx.update(|_, cx| {
         media.update(cx, |media, cx| {
-            media.answer(
-                "$e0",
-                Variant::Original,
-                MediaState::Failed(MediaFailure::TooLarge),
-                cx,
-            );
-            media.answer(
-                "$e1",
-                Variant::Original,
-                MediaState::Failed(MediaFailure::Other),
-                cx,
-            );
+            media.answer("$e0", Variant::Original, MediaState::TooLarge, cx);
+            media.answer("$e1", Variant::Original, MediaState::Failed, cx);
         })
     });
     settle(vcx);

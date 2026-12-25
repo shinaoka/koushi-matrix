@@ -16,7 +16,7 @@ use super::{Env, RowEvent, file_text};
 use crate::{
     i18n::{t, tf},
     image_viewer,
-    media::{MediaFailure, MediaState, PdfState, SaveState, TextState, Variant, may_open},
+    media::{MediaState, OpenFailure, PdfState, SaveState, TextState, Variant, may_open},
     pdf::{self, PdfFailure},
     pdf_viewer,
 };
@@ -103,7 +103,7 @@ fn picture(
         MediaState::Loading => {
             frame = frame.child(centered().child(Spinner::new().small()));
         }
-        MediaState::Failed(MediaFailure::TooLarge) => {
+        MediaState::TooLarge => {
             frame = frame.child(
                 centered()
                     .debug_selector(|| "picture-too-large".to_owned())
@@ -112,7 +112,7 @@ fn picture(
                     .child(t("timeline.mediaDownloadTooLarge")),
             );
         }
-        MediaState::Failed(MediaFailure::Other) => {
+        MediaState::Failed => {
             let (cache, event_id) = (env.media.clone(), event_id.clone());
             frame = frame.child(
                 centered()
@@ -371,7 +371,7 @@ fn card(
                 event_id.clone(),
                 name.clone(),
             );
-            let open_too_large = open_failure == Some(MediaFailure::TooLarge);
+            let open_too_large = open_failure == Some(OpenFailure::TooLarge);
             let open_label = if opening {
                 t("timeline.mediaDownloadPending")
             } else if open_too_large {

@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use crate::{
     i18n::{t, tf},
-    media::{MediaCache, MediaFailure, MediaState, Variant},
+    media::{MediaCache, MediaState, Variant},
     pdf::{Document, Page, PdfFailure},
 };
 
@@ -120,11 +120,11 @@ impl PdfViewer {
         });
         match state {
             MediaState::Loading => {}
-            MediaState::Failed(MediaFailure::TooLarge) => {
+            MediaState::TooLarge => {
                 self.load = Load::Failed(PdfFailure::TooLarge);
                 cx.notify();
             }
-            MediaState::Failed(MediaFailure::Other) => {
+            MediaState::Failed => {
                 self.load = Load::Failed(PdfFailure::Unreadable);
                 cx.notify();
             }

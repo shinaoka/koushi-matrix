@@ -17,7 +17,8 @@ use koushi_gpui_bridge::{
     state::AppState,
 };
 use koushi_gpui_client::{
-    media::{MediaCache, MediaFailure, MediaState, PdfState, TextState, Variant},
+    i18n,
+    media::{MediaCache, MediaState, PdfState, TextState, Variant},
     pdf::PdfFailure,
     row::RowEvent,
     store::{Store, StoreEvent},
@@ -805,15 +806,14 @@ fn a_too_large_image_shows_too_large_without_retry_while_other_failures_offer_re
         AppState::default(),
         vec![image],
         |media, cx| {
-            media.answer(
-                &event_id(1),
-                Variant::Original,
-                MediaState::Failed(MediaFailure::TooLarge),
-                cx,
-            );
+            media.answer(&event_id(1), Variant::Original, MediaState::TooLarge, cx);
         },
     );
 
+    assert_ne!(
+        i18n::t("timeline.mediaDownloadTooLarge"),
+        i18n::t("timeline.mediaDownloadFailed")
+    );
     // TooLarge shows the too-large state and no Retry button.
     assert!(vcx.debug_bounds("picture-too-large").is_some());
     assert!(vcx.debug_bounds("picture-retry").is_none());
@@ -831,12 +831,7 @@ fn a_too_large_image_shows_too_large_without_retry_while_other_failures_offer_re
     // A generic failure still offers Retry.
     vcx.update(|window, cx| {
         room.media.update(cx, |media, cx| {
-            media.answer(
-                &event_id(1),
-                Variant::Original,
-                MediaState::Failed(MediaFailure::Other),
-                cx,
-            );
+            media.answer(&event_id(1), Variant::Original, MediaState::Failed, cx);
         });
         window.draw(cx).clear(cx);
     });
@@ -844,23 +839,60 @@ fn a_too_large_image_shows_too_large_without_retry_while_other_failures_offer_re
     assert!(vcx.debug_bounds("picture-too-large").is_none());
 }
 
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn a_too_large_audio_attachment_hides_retry_while_failed_shows_retry(cx: &mut TestAppContext) {
+    let audio = message(
+        1,
+        serde_json::json!({
+            "body": "recording.ogg",
+            "media": {
+                "kind": "Audio",
+                "filename": "recording.ogg",
+                "source": {
+                    "mxc_uri": "mxc://example.invalid/audio",
+                    "encrypted": false,
+                    "encryption_version": null,
+                },
+                "mimetype": "audio/ogg",
+                "size": null,
+                "width": null,
+                "height": null,
+                "thumbnail": null,
+            },
+        }),
+    );
+    let (room, vcx) = open_with_media(
+        cx,
+        "too-large-audio",
+        AppState::default(),
+        vec![audio],
+        |media, cx| {
+            media.answer(&event_id(1), Variant::Original, MediaState::TooLarge, cx);
+        },
+    );
+
+    click(vcx, "audio-play");
+    assert!(vcx.debug_bounds("audio-too-large").is_some());
+    assert!(vcx.debug_bounds("audio-retry").is_none());
+
+    vcx.update(|window, cx| {
+        room.media.update(cx, |media, cx| {
+            media.answer(&event_id(1), Variant::Original, MediaState::Failed, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("audio-retry").is_some());
+    assert!(vcx.debug_bounds("audio-too-large").is_none());
+}
+
 #[gpui_kit::test]
 fn too_large_attachment_preserves_too_large_in_text_and_pdf_previews(cx: &mut TestAppContext) {
     let (room, vcx) = open(cx, "too-large-previews", vec![]);
     vcx.update(|_, cx| {
         room.media.update(cx, |media, cx| {
-            media.answer(
-                "$text-big",
-                Variant::Original,
-                MediaState::Failed(MediaFailure::TooLarge),
-                cx,
-            );
-            media.answer(
-                "$pdf-big",
-                Variant::Original,
-                MediaState::Failed(MediaFailure::TooLarge),
-                cx,
-            );
+            media.answer("$text-big", Variant::Original, MediaState::TooLarge, cx);
+            media.answer("$pdf-big", Variant::Original, MediaState::TooLarge, cx);
             assert!(matches!(
                 media.text_preview("!room:example.invalid", "$text-big", cx),
                 TextState::TooLarge

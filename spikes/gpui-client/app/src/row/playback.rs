@@ -17,7 +17,7 @@ use super::Env;
 use crate::{
     i18n::{t, tf},
     image_viewer,
-    media::{MediaFailure, MediaState, Variant},
+    media::{MediaState, Variant},
     player::{self, Kind, Player, PlayerEvent, RowState},
 };
 
@@ -108,23 +108,25 @@ pub(super) fn play_button(
         .icon(Icon::empty().path("icons/play.svg"))
         .tooltip(label);
     let (cache, room_id) = (env.media.clone(), env.room_id());
-    Some(
-        match kind {
-            Kind::Audio => button.on_click(move |_, _, cx| {
+    Some(match kind {
+        Kind::Audio => div()
+            .debug_selector(|| "audio-play".to_owned())
+            .child(button.on_click(move |_, _, cx| {
                 cache.update(cx, |cache, cx| {
                     cache.players.want(owner, &event_id);
                     // The file is fetched now, because the reader asked.
                     cache.get(&room_id, &event_id, Variant::Original, cx);
                     cx.notify();
                 })
-            }),
-            Kind::Video => {
-                let open = video_opener(item, media, env)?;
-                button.on_click(move |_, window, cx| open(window, cx))
-            }
+            }))
+            .into_any_element(),
+        Kind::Video => {
+            let open = video_opener(item, media, env)?;
+            button
+                .on_click(move |_, window, cx| open(window, cx))
+                .into_any_element()
         }
-        .into_any_element(),
-    )
+    })
 }
 
 /// Under an audio card: the player while it is the one in this row, a spinner
@@ -171,7 +173,7 @@ pub(super) fn audio_under(
                             .into_any_element(),
                     );
                 }
-                MediaState::Failed(MediaFailure::TooLarge) => {
+                MediaState::TooLarge => {
                     return Some(
                         h_flex()
                             .debug_selector(|| "audio-too-large".to_owned())
@@ -182,7 +184,7 @@ pub(super) fn audio_under(
                             .into_any_element(),
                     );
                 }
-                MediaState::Failed(MediaFailure::Other) => {
+                MediaState::Failed => {
                     let (cache, failed) = (env.media.clone(), event_id.clone());
                     return Some(
                         h_flex()

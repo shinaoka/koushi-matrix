@@ -171,7 +171,7 @@ impl FilesPanel {
                         .into_any_element()
                 }
                 MediaState::Loading => Spinner::new().with_size(Size::Small).into_any_element(),
-                MediaState::Failed(_) => Icon::empty()
+                MediaState::TooLarge | MediaState::Failed => Icon::empty()
                     .path("icons/image-off.svg")
                     .text_color(muted)
                     .into_any_element(),

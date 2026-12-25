@@ -110,26 +110,36 @@ pub enum PdfState {
     Failed(PdfFailure),
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MediaState {
+    Loading,
+    Ready(PathBuf),
+    TooLarge,
+    Failed,
+}
+
+impl MediaState {
+    pub fn from_fetch_failure(failure: AttachmentFetchFailure) -> Self {
+        match failure {
+            AttachmentFetchFailure::TooLarge => Self::TooLarge,
+            _ => Self::Failed,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MediaFailure {
+pub enum OpenFailure {
     TooLarge,
     Other,
 }
 
-impl MediaFailure {
+impl OpenFailure {
     pub fn from_fetch(failure: AttachmentFetchFailure) -> Self {
         match failure {
             AttachmentFetchFailure::TooLarge => Self::TooLarge,
             _ => Self::Other,
         }
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum MediaState {
-    Loading,
-    Ready(PathBuf),
-    Failed(MediaFailure),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -232,7 +242,7 @@ pub struct MediaCache {
     /// Attachments being fetched to open in the system's app, and those that
     /// failed to.
     opening: HashSet<String>,
-    open_failed: HashMap<String, MediaFailure>,
+    open_failed: HashMap<String, OpenFailure>,
     /// Copies of the last few files handed to the system's app, in their own
     /// directories. The app reads them after we return, so they stay on disk
     /// until newer ones push them out.
@@ -294,7 +304,7 @@ impl MediaCache {
         self.opening.contains(event_id)
     }
 
-    pub fn open_failure(&self, event_id: &str) -> Option<MediaFailure> {
+    pub fn open_failure(&self, event_id: &str) -> Option<OpenFailure> {
         self.open_failed.get(event_id).copied()
     }
 
@@ -307,7 +317,7 @@ impl MediaCache {
         cx: &mut Context<Self>,
     ) {
         if !may_open(filename)
-            || self.open_failed.get(event_id) == Some(&MediaFailure::TooLarge)
+            || self.open_failed.get(event_id) == Some(&OpenFailure::TooLarge)
             || !self.opening.insert(event_id.to_owned())
         {
             return;
@@ -329,9 +339,9 @@ impl MediaCache {
         // over a copy under the real name.
         let copied = cx.background_spawn(async move {
             match rx.await {
-                Ok(Ok(file)) => named_copy(&root, &file.path, &filename).ok_or(MediaFailure::Other),
-                Ok(Err(failure)) => Err(MediaFailure::from_fetch(failure)),
-                Err(_) => Err(MediaFailure::Other),
+                Ok(Ok(file)) => named_copy(&root, &file.path, &filename).ok_or(OpenFailure::Other),
+                Ok(Err(failure)) => Err(OpenFailure::from_fetch(failure)),
+                Err(_) => Err(OpenFailure::Other),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -432,9 +442,9 @@ impl MediaCache {
                         entry._file = Some(Arc::new(file));
                     }
                     Ok(Err(failure)) => {
-                        entry.state = MediaState::Failed(MediaFailure::from_fetch(failure));
+                        entry.state = MediaState::from_fetch_failure(failure);
                     }
-                    Err(_) => entry.state = MediaState::Failed(MediaFailure::Other),
+                    Err(_) => entry.state = MediaState::Failed,
                 }
                 cx.notify();
             });
@@ -500,8 +510,8 @@ impl MediaCache {
         }
         match self.get(room_id, event_id, Variant::Original, cx) {
             MediaState::Loading => TextState::Loading,
-            MediaState::Failed(MediaFailure::TooLarge) => TextState::TooLarge,
-            MediaState::Failed(MediaFailure::Other) => TextState::Failed,
+            MediaState::TooLarge => TextState::TooLarge,
+            MediaState::Failed => TextState::Failed,
             MediaState::Ready(path) => {
                 let lines = read_text_preview(&path, MAX_TEXT_PREVIEW_BYTES)
                     .ok()
@@ -530,12 +540,8 @@ impl MediaCache {
         }
         let path = match self.get(room_id, event_id, Variant::Original, cx) {
             MediaState::Loading => return PdfState::Loading,
-            MediaState::Failed(MediaFailure::TooLarge) => {
-                return PdfState::Failed(PdfFailure::TooLarge);
-            }
-            MediaState::Failed(MediaFailure::Other) => {
-                return PdfState::Failed(PdfFailure::Unreadable);
-            }
+            MediaState::TooLarge => return PdfState::Failed(PdfFailure::TooLarge),
+            MediaState::Failed => return PdfState::Failed(PdfFailure::Unreadable),
             MediaState::Ready(path) => path,
         };
         // The end of the current one redraws the cards, and the next one asks.
@@ -590,9 +596,8 @@ impl MediaCache {
 
     /// Forgets a retryable failure so the next `get` asks Core again.
     pub fn retry(&mut self, event_id: &str, cx: &mut Context<Self>) {
-        self.entries.retain(|e| {
-            !(e.key.0 == event_id && matches!(e.state, MediaState::Failed(MediaFailure::Other)))
-        });
+        self.entries
+            .retain(|e| !(e.key.0 == event_id && matches!(e.state, MediaState::Failed)));
         cx.notify();
     }
 
@@ -672,13 +677,17 @@ impl MediaCache {
 mod tests {
     use koushi_gpui_bridge::AttachmentFetchFailure;
 
-    use super::{MediaFailure, may_open, named_copy};
+    use super::{MediaState, OpenFailure, may_open, named_copy};
 
     #[test]
-    fn attachment_fetch_too_large_is_preserved_as_media_failure() {
+    fn attachment_fetch_too_large_maps_to_media_state_too_large() {
         assert_eq!(
-            MediaFailure::from_fetch(AttachmentFetchFailure::TooLarge),
-            MediaFailure::TooLarge
+            MediaState::from_fetch_failure(AttachmentFetchFailure::TooLarge),
+            MediaState::TooLarge
+        );
+        assert_eq!(
+            OpenFailure::from_fetch(AttachmentFetchFailure::TooLarge),
+            OpenFailure::TooLarge
         );
         for other in [
             AttachmentFetchFailure::AccountInactive,
@@ -687,7 +696,8 @@ mod tests {
             AttachmentFetchFailure::Unsupported,
             AttachmentFetchFailure::DownloadFailed,
         ] {
-            assert_eq!(MediaFailure::from_fetch(other), MediaFailure::Other);
+            assert_eq!(MediaState::from_fetch_failure(other), MediaState::Failed);
+            assert_eq!(OpenFailure::from_fetch(other), OpenFailure::Other);
         }
     }
 
