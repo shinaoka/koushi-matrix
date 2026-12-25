@@ -334,7 +334,7 @@ jobs:
           cargo test --locked -p matrix-sdk-sqlite --lib --features bundled \
             -- event_cache_store::tests::search_cursor_reads_use_index_lookups --exact \
             | tee "$RUNNER_TEMP/sqlite-history-lookup-tests.log"
-          rg -F 'test result: ok. 1 passed;' "$RUNNER_TEMP/sqlite-history-lookup-tests.log"
+          grep -F 'test result: ok. 1 passed;' "$RUNNER_TEMP/sqlite-history-lookup-tests.log"
       - name: Release version checker tests
         run: node --test scripts/desktop-release-version.test.mjs
       # The checker itself installs nothing, so it is testable here without the
