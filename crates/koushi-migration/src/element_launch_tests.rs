@@ -153,7 +153,8 @@ async fn run(
     host: &FakeElement,
     result: Result<Vec<Value>, ElementDesktopError>,
 ) -> Result<Vec<Value>, ElementDesktopError> {
-    with_relaunched_element(host, Wait::short(), |port| async move {
+    let guard = tokio::sync::Mutex::new(());
+    with_relaunched_element(host, Wait::short(), &guard, |port| async move {
         assert!(port > 0, "the export always sees the port it was given");
         host.record(Event::Export);
         result
@@ -355,27 +356,40 @@ async fn an_account_mismatch_still_quits_debugging_element_and_reopens_it() {
 /// one window's relaunch between the other's quit and launch leaves Element
 /// closed, or starts two debugging instances on one port.
 #[tokio::test]
-async fn two_imports_do_not_interleave_their_quit_and_launch() {
-    let host = FakeElement::new(|state| {
-        state.running = true;
-        state.quit_response = VecDeque::from([Some(0), Some(0), Some(0), Some(0)]);
+async fn a_second_import_is_rejected_without_touching_element() {
+    let host = FakeElement::running();
+    let guard = tokio::sync::Mutex::new(());
+    let (finish_export, release) = tokio::sync::oneshot::channel();
+    let mut first = std::pin::pin!(with_relaunched_element(
+        &host,
+        Wait::short(),
+        &guard,
+        |_| async {
+            host.record(Event::Export);
+            release.await.expect("release first export");
+            Ok(exported())
+        }
+    ));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(first.as_mut(), &mut cx).is_pending());
+    let before = host.events();
+    assert_eq!(
+        before,
+        [Event::Quit, Event::FreePort, Event::Launch, Event::Export]
+    );
+
+    let second = with_relaunched_element(&host, Wait::short(), &guard, |_| async {
+        panic!("second export must not run")
     });
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), second).await,
+        Ok(Err(ElementDesktopError::AlreadyRunning))
+    );
+    assert_eq!(host.events(), before);
 
-    let (first, second) = tokio::join!(run(&host, Ok(exported())), run(&host, Ok(exported())));
-
-    first.expect("first import");
-    second.expect("second import");
-    let sequence = [
-        Event::Quit,
-        Event::FreePort,
-        Event::Launch,
-        Event::Export,
-        Event::Quit,
-        Event::Open,
-    ];
-    let mut expected = sequence.to_vec();
-    expected.extend(sequence);
-    assert_eq!(host.events(), expected);
+    finish_export.send(()).expect("first export still waiting");
+    first.await.expect("first import completes");
+    assert!(guard.try_lock().is_ok());
 }
 
 /// #1879 (macOS): asking Element to quit through `osascript` sends an Apple
