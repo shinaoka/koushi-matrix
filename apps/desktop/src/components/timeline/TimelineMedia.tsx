@@ -764,26 +764,24 @@ export function TimelineMediaAttachment({
                 </button>
               )}
             </Tooltip>
-            {showPlaceholderSave ? null : canDownload && imageStatus === "failed" ? (
-              imageTooLarge ? null : (
-                <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
-                  {(tooltipProps) => (
-                    <button
-                      className="message-media-hover-action"
-                      type="button"
-                      aria-label={t("timeline.mediaDownloadRetry")}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (previewFailed) onDownload();
-                        else requestDownload();
-                      }}
-                      {...tooltipProps}
-                    >
-                      <RefreshCw size={16} />
-                    </button>
-                  )}
-                </Tooltip>
-              )
+            {showPlaceholderSave || imageTooLarge ? null : canDownload && imageStatus === "failed" ? (
+              <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
+                {(tooltipProps) => (
+                  <button
+                    className="message-media-hover-action"
+                    type="button"
+                    aria-label={t("timeline.mediaDownloadRetry")}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (previewFailed) onDownload();
+                      else requestDownload();
+                    }}
+                    {...tooltipProps}
+                  >
+                    <RefreshCw size={16} />
+                  </button>
+                )}
+              </Tooltip>
             ) : canDownload && readyImageDownload ? (
               <Tooltip
                 label={t("timeline.downloadMedia", { filename: media.filename })}
