@@ -2750,7 +2750,7 @@ part leaves all three.
 - **Limits.** Constants in `crates/koushi-core/src/timeline/history_cap.rs`,
   not a setting: a room with more than 1,536 loaded events goes back to 1,024,
   rounded up to whole 128-event chunks. An estimated cost above 32 MiB also
-  trims, below 1,024 events if necessary. This second limit is soft: it never
+  trims to that number, and below it if necessary. This second limit is soft: it never
   removes what the reader still needs.
 - **Owner.** `RoomEventCache::trim_history` in the SDK drops the chunks and is
   the only thing that decides whether they can go. It first writes its queued
@@ -2784,7 +2784,8 @@ part leaves all three.
   unloaded message starts the focused timeline from its stored chunk and the
   two beside it, with the later edits, reactions and poll events of those
   messages, and pages through the store in both directions until it meets a
-  gap. A target in a thread still asks the server, to find the thread.
+  gap. A reply in a thread opens the same way, with the events of its thread
+  only.
 
 ## Local CLI
 
