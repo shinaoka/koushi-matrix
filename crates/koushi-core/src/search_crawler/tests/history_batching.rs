@@ -298,17 +298,37 @@ async fn setup_persisted_room(
     tempfile::TempDir,
     tempfile::TempDir,
 ) {
+    let store = |directory: &Path| {
+        matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+            directory.to_owned(),
+            "synthetic-batch-key".into(),
+            2,
+            4,
+        )
+        .unwrap()
+    };
+    setup_persisted_room_in(room_id, total_events, payload_prefix, store).await
+}
+
+/// [`setup_persisted_room`] with the kind of index store chosen by the test.
+async fn setup_persisted_room_in(
+    room_id: &matrix_sdk::ruma::RoomId,
+    total_events: usize,
+    payload_prefix: &str,
+    store: impl FnOnce(&Path) -> matrix_sdk::search_index::SearchIndexStoreKind,
+) -> (
+    MatrixMockServer,
+    matrix_sdk::Client,
+    Arc<MatrixClientSession>,
+    tempfile::TempDir,
+    tempfile::TempDir,
+    tempfile::TempDir,
+) {
     let server = MatrixMockServer::new().await;
     let index_dir = tempfile::tempdir().unwrap();
     let sdk_dir = tempfile::tempdir().unwrap();
     let cache_dir = tempfile::tempdir().unwrap();
-    let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
-        index_dir.path().to_owned(),
-        "synthetic-batch-key".into(),
-        2,
-        4,
-    )
-    .unwrap();
+    let store = store(index_dir.path());
     let client = server
         .client_builder()
         .on_builder(|builder| {
@@ -3654,8 +3674,12 @@ async fn cold_restart_at_network_handoff(save_progress: bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replay_overtaken_by_other_commits_writes_only_the_missing_documents() {
     let room_id = room_id!("!contended-replay:example.invalid");
+    // Unencrypted, so the commit record tells how much each commit wrote.
+    let store = |directory: &Path| {
+        matrix_sdk::search_index::SearchIndexStoreKind::UnencryptedDirectory(directory.to_owned())
+    };
     let (_server, client, session, index_dir, _sdk_dir, _cache_dir) =
-        setup_persisted_room(room_id, 300, "contendedword").await;
+        setup_persisted_room_in(room_id, 300, "contendedword", store).await;
     let mut events = koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), None, 300)
         .await
         .unwrap()
@@ -3695,10 +3719,17 @@ async fn replay_overtaken_by_other_commits_writes_only_the_missing_documents() {
             .await
             .unwrap();
     }
+    let written = contender.foreign_writes().await;
     assert_eq!(
-        contender.foreign_commits().await,
-        1,
+        written.commits, 1,
         "one missing document is one commit, and its replay is none"
+    );
+    // The added document and its commit. Rewriting the 300 unchanged messages
+    // in the same commit would delete and add each of them.
+    assert_eq!(
+        written.operations,
+        Some(2),
+        "the commit must hold the missing document only"
     );
     assert_eq!(
         count_search_hits(&session, room_id, "missingneedle").await,

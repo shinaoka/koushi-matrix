@@ -432,7 +432,21 @@ fn indexed_session_for(
 struct ContendingWriter {
     stop: Arc<std::sync::atomic::AtomicBool>,
     commits: Arc<std::sync::atomic::AtomicUsize>,
-    task: tokio::task::JoinHandle<usize>,
+    task: tokio::task::JoinHandle<ForeignWrites>,
+}
+
+/// What somebody else than the [`ContendingWriter`] wrote to the index.
+#[derive(Debug, Default)]
+struct ForeignWrites {
+    commits: usize,
+    /// Tantivy's own count of the documents added and terms deleted, and one
+    /// for each commit. Only an unencrypted commit record can be read for it.
+    operations: Option<u64>,
+}
+
+/// Tantivy's operation count in an unencrypted commit record.
+fn opstamp(record: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<serde_json::Value>(record).ok()?["opstamp"].as_u64()
 }
 
 impl ContendingWriter {
@@ -463,12 +477,17 @@ impl ContendingWriter {
                 let factory = EventFactory::new()
                     .room(&room_id)
                     .sender(user_id!("@contender:example.invalid"));
-                let mut foreign = 0;
-                let mut left = None;
+                let mut foreign = ForeignWrites::default();
+                let mut left: Option<Vec<u8>> = None;
                 loop {
                     let mut guard = client.search_index().lock().await;
                     let found = std::fs::read(&record).unwrap();
-                    foreign += usize::from(left.is_some_and(|left| left != found));
+                    if let Some(left) = left.filter(|left| *left != found) {
+                        foreign.commits += 1;
+                        if let (Some(left), Some(found)) = (opstamp(&left), opstamp(&found)) {
+                            *foreign.operations.get_or_insert(0) += found - left;
+                        }
+                    }
                     if stop.load(Ordering::SeqCst) {
                         break;
                     }
@@ -519,6 +538,11 @@ impl ContendingWriter {
 
     /// Stop, returning how many commits somebody else made meanwhile.
     async fn foreign_commits(self) -> usize {
+        self.foreign_writes().await.commits
+    }
+
+    /// Stop, returning what somebody else wrote meanwhile.
+    async fn foreign_writes(self) -> ForeignWrites {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         self.task.await.unwrap()
     }

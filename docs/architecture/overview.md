@@ -847,7 +847,8 @@ Each account remains an in-process actor system in `koushi-core`:
   First-time indexing favours low CPU use over finishing early (#2645, #2688).
   History is still fetched in bounded pages, while multiple pages of the same
   room are grouped into one local index commit capped by event count, estimated
-  bytes, and elapsed time. The durable crawl checkpoint advances only through
+  bytes, elapsed time, and 32 pages, so pages without indexable events cannot
+  hold a turn open. The durable crawl checkpoint advances only through
   committed batches, carrying the room's starting newest event id so an
   interrupted crawl resumes without re-indexing committed pages and still
   catches up any events that arrived while closed. A gap in the persisted
@@ -858,7 +859,11 @@ Each account remains an in-process actor system in `koushi-core`:
   saved: after a restart that batch is delivered again. The crawler's write asks
   the committed index which document versions it holds and writes only the rest;
   if another commit overtakes that lookup, it repeats it with the index lock
-  queued directly behind it, so no commit can land between lookup and write.
+  queued behind it. The commit record on disk, compared under the lock, shows
+  whether a commit still landed between lookup and write, and the lookup is then
+  repeated, so the crawler never writes on an outdated lookup. An index kept in
+  memory has no such record: there a writer that slips in can make the crawler
+  write an unchanged document again.
   Redacting a replacement that was indexed from its root's bundle names no
   document, so the same write also rewrites that root from the cache; finding
   it reads the room's cached messages once for such a batch.

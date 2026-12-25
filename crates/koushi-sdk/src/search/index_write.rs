@@ -9,8 +9,13 @@
 //! The lookup normally runs before the writer lock is taken, so searches do not
 //! wait for it, and is accepted only if the room's commit record is still the
 //! same once the lock is held; every commit rewrites that record. Otherwise the
-//! index is searched again with no commit possible between that search and the
-//! write (`search_then_lock`), and the events are judged under the lock.
+//! index is searched again right before the lock is taken, as often as another
+//! commit still lands in between (`search_then_lock`), and the events are judged
+//! under the lock.
+//!
+//! An index kept in memory has no commit record. There the second search is not
+//! verified: a writer that enqueues at the wrong moment can make the crawler
+//! write a document again, which costs a commit and changes no search result.
 
 use std::{
     collections::HashSet,
@@ -54,6 +59,20 @@ pub async fn index_room_events_now(
     room_id: &str,
     events: Vec<TimelineEvent>,
 ) -> Result<(), MatrixSearchError> {
+    index_events_with(session, room_id, events, held_documents).await
+}
+
+/// [`index_room_events_now`] with the lookup of the committed documents as a
+/// parameter, so a test can let another writer in at a chosen point.
+async fn index_events_with(
+    session: &MatrixClientSession,
+    room_id: &str,
+    events: Vec<TimelineEvent>,
+    held_documents: impl AsyncFn(
+        &matrix_sdk::Room,
+        &str,
+    ) -> Result<HashSet<OwnedEventId>, MatrixSearchError>,
+) -> Result<(), MatrixSearchError> {
     if events.is_empty() {
         return Ok(());
     }
@@ -96,7 +115,10 @@ pub async fn index_room_events_now(
         (None, None) => events,
         (None, Some(query)) => {
             let held;
-            (guard, held) = search_then_lock(index, guard, held_documents(&room, query)).await?;
+            (guard, held) = search_then_lock(index, guard, record.as_deref(), || {
+                held_documents(&room, query)
+            })
+            .await?;
             unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await?
         }
     };
@@ -235,31 +257,57 @@ where
 }
 
 /// Run `search`, which takes the index lock itself, and return with the lock
-/// held and no commit made in between.
+/// held. With a commit `record`, no commit was made in between.
 ///
-/// The SDK exposes no search on its guard. Its lock is a tokio mutex, which is
-/// granted strictly in the order of the requests: queueing the search and then
-/// our own request while the lock is still held leaves no place for a writer
-/// between the two. Writers queued earlier commit before the search sees the
-/// index.
-async fn search_then_lock<'a, T, E>(
+/// The SDK exposes no search on its guard, so the lock changes hands around the
+/// search. Three requests are queued while the lock is still held: one to read
+/// the record, the search, and our own. The lock is granted in the order of the
+/// requests, so writers queued earlier commit before the record is read and
+/// cannot starve us. A writer on another thread can still enqueue between two
+/// of our requests; its commit changes the record, and the search is repeated.
+///
+/// Without a record (an index kept in memory) such a writer goes unnoticed, and
+/// the caller may then write a document that writer has just written.
+async fn search_then_lock<'a, T, L>(
     index: &'a SearchIndex,
-    held: SearchIndexGuard<'a>,
-    search: impl Future<Output = Result<T, E>>,
-) -> Result<(SearchIndexGuard<'a>, T), E> {
-    // Unconstrained: an exhausted task budget would return before queueing.
-    let mut search = pin!(tokio::task::unconstrained(search));
-    let mut lock = pin!(tokio::task::unconstrained(index.lock()));
-    poll_fn(|cx| {
-        // Neither can finish while `held` is alive.
-        assert!(search.as_mut().poll(cx).is_pending());
-        assert!(lock.as_mut().poll(cx).is_pending());
-        Poll::Ready(())
-    })
-    .await;
-    drop(held);
-    let found = search.await?;
-    Ok((lock.await, found))
+    mut held: SearchIndexGuard<'a>,
+    record: Option<&Path>,
+    search: impl Fn() -> L,
+) -> Result<(SearchIndexGuard<'a>, T), MatrixSearchError>
+where
+    L: Future<Output = Result<T, MatrixSearchError>>,
+{
+    // Unreadable is not "unchanged": fail, and let the crawler retry the batch.
+    let read = || {
+        record
+            .map(read_record)
+            .transpose()
+            .map_err(|_| MatrixSearchError::Internal)
+    };
+    loop {
+        // Unconstrained: an exhausted task budget would return before queueing.
+        let mut first = pin!(tokio::task::unconstrained(index.lock()));
+        let mut search = pin!(tokio::task::unconstrained(search()));
+        let mut last = pin!(tokio::task::unconstrained(index.lock()));
+        poll_fn(|cx| {
+            // None can finish while `held` is alive.
+            assert!(first.as_mut().poll(cx).is_pending());
+            assert!(search.as_mut().poll(cx).is_pending());
+            assert!(last.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(held);
+        let before = {
+            let _guard = first.await;
+            read()?
+        };
+        let found = search.await?;
+        held = last.await;
+        if read()? == before {
+            return Ok((held, found));
+        }
+    }
 }
 
 /// The room's commit record, `None` while the room has no index.
@@ -559,6 +607,9 @@ async fn bundled_replacement_is_redacted(
         .map_err(|_| MatrixSearchError::Internal)?;
     Ok(redacted.contains(&id))
 }
+
+#[cfg(test)]
+mod race_tests;
 
 #[cfg(test)]
 mod tests {
