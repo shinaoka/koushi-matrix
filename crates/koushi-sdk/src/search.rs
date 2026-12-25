@@ -636,9 +636,15 @@ impl MatrixPersistedEventCursor {
     }
 }
 
+/// Opaque pagination position of a persisted gap, comparable across reads.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MatrixPersistedGapPosition(String);
+
 /// One bounded page of a room's persisted events, newest first.
 pub struct MatrixPersistedEventPage {
     pub events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
+    /// Persisted chunk cursor for each entry in `events`, parallel to `events`.
+    pub event_cursors: Vec<MatrixPersistedEventCursor>,
     /// Pass to the next call. `None` when the store holds no older chunk, i.e.
     /// the walk has reached the oldest chunk the local store has.
     pub next: Option<MatrixPersistedEventCursor>,
@@ -650,6 +656,91 @@ pub struct MatrixPersistedEventPage {
     /// `events[gap_at..]` are contiguous amongst themselves but separated from
     /// the newer block by missing history. `None` when no gap was crossed.
     pub gap_at: Option<usize>,
+    pub gap_position: Option<MatrixPersistedGapPosition>,
+}
+
+/// Outcome of reading a persisted-store page after re-validating its cursor
+/// (and optionally checking whether newer events or a sync gap arrived above
+/// the cursor) under the same store lock (#2688).
+pub enum MatrixPersistedEventPageOutcome {
+    /// The cursor (when supplied) remained valid under the store lock and the
+    /// page was loaded under that same lock.
+    Page(MatrixPersistedEventPage),
+    /// The supplied cursor's anchor event no longer lies in the named chunk
+    /// under the store lock (for example after a timeline reset). Callers must
+    /// not record completion and must restart from the newest event.
+    CursorInvalidated,
+    /// The cursor is still valid, but newer events or a sync gap now sit above
+    /// `expected_tail_event_id` / `cursor` in the persisted store. Callers must
+    /// catch up from the newest event down to the prior tail (repairing any
+    /// sync gap so redactions inside it are applied) before committing older
+    /// chunks below `cursor`.
+    TailAdvanced {
+        /// Newest persisted event id currently at the room's store tail, if
+        /// the last chunk holds items rather than a trailing gap.
+        newest_event_id: Option<String>,
+    },
+}
+
+async fn read_persisted_chunks_locked(
+    guard: &matrix_sdk_base::event_cache::store::EventCacheStoreLockGuard,
+    linked_chunk_id: matrix_sdk::linked_chunk::LinkedChunkId<'_>,
+    mut current: Option<
+        matrix_sdk::linked_chunk::RawChunk<
+            matrix_sdk::deserialized_responses::TimelineEvent,
+            matrix_sdk_base::event_cache::Gap,
+        >,
+    >,
+    mut events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
+    mut event_cursors: Vec<MatrixPersistedEventCursor>,
+    max_events: usize,
+) -> Result<MatrixPersistedEventPage, MatrixSearchError> {
+    use matrix_sdk::linked_chunk::{ChunkContent, RawChunk};
+
+    let mut next = None;
+    let mut gap_at = None;
+    let mut gap_position = None;
+    while let Some(chunk) = current.take() {
+        let RawChunk {
+            content,
+            identifier,
+            ..
+        } = chunk;
+        let chunk_cursor = MatrixPersistedEventCursor(identifier);
+        match content {
+            ChunkContent::Items(chunk_events) => {
+                // Items inside a chunk run oldest first while chunks are walked
+                // newest first, so reverse each chunk to keep the page ordered
+                // newest first.
+                let count = chunk_events.len();
+                events.extend(chunk_events.into_iter().rev());
+                event_cursors.extend(std::iter::repeat_n(chunk_cursor, count));
+            }
+            ChunkContent::Gap(gap) => {
+                if gap_at.is_none() {
+                    gap_at = Some(events.len());
+                    gap_position = Some(MatrixPersistedGapPosition(gap.token));
+                }
+            }
+        }
+        if events.len() >= max_events {
+            // Stop at a chunk boundary so the cursor resumes exactly here.
+            next = Some(chunk_cursor);
+            break;
+        }
+        current = guard
+            .load_previous_chunk(linked_chunk_id, identifier)
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?;
+    }
+
+    Ok(MatrixPersistedEventPage {
+        events,
+        event_cursors,
+        next,
+        gap_at,
+        gap_position,
+    })
 }
 
 /// Read one bounded page of a room's persisted events from the local encrypted
@@ -671,7 +762,7 @@ pub async fn persisted_room_event_page(
     cursor: Option<MatrixPersistedEventCursor>,
     max_events: usize,
 ) -> Result<MatrixPersistedEventPage, MatrixSearchError> {
-    use matrix_sdk::linked_chunk::{ChunkContent, LinkedChunkId, RawChunk};
+    use matrix_sdk::linked_chunk::LinkedChunkId;
     use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
 
     let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
@@ -690,12 +781,11 @@ pub async fn persisted_room_event_page(
     };
 
     let max_events = max_events.max(1);
-    let mut current = match cursor {
+    let current = match cursor {
         // The caller owns the cursor's validity. The store reports "no previous
         // chunk" for a cursor whose chunk is gone exactly as it does for the
-        // oldest chunk, so a caller that persisted one must validate it against
-        // the room's chunk metadata before resuming; nothing here persists a
-        // cursor across sessions, so this is an in-session handle only.
+        // oldest chunk, so a caller that persists or holds a cursor across
+        // locks should use [`persisted_room_event_page_validated`].
         Some(MatrixPersistedEventCursor(identifier)) => guard
             .load_previous_chunk(linked_chunk_id, identifier)
             .await
@@ -709,83 +799,346 @@ pub async fn persisted_room_event_page(
         }
     };
 
-    let mut events = Vec::new();
-    let mut next = None;
-    let mut gap_at = None;
-    while let Some(chunk) = current.take() {
-        let RawChunk {
-            content,
-            identifier,
-            ..
-        } = chunk;
-        match content {
-            ChunkContent::Items(chunk_events) => {
-                // Items inside a chunk run oldest first while chunks are walked
-                // newest first, so reverse each chunk to keep the page ordered
-                // newest first.
-                events.extend(chunk_events.into_iter().rev());
-            }
-            ChunkContent::Gap(_) => {
-                if gap_at.is_none() {
-                    gap_at = Some(events.len());
-                }
-            }
-        }
-        if events.len() >= max_events {
-            // Stop at a chunk boundary so the cursor resumes exactly here.
-            next = Some(MatrixPersistedEventCursor(identifier));
-            break;
-        }
-        current = guard
-            .load_previous_chunk(linked_chunk_id, identifier)
-            .await
-            .map_err(|_| MatrixSearchError::Internal)?;
-    }
-
-    Ok(MatrixPersistedEventPage {
-        events,
-        next,
-        gap_at,
-    })
+    read_persisted_chunks_locked(
+        &guard,
+        linked_chunk_id,
+        current,
+        Vec::new(),
+        Vec::new(),
+        max_events,
+    )
+    .await
 }
 
-/// Index a room's events in the persistent ngram index now, awaiting the commit.
+/// Read one bounded page of a room's persisted events strictly older than an
+/// optional `(cursor, anchor_event_id)`, re-validating that the anchor event
+/// still resides in `cursor`'s chunk under the **same** store lock that reads
+/// the page (#2688).
 ///
-/// The SDK's own indexing runs in a background subscriber task that consumes
-/// linked-chunk updates and can lag (`RecvError::Lagged`) or fail silently, so a
-/// caller that needs an acknowledgement before reporting a successful crawl page
-/// must write through here instead: the fork's index guard commits synchronously, so
-/// an `Ok` return acknowledges the prepared operations. Room-message documents
-/// refresh their canonical root even when already indexed; the guard's mutex
-/// serialises this with the subscriber. Unindexable events may produce no operation.
-pub async fn index_room_events_now(
+/// When `expected_tail_event_id` is supplied alongside a cursor, this also
+/// checks under the same lock whether newer events or a sync gap now sit above
+/// the cursor / expected tail, returning
+/// [`MatrixPersistedEventPageOutcome::TailAdvanced`] so a resumed crawl can
+/// catch up and repair any sync gap (including redactions inside it) before
+/// committing older chunks.
+///
+/// Unlike calling [`validate_persisted_room_cursor`] followed by
+/// [`persisted_room_event_page`], a timeline reset cannot land between
+/// validation and the read. Also supports resuming mid-chunk when the anchor
+/// event is not at index 0 of its chunk.
+pub async fn persisted_room_event_page_validated(
     session: &MatrixClientSession,
     room_id: &str,
-    events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
-) -> Result<(), MatrixSearchError> {
-    if events.is_empty() {
-        return Ok(());
-    }
+    cursor: Option<(MatrixPersistedEventCursor, &str)>,
+    expected_tail_event_id: Option<&str>,
+    max_events: usize,
+) -> Result<MatrixPersistedEventPageOutcome, MatrixSearchError> {
+    use matrix_sdk::linked_chunk::{ChunkContent, LinkedChunkId, RawChunk};
+    use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
 
     let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
-    let Some(room) = session.client().get_room(&room_id) else {
-        return Err(MatrixSearchError::Query);
+    let parsed_cursor = match cursor {
+        Some((cursor, anchor)) => {
+            let Ok(anchor_event_id) = matrix_sdk::ruma::EventId::parse(anchor) else {
+                return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
+            };
+            Some((cursor, anchor_event_id))
+        }
+        None => None,
     };
-    let (room_cache, _drop_handles) = room
+    let parsed_expected_tail =
+        expected_tail_event_id.map(|tail| matrix_sdk::ruma::EventId::parse(tail).ok());
+    let linked_chunk_id = LinkedChunkId::Room(&room_id);
+    let state = session
         .client()
-        .event_cache()
-        .ok_or(MatrixSearchError::Internal)?
-        .room(room.room_id())
+        .event_cache_store()
+        .lock()
         .await
         .map_err(|_| MatrixSearchError::Internal)?;
-    let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
+    let guard = match state {
+        EventCacheStoreLockState::Clean(guard) | EventCacheStoreLockState::Dirty(guard) => guard,
+    };
 
-    let client = session.client();
-    let mut guard = client.search_index().lock().await;
-    guard
-        .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
+    let max_events = max_events.max(1);
+    let mut events = Vec::new();
+    let mut event_cursors = Vec::new();
+    let current = match parsed_cursor {
+        Some((cursor, anchor_event_id)) => {
+            // Re-validate under the exact same store lock that reads the page.
+            let mut lookup_ids = vec![anchor_event_id.clone()];
+            if let Some(Some(tail_id)) = parsed_expected_tail.as_ref()
+                && *tail_id != anchor_event_id
+            {
+                lookup_ids.push(tail_id.clone());
+            }
+            let positions = guard
+                .filter_duplicated_events(linked_chunk_id, lookup_ids)
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?;
+            let Some(anchor_position) = positions
+                .iter()
+                .find(|(id, position)| {
+                    *id == anchor_event_id && position.chunk_identifier() == cursor.0
+                })
+                .map(|(_, position)| *position)
+            else {
+                return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
+            };
+
+            let anchor_index = anchor_position.index();
+            let needs_metadata = anchor_index > 0 || parsed_expected_tail.is_some();
+            let metadata = if needs_metadata {
+                Some(
+                    guard
+                        .load_all_chunks_metadata(linked_chunk_id)
+                        .await
+                        .map_err(|_| MatrixSearchError::Internal)?,
+                )
+            } else {
+                None
+            };
+            let cursor_meta = if let Some(metadata) = metadata.as_ref() {
+                let Some(meta) = metadata.iter().find(|meta| meta.identifier == cursor.0) else {
+                    return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
+                };
+                Some(meta)
+            } else {
+                None
+            };
+
+            // Check whether newer events or a sync gap arrived above the cursor
+            // / expected tail while stopped or between batches (#2688).
+            if let (Some(expected_tail), Some(metadata), Some(cursor_meta)) = (
+                parsed_expected_tail.as_ref(),
+                metadata.as_ref(),
+                cursor_meta,
+            ) {
+                let mut tail_advanced = false;
+                let mut next_id = cursor_meta.next;
+                let mut steps = 0usize;
+                while let Some(id) = next_id {
+                    if steps >= metadata.len() {
+                        return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
+                    }
+                    steps += 1;
+                    let Some(meta) = metadata.iter().find(|meta| meta.identifier == id) else {
+                        return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
+                    };
+                    if meta.num_items == 0 {
+                        // `ChunkMetadata` reports `num_items == 0` for both a
+                        // `Gap` chunk and an empty `Items` chunk (e.g. after
+                        // deduplication empties a chunk). Load this zero-item
+                        // chunk (no event bodies to decrypt) to check whether
+                        // it is actually a `Gap`.
+                        let chunk = match meta.next {
+                            Some(after_id) => guard
+                                .load_previous_chunk(linked_chunk_id, after_id)
+                                .await
+                                .map_err(|_| MatrixSearchError::Internal)?,
+                            None => {
+                                guard
+                                    .load_last_chunk(linked_chunk_id)
+                                    .await
+                                    .map_err(|_| MatrixSearchError::Internal)?
+                                    .0
+                            }
+                        };
+                        if matches!(
+                            chunk,
+                            Some(RawChunk {
+                                content: ChunkContent::Gap(_),
+                                ..
+                            })
+                        ) {
+                            tail_advanced = true;
+                            break;
+                        }
+                    }
+                    next_id = meta.next;
+                }
+                if !tail_advanced {
+                    let tail_position = expected_tail.as_ref().and_then(|tail_id| {
+                        positions
+                            .iter()
+                            .find(|(id, _)| id == tail_id)
+                            .map(|(_, position)| *position)
+                    });
+                    match tail_position {
+                        None => {
+                            tail_advanced = true;
+                        }
+                        Some(tail_pos) => {
+                            match metadata
+                                .iter()
+                                .find(|meta| meta.identifier == tail_pos.chunk_identifier())
+                            {
+                                None => {
+                                    tail_advanced = true;
+                                }
+                                Some(tail_meta) => {
+                                    if tail_pos.index() + 1 < tail_meta.num_items {
+                                        tail_advanced = true;
+                                    } else {
+                                        // Any non-empty chunk newer than
+                                        // `tail_meta` means newer events arrived
+                                        // (empty `Items` chunks hold nothing).
+                                        let mut after_tail = tail_meta.next;
+                                        let mut tail_steps = 0usize;
+                                        while let Some(after_id) = after_tail {
+                                            if tail_steps >= metadata.len() {
+                                                return Ok(
+                                                    MatrixPersistedEventPageOutcome::CursorInvalidated,
+                                                );
+                                            }
+                                            tail_steps += 1;
+                                            let Some(after_meta) = metadata
+                                                .iter()
+                                                .find(|meta| meta.identifier == after_id)
+                                            else {
+                                                return Ok(
+                                                    MatrixPersistedEventPageOutcome::CursorInvalidated,
+                                                );
+                                            };
+                                            if after_meta.num_items > 0 {
+                                                tail_advanced = true;
+                                                break;
+                                            }
+                                            after_tail = after_meta.next;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if tail_advanced {
+                    let newest_event_id = guard
+                        .load_last_chunk(linked_chunk_id)
+                        .await
+                        .map_err(|_| MatrixSearchError::Internal)?
+                        .0
+                        .and_then(|chunk| match chunk.content {
+                            ChunkContent::Items(items) => items
+                                .last()
+                                .and_then(|event| event.event_id().map(ToString::to_string)),
+                            ChunkContent::Gap(_) => None,
+                        });
+                    return Ok(MatrixPersistedEventPageOutcome::TailAdvanced { newest_event_id });
+                }
+            }
+
+            if anchor_index > 0 {
+                // The previous batch stopped mid-chunk: load the remainder
+                // strictly older than `anchor_index` inside this chunk first.
+                let cursor_meta = cursor_meta.expect("metadata loaded when anchor_index > 0");
+                let chunk = match cursor_meta.next {
+                    Some(next_id) => guard
+                        .load_previous_chunk(linked_chunk_id, next_id)
+                        .await
+                        .map_err(|_| MatrixSearchError::Internal)?,
+                    None => {
+                        guard
+                            .load_last_chunk(linked_chunk_id)
+                            .await
+                            .map_err(|_| MatrixSearchError::Internal)?
+                            .0
+                    }
+                };
+                let Some(RawChunk {
+                    content: ChunkContent::Items(mut chunk_events),
+                    identifier,
+                    ..
+                }) = chunk
+                else {
+                    return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
+                };
+                if identifier != cursor.0 || chunk_events.len() < anchor_index {
+                    return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
+                }
+                chunk_events.truncate(anchor_index);
+                let count = chunk_events.len();
+                events.extend(chunk_events.into_iter().rev());
+                event_cursors.extend(std::iter::repeat_n(cursor, count));
+                if events.len() >= max_events {
+                    let next = cursor_meta.previous.map(|_| cursor);
+                    return Ok(MatrixPersistedEventPageOutcome::Page(
+                        MatrixPersistedEventPage {
+                            events,
+                            event_cursors,
+                            next,
+                            gap_at: None,
+                            gap_position: None,
+                        },
+                    ));
+                }
+            }
+
+            guard
+                .load_previous_chunk(linked_chunk_id, cursor.0)
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?
+        }
+        None => {
+            guard
+                .load_last_chunk(linked_chunk_id)
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?
+                .0
+        }
+    };
+
+    let page = read_persisted_chunks_locked(
+        &guard,
+        linked_chunk_id,
+        current,
+        events,
+        event_cursors,
+        max_events,
+    )
+    .await?;
+    Ok(MatrixPersistedEventPageOutcome::Page(page))
+}
+
+/// Validate a durable [`MatrixPersistedEventCursor`] before resuming a
+/// persisted-store history crawl across sessions (#2688).
+///
+/// [`persisted_room_event_page`] reports `next == None` both when a cursor
+/// names the oldest chunk and when that chunk disappeared (for example after a
+/// timeline reset). Checking that the cursor's anchor event lies in the named
+/// chunk ensures a reset room restarts cleanly from its newest event instead of
+/// falsely claiming completion.
+pub async fn validate_persisted_room_cursor(
+    session: &MatrixClientSession,
+    room_id: &str,
+    cursor: MatrixPersistedEventCursor,
+    anchor_event_id: &str,
+) -> Result<bool, MatrixSearchError> {
+    use matrix_sdk::linked_chunk::LinkedChunkId;
+    use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+
+    let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    let anchor_event_id =
+        matrix_sdk::ruma::EventId::parse(anchor_event_id).map_err(|_| MatrixSearchError::Query)?;
+    let linked_chunk_id = LinkedChunkId::Room(&room_id);
+    let state = session
+        .client()
+        .event_cache_store()
+        .lock()
         .await
-        .map_err(|error| matrix_search_error_from_index(&error))
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let guard = match state {
+        EventCacheStoreLockState::Clean(guard) | EventCacheStoreLockState::Dirty(guard) => guard,
+    };
+
+    // The anchor must sit in the chunk the cursor names: a reset timeline can
+    // reuse chunk ids while the same event is stored elsewhere.
+    let positions = guard
+        .filter_duplicated_events(linked_chunk_id, vec![anchor_event_id])
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    Ok(positions
+        .iter()
+        .any(|(_, position)| position.chunk_identifier() == cursor.0))
 }
 
 /// Merge a room's index into one segment, once its history is indexed (#2645).
@@ -800,6 +1153,9 @@ pub async fn merge_room_index(
         .merge_segments(&room_id)
         .map_err(|error| matrix_search_error_from_index(&error))
 }
+
+mod index_write;
+pub use index_write::index_room_events_now;
 
 #[cfg(test)]
 mod tests {

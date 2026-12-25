@@ -783,3 +783,173 @@ async fn a_room_reopened_while_its_page_was_held_settles_and_stays_searchable() 
 
     drop(handle);
 }
+
+/// #2688: the reread a late-decryption report asks for must itself make the
+/// resolved message searchable. The stored UTD is resolved directly in the
+/// event cache store, which the SDK's search subscriber never sees, so only the
+/// crawler can have indexed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reread_after_a_late_decryption_indexes_the_resolved_message() {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::{event_id, room_id, serde::Raw};
+    use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+
+    let room_id = room_id!("!late-reread:example.invalid");
+    let event_id = event_id!("$late-utd:example.invalid");
+    let server = MatrixMockServer::new().await;
+    let index_dir = tempfile::tempdir().unwrap();
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let build_client = || async {
+        let index = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+            index_dir.path().to_owned(),
+            "synthetic-index-key".into(),
+            2,
+            4,
+        )
+        .unwrap();
+        server
+            .client_builder()
+            .on_builder(|builder| {
+                builder
+                    .sqlite_store_with_cache_path(
+                        sdk_dir.path(),
+                        cache_dir.path(),
+                        Some("synthetic-sdk-key"),
+                    )
+                    .search_index_store(index)
+            })
+            .build()
+            .await
+    };
+    let event = |kind: &str, content: serde_json::Value| {
+        serde_json::json!({
+            "type": kind,
+            "event_id": event_id,
+            "room_id": room_id,
+            "sender": "@writer:example.invalid",
+            "origin_server_ts": 1000,
+            "content": content,
+        })
+        .to_string()
+    };
+
+    // The message arrives without its room key and is stored undecrypted.
+    let client = build_client().await;
+    let encrypted = event(
+        "m.room.encrypted",
+        serde_json::json!({
+            "algorithm": "m.megolm.v1.aes-sha2",
+            "ciphertext": "synthetic-ciphertext",
+            "sender_key": "synthetic-sender-key",
+            "device_id": "SYNTHETIC",
+            "session_id": "synthetic-session",
+        }),
+    );
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(Raw::from_json_string(encrypted).unwrap()),
+            );
+        })
+        .await;
+    crate::executor::timeout(SETTLE_WINDOW, async {
+        let (cache, _handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+        while cache.find_event(event_id).await.unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the event cache stores the undecrypted event");
+    drop(client);
+
+    // Resolve it in place, before a new client loads the room into memory.
+    let client = build_client().await;
+    let decrypted = TimelineEvent::from_plaintext(
+        Raw::from_json_string(event(
+            "m.room.message",
+            serde_json::json!({ "msgtype": "m.text", "body": "lateneedle" }),
+        ))
+        .unwrap(),
+    );
+    {
+        let state = client.event_cache_store().lock().await.unwrap();
+        let store = match state {
+            EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
+                store
+            }
+        };
+        store.save_event(room_id, decrypted).await.unwrap();
+    }
+
+    let session = Arc::new(
+        MatrixClientSession::from_client_for_testing(
+            client.clone(),
+            session_info(&client, &server),
+        )
+        .with_search_index_directory_for_testing(index_dir.path()),
+    );
+    let settings = active_settings();
+    let latest = [(room_id.as_str(), event_id.as_str())];
+    let (action_tx, mut actions) = mpsc::channel(4096);
+    let (event_tx, _events) = broadcast::channel(64);
+    let (tx, msg_rx) = mpsc::channel(4096);
+    let (index_tx, index_rx) = mpsc::channel(SEARCH_INDEX_MUTATION_QUEUE);
+    let mut actor = SearchActor::new(
+        session,
+        action_tx,
+        event_tx,
+        msg_rx,
+        AccountWorkScheduler::default(),
+    );
+    actor.crawl_delay_elapsed = true;
+    actor.adopt_loaded_progress(settled_progress(&settings, &latest), "instance".to_owned());
+    let task = executor::spawn(actor.run(index_rx));
+    let handle = SearchActorHandle {
+        tx: tx.clone(),
+        index_tx,
+        task: Some(task),
+        report_task: None,
+    };
+    let hits = || async {
+        client
+            .get_room(room_id)
+            .expect("the room is restored")
+            .search_literal_page("lateneedle", 10, None)
+            .await
+            .expect("the index answers")
+            .len()
+    };
+
+    tx.send(SearchActorMessage::RoomsAvailable(notification(
+        &[room_id.as_str()],
+        &latest,
+        &settings,
+    )))
+    .await
+    .unwrap();
+    assert_eq!(hits().await, 0, "the settled room is not searchable yet");
+
+    tx.send(SearchActorMessage::LateDecryptionResolved {
+        room_id: room_id.to_string(),
+    })
+    .await
+    .unwrap();
+    crate::executor::timeout(SETTLE_WINDOW, async {
+        loop {
+            let batch = actions.recv().await.expect("the actor is running");
+            if batch.iter().any(|action| {
+                matches!(action, AppAction::HistoryCrawlCompleted { room_id: done, .. } if done == room_id.as_str())
+            }) && hits().await == 1
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the reread makes the resolved message searchable");
+
+    drop(handle);
+}

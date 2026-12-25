@@ -216,11 +216,13 @@ pub use retention::{
 
 pub use search::{
     MatrixLiteralCandidate, MatrixLiteralSearchPager, MatrixPersistedEventCursor,
-    MatrixPersistedEventPage, MatrixResolvedMessage, MatrixSearchCandidate, MatrixSearchCursor,
-    MatrixSearchError, MatrixSearchIndexKey, MatrixSearchIndexStoreConfig, MatrixSearchScope,
+    MatrixPersistedEventPage, MatrixPersistedEventPageOutcome, MatrixPersistedGapPosition,
+    MatrixResolvedMessage, MatrixSearchCandidate, MatrixSearchCursor, MatrixSearchError,
+    MatrixSearchIndexKey, MatrixSearchIndexStoreConfig, MatrixSearchScope,
     cached_invalid_replacement_ids, cached_redacted_event_ids, index_room_events_now,
-    merge_room_index, persisted_room_event_page, resolve_cached_message, search_message_candidates,
-    search_message_candidates_blocking, search_message_candidates_scoped,
+    merge_room_index, persisted_room_event_page, persisted_room_event_page_validated,
+    resolve_cached_message, search_message_candidates, search_message_candidates_blocking,
+    search_message_candidates_scoped, validate_persisted_room_cursor,
 };
 
 pub use sync::{

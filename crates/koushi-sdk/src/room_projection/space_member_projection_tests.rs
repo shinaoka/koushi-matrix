@@ -24,6 +24,7 @@ async fn session_for(server: &MatrixMockServer) -> MatrixClientSession {
         client,
         info,
         diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
+        search_index_directory: None,
     }
 }
 

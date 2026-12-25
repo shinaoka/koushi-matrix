@@ -1,0 +1,703 @@
+//! The crawler's write-through to the persistent index (#2688).
+//!
+//! The SDK suppresses a repeated write only while its in-memory receipt (256
+//! roots per room) survives; after that, or in a new process, it replaces an
+//! unchanged document with another commit. The committed index is the one
+//! record that stays atomic with its own commits, so ask it which versions it
+//! holds and write only the rest.
+//!
+//! The lookup normally runs before the writer lock is taken, so searches do not
+//! wait for it, and is accepted only if the room's commit record is still the
+//! same once the lock is held; every commit rewrites that record. Otherwise the
+//! index is searched again right before the lock is taken, as often as another
+//! commit still lands in between (`search_then_lock`), and the events are judged
+//! under the lock.
+//!
+//! An index kept in memory has no commit record. There the second search is not
+//! verified: a writer that enqueues at the wrong moment can make the crawler
+//! write a document again, which costs a commit and changes no search result.
+
+use std::{
+    collections::HashSet,
+    future::poll_fn,
+    io,
+    path::{Path, PathBuf},
+    pin::pin,
+    task::Poll,
+};
+
+use matrix_sdk::{
+    deserialized_responses::TimelineEvent,
+    event_cache::RoomEventCache,
+    ruma::{
+        EventId, OwnedEventId,
+        events::{
+            AnySyncMessageLikeEvent, AnySyncTimelineEvent,
+            room::message::{Relation, SyncRoomMessageEvent},
+        },
+        room_version_rules::RedactionRules,
+    },
+    search_index::{SearchIndex, SearchIndexGuard},
+};
+use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+
+use super::{MatrixSearchError, matrix_search_error_from_index};
+use crate::MatrixClientSession;
+
+/// Index a room's events in the persistent ngram index now, awaiting the commit.
+///
+/// The SDK's own indexing runs in a background subscriber task that consumes
+/// linked-chunk updates and can lag (`RecvError::Lagged`) or fail silently, so a
+/// caller that needs an acknowledgement before reporting a successful crawl page
+/// must write through here instead: the fork's index guard commits synchronously, so
+/// an `Ok` return acknowledges the prepared operations. Events whose document
+/// version the committed index already holds are left out, so a replay commits
+/// nothing; the guard's mutex serialises the write with the subscriber.
+/// Unindexable events may produce no operation.
+pub async fn index_room_events_now(
+    session: &MatrixClientSession,
+    room_id: &str,
+    events: Vec<TimelineEvent>,
+) -> Result<(), MatrixSearchError> {
+    index_events_with(session, room_id, events, held_documents).await
+}
+
+/// [`index_room_events_now`] with the lookup of the committed documents as a
+/// parameter, so a test can let another writer in at a chosen point.
+async fn index_events_with(
+    session: &MatrixClientSession,
+    room_id: &str,
+    events: Vec<TimelineEvent>,
+    held_documents: impl AsyncFn(
+        &matrix_sdk::Room,
+        &str,
+    ) -> Result<HashSet<OwnedEventId>, MatrixSearchError>,
+) -> Result<(), MatrixSearchError> {
+    if events.is_empty() {
+        return Ok(());
+    }
+
+    let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    let Some(room) = session.client().get_room(&room_id) else {
+        return Err(MatrixSearchError::Query);
+    };
+    let (room_cache, _drop_handles) = room
+        .client()
+        .event_cache()
+        .ok_or(MatrixSearchError::Internal)?
+        .room(room.room_id())
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
+    let client = session.client();
+    let mut events = events;
+    let roots = roots_to_refresh(&room, &room_cache, &redaction_rules, &events).await?;
+    // After the redactions, so each root is rewritten in the same commit.
+    events.extend(roots);
+
+    let record: Option<PathBuf> = session
+        .search_index_directory()
+        .map(|directory| directory.join(room_id.as_str()).join("meta.json"));
+    let query = document_query(&redaction_rules, &events);
+    let optimistic = async || {
+        let held = match &query {
+            Some(query) => held_documents(&room, query).await?,
+            None => HashSet::new(),
+        };
+        unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await
+    };
+    let index = client.search_index();
+    let (mut guard, missing) =
+        lookup_then_lock(record.as_deref(), optimistic, || index.lock()).await?;
+    let events = match (missing, &query) {
+        (Some(missing), _) => missing,
+        // Nothing in the batch names a document that could be held already.
+        (None, None) => events,
+        (None, Some(query)) => {
+            let held;
+            (guard, held) = search_then_lock(index, guard, record.as_deref(), || {
+                held_documents(&room, query)
+            })
+            .await?;
+            unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await?
+        }
+    };
+    if events.is_empty() {
+        return Ok(());
+    }
+    guard
+        .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
+        .await
+        .map_err(|error| matrix_search_error_from_index(&error))
+}
+
+/// The cached messages whose document a redaction in `events` can leave stale.
+///
+/// A replacement indexed from its root's bundle may be keyed by the root, and
+/// redacting it strips its relation, so neither the index nor the redacted copy
+/// leads back to the root. The SDK's writer then removes by the replacement's
+/// id and changes nothing. The root's own bundle still names it.
+async fn roots_to_refresh(
+    room: &matrix_sdk::Room,
+    room_cache: &RoomEventCache,
+    redaction_rules: &RedactionRules,
+    events: &[TimelineEvent],
+) -> Result<Vec<TimelineEvent>, MatrixSearchError> {
+    let mut roots = HashSet::new();
+    let mut unresolved = HashSet::new();
+    for event in events {
+        let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomRedaction(
+            redaction,
+        ))) = event.raw().deserialize()
+        else {
+            continue;
+        };
+        let Some(target) = redaction.redacts(redaction_rules) else {
+            continue;
+        };
+        let Some(cached) = room_cache
+            .find_event(target)
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?
+        else {
+            unresolved.insert(target.to_owned());
+            continue;
+        };
+        match cached_root(target, &cached) {
+            Some(root) if root != target => {
+                roots.insert(root);
+            }
+            Some(_) => {}
+            // Only a message can have been an edit: a redacted reaction, the
+            // common case, needs no search for its root.
+            None if may_be_message(&cached) => {
+                unresolved.insert(target.to_owned());
+            }
+            None => {}
+        }
+    }
+
+    if !unresolved.is_empty() {
+        // The store has no index over bundles. One pass over the room's
+        // messages per batch, and only for targets that may have been edits.
+        let client = room.client();
+        let state = client
+            .event_cache_store()
+            .lock()
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?;
+        let store = match state {
+            EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
+                store
+            }
+        };
+        let messages = store
+            .get_room_events(room.room_id(), Some("m.room.message"), None)
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?;
+        roots.extend(messages.iter().filter_map(|message| {
+            let bundled = message.bundled_replacement()?;
+            unresolved
+                .contains(bundled.event_id()?)
+                .then(|| message.event_id().map(ToOwned::to_owned))?
+        }));
+    }
+
+    for event in events {
+        if let Some(id) = event.event_id() {
+            roots.remove(id);
+        }
+    }
+    let mut found = Vec::with_capacity(roots.len());
+    for root in roots {
+        // A redacted root has no document to restore.
+        if let Some(event) = room_cache
+            .find_event(&root)
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?
+            && cached_root(&root, &event).is_some()
+        {
+            found.push(event);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a cached event is, or may once have been, a room message.
+fn may_be_message(event: &TimelineEvent) -> bool {
+    matches!(
+        event.raw().deserialize(),
+        Err(_)
+            | Ok(AnySyncTimelineEvent::MessageLike(
+                AnySyncMessageLikeEvent::RoomMessage(_) | AnySyncMessageLikeEvent::RoomEncrypted(_)
+            ))
+    )
+}
+
+/// Run `lookup`, then take the writer lock. The result is returned only if no
+/// commit landed in between; `None` means there is no trustworthy lookup.
+async fn lookup_then_lock<G, T, E, L, W>(
+    record: Option<&Path>,
+    lookup: impl FnOnce() -> L,
+    lock: impl FnOnce() -> W,
+) -> Result<(G, Option<T>), E>
+where
+    L: Future<Output = Result<T, E>>,
+    W: Future<Output = G>,
+{
+    let Some((record, before)) =
+        record.and_then(|record| Some((record, read_record(record).ok()?)))
+    else {
+        return Ok((lock().await, None));
+    };
+    let found = lookup().await?;
+    let guard = lock().await;
+    let current = read_record(record).ok().as_ref() == Some(&before);
+    Ok((guard, current.then_some(found)))
+}
+
+/// Run `search`, which takes the index lock itself, and return with the lock
+/// held. With a commit `record`, no commit was made in between.
+///
+/// The SDK exposes no search on its guard, so the lock changes hands around the
+/// search. Three requests are queued while the lock is still held: one to read
+/// the record, the search, and our own. The lock is granted in the order of the
+/// requests, so writers queued earlier commit before the record is read and
+/// cannot starve us. A writer on another thread can still enqueue between two
+/// of our requests; its commit changes the record, and the search is repeated.
+///
+/// Without a record (an index kept in memory) such a writer goes unnoticed, and
+/// the caller may then write a document that writer has just written.
+async fn search_then_lock<'a, T, L>(
+    index: &'a SearchIndex,
+    mut held: SearchIndexGuard<'a>,
+    record: Option<&Path>,
+    search: impl Fn() -> L,
+) -> Result<(SearchIndexGuard<'a>, T), MatrixSearchError>
+where
+    L: Future<Output = Result<T, MatrixSearchError>>,
+{
+    // Unreadable is not "unchanged": fail, and let the crawler retry the batch.
+    let read = || {
+        record
+            .map(read_record)
+            .transpose()
+            .map_err(|_| MatrixSearchError::Internal)
+    };
+    loop {
+        // Unconstrained: an exhausted task budget would return before queueing.
+        let mut first = pin!(tokio::task::unconstrained(index.lock()));
+        let mut search = pin!(tokio::task::unconstrained(search()));
+        let mut last = pin!(tokio::task::unconstrained(index.lock()));
+        poll_fn(|cx| {
+            // None can finish while `held` is alive.
+            assert!(first.as_mut().poll(cx).is_pending());
+            assert!(search.as_mut().poll(cx).is_pending());
+            assert!(last.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(held);
+        let before = {
+            let _guard = first.await;
+            read()?
+        };
+        let found = search.await?;
+        held = last.await;
+        if read()? == before {
+            return Ok((held, found));
+        }
+    }
+}
+
+/// The room's commit record, `None` while the room has no index.
+fn read_record(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The message, sticker or poll whose documents `event` can change: every
+/// version of a message is stored under the message it replaces. It follows
+/// from the event alone, so a search for it cannot be outdated by the cache.
+fn document_root(rules: &RedactionRules, event: &AnySyncTimelineEvent) -> Option<OwnedEventId> {
+    let AnySyncTimelineEvent::MessageLike(event) = event else {
+        return None;
+    };
+    let root = match event {
+        AnySyncMessageLikeEvent::RoomRedaction(redaction) => redaction.redacts(rules)?.to_owned(),
+        AnySyncMessageLikeEvent::RoomMessage(message) => {
+            message_root(message).unwrap_or_else(|| message.event_id().to_owned())
+        }
+        AnySyncMessageLikeEvent::Sticker(_)
+        | AnySyncMessageLikeEvent::PollStart(_)
+        | AnySyncMessageLikeEvent::UnstablePollStart(_) => event.event_id().to_owned(),
+        _ => return None,
+    };
+    // The id is quoted into a query.
+    (!root.as_str().contains(['"', '\\'])).then_some(root)
+}
+
+/// One query for every document the batch can change: each query opens (and
+/// decrypts) the whole index.
+fn document_query(rules: &RedactionRules, events: &[TimelineEvent]) -> Option<String> {
+    let roots: HashSet<OwnedEventId> = events
+        .iter()
+        .filter_map(|event| document_root(rules, &event.raw().deserialize().ok()?))
+        .collect();
+    let terms: Vec<String> = roots
+        .iter()
+        .map(|root| format!("event_id:\"{root}\" OR original_event_id:\"{root}\""))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+/// The ids of the documents the committed index holds for `query`.
+async fn held_documents(
+    room: &matrix_sdk::Room,
+    query: &str,
+) -> Result<HashSet<OwnedEventId>, MatrixSearchError> {
+    Ok(room
+        .search(query, 10_000, None)
+        .await
+        .map_err(|error| matrix_search_error_from_index(&error))?
+        .events
+        .into_iter()
+        .map(|(_, event_id)| event_id)
+        .collect())
+}
+
+/// What the committed index must say before an event is written.
+enum IndexCheck {
+    Write {
+        ids: Vec<OwnedEventId>,
+    },
+    /// A message: skip it when its current version already has a document.
+    UnlessHolds {
+        current: OwnedEventId,
+        ids: Vec<OwnedEventId>,
+    },
+    /// A redaction: skip it when the index holds nothing of its target.
+    Redaction(OwnedEventId),
+}
+
+/// The events of `events` whose effect the committed index, holding `held` for
+/// them, does not show yet.
+async fn unindexed_events(
+    room: &matrix_sdk::Room,
+    room_cache: &RoomEventCache,
+    redaction_rules: &RedactionRules,
+    events: &[TimelineEvent],
+    held: &HashSet<OwnedEventId>,
+) -> Result<Vec<TimelineEvent>, MatrixSearchError> {
+    let mut checks = Vec::with_capacity(events.len());
+    for event in events {
+        checks.push(index_check(room, room_cache, redaction_rules, event).await?);
+    }
+
+    // The messages whose documents a redaction would touch: every hit and the
+    // message it replaces, and whatever this batch is about to write.
+    let mut touched = HashSet::new();
+    let mut unexplained = false;
+    if checks
+        .iter()
+        .any(|check| matches!(check, IndexCheck::Redaction(_)))
+    {
+        for hit in held {
+            match replaced_message(room_cache, hit).await? {
+                Some(root) => {
+                    touched.insert(root);
+                }
+                // The hit may be an edit of any target: keep every redaction.
+                None => unexplained = true,
+            }
+            touched.insert(hit.clone());
+        }
+    }
+    for check in &checks {
+        match check {
+            IndexCheck::UnlessHolds { current, ids } if !held.contains(current) => {
+                touched.extend(ids.iter().cloned());
+            }
+            IndexCheck::Write { ids } => touched.extend(ids.iter().cloned()),
+            _ => {}
+        }
+    }
+
+    Ok(events
+        .iter()
+        .zip(&checks)
+        .filter(|(_, check)| match check {
+            IndexCheck::Write { .. } => true,
+            IndexCheck::UnlessHolds { current, .. } => !held.contains(current),
+            IndexCheck::Redaction(target) => unexplained || touched.contains(target),
+        })
+        .map(|(event, _)| event.clone())
+        .collect())
+}
+
+/// The message `event_id` belongs to: the one it replaces, or itself. `None`
+/// when the cache can no longer tell (a missing, redacted or encrypted event).
+async fn replaced_message(
+    room_cache: &RoomEventCache,
+    event_id: &EventId,
+) -> Result<Option<OwnedEventId>, MatrixSearchError> {
+    let redacted = room_cache
+        .redacted_event_ids(&[event_id.to_owned()])
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    if redacted.contains(event_id) {
+        return Ok(None);
+    }
+    let Some(event) = room_cache
+        .find_event(event_id)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?
+    else {
+        return Ok(None);
+    };
+    Ok(cached_root(event_id, &event))
+}
+
+/// The message a cached event belongs to, as far as its cached form says.
+///
+/// Redaction strips the relation and ciphertext is not a message yet, so
+/// neither proves the event is a message of its own. The form is judged here,
+/// on the copy just read: a redaction can land after `redacted_event_ids`.
+fn cached_root(event_id: &EventId, event: &TimelineEvent) -> Option<OwnedEventId> {
+    match event.raw().deserialize() {
+        Ok(AnySyncTimelineEvent::MessageLike(message))
+            if message.is_redacted()
+                || matches!(message, AnySyncMessageLikeEvent::RoomEncrypted(_)) =>
+        {
+            None
+        }
+        Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message))) => {
+            Some(message_root(&message).unwrap_or_else(|| event_id.to_owned()))
+        }
+        Ok(_) => Some(event_id.to_owned()),
+        Err(_) => None,
+    }
+}
+
+/// The message an edit replaces.
+fn message_root(message: &SyncRoomMessageEvent) -> Option<OwnedEventId> {
+    match &message.as_original()?.content.relates_to {
+        Some(Relation::Replacement(replacement)) => Some(replacement.event_id.clone()),
+        _ => None,
+    }
+}
+
+async fn index_check(
+    room: &matrix_sdk::Room,
+    room_cache: &RoomEventCache,
+    redaction_rules: &RedactionRules,
+    event: &TimelineEvent,
+) -> Result<IndexCheck, MatrixSearchError> {
+    let write = || IndexCheck::Write {
+        ids: event
+            .event_id()
+            .map(ToOwned::to_owned)
+            .into_iter()
+            .collect(),
+    };
+    // The same parse, including the room version's redaction target, as the
+    // SDK's writer.
+    let Ok(parsed) = event.raw().deserialize() else {
+        return Ok(write());
+    };
+    let Some(root) = document_root(redaction_rules, &parsed) else {
+        return Ok(write());
+    };
+    let AnySyncTimelineEvent::MessageLike(parsed) = parsed else {
+        return Ok(write());
+    };
+    let event_id = parsed.event_id().to_owned();
+    Ok(match parsed {
+        AnySyncMessageLikeEvent::RoomRedaction(_) => IndexCheck::Redaction(root),
+        AnySyncMessageLikeEvent::Sticker(_)
+        | AnySyncMessageLikeEvent::PollStart(_)
+        | AnySyncMessageLikeEvent::UnstablePollStart(_) => IndexCheck::UnlessHolds {
+            current: event_id.clone(),
+            ids: vec![event_id],
+        },
+        AnySyncMessageLikeEvent::RoomMessage(_) => {
+            let ids = vec![event_id, root.clone()];
+            let Some(resolved) = room
+                .resolve_cached_message(&root)
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?
+            else {
+                return Ok(IndexCheck::Write { ids });
+            };
+            let current = resolved.current_event_id;
+            if current != root {
+                persist_bundled_replacement(room, room_cache, &root, &current).await?;
+            } else if bundled_replacement_is_redacted(room_cache, &root).await? {
+                // A root-keyed document may still hold the redacted content.
+                return Ok(IndexCheck::Write { ids });
+            }
+            IndexCheck::UnlessHolds { current, ids }
+        }
+        _ => write(),
+    })
+}
+
+/// Save a replacement the cache only knows as part of its root's bundle.
+///
+/// The index stores no readable content, only ids. A bundle-only replacement is
+/// written under the root's id, the same key as the original text, so nothing
+/// durable says which of the two the index holds. Once the replacement is a
+/// cached event of its own, the SDK keys its document by its id.
+async fn persist_bundled_replacement(
+    room: &matrix_sdk::Room,
+    room_cache: &RoomEventCache,
+    root: &EventId,
+    current: &EventId,
+) -> Result<(), MatrixSearchError> {
+    let find = |id| async move {
+        room_cache
+            .find_event(id)
+            .await
+            .map_err(|_| MatrixSearchError::Internal)
+    };
+    if find(current).await?.is_some() {
+        return Ok(());
+    }
+    let Some(replacement) = find(root)
+        .await?
+        .and_then(|root| root.bundled_replacement())
+        .filter(|replacement| replacement.event_id() == Some(current))
+    else {
+        return Ok(());
+    };
+    let client = room.client();
+    let state = client
+        .event_cache_store()
+        .lock()
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let store = match state {
+        EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => store,
+    };
+    store
+        .save_event(room.room_id(), *replacement)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)
+}
+
+async fn bundled_replacement_is_redacted(
+    room_cache: &RoomEventCache,
+    root: &EventId,
+) -> Result<bool, MatrixSearchError> {
+    let Some(id) = room_cache
+        .find_event(root)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?
+        .and_then(|root| root.bundled_replacement())
+        .and_then(|replacement| replacement.event_id().map(ToOwned::to_owned))
+    else {
+        return Ok(false);
+    };
+    let redacted = room_cache
+        .redacted_event_ids(std::slice::from_ref(&id))
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    Ok(redacted.contains(&id))
+}
+
+#[cfg(test)]
+mod race_tests;
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::{deserialized_responses::TimelineEvent, ruma::event_id, ruma::serde::Raw};
+    use serde_json::{Value, json};
+
+    use super::{cached_root, lookup_then_lock};
+
+    /// Whether a lookup is trusted, with or without a commit landing after it.
+    async fn trusted(overtaken: bool) -> bool {
+        let directory = tempfile::tempdir().unwrap();
+        let record = directory.path().join("meta.json");
+        let ((), found) = lookup_then_lock(
+            Some(&record),
+            || {
+                if overtaken {
+                    std::fs::write(&record, "another commit").unwrap();
+                }
+                std::future::ready(Ok::<_, ()>(()))
+            },
+            || std::future::ready(()),
+        )
+        .await
+        .unwrap();
+        found.is_some()
+    }
+
+    /// #2688: a lookup overtaken by another commit is not trusted, nor is
+    /// there one without a commit record; the caller then judges the batch
+    /// under the lock.
+    #[tokio::test]
+    async fn an_overtaken_lookup_is_not_trusted() {
+        assert!(trusted(false).await);
+        assert!(!trusted(true).await);
+        let ((), found) = lookup_then_lock(
+            None,
+            || std::future::ready(Ok::<_, ()>(())),
+            || std::future::ready(()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found, None);
+    }
+
+    fn cached(kind: &str, content: Value, unsigned: Value) -> TimelineEvent {
+        let json = json!({
+            "type": kind,
+            "event_id": "$hit:example.invalid",
+            "sender": "@writer:example.invalid",
+            "origin_server_ts": 1000,
+            "content": content,
+            "unsigned": unsigned,
+        });
+        TimelineEvent::from_plaintext(Raw::from_json_string(json.to_string()).unwrap())
+    }
+
+    /// #2688: redaction strips the relation, so a redacted hit may have edited
+    /// any message and must not be mistaken for a message of its own.
+    #[test]
+    fn a_redacted_hit_does_not_say_which_message_it_belongs_to() {
+        let hit = event_id!("$hit:example.invalid");
+        let redacted = json!({ "redacted_because": {
+            "type": "m.room.redaction",
+            "event_id": "$redaction:example.invalid",
+            "sender": "@writer:example.invalid",
+            "origin_server_ts": 2000,
+            "redacts": "$hit:example.invalid",
+            "content": {},
+        }});
+        for kind in ["m.room.message", "m.room.encrypted"] {
+            let event = cached(kind, json!({}), redacted.clone());
+            assert_eq!(cached_root(hit, &event), None, "redacted {kind}");
+        }
+
+        let original = json!({ "msgtype": "m.text", "body": "synthetic" });
+        let event = cached("m.room.message", original, json!({}));
+        assert_eq!(cached_root(hit, &event).as_deref(), Some(hit));
+
+        let edit = json!({
+            "msgtype": "m.text",
+            "body": "* synthetic",
+            "m.new_content": { "msgtype": "m.text", "body": "synthetic" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": "$root:example.invalid" },
+        });
+        let event = cached("m.room.message", edit, json!({}));
+        assert_eq!(
+            cached_root(hit, &event).as_deref(),
+            Some(event_id!("$root:example.invalid"))
+        );
+    }
+}

@@ -848,16 +848,41 @@ Each account remains an in-process actor system in `koushi-core`:
   holding the shared slot; while it is queued or running, the next background
   batch is deferred, and a batch already running finishes and publishes. Same-room
   ordering stays with the SDK's per-room pagination lock.
-  First-time indexing favours low CPU use over finishing early (#2645). The
-  index merges its segments every few commits while a room is crawled and into
-  one segment when the crawl of its history completes, and an event that both
-  the crawler and the SDK's own indexer deliver is written once. After each
-  automatic page, all accounts together pause in proportion to the time that
-  page took, so the speed setting is a share of time: about a quarter for
-  `Standard`, a tenth for `Slow`, no pause for `Fast`. A slower speed lengthens
-  the pause and never shrinks the page, because each page costs a commit. A
-  pausing crawl holds no slot and does not delay other work. Manual crawls and
-  the indexing of live messages do not pause.
+  First-time indexing favours low CPU use over finishing early (#2645, #2688).
+  History is still fetched in bounded pages, while multiple pages of the same
+  room are grouped into one local index commit capped by event count, estimated
+  bytes, elapsed time, and 32 pages, so pages without indexable events cannot
+  hold a turn open. The durable crawl checkpoint advances only through
+  committed batches, carrying the room's starting newest event id so an
+  interrupted crawl resumes without re-indexing committed pages and still
+  catches up any events that arrived while closed. A gap in the persisted
+  history is repaired by back-pagination, at most one request per batch, and the
+  crawl then reads the repaired range from the store: it advances and certifies
+  only over what it read there, and keeps its durable cursor across the repair.
+  The one replay case is a batch that committed but whose checkpoint was not
+  saved: after a restart that batch is delivered again. The crawler's write asks
+  the committed index which document versions it holds and writes only the rest;
+  if another commit overtakes that lookup, it repeats it with the index lock
+  queued behind it. The commit record on disk, compared under the lock, shows
+  whether a commit still landed between lookup and write, and the lookup is then
+  repeated, so the crawler never writes on an outdated lookup. An index kept in
+  memory has no such record: there a writer that slips in can make the crawler
+  write an unchanged document again.
+  Redacting a replacement that was indexed from its root's bundle names no
+  document, so the same write also rewrites that root from the cache; finding
+  it reads the room's cached messages once for such a batch.
+  While the checkpoint cannot be written, no further automatic batch starts.
+  The index merges
+  its segments every few commits while a room is crawled and into one segment
+  when the crawl of its history completes. The SDK's own indexer relies on its
+  in-memory receipts and not on that lookup, so an event both deliver can still
+  be written again. After each automatic crawl
+  batch, all accounts together pause in proportion to the time that batch took,
+  so the speed setting is a share of time: about a quarter for `Standard`, a
+  tenth for `Slow`, no pause for `Fast`. A slower speed lengthens the pause and
+  never shrinks the page, because each commit carries fixed overhead. A pausing
+  crawl holds no slot and does not delay other work. Manual crawls and the
+  indexing of live messages do not pause.
 - `StoreActor` — credential store access, store/search keys, per-account
   paths, cleanup, debug/test secret injection policy. All account runtimes use
   the manager's shared credential-store handle. The credential backend

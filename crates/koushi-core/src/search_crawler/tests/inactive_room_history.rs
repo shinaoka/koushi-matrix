@@ -540,6 +540,12 @@ async fn network_crawl_drains_every_page_of_an_unretained_room_with_the_policy_o
     let mut indexed = Vec::new();
     let mut completed = false;
     for step in 0..20 {
+        // On the first network turn, exhaust the page budget catching up the
+        // intervening sync, before the walk can revisit the older cursor.
+        current.commit_limits = HistoryCommitLimits::default();
+        if step == 1 {
+            current.commit_limits.max_pages = 1;
+        }
         match run_history_crawl_page(session.clone(), scheduler.clone(), current).await {
             HistoryCrawlPageResult::Success {
                 checkpoint,
@@ -547,6 +553,9 @@ async fn network_crawl_drains_every_page_of_an_unretained_room_with_the_policy_o
                 completed: done,
                 ..
             } => {
+                if step == 1 {
+                    assert!(checkpoint.network_pin.is_some(), "the older gap remains");
+                }
                 indexed.extend(upserted_ids(&messages).into_iter().map(str::to_owned));
                 current = checkpoint;
                 if done {
@@ -593,7 +602,7 @@ async fn network_crawl_drains_every_page_of_an_unretained_room_with_the_policy_o
     }
 
     // Completion drops the crawl's pin: nothing stays resident.
-    drop(current);
+    assert!(current.network_pin.is_none());
     let after = settle(&session, |sample| {
         sample.events == 0 && sample.pinned_rooms == 0
     })

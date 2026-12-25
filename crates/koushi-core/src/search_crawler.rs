@@ -6,19 +6,28 @@
 //! keeps indexing from hydrating history: `run_backwards_once` inserts every
 //! page it reads into the shared room-timeline linked chunk, which left every
 //! crawled room's whole history resident. A room whose persisted history has a
-//! gap still falls back to SDK back-pagination, which is the path that reaches
-//! `/messages`, because that history is not local yet.
+//! gap still uses SDK back-pagination, which is the path that reaches
+//! `/messages`, but only to repair the gap: the crawl indexes, advances and
+//! certifies only what it reads from the persisted chunks, from its last
+//! committed cursor and anchor. The paginator is room-wide and never returns
+//! events another consumer already loaded, so its pages prove no coverage.
 //!
-//! Each page awaits its index commit before being reported successful. A crawl
-//! checkpoint is in-session only: what survives a restart is the committed
-//! *completion* of a room (see `crate::store::search_progress`), not an
-//! interrupted walk's position.
+//! Multiple bounded history fetch pages of the same room are grouped into one
+//! local index commit transaction, capped by event count, estimated bytes, and
+//! elapsed time (#2688). Only once that commit is acknowledged does the crawl
+//! checkpoint advance. A durable mid-crawl checkpoint may be recorded for an
+//! unfinished crawl alongside the room's starting newest event
+//! id so an interrupted crawl resumes below the last saved checkpoint without
+//! dropping events. A batch committed but not yet saved in the checkpoint is
+//! delivered again after a restart, and the document versions the committed
+//! index already holds are not written again.
 //!
 //! Media file bytes are never fetched; only MXC URIs, filenames, captions and
 //! metadata are indexed. This keeps the crawler a text-only backfill worker.
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, record};
 use koushi_search::{AttachmentDocument, SensitiveString};
@@ -35,17 +44,87 @@ use crate::startup_trace::{self, StartupPhase};
 const BATCH_SIZE_FAST: u32 = 200;
 const BATCH_SIZE_STANDARD: u32 = 100;
 
-/// Where one crawl reads its history from.
+/// Default caps for grouping bounded history fetch pages of one room into a
+/// single local Tantivy index commit (#2688).
+///
+/// Decoupled from `BATCH_SIZE_STANDARD` / `BATCH_SIZE_FAST` so history stays
+/// fetched in bounded pages while local indexing commits far less frequently.
+/// Gap repair (`CrawlHistorySource::Network`) requests at most one bounded
+/// `/messages` page per `AccountWorkPermit` so homeserver pacing is preserved
+/// and each page (`<= BATCH_SIZE_FAST = 200`) stays below the pinned SDK's
+/// `RoomIndex` recent-root dedup window (256).
+pub(crate) const DEFAULT_HISTORY_COMMIT_MAX_EVENTS: usize = 1_000;
+pub(crate) const DEFAULT_HISTORY_COMMIT_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const DEFAULT_HISTORY_COMMIT_MAX_ELAPSED: Duration = Duration::from_secs(2);
+/// Upper bound on bounded fetch pages per crawl turn even when pages hold only
+/// non-indexable events (state, reactions, UTDs), keeping permit duration and
+/// room/account fairness bounded.
+pub(crate) const DEFAULT_HISTORY_COMMIT_MAX_PAGES: usize = 32;
+
+/// Bounds for grouping several history fetch pages into one local index commit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct HistoryCommitLimits {
+    pub max_events: usize,
+    pub max_bytes: usize,
+    pub max_elapsed: Duration,
+    pub max_pages: usize,
+}
+
+impl Default for HistoryCommitLimits {
+    fn default() -> Self {
+        Self {
+            max_events: DEFAULT_HISTORY_COMMIT_MAX_EVENTS,
+            max_bytes: DEFAULT_HISTORY_COMMIT_MAX_BYTES,
+            max_elapsed: DEFAULT_HISTORY_COMMIT_MAX_ELAPSED,
+            max_pages: DEFAULT_HISTORY_COMMIT_MAX_PAGES,
+        }
+    }
+}
+
+/// Injectable monotonic clock for deterministic history-batching tests (#2688).
+pub(crate) trait CrawlClock: Send + Sync {
+    fn now(&self) -> Duration;
+}
+
+struct ExecutorCrawlClock {
+    origin: executor::Instant,
+}
+
+impl ExecutorCrawlClock {
+    fn new() -> Self {
+        Self {
+            origin: executor::Instant::now(),
+        }
+    }
+}
+
+impl CrawlClock for ExecutorCrawlClock {
+    fn now(&self) -> Duration {
+        self.origin.elapsed()
+    }
+}
+
+/// What one crawl turn does before reading the room's persisted chunks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CrawlHistorySource {
-    /// The room's persisted event chunks, walked newest chunk first. Never
-    /// inserts into the shared room-timeline linked chunk and never reaches the
+    /// Nothing: walk the persisted chunks, newest chunk first. Never inserts
+    /// into the shared room-timeline linked chunk and never reaches the
     /// network.
     Store,
-    /// SDK back-pagination. Reaches `/messages` at a gap and inserts what it
-    /// reads into the shared linked chunk, which is the only way to index
-    /// history the local store does not hold.
+    /// The walk stopped at a gap: run one SDK back-pagination first. It reaches
+    /// `/messages` and inserts what it reads into the shared linked chunk,
+    /// which is the only way to fetch history the local store does not hold.
     Network,
+}
+
+/// Validated older resume cursor saved while a resumed crawl first catches up
+/// newer events / sync gaps above the committed prefix (#2688).
+#[derive(Clone)]
+pub(crate) struct DeferredResumeCheckpoint {
+    pub persisted_cursor: koushi_sdk::MatrixPersistedEventCursor,
+    pub anchor_event_id: String,
+    pub original_latest_event_id_at_start: String,
+    pub original_store_tail_event_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -66,20 +145,34 @@ pub(crate) struct HistoryCrawlCheckpoint {
     /// The room's latest event id (from the room list) when the first page
     /// started; recorded as the room's catch-up boundary on completion.
     pub latest_event_id_at_start: Option<String>,
+    /// Newest event id present in the persisted store when the committed prefix
+    /// was scanned; checked under the store lock on resume to detect sync gaps
+    /// or newer events (including redactions) that arrived while stopped (#2688).
+    pub store_tail_event_id: Option<String>,
+    /// Older resume cursor waiting behind a tail/gap catch-up (#2688).
+    pub deferred_resume: Option<DeferredResumeCheckpoint>,
     /// Where this crawl is reading from.
     pub history_source: CrawlHistorySource,
-    /// Next persisted chunk to read, while the source is
-    /// [`CrawlHistorySource::Store`].
+    /// Oldest persisted chunk the crawl has consumed; it reads below this.
     pub persisted_cursor: Option<koushi_sdk::MatrixPersistedEventCursor>,
-    /// Whether the store walk has crossed a gap chunk, i.e. the local store does
-    /// not hold the whole history between the newest event and the oldest chunk
-    /// walked so far.
-    pub crossed_store_gap: bool,
+    /// Oldest event id observed in the chunk named by `persisted_cursor`,
+    /// persisted alongside the cursor to validate cross-session resumes (#2688).
+    pub persisted_cursor_anchor_event_id: Option<String>,
+    /// Whether `persisted_cursor` was restored from durable progress and must
+    /// be validated against the room's persisted store before reading from it.
+    pub resume_cursor_needs_validation: bool,
+    /// Whether this crawl resumed from a durable mid-crawl checkpoint (#2688).
+    pub resumed_from_durable: bool,
     /// #2614: while the crawl fetches from the network, the room's resident
     /// history holds the back-pagination position between pages, so the
-    /// crawl pins it in the SDK. Released when the last copy of the
-    /// checkpoint is dropped: completion, failure, or abandonment.
+    /// crawl pins it in the SDK until it returns to walking the store.
     pub network_pin: Option<Arc<CrawlHistoryPin>>,
+    /// Last gap observed by the persisted walk; never saved durably.
+    gap_position: Option<koushi_sdk::MatrixPersistedGapPosition>,
+    /// Bounds for grouping multiple bounded fetch pages into one index commit.
+    pub commit_limits: HistoryCommitLimits,
+    /// Optional injectable clock for deterministic elapsed-time cap tests.
+    pub clock: Option<Arc<dyn CrawlClock>>,
 }
 
 /// #2614: one SDK pin on a room's resident history, held for a network crawl.
@@ -136,10 +229,47 @@ impl HistoryCrawlCheckpoint {
             first_page: true,
             catch_up_after: None,
             latest_event_id_at_start: None,
+            store_tail_event_id: None,
+            deferred_resume: None,
             history_source: CrawlHistorySource::Store,
             persisted_cursor: None,
-            crossed_store_gap: false,
+            persisted_cursor_anchor_event_id: None,
+            resume_cursor_needs_validation: false,
+            resumed_from_durable: false,
             network_pin: None,
+            gap_position: None,
+            commit_limits: HistoryCommitLimits::default(),
+            clock: None,
+        }
+    }
+
+    /// Resume checkpoint for an unfinished crawl whose prefix
+    /// up to `persisted_cursor` already committed to the local index (#2688).
+    pub fn resume(
+        room_id: String,
+        settings: SearchCrawlerSettings,
+        settings_generation: u64,
+        persisted_cursor: koushi_sdk::MatrixPersistedEventCursor,
+        resume: &crate::store::search_progress::RoomCrawlResumeCheckpoint,
+        counts: (u64, u64),
+    ) -> Self {
+        Self {
+            processed: counts.0,
+            indexed: counts.1,
+            first_page: false,
+            latest_event_id_at_start: Some(resume.latest_event_id_at_start.clone()),
+            store_tail_event_id: resume
+                .store_tail_event_id
+                .clone()
+                .or_else(|| Some(resume.latest_event_id_at_start.clone())),
+            deferred_resume: None,
+            history_source: CrawlHistorySource::Store,
+            persisted_cursor: Some(persisted_cursor),
+            persisted_cursor_anchor_event_id: Some(resume.anchor_event_id.clone()),
+            resume_cursor_needs_validation: true,
+            resumed_from_durable: true,
+            pending_redactions: resume.pending_redactions.iter().cloned().collect(),
+            ..Self::new(room_id, settings, settings_generation, false)
         }
     }
 
@@ -164,11 +294,14 @@ impl HistoryCrawlCheckpoint {
     /// Whether this checkpoint reads the room from its newest event, so it
     /// covers any change that arrived before its first page ran.
     ///
-    /// A continuation, a catch-up, or a crawl whose page already ran starts
-    /// from a position it reached earlier and cannot cover what it passed
-    /// (#1781).
+    /// A continuation, a resumed durable checkpoint, a catch-up, or a crawl
+    /// whose page already ran starts from a position it reached earlier and
+    /// cannot cover what it passed (#1781).
     pub fn starts_over(&self) -> bool {
-        self.first_page && self.processed == 0 && self.catch_up_after.is_none()
+        self.first_page
+            && self.processed == 0
+            && self.catch_up_after.is_none()
+            && !self.resumed_from_durable
     }
 }
 
@@ -188,20 +321,54 @@ pub(crate) enum HistoryCrawlPageResult {
     Preempted { checkpoint: HistoryCrawlCheckpoint },
 }
 
-/// One page of history plus what the caller needs to continue the crawl.
+/// One page of persisted history plus what the caller needs to continue.
 struct CrawlPage {
-    /// Events the crawl's first page reads from the resident cache (#996); empty
-    /// after the first page.
-    cached: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
-    /// Events the source returned, newest first.
+    /// Events the persisted walk returned, newest first.
     events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
-    /// Persisted cursor to resume from, when the source walks the store.
+    /// Chunk cursor for each event in `events`.
+    event_cursors: Vec<koushi_sdk::MatrixPersistedEventCursor>,
+    /// Persisted cursor to resume from.
     next: Option<koushi_sdk::MatrixPersistedEventCursor>,
-    /// Position in `events` at which the persisted walk crossed a gap chunk,
-    /// i.e. where the page stops being contiguous with the previous one.
+    /// Position in `events` at which the walk crossed a gap chunk, i.e. where
+    /// the page stops being contiguous with what the crawl already consumed.
     gap_at: Option<usize>,
-    /// Whether the source reached the start of the room's known history.
+    gap_position: Option<koushi_sdk::MatrixPersistedGapPosition>,
+}
+
+/// What one gap-repair back-pagination reported.
+struct GapFetch {
+    empty: bool,
     reached_start: bool,
+}
+
+enum CrawlPageOutcome {
+    Page(CrawlPage),
+    /// A persisted cursor was invalidated under the store read lock (for
+    /// example after a timeline reset): do not record completion; reset and
+    /// re-scan from the newest event.
+    CursorInvalidated,
+    /// Newer events or a sync gap now exist above the committed cursor/tail:
+    /// catch up the new tail (and repair any sync gap) before committing older
+    /// chunks so redactions inside the gap are never missed (#2688).
+    TailAdvanced {
+        newest_event_id: Option<String>,
+    },
+}
+
+fn reset_invalidated_persisted_cursor(checkpoint: &mut HistoryCrawlCheckpoint) {
+    checkpoint.first_page = true;
+    checkpoint.persisted_cursor = None;
+    checkpoint.persisted_cursor_anchor_event_id = None;
+    checkpoint.store_tail_event_id = None;
+    checkpoint.deferred_resume = None;
+    checkpoint.processed = 0;
+    checkpoint.indexed = 0;
+    checkpoint.pending_redactions.clear();
+    checkpoint.resume_cursor_needs_validation = false;
+    checkpoint.resumed_from_durable = false;
+    checkpoint.history_source = CrawlHistorySource::Store;
+    checkpoint.network_pin = None;
+    checkpoint.gap_position = None;
 }
 
 fn trace_crawler_page(
@@ -271,41 +438,97 @@ async fn run_history_crawl_page(
     };
 
     let batch_size = crawl_batch_size(checkpoint.settings.speed);
-    // Cleared only once a page succeeds: a preempted or failed page must run
-    // its first-page work (cached events, catch-up boundary) again.
-    let first_page = checkpoint.first_page;
-    let catch_up_after = checkpoint.catch_up_after.clone();
-    let history_source = checkpoint.history_source;
-    let persisted_cursor = checkpoint.persisted_cursor;
-    let crossed_store_gap = checkpoint.crossed_store_gap;
+    let mut catch_up_after = checkpoint.catch_up_after.clone();
     // History comes from the room's persisted chunks, which the SDK owns and
     // which the encrypted store keeps on disk. Reading them does not insert
     // anything into the shared linked chunk, so indexing does not leave the
     // room's history resident. History the local store does not hold (a gap) is
-    // still fetched through SDK back-pagination, which is what reaches
-    // `/messages`.
+    // fetched into the store through SDK back-pagination, which is what reaches
+    // `/messages`, and then read from there like the rest.
     let work_permit = account_work.acquire_crawl_page(checkpoint.manual).await;
-    // #2614: a network crawl continues from the resident back-pagination
+    // A durable resume without both a cursor and its anchor cannot be
+    // validated under the store read lock; reset and re-scan without recording
+    // completion (#2688).
+    if checkpoint.resume_cursor_needs_validation
+        && (checkpoint.persisted_cursor.is_none()
+            || checkpoint.persisted_cursor_anchor_event_id.is_none())
+    {
+        reset_invalidated_persisted_cursor(&mut checkpoint);
+        return HistoryCrawlPageResult::Success {
+            checkpoint,
+            messages: Vec::new(),
+            completed: false,
+            work_permit: Some(work_permit),
+        };
+    }
+
+    let batch_source = checkpoint.history_source;
+    // #2614: gap repair continues from the resident back-pagination
     // position; an unload between pages (a sync update, a budget release)
     // would restart it at the stored tail and re-read the same page forever.
-    if history_source == CrawlHistorySource::Network && checkpoint.network_pin.is_none() {
+    if batch_source == CrawlHistorySource::Network && checkpoint.network_pin.is_none() {
         checkpoint.network_pin = pin_for_network_crawl(&room).await;
     }
-    let page = {
+    // Snapshot the last committed checkpoint so a preemption or an index commit
+    // failure never advances the checkpoint past committed pages. Taken after
+    // the pin, so returning to the snapshot keeps the pin too.
+    let committed_checkpoint = checkpoint.clone();
+
+    let default_clock;
+    let clock: &dyn CrawlClock = match committed_checkpoint.clock.as_deref() {
+        Some(clock) => clock,
+        None => {
+            default_clock = ExecutorCrawlClock::new();
+            &default_clock
+        }
+    };
+    let batch_started = clock.now();
+    let limits = checkpoint.commit_limits;
+    let max_pages = limits.max_pages.max(1);
+
+    let max_events = limits.max_events.max(1);
+    let max_bytes = limits.max_bytes.max(1);
+    let mut seen_event_ids = HashSet::new();
+    let mut index_messages = Vec::new();
+    let mut index_events = Vec::new();
+    let mut committed_bytes = 0usize;
+    let mut total_chunk_len = 0u64;
+    let mut completed = false;
+    let mut gap_fetch: Option<GapFetch> = None;
+    let mut stopped_at_gap = false;
+
+    let mut pages_read = 0usize;
+    while pages_read < max_pages {
+        let persisted_cursor = checkpoint.persisted_cursor;
+        let persisted_anchor = checkpoint.persisted_cursor_anchor_event_id.clone();
+        let expected_tail = if persisted_cursor.is_some()
+            && catch_up_after.is_none()
+            && checkpoint.deferred_resume.is_none()
+        {
+            checkpoint
+                .store_tail_event_id
+                .clone()
+                .or_else(|| checkpoint.latest_event_id_at_start.clone())
+        } else {
+            None
+        };
         let page_started = Some(startup_trace::now());
         let page_result = tokio::select! {
             biased;
             // A waiting timeline pagination cancels the crawler: yield the gate
-            // immediately and re-queue this checkpoint (no progress lost).
+            // immediately and return the last committed checkpoint so no
+            // uncommitted pages advance progress or hold the permit across a
+            // Tantivy commit.
             _ = work_permit.cancelled() => {
                 startup_trace::trace_crawler_preempted();
-                return HistoryCrawlPageResult::Preempted { checkpoint };
+                return HistoryCrawlPageResult::Preempted {
+                    checkpoint: committed_checkpoint,
+                };
             }
             result = async {
-                // #996: events that sync already put in the cache are never
-                // returned by backward pagination, so the first page of a crawl
-                // indexes them too. Reading them does not load anything new.
-                let mut cached = if first_page {
+                // One `/messages` request per permit, however many persisted
+                // pages the turn goes on to read.
+                if batch_source == CrawlHistorySource::Network && gap_fetch.is_none() {
                     let (event_cache, _drop_handles) = room
                         .client()
                         .event_cache()
@@ -313,204 +536,381 @@ async fn run_history_crawl_page(
                         .room(room.room_id())
                         .await
                         .map_err(|_| ())?;
-                    event_cache.events().await.map_err(|_| ())?
-                } else {
-                    Vec::new()
-                };
-                // The resident read above cannot prove the boundary is
-                // contiguous with the newest event: it flattens the linked
-                // chunk, so a gap between resident chunks is invisible, and it
-                // cannot be sliced safely for a catch-up. The persisted page
-                // reports that topology, so a catch-up decides from pages only.
-                if catch_up_after.is_some() {
-                    cached.clear();
-                }
-                match history_source {
-                    CrawlHistorySource::Network => {
-                        let (event_cache, _drop_handles) = room
-                            .client()
-                            .event_cache()
-                            .ok_or(())?
-                            .room(room.room_id())
-                            .await
-                            .map_err(|_| ())?;
-                        let page = event_cache
-                            .pagination()
-                            .run_backwards_once(batch_size as u16)
-                            .await
-                            .map_err(|_| ())?;
-                        Ok::<_, ()>(CrawlPage {
-                            cached,
-                            events: page.events,
-                            next: None,
-                            gap_at: None,
-                            reached_start: page.reached_start,
-                        })
-                    }
-                    CrawlHistorySource::Store => {
-                        let page = koushi_sdk::persisted_room_event_page(
-                            &session,
-                            &checkpoint.room_id,
-                            persisted_cursor,
-                            batch_size as usize,
-                        )
+                    let outcome = event_cache
+                        .pagination()
+                        .run_backwards_once(batch_size as u16)
                         .await
                         .map_err(|_| ())?;
-                        // The persisted walk is complete only when it reaches
-                        // the oldest stored chunk without crossing a gap. A gap
-                        // proves the store does not hold the history in between,
-                        // so the crawl must continue through the network.
-                        let gap_seen = crossed_store_gap || page.gap_at.is_some();
-                        let reached_start = page.next.is_none() && !gap_seen;
-                        Ok::<_, ()>(CrawlPage {
-                            cached,
+                    gap_fetch = Some(GapFetch {
+                        empty: outcome.events.is_empty(),
+                        reached_start: outcome.reached_start,
+                    });
+                }
+                // Re-validate the cursor against its anchor under the exact
+                // same store lock that reads the page (#2688).
+                let validated_cursor = match (persisted_cursor, persisted_anchor.as_deref()) {
+                    (Some(cursor), Some(anchor)) => Some((cursor, anchor)),
+                    (Some(_), None) => {
+                        return Ok::<_, ()>(CrawlPageOutcome::CursorInvalidated);
+                    }
+                    (None, _) => None,
+                };
+                let outcome = koushi_sdk::persisted_room_event_page_validated(
+                    &session,
+                    &checkpoint.room_id,
+                    validated_cursor,
+                    expected_tail.as_deref(),
+                    batch_size as usize,
+                )
+                .await
+                .map_err(|_| ())?;
+                Ok::<_, ()>(match outcome {
+                    koushi_sdk::MatrixPersistedEventPageOutcome::Page(page) => {
+                        CrawlPageOutcome::Page(CrawlPage {
                             events: page.events,
+                            event_cursors: page.event_cursors,
                             next: page.next,
                             gap_at: page.gap_at,
-                            reached_start,
+                            gap_position: page.gap_position,
                         })
                     }
-                }
+                    koushi_sdk::MatrixPersistedEventPageOutcome::CursorInvalidated => {
+                        CrawlPageOutcome::CursorInvalidated
+                    }
+                    koushi_sdk::MatrixPersistedEventPageOutcome::TailAdvanced {
+                        newest_event_id,
+                    } => CrawlPageOutcome::TailAdvanced { newest_event_id },
+                })
             } => result,
         };
         startup_trace::trace_phase(StartupPhase::CrawlerPage, page_started);
-        match page_result {
-            Ok(page) => page,
+        let page = match page_result {
+            Ok(CrawlPageOutcome::Page(page)) => {
+                checkpoint.resume_cursor_needs_validation = false;
+                pages_read += 1;
+                page
+            }
+            Ok(CrawlPageOutcome::TailAdvanced { newest_event_id }) => {
+                // Newer events or a sync gap arrived above the committed
+                // cursor/tail (e.g. while stopped). Catch up from the current
+                // tail down to the prior tail boundary — repairing any sync gap
+                // so redactions inside it are collected — BEFORE committing
+                // older chunks below the cursor (#2688).
+                if let (Some(cursor), Some(anchor), Some(boundary)) = (
+                    committed_checkpoint.persisted_cursor,
+                    committed_checkpoint
+                        .persisted_cursor_anchor_event_id
+                        .clone(),
+                    committed_checkpoint
+                        .store_tail_event_id
+                        .clone()
+                        .or_else(|| committed_checkpoint.latest_event_id_at_start.clone()),
+                ) {
+                    let original_latest = committed_checkpoint
+                        .latest_event_id_at_start
+                        .clone()
+                        .unwrap_or_else(|| boundary.clone());
+                    let original_store_tail = committed_checkpoint.store_tail_event_id.clone();
+                    let deferred = DeferredResumeCheckpoint {
+                        persisted_cursor: cursor,
+                        anchor_event_id: anchor,
+                        original_latest_event_id_at_start: original_latest,
+                        original_store_tail_event_id: original_store_tail,
+                    };
+                    checkpoint = committed_checkpoint.clone();
+                    checkpoint.deferred_resume = Some(deferred);
+                    checkpoint.catch_up_after = Some(boundary);
+                    checkpoint.latest_event_id_at_start = newest_event_id
+                        .clone()
+                        .or(checkpoint.latest_event_id_at_start);
+                    checkpoint.store_tail_event_id = newest_event_id;
+                    checkpoint.first_page = true;
+                    checkpoint.persisted_cursor = None;
+                    checkpoint.persisted_cursor_anchor_event_id = None;
+                    checkpoint.resume_cursor_needs_validation = false;
+                    if pages_read == 0 {
+                        catch_up_after = checkpoint.catch_up_after.clone();
+                        continue;
+                    }
+                    return HistoryCrawlPageResult::Success {
+                        checkpoint,
+                        messages: Vec::new(),
+                        completed: false,
+                        work_permit: Some(work_permit),
+                    };
+                }
+                reset_invalidated_persisted_cursor(&mut checkpoint);
+                return HistoryCrawlPageResult::Success {
+                    checkpoint,
+                    messages: Vec::new(),
+                    completed: false,
+                    work_permit: Some(work_permit),
+                };
+            }
+            Ok(CrawlPageOutcome::CursorInvalidated) => {
+                // Do not commit a partial pre-reset batch and do not record
+                // `backfill_complete`: reset to a fresh scan from newest.
+                reset_invalidated_persisted_cursor(&mut checkpoint);
+                trace_crawler_page(
+                    DiagnosticLevel::Warn,
+                    "cursor_invalidated",
+                    batch_source,
+                    0,
+                    0,
+                    0,
+                );
+                return HistoryCrawlPageResult::Success {
+                    checkpoint,
+                    messages: Vec::new(),
+                    completed: false,
+                    work_permit: Some(work_permit),
+                };
+            }
             Err(_) => {
                 trace_crawler_page(
                     DiagnosticLevel::Warn,
                     "failed",
-                    history_source,
-                    checkpoint.processed,
-                    checkpoint.indexed,
+                    batch_source,
+                    committed_checkpoint.processed,
+                    committed_checkpoint.indexed,
                     0,
                 );
                 return HistoryCrawlPageResult::Failed {
-                    checkpoint,
+                    checkpoint: committed_checkpoint,
                     kind: SearchCrawlerFailureKind::Sdk,
                 };
             }
-        }
-    };
+        };
 
-    let CrawlPage {
-        cached,
-        events: page_events_owned,
-        next,
-        gap_at,
-        reached_start,
-    } = page;
-    checkpoint.first_page = false;
-    if checkpoint.history_source == CrawlHistorySource::Store {
-        checkpoint.persisted_cursor = next;
-        checkpoint.crossed_store_gap = crossed_store_gap || gap_at.is_some();
-    }
-    let page_events = page_events_owned.as_slice();
-    let chunk_len = page_events.len() as u64;
-    // Catch-up completes when a page holds the boundary and the range from the
-    // newest event down to it is continuous. Page events are newest first, so
-    // the boundary and everything older were indexed before.
-    let boundary_in_page = catch_up_after.as_deref().and_then(|boundary| {
-        page_events
-            .iter()
-            .position(|event| event.event_id().is_some_and(|id| id.as_str() == boundary))
-    });
-    // A boundary found in a page is only proof of catch-up when the range from
-    // the tail down to it is continuous. A persisted page can cross a gap chunk,
-    // in which case the events inside that gap were never delivered locally and
-    // must not be skipped: the crawl continues through back-pagination, which
-    // repairs the gap, instead of acknowledging catch-up. A fetched page is
-    // continuous by construction.
-    let boundary_is_continuous = match boundary_in_page {
-        None => false,
-        Some(position) => {
-            if checkpoint.history_source == CrawlHistorySource::Network {
-                true
-            } else {
-                !crossed_store_gap && gap_at.is_none_or(|gap| position < gap)
+        let CrawlPage {
+            events: page_events_owned,
+            event_cursors: page_event_cursors,
+            next,
+            gap_at,
+            mut gap_position,
+        } = page;
+        let page_events = page_events_owned.as_slice();
+        // Catch-up completes when a page holds the boundary and the range from
+        // the newest event down to it is continuous. Page events are newest
+        // first, so the boundary and everything older were indexed before.
+        let boundary_in_page = catch_up_after.as_deref().and_then(|boundary| {
+            page_events
+                .iter()
+                .position(|event| event.event_id().is_some_and(|id| id.as_str() == boundary))
+        });
+        // A boundary found in a page is only proof of catch-up when the range
+        // from the tail down to it is continuous. A page can cross a gap chunk,
+        // in which case the events inside that gap were never delivered locally
+        // and must not be skipped: the crawl repairs the gap through
+        // back-pagination instead of acknowledging catch-up.
+        let boundary_is_continuous =
+            boundary_in_page.is_some_and(|position| gap_at.is_none_or(|gap| position < gap));
+        let reached_catch_up_boundary = catch_up_after.is_some() && boundary_is_continuous;
+        // Never commit events older than an unrepaired store gap before the
+        // gap itself is fetched via back-pagination: a redaction inside that
+        // gap could otherwise be missed while older originals become
+        // searchable (#2688).
+        let store_gap_stop = if reached_catch_up_boundary {
+            None
+        } else {
+            gap_at
+        };
+        let effective_end = match (boundary_in_page, store_gap_stop) {
+            (Some(position), Some(gap)) => position.min(gap),
+            (Some(position), None) => position,
+            (None, Some(gap)) => gap,
+            (None, None) => page_events.len(),
+        };
+        let page_events = &page_events[..effective_end];
+        // The newest event the crawl reads is the tail it later resumes above.
+        if persisted_cursor.is_none() && checkpoint.store_tail_event_id.is_none() {
+            checkpoint.store_tail_event_id = page_events
+                .first()
+                .and_then(|event| event.event_id().map(ToString::to_string));
+            if checkpoint.deferred_resume.is_some() && checkpoint.latest_event_id_at_start.is_none()
+            {
+                checkpoint.latest_event_id_at_start = checkpoint.store_tail_event_id.clone();
             }
         }
-    };
-    let reached_catch_up_boundary = catch_up_after.is_some() && boundary_is_continuous;
-    let page_events = match boundary_in_page {
-        Some(position) => &page_events[..position],
-        None => page_events,
-    };
-    let completed = reached_catch_up_boundary || reached_start;
-    if !completed && checkpoint.history_source == CrawlHistorySource::Network && chunk_len == 0 {
-        // A fetched page with no events that did not report the start of the
-        // room is not evidence of completion: the SDK can hold that token and
-        // still have older history behind it. Marking the room done here would
-        // skip that history durably.
+        // The walk reached the oldest stored chunk without meeting a gap.
+        let reached_start = next.is_none() && gap_at.is_none();
+        let page_completed = reached_catch_up_boundary || reached_start;
+
+        // Process page events in order, enforcing the count and 2 MiB byte caps
+        // strictly on what is actually committed (the first N entries of a
+        // page), never on scanned non-indexable events (#2688).
+        let mut consumed = 0usize;
+        let mut hit_commit_cap = false;
+        for (idx, timeline_event) in page_events.iter().enumerate() {
+            let event_id = timeline_event.event_id().map(ToString::to_string);
+            if event_id
+                .as_ref()
+                .is_some_and(|id| seen_event_ids.contains(id))
+            {
+                consumed = idx + 1;
+                continue;
+            }
+            let json = timeline_event.kind.raw().json().get();
+            let parsed_value = if timeline_event.kind.is_utd() {
+                None
+            } else {
+                serde_json::from_str::<Value>(json).ok()
+            };
+            let will_commit = parsed_value
+                .as_ref()
+                .is_some_and(|value| is_sdk_indexable_event(value, &checkpoint.pending_redactions));
+            let event_bytes = json.len();
+
+            if will_commit
+                && !index_events.is_empty()
+                && (index_events.len() >= max_events
+                    || committed_bytes.saturating_add(event_bytes) > max_bytes)
+            {
+                let can_stop_here = consumed == 0 || page_events[consumed - 1].event_id().is_some();
+                if can_stop_here {
+                    hit_commit_cap = true;
+                    break;
+                }
+            }
+
+            if let Some(id) = event_id {
+                seen_event_ids.insert(id);
+            }
+            checkpoint.processed += 1;
+            consumed = idx + 1;
+
+            let Some(value) = parsed_value else {
+                continue;
+            };
+            let message = event_value_to_index_message(
+                &checkpoint.room_id,
+                &value,
+                &checkpoint.settings,
+                &mut checkpoint.pending_redactions,
+            );
+            if will_commit {
+                committed_bytes = committed_bytes.saturating_add(event_bytes);
+                index_events.push(timeline_event.clone());
+            }
+
+            let Some(message) = message else {
+                continue;
+            };
+            if message_already_redacted(&message, &checkpoint.pending_redactions) {
+                continue;
+            }
+
+            checkpoint.indexed += 1;
+            index_messages.push(message);
+        }
+
+        total_chunk_len += consumed as u64;
+
+        if hit_commit_cap {
+            if consumed > 0 {
+                checkpoint.first_page = false;
+                advance_cursor(
+                    &mut checkpoint,
+                    &page_events[..consumed],
+                    &page_event_cursors,
+                );
+            }
+            // More of the persisted history is left to read before any gap.
+            checkpoint.history_source = CrawlHistorySource::Store;
+            break;
+        }
+
+        checkpoint.first_page = false;
+        stopped_at_gap = !page_completed && store_gap_stop.is_some();
+        if stopped_at_gap {
+            // Keep the position of what was consumed: the gap is repaired below
+            // it, and the walk continues from there.
+            advance_cursor(&mut checkpoint, page_events, &page_event_cursors);
+            checkpoint.history_source = CrawlHistorySource::Network;
+            checkpoint.gap_position = gap_position.take();
+        } else {
+            checkpoint.persisted_cursor = next;
+            checkpoint.persisted_cursor_anchor_event_id = next.and_then(|_| {
+                page_events_owned
+                    .last()
+                    .and_then(|event| event.event_id().map(ToString::to_string))
+            });
+            if !page_completed {
+                checkpoint.history_source = CrawlHistorySource::Store;
+            }
+        }
+
+        if page_completed {
+            if reached_catch_up_boundary && let Some(deferred) = checkpoint.deferred_resume.take() {
+                // Tail catch-up (including any sync gap created while stopped)
+                // reached the prior start boundary continuously. Restore the
+                // older resume cursor while keeping every redaction discovered
+                // in the new tail/gap and the updated tail boundary (#2688).
+                checkpoint.history_source = CrawlHistorySource::Store;
+                checkpoint.persisted_cursor = Some(deferred.persisted_cursor);
+                checkpoint.persisted_cursor_anchor_event_id = Some(deferred.anchor_event_id);
+                checkpoint.catch_up_after = None;
+                checkpoint.first_page = false;
+                checkpoint.resume_cursor_needs_validation = true;
+                // Go on below the restored cursor in the same turn: a room that
+                // receives an event between every two turns would otherwise
+                // only ever catch up and never reach older history.
+                catch_up_after = None;
+                if pages_read < max_pages
+                    && index_events.len() < max_events
+                    && committed_bytes < max_bytes
+                    && clock.now().saturating_sub(batch_started) < limits.max_elapsed
+                {
+                    continue;
+                }
+                // The catch-up page can see the remaining gap below its
+                // boundary, even when the batch cap prevents reading from
+                // the restored cursor. Keep the pagination position in that
+                // case; unloading it here can make each subsequent turn
+                // reload the same persisted page instead of fetching history.
+                if checkpoint.network_pin.is_some() && gap_position.is_some() {
+                    checkpoint.history_source = CrawlHistorySource::Network;
+                    checkpoint.gap_position = gap_position;
+                }
+                break;
+            }
+            checkpoint.deferred_resume = None;
+            checkpoint.catch_up_after = None;
+            completed = true;
+            break;
+        }
+        if stopped_at_gap {
+            break;
+        }
+        if index_events.len() >= max_events
+            || committed_bytes >= max_bytes
+            || clock.now().saturating_sub(batch_started) >= limits.max_elapsed
+        {
+            break;
+        }
+    }
+
+    // An empty response can still advance pagination. Only fail when there
+    // was no coverage or token progress (or the SDK cannot paginate further).
+    if stopped_at_gap
+        && checkpoint.processed == committed_checkpoint.processed
+        && gap_fetch.is_some_and(|fetch| {
+            fetch.reached_start
+                || (fetch.empty && checkpoint.gap_position == committed_checkpoint.gap_position)
+        })
+    {
         trace_crawler_page(
             DiagnosticLevel::Warn,
             "empty_page",
-            checkpoint.history_source,
-            checkpoint.processed,
-            checkpoint.indexed,
-            chunk_len,
+            batch_source,
+            committed_checkpoint.processed,
+            committed_checkpoint.indexed,
+            total_chunk_len,
         );
         return HistoryCrawlPageResult::Failed {
-            checkpoint,
+            checkpoint: committed_checkpoint,
             kind: SearchCrawlerFailureKind::Sdk,
         };
-    }
-    let boundary_blocks_completion =
-        catch_up_after.is_some() && boundary_in_page.is_some() && !reached_catch_up_boundary;
-    if !completed
-        && checkpoint.history_source == CrawlHistorySource::Store
-        && (next.is_none() || boundary_blocks_completion)
-    {
-        // Either the local store is exhausted with a gap behind it, or the
-        // catch-up boundary sits beyond a gap: both mean the rest of this crawl
-        // must come from back-pagination, which is the path that repairs gaps.
-        checkpoint.history_source = CrawlHistorySource::Network;
-    }
-    let mut seen_event_ids = HashSet::new();
-    let events = cached
-        .iter()
-        .chain(page_events.iter())
-        .filter(|event| {
-            event
-                .event_id()
-                .is_none_or(|event_id| seen_event_ids.insert(event_id.to_string()))
-        })
-        .collect::<Vec<_>>();
-    checkpoint.processed += events.len() as u64;
-
-    let mut index_messages = Vec::new();
-    let mut index_events = Vec::new();
-    for timeline_event in events {
-        if timeline_event.kind.is_utd() {
-            continue;
-        }
-        // The same page is written to the persistent index below; keep the
-        // owned events for that write.
-        index_events.push(timeline_event.clone());
-
-        let raw = timeline_event.kind.raw();
-        let json = raw.json().get();
-        let Some(message) = event_json_to_index_message(
-            &checkpoint.room_id,
-            json,
-            &checkpoint.settings,
-            &mut checkpoint.pending_redactions,
-        ) else {
-            continue;
-        };
-
-        let already_redacted = match &message {
-            SearchIndexMessage::Upsert { event_id, .. } => {
-                checkpoint.pending_redactions.contains(event_id)
-            }
-            _ => false,
-        };
-        if already_redacted {
-            continue;
-        }
-
-        checkpoint.indexed += 1;
-        index_messages.push(message);
     }
 
     trace_crawler_page(
@@ -519,23 +919,27 @@ async fn run_history_crawl_page(
         checkpoint.history_source,
         checkpoint.processed,
         checkpoint.indexed,
-        chunk_len,
+        total_chunk_len,
     );
 
-    // A completed crawl may only advance its in-session checkpoint once the index
-    // has committed this page. The SDK's own indexing runs in a background
-    // subscriber that can lag or drop failures, so a room marked done without
-    // this acknowledgement can lose its history for search permanently.
-    if let Err(kind) = index_page_events(&session, &checkpoint.room_id, index_events).await {
+    // A crawl may only advance its checkpoint once the index has committed this
+    // batch. The SDK's own indexing runs in a background subscriber that can
+    // lag or drop failures, so advancing without this acknowledgement can lose
+    // history for search permanently.
+    if let Err(kind) = index_page_events(&session, &checkpoint.room_id, index_events, limits).await
+    {
         trace_crawler_page(
             DiagnosticLevel::Warn,
             "index_failed",
-            checkpoint.history_source,
-            checkpoint.processed,
-            checkpoint.indexed,
-            chunk_len,
+            batch_source,
+            committed_checkpoint.processed,
+            committed_checkpoint.indexed,
+            total_chunk_len,
         );
-        return HistoryCrawlPageResult::Failed { checkpoint, kind };
+        return HistoryCrawlPageResult::Failed {
+            checkpoint: committed_checkpoint,
+            kind,
+        };
     }
     // The room's history is indexed: leave one segment for searches to open
     // (#2645). A catch-up only added a few events, and rewriting the room for
@@ -553,10 +957,14 @@ async fn run_history_crawl_page(
             checkpoint.history_source,
             checkpoint.processed,
             checkpoint.indexed,
-            chunk_len,
+            total_chunk_len,
         );
     }
 
+    if completed || checkpoint.history_source == CrawlHistorySource::Store {
+        checkpoint.network_pin = None;
+        checkpoint.gap_position = None;
+    }
     HistoryCrawlPageResult::Success {
         checkpoint,
         messages: index_messages,
@@ -565,7 +973,46 @@ async fn run_history_crawl_page(
     }
 }
 
-/// Commit one crawled page's events to the persistent index, or say why not.
+/// Move the cursor to the chunk of the oldest consumed event that can anchor it.
+fn advance_cursor(
+    checkpoint: &mut HistoryCrawlCheckpoint,
+    consumed: &[matrix_sdk::deserialized_responses::TimelineEvent],
+    cursors: &[koushi_sdk::MatrixPersistedEventCursor],
+) {
+    let anchored = consumed
+        .iter()
+        .zip(cursors)
+        .rev()
+        .find_map(|(event, cursor)| Some((*cursor, event.event_id()?.to_string())));
+    if let Some((cursor, anchor)) = anchored {
+        checkpoint.persisted_cursor = Some(cursor);
+        checkpoint.persisted_cursor_anchor_event_id = Some(anchor);
+    }
+}
+
+fn message_already_redacted(
+    message: &SearchIndexMessage,
+    pending_redactions: &HashSet<String>,
+) -> bool {
+    match message {
+        SearchIndexMessage::Upsert { event_id, .. } => pending_redactions.contains(event_id),
+        SearchIndexMessage::Edit {
+            edit_event_id,
+            target_event_id,
+            ..
+        } => {
+            pending_redactions.contains(edit_event_id)
+                || pending_redactions.contains(target_event_id)
+        }
+        SearchIndexMessage::Redact { .. } => false,
+    }
+}
+
+/// Commit one crawled batch's events to the persistent index, enforcing
+/// `limits.max_events` and `limits.max_bytes` per commit transaction (#2688).
+///
+/// Batches already arrive within `limits`, so they commit in one transaction;
+/// one that could not stop at an anchorable event is sub-chunked here.
 ///
 /// The caller must not advance its in-session crawl checkpoint unless this returns
 /// `Ok`.
@@ -573,24 +1020,53 @@ async fn index_page_events(
     session: &Arc<koushi_sdk::MatrixClientSession>,
     room_id: &str,
     events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
+    limits: HistoryCommitLimits,
 ) -> Result<(), SearchCrawlerFailureKind> {
     if events.is_empty() {
         return Ok(());
     }
 
-    koushi_sdk::index_room_events_now(session, room_id, events)
-        .await
-        .map_err(|error| match error {
-            koushi_sdk::MatrixSearchError::IndexUnavailable => {
-                SearchCrawlerFailureKind::IndexUnavailable
-            }
-            koushi_sdk::MatrixSearchError::Query => SearchCrawlerFailureKind::RoomNotFound,
-            koushi_sdk::MatrixSearchError::Internal => SearchCrawlerFailureKind::Sdk,
-        })
+    let max_events = limits.max_events.max(1);
+    let max_bytes = limits.max_bytes.max(1);
+    let mut batch = Vec::new();
+    let mut batch_bytes = 0usize;
+
+    for event in events {
+        let event_bytes = event.kind.raw().json().get().len();
+        if !batch.is_empty()
+            && (batch.len() >= max_events || batch_bytes.saturating_add(event_bytes) > max_bytes)
+        {
+            let to_commit = std::mem::take(&mut batch);
+            batch_bytes = 0;
+            koushi_sdk::index_room_events_now(session, room_id, to_commit)
+                .await
+                .map_err(map_search_error)?;
+        }
+        batch_bytes = batch_bytes.saturating_add(event_bytes);
+        batch.push(event);
+    }
+
+    if !batch.is_empty() {
+        koushi_sdk::index_room_events_now(session, room_id, batch)
+            .await
+            .map_err(map_search_error)?;
+    }
+    Ok(())
 }
 
-/// The shared scheduler controls work rate; this controls one admitted page's
-/// bounded size. A slower speed does not shrink it: every page costs a commit.
+fn map_search_error(error: koushi_sdk::MatrixSearchError) -> SearchCrawlerFailureKind {
+    match error {
+        koushi_sdk::MatrixSearchError::IndexUnavailable => {
+            SearchCrawlerFailureKind::IndexUnavailable
+        }
+        koushi_sdk::MatrixSearchError::Query => SearchCrawlerFailureKind::RoomNotFound,
+        koushi_sdk::MatrixSearchError::Internal => SearchCrawlerFailureKind::Sdk,
+    }
+}
+
+/// The shared scheduler controls work rate; this controls one bounded fetch
+/// page's size. Local index commits are batched separately across persisted
+/// pages via [`HistoryCommitLimits`].
 fn crawl_batch_size(speed: SearchCrawlerSpeed) -> u32 {
     match speed {
         SearchCrawlerSpeed::Fast => BATCH_SIZE_FAST,
@@ -600,6 +1076,41 @@ fn crawl_batch_size(speed: SearchCrawlerSpeed) -> u32 {
     }
 }
 
+/// Whether `parse_timeline_event` in `matrix-sdk` can emit an index operation
+/// for this event, skipping events already suppressed by a newer redaction in
+/// this backward crawl.
+fn is_sdk_indexable_event(value: &Value, pending_redactions: &HashSet<String>) -> bool {
+    if value.get("state_key").is_some() {
+        return false;
+    }
+    let Some(event_type) = value.get("type").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    if event_type == "m.room.redaction" {
+        return true;
+    }
+    if !matches!(
+        event_type,
+        "m.room.message" | "m.sticker" | "m.poll.start" | "org.matrix.msc3381.poll.start"
+    ) {
+        return false;
+    }
+    if let Some(event_id) = value.get("event_id").and_then(|v| v.as_str())
+        && pending_redactions.contains(event_id)
+    {
+        return false;
+    }
+    if event_type == "m.room.message"
+        && let Some(content) = value.get("content")
+        && is_edit_event(content)
+        && let Some(target_id) = edit_target_event_id(content)
+        && pending_redactions.contains(&target_id)
+    {
+        return false;
+    }
+    true
+}
+
 pub(crate) fn event_json_to_index_message(
     room_id: &str,
     json: &str,
@@ -607,6 +1118,15 @@ pub(crate) fn event_json_to_index_message(
     pending_redactions: &mut HashSet<String>,
 ) -> Option<SearchIndexMessage> {
     let value: Value = serde_json::from_str(json).ok()?;
+    event_value_to_index_message(room_id, &value, settings, pending_redactions)
+}
+
+fn event_value_to_index_message(
+    room_id: &str,
+    value: &Value,
+    settings: &SearchCrawlerSettings,
+    pending_redactions: &mut HashSet<String>,
+) -> Option<SearchIndexMessage> {
     if value.get("state_key").is_some() {
         return None; // State events are not room messages or replacements.
     }

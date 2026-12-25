@@ -188,3 +188,43 @@ fn the_index_instance_marker_is_created_once_and_survives_reads() {
         first
     );
 }
+
+#[test]
+fn resume_checkpoint_round_trips_encrypted_and_is_optional_for_legacy_records() {
+    let data_dir = tempdir().expect("tempdir");
+    let cred_dir = tempdir().expect("tempdir");
+    let key_id = make_key_id();
+    let actor = file_store_actor(&data_dir, &cred_dir);
+
+    let mut progress = SearchProgress::new(sample_identity());
+    let room = progress.room_mut("!partial:example.invalid");
+    room.processed = 250;
+    room.indexed = 240;
+    room.resume_checkpoint = Some(RoomCrawlResumeCheckpoint {
+        persisted_cursor: "42".to_owned(),
+        anchor_event_id: "$anchor:example.invalid".to_owned(),
+        latest_event_id_at_start: "$start:example.invalid".to_owned(),
+        store_tail_event_id: Some("$start-tail:example.invalid".to_owned()),
+        pending_redactions: ["$redacted:example.invalid".to_owned()].into(),
+    });
+    room.catch_up_required = true;
+    actor
+        .save_search_progress(&key_id, &progress)
+        .expect("save partial progress");
+    assert_eq!(
+        actor.load_search_progress(&key_id).expect("load"),
+        Some(progress)
+    );
+
+    // Legacy records without `resume_checkpoint` still deserialize cleanly.
+    let legacy_json = r#"{
+        "backfill_complete": true,
+        "latest_event_id": "$legacy:example.invalid",
+        "processed": 10,
+        "indexed": 9,
+        "needs_reread": false
+    }"#;
+    let parsed: RoomCrawlProgress = serde_json::from_str(legacy_json).expect("legacy parse");
+    assert!(parsed.backfill_complete);
+    assert!(parsed.resume_checkpoint.is_none());
+}
