@@ -10,7 +10,7 @@ koushi-gpui-bridge = { path = "../bridge" }
 koushi-state = { path = "../../../crates/koushi-state" }
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc12a8bdde3567e20a63c012c889ca9" }
 dirs = "6"
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "vendored"] }
 emojis = "0.9"
 futures = "0.3"
 jiff = "1"
