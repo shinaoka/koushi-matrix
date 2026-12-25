@@ -1825,3 +1825,45 @@ fn a_drawn_row_covers_the_hidden_rows_re_keyed_onto_it() {
         "a hidden row publishes nothing under its own id"
     );
 }
+
+/// #2713: unloading old history removes thousands of rows from the front, with
+/// the date divider above them kept until the end of the batch.
+#[test]
+fn a_long_run_of_removals_leaves_the_same_rows_and_no_window_change() {
+    let mut canonical_items = (0..5_000)
+        .map(|index| {
+            timeline_item(
+                &format!("$row-{index}:test"),
+                Some("body"),
+                "@a:test",
+                false,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut projection =
+        DisplayProjectionState::from_canonical_window(&canonical_items, 4_900..5_000);
+    let mut expected = canonical_items.clone();
+    let displayed = projection.display_items().to_vec();
+
+    let mut diffs = vec![TimelineDiff::Remove { index: 1 }; 3_000];
+    diffs.push(TimelineDiff::Remove { index: 0 });
+    diffs.push(TimelineDiff::Remove { index: 7 });
+    for diff in &diffs {
+        let TimelineDiff::Remove { index } = diff else {
+            unreachable!()
+        };
+        expected.remove(*index);
+    }
+    let projected = project_sdk_batch(
+        &mut canonical_items,
+        &mut projection,
+        &diffs,
+        &DisplayProjectionContext::bounded_live_edge(),
+    );
+
+    assert_eq!(canonical_items, expected);
+    assert!(canonical_items.capacity() < 2 * expected.len());
+    assert!(!projected.used_reset_fallback);
+    assert_eq!(projected.display_diffs, []);
+    assert_eq!(projection.display_items(), displayed);
+}

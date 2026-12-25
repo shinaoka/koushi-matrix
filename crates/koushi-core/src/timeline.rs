@@ -63,6 +63,7 @@ mod display_projection;
 mod focused_build;
 mod focused_live_tail;
 mod gap_repair;
+mod history_cap;
 pub(crate) mod html_sanitize;
 mod markdown_document;
 pub use markdown_document::{

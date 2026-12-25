@@ -1132,7 +1132,9 @@ fn project_sdk_batch(
         DisplayMembershipRope::from_projection_state(canonical_items.len(), display_state);
     let mut pending_push_fronts = Vec::new();
 
-    for diff in canonical_diffs {
+    let mut remaining = canonical_diffs;
+    while let Some((diff, rest)) = remaining.split_first() {
+        remaining = rest;
         if let TimelineDiff::PushFront { item } = diff {
             pending_push_fronts.push(item.clone());
             // #1443: `insert` decides visibility from boundary adjacency. The
@@ -1182,16 +1184,30 @@ fn project_sdk_batch(
                 }
             }
             TimelineDiff::Remove { index } => {
-                // Capture the removed canonical identity before the Vec shifts.
-                let Some(old_item) = canonical_items.get(*index) else {
-                    translation_ambiguous = true;
-                    continue;
-                };
-                let old_render_identity = timeline_item_render_id(old_item);
-                if !membership.remove(*index, &old_render_identity) {
-                    translation_ambiguous = true;
+                // #2713: unloading history removes thousands of rows one by
+                // one. The items move once for the whole run.
+                let mut removed = RemovedRows::new(canonical_items.len());
+                let more = rest.iter().map_while(|diff| match diff {
+                    TimelineDiff::Remove { index } => Some(index),
+                    _ => None,
+                });
+                for index in std::iter::once(index).chain(more) {
+                    // Capture the removed canonical identity.
+                    let Some(old_index) = removed.remove(*index) else {
+                        translation_ambiguous = true;
+                        continue;
+                    };
+                    let old_render_identity = timeline_item_render_id(&canonical_items[old_index]);
+                    if !membership.remove(*index, &old_render_identity) {
+                        translation_ambiguous = true;
+                    }
                 }
-                canonical_items.remove(*index);
+                let run = rest
+                    .iter()
+                    .take_while(|diff| matches!(diff, TimelineDiff::Remove { .. }))
+                    .count();
+                remaining = &rest[run..];
+                removed.apply(canonical_items);
             }
             TimelineDiff::Truncate { length } => {
                 if *length > canonical_items.len() {
@@ -1251,6 +1267,57 @@ fn project_sdk_batch(
         structural_node_visits,
     }
 }
+
+/// A run of removals, resolved against the rows as they were before it.
+struct RemovedRows {
+    /// The ranges of rows that remain, in order.
+    kept: Vec<std::ops::Range<usize>>,
+}
+
+impl RemovedRows {
+    fn new(len: usize) -> Self {
+        Self {
+            kept: std::iter::once(0..len).collect(),
+        }
+    }
+
+    /// Remove the row that is now at `index`, and return where it was.
+    fn remove(&mut self, index: usize) -> Option<usize> {
+        let mut start = 0;
+        for at in 0..self.kept.len() {
+            let range = self.kept[at].clone();
+            if index < start + range.len() {
+                let old_index = range.start + (index - start);
+                let around = [range.start..old_index, old_index + 1..range.end];
+                self.kept.splice(
+                    at..=at,
+                    around.into_iter().filter(|range| !range.is_empty()),
+                );
+                return Some(old_index);
+            }
+            start += range.len();
+        }
+        None
+    }
+
+    fn apply(self, items: &mut Vec<TimelineItem>) {
+        let mut kept = self.kept.into_iter().peekable();
+        let mut index = 0;
+        items.retain(|_| {
+            while kept.next_if(|range| range.end <= index).is_some() {}
+            let keep = kept.peek().is_some_and(|range| range.contains(&index));
+            index += 1;
+            keep
+        });
+        // The unloaded history must not stay behind as spare capacity.
+        if items.capacity() > 2 * items.len().max(MIN_RELEASED_CAPACITY) {
+            items.shrink_to_fit();
+        }
+    }
+}
+
+/// A list this short isn't worth moving to release its spare capacity.
+const MIN_RELEASED_CAPACITY: usize = 256;
 
 /// #2267: merge `receipts` into a row's reader set, keeping one entry per user
 /// with that user's newest receipt. A hidden row and the row above it must
