@@ -231,6 +231,11 @@ impl ImageCache for ImageStore {
     }
 }
 
+#[cfg(test)]
+type FetchHook = Arc<
+    dyn Fn(&str, &str, bool) -> Result<FetchedAttachment, AttachmentFetchFailure> + Send + Sync,
+>;
+
 /// Least recently drawn entries come first.
 pub struct MediaCache {
     store: Entity<Store>,
@@ -238,6 +243,9 @@ pub struct MediaCache {
     images: Option<Entity<ImageStore>>,
     /// Decoded remote GIFs of the rows on screen.
     gifs: Option<Entity<crate::gif_media::GifImages>>,
+    /// Originals Core refused as too large; never evicted by `entries` LRU and
+    /// shared by preview/playback (`get`), `save`, and `open_external`.
+    too_large: HashSet<String>,
     saves: HashMap<String, SaveState>,
     /// Attachments being fetched to open in the system's app, and those that
     /// failed to.
@@ -260,6 +268,8 @@ pub struct MediaCache {
     release: Option<Subscription>,
     /// The players that rows own; see `player::Players`.
     pub players: crate::player::Players,
+    #[cfg(test)]
+    fetch_hook: Option<FetchHook>,
 }
 
 impl MediaCache {
@@ -269,6 +279,7 @@ impl MediaCache {
             entries: Vec::new(),
             images: None,
             gifs: None,
+            too_large: HashSet::new(),
             saves: HashMap::new(),
             opening: HashSet::new(),
             open_failed: HashMap::new(),
@@ -279,7 +290,36 @@ impl MediaCache {
             drawing_pdf: false,
             release: None,
             players: crate::player::Players::default(),
+            #[cfg(test)]
+            fetch_hook: None,
         }
+    }
+
+    fn record_too_large(&mut self, event_id: &str) {
+        self.too_large.insert(event_id.to_owned());
+        self.entries
+            .retain(|e| !(e.key.0 == event_id && e.key.1 == Variant::Original));
+        self.saves.remove(event_id);
+        self.open_failed.remove(event_id);
+    }
+
+    fn fetch_attachment(
+        &self,
+        room_id: String,
+        event_id: String,
+        thumbnail: bool,
+        cx: &App,
+        done: impl FnOnce(Result<FetchedAttachment, AttachmentFetchFailure>) + Send + 'static,
+    ) {
+        #[cfg(test)]
+        if let Some(hook) = &self.fetch_hook {
+            done(hook(&room_id, &event_id, thumbnail));
+            return;
+        }
+        self.store
+            .read(cx)
+            .bridge()
+            .fetch_attachment(room_id, event_id, thumbnail, done);
     }
 
     /// The decoded-image cache that rows draw their pictures through.
@@ -297,6 +337,9 @@ impl MediaCache {
     }
 
     pub fn save_state(&self, event_id: &str) -> Option<SaveState> {
+        if self.too_large.contains(event_id) {
+            return Some(SaveState::TooLarge);
+        }
         self.saves.get(event_id).copied()
     }
 
@@ -305,6 +348,9 @@ impl MediaCache {
     }
 
     pub fn open_failure(&self, event_id: &str) -> Option<OpenFailure> {
+        if self.too_large.contains(event_id) {
+            return Some(OpenFailure::TooLarge);
+        }
         self.open_failed.get(event_id).copied()
     }
 
@@ -317,7 +363,7 @@ impl MediaCache {
         cx: &mut Context<Self>,
     ) {
         if !may_open(filename)
-            || self.open_failed.get(event_id) == Some(&OpenFailure::TooLarge)
+            || self.too_large.contains(event_id)
             || !self.opening.insert(event_id.to_owned())
         {
             return;
@@ -325,10 +371,11 @@ impl MediaCache {
         self.open_failed.remove(event_id);
         cx.notify();
         let (tx, rx) = futures::channel::oneshot::channel();
-        self.store.read(cx).bridge().fetch_attachment(
+        self.fetch_attachment(
             room_id.to_owned(),
             event_id.to_owned(),
             false,
+            cx,
             move |result| {
                 let _ = tx.send(result);
             },
@@ -369,8 +416,13 @@ impl MediaCache {
                             let _ = std::fs::remove_dir_all(dir);
                         }
                     }
+                    Err(OpenFailure::TooLarge) => {
+                        this.record_too_large(&event_id);
+                    }
                     Err(failure) => {
-                        this.open_failed.insert(event_id, failure);
+                        if !this.too_large.contains(&event_id) {
+                            this.open_failed.insert(event_id, failure);
+                        }
                     }
                 }
                 cx.notify();
@@ -392,6 +444,9 @@ impl MediaCache {
         } else {
             variant
         };
+        if variant == Variant::Original && self.too_large.contains(event_id) {
+            return MediaState::TooLarge;
+        }
         if let Some(ix) = self
             .entries
             .iter()
@@ -414,10 +469,11 @@ impl MediaCache {
             _file: None,
         });
         let (tx, rx) = futures::channel::oneshot::channel();
-        self.store.read(cx).bridge().fetch_attachment(
+        self.fetch_attachment(
             room_id.to_owned(),
             event_id.to_owned(),
             variant == Variant::Thumbnail,
+            cx,
             move |result| {
                 let _ = tx.send(result);
             },
@@ -430,6 +486,18 @@ impl MediaCache {
                 if matches!(result, Ok(Err(_))) && key.1 == Variant::Thumbnail {
                     this.entries.retain(|e| e.key != key);
                     this.no_thumbnail.insert(key.0.clone());
+                    cx.notify();
+                    return;
+                }
+                if key.1 == Variant::Original
+                    && matches!(result, Ok(Err(AttachmentFetchFailure::TooLarge)))
+                {
+                    this.record_too_large(&key.0);
+                    cx.notify();
+                    return;
+                }
+                if key.1 == Variant::Original && this.too_large.contains(&key.0) {
+                    this.entries.retain(|e| e.key != key);
                     cx.notify();
                     return;
                 }
@@ -485,6 +553,14 @@ impl MediaCache {
     ) {
         self.entries
             .retain(|e| !(e.key.0 == event_id && e.key.1 == variant));
+        if variant == Variant::Original {
+            if state == MediaState::TooLarge {
+                self.record_too_large(event_id);
+                cx.notify();
+                return;
+            }
+            self.too_large.remove(event_id);
+        }
         self.entries.push(Entry {
             key: (event_id.to_owned(), variant),
             state,
@@ -502,6 +578,9 @@ impl MediaCache {
         event_id: &str,
         cx: &mut Context<Self>,
     ) -> TextState {
+        if self.too_large.contains(event_id) {
+            return TextState::TooLarge;
+        }
         if let Some(ix) = self.texts.iter().position(|(id, _)| id == event_id) {
             let entry = self.texts.remove(ix);
             let state = entry.1.clone().map_or(TextState::Failed, TextState::Ready);
@@ -532,6 +611,9 @@ impl MediaCache {
         event_id: &str,
         cx: &mut Context<Self>,
     ) -> PdfState {
+        if self.too_large.contains(event_id) {
+            return PdfState::Failed(PdfFailure::TooLarge);
+        }
         if let Some(ix) = self.pdfs.iter().position(|(id, _)| id == event_id) {
             let entry = self.pdfs.remove(ix);
             let state = entry.1.clone();
@@ -603,19 +685,18 @@ impl MediaCache {
 
     /// Downloads the original, asks where to keep it, and copies it there.
     pub fn save(&mut self, room_id: &str, event_id: &str, filename: &str, cx: &mut Context<Self>) {
-        if matches!(
-            self.saves.get(event_id),
-            Some(SaveState::Saving | SaveState::TooLarge)
-        ) {
+        if self.too_large.contains(event_id) || self.saves.get(event_id) == Some(&SaveState::Saving)
+        {
             return;
         }
         self.saves.insert(event_id.to_owned(), SaveState::Saving);
         cx.notify();
         let (tx, rx) = futures::channel::oneshot::channel();
-        self.store.read(cx).bridge().fetch_attachment(
+        self.fetch_attachment(
             room_id.to_owned(),
             event_id.to_owned(),
             false,
+            cx,
             move |result| {
                 let _ = tx.send(result);
             },
@@ -661,11 +742,20 @@ impl MediaCache {
             };
             let _ = this.update(cx, |this, cx| {
                 match outcome {
-                    SaveOutcome::Saved => this.saves.insert(event_id, SaveState::Saved),
-                    SaveOutcome::Cancelled => this.saves.remove(&event_id),
-                    SaveOutcome::TooLarge => this.saves.insert(event_id, SaveState::TooLarge),
-                    SaveOutcome::Failed => this.saves.insert(event_id, SaveState::Failed),
-                };
+                    SaveOutcome::TooLarge => {
+                        this.record_too_large(&event_id);
+                    }
+                    _ if this.too_large.contains(&event_id) => {}
+                    SaveOutcome::Saved => {
+                        this.saves.insert(event_id, SaveState::Saved);
+                    }
+                    SaveOutcome::Cancelled => {
+                        this.saves.remove(&event_id);
+                    }
+                    SaveOutcome::Failed => {
+                        this.saves.insert(event_id, SaveState::Failed);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -675,9 +765,180 @@ impl MediaCache {
 
 #[cfg(test)]
 mod tests {
-    use koushi_gpui_bridge::AttachmentFetchFailure;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
-    use super::{MediaState, OpenFailure, may_open, named_copy};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use koushi_gpui_bridge::{AttachmentFetchFailure, Bridge};
+
+    use super::{
+        CAPACITY, MediaCache, MediaState, OpenFailure, SaveState, Variant, may_open, named_copy,
+    };
+    use crate::store::Store;
+
+    fn cache_with_fetches(
+        cx: &mut TestAppContext,
+        tag: &str,
+        too_large_events: &'static [&'static str],
+    ) -> (Entity<MediaCache>, Arc<Mutex<Vec<(String, bool)>>>) {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!(
+            "koushi-gpui-media-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (bridge, rx) = Bridge::start(dir).unwrap();
+        drop(rx);
+        let store = cx.new(|cx| Store::new(bridge, futures::stream::pending(), cx));
+        let fetches = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&fetches);
+        let cache = cx.new(|_| {
+            let mut cache = MediaCache::new(store);
+            cache.fetch_hook = Some(Arc::new(move |_room_id, event_id, thumbnail| {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((event_id.to_owned(), thumbnail));
+                if !thumbnail && too_large_events.contains(&event_id) {
+                    Err(AttachmentFetchFailure::TooLarge)
+                } else {
+                    Err(AttachmentFetchFailure::DownloadFailed)
+                }
+            }));
+            cache
+        });
+        (cache, fetches)
+    }
+
+    #[gpui_kit::test]
+    fn too_large_refusal_is_shared_across_preview_save_and_open_and_survives_lru_eviction(
+        cx: &mut TestAppContext,
+    ) {
+        const ROOM: &str = "!room:example.invalid";
+        let (cache, fetches) = cache_with_fetches(
+            cx,
+            "shared-refusal",
+            &["$from-get", "$from-save", "$from-open"],
+        );
+
+        let count_for = |event_id: &str| {
+            fetches
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(id, thumbnail)| id == event_id && !*thumbnail)
+                .count()
+        };
+
+        // 1. Refusal via preview/playback (`get`) blocks `save`, `open_external`,
+        // `retry`, and survives full LRU eviction on revisit.
+        let initial = cx.update(|cx| {
+            cache.update(cx, |cache, cx| {
+                cache.get(ROOM, "$from-get", Variant::Original, cx)
+            })
+        });
+        assert_eq!(initial, MediaState::Loading);
+        cx.run_until_parked();
+        assert_eq!(count_for("$from-get"), 1);
+
+        cx.update(|cx| {
+            cache.update(cx, |cache, cx| {
+                assert_eq!(
+                    cache.get(ROOM, "$from-get", Variant::Original, cx),
+                    MediaState::TooLarge
+                );
+                assert_eq!(cache.save_state("$from-get"), Some(SaveState::TooLarge));
+                assert_eq!(cache.open_failure("$from-get"), Some(OpenFailure::TooLarge));
+                cache.save(ROOM, "$from-get", "huge.pdf", cx);
+                cache.open_external(ROOM, "$from-get", "huge.pdf", cx);
+                cache.retry("$from-get", cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(count_for("$from-get"), 1);
+
+        // Fill the media LRU beyond CAPACITY so any cache-backed entry would be evicted.
+        cx.update(|cx| {
+            cache.update(cx, |cache, cx| {
+                for n in 0..(CAPACITY + 8) {
+                    let _ = cache.get(ROOM, &format!("$filler-{n}"), Variant::Original, cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+
+        // Revisiting the row after LRU eviction still returns TooLarge with no new fetch.
+        cx.update(|cx| {
+            cache.update(cx, |cache, cx| {
+                assert_eq!(
+                    cache.get(ROOM, "$from-get", Variant::Original, cx),
+                    MediaState::TooLarge
+                );
+                cache.save(ROOM, "$from-get", "huge.pdf", cx);
+                cache.open_external(ROOM, "$from-get", "huge.pdf", cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(count_for("$from-get"), 1);
+
+        // 2. Refusal via Save blocks preview/playback (`get`) and `open_external`.
+        cx.update(|cx| {
+            cache.update(cx, |cache, cx| {
+                cache.save(ROOM, "$from-save", "huge.pdf", cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(count_for("$from-save"), 1);
+
+        cx.update(|cx| {
+            cache.update(cx, |cache, cx| {
+                assert_eq!(cache.save_state("$from-save"), Some(SaveState::TooLarge));
+                assert_eq!(
+                    cache.open_failure("$from-save"),
+                    Some(OpenFailure::TooLarge)
+                );
+                assert_eq!(
+                    cache.get(ROOM, "$from-save", Variant::Original, cx),
+                    MediaState::TooLarge
+                );
+                cache.open_external(ROOM, "$from-save", "huge.pdf", cx);
+                cache.save(ROOM, "$from-save", "huge.pdf", cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(count_for("$from-save"), 1);
+
+        // 3. Refusal via Open blocks preview/playback (`get`) and `save`.
+        cx.update(|cx| {
+            cache.update(cx, |cache, cx| {
+                cache.open_external(ROOM, "$from-open", "huge.pdf", cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(count_for("$from-open"), 1);
+
+        cx.update(|cx| {
+            cache.update(cx, |cache, cx| {
+                assert_eq!(
+                    cache.open_failure("$from-open"),
+                    Some(OpenFailure::TooLarge)
+                );
+                assert_eq!(cache.save_state("$from-open"), Some(SaveState::TooLarge));
+                assert_eq!(
+                    cache.get(ROOM, "$from-open", Variant::Original, cx),
+                    MediaState::TooLarge
+                );
+                cache.save(ROOM, "$from-open", "huge.pdf", cx);
+                cache.open_external(ROOM, "$from-open", "huge.pdf", cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(count_for("$from-open"), 1);
+    }
 
     #[test]
     fn attachment_fetch_too_large_maps_to_media_state_too_large() {

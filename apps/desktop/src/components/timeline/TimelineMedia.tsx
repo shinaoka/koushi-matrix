@@ -121,14 +121,26 @@ export function TimelineMediaAttachment({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsTrigger = useRef<HTMLButtonElement>(null);
   const isImageLike = media.kind === "Image" || media.kind === "Sticker";
+  const previewTooLarge =
+    previewState?.kind === "failed" && previewState.failure_kind === "tooLarge";
+  const downloadTooLarge =
+    downloadState?.kind === "failed" && downloadState.failure_kind === "tooLarge";
+  const tooLarge = previewTooLarge || downloadTooLarge;
   const previewFailed = previewState?.kind === "failed";
-  const displayDownload = previewFailed && downloadState && downloadState.kind !== "notRequested"
-    ? downloadState : previewState ?? downloadState;
-  const effectiveState = downloadState?.kind === "pending" || downloadState?.kind === "failed"
-    ? downloadState : displayDownload;
+  const displayDownload = tooLarge
+    ? downloadTooLarge
+      ? downloadState
+      : previewState
+    : previewFailed && downloadState && downloadState.kind !== "notRequested"
+      ? downloadState
+      : previewState ?? downloadState;
+  const effectiveState = tooLarge
+    ? displayDownload
+    : downloadState?.kind === "pending" || downloadState?.kind === "failed"
+      ? downloadState
+      : displayDownload;
   const imageStatus = effectiveState?.kind;
   const imageFailureKind = effectiveState?.kind === "failed" ? effectiveState.failure_kind : undefined;
-  const tooLarge = imageFailureKind === "tooLarge";
   // Display publications own a pin already. Players and manually opened
   // files hold the original only while they can read from it.
   const heldDownloadRef =
@@ -160,8 +172,9 @@ export function TimelineMediaAttachment({
     formatDimensions(media.width, media.height)
   ].filter((value): value is string => Boolean(value));
   const uploadProgressPercentValue = uploadProgressPercent(progress);
+  const downloadPending = !tooLarge && downloadState?.kind === "pending";
   const downloadProgress =
-    downloadState?.kind === "pending" ? downloadState.progress : null;
+    !tooLarge && downloadState?.kind === "pending" ? downloadState.progress : null;
   const downloadProgressPercent = uploadProgressPercent(downloadProgress);
   const displayBox = timelineMediaDisplayBox(media.width, media.height);
   const mediaFrameStyle = {
@@ -304,7 +317,7 @@ export function TimelineMediaAttachment({
     onDownload();
   }, [launch, onDownload]);
   useEffect(() => {
-    if (downloadState?.kind === "failed") {
+    if (tooLarge || downloadState?.kind === "failed") {
       saveIntentRef.current = false;
       return;
     }
@@ -319,7 +332,7 @@ export function TimelineMediaAttachment({
       saveName,
       onSaveMediaFile
     );
-  }, [downloadState, media.filename, media.mimetype, onSaveMediaFile, saveName]);
+  }, [downloadState, media.filename, media.mimetype, onSaveMediaFile, saveName, tooLarge]);
   // #2096: one read per downloaded text attachment, kept for the card and the
   // full-text dialog; the backend caps it, so a rejection is the "cannot
   // preview" answer rather than an error the reader can act on. A file above the
@@ -974,16 +987,16 @@ export function TimelineMediaAttachment({
       ) : (
         <FileTypeIcon
           className="message-media-type-icon"
-          size={downloadState?.kind === "pending" ? 18 : 24}
+          size={downloadPending ? 18 : 24}
           aria-hidden="true"
         />
       )}
-      {canDownload && !failed && downloadState?.kind !== "pending" ? (
+      {canDownload && !failed && !downloadPending ? (
         <span className="message-media-type-overlay" aria-hidden="true">
           <Download size={20} />
         </span>
       ) : null}
-      {downloadState?.kind === "pending" ? (
+      {downloadPending ? (
         <svg
           className="message-media-type-ring"
           data-indeterminate={downloadProgressPercent === null || undefined}
@@ -1184,7 +1197,7 @@ export function TimelineMediaAttachment({
           {tileContent}
         </div>
       )}
-      {downloadState?.kind === "pending" && downloadProgressPercent !== null ? (
+      {downloadPending && downloadProgressPercent !== null ? (
         <span
           className="sr-only"
           role="progressbar"
