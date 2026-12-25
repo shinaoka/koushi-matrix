@@ -13,35 +13,12 @@ use koushi_gpui_bridge::protocol::{ReactionGroup, TimelineItem, TimelineItemId};
 
 use super::{
     Env, RowEvent, actions,
-    readers::{Person, open_reactors, open_readers},
+    readers::{Person, hovered_reactors, open_reactors, open_readers},
 };
 use crate::{
     avatar,
     i18n::{t, tf},
 };
-
-/// A reaction's tooltip: who reacted, as far as Core lists them.
-fn reaction_tip(group: &ReactionGroup) -> String {
-    let names: Vec<String> = group
-        .sender_preview
-        .iter()
-        .map(|s| s.display_label.clone().unwrap_or_else(|| s.user_id.clone()))
-        .collect();
-    let more = (group.count as usize).saturating_sub(names.len());
-    let mut tip = names.join(", ");
-    if more > 0 {
-        let more = tf(
-            "timeline.reactionSenderOverflow",
-            &[("count", &more.to_string())],
-        );
-        if tip.is_empty() {
-            tip = more.to_string();
-        } else {
-            tip = format!("{tip}, {more}");
-        }
-    }
-    tip
-}
 
 /// A reaction key as text: a custom emoji has no glyph to name.
 fn display_key(key: &str) -> String {
@@ -52,27 +29,18 @@ fn display_key(key: &str) -> String {
     }
 }
 
-/// The dialog of everyone who reacted with `group`'s emoji.
-fn reactors(env: &Env, group: &ReactionGroup, window: &mut Window, cx: &mut App) {
-    let me = super::actions::own_user_id(env.store.read(cx).state()).map(str::to_owned);
-    let people = group
+/// Who reacted with `group`'s emoji, as far as Core lists them.
+fn reactors(env: &Env, group: &ReactionGroup, cx: &App) -> Vec<Person> {
+    let me = actions::own_user_id(env.store.read(cx).state());
+    group
         .sender_preview
         .iter()
         .map(|s| Person {
             user_id: s.user_id.clone(),
             name: s.display_label.clone().unwrap_or_else(|| s.user_id.clone()),
-            meta: (Some(&s.user_id) == me.as_ref()).then(|| t("people.you").to_string()),
+            meta: (Some(s.user_id.as_str()) == me).then(|| t("people.you").to_string()),
         })
-        .collect();
-    open_reactors(
-        env.store.clone(),
-        env.room_id(),
-        &display_key(&group.key),
-        people,
-        u64::from(group.count),
-        window,
-        cx,
-    );
+        .collect()
 }
 
 fn reaction_pill(
@@ -84,16 +52,6 @@ fn reaction_pill(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let tokens = crate::theme::tokens(cx);
-    let tip = reaction_tip(group);
-    let tip = (!tip.is_empty()).then(|| {
-        SharedString::from(format!(
-            "{}\n{tip}",
-            tf(
-                "timeline.reactionSenders",
-                &[("key", &display_key(&group.key))]
-            )
-        ))
-    });
     let (env, item, emoji) = (env.clone(), item.clone(), group.key.clone());
     // A custom emoji reacts with its content URI.
     let glyph = if group.key.starts_with("mxc://") {
@@ -160,9 +118,22 @@ fn reaction_pill(
         })
         .child(glyph)
         .child(group.count.to_string())
-        .when_some(tip, |this, tip| {
-            this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        })
+        .when(
+            group.count > 0 || !group.sender_preview.is_empty(),
+            |this| {
+                let (env, group) = (env.clone(), group.clone());
+                // A press closes it, so it never stands next to the pinned list.
+                this.tooltip(move |window, cx| {
+                    let people = reactors(&env, &group, cx);
+                    let (store, key) = (env.store.clone(), display_key(&group.key));
+                    let total = u64::from(group.count);
+                    Tooltip::element(move |_, cx| {
+                        hovered_reactors(&store, &key, &people, total, cx)
+                    })
+                    .build(window, cx)
+                })
+            },
+        )
         .on_click({
             let (env, item, emoji) = (env.clone(), item.clone(), emoji.clone());
             move |_, _, cx| env.toggle_reaction(&item, &emoji, cx)
@@ -170,7 +141,17 @@ fn reaction_pill(
         // The list of who reacted; a click has its own meaning here.
         .on_mouse_down(MouseButton::Right, {
             let (env, group) = (env.clone(), group.clone());
-            move |_, window, cx| reactors(&env, &group, window, cx)
+            move |_, window, cx| {
+                open_reactors(
+                    env.store.clone(),
+                    env.room_id(),
+                    &display_key(&group.key),
+                    reactors(&env, &group, cx),
+                    u64::from(group.count),
+                    window,
+                    cx,
+                )
+            }
         })
         .into_any_element()
 }
