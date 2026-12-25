@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/native-linux-packages.yml
+      - .github/workflows/release-native.yml
       - .cargo/config.toml
       - .gitmodules
       - Cargo.toml
@@ -61,13 +62,7 @@ jobs:
       - name: Build and verify the pacman package with Arch base-devel
         env:
           VERSION: ${{ steps.native.outputs.version }}
-        run: |
-          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-            -v "$PWD/spikes/gpui-client/scripts:/scripts:ro" \
-            -v "$PWD/release-assets:/assets" \
-            archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36 \
-            /scripts/package-pacman.sh "$VERSION" /assets
-          cd release-assets && sha256sum --check ./*.sha256
+        run: spikes/gpui-client/scripts/package-pacman-docker.sh "$VERSION"
       - name: Check replacement and rollback of the shipped package
         run: |
           curl -fsSL --retry 3 -o stable.deb \

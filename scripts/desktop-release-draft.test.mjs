@@ -110,3 +110,14 @@ test("a failed lookup stops the Mac-only run before any release mutation", () =>
   assert.match(result.stderr, /gh api failed/);
   assert.equal(calls.length, 1);
 });
+
+test("a Mac-only run refuses even a partial draft with just an Arch package checksum", () => {
+  const draft = JSON.stringify({
+    draft: true, targetCommitish: "abc123",
+    assets: ["koushi-matrix-bin-0.43.0beta.3-1-x86_64.pkg.tar.zst.sha256"]
+  });
+  const { result, calls } = runWithFakeGh(draft, { forbidLinux: true });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /already has Linux files/);
+  assert.equal(calls.length, 1);
+});

@@ -75,7 +75,11 @@ if (existing && existing.targetCommitish !== options.target) {
   );
 }
 
-if (options.forbidLinuxAssets && existing?.assets.some((name) => name.startsWith("Koushi-linux-"))) {
+function isLinuxAsset(name) {
+  return name.startsWith("Koushi-linux-") || name.startsWith("koushi-matrix-bin-");
+}
+
+if (options.forbidLinuxAssets && existing?.assets.some(isLinuxAsset)) {
   fail(`release ${options.tag} already has Linux files, but linux is off`);
 }
 

@@ -6,11 +6,13 @@
 //     Checks and prints the version of spikes/gpui-client/Cargo.toml. It has to
 //     be a pre-release of a version after the Tauri client's: both have the same
 //     feeds, and an update never goes back.
+//   native-release.mjs check-linux-assets --version V --directory DIR
+//     Require all Linux downloads before creating or resuming a draft.
 //   native-release.mjs may-publish-beta --version V --feed FILE
 //     Whether the Tauri client's release V may replace the beta feed in FILE.
 //     Prints `true` or `false`. Not once the feed offers the native client.
 
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,6 +43,23 @@ export function mayPublishBeta(version, feed) {
   return compareCore(version, JSON.parse(feed).version) >= 0;
 }
 
+// Checking *.sha256 alone misses an omitted package and its checksum.
+export function checkLinuxAssets(version, files) {
+  const packages = [
+    "Koushi-linux-x64.AppImage",
+    "Koushi-linux-x64.deb",
+    "Koushi-linux-x64-pacman.tar.gz",
+    "Koushi-linux-x64.PKGBUILD",
+    "Koushi-linux-x64.SRCINFO",
+    `koushi-matrix-bin-${version.replace("-", "")}-1-x86_64.pkg.tar.zst`
+  ];
+  const required = packages.flatMap((file) => [file, `${file}.sha256`]);
+  required.push("Koushi-linux-x64.AppImage.sig");
+  for (const file of required) {
+    if (!files.includes(file)) throw new Error(`missing Linux release asset: ${file}`);
+  }
+}
+
 function value(name) {
   const at = process.argv.indexOf(name);
   if (at === -1 || !process.argv[at + 1]) throw new Error(`missing ${name}`);
@@ -57,6 +76,8 @@ function main() {
     const lines = `version=${version}\ntag=v${version}\n`;
     process.stdout.write(lines);
     if (process.argv.includes("--github-output")) appendFileSync(process.env.GITHUB_OUTPUT, lines);
+  } else if (command === "check-linux-assets") {
+    checkLinuxAssets(value("--version"), readdirSync(value("--directory")));
   } else if (command === "may-publish-beta") {
     console.log(mayPublishBeta(value("--version"), readFileSync(value("--feed"), "utf8")));
   } else {
