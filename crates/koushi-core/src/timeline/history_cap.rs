@@ -26,6 +26,7 @@ use matrix_sdk::ruma::OwnedEventId;
 
 use super::actor::{TimelineActor, TimelineActorMessage};
 use super::batch_delta::BatchDelta;
+use super::gap_repair::TimelineGapRepairTrigger;
 use super::item_projection::{
     counts_as_message, is_unread_navigation_item, timeline_item_event_id,
 };
@@ -347,6 +348,10 @@ impl TimelineActor {
         self.pagination_task.is_some()
             || self.cache_reset_refill_pending
             || self.gap_work_task.is_some()
+            || self.gap_repair.active_serial.is_some()
+            // A retry walks the stored chunks in batches, and each one queues
+            // the next. Other queued inspections may wait for the network.
+            || self.gap_repair.pending_trigger == Some(TimelineGapRepairTrigger::Manual)
             || self.pending_gap_projection.is_some()
             || self.gap_projection_correlation.is_pending()
             || self.live_tail_refresh.is_some()

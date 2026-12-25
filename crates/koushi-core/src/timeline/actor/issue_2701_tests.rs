@@ -274,6 +274,19 @@ impl Fixture {
             .any(|event| event.event_id().is_some_and(|id| id.as_str() == event_id))
     }
 
+    async fn is_known(&self, event_id: &str) -> bool {
+        let (cache, _drop_handles) = self
+            .client
+            .event_cache()
+            .expect("event cache")
+            .room(self.room.room_id())
+            .await
+            .expect("room event cache");
+        let event_id = OwnedEventId::try_from(event_id).expect("synthetic event id");
+        let event = cache.find_event(&event_id).await.expect("readable store");
+        event.is_some()
+    }
+
     async fn stored_events(&self) -> usize {
         self.client
             .event_cache_store()
@@ -368,7 +381,8 @@ async fn assert_offscreen_gap_is_not_walked(chunks: usize) {
     fixture
         .inspect_until_released(TimelineGapRepairTrigger::Manual)
         .await;
-    assert!(fixture.is_resident("$missing:example.invalid").await);
+    // The way there may be above the limit of #2713, and is then unloaded again.
+    assert!(fixture.is_known("$missing:example.invalid").await);
     assert_eq!(
         fixture.stored_events().await,
         stored + OBSERVATION_ROUNDS + 1
