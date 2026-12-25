@@ -953,3 +953,39 @@ async fn the_reread_after_a_late_decryption_indexes_the_resolved_message() {
 
     drop(handle);
 }
+
+#[tokio::test]
+async fn interrupted_reread_resumes_after_its_committed_batch() {
+    let settings = active_settings();
+    let (mut actor, _) = direct_actor(settings.clone()).await;
+    let latest = "$restart-latest:example.invalid";
+    let notice = || notification(&[RESTART_ROOM], &[(RESTART_ROOM, latest)], &settings);
+    actor.adopt_loaded_progress(
+        settled_progress(&settings, &[(RESTART_ROOM, latest)]),
+        "instance".to_owned(),
+    );
+    actor.handle_rooms_available_for_test(notice()).await;
+    actor.crawl_delay_elapsed = false;
+    actor.mark_room_needs_reread(RESTART_ROOM).await;
+    let mut checkpoint = actor
+        .pop_crawl_checkpoint_for_test()
+        .expect("queued reread");
+    checkpoint.first_page = false;
+    let cursor = koushi_sdk::MatrixPersistedEventCursor::from_stable_id("21").unwrap();
+    checkpoint.persisted_cursor = Some(cursor);
+    checkpoint.persisted_cursor_anchor_event_id = Some("$anchor:example.invalid".to_owned());
+    checkpoint.latest_event_id_at_start = Some(latest.to_owned());
+    checkpoint.processed = 100;
+    actor
+        .record_crawl_page_progress(&checkpoint, false, false)
+        .await;
+    let progress = actor.search_progress.take().expect("committed progress");
+    let (mut restarted, _) = direct_actor(settings.clone()).await;
+    restarted.adopt_loaded_progress(progress, "instance".to_owned());
+    restarted.handle_rooms_available_for_test(notice()).await;
+    let resumed = restarted
+        .pop_crawl_checkpoint_for_test()
+        .expect("unfinished reread");
+    assert_eq!(resumed.persisted_cursor, Some(cursor));
+    assert_eq!(resumed.processed, 100);
+}
