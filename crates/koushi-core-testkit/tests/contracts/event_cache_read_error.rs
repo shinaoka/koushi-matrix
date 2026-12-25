@@ -10,7 +10,7 @@ use std::path::Path;
 use matrix_sdk::{
     Client,
     linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update},
-    ruma::{OwnedEventId, RoomId, event_id, room_id, user_id},
+    ruma::{EventId, OwnedEventId, RoomId, event_id, room_id, user_id},
     test_utils::mocks::MatrixMockServer,
 };
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
@@ -278,4 +278,103 @@ async fn failed_chunk_read_in_a_thread_keeps_its_saved_backlog() {
     replace_content(directory.path(), &unreadable, &content);
     let outcome = pagination.run_backwards_once(20).await.unwrap();
     assert_eq!(outcome.events.len(), EVENTS_PER_CHUNK);
+}
+
+/// Store a redaction of `target` outside the linked chunk.
+async fn save_redaction(client: &Client, room_id: &RoomId, id: &OwnedEventId, target: &EventId) {
+    let redaction = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@peer:example.invalid"))
+        .redaction(target)
+        .event_id(id)
+        .into_event();
+    let store = client.event_cache_store().lock().await.unwrap();
+    store
+        .as_clean()
+        .unwrap()
+        .save_event(room_id, redaction)
+        .await
+        .unwrap();
+}
+
+/// Two syncs with one new message each: both must be processed, and the
+/// backlog must stay.
+async fn sync_twice_and_check_the_backlog(
+    server: &MatrixMockServer,
+    client: &Client,
+    room_id: &RoomId,
+) {
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@peer:example.invalid"));
+    for sync in 1..=2 {
+        let new_event = OwnedEventId::try_from(format!("$new{sync}:example.invalid")).unwrap();
+        server
+            .sync_room(
+                client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(factory.text_msg("new").event_id(&new_event)),
+            )
+            .await;
+        // Initializing the cache is what reads the saved redactions.
+        client.event_cache().unwrap().room(room_id).await.unwrap();
+        let stored = stored_backlog(client, LinkedChunkId::Room(room_id)).await;
+        assert_eq!(
+            stored[..CHUNKS as usize - 1],
+            [EVENTS_PER_CHUNK; CHUNKS as usize - 1]
+        );
+        assert_eq!(
+            stored.iter().sum::<usize>(),
+            CHUNKS as usize * EVENTS_PER_CHUNK + sync,
+            "the backlog and every new message are stored: {stored:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unreadable_saved_redaction_does_not_block_sync_or_the_other_redactions() {
+    let room_id = room_id!("!read-error-redaction:example.invalid");
+    let directory = tempfile::tempdir().unwrap();
+    let server = MatrixMockServer::new().await;
+    let client = client(&server, directory.path()).await;
+    seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
+    let broken = OwnedEventId::try_from("$broken-redaction:example.invalid").unwrap();
+    let healthy = OwnedEventId::try_from("$healthy-redaction:example.invalid").unwrap();
+    let healthy_target = event_id(CHUNKS - 1, 2);
+    save_redaction(&client, room_id, &broken, &event_id(CHUNKS - 1, 0)).await;
+    save_redaction(&client, room_id, &healthy, &healthy_target).await;
+    replace_content(directory.path(), &broken, b"not json");
+
+    sync_twice_and_check_the_backlog(&server, &client, room_id).await;
+
+    // The healthy redaction was applied to its target.
+    let store = client.event_cache_store().lock().await.unwrap();
+    let target = store
+        .as_clean()
+        .unwrap()
+        .find_event(room_id, &healthy_target)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(target.raw().deserialize().unwrap().is_redacted());
+    // The unreadable one is still on disk, as it was.
+    assert_eq!(
+        replace_content(directory.path(), &broken, b"not json"),
+        b"not json"
+    );
+}
+
+#[tokio::test]
+async fn saved_redaction_of_an_unreadable_message_does_not_block_sync() {
+    let room_id = room_id!("!read-error-redacted:example.invalid");
+    let directory = tempfile::tempdir().unwrap();
+    let server = MatrixMockServer::new().await;
+    let client = client(&server, directory.path()).await;
+    seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
+    let unreadable = event_id(CHUNKS - 1, 1);
+    let redaction = OwnedEventId::try_from("$redaction:example.invalid").unwrap();
+    save_redaction(&client, room_id, &redaction, &unreadable).await;
+    replace_content(directory.path(), &unreadable, b"not json");
+
+    sync_twice_and_check_the_backlog(&server, &client, room_id).await;
 }
