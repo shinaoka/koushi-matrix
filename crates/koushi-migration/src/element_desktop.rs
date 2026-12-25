@@ -5,6 +5,11 @@
 //! relaunches Element with a loopback debugging port, calls the export over
 //! CDP, and closes that port again. Nothing here writes key material to disk,
 //! and no error carries a path, a token, or a key.
+//!
+//! Residual risk: the loopback port is unowned between allocation and Chromium
+//! binding it. The page URL allowlist and the account check are not proof of
+//! process identity. A missing `mxMatrixClientPeg` fails closed, but a local
+//! process that binds the port first can impersonate the expected CDP target.
 
 use super::MigrationElementDesktop;
 use futures_util::{SinkExt, StreamExt};
@@ -43,8 +48,7 @@ pub(crate) const IMPORT_FLAG_ENV: &str = "KOUSHI_ENABLE_ELEMENT_DESKTOP_IMPORT";
 const WEBAPP_URLS: [&str; 2] = ["vector://vector/webapp", "https://app.element.io/"];
 /// Element's active Matrix user id, read in the same CDP session before
 /// exporting room keys (#1879 P0-3). A missing `mxMatrixClientPeg` or signed-out
-/// Element fails closed so keys from another account — or from a non-Element
-/// target on the ephemeral port — are never imported.
+/// Element fails closed; the reported account must match before export.
 const USER_ID_EXPRESSION: &str = "mxMatrixClientPeg.get().getUserId()";
 /// Element's export entry points, current SDK first.
 const EXPRESSIONS: [&str; 2] = [
@@ -95,6 +99,7 @@ pub enum ElementDesktopError {
     /// Element Desktop is signed in to a different Matrix account than the
     /// Koushi session receiving the keys (#1879 P0-3).
     AccountMismatch,
+    AlreadyRunning,
     QuitFailed,
     LaunchFailed,
     InvalidEndpoint,
@@ -109,6 +114,7 @@ impl ElementDesktopError {
             Self::NotInstalled => "migration_element_desktop_not_installed",
             Self::ExportUnavailable => "migration_element_desktop_export_unavailable",
             Self::AccountMismatch => "migration_element_desktop_account_mismatch",
+            Self::AlreadyRunning => "migration_element_desktop_already_running",
             Self::QuitFailed => "migration_element_desktop_quit_failed",
             Self::LaunchFailed => "migration_element_desktop_launch_failed",
             Self::InvalidEndpoint => "migration_element_desktop_invalid_endpoint",
@@ -302,7 +308,7 @@ fn is_running() -> bool {
 pub(super) async fn export_room_keys(
     expected_user_id: &str,
 ) -> Result<Vec<Value>, ElementDesktopError> {
-    with_relaunched_element(&MacElement, QUIT_WAIT, |port| {
+    with_relaunched_element(&MacElement, QUIT_WAIT, &EXPORT_IN_FLIGHT, |port| {
         export_from_devtools(port, expected_user_id, EXPORT_DEADLINE)
     })
     .await
@@ -398,6 +404,7 @@ impl ElementHost for MacElement {
 pub(super) async fn with_relaunched_element<H, F, Fut>(
     host: &H,
     wait: Wait,
+    in_flight: &tokio::sync::Mutex<()>,
     export: F,
 ) -> Result<Vec<Value>, ElementDesktopError>
 where
@@ -405,7 +412,9 @@ where
     F: FnOnce(u16) -> Fut,
     Fut: Future<Output = Result<Vec<Value>, ElementDesktopError>>,
 {
-    let _single_flight = EXPORT_IN_FLIGHT.lock().await;
+    let _single_flight = in_flight
+        .try_lock()
+        .map_err(|_| ElementDesktopError::AlreadyRunning)?;
     if !host.installed() {
         return Err(ElementDesktopError::NotInstalled);
     }
@@ -492,13 +501,6 @@ async fn wait_until(wait: Wait, mut condition: impl FnMut() -> bool) -> bool {
 
 /// Binds port 0 for the debugging port: the OS hands out an ephemeral port from
 /// 49152 upwards, and the listener is dropped so Element can take it.
-///
-/// Residual risk (#1879 P1): the port is unowned between dropping this listener
-/// and Chromium binding it. `webapp_target` restricts targets to the Element
-/// webapp URL, `check_endpoint` restricts the WebSocket to loopback on this
-/// exact port, and `export_from_devtools` evaluates
-/// `mxMatrixClientPeg.get().getUserId()` before exporting and fails closed on
-/// a missing `mxMatrixClientPeg` or mismatched account.
 async fn free_port() -> Option<u16> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
