@@ -140,11 +140,13 @@ async fn client_at(
 }
 
 /// Persist `events` in full chunks, with the variant's gap between two chunks.
-async fn seed(client: &Client, room: &RoomId, events: usize, gap: GapVariant) {
+async fn seed(client: &Client, room: &RoomId, events: usize, gap: GapVariant) -> Vec<u64> {
     let factory = EventFactory::new()
         .room(room)
         .sender(user_id!("@alice:example.invalid"));
+    factory.set_next_ts(1_700_000_000_000);
     let chunks = events.div_ceil(EVENTS_PER_CHUNK);
+    let mut chunk_bytes = Vec::with_capacity(chunks);
     let gap_before = gap.chunks_above().map(|above| {
         assert!(above < chunks, "the room is too short for this gap");
         chunks - above
@@ -178,11 +180,18 @@ async fn seed(client: &Client, room: &RoomId, events: usize, gap: GapVariant) {
             next: None,
         });
         let first = chunk * EVENTS_PER_CHUNK;
+        let items: Vec<_> = (first..events.min(first + EVENTS_PER_CHUNK))
+            .map(|index| stored_event(&factory, index))
+            .collect();
+        chunk_bytes.push(
+            items
+                .iter()
+                .map(|event| event.raw().json().get().len() as u64)
+                .sum(),
+        );
         updates.push(Update::PushItems {
             at: Position::new(new, 0),
-            items: (first..events.min(first + EVENTS_PER_CHUNK))
-                .map(|index| stored_event(&factory, index))
-                .collect(),
+            items,
         });
         // One transaction per 100 chunks: each one syncs the disk.
         if chunk % 100 == 99 || chunk + 1 == chunks {
@@ -195,6 +204,7 @@ async fn seed(client: &Client, room: &RoomId, events: usize, gap: GapVariant) {
                 .expect("seed chunks");
         }
     }
+    chunk_bytes
 }
 
 struct Reader {
@@ -387,18 +397,12 @@ async fn payload_counters_report_each_layer_and_only_loaded_history() {
         let store = tempfile::tempdir().expect("store");
         let server = MatrixMockServer::new().await;
         let client = client_at(&server, store.path(), None, config).await;
-        seed(&client, main_room(), 2 * EVENTS_PER_CHUNK, GapVariant::None).await;
+        let chunk_bytes = seed(&client, main_room(), 2 * EVENTS_PER_CHUNK, GapVariant::None).await;
         server.sync_joined_room(&client, main_room()).await;
-        // The factory stamps increasing times, so regenerate all events in order.
-        let factory = EventFactory::new()
-            .room(main_room())
-            .sender(user_id!("@alice:example.invalid"));
-        let stored_bytes = (0..2 * EVENTS_PER_CHUNK)
-            .map(|index| stored_event(&factory, index).raw().json().get().len() as u64)
-            .collect::<Vec<_>>();
         let mut reader = Reader::new(client);
+        // select waits for InitialItems; the manager answers the probe after installing the actor.
         reader.select(main_room()).await;
-        let [room] = reader.settle().await.room_payloads[..] else {
+        let [room] = reader.residency().await.room_payloads[..] else {
             panic!("one resident room");
         };
 
@@ -409,21 +413,26 @@ async fn payload_counters_report_each_layer_and_only_loaded_history() {
         assert_eq!(room.cached_chunks.is_some(), cache_is_readable);
         if let Some(cached) = room.cached_chunks {
             assert_eq!((cached.chunks, cached.payload.events), (1, 128));
-            assert_eq!(
-                cached.payload.json_bytes,
-                stored_bytes[EVENTS_PER_CHUNK..].iter().sum::<u64>()
-            );
+            assert_eq!(cached.payload.json_bytes, chunk_bytes[1]);
 
-            // The first pages only widen the display window over loaded rows.
-            while reader.cached_events().await == 128 {
-                reader.page_back(main_room()).await;
+            // Each request waits for its terminal pagination event. The first pages
+            // may only widen the display window over loaded rows.
+            for _ in 0..EVENTS_PER_CHUNK.div_ceil(50) + 1 {
+                let state = reader.page_back(main_room()).await;
+                assert!(matches!(
+                    state,
+                    PaginationState::Idle | PaginationState::EndReached
+                ));
+                if state == PaginationState::EndReached || reader.cached_events().await > 128 {
+                    break;
+                }
             }
-            let [room] = reader.settle().await.room_payloads[..] else {
+            let [room] = reader.residency().await.room_payloads[..] else {
                 panic!("one resident room");
             };
             let cached = room.cached_chunks.expect("readable cache");
             assert_eq!((cached.chunks, cached.payload.events), (2, 256));
-            assert_eq!(cached.payload.json_bytes, stored_bytes.iter().sum::<u64>());
+            assert_eq!(cached.payload.json_bytes, chunk_bytes.iter().sum::<u64>());
         }
         reader.shut_down().await;
     }
@@ -498,13 +507,15 @@ mod baseline {
         extra: serde_json::Value,
     ) -> RoomPayloadDiagnostics {
         // Peak since the previous step, then restart the high-water mark.
-        let room = reader
-            .settle()
-            .await
-            .room_payloads
-            .into_iter()
-            .max_by_key(|room| room.core_projection.events)
-            .unwrap_or_default();
+        let [room] = reader.settle().await.room_payloads[..] else {
+            panic!("{step}: expected exactly one resident room payload");
+        };
+        let cached = room
+            .cached_chunks
+            .unwrap_or_else(|| panic!("{step}: SDK cache sample unavailable"));
+        let timeline = room
+            .sdk_timeline
+            .unwrap_or_else(|| panic!("{step}: SDK timeline sample unavailable"));
         // A renderer reads the event bus; unread events would count as heap.
         while !matches!(
             reader.events.try_recv(),
@@ -515,8 +526,6 @@ mod baseline {
         reader.requests_seen = requests.len();
         let peak = status_bytes("VmHWM:");
         std::fs::write("/proc/self/clear_refs", "5").expect("reset peak RSS");
-        let cached = room.cached_chunks.unwrap_or_default();
-        let timeline = room.sdk_timeline.unwrap_or_default();
         println!(
             "PAYLOAD {}",
             serde_json::json!({
@@ -567,8 +576,7 @@ mod baseline {
             CrossProcessLockConfig::SingleProcess,
         )
         .await;
-        seed(&client, main_room(), events, gap).await;
-        seed(&client, other_room(), 0, GapVariant::None).await;
+        drop(seed(&client, main_room(), events, gap).await);
     }
 
     // One thread, so the copied-row counter sees every actor.
