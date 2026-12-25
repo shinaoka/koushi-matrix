@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 import { Download, ImageIcon } from "lucide-react";
 
 import { formatDimensions } from "../../app/uiShared";
-import type { TimelineMediaDownloadState } from "../../domain/types";
+import type { OperationFailureKind, TimelineMediaDownloadState } from "../../domain/types";
 import { t } from "../../i18n/messages";
 
 export function formatMediaBytes(size: number | null): string | null {
@@ -32,6 +32,7 @@ export function ImageAttachmentPlaceholder({
   width = null,
   height = null,
   downloadKind,
+  failureKind,
   progressPercent = null,
   onSave,
   className,
@@ -43,6 +44,7 @@ export function ImageAttachmentPlaceholder({
   width?: number | null;
   height?: number | null;
   downloadKind?: TimelineMediaDownloadState["kind"];
+  failureKind?: OperationFailureKind;
   progressPercent?: number | null;
   onSave?: () => void;
   className?: string;
@@ -76,7 +78,11 @@ export function ImageAttachmentPlaceholder({
         </span>
       ) : null}
       {downloadKind === "failed" ? (
-        <span className="message-media-error">{t("timeline.mediaDownloadFailed")}</span>
+        <span className="message-media-error">
+          {failureKind === "tooLarge"
+            ? t("timeline.mediaDownloadTooLarge")
+            : t("timeline.mediaDownloadFailed")}
+        </span>
       ) : null}
       {progressPercent !== null ? (
         <span className="message-media-placeholder-meta">

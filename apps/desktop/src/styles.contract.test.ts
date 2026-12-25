@@ -678,6 +678,11 @@ describe("styles.css token system", () => {
     expect(badgeBlock).toContain("color: var(--media-overlay-foreground);");
     expect(badgeBlock).toContain("background: var(--media-overlay-background);");
 
+    const statusBlock = selectorBlock(".message-media-image-status");
+    expectBlockUses(statusBlock, ["--media-overlay-foreground", "--media-overlay-background"]);
+    expect(statusBlock).toContain("color: var(--media-overlay-foreground);");
+    expect(statusBlock).toContain("background: var(--media-overlay-background);");
+
     const restingActionBlock = selectorBlock(".message-media-hover-action");
     expectBlockUses(restingActionBlock, ["--media-overlay-foreground", "--media-overlay-background"]);
     expect(restingActionBlock).toContain("color: var(--media-overlay-foreground);");
@@ -723,6 +728,7 @@ describe("styles.css token system", () => {
     };
     for (const selector of [
       ".message-media-image-badge",
+      ".message-media-image-status",
       ".message-media-hover-action",
       ".message-media-details-popover",
       ".message-media-details-close"
@@ -845,6 +851,7 @@ describe("styles.css token system", () => {
     for (const [theme, tokens] of themes) {
       for (const selector of [
         ".message-media-image-badge",
+        ".message-media-image-status",
         ".message-media-hover-action",
         ".message-media-details-popover"
       ]) {

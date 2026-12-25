@@ -120,6 +120,10 @@ impl PdfViewer {
         });
         match state {
             MediaState::Loading => {}
+            MediaState::TooLarge => {
+                self.load = Load::Failed(PdfFailure::TooLarge);
+                cx.notify();
+            }
             MediaState::Failed => {
                 self.load = Load::Failed(PdfFailure::Unreadable);
                 cx.notify();

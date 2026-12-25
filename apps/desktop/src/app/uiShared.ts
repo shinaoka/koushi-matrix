@@ -358,6 +358,8 @@ export function operationFailureLabel(kind: OperationFailureKind): string {
       return t("directory.failureNetwork");
     case "timeout":
       return t("directory.failureTimeout");
+    case "tooLarge":
+      return t("directory.failureTooLarge");
     case "invalid":
       return t("directory.failureInvalid");
     case "sdk":

@@ -455,6 +455,7 @@ export type MessageId =
   | "directory.failureNotFound"
   | "directory.failureSdk"
   | "directory.failureTimeout"
+  | "directory.failureTooLarge"
   | "directory.guestCanJoin"
   | "directory.join"
   | "directory.joinFailed"
@@ -2366,6 +2367,7 @@ export type MessageId =
   | "timeline.mediaUploadProgress"
   | "timeline.mediaDownloadPending"
   | "timeline.mediaDownloadFailed"
+  | "timeline.mediaDownloadTooLarge"
   | "timeline.mediaDownloadRetry"
   | "timeline.mediaOpenFile"
   | "timeline.mediaTextPreviewOpen"
@@ -3213,6 +3215,7 @@ const en: Catalog = {
   "directory.failureNotFound": "Not found",
   "directory.failureSdk": "SDK",
   "directory.failureTimeout": "Timeout",
+  "directory.failureTooLarge": "Too large",
   "directory.guestCanJoin": "Guest access",
   "directory.join": "Join",
   "directory.joinFailed": "Join failed: {reason}",
@@ -5287,6 +5290,7 @@ const en: Catalog = {
   "timeline.mediaUploadProgress": "{percent}%",
   "timeline.mediaDownloadPending": "Downloading…",
   "timeline.mediaDownloadFailed": "Download failed",
+  "timeline.mediaDownloadTooLarge": "Too large to download",
   "timeline.mediaDownloadRetry": "Retry",
   "timeline.mediaOpenFile": "Open file",
   "timeline.mediaTextPreviewOpen": "Preview {filename}",
@@ -6025,6 +6029,7 @@ const ja: Catalog = {
   "directory.failureNotFound": "見つかりません",
   "directory.failureSdk": "SDKエラー",
   "directory.failureTimeout": "タイムアウト",
+  "directory.failureTooLarge": "サイズ超過",
   "directory.guestCanJoin": "ゲスト参加可",
   "directory.join": "参加",
   "directory.joinFailed": "参加に失敗: {reason}",
@@ -8083,6 +8088,7 @@ const ja: Catalog = {
   "timeline.encryptedMedia": "暗号化済み",
   "timeline.mediaDownloadPending": "ダウンロード中…",
   "timeline.mediaDownloadFailed": "ダウンロードに失敗しました",
+  "timeline.mediaDownloadTooLarge": "ダウンロードするには大きすぎます",
   "timeline.mediaDownloadRetry": "再試行",
   "timeline.mediaOpenFile": "ファイルを開く",
   "timeline.mediaTextPreviewOpen": "{filename} をプレビュー",

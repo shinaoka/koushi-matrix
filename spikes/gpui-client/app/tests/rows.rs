@@ -17,7 +17,9 @@ use koushi_gpui_bridge::{
     state::AppState,
 };
 use koushi_gpui_client::{
-    media::MediaCache,
+    i18n,
+    media::{MediaCache, MediaState, PdfState, TextState, Variant},
+    pdf::PdfFailure,
     row::RowEvent,
     store::{Store, StoreEvent},
     timeline_view::TimelineView,
@@ -54,6 +56,7 @@ fn message(n: u32, extra: serde_json::Value) -> TimelineItem {
 
 struct Room {
     events: Rc<RefCell<Vec<RowEvent>>>,
+    media: Entity<MediaCache>,
     _dir: std::path::PathBuf,
 }
 
@@ -71,6 +74,16 @@ fn open_as<'a>(
     state: AppState,
     items: Vec<TimelineItem>,
 ) -> (Room, &'a mut VisualTestContext) {
+    open_with_media(cx, tag, state, items, |_, _| {})
+}
+
+fn open_with_media<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    state: AppState,
+    items: Vec<TimelineItem>,
+    seed_media: impl FnOnce(&mut MediaCache, &mut gpui_kit::Context<MediaCache>),
+) -> (Room, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     // Core wakes tasks from threads of its own.
     cx.executor().allow_parking();
@@ -80,7 +93,11 @@ fn open_as<'a>(
     let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
     let store = cx.new(|cx| Store::new(bridge, msgs, cx));
     cx.run_until_parked();
-    let media = cx.new(|_| MediaCache::new(store.clone()));
+    let media = cx.new(|cx| {
+        let mut cache = MediaCache::new(store.clone());
+        seed_media(&mut cache, cx);
+        cache
+    });
     let key = TimelineKey::room(
         AccountKey("@me:example.invalid".into()),
         "!room:example.invalid",
@@ -88,7 +105,8 @@ fn open_as<'a>(
     let events = Rc::new(RefCell::new(Vec::new()));
     let mut subscription = None;
     let (_root, vcx) = cx.add_window_view(|window, cx| {
-        let timeline = cx.new(|cx| TimelineView::new(store.clone(), media, key.clone(), cx));
+        let timeline =
+            cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
         let seen = events.clone();
         subscription = Some(cx.subscribe(&timeline, move |_, _, event: &RowEvent, _| {
             seen.borrow_mut().push(event.clone())
@@ -111,7 +129,14 @@ fn open_as<'a>(
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
     });
-    (Room { events, _dir: dir }, vcx)
+    (
+        Room {
+            events,
+            media,
+            _dir: dir,
+        },
+        vcx,
+    )
 }
 
 fn bounds(vcx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
@@ -749,4 +774,133 @@ fn a_disallowed_scheme_anchor_in_formatted_body_does_not_open(cx: &mut TestAppCo
     let anchor_pt = rendered_span_point(vcx, body, "click");
     vcx.simulate_click(anchor_pt, Default::default());
     assert_eq!(vcx.opened_url(), None, "javascript: link must not open");
+}
+
+#[gpui_kit::test]
+fn a_too_large_image_shows_too_large_without_retry_while_other_failures_offer_retry(
+    cx: &mut TestAppContext,
+) {
+    let image = message(
+        1,
+        serde_json::json!({
+            "body": "huge.png",
+            "media": {
+                "kind": "Image",
+                "filename": "huge.png",
+                "source": {
+                    "mxc_uri": "mxc://example.invalid/huge",
+                    "encrypted": false,
+                    "encryption_version": null,
+                },
+                "mimetype": "image/png",
+                "size": 300_000_000u64,
+                "width": 800,
+                "height": 600,
+                "thumbnail": null,
+            },
+        }),
+    );
+    let (room, vcx) = open_with_media(
+        cx,
+        "too-large-image",
+        AppState::default(),
+        vec![image],
+        |media, cx| {
+            media.answer(&event_id(1), Variant::Original, MediaState::TooLarge, cx);
+        },
+    );
+
+    assert_ne!(
+        i18n::t("timeline.mediaDownloadTooLarge"),
+        i18n::t("timeline.mediaDownloadFailed")
+    );
+    // TooLarge shows the too-large state and no Retry button.
+    assert!(vcx.debug_bounds("picture-too-large").is_some());
+    assert!(vcx.debug_bounds("picture-retry").is_none());
+
+    // Calling retry must not clear a TooLarge refusal.
+    vcx.update(|window, cx| {
+        room.media.update(cx, |media, cx| {
+            media.retry(&event_id(1), cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("picture-too-large").is_some());
+    assert!(vcx.debug_bounds("picture-retry").is_none());
+
+    // A generic failure still offers Retry.
+    vcx.update(|window, cx| {
+        room.media.update(cx, |media, cx| {
+            media.answer(&event_id(1), Variant::Original, MediaState::Failed, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("picture-retry").is_some());
+    assert!(vcx.debug_bounds("picture-too-large").is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn a_too_large_audio_attachment_hides_retry_while_failed_shows_retry(cx: &mut TestAppContext) {
+    let audio = message(
+        1,
+        serde_json::json!({
+            "body": "recording.ogg",
+            "media": {
+                "kind": "Audio",
+                "filename": "recording.ogg",
+                "source": {
+                    "mxc_uri": "mxc://example.invalid/audio",
+                    "encrypted": false,
+                    "encryption_version": null,
+                },
+                "mimetype": "audio/ogg",
+                "size": null,
+                "width": null,
+                "height": null,
+                "thumbnail": null,
+            },
+        }),
+    );
+    let (room, vcx) = open_with_media(
+        cx,
+        "too-large-audio",
+        AppState::default(),
+        vec![audio],
+        |media, cx| {
+            media.answer(&event_id(1), Variant::Original, MediaState::TooLarge, cx);
+        },
+    );
+
+    click(vcx, "audio-play");
+    assert!(vcx.debug_bounds("audio-too-large").is_some());
+    assert!(vcx.debug_bounds("audio-retry").is_none());
+
+    vcx.update(|window, cx| {
+        room.media.update(cx, |media, cx| {
+            media.answer(&event_id(1), Variant::Original, MediaState::Failed, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("audio-retry").is_some());
+    assert!(vcx.debug_bounds("audio-too-large").is_none());
+}
+
+#[gpui_kit::test]
+fn too_large_attachment_preserves_too_large_in_text_and_pdf_previews(cx: &mut TestAppContext) {
+    let (room, vcx) = open(cx, "too-large-previews", vec![]);
+    vcx.update(|_, cx| {
+        room.media.update(cx, |media, cx| {
+            media.answer("$text-big", Variant::Original, MediaState::TooLarge, cx);
+            media.answer("$pdf-big", Variant::Original, MediaState::TooLarge, cx);
+            assert!(matches!(
+                media.text_preview("!room:example.invalid", "$text-big", cx),
+                TextState::TooLarge
+            ));
+            assert!(matches!(
+                media.pdf_preview("!room:example.invalid", "$pdf-big", cx),
+                PdfState::Failed(PdfFailure::TooLarge)
+            ));
+        });
+    });
 }
