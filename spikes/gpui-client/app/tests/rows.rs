@@ -57,6 +57,7 @@ fn message(n: u32, extra: serde_json::Value) -> TimelineItem {
 struct Room {
     events: Rc<RefCell<Vec<RowEvent>>>,
     media: Entity<MediaCache>,
+    store: Entity<Store>,
     _dir: std::path::PathBuf,
 }
 
@@ -129,14 +130,13 @@ fn open_with_media<'a>(
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
     });
-    (
-        Room {
-            events,
-            media,
-            _dir: dir,
-        },
-        vcx,
-    )
+    let room = Room {
+        events,
+        media,
+        store,
+        _dir: dir,
+    };
+    (room, vcx)
 }
 
 fn bounds(vcx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
@@ -242,12 +242,12 @@ fn a_reaction_pill_shows_whether_it_is_mine(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn reaction_hover_shows_four_participant_rows(cx: &mut TestAppContext) {
+fn reaction_people_have_a_row_each_on_hover_and_when_pinned(cx: &mut TestAppContext) {
     let names = ["One", "Two", "Three", "Member, Four"];
     let senders: Vec<_> = names.iter().enumerate().map(|(i, name)| {
         serde_json::json!({ "user_id": format!("@member{i}:example.invalid"), "display_label": name })
     }).collect();
-    let (_room, vcx) = open(
+    let (room, vcx) = open(
         cx,
         "reaction-people",
         vec![message(
@@ -263,15 +263,54 @@ fn reaction_hover_shows_four_participant_rows(cx: &mut TestAppContext) {
         .advance_clock(std::time::Duration::from_secs(1));
     vcx.run_until_parked();
     vcx.update(|window, cx| window.draw(cx).clear(cx));
-    let rows: Vec<_> = names
-        .iter()
-        .filter_map(|name| vcx.debug_bounds(&format!("reaction-person:{name}")))
+    let selectors = [
+        "reaction-person:One",
+        "reaction-person:Two",
+        "reaction-person:Three",
+        "reaction-person:Member, Four",
+    ];
+    let rows: Vec<_> = selectors
+        .into_iter()
+        .filter_map(|selector| vcx.debug_bounds(selector))
         .collect();
     assert_eq!(rows.len(), 4, "hover should render one row per participant");
     assert!(
         rows.windows(2)
             .all(|pair| pair[0].origin.y < pair[1].origin.y)
     );
+    // The comma in a name does not split it.
+    assert!(vcx.debug_bounds("reaction-person:Member").is_none());
+    assert!(vcx.debug_bounds("reaction-person:Four").is_none());
+    assert!(vcx.debug_bounds("reaction-people-hover").is_some());
+    assert!(vcx.debug_bounds("reaction-people-pinned").is_none());
+
+    // A right click pins the list in place of the hovered one.
+    vcx.simulate_mouse_down(chip, MouseButton::Right, Default::default());
+    vcx.simulate_mouse_up(chip, MouseButton::Right, Default::default());
+    // Past the hover delays, so a list that would come back is seen.
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("reaction-people-pinned").is_some());
+    assert!(
+        vcx.debug_bounds("reaction-people-hover").is_none(),
+        "only the pinned list is left"
+    );
+    let pinned: Vec<_> = selectors
+        .into_iter()
+        .filter_map(|selector| vcx.debug_bounds(selector))
+        .collect();
+    assert_eq!(pinned.len(), 4, "the pinned list has the same rows");
+    assert!(
+        pinned
+            .windows(2)
+            .all(|pair| pair[0].origin.y < pair[1].origin.y)
+    );
+    // It does not react.
+    let reacted = vcx.update(|_, cx| room.store.read(cx).has_watched_action("react"));
+    assert!(!reacted, "a right click leaves the reaction as it was");
+    assert!(vcx.debug_bounds("reaction-other-👍").is_some());
 }
 
 fn markdown(n: u32, version: serde_json::Value) -> TimelineItem {
