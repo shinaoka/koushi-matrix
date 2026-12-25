@@ -582,7 +582,11 @@ export function MediaViewer({
       onRequestDownload(item.eventId);
       return;
     }
-    if (download.kind === "failed" && !retriedSelectionRef.current.retried) {
+    if (
+      download.kind === "failed" &&
+      download.failure_kind !== "tooLarge" &&
+      !retriedSelectionRef.current.retried
+    ) {
       retriedSelectionRef.current.retried = true;
       onRequestDownload(item.eventId);
     }
@@ -903,7 +907,9 @@ export function MediaViewer({
                   one is on its way here. The header carries the filename. */}
               <span>
                 {download?.kind === "failed"
-                  ? t("timeline.mediaDownloadFailed")
+                  ? download.failure_kind === "tooLarge"
+                    ? t("timeline.mediaDownloadTooLarge")
+                    : t("timeline.mediaDownloadFailed")
                   : t("timeline.mediaDownloadPending")}
               </span>
             </div>

@@ -47,9 +47,19 @@ const TOO_LARGE_DOWNLOAD: TimelineMediaDownloadState = {
 function readyPreview(mimeType: string): TimelineMediaDownloadState {
   return {
     kind: "ready",
-    source_ref: "display/1234567890123456/6543210987654321",
+    source_ref: "download/1234567890123456/6543210987654321/320x240",
     width: 320,
     height: 240,
+    mime_type: mimeType
+  };
+}
+
+function readyOriginal(mimeType: string): TimelineMediaDownloadState {
+  return {
+    kind: "ready",
+    source_ref: "download/1234567890123456/6543210987654321",
+    width: 4000,
+    height: 3000,
     mime_type: mimeType
   };
 }
@@ -231,9 +241,20 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
     expect(onDownload).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the too-large placeholder without Open, Save, or Retry when an image preview is ready but the original is tooLarge", () => {
+  it("keeps the ready image preview and Open button while showing the too-large label without Save or Retry when the original is tooLarge", () => {
     const onDownload = vi.fn();
     const onOpenMediaViewer = vi.fn();
+    const viewerEntry = {
+      eventId: "$huge-img:example.invalid",
+      filename: "preview-ready-huge.png",
+      kind: "Image" as const,
+      size: 300 * 1024 * 1024,
+      width: 4000,
+      height: 3000,
+      mimetype: "image/png",
+      encrypted: false,
+      saveName: null
+    };
     const { container } = render(
       <TimelineMediaAttachment
         media={makeMedia({
@@ -251,26 +272,19 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
         onOpenMediaViewer={onOpenMediaViewer}
         onSaveMediaFile={vi.fn(async () => undefined)}
         saveName={{ kind: "image", timestampMs: 1_800_000_000_000 }}
-        viewerEntry={{
-          eventId: "$huge-img:example.invalid",
-          filename: "preview-ready-huge.png",
-          kind: "Image",
-          size: 300 * 1024 * 1024,
-          width: 4000,
-          height: 3000,
-          mimetype: "image/png",
-          encrypted: false,
-          saveName: null
-        }}
+        viewerEntry={viewerEntry}
       />
     );
 
-    expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector(".message-media-image-placeholder")).not.toBeNull();
-    expect(container.querySelector(".message-media-error")?.textContent).toBe(
+    expect(container.querySelector("img")).not.toBeNull();
+    expect(container.querySelector(".message-media-image-placeholder")).toBeNull();
+    expect(container.querySelector(".message-media-image-status")?.textContent).toBe(
       t("timeline.mediaDownloadTooLarge")
     );
-    expect(screen.queryByRole("button", { name: t("timeline.mediaOpenFile") })).toBeNull();
+    expect(container.textContent).not.toContain(t("timeline.mediaDownloadFailed"));
+    const openButton = screen.getByRole("button", { name: t("timeline.mediaOpenFile") });
+    fireEvent.click(openButton);
+    expect(onOpenMediaViewer).toHaveBeenCalledWith(viewerEntry);
     expect(screen.queryByRole("button", { name: t("timeline.mediaDownloadRetry") })).toBeNull();
     expect(
       screen.queryByRole("button", {
@@ -279,7 +293,6 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
     ).toBeNull();
     expect(container.querySelector(".message-media-placeholder-save")).toBeNull();
     expect(onDownload).not.toHaveBeenCalled();
-    expect(onOpenMediaViewer).not.toHaveBeenCalled();
   });
 
   it("hides placeholder Save when an undecodable ready preview coexists with a tooLarge original", () => {
@@ -319,7 +332,7 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
     expect(onDownload).not.toHaveBeenCalled();
   });
 
-  it("shows the too-large placeholder without Retry when a sticker preview is ready but the original is tooLarge", () => {
+  it("keeps the ready sticker preview while showing the too-large label without Retry when the original is tooLarge", () => {
     const { container } = render(
       <TimelineMediaAttachment
         media={makeMedia({
@@ -341,11 +354,12 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
       />
     );
 
-    expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector(".message-media-image-placeholder")).not.toBeNull();
-    expect(container.querySelector(".message-media-error")?.textContent).toBe(
+    expect(container.querySelector("img")).not.toBeNull();
+    expect(container.querySelector(".message-media-image-placeholder")).toBeNull();
+    expect(container.querySelector(".message-media-image-status")?.textContent).toBe(
       t("timeline.mediaDownloadTooLarge")
     );
+    expect(container.textContent).not.toContain(t("timeline.mediaDownloadFailed"));
     expect(container.querySelector(".message-media-placeholder-save")).toBeNull();
     expect(screen.queryByRole("button", { name: t("timeline.mediaDownloadRetry") })).toBeNull();
   });
@@ -422,7 +436,7 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
     expect(onDownload).not.toHaveBeenCalled();
   });
 
-  it("lets previewState tooLarge win over a generic-failed original and hides Retry (image and file)", () => {
+  it("lets a generic-failed original override a previewState tooLarge failure so Retry stays available (image and file)", () => {
     const onDownload = vi.fn();
     const genericFailure: TimelineMediaDownloadState = {
       kind: "failed",
@@ -450,15 +464,11 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
     );
 
     expect(container.querySelector(".message-media-error")?.textContent).toBe(
-      t("timeline.mediaDownloadTooLarge")
+      t("timeline.mediaDownloadFailed")
     );
-    expect(container.textContent).not.toContain(t("timeline.mediaDownloadFailed"));
-    expect(screen.queryByRole("button", { name: t("timeline.mediaDownloadRetry") })).toBeNull();
-    expect(
-      screen.queryByRole("button", {
-        name: t("timeline.downloadMedia", { filename: "mixed-preview-too-large.png" })
-      })
-    ).toBeNull();
+    expect(container.textContent).not.toContain(t("timeline.mediaDownloadTooLarge"));
+    fireEvent.click(screen.getByRole("button", { name: t("timeline.mediaDownloadRetry") }));
+    expect(onDownload).toHaveBeenCalledTimes(1);
     unmount();
 
     const fileRender = render(
@@ -481,13 +491,11 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
 
     const card = fileRender.container.querySelector<HTMLElement>(".message-media-file")!;
     expect(card.querySelector(".message-media-meta")?.textContent).toBe(
-      t("timeline.mediaDownloadTooLarge")
+      t("timeline.mediaDownloadFailed")
     );
-    expect(card.textContent).not.toContain(t("timeline.mediaDownloadFailed"));
-    expect(screen.queryByRole("button", { name: t("timeline.mediaDownloadRetry") })).toBeNull();
-    expect(card.getAttribute("data-actionable")).toBeNull();
-    fireEvent.click(card.querySelector(".message-media-title")!);
-    expect(onDownload).not.toHaveBeenCalled();
+    expect(card.textContent).not.toContain(t("timeline.mediaDownloadTooLarge"));
+    fireEvent.click(screen.getByRole("button", { name: t("timeline.mediaDownloadRetry") }));
+    expect(onDownload).toHaveBeenCalledTimes(2);
   });
 
   it("lets original tooLarge win over a generic-failed preview and hides Retry (image and file)", () => {
@@ -558,7 +566,7 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
     expect(onDownload).not.toHaveBeenCalled();
   });
 
-  it("lets previewState tooLarge win over a pending or ready original", () => {
+  it("lets a pending or ready original render even when previewState failed as tooLarge", () => {
     const onDownload = vi.fn();
     const { container, unmount } = render(
       <TimelineMediaAttachment
@@ -581,16 +589,9 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
       />
     );
 
-    expect(container.querySelector(".message-media-error")?.textContent).toBe(
-      t("timeline.mediaDownloadTooLarge")
-    );
-    expect(container.querySelector('[role="progressbar"]')).toBeNull();
-    expect(screen.queryByRole("button", { name: t("timeline.mediaDownloadRetry") })).toBeNull();
-    expect(
-      screen.queryByRole("button", {
-        name: t("timeline.downloadMedia", { filename: "preview-too-large-pending.png" })
-      })
-    ).toBeNull();
+    expect(container.querySelector(".message-media-error")).toBeNull();
+    expect(container.textContent).not.toContain(t("timeline.mediaDownloadTooLarge"));
+    expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
     unmount();
 
     const readyRender = render(
@@ -604,7 +605,7 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
         })}
         progress={null}
         previewState={TOO_LARGE_DOWNLOAD}
-        downloadState={readyPreview("image/png")}
+        downloadState={readyOriginal("image/png")}
         canDownload
         onDownload={onDownload}
         onOpenMediaViewer={vi.fn()}
@@ -614,17 +615,15 @@ describe("timeline attachment TooLarge failure (#2712)", () => {
       />
     );
 
-    expect(readyRender.container.querySelector("img")).toBeNull();
-    expect(readyRender.container.querySelector(".message-media-error")?.textContent).toBe(
-      t("timeline.mediaDownloadTooLarge")
-    );
-    expect(screen.queryByRole("button", { name: t("timeline.mediaOpenFile") })).toBeNull();
-    expect(screen.queryByRole("button", { name: t("timeline.mediaDownloadRetry") })).toBeNull();
+    expect(readyRender.container.querySelector("img")).not.toBeNull();
+    expect(readyRender.container.querySelector(".message-media-error")).toBeNull();
+    expect(readyRender.container.textContent).not.toContain(t("timeline.mediaDownloadTooLarge"));
+    expect(screen.getByRole("button", { name: t("timeline.mediaOpenFile") })).toBeTruthy();
     expect(
-      screen.queryByRole("button", {
+      screen.getByRole("button", {
         name: t("timeline.downloadMedia", { filename: "preview-too-large-ready.png" })
       })
-    ).toBeNull();
+    ).toBeTruthy();
     expect(onDownload).not.toHaveBeenCalled();
   });
 });

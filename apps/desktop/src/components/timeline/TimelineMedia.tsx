@@ -121,26 +121,18 @@ export function TimelineMediaAttachment({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsTrigger = useRef<HTMLButtonElement>(null);
   const isImageLike = media.kind === "Image" || media.kind === "Sticker";
-  const previewTooLarge =
-    previewState?.kind === "failed" && previewState.failure_kind === "tooLarge";
-  const downloadTooLarge =
-    downloadState?.kind === "failed" && downloadState.failure_kind === "tooLarge";
-  const tooLarge = previewTooLarge || downloadTooLarge;
   const previewFailed = previewState?.kind === "failed";
-  const displayDownload = tooLarge
-    ? downloadTooLarge
-      ? downloadState
-      : previewState
-    : previewFailed && downloadState && downloadState.kind !== "notRequested"
+  const displayDownload =
+    previewFailed && downloadState && downloadState.kind !== "notRequested"
       ? downloadState
       : previewState ?? downloadState;
-  const effectiveState = tooLarge
-    ? displayDownload
-    : downloadState?.kind === "pending" || downloadState?.kind === "failed"
+  const effectiveState =
+    downloadState?.kind === "pending" || downloadState?.kind === "failed"
       ? downloadState
       : displayDownload;
   const imageStatus = effectiveState?.kind;
   const imageFailureKind = effectiveState?.kind === "failed" ? effectiveState.failure_kind : undefined;
+  const tooLarge = imageFailureKind === "tooLarge";
   // Display publications own a pin already. Players and manually opened
   // files hold the original only while they can read from it.
   const heldDownloadRef =
@@ -162,7 +154,7 @@ export function TimelineMediaAttachment({
   const managedSourceUsable = heldDownloadRef === null || isDownloadedMediaHoldUsable(holdStatus);
   const awaitingHold = heldDownloadRef !== null && holdStatus === "pending";
   const readyImageDownload =
-    !tooLarge && displayDownload?.kind === "ready" && isImageLike && displayActive && managedSourceUsable
+    displayDownload?.kind === "ready" && isImageLike && displayActive && managedSourceUsable
       ? displayDownload
       : null;
   const readyImageMimeType = readyImageDownload?.mime_type ?? media.mimetype;
@@ -172,9 +164,9 @@ export function TimelineMediaAttachment({
     formatDimensions(media.width, media.height)
   ].filter((value): value is string => Boolean(value));
   const uploadProgressPercentValue = uploadProgressPercent(progress);
-  const downloadPending = !tooLarge && downloadState?.kind === "pending";
+  const downloadPending = downloadState?.kind === "pending";
   const downloadProgress =
-    !tooLarge && downloadState?.kind === "pending" ? downloadState.progress : null;
+    downloadState?.kind === "pending" ? downloadState.progress : null;
   const downloadProgressPercent = uploadProgressPercent(downloadProgress);
   const displayBox = timelineMediaDisplayBox(media.width, media.height);
   const mediaFrameStyle = {
@@ -602,7 +594,7 @@ export function TimelineMediaAttachment({
         className="message-media message-media-sticker"
         data-media-kind="Sticker"
         data-media-encrypted={media.source.encrypted || undefined}
-        data-download-state={tooLarge ? "failed" : displayDownload?.kind ?? "notRequested"}
+        data-download-state={displayDownload?.kind ?? "notRequested"}
       >
         {readyImagePreview && readyImageDownload ? (
           isGifMimeType(readyImageMimeType) ? (
@@ -651,6 +643,11 @@ export function TimelineMediaAttachment({
             onSave={showPlaceholderSave ? saveReadyImage : undefined}
           />
         )}
+        {readyImagePreview && readyImageDownload && tooLarge ? (
+          <span className="message-media-image-status">
+            {t("timeline.mediaDownloadTooLarge")}
+          </span>
+        ) : null}
         {!showPlaceholderSave && canDownload && imageStatus === "failed" && !tooLarge ? (
           <div className="message-media-hover-actions is-visible">
             <Tooltip label={t("timeline.mediaDownloadRetry")} placement="above">
@@ -685,7 +682,7 @@ export function TimelineMediaAttachment({
         className="message-media message-media-image-ready"
         data-media-kind={media.kind}
         data-media-encrypted={media.source.encrypted || undefined}
-        data-download-state={tooLarge ? "failed" : displayDownload?.kind ?? "notRequested"}
+        data-download-state={displayDownload?.kind ?? "notRequested"}
       >
         <div className="message-media-figure" style={mediaFrameStyle}>
           {readyImagePreview && readyImageDownload ? (
@@ -755,6 +752,11 @@ export function TimelineMediaAttachment({
           )}
           {media.source.encrypted ? (
             <span className="message-media-image-badge">{t("timeline.encryptedMedia")}</span>
+          ) : null}
+          {readyImagePreview && readyImageDownload && tooLarge ? (
+            <span className="message-media-image-status">
+              {t("timeline.mediaDownloadTooLarge")}
+            </span>
           ) : null}
           <div className="message-media-hover-actions">
             <Tooltip
@@ -1022,7 +1024,7 @@ export function TimelineMediaAttachment({
       className="message-media message-media-file"
       data-media-kind={media.kind}
       data-media-encrypted={media.source.encrypted || undefined}
-      data-download-state={tooLarge ? "failed" : displayDownload?.kind ?? "notRequested"}
+      data-download-state={displayDownload?.kind ?? "notRequested"}
       data-actionable={backgroundAction ? "true" : undefined}
       onClick={
         backgroundAction

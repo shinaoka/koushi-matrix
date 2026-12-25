@@ -6213,6 +6213,22 @@ button.message-media-type-tile:focus-visible .message-media-type-overlay {
   background: var(--media-overlay-background);
 }
 
+.message-media-image-status {
+  position: absolute;
+  inset-block-end: var(--media-action-inset);
+  inset-inline-start: var(--media-action-inset);
+  max-inline-size: calc(100% - 2 * var(--media-action-inset));
+  overflow: hidden;
+  padding: 2px 6px;
+  border-radius: var(--r-md);
+  font-size: var(--font-size-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--media-overlay-foreground);
+  background: var(--media-overlay-background);
+  pointer-events: none;
+}
+
 .message-media-details-popover {
   position: fixed;
   z-index: 150;

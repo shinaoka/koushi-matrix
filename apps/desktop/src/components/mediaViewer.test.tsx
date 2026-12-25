@@ -20,6 +20,7 @@ import type {
   TimelineMediaGalleryItem,
   TimelineMediaKind
 } from "../domain/types";
+import { t } from "../i18n/messages";
 
 afterEach(() => {
   cleanup();
@@ -418,6 +419,37 @@ describe("media viewer timeline footer (#1810)", () => {
     );
 
     expect(onRequestDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the too-large label without retrying when a download failed as tooLarge", () => {
+    const onRequestDownload = vi.fn();
+    const { rerender } = renderViewer(0, {
+      mediaDownloads: {
+        [IMAGES[0].eventId]: { kind: "failed", failure_kind: "tooLarge" }
+      },
+      onRequestDownload
+    });
+
+    expect(screen.getByText(t("timeline.mediaDownloadTooLarge"))).toBeTruthy();
+    expect(screen.queryByText(t("timeline.mediaDownloadFailed"))).toBeNull();
+    expect(onRequestDownload).not.toHaveBeenCalled();
+
+    rerender(
+      <MediaViewer
+        index={0}
+        items={items}
+        mediaDownloads={{
+          ...mediaDownloads,
+          [IMAGES[0].eventId]: { kind: "failed", failure_kind: "tooLarge" }
+        }}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+        onRequestDownload={onRequestDownload}
+      />
+    );
+
+    expect(screen.getByText(t("timeline.mediaDownloadTooLarge"))).toBeTruthy();
+    expect(onRequestDownload).not.toHaveBeenCalled();
   });
 });
 
