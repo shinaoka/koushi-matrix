@@ -18,10 +18,10 @@ Tell us what you miss, compared with the stable release, in the
 
 ## What's Changed
 
-- The native app no longer makes periodic checks to keep its default data folder reserved while idle ([#2700](https://github.com/shinaoka/koushi-matrix/pull/2700)).
-- Small timeline updates copy only the message rows they change, not the whole timeline ([#2703](https://github.com/shinaoka/koushi-matrix/pull/2703)).
-- Automatically filling gaps in the timeline no longer loads older stored messages that are off screen ([#2706](https://github.com/shinaoka/koushi-matrix/pull/2706)).
+- Hovering a reaction shows one person per row again, with a count for the people beyond the first ten ([#2727](https://github.com/shinaoka/koushi-matrix/pull/2727)).
+- Long chats no longer keep growing in memory as you scroll back. The app now keeps a limited number of recent messages per room in memory (about 1,100 instead of more than 5,200 in the test rooms, cutting memory use by almost half), and reads older history back from the local store when you scroll up ([#2722](https://github.com/shinaoka/koushi-matrix/pull/2722)).
+- Attachments and other media that are too large to download now show a clear "too large" message instead of a generic failure with a Retry button that could never succeed ([#2720](https://github.com/shinaoka/koushi-matrix/pull/2720)).
+- A read error while loading older saved messages no longer clears the rest of that chat's stored history; you can try scrolling back again ([#2715](https://github.com/shinaoka/koushi-matrix/pull/2715)).
+- Indexing long chat histories for search now runs much faster and uses less CPU and disk, and resumes where it left off after the app is closed or interrupted instead of starting over ([#2696](https://github.com/shinaoka/koushi-matrix/pull/2696)).
 
-History loaded by scrolling back stays in memory until you switch rooms; this is planned to change in the next beta.
-
-**Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.2...v0.43.0-beta.3
+**Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.3...v0.43.0-beta.4
