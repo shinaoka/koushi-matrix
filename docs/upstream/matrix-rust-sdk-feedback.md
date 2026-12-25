@@ -2132,6 +2132,14 @@ The patch, in the room and thread caches:
   unreadable, and new events could not be stored.
 - Describing the gap of a limited sync no longer fails the sync response when an
   older chunk cannot be read; the gap itself is already stored.
+- Rebuilding the pending redactions of a room skips and logs a redaction, or a
+  redacted event, that cannot be decoded, and keeps it stored. It used to fail
+  the creation of the room's cache, and so every sync for that room. The SQLite
+  `get_room_events` skips undecodable rows only when asked for
+  `m.room.redaction`; it still reports them for any other request. Query errors
+  are still returned. SQLite JSON and MessagePack decoding errors now map to the
+  existing `Serialization` and `InvalidData` store errors, so that they can be
+  told apart from query errors.
 
 Unchanged: chunks that were read but whose links are malformed are still
 cleared (`test_load_from_storage_resilient_to_failure`), as is a chunk that does
