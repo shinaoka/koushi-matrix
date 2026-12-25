@@ -7,6 +7,7 @@ mod composer_draft_wire;
 mod device_display_name;
 mod dm_space_ids;
 mod event_cache_lifecycle;
+mod event_cache_read_error;
 mod event_redaction;
 mod issue_1105_authentication_audit;
 mod issue_1105_lifecycle_audit;
