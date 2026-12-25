@@ -822,7 +822,29 @@ fn title_bar_fits_and_clears_rendered_linux_csd_window_buttons(cx: &mut TestAppC
     });
     draw(&mut cx);
 
+    // Tiled Linux CSD (zero shadow/border inset) also fits and keeps window buttons inside title-bar.
+    cx.simulate_window_decorations_change(
+        window_handle,
+        Decorations::Client {
+            tiling: Tiling {
+                top: true,
+                left: true,
+                bottom: true,
+                right: true,
+            },
+        },
+    );
+    draw(&mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, 640., 12., "linux-csd-tiled-en-5-tabs-640-zoom-1.5x");
+    assert_csd_buttons_clear(&mut cx, 640., "linux-csd-tiled-en-5-tabs-640-zoom-1.5x");
+
     // Signed-out state at 640px under Linux CSD also stays inside the title row and clears buttons.
+    cx.simulate_window_decorations_change(
+        window_handle,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
     case.set_state(false, "en", "", &mut cx);
     assert_signed_out_title_bar_controls_fit(&mut cx, 640., 12., "linux-csd-signed-out-640");
     assert_csd_buttons_clear(&mut cx, 640., "linux-csd-signed-out-640");
