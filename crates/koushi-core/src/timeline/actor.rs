@@ -388,6 +388,12 @@ pub(super) enum TimelineActorMessage {
         serial: u64,
         update: super::media_browser::MediaBrowserUpdate,
     },
+    /// #2713: the SDK unloaded old history, or did not.
+    HistoryTrimFinished {
+        trimmed: bool,
+        /// Something else was using the history; ask again.
+        retry: bool,
+    },
     MediaDownloadFinished {
         request_id: RequestId,
         event_id: String,
@@ -1204,6 +1210,9 @@ pub(super) struct TimelineActor {
     /// #1676: the anchored view's live-tail latch for this actor generation.
     pub(super) focused_live_tail: super::focused_live_tail::FocusedLiveTail,
     pub(super) cache_reset_refill_pending: bool,
+    /// #2713: when the loaded history is checked against its limits, and what
+    /// is remembered of the rows that were unloaded.
+    pub(super) history_cap: super::history_cap::HistoryCap,
     pub(super) next_pagination_serial: u64,
     /// Application data directory for cached preview images.
     pub(super) data_dir: Option<std::path::PathBuf>,
@@ -2714,6 +2723,7 @@ impl TimelineActor {
             focused_cache: None,
             focused_live_tail: super::focused_live_tail::FocusedLiveTail::default(),
             cache_reset_refill_pending: false,
+            history_cap: Default::default(),
             next_pagination_serial: 0,
             data_dir,
             account_work,
@@ -2896,6 +2906,7 @@ impl TimelineActor {
             self.finish_ready_causal_projection_handoffs().await;
             self.maybe_refill_reset_room_cache().await;
             self.report_cold_room_ready().await;
+            self.maybe_trim_history();
         }
     }
     async fn finish_ready_causal_projection_handoffs(&mut self) {
@@ -3290,6 +3301,7 @@ impl TimelineActor {
                     at_bottom: true,
                     ..Default::default()
                 };
+                self.history_cap.request_check();
                 let context = self.display_projection_context();
                 let diffs = self
                     .display_projection
@@ -3344,6 +3356,10 @@ impl TimelineActor {
                     }
                 }
                 self.viewport_observation = observation;
+                if self.viewport_observation.at_bottom {
+                    self.history_cap.request_check();
+                }
+                self.withdraw_outdated_trim();
                 if let Some(target) = self.observe_local_viewed_boundary() {
                     let _ = Box::pin(self.manager_tx.send(
                         TimelineMessage::LocalReadBoundaryObserved {
@@ -3626,6 +3642,9 @@ impl TimelineActor {
             }
             TimelineActorMessage::PaginateMediaGallery => {
                 Box::pin(self.handle_paginate_media_gallery()).await;
+            }
+            TimelineActorMessage::HistoryTrimFinished { trimmed, retry } => {
+                self.handle_history_trim_finished(trimmed, retry);
             }
             TimelineActorMessage::MediaBrowserUpdate { serial, update } => {
                 Box::pin(self.handle_media_browser_update(serial, update)).await;

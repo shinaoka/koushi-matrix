@@ -2186,6 +2186,11 @@ The replacement vector comes exclusively from the SDK's own diff stream, not a
 separate stored snapshot. Thread drafts and focused navigation do not acquire
 room-reset refill behavior.
 
+Unloading old history (#2713) also ends an `EndReached` observation: the actor
+publishes `PaginationStateChanged` with `Idle`, backward and no request id. It
+is not a `Clear`: no refill is queued, and the rows that remain do not change.
+See [the limit](overview.md#displayed-room-history-limit-2713).
+
 ```mermaid
 stateDiagram-v2
     [*] --> NoRefill

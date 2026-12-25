@@ -2149,3 +2149,46 @@ back-pagination.
 
 Tests: `event_cache_read_error` in `koushi-core-testkit`. Upstreaming intent:
 propose as is; it adds no public API.
+
+## 2026-12-25 (#2713): unloading the oldest events of a displayed room
+
+The event cache only releases history when the last subscriber of a room drops,
+so a room that stays open keeps everything the reader ever scrolled to. The
+patch is on the fork branches `koushi/2713-trim-front` and
+`koushi/2713-trim-review`:
+
+- `RoomEventCache::trim_history(&RoomHistoryTrimOptions)` unloads whole chunks
+  from the front of the loaded history when it is above a number of events or an
+  estimated size. The limits, and the oldest event still needed, come from the
+  embedder. Whichever limit starts it, a trim goes down to the number of events
+  to keep. The answer says what was unloaded or why nothing was. The method
+  never waits for a pagination or a gap repair. It writes the queued changes,
+  then checks each chunk against `load_all_chunks_metadata` before dropping it.
+- `lazy_loader::unload_chunks_before` keeps the link of the new first chunk to
+  the last dropped one. `Chunk::unlink` would make the chunk look like the start
+  of the room. The order tracker keeps the positions of the unloaded events.
+- `EventsOrigin::Evicted` marks the diffs, which are plain `Remove`s. The UI
+  timeline removes its `TimelineStart` item and does not retry decryption.
+- `find_event_local_window` reads the store when the event, or the older end of
+  its loaded run, isn't loaded. `EventFocusedCache` then pages through the
+  stored chunks before it uses a gap token. If the stored chunk has gone, it
+  asks `/context` for a token and continues from the same event. Later edits,
+  reactions and poll events of the messages it read come with them.
+- An `EventFocusedCache` on a thread reply starts from the same window, because
+  the reply names its root. It keeps the root, the replies and what changes
+  their display, passes over stored chunks without any of them, and stops at the
+  root. At a gap it goes on with `/relations`, as it did after `/context`.
+  `EventFocusThreadMode::ForceThread` still starts with `/context`.
+
+Tests: `event_cache::caches::room::history_trim_tests`,
+`test_unload_chunks_before_keeps_the_lazy_link`,
+`test_event_focused_opens_a_local_thread_reply_without_context`, which used to
+expect a `/context` request,
+`timeline::history_trim` in the UI integration tests, and
+`test_event_focused_reads_the_gap_before_the_local_window_from_the_store`, which
+used to expect a `/context` request.
+
+Known limits: thread caches are not trimmed. The UI timeline keeps its
+aggregations of unloaded events. Upstreaming intent: propose the mechanism next
+to auto-shrink, and the store-backed focus separately; it needs no embedder
+policy.

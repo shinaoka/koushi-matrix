@@ -33,6 +33,7 @@ use super::diagnostics::{
 };
 use super::display_projection::DisplayProjectionState;
 use super::gap_repair::LIVE_TAIL_CANCELLATION_DEADLINE;
+use super::history_cap::EvictedReadMarker;
 use super::item_projection::{
     counts_as_message, eligible_activity_preview, has_user_visible_content,
     is_attention_eligible_event, is_unread_navigation_item, item_index_for_event_id,
@@ -1920,6 +1921,7 @@ impl TimelineActor {
             &self.navigation_items,
             self.fully_read_event_id.as_deref(),
             self.server_confirmed_read_event_id.as_deref(),
+            self.history_cap.evicted_marker.as_ref(),
             self.local_viewed_boundary
                 .as_ref()
                 .map(|boundary| boundary.event_id.as_str()),
@@ -2130,6 +2132,7 @@ pub(super) fn derive_timeline_navigation_snapshot(
         fully_read_event_id,
         fully_read_event_id,
         None,
+        None,
         TimelineReadStateSync::Synced,
         observation,
         own_user_id,
@@ -2145,6 +2148,7 @@ pub(super) fn derive_timeline_navigation_snapshot_with_read_state(
     items: &[TimelineItem],
     fully_read_event_id: Option<&str>,
     server_confirmed_read_event_id: Option<&str>,
+    evicted_marker: Option<&EvictedReadMarker>,
     local_viewed_event_id: Option<&str>,
     read_state_sync: TimelineReadStateSync,
     observation: &TimelineViewportObservation,
@@ -2193,10 +2197,20 @@ pub(super) fn derive_timeline_navigation_snapshot_with_read_state(
     let Some(read_marker_event_id) = server_confirmed_read_event_id.as_deref() else {
         return snapshot;
     };
-    let Some(read_marker_index) = item_index_for_event_id(items, read_marker_event_id) else {
+    let read_marker_index = item_index_for_event_id(items, read_marker_event_id);
+    // #2713: the marker may have been unloaded with older history. It is then
+    // above every loaded row.
+    let evicted = if read_marker_index.is_none() {
+        evicted_marker.and_then(|marker| marker.unread_after(read_marker_event_id))
+    } else {
+        None
+    };
+    if read_marker_index.is_none() && evicted.is_none() {
         snapshot.unread_position = TimelineUnreadPosition::Unknown;
         return snapshot;
-    };
+    }
+    let first_after_marker = read_marker_index.map_or(0, |index| index.saturating_add(1));
+    let read_marker_index = read_marker_index.unwrap_or(0);
     snapshot.newer_event_count =
         newer_unread_event_count(kind, items, observation, own_user_id, read_marker_index);
     snapshot.can_jump_to_bottom = snapshot.newer_event_count > 0;
@@ -2204,7 +2218,7 @@ pub(super) fn derive_timeline_navigation_snapshot_with_read_state(
     let unread_items: Vec<(usize, &TimelineItem)> = items
         .iter()
         .enumerate()
-        .skip(read_marker_index.saturating_add(1))
+        .skip(first_after_marker)
         .filter(|(_, item)| {
             navigation_item_in_scope(kind, item) && is_unread_navigation_item(item, own_user_id)
         })
@@ -2214,6 +2228,15 @@ pub(super) fn derive_timeline_navigation_snapshot_with_read_state(
         .iter()
         .filter(|(_, item)| counts_as_message(item))
         .count() as u64;
+    if let Some(evicted) = evicted
+        && let Some(first_unread) = evicted.first_unread_event_id
+    {
+        snapshot.unread_event_count += evicted.messages;
+        snapshot.first_unread_event_id = Some(first_unread.clone());
+        snapshot.first_unread_display_event_id = Some(first_unread);
+        snapshot.unread_position = TimelineUnreadPosition::AboveViewport;
+        return snapshot;
+    }
     if let Some((first_unread_index, first_unread)) = unread_items.first() {
         snapshot.first_unread_event_id =
             timeline_item_event_id(first_unread).map(ToOwned::to_owned);
@@ -2292,16 +2315,15 @@ pub(super) fn align_first_unread_display_to_display_rows(
     if !matches!(kind, TimelineKind::Room { .. }) || snapshot.first_unread_event_id.is_none() {
         return;
     }
-    let Some(boundary_index) = snapshot
+    // A marker that isn't loaded, but has a first unread event, is above all.
+    let first_after_marker = snapshot
         .read_marker_event_id
         .as_deref()
         .and_then(|event_id| item_index_for_event_id(navigation_items, event_id))
-    else {
-        return;
-    };
+        .map_or(0, |index| index.saturating_add(1));
     let unread_content = navigation_items
         .iter()
-        .skip(boundary_index.saturating_add(1))
+        .skip(first_after_marker)
         .filter(|item| {
             navigation_item_in_scope(kind, item) && is_unread_navigation_item(item, own_user_id)
         })
@@ -2554,7 +2576,7 @@ fn is_own_visible_event(item: &TimelineItem, own_user_id: Option<&str>) -> bool 
 
 // Preserve canonical indices for hidden receipt targets, but do not count
 // thread replies as main-conversation unread events.
-fn navigation_item_in_scope(kind: &TimelineKind, item: &TimelineItem) -> bool {
+pub(super) fn navigation_item_in_scope(kind: &TimelineKind, item: &TimelineItem) -> bool {
     !matches!(kind, TimelineKind::Room { .. }) || item.thread_root.is_none()
 }
 

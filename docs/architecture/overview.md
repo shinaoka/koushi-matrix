@@ -2707,14 +2707,16 @@ is unchanged: an inactive room still has no timeline actor.
   the existing gap handling. A fully local window reopens offline with no
   history request. Latest-event scans, the edit-as-latest original lookup
   and the cached conversation activity of an unloaded room read the
-  persisted tail transiently (`find_event`, a bounded store `rfind`). Other
-  in-memory reads (`RoomEventCache::events()`, `find_event_local_window`)
-  return nothing for an unloaded room by design; their callers either fall
-  back to the store or the network, or only run for a displayed room. There is no second disk cache and no `forget_room`, cache
+  persisted tail transiently (`find_event`, a bounded store `rfind`), and
+  `find_event_local_window` reads the stored chunks around its event (#2713).
+  Other in-memory reads (`RoomEventCache::events()`) return nothing for an
+  unloaded room by design; their callers either fall back to the store or the
+  network, or only run for a displayed room. There is no second disk cache and no `forget_room`, cache
   reset, logout or database deletion is used for eviction.
 - **Scrollback.** Within a retained room the existing limits stay: on the last
   subscriber drop the SDK shrinks to the last chunk, so a long scroll never
-  makes an inactive room keep its whole visited history.
+  makes an inactive room keep its whole visited history. The displayed room has
+  its own limit, below.
 - **Lifecycle.** Room leave, invite decline and a leave observed by sync
   forget the room; manager teardown (logout, account removal, session
   replacement) forgets the account, but only while its binding still owns it:
@@ -2738,6 +2740,52 @@ Element X keeps the event cache's upstream behavior (last chunk resident for
 every room that received sync, shrink on last subscriber drop); this desktop
 divergence is opt-in on the fork and documented in
 [SDK feedback](../upstream/matrix-rust-sdk-feedback.md).
+
+### Displayed room history limit (#2713)
+
+Scrolling back loads history into the SDK event cache, the SDK timeline and
+Core's canonical items. When the reader is back at the live edge, the oldest
+part leaves all three.
+
+- **Limits.** Constants in `crates/koushi-core/src/timeline/history_cap.rs`,
+  not a setting: a room with more than 1,536 loaded events goes back to 1,024,
+  rounded up to whole 128-event chunks. An estimated cost above 32 MiB also
+  trims to that number, and below it if necessary. This second limit is soft: it never
+  removes what the reader still needs.
+- **Owner.** `RoomEventCache::trim_history` in the SDK drops the chunks and is
+  the only thing that decides whether they can go. It first writes its queued
+  changes, then compares the chunks with the store's own metadata, and refuses
+  on a store error or a difference. It never writes a removal to the store. It
+  also refuses while a pagination, a gap repair or a history pin uses the room,
+  and when a gap lies in the part to keep. Core and the UI follow the resulting
+  removals; they never drop rows on their own.
+- **When.** The room actor asks after the reader's position or the loaded rows
+  change, only for a room timeline whose display window reaches the live end,
+  with the reader at the bottom. It does not ask while it paginates, repairs a
+  gap, refreshes the live tail or sends a message, or once the room's media
+  browser has started, because that browser pages the same loaded history. A
+  reader who stays in old history can therefore exceed the limits until they
+  return. The request may wait for the event cache; if one of these conditions
+  ends in the meantime, or older rows are needed than when it was made, the
+  actor withdraws it. A withdrawn request has unloaded nothing.
+- **What is kept.** The display window, the chunk where it starts and the chunk
+  before that one.
+- **An unloaded row is not a removed message.** Core recognises it by a removal
+  that neither replaces the row nor clears the list. It publishes no thread,
+  reaction or continuity change for it, and the search index and the Activity
+  tombstones do not see it. A read marker that was unloaded is remembered with
+  the unread events after it, so the unread position stays "above" with the
+  same count. The newest 1,024 of them are remembered by id, and the older ones
+  only as a count and the id of the first: a room that nobody reads doesn't grow
+  with each trim. If the marker then moves, on another device, to one of the
+  older ones, the position is unknown until it is loaded. Pagination goes back
+  from `EndReached` to `Idle`.
+- **Coming back.** Scrolling back reads the store without a request. Opening an
+  unloaded message starts the focused timeline from its stored chunk and the
+  two beside it, with the later edits, reactions and poll events of those
+  messages, and pages through the store in both directions until it meets a
+  gap. A reply in a thread opens the same way, with the events of its thread
+  only.
 
 ## Local CLI
 

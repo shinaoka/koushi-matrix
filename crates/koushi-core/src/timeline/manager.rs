@@ -3531,3 +3531,6 @@ mod sync_delivery_tests;
 
 #[cfg(test)]
 mod payload_baseline_tests;
+
+#[cfg(test)]
+mod history_trim_tests;

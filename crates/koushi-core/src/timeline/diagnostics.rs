@@ -2085,6 +2085,7 @@ pub(super) fn event_cache_origin_trace_token(
         matrix_sdk::event_cache::EventsOrigin::Pagination => "network",
         matrix_sdk::event_cache::EventsOrigin::Cache => "cache",
         matrix_sdk::event_cache::EventsOrigin::GapRepair { .. } => "gap_repair",
+        matrix_sdk::event_cache::EventsOrigin::Evicted => "evicted",
     }
 }
 

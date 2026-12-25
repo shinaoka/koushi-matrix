@@ -44,27 +44,27 @@ use crate::{
 };
 
 /// The SDK event cache's own chunk capacity.
-const EVENTS_PER_CHUNK: usize = 128;
+pub(super) const EVENTS_PER_CHUNK: usize = 128;
 const GAP_TOKEN: &str = "stored-gap-token";
 /// Stored chunks above the gap in the deep variant: beyond the 32-batch ceiling.
 const DEEP_GAP_CHUNKS: usize = 40;
 const SMALL_UPDATES: usize = 100;
 const SCROLL_BACK_EVENTS: u64 = 5_000;
-const STEP_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
-fn main_room() -> &'static RoomId {
+pub(super) fn main_room() -> &'static RoomId {
     room_id!("!payload-main:example.invalid")
 }
 
-fn other_room() -> &'static RoomId {
+pub(super) fn other_room() -> &'static RoomId {
     room_id!("!payload-other:example.invalid")
 }
 
-fn stored_id(index: usize) -> OwnedEventId {
+pub(super) fn stored_id(index: usize) -> OwnedEventId {
     OwnedEventId::try_from(format!("$stored-{index}:example.invalid")).expect("synthetic id")
 }
 
-fn is_plain_text(index: usize) -> bool {
+pub(super) fn is_plain_text(index: usize) -> bool {
     !matches!(index % 10, 2 | 3 | 6 | 7)
 }
 
@@ -106,7 +106,7 @@ fn stored_event(factory: &EventFactory, index: usize) -> Event {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GapVariant {
+pub(super) enum GapVariant {
     None,
     Visible,
     Deep,
@@ -122,7 +122,7 @@ impl GapVariant {
     }
 }
 
-async fn client_at(
+pub(super) async fn client_at(
     server: &MatrixMockServer,
     store: &Path,
     passphrase: Option<&str>,
@@ -140,7 +140,12 @@ async fn client_at(
 }
 
 /// Persist `events` in full chunks, with the variant's gap between two chunks.
-async fn seed(client: &Client, room: &RoomId, events: usize, gap: GapVariant) -> Vec<u64> {
+pub(super) async fn seed(
+    client: &Client,
+    room: &RoomId,
+    events: usize,
+    gap: GapVariant,
+) -> Vec<u64> {
     let factory = EventFactory::new()
         .room(room)
         .sender(user_id!("@alice:example.invalid"));
@@ -207,12 +212,29 @@ async fn seed(client: &Client, room: &RoomId, events: usize, gap: GapVariant) ->
     chunk_bytes
 }
 
-struct Reader {
+/// Events of `room` in the store, loaded or not.
+pub(super) async fn stored_event_count(client: &Client, room: &RoomId) -> usize {
+    client
+        .event_cache_store()
+        .lock()
+        .await
+        .expect("store")
+        .as_clean()
+        .expect("clean store")
+        .load_all_chunks_metadata(LinkedChunkId::Room(room))
+        .await
+        .expect("chunk metadata")
+        .iter()
+        .map(|chunk| chunk.num_items)
+        .sum()
+}
+
+pub(super) struct Reader {
     commands: mpsc::Sender<TimelineMessage>,
     control: mpsc::Sender<TimelineManagerControl>,
     navigation: NavigationProjectionIngress,
-    events: broadcast::Receiver<CoreEvent>,
-    account: AccountKey,
+    pub(super) events: broadcast::Receiver<CoreEvent>,
+    pub(super) account: AccountKey,
     sequence: u64,
     /// History requests already attributed to a reported step.
     requests_seen: usize,
@@ -221,7 +243,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(client: Client) -> Self {
+    pub(super) fn new(client: Client) -> Self {
         let user = client.user_id().expect("test account").to_string();
         let mut manager = live_tail_test_manager(Default::default());
         manager.session = Some(Arc::new(MatrixClientSession::from_client_for_testing(
@@ -256,23 +278,26 @@ impl Reader {
         }
     }
 
-    fn next_sequence(&mut self) -> u64 {
+    pub(super) fn next_sequence(&mut self) -> u64 {
         self.sequence += 1;
         self.sequence
     }
 
-    fn room_key(&self, room: &RoomId) -> TimelineKey {
+    pub(super) fn room_key(&self, room: &RoomId) -> TimelineKey {
         TimelineKey::room(self.account.clone(), room.to_string())
     }
 
-    async fn command(&self, command: TimelineCommand) {
+    pub(super) async fn command(&self, command: TimelineCommand) {
         self.commands
             .send(TimelineMessage::Command(command))
             .await
             .expect("manager accepts commands");
     }
 
-    async fn wait_for<T>(&mut self, mut pick: impl FnMut(TimelineEvent) -> Option<T>) -> T {
+    pub(super) async fn wait_for<T>(
+        &mut self,
+        mut pick: impl FnMut(TimelineEvent) -> Option<T>,
+    ) -> T {
         tokio::time::timeout(STEP_TIMEOUT, async {
             loop {
                 match self.events.recv().await {
@@ -290,7 +315,23 @@ impl Reader {
         .expect("the timeline event arrives")
     }
 
-    async fn initial_items(&mut self, expected: &TimelineKey) {
+    pub(super) async fn wait_for_failure(&mut self, request_id: koushi_protocol::RequestId) {
+        tokio::time::timeout(STEP_TIMEOUT, async {
+            loop {
+                match self.events.recv().await {
+                    Ok(CoreEvent::OperationFailed { request_id: id, .. }) if id == request_id => {
+                        return;
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(error) => panic!("timeline events ended: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("the command fails");
+    }
+
+    pub(super) async fn initial_items(&mut self, expected: &TimelineKey) {
         self.wait_for(|event| match event {
             TimelineEvent::InitialItems { key, .. } if &key == expected => Some(()),
             _ => None,
@@ -298,7 +339,7 @@ impl Reader {
         .await;
     }
 
-    async fn select(&mut self, room: &RoomId) {
+    pub(super) async fn select(&mut self, room: &RoomId) {
         let key = self.room_key(room);
         let generation = self.next_sequence();
         self.navigation.admit(
@@ -314,7 +355,7 @@ impl Reader {
         self.initial_items(&key).await;
     }
 
-    async fn page_back(&mut self, room: &RoomId) -> PaginationState {
+    pub(super) async fn page_back(&mut self, room: &RoomId) -> PaginationState {
         let key = self.room_key(room);
         let request_id = fake_rid(self.next_sequence());
         self.command(TimelineCommand::Paginate {
@@ -335,7 +376,14 @@ impl Reader {
         .await
     }
 
-    async fn residency(&self) -> TimelineResidencyDiagnostics {
+    pub(super) async fn return_to_live(&mut self, room: &RoomId) {
+        let request_id = fake_rid(self.next_sequence());
+        let key = self.room_key(room);
+        self.command(TimelineCommand::ReturnToLive { request_id, key })
+            .await;
+    }
+
+    pub(super) async fn residency(&self) -> TimelineResidencyDiagnostics {
         let (response, answer) = oneshot::channel();
         self.control
             .send(TimelineManagerControl::ResidencyDiagnostics { response })
@@ -350,7 +398,7 @@ impl Reader {
     }
 
     /// Events of the one resident room in the SDK event cache.
-    async fn cached_events(&self) -> u64 {
+    pub(super) async fn cached_events(&self) -> u64 {
         let [room] = self.residency().await.room_payloads[..] else {
             panic!("one resident room");
         };
@@ -358,7 +406,7 @@ impl Reader {
     }
 
     /// The room is quiet once ten samples 50 ms apart agree.
-    async fn settle(&self) -> TimelineResidencyDiagnostics {
+    pub(super) async fn settle(&self) -> TimelineResidencyDiagnostics {
         tokio::time::timeout(STEP_TIMEOUT, async {
             let mut last = self.residency().await;
             let mut equal = 0;
@@ -374,7 +422,7 @@ impl Reader {
         .expect("the payload settles")
     }
 
-    async fn shut_down(self) {
+    pub(super) async fn shut_down(self) {
         let (acknowledged, finished) = oneshot::channel();
         self.control
             .send(TimelineManagerControl::Shutdown { acknowledged })
@@ -738,7 +786,7 @@ mod baseline {
         }
         page_ms.sort_by(f64::total_cmp);
         let p95 = page_ms[(page_ms.len() * 95).div_ceil(100) - 1];
-        report(
+        let scrolled = report(
             "scrolled",
             &mut reader,
             &server,
@@ -750,12 +798,25 @@ mod baseline {
         )
         .await;
 
-        let request_id = fake_rid(reader.next_sequence());
-        let key = reader.room_key(main_room());
-        reader
-            .command(TimelineCommand::ReturnToLive { request_id, key })
-            .await;
-        report("live_edge", &mut reader, &server, serde_json::json!({})).await;
+        reader.return_to_live(main_room()).await;
+        let requests = reader.requests_seen;
+        let live_edge = report("live_edge", &mut reader, &server, serde_json::json!({})).await;
+        // #2713: a gap among the rows to keep can forbid the trim.
+        if gap == GapVariant::None {
+            let events = |room: RoomPayloadDiagnostics| {
+                room.cached_chunks.expect("readable cache").payload.events
+            };
+            let before = events(scrolled);
+            let after = events(live_edge);
+            if before > 1_536 {
+                // Whole chunks are unloaded.
+                let limit = 1_024..1_024 + EVENTS_PER_CHUNK as u64;
+                assert!(limit.contains(&after), "{after} events at the live edge");
+            } else {
+                assert_eq!(after, before);
+            }
+            assert_eq!(reader.requests_seen, requests, "a trim makes no request");
+        }
 
         let focused = TimelineKey {
             account_key: reader.account.clone(),
@@ -774,6 +835,9 @@ mod baseline {
             .await;
         reader.initial_items(&focused).await;
         report("jumped", &mut reader, &server, serde_json::json!({})).await;
+        if gap == GapVariant::None {
+            assert_eq!(reader.requests_seen, requests, "a jump reads the store");
+        }
         let request_id = fake_rid(reader.next_sequence());
         reader
             .command(TimelineCommand::Unsubscribe {

@@ -13,6 +13,7 @@ use koushi_protocol::ids::{TimelineKey, TimelineKind};
 use koushi_state::{AvatarImage, AvatarThumbnailState, LiveEventReceipts, LiveReadReceipt};
 
 // BEGIN GENERATED SIBLING IMPORTS
+use super::batch_delta::{removal_run, resolve_removals};
 use super::item_projection::SendStateAuthority;
 use super::navigation::{
     DISPLAY_PROJECTION_RESET_FALLBACKS, ROOM_REPLAY_INITIAL_ITEMS_MAX, TimelineActorGenerationGate,
@@ -1132,7 +1133,9 @@ fn project_sdk_batch(
         DisplayMembershipRope::from_projection_state(canonical_items.len(), display_state);
     let mut pending_push_fronts = Vec::new();
 
-    for diff in canonical_diffs {
+    let mut remaining = canonical_diffs;
+    while let Some((diff, rest)) = remaining.split_first() {
+        remaining = rest;
         if let TimelineDiff::PushFront { item } = diff {
             pending_push_fronts.push(item.clone());
             // #1443: `insert` decides visibility from boundary adjacency. The
@@ -1182,16 +1185,24 @@ fn project_sdk_batch(
                 }
             }
             TimelineDiff::Remove { index } => {
-                // Capture the removed canonical identity before the Vec shifts.
-                let Some(old_item) = canonical_items.get(*index) else {
-                    translation_ambiguous = true;
-                    continue;
-                };
-                let old_render_identity = timeline_item_render_id(old_item);
-                if !membership.remove(*index, &old_render_identity) {
-                    translation_ambiguous = true;
+                // #2713: unloading history removes thousands of rows one by
+                // one. The items move once for the whole run.
+                let mut removals = vec![*index];
+                removals.extend(removal_run(rest));
+                remaining = &rest[removals.len() - 1..];
+                let rows = resolve_removals(canonical_items.len(), &removals);
+                for (index, row) in removals.iter().zip(&rows) {
+                    // Capture the removed canonical identity.
+                    let Some(row) = *row else {
+                        translation_ambiguous = true;
+                        continue;
+                    };
+                    let old_render_identity = timeline_item_render_id(&canonical_items[row]);
+                    if !membership.remove(*index, &old_render_identity) {
+                        translation_ambiguous = true;
+                    }
                 }
-                canonical_items.remove(*index);
+                remove_rows(canonical_items, rows.into_iter().flatten().collect());
             }
             TimelineDiff::Truncate { length } => {
                 if *length > canonical_items.len() {
@@ -1251,6 +1262,25 @@ fn project_sdk_batch(
         structural_node_visits,
     }
 }
+
+/// Remove `rows`, given by their index, in one pass.
+fn remove_rows(items: &mut Vec<TimelineItem>, mut rows: Vec<usize>) {
+    rows.sort_unstable();
+    let mut rows = rows.into_iter().peekable();
+    let mut index = 0;
+    items.retain(|_| {
+        let removed = rows.next_if_eq(&index).is_some();
+        index += 1;
+        !removed
+    });
+    // The unloaded history must not stay behind as spare capacity.
+    if items.capacity() > 2 * items.len().max(MIN_RELEASED_CAPACITY) {
+        items.shrink_to_fit();
+    }
+}
+
+/// A list this short isn't worth moving to release its spare capacity.
+const MIN_RELEASED_CAPACITY: usize = 256;
 
 /// #2267: merge `receipts` into a row's reader set, keeping one entry per user
 /// with that user's newest receipt. A hidden row and the row above it must

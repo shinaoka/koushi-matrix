@@ -407,7 +407,12 @@ impl TimelineActor {
         // `unresolved=false` from a stale `Complete` snapshot; post-diff gap
         // inspection re-establishes `Complete` (and emits `unresolved=false`)
         // once the event cache is verified healthy.
-        if matches!(self.key.kind, TimelineKind::Room { .. }) {
+        //
+        // #2713: a batch that brings no event, such as one that unloads old
+        // history, cannot open a gap.
+        if matches!(self.key.kind, TimelineKind::Room { .. })
+            && diffs.iter().any(sdk_diff_can_change_continuity)
+        {
             self.gap_repair.invalidate_continuity();
         }
         self.report_history_decryption().await;
@@ -710,6 +715,17 @@ impl TimelineActor {
         let previous_len = self.navigation_items.len();
         let raw_delta = BatchDelta::new(previous_len, &core_diffs);
         let replaced_items = raw_delta.copy_replaced(&self.navigation_items);
+        // #2713: an unloaded row has not changed, and must not be handled as if
+        // it had been removed from the room.
+        let evicted = if matches!(self.key.kind, TimelineKind::Room { .. }) {
+            super::history_cap::evicted_event_ids(&core_diffs, &replaced_items, raw_delta.added())
+        } else {
+            Default::default()
+        };
+        let (evicted_items, replaced_items) =
+            replaced_items.into_iter().partition::<Vec<_>, _>(|item| {
+                timeline_item_event_id(item).is_some_and(|event_id| evicted.contains(event_id))
+            });
         // #2267: a batch can hide a row (a redaction while "Hide deleted
         // messages" is on, a message from an ignored sender) without changing
         // any receipt endpoint, so the endpoint batch below republishes
@@ -848,6 +864,7 @@ impl TimelineActor {
             return;
         };
         drop(thread_summary_commit_lease);
+        self.follow_evicted_rows(&core_diffs, &evicted_items, &replaced_items, previous_len);
         // #2545 stage 5: a quote kept for a consumed interim registration
         // leaves with the last resident row quoting it.
         self.sweep_reply_quotes_after_projection().await;
@@ -1828,6 +1845,19 @@ where
 }
 
 /// Event ID of an SDK timeline item, when it has one.
+/// Whether a diff brings an event or replaces the list.
+fn sdk_diff_can_change_continuity(diff: &eyeball_im::VectorDiff<Arc<SdkTimelineItem>>) -> bool {
+    use eyeball_im::VectorDiff;
+    match diff {
+        VectorDiff::Remove { .. } | VectorDiff::PopFront => false,
+        VectorDiff::PushFront { value }
+        | VectorDiff::PushBack { value }
+        | VectorDiff::Insert { value, .. }
+        | VectorDiff::Set { value, .. } => value.as_event().is_some(),
+        _ => true,
+    }
+}
+
 fn sdk_timeline_item_event_id(item: &SdkTimelineItem) -> Option<&matrix_sdk::ruma::EventId> {
     item.as_event()?.event_id()
 }
