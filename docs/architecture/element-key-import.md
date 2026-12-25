@@ -5,10 +5,17 @@ and browser tests of the **Migrate to Koushi** surface in Account Settings →
 Encryption, mounted again next to **Set up secure backup** on a first sign-in.
 The existing Account Settings and first-sign-in surfaces are not the Phase B
 migration wizard. Under the owner decision in #1879, the wizard must not start
-until all six real-Element macOS observations tracked in
-[#2272](https://github.com/shinaoka/koushi-matrix/issues/2272) are complete.
-The shipped surfaces and their browser tests do not satisfy that gate; #1879
-stays open.
+until all six real-Element macOS observations originally tracked in #2272 and
+now listed in [#2664](https://github.com/shinaoka/koushi-matrix/issues/2664)
+are complete. The shipped surfaces and their browser tests do not satisfy that
+gate; #1879 stays open.
+
+The three P0 implementation checks from #1879 are complete ([verification on
+`main`](https://github.com/shinaoka/koushi-matrix/issues/1879#issuecomment-8052503635)):
+
+- [x] Report `QuitFailed` when Element does not quit.
+- [x] Delete the plaintext staging file when Core rejects the import.
+- [x] Refuse to export keys when the Element account cannot be verified as the current account.
 
 The route order is a product decision, not a capability order, and it changed
 after the engine landed: the key-file import is offered first and marked, the
