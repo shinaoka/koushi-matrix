@@ -2111,3 +2111,33 @@ edits and redactions; one run each, not a controlled comparison):
 Peak memory of the process did not grow (54 MB before, 41 MB after for 200
 rooms). Upstreaming intent: propose the merge policy with an explicit final
 merge; the receipts belong to the fork's own indexing path.
+
+## 2026-12-25: a failed chunk read no longer clears the stored chunks
+
+When the event cache could not read a stored chunk, it cleared the whole linked
+chunk of that room or thread, whatever the error (Koushi #2705). One unreadable
+row or one transient SQLite error therefore removed the saved backlog, and the
+next back-pagination reported the start of the conversation. This happened on
+back-pagination and wherever the last chunk is loaded, which with the #2614
+unload policy includes every sync for a room that is not open.
+
+The patch, in the room and thread caches:
+
+- Back-pagination returns the read error and keeps the stored chunks, so the
+  same request can be retried.
+- `persistence::load_last_chunk_and_metadata` replaces the four copies of
+  "load the last chunk, clear on error". If only the last chunk cannot be read,
+  it stores a new empty chunk after it. Returning the error there would fail
+  every sync response containing the room for as long as the chunk is
+  unreadable, and new events could not be stored.
+- Describing the gap of a limited sync no longer fails the sync response when an
+  older chunk cannot be read; the gap itself is already stored.
+
+Unchanged: chunks that were read but whose links are malformed are still
+cleared (`test_load_from_storage_resilient_to_failure`), as is a chunk that does
+not fit the linked chunk in memory. Known limit: history older than a
+permanently unreadable chunk stays stored but cannot be reached by
+back-pagination.
+
+Tests: `event_cache_read_error` in `koushi-core-testkit`. Upstreaming intent:
+propose as is; it adds no public API.

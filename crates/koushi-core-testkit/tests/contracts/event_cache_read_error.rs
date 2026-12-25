@@ -10,7 +10,7 @@ use std::path::Path;
 use matrix_sdk::{
     Client,
     linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update},
-    ruma::{OwnedEventId, RoomId, room_id, user_id},
+    ruma::{OwnedEventId, RoomId, event_id, room_id, user_id},
     test_utils::mocks::MatrixMockServer,
 };
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
@@ -32,8 +32,8 @@ async fn client(server: &MatrixMockServer, directory: &Path) -> Client {
         .await
 }
 
-/// Store `CHUNKS` chunks of `EVENTS_PER_CHUNK` events for `room_id`.
-async fn seed(client: &Client, room_id: &RoomId) {
+/// Store `CHUNKS` chunks of `EVENTS_PER_CHUNK` events of `room_id`.
+async fn seed(client: &Client, room_id: &RoomId, linked_chunk_id: LinkedChunkId<'_>) {
     let factory = EventFactory::new()
         .room(room_id)
         .sender(user_id!("@peer:example.invalid"));
@@ -50,7 +50,7 @@ async fn seed(client: &Client, room_id: &RoomId) {
                 .map(|index| {
                     factory
                         .text_msg(format!("synthetic {chunk}/{index}"))
-                        .event_id(&event_id(chunk, index))
+                        .event_id(event_id(chunk, index))
                         .into_event()
                 })
                 .collect(),
@@ -60,19 +60,19 @@ async fn seed(client: &Client, room_id: &RoomId) {
     store
         .as_clean()
         .unwrap()
-        .handle_linked_chunk_updates(LinkedChunkId::Room(room_id), updates)
+        .handle_linked_chunk_updates(linked_chunk_id, updates)
         .await
         .unwrap();
 }
 
-/// The number of events each stored chunk of the room places in its timeline,
-/// oldest first. Reads no event content.
-async fn stored_backlog(client: &Client, room_id: &RoomId) -> Vec<usize> {
+/// The number of events in each stored chunk, oldest first. Reads no event
+/// content.
+async fn stored_backlog(client: &Client, linked_chunk_id: LinkedChunkId<'_>) -> Vec<usize> {
     let store = client.event_cache_store().lock().await.unwrap();
     store
         .as_clean()
         .unwrap()
-        .load_all_chunks_metadata(LinkedChunkId::Room(room_id))
+        .load_all_chunks_metadata(linked_chunk_id)
         .await
         .unwrap()
         .into_iter()
@@ -107,10 +107,10 @@ async fn failed_chunk_read_while_scrolling_back_keeps_the_saved_backlog() {
     let directory = tempfile::tempdir().unwrap();
     let server = MatrixMockServer::new().await;
     let client = client(&server, directory.path()).await;
-    seed(&client, room_id).await;
+    seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
     server.sync_joined_room(&client, room_id).await;
     let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
-    let before = stored_backlog(&client, room_id).await;
+    let before = stored_backlog(&client, LinkedChunkId::Room(room_id)).await;
     assert_eq!(before, [EVENTS_PER_CHUNK; CHUNKS as usize]);
 
     // The last chunk is resident; the one before it cannot be read.
@@ -122,7 +122,10 @@ async fn failed_chunk_read_while_scrolling_back_keeps_the_saved_backlog() {
             .run_backwards_once(20)
             .await
             .expect_err("an unreadable chunk is an error, not the start of the chat");
-        assert_eq!(stored_backlog(&client, room_id).await, before);
+        assert_eq!(
+            stored_backlog(&client, LinkedChunkId::Room(room_id)).await,
+            before
+        );
     }
 
     // Once the chunk can be read again, the same request continues.
@@ -149,7 +152,7 @@ async fn failed_chunk_read_during_sync_keeps_the_saved_backlog_and_the_new_messa
     let directory = tempfile::tempdir().unwrap();
     let server = MatrixMockServer::new().await;
     let client = client(&server, directory.path()).await;
-    seed(&client, room_id).await;
+    seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
     server.sync_joined_room(&client, room_id).await;
     // As in the app: a chat that is not open keeps nothing in memory, so every
     // sync for it reads its last chunk again.
@@ -174,7 +177,7 @@ async fn failed_chunk_read_during_sync_keeps_the_saved_backlog_and_the_new_messa
         )
         .await;
 
-    let stored = stored_backlog(&client, room_id).await;
+    let stored = stored_backlog(&client, LinkedChunkId::Room(room_id)).await;
     assert_eq!(
         stored.iter().sum::<usize>(),
         CHUNKS as usize * EVENTS_PER_CHUNK + 1,
@@ -204,4 +207,75 @@ async fn failed_chunk_read_during_sync_keeps_the_saved_backlog_and_the_new_messa
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
         .collect();
     assert_eq!(events, expected);
+}
+
+#[tokio::test]
+async fn failed_chunk_read_during_a_limited_sync_keeps_the_saved_backlog_and_the_gap() {
+    let room_id = room_id!("!read-error-limited:example.invalid");
+    let directory = tempfile::tempdir().unwrap();
+    let server = MatrixMockServer::new().await;
+    let client = client(&server, directory.path()).await;
+    seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
+    replace_content(directory.path(), &event_id(CHUNKS - 1, 1), b"not json");
+
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@peer:example.invalid"));
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("gap-token")
+                .add_timeline_event(
+                    factory
+                        .text_msg("new")
+                        .event_id(event_id!("$new:example.invalid")),
+                ),
+        )
+        .await;
+
+    let stored = stored_backlog(&client, LinkedChunkId::Room(room_id)).await;
+    assert_eq!(
+        stored[..CHUNKS as usize],
+        [EVENTS_PER_CHUNK; CHUNKS as usize]
+    );
+    // The gap holds no event; the new message comes after it.
+    assert_eq!(stored[stored.len() - 2..], [0, 1], "{stored:?}");
+}
+
+#[tokio::test]
+async fn failed_chunk_read_in_a_thread_keeps_its_saved_backlog() {
+    let room_id = room_id!("!read-error-thread:example.invalid");
+    let root = event_id!("$root:example.invalid");
+    let thread = LinkedChunkId::Thread(room_id, root);
+    let directory = tempfile::tempdir().unwrap();
+    let server = MatrixMockServer::new().await;
+    let client = client(&server, directory.path()).await;
+    seed(&client, room_id, thread).await;
+    server.sync_joined_room(&client, room_id).await;
+
+    // Opening the thread cannot read the last chunk, scrolling back neither.
+    let unreadable = event_id(CHUNKS - 1, 1);
+    let content = replace_content(directory.path(), &unreadable, b"not json");
+    let (cache, _drop_handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(room_id, root)
+        .await
+        .unwrap();
+    let pagination = cache.pagination();
+    pagination
+        .run_backwards_once(20)
+        .await
+        .expect_err("an unreadable chunk is an error");
+    let stored = stored_backlog(&client, thread).await;
+    assert_eq!(
+        stored[..CHUNKS as usize],
+        [EVENTS_PER_CHUNK; CHUNKS as usize]
+    );
+
+    replace_content(directory.path(), &unreadable, &content);
+    let outcome = pagination.run_backwards_once(20).await.unwrap();
+    assert_eq!(outcome.events.len(), EVENTS_PER_CHUNK);
 }
