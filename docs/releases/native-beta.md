@@ -18,6 +18,7 @@ Tell us what you miss, compared with the stable release, in the
 
 ## What's Changed
 
+- Hovering a reaction shows one person per row again, with a count for the people beyond the first ten ([#2727](https://github.com/shinaoka/koushi-matrix/pull/2727)).
 - Long chats no longer keep growing in memory as you scroll back. The app now keeps a limited number of recent messages per room in memory (about 1,100 instead of more than 5,200 in the test rooms, cutting memory use by almost half), and reads older history back from the local store when you scroll up ([#2722](https://github.com/shinaoka/koushi-matrix/pull/2722)).
 - Attachments and other media that are too large to download now show a clear "too large" message instead of a generic failure with a Retry button that could never succeed ([#2720](https://github.com/shinaoka/koushi-matrix/pull/2720)).
 - A read error while loading older saved messages no longer clears the rest of that chat's stored history; you can try scrolling back again ([#2715](https://github.com/shinaoka/koushi-matrix/pull/2715)).
