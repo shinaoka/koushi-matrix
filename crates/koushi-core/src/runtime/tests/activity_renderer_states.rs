@@ -16,7 +16,9 @@ use koushi_state::{ActivityRow, ActivityRowKind};
 const DM: &str = "!activity-renderer-dm:example.invalid";
 const RESOLVED_EVENT: &str = "$activity-renderer-resolved:example.invalid";
 const OLD_EVENT: &str = "$activity-renderer-old:example.invalid";
-const WAIT: Duration = Duration::from_secs(1);
+/// Only ends a test that hangs. The actor writes and syncs two files before it
+/// publishes, so a slow disk on a shared runner can take more than a second.
+const LIVENESS_DEADLINE: Duration = Duration::from_secs(10);
 
 fn open_activity_state() -> AppState {
     let mut state = AppState {
@@ -79,7 +81,7 @@ async fn published_activity(
     snapshot_rx: &mut watch::Receiver<VersionedAppStateSnapshot>,
     predicate: impl Fn(&koushi_state::ActivityResolutionState) -> bool,
 ) -> ActivityState {
-    tokio::time::timeout(WAIT, async {
+    tokio::time::timeout(LIVENESS_DEADLINE, async {
         loop {
             let activity = snapshot_rx.borrow_and_update().state.activity.clone();
             if let ActivityState::Open { unread, .. } = &activity
