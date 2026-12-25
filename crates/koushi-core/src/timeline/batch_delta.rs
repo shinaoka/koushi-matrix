@@ -219,20 +219,12 @@ pub(super) fn removal_run(diffs: &[TimelineDiff]) -> Vec<usize> {
 /// #2713: unloading history removes thousands of rows one by one. Whatever
 /// their pattern, `n` removals take `O(n log n)`, however long the list is.
 pub(super) fn resolve_removals(len: usize, removals: &[usize]) -> Vec<Option<usize>> {
-    let mut remaining = len;
-    let valid = removals
-        .iter()
-        .enumerate()
-        .filter_map(|(removal, index)| {
-            (*index < remaining).then(|| {
-                remaining -= 1;
-                RemovedRow {
-                    index: *index,
-                    removal,
-                }
-            })
-        })
-        .collect::<Vec<_>>();
+    let mut valid = Vec::with_capacity(removals.len());
+    for (removal, &index) in removals.iter().enumerate() {
+        if index < len - valid.len() {
+            valid.push(RemovedRow { index, removal });
+        }
+    }
     let mut resolved = vec![None; removals.len()];
     for row in resolve_run(&valid) {
         resolved[row.removal] = Some(row.index);
