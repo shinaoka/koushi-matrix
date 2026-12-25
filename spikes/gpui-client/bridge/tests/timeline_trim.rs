@@ -2,29 +2,30 @@
 
 use koushi_gpui_bridge::timeline::TimelineModel;
 use koushi_protocol::event::PaginationState;
-use koushi_protocol::{TimelineEvent, TimelineKey};
+use koushi_protocol::TimelineEvent;
 use serde_json::json;
 
 #[test]
 fn end_reached_is_cleared_after_a_trim() {
-    let key: TimelineKey = serde_json::from_value(json!({
-        "account_key": "@member1:example.invalid",
-        "kind": {"Room": {"room_id": "!room:example.invalid"}},
-    }))
+    // What Core publishes when it has really unloaded history: its own test
+    // `trimmed_history_comes_back_from_the_store` compares it with this file.
+    let trimmed: TimelineEvent = serde_json::from_str(include_str!(
+        "../../../../crates/koushi-core/src/timeline/manager/history_trim_event.json"
+    ))
     .unwrap();
-    let mut model = TimelineModel::new(key.clone());
-    let state = |request_id: serde_json::Value, state: &str| -> TimelineEvent {
-        serde_json::from_value(json!({"PaginationStateChanged": {
-            "request_id": request_id, "key": key, "direction": "Backward",
-            "state": state, "prepend_expected": null,
-        }}))
-        .unwrap()
+    let TimelineEvent::PaginationStateChanged { key, .. } = &trimmed else {
+        panic!("a pagination state");
     };
+    let mut model = TimelineModel::new(key.clone());
+    let end_reached: TimelineEvent = serde_json::from_value(json!({"PaginationStateChanged": {
+        "request_id": {"connection_id": 1, "sequence": 1}, "key": key,
+        "direction": "Backward", "state": "EndReached", "prepend_expected": null,
+    }}))
+    .unwrap();
 
-    let request = json!({"connection_id": 1, "sequence": 1});
-    model.apply(&state(request, "EndReached"));
+    model.apply(&end_reached);
     assert_eq!(model.back, PaginationState::EndReached);
     // No request of this client has asked for it.
-    assert!(model.apply(&state(json!(null), "Idle")).is_empty());
+    assert!(model.apply(&trimmed).is_empty());
     assert_eq!(model.back, PaginationState::Idle);
 }

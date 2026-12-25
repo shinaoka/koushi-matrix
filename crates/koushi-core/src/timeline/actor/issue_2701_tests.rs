@@ -381,8 +381,26 @@ async fn assert_offscreen_gap_is_not_walked(chunks: usize) {
     fixture
         .inspect_until_released(TimelineGapRepairTrigger::Manual)
         .await;
-    // The way there may be above the limit of #2713, and is then unloaded again.
     assert!(fixture.is_known("$missing:example.invalid").await);
+    let loaded = opened.events + OBSERVATION_ROUNDS + (chunks - 1) * EVENTS_PER_CHUNK;
+    if loaded <= 1_536 {
+        assert!(fixture.is_resident("$missing:example.invalid").await);
+    } else {
+        // The way there is above the limit of #2713, and is unloaded again.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fixture.resident_events().await.len() > 1_536 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the history is trimmed");
+        let resident = fixture.resident_events().await.len();
+        assert!(
+            (1_024..1_024 + EVENTS_PER_CHUNK).contains(&resident),
+            "{resident} events are resident"
+        );
+        assert!(!fixture.is_resident("$missing:example.invalid").await);
+    }
     assert_eq!(
         fixture.stored_events().await,
         stored + OBSERVATION_ROUNDS + 1
