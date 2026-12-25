@@ -57,6 +57,7 @@ fn message(n: u32, extra: serde_json::Value) -> TimelineItem {
 struct Room {
     events: Rc<RefCell<Vec<RowEvent>>>,
     media: Entity<MediaCache>,
+    store: Entity<Store>,
     _dir: std::path::PathBuf,
 }
 
@@ -129,14 +130,13 @@ fn open_with_media<'a>(
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
     });
-    (
-        Room {
-            events,
-            media,
-            _dir: dir,
-        },
-        vcx,
-    )
+    let room = Room {
+        events,
+        media,
+        store,
+        _dir: dir,
+    };
+    (room, vcx)
 }
 
 fn bounds(vcx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
@@ -239,6 +239,170 @@ fn a_reaction_pill_shows_whether_it_is_mine(cx: &mut TestAppContext) {
     assert!(vcx.debug_bounds("reaction-own-👍").is_some());
     assert!(vcx.debug_bounds("reaction-other-🎉").is_some());
     assert!(vcx.debug_bounds("reaction-own-🎉").is_none());
+}
+
+#[gpui_kit::test]
+fn reaction_people_have_a_row_each_on_hover_and_when_pinned(cx: &mut TestAppContext) {
+    let names = ["One", "Two", "Three", "Member, Four"];
+    let senders: Vec<_> = names.iter().enumerate().map(|(i, name)| {
+        serde_json::json!({ "user_id": format!("@member{i}:example.invalid"), "display_label": name })
+    }).collect();
+    let (room, vcx) = open(
+        cx,
+        "reaction-people",
+        vec![message(
+            1,
+            serde_json::json!({
+                "reactions": [{ "key": "👍", "count": 4, "reacted_by_me": false, "sender_preview": senders }],
+            }),
+        )],
+    );
+    let chip = bounds(vcx, "reaction-other-👍").center();
+    vcx.simulate_mouse_move(chip, None, Default::default());
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let selectors = [
+        "reaction-person:One",
+        "reaction-person:Two",
+        "reaction-person:Three",
+        "reaction-person:Member, Four",
+    ];
+    let rows: Vec<_> = selectors
+        .into_iter()
+        .filter_map(|selector| vcx.debug_bounds(selector))
+        .collect();
+    assert_eq!(rows.len(), 4, "hover should render one row per participant");
+    assert!(
+        rows.windows(2)
+            .all(|pair| pair[0].origin.y < pair[1].origin.y)
+    );
+    // The comma in a name does not split it.
+    assert!(vcx.debug_bounds("reaction-person:Member").is_none());
+    assert!(vcx.debug_bounds("reaction-person:Four").is_none());
+    assert!(vcx.debug_bounds("reaction-people-hover").is_some());
+    assert!(vcx.debug_bounds("reaction-people-pinned").is_none());
+
+    // A right click pins the list in place of the hovered one.
+    vcx.simulate_mouse_down(chip, MouseButton::Right, Default::default());
+    vcx.simulate_mouse_up(chip, MouseButton::Right, Default::default());
+    // Past the hover delays, so a list that would come back is seen.
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("reaction-people-pinned").is_some());
+    assert!(
+        vcx.debug_bounds("reaction-people-hover").is_none(),
+        "only the pinned list is left"
+    );
+    let pinned: Vec<_> = selectors
+        .into_iter()
+        .filter_map(|selector| vcx.debug_bounds(selector))
+        .collect();
+    assert_eq!(pinned.len(), 4, "the pinned list has the same rows");
+    assert!(
+        pinned
+            .windows(2)
+            .all(|pair| pair[0].origin.y < pair[1].origin.y)
+    );
+    // It does not react.
+    let reacted = vcx.update(|_, cx| room.store.read(cx).has_watched_action("react"));
+    assert!(!reacted, "a right click leaves the reaction as it was");
+    assert!(vcx.debug_bounds("reaction-other-👍").is_some());
+}
+
+#[gpui_kit::test]
+fn reaction_people_hover_stops_at_ten_and_the_pinned_list_has_everyone(cx: &mut TestAppContext) {
+    let names = [
+        "Reactor 1",
+        "Reactor 2",
+        "Reactor 3",
+        "Reactor 4",
+        "Reactor 5",
+        "Reactor 6",
+        "Reactor 7",
+        "Reactor 8",
+        "Reactor 9",
+        "Reactor 10",
+        "Reactor 11",
+        "Reactor 12",
+    ];
+    let senders: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            serde_json::json!({ "user_id": format!("@member{i}:example.invalid"), "display_label": name })
+        })
+        .collect();
+    let (room, vcx) = open(
+        cx,
+        "reaction-people-cap",
+        vec![message(
+            1,
+            serde_json::json!({
+                "reactions": [{ "key": "👍", "count": 12, "reacted_by_me": false, "sender_preview": senders }],
+            }),
+        )],
+    );
+    let selectors = [
+        "reaction-person:Reactor 1",
+        "reaction-person:Reactor 2",
+        "reaction-person:Reactor 3",
+        "reaction-person:Reactor 4",
+        "reaction-person:Reactor 5",
+        "reaction-person:Reactor 6",
+        "reaction-person:Reactor 7",
+        "reaction-person:Reactor 8",
+        "reaction-person:Reactor 9",
+        "reaction-person:Reactor 10",
+        "reaction-person:Reactor 11",
+        "reaction-person:Reactor 12",
+    ];
+    let chip = bounds(vcx, "reaction-other-👍").center();
+    vcx.simulate_mouse_move(chip, None, Default::default());
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("reaction-people-hover").is_some());
+    assert!(vcx.debug_bounds("reaction-people-pinned").is_none());
+    let hovered: Vec<_> = selectors
+        .into_iter()
+        .filter_map(|selector| vcx.debug_bounds(selector))
+        .collect();
+    assert_eq!(hovered.len(), 10, "hover names at most ten people");
+    assert!(vcx.debug_bounds("reaction-person:Reactor 11").is_none());
+    assert!(vcx.debug_bounds("reaction-person:Reactor 12").is_none());
+    assert!(
+        hovered
+            .windows(2)
+            .all(|pair| pair[0].origin.y < pair[1].origin.y),
+        "one person per row"
+    );
+
+    vcx.simulate_mouse_down(chip, MouseButton::Right, Default::default());
+    vcx.simulate_mouse_up(chip, MouseButton::Right, Default::default());
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("reaction-people-pinned").is_some());
+    assert!(vcx.debug_bounds("reaction-people-hover").is_none());
+    let pinned: Vec<_> = selectors
+        .into_iter()
+        .filter_map(|selector| vcx.debug_bounds(selector))
+        .collect();
+    assert_eq!(pinned.len(), 12, "the pinned list has everyone Core names");
+    assert!(
+        pinned
+            .windows(2)
+            .all(|pair| pair[0].origin.y < pair[1].origin.y),
+        "one person per row"
+    );
+    let reacted = vcx.update(|_, cx| room.store.read(cx).has_watched_action("react"));
+    assert!(!reacted, "a right click leaves the reaction as it was");
 }
 
 fn markdown(n: u32, version: serde_json::Value) -> TimelineItem {
