@@ -241,6 +241,39 @@ fn a_reaction_pill_shows_whether_it_is_mine(cx: &mut TestAppContext) {
     assert!(vcx.debug_bounds("reaction-own-🎉").is_none());
 }
 
+#[gpui_kit::test]
+fn reaction_hover_shows_four_participant_rows(cx: &mut TestAppContext) {
+    let names = ["One", "Two", "Three", "Member, Four"];
+    let senders: Vec<_> = names.iter().enumerate().map(|(i, name)| {
+        serde_json::json!({ "user_id": format!("@member{i}:example.invalid"), "display_label": name })
+    }).collect();
+    let (_room, vcx) = open(
+        cx,
+        "reaction-people",
+        vec![message(
+            1,
+            serde_json::json!({
+                "reactions": [{ "key": "👍", "count": 4, "reacted_by_me": false, "sender_preview": senders }],
+            }),
+        )],
+    );
+    let chip = bounds(vcx, "reaction-other-👍").center();
+    vcx.simulate_mouse_move(chip, None, Default::default());
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let rows: Vec<_> = names
+        .iter()
+        .filter_map(|name| vcx.debug_bounds(&format!("reaction-person:{name}")))
+        .collect();
+    assert_eq!(rows.len(), 4, "hover should render one row per participant");
+    assert!(
+        rows.windows(2)
+            .all(|pair| pair[0].origin.y < pair[1].origin.y)
+    );
+}
+
 fn markdown(n: u32, version: serde_json::Value) -> TimelineItem {
     message(
         n,
