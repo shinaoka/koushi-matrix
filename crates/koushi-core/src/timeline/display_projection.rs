@@ -13,6 +13,7 @@ use koushi_protocol::ids::{TimelineKey, TimelineKind};
 use koushi_state::{AvatarImage, AvatarThumbnailState, LiveEventReceipts, LiveReadReceipt};
 
 // BEGIN GENERATED SIBLING IMPORTS
+use super::batch_delta::{removal_run, resolve_removals};
 use super::item_projection::SendStateAuthority;
 use super::navigation::{
     DISPLAY_PROJECTION_RESET_FALLBACKS, ROOM_REPLAY_INITIAL_ITEMS_MAX, TimelineActorGenerationGate,
@@ -1186,28 +1187,22 @@ fn project_sdk_batch(
             TimelineDiff::Remove { index } => {
                 // #2713: unloading history removes thousands of rows one by
                 // one. The items move once for the whole run.
-                let mut removed = RemovedRows::new(canonical_items.len());
-                let more = rest.iter().map_while(|diff| match diff {
-                    TimelineDiff::Remove { index } => Some(index),
-                    _ => None,
-                });
-                for index in std::iter::once(index).chain(more) {
+                let mut removals = vec![*index];
+                removals.extend(removal_run(rest));
+                remaining = &rest[removals.len() - 1..];
+                let rows = resolve_removals(canonical_items.len(), &removals);
+                for (index, row) in removals.iter().zip(&rows) {
                     // Capture the removed canonical identity.
-                    let Some(old_index) = removed.remove(*index) else {
+                    let Some(row) = *row else {
                         translation_ambiguous = true;
                         continue;
                     };
-                    let old_render_identity = timeline_item_render_id(&canonical_items[old_index]);
+                    let old_render_identity = timeline_item_render_id(&canonical_items[row]);
                     if !membership.remove(*index, &old_render_identity) {
                         translation_ambiguous = true;
                     }
                 }
-                let run = rest
-                    .iter()
-                    .take_while(|diff| matches!(diff, TimelineDiff::Remove { .. }))
-                    .count();
-                remaining = &rest[run..];
-                removed.apply(canonical_items);
+                remove_rows(canonical_items, rows.into_iter().flatten().collect());
             }
             TimelineDiff::Truncate { length } => {
                 if *length > canonical_items.len() {
@@ -1268,51 +1263,19 @@ fn project_sdk_batch(
     }
 }
 
-/// A run of removals, resolved against the rows as they were before it.
-struct RemovedRows {
-    /// The ranges of rows that remain, in order.
-    kept: Vec<std::ops::Range<usize>>,
-}
-
-impl RemovedRows {
-    fn new(len: usize) -> Self {
-        Self {
-            kept: std::iter::once(0..len).collect(),
-        }
-    }
-
-    /// Remove the row that is now at `index`, and return where it was.
-    fn remove(&mut self, index: usize) -> Option<usize> {
-        let mut start = 0;
-        for at in 0..self.kept.len() {
-            let range = self.kept[at].clone();
-            if index < start + range.len() {
-                let old_index = range.start + (index - start);
-                let around = [range.start..old_index, old_index + 1..range.end];
-                self.kept.splice(
-                    at..=at,
-                    around.into_iter().filter(|range| !range.is_empty()),
-                );
-                return Some(old_index);
-            }
-            start += range.len();
-        }
-        None
-    }
-
-    fn apply(self, items: &mut Vec<TimelineItem>) {
-        let mut kept = self.kept.into_iter().peekable();
-        let mut index = 0;
-        items.retain(|_| {
-            while kept.next_if(|range| range.end <= index).is_some() {}
-            let keep = kept.peek().is_some_and(|range| range.contains(&index));
-            index += 1;
-            keep
-        });
-        // The unloaded history must not stay behind as spare capacity.
-        if items.capacity() > 2 * items.len().max(MIN_RELEASED_CAPACITY) {
-            items.shrink_to_fit();
-        }
+/// Remove `rows`, given by their index, in one pass.
+fn remove_rows(items: &mut Vec<TimelineItem>, mut rows: Vec<usize>) {
+    rows.sort_unstable();
+    let mut rows = rows.into_iter().peekable();
+    let mut index = 0;
+    items.retain(|_| {
+        let removed = rows.next_if_eq(&index).is_some();
+        index += 1;
+        !removed
+    });
+    // The unloaded history must not stay behind as spare capacity.
+    if items.capacity() > 2 * items.len().max(MIN_RELEASED_CAPACITY) {
+        items.shrink_to_fit();
     }
 }
 

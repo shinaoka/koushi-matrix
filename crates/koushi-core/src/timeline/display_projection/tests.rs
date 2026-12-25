@@ -19,6 +19,7 @@ use super::{
     apply_timeline_diffs_to_display_items, apply_timeline_diffs_to_items,
     commit_sdk_batch_for_generation, project_sdk_batch,
 };
+use crate::timeline::batch_delta::take_resolve_steps;
 
 #[test]
 fn pending_send_converges_to_local_and_remote_echo_without_an_empty_projection() {
@@ -1824,6 +1825,50 @@ fn a_drawn_row_covers_the_hidden_rows_re_keyed_onto_it() {
         Vec::<String>::new(),
         "a hidden row publishes nothing under its own id"
     );
+}
+
+/// #2713: each of these removals leaves one more row between two removed ones.
+#[test]
+fn a_fragmented_run_of_removals_is_not_quadratic() {
+    const REMOVALS: usize = 2_048;
+    let mut canonical_items = (0..5_000)
+        .map(|index| {
+            timeline_item(
+                &format!("$row-{index}:test"),
+                Some("body"),
+                "@a:test",
+                false,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut projection =
+        DisplayProjectionState::from_canonical_window(&canonical_items, 4_900..5_000);
+    let displayed = projection.display_items().to_vec();
+    let expected = canonical_items
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| index % 2 == 0 || *index > 2 * REMOVALS)
+        .map(|(_, item)| item.clone())
+        .collect::<Vec<_>>();
+    let diffs = (1..=REMOVALS)
+        .map(|index| TimelineDiff::Remove { index })
+        .collect::<Vec<_>>();
+
+    take_resolve_steps();
+    let projected = project_sdk_batch(
+        &mut canonical_items,
+        &mut projection,
+        &diffs,
+        &DisplayProjectionContext::bounded_live_edge(),
+    );
+
+    // 2,048 removals are halved 11 times. A scan of the kept ranges would take
+    // two million steps.
+    assert_eq!(take_resolve_steps(), 11 * REMOVALS);
+    assert_eq!(canonical_items, expected);
+    assert!(!projected.used_reset_fallback);
+    assert_eq!(projected.display_diffs, []);
+    assert_eq!(projection.display_items(), displayed);
 }
 
 /// #2713: unloading old history removes thousands of rows from the front, with

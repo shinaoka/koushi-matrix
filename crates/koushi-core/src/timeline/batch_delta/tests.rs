@@ -3,7 +3,7 @@ use koushi_protocol::{
     ids::{AccountKey, TimelineKey},
 };
 
-use super::{BatchDelta, take_copied_rows};
+use super::{BatchDelta, resolve_removals, take_copied_rows, take_resolve_steps};
 use crate::timeline::{
     display_projection::apply_timeline_diffs_to_items, test_support::timeline_item,
     thread_projection::thread_summary_affected_root_event_ids,
@@ -121,4 +121,54 @@ fn an_edited_row_is_both_replaced_and_added() {
     assert!(
         matches!(&before[2].id, TimelineItemId::Event { event_id } if event_id == "$row-2:test")
     );
+}
+
+/// #2713: every pattern costs about the same, and none depends on the history.
+#[test]
+fn a_run_of_removals_is_not_quadratic() {
+    const REMOVALS: usize = 4_096;
+    for removals in [
+        vec![1; REMOVALS],
+        // Leaves one row between two removed ones.
+        (1..=REMOVALS).collect(),
+        (1..=REMOVALS).rev().collect(),
+    ] {
+        take_resolve_steps();
+        let rows = resolve_removals(1_000_000, &removals);
+        assert!(rows.iter().all(Option::is_some));
+        // 4,096 rows are halved 12 times.
+        assert_eq!(take_resolve_steps(), 12 * REMOVALS);
+    }
+    assert_eq!(
+        resolve_removals(6, &[1, 2, 3, 3, 0, 1, 0]),
+        [Some(1), Some(3), Some(5), None, Some(0), Some(4), Some(2)]
+    );
+}
+
+#[test]
+fn random_runs_of_removals_agree_with_a_full_replay() {
+    let mut seed = 2713_u64;
+    let mut next = move |bound: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % bound
+    };
+    for _ in 0..500 {
+        let before = (0..next(40)).map(row).collect::<Vec<_>>();
+        let mut diffs = (0..next(4))
+            .map(|id| TimelineDiff::Insert {
+                index: next(40),
+                item: row(100 + id),
+            })
+            .collect::<Vec<_>>();
+        diffs.extend((0..next(30)).map(|_| TimelineDiff::Remove { index: next(42) }));
+        let mut after = before.clone();
+        apply_timeline_diffs_to_items(&mut after, &diffs);
+        let delta = BatchDelta::new(before.len(), &diffs);
+        assert_eq!(added(&delta), missing_from(&after, &before), "{diffs:?}");
+        assert_eq!(
+            delta.copy_replaced(&before),
+            missing_from(&before, &after),
+            "{diffs:?}"
+        );
+    }
 }
