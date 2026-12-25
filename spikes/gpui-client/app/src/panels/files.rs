@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Icon, Selectable as _, Sizable as _, Size,
+        ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -171,7 +171,7 @@ impl FilesPanel {
                         .into_any_element()
                 }
                 MediaState::Loading => Spinner::new().with_size(Size::Small).into_any_element(),
-                MediaState::Failed => Icon::empty()
+                MediaState::Failed(_) => Icon::empty()
                     .path("icons/image-off.svg")
                     .text_color(muted)
                     .into_any_element(),
@@ -302,8 +302,13 @@ impl FilesPanel {
                 .tooltip(match save {
                     Some(SaveState::Saving) => t("action.sending"),
                     Some(SaveState::Saved) => t("settings.propertySaved"),
+                    Some(SaveState::TooLarge) => t("timeline.mediaDownloadTooLarge"),
                     _ => t("settings.propertySave"),
                 })
+                .disabled(matches!(
+                    save,
+                    Some(SaveState::Saving | SaveState::TooLarge)
+                ))
                 .selected(save == Some(SaveState::Saved))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();

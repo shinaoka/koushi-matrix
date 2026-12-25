@@ -18,7 +18,7 @@ use koushi_gpui_bridge::{
 use koushi_gpui_client::{
     date_jump::DateJump,
     image_viewer::{Paging, Picture, Viewer},
-    media::{MediaCache, MediaState, Variant},
+    media::{MediaCache, MediaFailure, MediaState, Variant},
     pdf::Document,
     pdf_viewer::PdfViewer,
     store::Store,
@@ -359,4 +359,35 @@ fn zoom_buttons_stop_at_the_limits_and_fit_returns(cx: &mut TestAppContext) {
     assert_eq!(scale(vcx), 0.5);
     vcx.update(|window, cx| window.press("0", cx));
     assert_eq!(scale(vcx), 1.);
+}
+
+#[gpui_kit::test]
+fn a_too_large_picture_in_viewer_hides_retry_while_generic_failure_shows_retry(
+    cx: &mut TestAppContext,
+) {
+    let (_viewer, media, vcx, _tx) = viewer(cx, 2, "$e0");
+    vcx.update(|_, cx| {
+        media.update(cx, |media, cx| {
+            media.answer(
+                "$e0",
+                Variant::Original,
+                MediaState::Failed(MediaFailure::TooLarge),
+                cx,
+            );
+            media.answer(
+                "$e1",
+                Variant::Original,
+                MediaState::Failed(MediaFailure::Other),
+                cx,
+            );
+        })
+    });
+    settle(vcx);
+    assert!(vcx.debug_bounds("viewer-too-large").is_some());
+    assert!(vcx.debug_bounds("viewer-retry").is_none());
+
+    vcx.update(|window, cx| window.press("right", cx));
+    settle(vcx);
+    assert!(vcx.debug_bounds("viewer-retry").is_some());
+    assert!(vcx.debug_bounds("viewer-too-large").is_none());
 }

@@ -27,7 +27,7 @@ use koushi_gpui_bridge::{
 };
 
 use crate::i18n::{t, tf};
-use crate::media::{ImageStore, MediaCache, MediaState, SaveState, Variant};
+use crate::media::{ImageStore, MediaCache, MediaFailure, MediaState, SaveState, Variant};
 use crate::player::{self, Kind, Player};
 use crate::store::Store;
 
@@ -678,6 +678,7 @@ impl Render for Viewer {
             .as_ref()
             .filter(|(event_id, _)| *event_id == self.current)
             .map(|(_, player)| player.clone());
+        let loaded_too_large = matches!(loaded, MediaState::Failed(MediaFailure::TooLarge));
         let body = match loaded {
             _ if playing.is_some() => div()
                 .absolute()
@@ -722,7 +723,16 @@ impl Render for Viewer {
                 .justify_center()
                 .child(Spinner::new())
                 .into_any_element(),
-            MediaState::Failed => {
+            MediaState::Failed(MediaFailure::TooLarge) => v_flex()
+                .debug_selector(|| "viewer-too-large".to_owned())
+                .size_full()
+                .items_center()
+                .justify_center()
+                .px_4()
+                .text_color(muted)
+                .child(t("timeline.mediaDownloadTooLarge"))
+                .into_any_element(),
+            MediaState::Failed(MediaFailure::Other) => {
                 let (media, id) = (self.media.clone(), self.current.clone());
                 v_flex()
                     .size_full()
@@ -732,11 +742,15 @@ impl Render for Viewer {
                     .text_color(muted)
                     .child(t("timeline.mediaDownloadFailed"))
                     .child(
-                        Button::new("viewer-retry")
-                            .outline()
-                            .small()
-                            .label(t("timeline.mediaDownloadRetry"))
-                            .on_click(move |_, _, cx| media.update(cx, |m, cx| m.retry(&id, cx))),
+                        div().debug_selector(|| "viewer-retry".to_owned()).child(
+                            Button::new("viewer-retry")
+                                .outline()
+                                .small()
+                                .label(t("timeline.mediaDownloadRetry"))
+                                .on_click(move |_, _, cx| {
+                                    media.update(cx, |m, cx| m.retry(&id, cx))
+                                }),
+                        ),
                     )
                     .into_any_element()
             }
@@ -910,15 +924,18 @@ impl Render for Viewer {
             self.current.clone(),
         );
         let save = self.media.read(cx).save_state(&self.current);
+        let save_too_large = loaded_too_large || save == Some(SaveState::TooLarge);
         let name = filename;
         let save_button = Button::new("viewer-save")
             .small()
             .outline()
             .label(match save {
+                _ if save_too_large => t("timeline.mediaDownloadTooLarge"),
                 Some(SaveState::Saving) => t("timeline.mediaDownloadPending"),
                 Some(SaveState::Saved) => t("settings.propertySaved"),
                 _ => t("settings.propertySave"),
             })
+            .disabled(save_too_large || save == Some(SaveState::Saving))
             .on_click(move |_, _, cx| {
                 media.update(cx, |m, cx| m.save(&room_id, &event_id, &name, cx))
             });

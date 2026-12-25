@@ -16,7 +16,7 @@ use super::{Env, RowEvent, file_text};
 use crate::{
     i18n::{t, tf},
     image_viewer,
-    media::{MediaState, PdfState, SaveState, TextState, Variant, may_open},
+    media::{MediaFailure, MediaState, PdfState, SaveState, TextState, Variant, may_open},
     pdf::{self, PdfFailure},
     pdf_viewer,
 };
@@ -103,7 +103,16 @@ fn picture(
         MediaState::Loading => {
             frame = frame.child(centered().child(Spinner::new().small()));
         }
-        MediaState::Failed => {
+        MediaState::Failed(MediaFailure::TooLarge) => {
+            frame = frame.child(
+                centered()
+                    .debug_selector(|| "picture-too-large".to_owned())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t("timeline.mediaDownloadTooLarge")),
+            );
+        }
+        MediaState::Failed(MediaFailure::Other) => {
             let (cache, event_id) = (env.media.clone(), event_id.clone());
             frame = frame.child(
                 centered()
@@ -111,13 +120,15 @@ fn picture(
                     .text_color(theme.muted_foreground)
                     .child(t("timeline.mediaDownloadFailed"))
                     .child(
-                        Button::new(SharedString::from(format!("{id}:retry-image")))
-                            .xsmall()
-                            .outline()
-                            .label(t("timeline.mediaDownloadRetry"))
-                            .on_click(move |_, _, cx| {
-                                cache.update(cx, |cache, cx| cache.retry(&event_id, cx))
-                            }),
+                        div().debug_selector(|| "picture-retry".to_owned()).child(
+                            Button::new(SharedString::from(format!("{id}:retry-image")))
+                                .xsmall()
+                                .outline()
+                                .label(t("timeline.mediaDownloadRetry"))
+                                .on_click(move |_, _, cx| {
+                                    cache.update(cx, |cache, cx| cache.retry(&event_id, cx))
+                                }),
+                        ),
                     ),
             );
         }
@@ -333,17 +344,18 @@ fn card(
     };
     let actions = match &item.id {
         TimelineItemId::Event { event_id } => {
-            let (state, opening, open_failed) = {
+            let (state, opening, open_failure) = {
                 let cache = env.media.read(cx);
                 (
                     cache.save_state(event_id),
                     cache.is_opening(event_id),
-                    cache.open_failed(event_id),
+                    cache.open_failure(event_id),
                 )
             };
             let label = match state {
                 Some(SaveState::Saving) => t("timeline.mediaDownloadPending"),
                 Some(SaveState::Saved) => t("settings.propertySaved"),
+                Some(SaveState::TooLarge) => t("timeline.mediaDownloadTooLarge"),
                 Some(SaveState::Failed) => t("timeline.mediaDownloadRetry"),
                 None => t("settings.propertySave"),
             };
@@ -359,9 +371,12 @@ fn card(
                 event_id.clone(),
                 name.clone(),
             );
+            let open_too_large = open_failure == Some(MediaFailure::TooLarge);
             let open_label = if opening {
                 t("timeline.mediaDownloadPending")
-            } else if open_failed {
+            } else if open_too_large {
+                t("timeline.mediaDownloadTooLarge")
+            } else if open_failure.is_some() {
                 t("timeline.mediaDownloadRetry")
             } else {
                 t("timeline.mediaOpenFile")
@@ -383,7 +398,7 @@ fn card(
                                 .small()
                                 .outline()
                                 .label(open_label)
-                                .disabled(opening && !markdown)
+                                .disabled(open_too_large || (opening && !markdown))
                                 .on_click(move |_, window, cx| {
                                     if shows_pdf {
                                         pdf_viewer::open(
@@ -420,7 +435,10 @@ fn card(
                             .small()
                             .outline()
                             .label(label)
-                            .disabled(state == Some(SaveState::Saving))
+                            .disabled(matches!(
+                                state,
+                                Some(SaveState::Saving | SaveState::TooLarge)
+                            ))
                             .on_click(move |_, _, cx| {
                                 cache.update(cx, |cache, cx| {
                                     cache.save(&room_id, &event_id, &name, cx)
@@ -608,6 +626,11 @@ fn text_preview(
     );
     Some(match state {
         TextState::Loading => div().into_any_element(),
+        TextState::TooLarge => div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(t("timeline.mediaDownloadTooLarge"))
+            .into_any_element(),
         TextState::Failed => div()
             .text_xs()
             .text_color(theme.muted_foreground)

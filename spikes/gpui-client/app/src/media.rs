@@ -9,7 +9,7 @@ use std::{
 
 use gpui_kit::*;
 use koushi_gpui_bridge::{
-    FetchedAttachment,
+    AttachmentFetchFailure, FetchedAttachment,
     accounts::private_dir,
     documents::{MAX_TEXT_PREVIEW_BYTES, read_text_preview},
 };
@@ -94,6 +94,7 @@ pub enum Variant {
 pub enum TextState {
     Loading,
     Ready(Arc<str>),
+    TooLarge,
     Failed,
 }
 
@@ -109,17 +110,33 @@ pub enum PdfState {
     Failed(PdfFailure),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MediaFailure {
+    TooLarge,
+    Other,
+}
+
+impl MediaFailure {
+    pub fn from_fetch(failure: AttachmentFetchFailure) -> Self {
+        match failure {
+            AttachmentFetchFailure::TooLarge => Self::TooLarge,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MediaState {
     Loading,
     Ready(PathBuf),
-    Failed,
+    Failed(MediaFailure),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveState {
     Saving,
     Saved,
+    TooLarge,
     Failed,
 }
 
@@ -215,7 +232,7 @@ pub struct MediaCache {
     /// Attachments being fetched to open in the system's app, and those that
     /// failed to.
     opening: HashSet<String>,
-    open_failed: HashSet<String>,
+    open_failed: HashMap<String, MediaFailure>,
     /// Copies of the last few files handed to the system's app, in their own
     /// directories. The app reads them after we return, so they stay on disk
     /// until newer ones push them out.
@@ -244,7 +261,7 @@ impl MediaCache {
             gifs: None,
             saves: HashMap::new(),
             opening: HashSet::new(),
-            open_failed: HashSet::new(),
+            open_failed: HashMap::new(),
             copies: Vec::new(),
             no_thumbnail: HashSet::new(),
             texts: Vec::new(),
@@ -277,8 +294,8 @@ impl MediaCache {
         self.opening.contains(event_id)
     }
 
-    pub fn open_failed(&self, event_id: &str) -> bool {
-        self.open_failed.contains(event_id)
+    pub fn open_failure(&self, event_id: &str) -> Option<MediaFailure> {
+        self.open_failed.get(event_id).copied()
     }
 
     /// Downloads the original and opens it with the system's default app.
@@ -289,7 +306,10 @@ impl MediaCache {
         filename: &str,
         cx: &mut Context<Self>,
     ) {
-        if !may_open(filename) || !self.opening.insert(event_id.to_owned()) {
+        if !may_open(filename)
+            || self.open_failed.get(event_id) == Some(&MediaFailure::TooLarge)
+            || !self.opening.insert(event_id.to_owned())
+        {
             return;
         }
         self.open_failed.remove(event_id);
@@ -308,15 +328,18 @@ impl MediaCache {
         // Core's file has no extension, and the system picks an app by it: hand
         // over a copy under the real name.
         let copied = cx.background_spawn(async move {
-            let file = rx.await.ok()?.ok()?;
-            named_copy(&root, &file.path, &filename)
+            match rx.await {
+                Ok(Ok(file)) => named_copy(&root, &file.path, &filename).ok_or(MediaFailure::Other),
+                Ok(Err(failure)) => Err(MediaFailure::from_fetch(failure)),
+                Err(_) => Err(MediaFailure::Other),
+            }
         });
         cx.spawn(async move |this, cx| {
             let copied = copied.await;
             let _ = this.update(cx, |this, cx| {
                 this.opening.remove(&event_id);
                 match copied {
-                    Some(path) => {
+                    Ok(path) => {
                         // A QA run names a file to receive the path instead of
                         // starting an application.
                         #[cfg(feature = "driver")]
@@ -336,8 +359,8 @@ impl MediaCache {
                             let _ = std::fs::remove_dir_all(dir);
                         }
                     }
-                    None => {
-                        this.open_failed.insert(event_id);
+                    Err(failure) => {
+                        this.open_failed.insert(event_id, failure);
                     }
                 }
                 cx.notify();
@@ -408,7 +431,10 @@ impl MediaCache {
                         entry.state = MediaState::Ready(file.path.clone());
                         entry._file = Some(Arc::new(file));
                     }
-                    _ => entry.state = MediaState::Failed,
+                    Ok(Err(failure)) => {
+                        entry.state = MediaState::Failed(MediaFailure::from_fetch(failure));
+                    }
+                    Err(_) => entry.state = MediaState::Failed(MediaFailure::Other),
                 }
                 cx.notify();
             });
@@ -474,7 +500,8 @@ impl MediaCache {
         }
         match self.get(room_id, event_id, Variant::Original, cx) {
             MediaState::Loading => TextState::Loading,
-            MediaState::Failed => TextState::Failed,
+            MediaState::Failed(MediaFailure::TooLarge) => TextState::TooLarge,
+            MediaState::Failed(MediaFailure::Other) => TextState::Failed,
             MediaState::Ready(path) => {
                 let lines = read_text_preview(&path, MAX_TEXT_PREVIEW_BYTES)
                     .ok()
@@ -503,7 +530,12 @@ impl MediaCache {
         }
         let path = match self.get(room_id, event_id, Variant::Original, cx) {
             MediaState::Loading => return PdfState::Loading,
-            MediaState::Failed => return PdfState::Failed(PdfFailure::Unreadable),
+            MediaState::Failed(MediaFailure::TooLarge) => {
+                return PdfState::Failed(PdfFailure::TooLarge);
+            }
+            MediaState::Failed(MediaFailure::Other) => {
+                return PdfState::Failed(PdfFailure::Unreadable);
+            }
             MediaState::Ready(path) => path,
         };
         // The end of the current one redraws the cards, and the next one asks.
@@ -556,16 +588,20 @@ impl MediaCache {
         PdfState::Loading
     }
 
-    /// Forgets a failure so the next `get` asks Core again.
+    /// Forgets a retryable failure so the next `get` asks Core again.
     pub fn retry(&mut self, event_id: &str, cx: &mut Context<Self>) {
-        self.entries
-            .retain(|e| !(e.key.0 == event_id && matches!(e.state, MediaState::Failed)));
+        self.entries.retain(|e| {
+            !(e.key.0 == event_id && matches!(e.state, MediaState::Failed(MediaFailure::Other)))
+        });
         cx.notify();
     }
 
     /// Downloads the original, asks where to keep it, and copies it there.
     pub fn save(&mut self, room_id: &str, event_id: &str, filename: &str, cx: &mut Context<Self>) {
-        if self.saves.get(event_id) == Some(&SaveState::Saving) {
+        if matches!(
+            self.saves.get(event_id),
+            Some(SaveState::Saving | SaveState::TooLarge)
+        ) {
             return;
         }
         self.saves.insert(event_id.to_owned(), SaveState::Saving);
@@ -581,38 +617,49 @@ impl MediaCache {
         );
         let (event_id, filename) = (event_id.to_owned(), filename.to_owned());
         cx.spawn(async move |this, cx| {
-            let outcome = async {
-                let file = rx.await.ok()?.ok()?;
-                let directory = std::env::var_os("HOME")
-                    .map(|home| PathBuf::from(home).join("Downloads"))
-                    .unwrap_or_default();
-                let chosen = this
-                    .update(cx, |_, cx| {
-                        cx.prompt_for_new_path(&directory, Some(&filename))
-                    })
-                    .ok()?
-                    .await
-                    .ok()?;
-                match chosen {
-                    // Leaving the picker is not a failure.
-                    Ok(None) => Some(None),
-                    Ok(Some(target)) => {
-                        let source = file.path.clone();
-                        let copied = cx
-                            .background_spawn(async move { std::fs::copy(source, target) })
-                            .await;
-                        drop(file);
-                        copied.ok().map(|_| Some(()))
-                    }
-                    Err(_) => None,
-                }
+            enum SaveOutcome {
+                Saved,
+                Cancelled,
+                TooLarge,
+                Failed,
             }
-            .await;
+            let outcome = match rx.await {
+                Ok(Err(AttachmentFetchFailure::TooLarge)) => SaveOutcome::TooLarge,
+                Ok(Ok(file)) => {
+                    let directory = std::env::var_os("HOME")
+                        .map(|home| PathBuf::from(home).join("Downloads"))
+                        .unwrap_or_default();
+                    match this.update(cx, |_, cx| {
+                        cx.prompt_for_new_path(&directory, Some(&filename))
+                    }) {
+                        Ok(prompt) => match prompt.await {
+                            // Leaving the picker is not a failure.
+                            Ok(Ok(None)) => SaveOutcome::Cancelled,
+                            Ok(Ok(Some(target))) => {
+                                let source = file.path.clone();
+                                let copied = cx
+                                    .background_spawn(async move { std::fs::copy(source, target) })
+                                    .await;
+                                drop(file);
+                                if copied.is_ok() {
+                                    SaveOutcome::Saved
+                                } else {
+                                    SaveOutcome::Failed
+                                }
+                            }
+                            _ => SaveOutcome::Failed,
+                        },
+                        Err(_) => SaveOutcome::Failed,
+                    }
+                }
+                _ => SaveOutcome::Failed,
+            };
             let _ = this.update(cx, |this, cx| {
                 match outcome {
-                    Some(Some(())) => this.saves.insert(event_id, SaveState::Saved),
-                    Some(None) => this.saves.remove(&event_id),
-                    None => this.saves.insert(event_id, SaveState::Failed),
+                    SaveOutcome::Saved => this.saves.insert(event_id, SaveState::Saved),
+                    SaveOutcome::Cancelled => this.saves.remove(&event_id),
+                    SaveOutcome::TooLarge => this.saves.insert(event_id, SaveState::TooLarge),
+                    SaveOutcome::Failed => this.saves.insert(event_id, SaveState::Failed),
                 };
                 cx.notify();
             });
@@ -623,7 +670,26 @@ impl MediaCache {
 
 #[cfg(test)]
 mod tests {
-    use super::{may_open, named_copy};
+    use koushi_gpui_bridge::AttachmentFetchFailure;
+
+    use super::{MediaFailure, may_open, named_copy};
+
+    #[test]
+    fn attachment_fetch_too_large_is_preserved_as_media_failure() {
+        assert_eq!(
+            MediaFailure::from_fetch(AttachmentFetchFailure::TooLarge),
+            MediaFailure::TooLarge
+        );
+        for other in [
+            AttachmentFetchFailure::AccountInactive,
+            AttachmentFetchFailure::RoomNotFound,
+            AttachmentFetchFailure::EventNotFound,
+            AttachmentFetchFailure::Unsupported,
+            AttachmentFetchFailure::DownloadFailed,
+        ] {
+            assert_eq!(MediaFailure::from_fetch(other), MediaFailure::Other);
+        }
+    }
 
     #[test]
     fn only_files_that_run_nothing_are_opened() {

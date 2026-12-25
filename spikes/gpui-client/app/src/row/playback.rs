@@ -17,7 +17,7 @@ use super::Env;
 use crate::{
     i18n::{t, tf},
     image_viewer,
-    media::{MediaState, Variant},
+    media::{MediaFailure, MediaState, Variant},
     player::{self, Kind, Player, PlayerEvent, RowState},
 };
 
@@ -171,7 +171,18 @@ pub(super) fn audio_under(
                             .into_any_element(),
                     );
                 }
-                MediaState::Failed => {
+                MediaState::Failed(MediaFailure::TooLarge) => {
+                    return Some(
+                        h_flex()
+                            .debug_selector(|| "audio-too-large".to_owned())
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t("timeline.mediaDownloadTooLarge"))
+                            .into_any_element(),
+                    );
+                }
+                MediaState::Failed(MediaFailure::Other) => {
                     let (cache, failed) = (env.media.clone(), event_id.clone());
                     return Some(
                         h_flex()
@@ -180,13 +191,15 @@ pub(super) fn audio_under(
                             .text_color(theme.muted_foreground)
                             .child(t("timeline.mediaDownloadFailed"))
                             .child(
-                                Button::new(SharedString::from(format!("{id}:retry-play")))
-                                    .xsmall()
-                                    .outline()
-                                    .label(t("timeline.mediaDownloadRetry"))
-                                    .on_click(move |_, _, cx| {
-                                        cache.update(cx, |cache, cx| cache.retry(&failed, cx))
-                                    }),
+                                div().debug_selector(|| "audio-retry".to_owned()).child(
+                                    Button::new(SharedString::from(format!("{id}:retry-play")))
+                                        .xsmall()
+                                        .outline()
+                                        .label(t("timeline.mediaDownloadRetry"))
+                                        .on_click(move |_, _, cx| {
+                                            cache.update(cx, |cache, cx| cache.retry(&failed, cx))
+                                        }),
+                                ),
                             )
                             .into_any_element(),
                     );
