@@ -2765,7 +2765,9 @@ part leaves all three.
   gap, refreshes the live tail or sends a message, or once the room's media
   browser has started, because that browser pages the same loaded history. A
   reader who stays in old history can therefore exceed the limits until they
-  return.
+  return. The request may wait for the event cache; if one of these conditions
+  ends in the meantime, or older rows are needed than when it was made, the
+  actor withdraws it. A withdrawn request has unloaded nothing.
 - **What is kept.** The display window, the chunk where it starts and the chunk
   before that one.
 - **An unloaded row is not a removed message.** Core recognises it by a removal
@@ -2773,7 +2775,11 @@ part leaves all three.
   reaction or continuity change for it, and the search index and the Activity
   tombstones do not see it. A read marker that was unloaded is remembered with
   the unread events after it, so the unread position stays "above" with the
-  same count. Pagination goes back from `EndReached` to `Idle`.
+  same count. The newest 1,024 of them are remembered by id, and the older ones
+  only as a count and the id of the first: a room that nobody reads doesn't grow
+  with each trim. If the marker then moves, on another device, to one of the
+  older ones, the position is unknown until it is loaded. Pagination goes back
+  from `EndReached` to `Idle`.
 - **Coming back.** Scrolling back reads the store without a request. Opening an
   unloaded message starts the focused timeline from its stored chunk and the
   two beside it, with the later edits, reactions and poll events of those
