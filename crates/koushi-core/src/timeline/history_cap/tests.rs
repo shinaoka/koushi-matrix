@@ -3,7 +3,7 @@ use koushi_protocol::event::{
 };
 use koushi_protocol::ids::TimelineKind;
 
-use super::{EvictedReadMarker, evicted_event_ids};
+use super::{EvictedReadMarker, MAX_EVICTED_UNREAD, evicted_event_ids};
 use crate::timeline::batch_delta::BatchDelta;
 use crate::timeline::navigation::derive_timeline_navigation_snapshot_with_read_state;
 use crate::timeline::test_support::{room_key, timeline_item};
@@ -24,7 +24,7 @@ fn follow(
     current: Option<EvictedReadMarker>,
     marker: &str,
     evicted: &[TimelineItem],
-    added: &[TimelineItem],
+    reloaded: &[TimelineItem],
 ) -> Option<EvictedReadMarker> {
     EvictedReadMarker::after_batch(
         current,
@@ -32,7 +32,7 @@ fn follow(
         Some(marker),
         OWN,
         evicted,
-        added.iter(),
+        &reloaded.iter().collect::<Vec<_>>(),
     )
 }
 
@@ -87,6 +87,69 @@ fn an_unloaded_read_marker_stays_above_with_its_unread_messages() {
     let evicted = follow(evicted, &marker, &[], &rows(0..4));
     assert_eq!(evicted, None, "the marker is loaded again");
     assert_eq!(unread(&rows(0..10), &marker, None), before);
+}
+
+/// A room that nobody reads is trimmed again and again.
+#[test]
+fn repeated_trims_with_the_same_read_marker_keep_a_bounded_number_of_rows() {
+    const TRIM: usize = 700;
+    const TRIMS: usize = 20;
+    const ROWS: usize = TRIM * TRIMS;
+    let marker = id(2);
+    let mut evicted = None;
+    for trim in 0..TRIMS {
+        evicted = follow(evicted, &marker, &rows(trim * TRIM..(trim + 1) * TRIM), &[]);
+        let remembered = &evicted.as_ref().expect("the marker is unloaded").unread;
+        assert!(remembered.len() <= MAX_EVICTED_UNREAD);
+        assert!(remembered.capacity() <= 2 * MAX_EVICTED_UNREAD);
+    }
+    let above = (TimelineUnreadPosition::AboveViewport, Some(id(3)));
+    let loaded = rows(ROWS..ROWS + 10);
+    let (position, first, messages) = unread(&loaded, &marker, evicted.as_ref());
+    assert_eq!((position, first), above);
+    assert_eq!(messages as usize, ROWS + 10 - 3, "none is forgotten");
+
+    // Scrolling back page by page counts none twice, also past those that are
+    // remembered one by one.
+    let mut start = ROWS;
+    while start > TRIM {
+        evicted = follow(evicted, &marker, &[], &rows(start - TRIM..start));
+        start -= TRIM;
+        let (position, first, messages) =
+            unread(&rows(start..ROWS + 10), &marker, evicted.as_ref());
+        assert_eq!((position, first), above);
+        assert_eq!(messages as usize, ROWS + 10 - 3);
+    }
+    // The marker is in the last page.
+    assert_eq!(follow(evicted, &marker, &[], &rows(0..start)), None);
+}
+
+/// Only the rows that scrolling back brings were counted before.
+#[test]
+fn a_reloaded_row_is_told_from_a_live_or_an_edited_one() {
+    let loaded = rows(5..8);
+    let edited = loaded[0].clone();
+    let diffs = [
+        TimelineDiff::Insert {
+            index: 0,
+            item: rows(4..5).remove(0),
+        },
+        TimelineDiff::PushBack {
+            item: rows(8..9).remove(0),
+        },
+    ];
+    let after = rows(4..9);
+    let delta = BatchDelta::new(loaded.len(), &diffs);
+    let reloaded = delta.added_before_kept_events(&after).collect::<Vec<_>>();
+    assert_eq!(reloaded, [&after[0]]);
+
+    // The caller leaves out the rows that the batch replaces.
+    let diffs = [TimelineDiff::Set {
+        index: 0,
+        item: edited.clone(),
+    }];
+    let delta = BatchDelta::new(loaded.len(), &diffs);
+    assert_eq!(delta.copy_replaced(&loaded), [edited]);
 }
 
 #[test]

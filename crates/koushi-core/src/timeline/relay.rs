@@ -864,7 +864,7 @@ impl TimelineActor {
             return;
         };
         drop(thread_summary_commit_lease);
-        self.follow_evicted_rows(&core_diffs, &evicted_items, previous_len);
+        self.follow_evicted_rows(&core_diffs, &evicted_items, &replaced_items, previous_len);
         // #2545 stage 5: a quote kept for a consumed interim registration
         // leaves with the last resident row quoting it.
         self.sweep_reply_quotes_after_projection().await;

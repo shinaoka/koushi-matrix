@@ -315,6 +315,22 @@ impl Reader {
         .expect("the timeline event arrives")
     }
 
+    pub(super) async fn wait_for_failure(&mut self, request_id: koushi_protocol::RequestId) {
+        tokio::time::timeout(STEP_TIMEOUT, async {
+            loop {
+                match self.events.recv().await {
+                    Ok(CoreEvent::OperationFailed { request_id: id, .. }) if id == request_id => {
+                        return;
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(error) => panic!("timeline events ended: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("the command fails");
+    }
+
     pub(super) async fn initial_items(&mut self, expected: &TimelineKey) {
         self.wait_for(|event| match event {
             TimelineEvent::InitialItems { key, .. } if &key == expected => Some(()),
@@ -770,7 +786,7 @@ mod baseline {
         }
         page_ms.sort_by(f64::total_cmp);
         let p95 = page_ms[(page_ms.len() * 95).div_ceil(100) - 1];
-        report(
+        let scrolled = report(
             "scrolled",
             &mut reader,
             &server,
@@ -783,7 +799,24 @@ mod baseline {
         .await;
 
         reader.return_to_live(main_room()).await;
-        report("live_edge", &mut reader, &server, serde_json::json!({})).await;
+        let requests = reader.requests_seen;
+        let live_edge = report("live_edge", &mut reader, &server, serde_json::json!({})).await;
+        // #2713: a gap among the rows to keep can forbid the trim.
+        if gap == GapVariant::None {
+            let events = |room: RoomPayloadDiagnostics| {
+                room.cached_chunks.expect("readable cache").payload.events
+            };
+            let before = events(scrolled);
+            let after = events(live_edge);
+            if before > 1_536 {
+                // Whole chunks are unloaded.
+                let limit = 1_024..1_024 + EVENTS_PER_CHUNK as u64;
+                assert!(limit.contains(&after), "{after} events at the live edge");
+            } else {
+                assert_eq!(after, before);
+            }
+            assert_eq!(reader.requests_seen, requests, "a trim makes no request");
+        }
 
         let focused = TimelineKey {
             account_key: reader.account.clone(),
@@ -802,6 +835,9 @@ mod baseline {
             .await;
         reader.initial_items(&focused).await;
         report("jumped", &mut reader, &server, serde_json::json!({})).await;
+        if gap == GapVariant::None {
+            assert_eq!(reader.requests_seen, requests, "a jump reads the store");
+        }
         let request_id = fake_rid(reader.next_sequence());
         reader
             .command(TimelineCommand::Unsubscribe {

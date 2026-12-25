@@ -1,0 +1,12 @@
+{
+  "PaginationStateChanged": {
+    "request_id": null,
+    "key": {
+      "account_key": "@example:localhost",
+      "kind": { "Room": { "room_id": "!payload-main:example.invalid" } }
+    },
+    "direction": "Backward",
+    "state": "Idle",
+    "prepend_expected": null
+  }
+}

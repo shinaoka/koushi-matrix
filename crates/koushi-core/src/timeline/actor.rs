@@ -3359,6 +3359,7 @@ impl TimelineActor {
                 if self.viewport_observation.at_bottom {
                     self.history_cap.request_check();
                 }
+                self.withdraw_outdated_trim();
                 if let Some(target) = self.observe_local_viewed_boundary() {
                     let _ = Box::pin(self.manager_tx.send(
                         TimelineMessage::LocalReadBoundaryObserved {

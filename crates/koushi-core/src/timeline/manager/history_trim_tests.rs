@@ -8,7 +8,10 @@ use std::time::Duration;
 
 use koushi_protocol::{
     command::{InitialBackfillPolicy, TimelineCommand},
-    event::{PaginationDirection, PaginationState, TimelineEvent, TimelineItemId},
+    event::{
+        CoreEvent, PaginationDirection, PaginationState, TimelineEvent, TimelineItemId,
+        TimelineViewportObservation,
+    },
     ids::{TimelineKey, TimelineKind},
 };
 use matrix_sdk::{
@@ -21,12 +24,11 @@ use super::payload_baseline_tests::{
 };
 use crate::timeline::{
     RoomPayloadDiagnostics,
-    history_cap::{HistoryLimits, set_test_limits},
+    history_cap::{HistoryLimits, hold_test_trims, set_test_limits},
     test_support::fake_rid,
 };
 
-/// The accepted limits: trim to 1,024 events when a room holds more than 1,536.
-const TRIM_ABOVE_EVENTS: u64 = 1_536;
+/// The accepted limit, which is eight full chunks.
 const TRIM_TO_EVENTS: u64 = 1_024;
 /// Sixteen full chunks.
 const STORED_EVENTS: usize = 2_048;
@@ -67,11 +69,7 @@ async fn returning_to_the_live_edge_trims_every_layer_to_the_limit() {
     let settled = room(&reader).await;
     let cached = settled.cached_chunks.expect("readable cache");
     let timeline = settled.sdk_timeline.expect("live SDK timeline");
-    assert!(
-        (TRIM_TO_EVENTS..=TRIM_ABOVE_EVENTS).contains(&cached.payload.events),
-        "the SDK event cache holds {} events",
-        cached.payload.events
-    );
+    assert_eq!(cached.payload.events, TRIM_TO_EVENTS);
     assert!(timeline.events < cached.payload.events);
     assert_eq!(settled.core_projection.events, timeline.events);
     assert_eq!(
@@ -122,17 +120,18 @@ async fn trimmed_history_comes_back_from_the_store() {
     let requests = history_requests(&server).await;
 
     reader.return_to_live(main_room()).await;
-    reader
+    let told = reader
         .wait_for(|event| match event {
             TimelineEvent::PaginationStateChanged {
-                request_id: None,
-                direction: PaginationDirection::Backward,
-                state: PaginationState::Idle,
-                ..
-            } => Some(()),
+                request_id: None, ..
+            } => Some(event),
             _ => None,
         })
         .await;
+    // The GPUI client's own test reads this file.
+    let expected: TimelineEvent =
+        serde_json::from_str(include_str!("history_trim_event.json")).expect("an event");
+    assert_eq!(told, expected);
     assert_eq!(
         events(room(&reader).await).0,
         4 * EVENTS_PER_CHUNK as u64,
@@ -146,6 +145,80 @@ async fn trimmed_history_comes_back_from_the_store() {
         SMALL_HISTORY
     );
     assert_eq!(history_requests(&server).await, requests);
+    reader.shut_down().await;
+}
+
+/// The reader scrolls away while the trim waits for the event cache.
+#[tokio::test]
+async fn a_trim_is_withdrawn_when_the_reader_scrolls_away() {
+    use_small_limits();
+    let gate = hold_test_trims();
+    let store = tempfile::tempdir().expect("store");
+    let (_server, _client, mut reader) = open_and_scroll_back(store.path(), SMALL_HISTORY).await;
+    while reader.events.try_recv().is_ok() {}
+    reader.return_to_live(main_room()).await;
+    gate.arrived.acquire().await.expect("a trim").forget();
+
+    let mut window = None;
+    while let Ok(event) = reader.events.try_recv() {
+        if let CoreEvent::Timeline(TimelineEvent::NavigationUpdated { snapshot, .. }) = event {
+            window = snapshot.display_window.or(window);
+        }
+    }
+    let window = window.expect("the live window");
+    assert!(window.reaches_live_end);
+    let key = reader.room_key(main_room());
+    let request_id = fake_rid(reader.next_sequence());
+    reader
+        .command(TimelineCommand::ObserveViewport {
+            request_id,
+            key: key.clone(),
+            observation: TimelineViewportObservation {
+                display_window_revision: Some(window.revision),
+                first_visible_event_id: window.first_event_id.clone(),
+                last_visible_event_id: window.first_event_id,
+                at_bottom: false,
+                ..Default::default()
+            },
+        })
+        .await;
+    // A room can't page forward. The answer comes after the observation.
+    let request_id = fake_rid(reader.next_sequence());
+    reader
+        .command(TimelineCommand::Paginate {
+            request_id,
+            key,
+            direction: PaginationDirection::Forward,
+            event_count: 1,
+        })
+        .await;
+    reader.wait_for_failure(request_id).await;
+
+    gate.open.add_permits(1);
+    assert_eq!(
+        room(&reader)
+            .await
+            .cached_chunks
+            .expect("cache")
+            .payload
+            .events,
+        SMALL_HISTORY as u64,
+        "nothing leaves under a reader who has scrolled away"
+    );
+
+    // It is asked for again at the live edge.
+    gate.open.add_permits(10);
+    reader.return_to_live(main_room()).await;
+    gate.arrived.acquire().await.expect("a trim").forget();
+    assert_eq!(
+        room(&reader)
+            .await
+            .cached_chunks
+            .expect("cache")
+            .payload
+            .events,
+        4 * EVENTS_PER_CHUNK as u64
+    );
     reader.shut_down().await;
 }
 
