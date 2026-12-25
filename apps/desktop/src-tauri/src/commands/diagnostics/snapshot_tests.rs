@@ -368,6 +368,21 @@ fn diagnostic_snapshot_exports_the_timeline_residency_summary() {
         deepest_actor_event_items: 512,
         resident_item_struct_bytes: 4_608_000,
         resident_item_text_bytes: 9_600_000,
+        room_payloads: vec![koushi_core::timeline::RoomPayloadDiagnostics {
+            cached_chunks: Some(koushi_core::timeline::CachedChunksPayload {
+                chunks: 4,
+                payload: koushi_core::timeline::EventPayload {
+                    events: 512,
+                    json_bytes: 256_000,
+                },
+            }),
+            sdk_timeline: None,
+            core_projection: koushi_core::timeline::CoreProjectionPayload {
+                events: 500,
+                struct_bytes: 880_000,
+                text_bytes: 30_000,
+            },
+        }],
     };
     let rows: &[(
         usize,
@@ -421,6 +436,21 @@ fn diagnostic_snapshot_exports_the_timeline_residency_summary() {
         account_row
             .message
             .contains("resident_item_text_bytes=9600000")
+    );
+    let payload_rows = exported
+        .entries
+        .iter()
+        .filter(|entry| entry.source == "core.timeline_payload")
+        .map(|entry| entry.message.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        payload_rows,
+        [
+            "stage=room account_index=0 depth_rank=0 rooms_total=1 cached_chunks=4 \
+             cached_events=512 cached_json_bytes=256000 core_events=500 \
+             core_struct_bytes=880000 core_text_bytes=30000"
+        ],
+        "a layer that could not be read is left out"
     );
     let serialized = serde_json::to_string(&exported).unwrap();
     for forbidden in [

@@ -181,6 +181,15 @@ pub(super) enum TimelineSendEnqueueContext {
 }
 
 impl TimelineSendEnqueueContext {
+    /// The SDK handles behind this context; the test variants have none.
+    pub(super) fn matrix(&self) -> Option<&MatrixTimelineSendEnqueueContext> {
+        match self {
+            Self::Matrix(context) => Some(context),
+            #[cfg(test)]
+            Self::Synthetic { .. } | Self::CleanupProbe { .. } => None,
+        }
+    }
+
     fn set_diagnostic_trace(&mut self, trace: Option<SendLifecycleTrace>) {
         match self {
             Self::Matrix(context) => context.diagnostic_trace = trace,

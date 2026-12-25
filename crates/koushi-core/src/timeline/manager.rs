@@ -60,6 +60,9 @@ use super::outbound_send::{
     apply_send_completion_observation_loss_and_handoff, poll_global_send_completion_observer,
     run_global_send_completion_observer,
 };
+use super::payload_diagnostics::{
+    CoreProjectionPayload, RoomPayloadProbe, TimelineResidencySample,
+};
 use super::read_state::{ReadCommandKind, ReadPersistenceIngress, ReadWorkerSupervisor};
 use super::relay::koushi_timeline_builder;
 use super::residency::{
@@ -83,7 +86,7 @@ pub const TIMELINE_DIFF_QUEUE_CAPACITY: usize = 128;
 /// every resident actor, so it measures distinct event-ID-backed canonical
 /// depth; transaction-backed local echoes, date separators and receipt-only
 /// items are not part of that evidence.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TimelineResidencyDiagnostics {
     /// Session-resident desired Room subscriptions.
     pub session_resident_rooms: u64,
@@ -102,6 +105,9 @@ pub struct TimelineResidencyDiagnostics {
     /// per item plus the message text each actor holds (#1394).
     pub resident_item_struct_bytes: u64,
     pub resident_item_text_bytes: u64,
+    /// Payload layers of each resident Room actor, in no particular order
+    /// (#2701).
+    pub room_payloads: Vec<super::payload_diagnostics::RoomPayloadDiagnostics>,
 }
 
 fn initial_thread_backfill_is_authoritative(end_reached: bool, item_count: usize) -> bool {
@@ -503,7 +509,7 @@ pub(super) enum TimelineManagerControl {
     /// reply channel, so the manager never awaits and a dropped request settles
     /// the caller's bounded wait as unavailable.
     ResidencyDiagnostics {
-        response: oneshot::Sender<Option<TimelineResidencyDiagnostics>>,
+        response: oneshot::Sender<Option<TimelineResidencySample>>,
     },
 }
 
@@ -639,7 +645,7 @@ impl TimelineManagerHandle {
     /// the caller's bounded wait as unavailable instead of blocking the export.
     pub(crate) fn residency_diagnostics(
         &self,
-        response: oneshot::Sender<Option<TimelineResidencyDiagnostics>>,
+        response: oneshot::Sender<Option<TimelineResidencySample>>,
     ) {
         let _ = self
             .control_tx
@@ -1069,7 +1075,10 @@ impl TimelineManagerActor {
                             continue;
                         }
                         Some(TimelineManagerControl::ResidencyDiagnostics { response }) => {
-                            let _ = response.send(Some(self.residency_diagnostics()));
+                            let _ = response.send(Some(TimelineResidencySample {
+                                diagnostics: self.residency_diagnostics(),
+                                probes: self.room_payload_probes(),
+                            }));
                             continue;
                         }
                         Some(TimelineManagerControl::Shutdown { acknowledged }) => {
@@ -2703,6 +2712,36 @@ impl TimelineManagerActor {
         )
     }
 
+    /// #2701: handles for the per-room payload counters, one per resident Room
+    /// actor. Never awaits an actor or the SDK.
+    fn room_payload_probes(&self) -> Vec<RoomPayloadProbe> {
+        self.timelines
+            .iter()
+            .filter(|(key, _)| matches!(key.kind, TimelineKind::Room { .. }))
+            .filter_map(|(_, handle)| {
+                let context = handle.enqueue_context.as_ref()?.matrix()?;
+                let core_projection =
+                    handle
+                        .position_rx
+                        .as_ref()
+                        .map_or_else(Default::default, |position| {
+                            let position = position.borrow();
+                            CoreProjectionPayload {
+                                events: position.ranks.len() as u64,
+                                struct_bytes: position.resident_item_struct_bytes,
+                                text_bytes: position.resident_item_text_bytes,
+                            }
+                        });
+                Some(RoomPayloadProbe {
+                    room: context.room.clone(),
+                    timeline: context.timeline.clone(),
+                    session: Arc::clone(&context.session),
+                    core_projection,
+                })
+            })
+            .collect()
+    }
+
     fn current_subscription_generation(&self) -> Option<u64> {
         self.room_list_service
             .as_ref()
@@ -3489,3 +3528,6 @@ mod thread_key_refresh_tests;
 
 #[cfg(test)]
 mod sync_delivery_tests;
+
+#[cfg(test)]
+mod payload_baseline_tests;

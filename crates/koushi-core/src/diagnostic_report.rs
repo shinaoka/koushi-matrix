@@ -191,6 +191,53 @@ pub fn record_timeline_residency_summaries(
                     diagnostics.resident_item_text_bytes,
                 )),
         );
+        record_room_payloads(*account_index, &diagnostics.room_payloads);
+    }
+}
+
+/// Rooms reported per account, so one export cannot flood the record ring.
+const ROOM_PAYLOAD_ROWS_MAX: usize = 8;
+
+/// #2701: what the deepest resident rooms hold in each payload layer. A room is
+/// named by its rank in this one sample only; ranks do not match between
+/// samples. A layer that could not be read is left out, not reported as zero.
+fn record_room_payloads(account_index: usize, rooms: &[crate::timeline::RoomPayloadDiagnostics]) {
+    let mut rooms = rooms.iter().collect::<Vec<_>>();
+    rooms.sort_by_key(|room| {
+        std::cmp::Reverse(
+            room.cached_chunks
+                .map_or(0, |cached| cached.payload.events)
+                .max(room.sdk_timeline.map_or(0, |timeline| timeline.events))
+                .max(room.core_projection.events),
+        )
+    });
+    for (rank, room) in rooms.iter().take(ROOM_PAYLOAD_ROWS_MAX).enumerate() {
+        let count = DiagnosticField::count;
+        let mut event =
+            DiagnosticEvent::new(DiagnosticLevel::Info, "core.timeline_payload", "room")
+                .field(count("account_index", account_index as u64))
+                .field(count("depth_rank", rank as u64))
+                .field(count("rooms_total", rooms.len() as u64));
+        if let Some(cached) = room.cached_chunks {
+            event = event
+                .field(count("cached_chunks", cached.chunks))
+                .field(count("cached_events", cached.payload.events))
+                .field(count("cached_json_bytes", cached.payload.json_bytes));
+        }
+        if let Some(timeline) = room.sdk_timeline {
+            event = event
+                .field(count("sdk_timeline_events", timeline.events))
+                .field(count("sdk_timeline_json_bytes", timeline.json_bytes));
+        }
+        koushi_diagnostics::record(
+            event
+                .field(count("core_events", room.core_projection.events))
+                .field(count(
+                    "core_struct_bytes",
+                    room.core_projection.struct_bytes,
+                ))
+                .field(count("core_text_bytes", room.core_projection.text_bytes)),
+        );
     }
 }
 
@@ -569,6 +616,58 @@ mod tests {
         for (name, key) in SYNC_FACTS {
             assert!(!facts[*key].is_null(), "{name} reads a missing {key}");
         }
+    }
+
+    #[test]
+    fn room_payload_rows_start_with_the_deepest_room_and_leave_out_unread_layers() {
+        use crate::timeline::{
+            CachedChunksPayload, CoreProjectionPayload, EventPayload, RoomPayloadDiagnostics,
+        };
+        let _diagnostic_lock = koushi_diagnostics::test_support::lock();
+        let core_only = |events| RoomPayloadDiagnostics {
+            core_projection: CoreProjectionPayload {
+                events,
+                struct_bytes: 20,
+                text_bytes: 30,
+            },
+            ..Default::default()
+        };
+        let mut rooms = vec![core_only(1); ROOM_PAYLOAD_ROWS_MAX];
+        rooms.push(RoomPayloadDiagnostics {
+            cached_chunks: Some(CachedChunksPayload {
+                chunks: 2,
+                payload: EventPayload {
+                    events: 256,
+                    json_bytes: 9_000,
+                },
+            }),
+            sdk_timeline: Some(EventPayload {
+                events: 200,
+                json_bytes: 8_000,
+            }),
+            ..core_only(200)
+        });
+        // An index no other test uses picks this test's rows out of the ring.
+        record_room_payloads(2_701, &rooms);
+        let rows = koushi_diagnostics::snapshot()
+            .records
+            .iter()
+            .filter(|record| record.event.source == "core.timeline_payload")
+            .map(|record| format_event(&record.event))
+            .filter(|row| row.contains("account_index=2701 "))
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), ROOM_PAYLOAD_ROWS_MAX);
+        assert_eq!(
+            rows[0],
+            "stage=room account_index=2701 depth_rank=0 rooms_total=9 cached_chunks=2 \
+             cached_events=256 cached_json_bytes=9000 sdk_timeline_events=200 \
+             sdk_timeline_json_bytes=8000 core_events=200 core_struct_bytes=20 core_text_bytes=30"
+        );
+        assert_eq!(
+            rows[1],
+            "stage=room account_index=2701 depth_rank=1 rooms_total=9 core_events=1 \
+             core_struct_bytes=20 core_text_bytes=30"
+        );
     }
 
     #[test]

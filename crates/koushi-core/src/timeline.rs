@@ -96,6 +96,7 @@ pub(crate) use media_cache_budget::{
 pub(crate) use media_cache_budget::{renew_media_cache_lease_at, try_acquire_media_cache_lease_at};
 mod navigation;
 mod outbound_send;
+mod payload_diagnostics;
 mod preview_formulas;
 pub use preview_formulas::preview_formulas;
 mod read_state;
@@ -155,6 +156,10 @@ pub use navigation::display_projection_reset_fallback_count;
 pub(crate) use navigation::{
     FocusedProjectionCommitted, NavigationProjectionCleanup, NavigationProjectionDemand,
     NavigationProjectionIngress, NavigationProjectionIntent,
+};
+pub(crate) use payload_diagnostics::TimelineResidencySample;
+pub use payload_diagnostics::{
+    CachedChunksPayload, CoreProjectionPayload, EventPayload, RoomPayloadDiagnostics,
 };
 pub(crate) use read_state::{ReadPersistenceIngress, ReadPersistenceRequest};
 pub(crate) use residency::{
