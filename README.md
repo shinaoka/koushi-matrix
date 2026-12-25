@@ -109,6 +109,7 @@ each platform, `--args-stdin`, the full exit table, and retries.
 ## Downloads
 
 - [macOS Apple Silicon DMG](https://github.com/shinaoka/koushi-matrix/releases/latest/download/Koushi-macos-arm64.dmg)
+  or [Homebrew](https://github.com/shinaoka/homebrew-koushi): `brew install --cask shinaoka/koushi/koushi`
 - Untested: [Windows x64 installer](https://github.com/shinaoka/koushi-matrix/releases/latest/download/Koushi-windows-x64-unsigned.exe) (unsigned; SmartScreen may warn),
   [Linux AppImage](https://github.com/shinaoka/koushi-matrix/releases/latest/download/Koushi-linux-x64.AppImage),
   [deb](https://github.com/shinaoka/koushi-matrix/releases/latest/download/Koushi-linux-x64.deb),
