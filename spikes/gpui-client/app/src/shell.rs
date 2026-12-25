@@ -845,6 +845,7 @@ impl Render for Shell {
                     .child(
                         h_flex()
                             .id("title-bar-row")
+                            .test_support()
                             .w(px(bar_width))
                             .h_full()
                             .min_w_0()
