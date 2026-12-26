@@ -180,6 +180,15 @@ async fn pending_rooms(client: &Client) -> usize {
     store.deferred_search_rooms().await.unwrap().len()
 }
 
+fn room_segment_count(index_dir: &Path, room_id: &RoomId) -> usize {
+    std::fs::read_dir(index_dir.join(room_id.as_str()))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("term"))
+        .count()
+}
+
 #[tokio::test]
 async fn low_priority_queue_survives_reopen_and_uses_the_new_room_tag() {
     let root = tempfile::tempdir().unwrap();
@@ -297,6 +306,165 @@ async fn an_old_search_acknowledgement_does_not_discard_a_newer_delivery() {
 
     store.clear_all_events(Some(room_id)).await.unwrap();
     assert!(store.deferred_search_rooms().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_and_continuous_input_flush_at_bounded_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let config = store(root.path());
+    let policy = LiveSearchBatching {
+        normal: Duration::from_millis(250),
+        low_priority: Duration::from_millis(250),
+    };
+    let server = MatrixMockServer::new().await;
+    let relay = client(&server, &config, Some(policy)).await;
+
+    // Idle/spaced input: four messages inside one window commit once.
+    let idle_room = room_id!("!live-idle-window:example.invalid");
+    let idle_factory = timeline_factory(idle_room);
+    let idle = server.sync_joined_room(&relay, idle_room).await;
+    for n in 0..4usize {
+        if n > 0 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let id = matrix_sdk::ruma::OwnedEventId::try_from(format!("$idle{n}")).unwrap();
+        server
+            .sync_room(
+                &relay,
+                JoinedRoomBuilder::new(idle_room).add_timeline_event(
+                    idle_factory
+                        .text_msg(format!("idlewinneedle {n}"))
+                        .event_id(id),
+                ),
+            )
+            .await;
+    }
+    wait_for_hits(&idle, "idlewinneedle", 4).await;
+    assert_eq!(
+        room_segment_count(&root.path().join("index"), idle_room),
+        1,
+        "four messages inside one window must commit once"
+    );
+
+    // Continuous input: later messages keep arriving, but the first message is
+    // still published at its original deadline (no indefinite debounce).
+    let cont_room = room_id!("!live-continuous:example.invalid");
+    let cont_factory = timeline_factory(cont_room);
+    let cont = server.sync_joined_room(&relay, cont_room).await;
+    let mut first_seen_at = None;
+    for n in 0..10usize {
+        if n > 0 {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        let id = matrix_sdk::ruma::OwnedEventId::try_from(format!("$cont{n}")).unwrap();
+        let body = if n == 0 {
+            "firstcontneedle contneedle".to_owned()
+        } else {
+            format!("contneedle {n}")
+        };
+        server
+            .sync_room(
+                &relay,
+                JoinedRoomBuilder::new(cont_room)
+                    .add_timeline_event(cont_factory.text_msg(body).event_id(id)),
+            )
+            .await;
+        if first_seen_at.is_none()
+            && cont
+                .search("firstcontneedle", 1, None)
+                .await
+                .unwrap()
+                .total_count
+                == 1
+        {
+            first_seen_at = Some(n);
+        }
+    }
+    assert!(
+        first_seen_at.is_some_and(|n| n < 9),
+        "the first message must flush at its own deadline before continuous input ends: {first_seen_at:?}"
+    );
+    wait_for_hits(&cont, "contneedle", 10).await;
+    assert!(
+        room_segment_count(&root.path().join("index"), cont_room) >= 2,
+        "continuous input spanning several windows must still flush more than once"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bounded_pending_queue_drains_all_messages() {
+    let root = tempfile::tempdir().unwrap();
+    let config = store(root.path());
+    let policy = LiveSearchBatching {
+        normal: Duration::from_millis(200),
+        low_priority: Duration::from_millis(200),
+    };
+    let server = MatrixMockServer::new().await;
+    let relay = client(&server, &config, Some(policy)).await;
+    let room_id = room_id!("!live-bounded-queue:example.invalid");
+    let factory = timeline_factory(room_id);
+    let mut joined = JoinedRoomBuilder::new(room_id);
+    for n in 0..520usize {
+        let id = matrix_sdk::ruma::OwnedEventId::try_from(format!("$bounded{n:04}")).unwrap();
+        joined = joined.add_timeline_event(
+            factory
+                .text_msg(format!("boundedneedle {n:04}"))
+                .event_id(id),
+        );
+    }
+    let room = server.sync_room(&relay, joined).await;
+    wait_for_hits(&room, "boundedneedle", 520).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while pending_rooms(&relay).await != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the bounded queue must drain completely");
+    assert_eq!(
+        room_segment_count(&root.path().join("index"), room_id),
+        2,
+        "520 queued events drain in bounded 512-event pages, one commit each"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_initiated_before_deadline_sees_message_after_window() {
+    let root = tempfile::tempdir().unwrap();
+    let config = store(root.path());
+    let policy = LiveSearchBatching {
+        normal: Duration::from_millis(400),
+        low_priority: Duration::from_millis(400),
+    };
+    let server = MatrixMockServer::new().await;
+    let relay = client(&server, &config, Some(policy)).await;
+    let room_id = room_id!("!live-search-deadline:example.invalid");
+    let factory = timeline_factory(room_id);
+    let room = server
+        .sync_room(
+            &relay,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("deadlinependneedle")
+                    .event_id(event_id!("$deadlinepend")),
+            ),
+        )
+        .await;
+    let started = tokio::time::Instant::now();
+    let before = room.search("deadlinependneedle", 1, None).await.unwrap();
+    assert_eq!(before.total_count, 0, "the message is still inside its window");
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "a search before the deadline must answer promptly without waiting for the window"
+    );
+    wait_for_hits(&room, "deadlinependneedle", 1).await;
+    assert_eq!(
+        room.search("deadlinependneedle", 1, None)
+            .await
+            .unwrap()
+            .total_count,
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
