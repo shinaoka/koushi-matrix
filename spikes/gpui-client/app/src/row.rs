@@ -375,9 +375,8 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
     }
 }
 
-/// The notice as the sender's name and a sentence in the active language, the
-/// way the shipping timeline words it: a profile change's sentence already
-/// starts with the sender, so the name is not repeated.
+/// The notice as the sender's name and a sentence in the active language: an
+/// actor's sentence starts with the sender, so the bold name is not repeated.
 fn notice_parts(item: &TimelineItem) -> Option<(String, String)> {
     let notice = item.notice_i18n.as_ref()?;
     let id = serde_json::to_value(notice.key).ok()?.as_str()?.to_owned();
@@ -395,7 +394,7 @@ fn notice_parts(item: &TimelineItem) -> Option<(String, String)> {
         ],
     )
     .to_string();
-    if id.starts_with("timeline.notice.profile") {
+    if crate::i18n::starts_with_sender(&id) {
         let rest = sentence
             .strip_prefix(&sender)
             .map(str::to_owned)

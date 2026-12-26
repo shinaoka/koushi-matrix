@@ -55,7 +55,7 @@ async fn profile_changes_project_localizable_notices() {
             .await
             .unwrap();
         assert!(matches!(content, TimelineItemContent::ProfileChange(_)));
-        let projection = message_projection_from_timeline_content(&content);
+        let projection = message_projection_from_timeline_content(&content, None);
         let notice = projection
             .notice_i18n
             .expect("profile changes must use the message catalog");

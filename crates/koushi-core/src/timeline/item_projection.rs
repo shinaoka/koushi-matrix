@@ -8,12 +8,12 @@ use koushi_sdk::MatrixUserProfile;
 use koushi_search::{AttachmentDocument, SensitiveString};
 use koushi_state::UserProfile;
 use koushi_state::{
-    AppAction, AttachmentKind, AvatarImage, AvatarThumbnailState, ComposerDocument,
+    AppAction, AttachmentKind, AvatarImage, AvatarThumbnailState, CatalogLocale, ComposerDocument,
     ComposerFormattingOptions, ComposerInline, LiveEventReceiptSummaryUpdate, LiveEventReceipts,
     LiveReadReceipt, MentionIntent, MentionTarget, PollKind, PollOptionSpec,
     ProfileResolutionInput, ReceiptScope, ReplyQuote, ReplyQuoteCodeBlock, ReplyQuoteFormattedBody,
-    ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState, TimelinePoll, project_poll_from_votes,
-    resolve_people_label,
+    ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState, TimelineNoticeValues, TimelinePoll,
+    project_poll_from_votes, resolve_people_label, timeline_notice_text,
 };
 
 use matrix_sdk::attachment::{
@@ -2460,7 +2460,10 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
             let timestamp_ms = Some(event_item.timestamp().0.into());
 
             let content = event_item.content();
-            let message_projection = Some(message_projection_from_timeline_content(content));
+            let message_projection = Some(message_projection_from_timeline_content(
+                content,
+                sender_label.as_deref().or(sender.as_deref()),
+            ));
             let body = message_projection
                 .as_ref()
                 .and_then(|projection| projection.body.clone());
@@ -3195,13 +3198,17 @@ fn membership_notice_category(change: Option<MembershipChange>) -> Option<Timeli
     }
 }
 
-fn message_projection_from_timeline_content(content: &TimelineItemContent) -> MessageProjection {
+fn message_projection_from_timeline_content(
+    content: &TimelineItemContent,
+    sender_label: Option<&str>,
+) -> MessageProjection {
     if let Some(message) = content.as_message() {
         return message_projection_from_msgtype(message.msgtype(), message.body());
     }
 
     match content {
         TimelineItemContent::MembershipChange(change) => membership_change_projection(
+            sender_label,
             &change
                 .display_name()
                 .unwrap_or_else(|| change.user_id().to_string()),
@@ -3581,31 +3588,60 @@ fn room_name_notice_projection(
 }
 
 fn membership_change_projection(
+    actor_name: Option<&str>,
     display_name: &str,
     change: Option<MembershipChange>,
 ) -> MessageProjection {
-    let action = match change {
+    let (key, names_target) = match change {
         Some(MembershipChange::Joined) | Some(MembershipChange::InvitationAccepted) => {
-            "joined the room"
+            (TimelineNoticeI18nKey::MemberJoined, false)
         }
-        Some(MembershipChange::Left) => "left the room",
-        Some(MembershipChange::Banned) => "was banned",
-        Some(MembershipChange::Unbanned) => "was unbanned",
-        Some(MembershipChange::Kicked) => "was kicked",
-        Some(MembershipChange::Invited) => "was invited",
-        Some(MembershipChange::InvitationRejected) => "rejected the invite",
-        Some(MembershipChange::InvitationRevoked) => "had their invite revoked",
-        Some(MembershipChange::Knocked) => "knocked",
-        Some(MembershipChange::KnockAccepted) => "had their knock accepted",
-        Some(MembershipChange::KnockRetracted) => "retracted their knock",
-        Some(MembershipChange::KnockDenied) => "had their knock denied",
-        Some(MembershipChange::KickedAndBanned) => "was kicked and banned",
-        Some(MembershipChange::None) => "had a membership update",
+        Some(MembershipChange::Left) => (TimelineNoticeI18nKey::MemberLeft, false),
+        Some(MembershipChange::InvitationRejected) => {
+            (TimelineNoticeI18nKey::MemberInvitationRejected, false)
+        }
+        Some(MembershipChange::Knocked) => (TimelineNoticeI18nKey::MemberKnocked, false),
+        Some(MembershipChange::KnockRetracted) => {
+            (TimelineNoticeI18nKey::MemberKnockRetracted, false)
+        }
+        Some(MembershipChange::None) => (TimelineNoticeI18nKey::MemberUpdated, false),
         Some(MembershipChange::Error) | Some(MembershipChange::NotImplemented) | None => {
-            "had a membership change"
+            (TimelineNoticeI18nKey::MemberChanged, false)
         }
+        Some(MembershipChange::Invited) => (TimelineNoticeI18nKey::MemberInvited, true),
+        Some(MembershipChange::InvitationRevoked) => {
+            (TimelineNoticeI18nKey::MemberInvitationRevoked, true)
+        }
+        Some(MembershipChange::KnockAccepted) => {
+            (TimelineNoticeI18nKey::MemberKnockAccepted, true)
+        }
+        Some(MembershipChange::KnockDenied) => (TimelineNoticeI18nKey::MemberKnockDenied, true),
+        Some(MembershipChange::Kicked) => (TimelineNoticeI18nKey::MemberKicked, true),
+        Some(MembershipChange::KickedAndBanned) => {
+            (TimelineNoticeI18nKey::MemberKickedAndBanned, true)
+        }
+        Some(MembershipChange::Banned) => (TimelineNoticeI18nKey::MemberBanned, true),
+        Some(MembershipChange::Unbanned) => (TimelineNoticeI18nKey::MemberUnbanned, true),
     };
-    non_user_content_projection(&format!("{display_name} {action}"))
+    let body = timeline_notice_text(
+        CatalogLocale::En,
+        key,
+        TimelineNoticeValues {
+            sender: actor_name.unwrap_or(display_name),
+            value: display_name,
+            old_name: "",
+            new_name: "",
+        },
+    );
+    let mut projection = non_user_content_projection(&body);
+    projection.notice_i18n = Some(TimelineNoticeI18n {
+        key,
+        value: names_target.then(|| display_name.to_owned()),
+        old_name: None,
+        new_name: None,
+        replacement_room_id: None,
+    });
+    projection
 }
 
 fn profile_change_projection(

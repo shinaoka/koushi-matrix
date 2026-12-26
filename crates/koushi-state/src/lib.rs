@@ -19,6 +19,7 @@ mod space_leave;
 mod space_order;
 mod state;
 mod submission;
+mod timeline_notice;
 mod typography_profile;
 
 pub use action::{
@@ -69,6 +70,10 @@ pub use sidebar::{
 pub use space_order::{
     SPACE_ORDER_MAX_LEN, SpaceOrderEcho, SpaceOrderWrite, compare_space_order,
     plan_space_order_writes, sort_spaces_by_order,
+};
+pub use timeline_notice::{
+    TimelineNoticeI18nKey, TimelineNoticeValues, timeline_notice_template,
+    timeline_notice_template_by_id, timeline_notice_text,
 };
 pub use state::{
     AccountDisplaySettings, AccountManagementCapabilities, AccountManagementOperation,

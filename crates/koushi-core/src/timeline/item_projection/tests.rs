@@ -574,11 +574,18 @@ fn message_projection_carries_msgtype_and_plain_spoiler_spans() {
 
 #[test]
 fn membership_change_projection_is_a_supported_notice() {
-    let projection =
-        membership_change_projection("Alice", Some(MembershipChange::InvitationAccepted));
+    let projection = membership_change_projection(
+        None,
+        "Alice",
+        Some(MembershipChange::InvitationAccepted),
+    );
 
     assert_eq!(projection.message_kind, TimelineMessageKind::Notice);
     assert_eq!(projection.body.as_deref(), Some("Alice joined the room"));
+    assert_eq!(
+        projection.notice_i18n.as_ref().map(|notice| notice.key),
+        Some(TimelineNoticeI18nKey::MemberJoined)
+    );
     assert!(!projection.body_is_user_content);
     assert!(
         !projection
@@ -2196,7 +2203,7 @@ fn malformed_encryption_is_not_a_success_notice() {
         state_key: String::new(),
         error: std::sync::Arc::new(serde_json::from_str::<serde_json::Value>("{").unwrap_err()),
     };
-    let projection = super::message_projection_from_timeline_content(&content);
+    let projection = super::message_projection_from_timeline_content(&content, None);
     assert_ne!(projection.body.as_deref(), Some("enabled room encryption"));
     assert!(projection.notice_i18n.is_some());
 }
