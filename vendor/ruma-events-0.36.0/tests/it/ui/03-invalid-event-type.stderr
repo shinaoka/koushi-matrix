@@ -1,0 +1,30 @@
+error: missing `type` attribute, add `#[ruma_event(type = "m.event_type", kind = Kind)]` below the event content derive
+ --> tests/it/ui/03-invalid-event-type.rs:6:48
+  |
+6 | #[derive(Clone, Debug, Deserialize, Serialize, EventContent)]
+  |                                                ^^^^^^^^^^^^
+  |
+  = note: this error originates in the derive macro `EventContent` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: unsupported `ruma_event` attribute
+  --> tests/it/ui/03-invalid-event-type.rs:13:14
+   |
+13 | #[ruma_event(event = "m.macro.test", kind = State)]
+   |              ^^^^^
+
+error: cannot find attribute `not_ruma_event` in this scope
+ --> tests/it/ui/03-invalid-event-type.rs:7:3
+  |
+7 | #[not_ruma_event(type = "m.macro.test", kind = State)]
+  |   ^^^^^^^^^^^^^^
+  |
+help: a derive helper attribute with a similar name exists
+  |
+7 - #[not_ruma_event(type = "m.macro.test", kind = State)]
+7 + #[ruma_event(type = "m.macro.test", kind = State)]
+  |
+help: the derive macros `Event` and `EventContent` accept the similarly named `ruma_event` attribute
+  |
+7 - #[not_ruma_event(type = "m.macro.test", kind = State)]
+7 + #[ruma_event(type = "m.macro.test", kind = State)]
+  |

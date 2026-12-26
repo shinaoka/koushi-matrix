@@ -36,7 +36,7 @@ default-members = [
     "apps/desktop/src-tauri",
 ]
 resolver = "2"
-exclude = ["vendor/matrix-rust-sdk"]
+exclude = ["vendor/matrix-rust-sdk", "vendor/ruma-common-0.21.0", "vendor/ruma-events-0.36.0"]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
@@ -56,6 +56,12 @@ matrix-sdk-test = { path = "vendor/matrix-rust-sdk/testing/matrix-sdk-test" }
 matrix-sdk-ui = { path = "vendor/matrix-rust-sdk/crates/matrix-sdk-ui", default-features = false }
 image = { version = "0.25.9", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 heif-oxide = "0.1.0"
+
+# Temporary backport of two upstream fixes (ruma/ruma#2701 and part of
+# ruma/ruma#2702). Remove when a release with both changes exists.
+[patch.crates-io]
+ruma-common = { path = "vendor/ruma-common-0.21.0" }
+ruma-events = { path = "vendor/ruma-events-0.36.0" }
 
 # Local development (build, `cargo test`, `tauri dev`) keeps line tables so a
 # backtrace still names the file and line without retaining full DWARF for every

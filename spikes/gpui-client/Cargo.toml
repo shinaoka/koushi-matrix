@@ -10,6 +10,12 @@ edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
 
+# Temporary backport of two upstream fixes (ruma/ruma#2701 and part of
+# ruma/ruma#2702). Remove when a release with both changes exists.
+[patch.crates-io]
+ruma-common = { path = "../../vendor/ruma-common-0.21.0" }
+ruma-events = { path = "../../vendor/ruma-events-0.36.0" }
+
 [profile.dev]
 debug = 0
 
