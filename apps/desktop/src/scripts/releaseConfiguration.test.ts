@@ -495,6 +495,133 @@ describe("desktop release scripts", () => {
     expect(workflow).toMatch(
       /publish-release:[\s\S]*needs:\s*\[prepare, build-macos, build-windows, build-linux\]/
     );
+
+    // A stable maintenance release is an explicit dispatch on stable/v0.42,
+    // never a push; experimental stays pre-release-only.
+    expect(workflow).toContain("push:\n    branches: [main]");
+    expect(workflow).toContain(
+      "inputs.release_branch == 'experimental' &&\n" +
+        "       github.ref == 'refs/heads/experimental')"
+    );
+    expect(workflow).toContain(
+      "inputs.release_branch == 'stable/v0.42' &&\n" +
+        "       github.ref == 'refs/heads/stable/v0.42')"
+    );
+    expect(workflow).toMatch(
+      /Refuse an ordinary release from an unsupported branch\n[\s\S]*?github\.ref != 'refs\/heads\/stable\/v0\.42'/
+    );
+  });
+
+  test("desktop release dispatch only runs prepare for the matching branch", () => {
+    const workflow = readFileSync(
+      new URL("../../../../.github/workflows/release-desktop.yml", import.meta.url),
+      "utf8"
+    );
+
+    function blockScalar(block: string, header: string): string {
+      const lines = block.split("\n");
+      const start = lines.findIndex((line) => line.trim() === header);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const indent = lines[start].match(/^\s*/)?.[0].length ?? 0;
+      let end = start + 1;
+      while (end < lines.length) {
+        const line = lines[end];
+        const lineIndent = line.match(/^\s*/)?.[0].length ?? 0;
+        if (line.trim() !== "" && lineIndent <= indent) break;
+        end += 1;
+      }
+      return lines.slice(start + 1, end).join("\n");
+    }
+
+    function foldedScalar(block: string, header: string): string {
+      return blockScalar(block, header)
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join(" ");
+    }
+
+    function dedent(text: string): string {
+      const lines = text.split("\n");
+      const nonEmpty = lines.filter((line) => line.trim() !== "");
+      const indent = Math.min(
+        ...nonEmpty.map((line) => line.match(/^\s*/)?.[0].length ?? 0)
+      );
+      return lines.map((line) => line.slice(indent)).join("\n");
+    }
+
+    function evaluate(
+      expression: string,
+      github: { ref: string; event_name: string },
+      inputs: { release_branch: string },
+      steps: { version: { outputs: { proceed: string } } }
+    ): boolean {
+      return Boolean(
+        new Function("github", "inputs", "steps", `return (${expression});`)(
+          github,
+          inputs,
+          steps
+        )
+      );
+    }
+
+    const prepareBlock = workflow.slice(
+      workflow.indexOf("  prepare:\n"),
+      workflow.indexOf("\n  build-macos:")
+    );
+    const prepareIf = foldedScalar(prepareBlock, "if: >-");
+    const steps = { version: { outputs: { proceed: "true" } } };
+    const prepareRuns = (ref: string, eventName: string, releaseBranch: string) =>
+      evaluate(
+        prepareIf,
+        { ref, event_name: eventName },
+        { release_branch: releaseBranch },
+        steps
+      );
+
+    expect(prepareRuns("refs/heads/main", "push", "")).toBe(true);
+    expect(prepareRuns("refs/heads/main", "workflow_dispatch", "")).toBe(true);
+    expect(prepareRuns("refs/heads/main", "workflow_dispatch", "main")).toBe(true);
+    expect(prepareRuns("refs/heads/main", "workflow_dispatch", "stable/v0.42")).toBe(false);
+    expect(prepareRuns("refs/heads/main", "workflow_dispatch", "experimental")).toBe(false);
+    expect(prepareRuns("refs/heads/stable/v0.42", "workflow_dispatch", "stable/v0.42")).toBe(true);
+    expect(prepareRuns("refs/heads/stable/v0.42", "workflow_dispatch", "")).toBe(false);
+    expect(prepareRuns("refs/heads/experimental", "workflow_dispatch", "experimental")).toBe(true);
+    expect(prepareRuns("refs/heads/experimental", "workflow_dispatch", "")).toBe(false);
+
+    const refusalStart = workflow.indexOf(
+      "      - name: Refuse an ordinary release from an unsupported branch\n"
+    );
+    expect(refusalStart).toBeGreaterThanOrEqual(0);
+    const nextStep = workflow.indexOf("\n      - name: ", refusalStart + 1);
+    const refusalBlock = workflow.slice(
+      refusalStart,
+      nextStep === -1 ? undefined : nextStep
+    );
+    const refusalIf = foldedScalar(refusalBlock, "if: >-");
+    const refusalRuns = (ref: string) =>
+      evaluate(
+        refusalIf,
+        { ref, event_name: "workflow_dispatch" },
+        { release_branch: "" },
+        steps
+      );
+    expect(refusalRuns("refs/heads/main")).toBe(false);
+    expect(refusalRuns("refs/heads/stable/v0.42")).toBe(false);
+    expect(refusalRuns("refs/heads/feature/other")).toBe(true);
+
+    const refusalScript = dedent(blockScalar(refusalBlock, "run: |"));
+    const runRefusal = (prerelease: string) =>
+      spawnSync("bash", ["-c", refusalScript], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_REF: "refs/heads/feature/other",
+          PRERELEASE: prerelease,
+        },
+      });
+    expect(runRefusal("false").status).toBe(1);
+    expect(runRefusal("true").status).toBe(0);
   });
 
   test("npm audits gate the runtime graph and only record the full graph (#1965)", () => {
