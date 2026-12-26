@@ -15,7 +15,7 @@ import { test } from "node:test";
 const script = resolve(dirname(fileURLToPath(import.meta.url)), "desktop-release-draft.mjs");
 const assets = ["release-assets/a.dmg", "release-assets/latest.json"];
 
-function runWithFakeGh(apiOutput, { forbidLinux = false, apiStatus = 0 } = {}) {
+function runWithFakeGh(apiOutput, { forbidLinux = false, forbidWindows = false, apiStatus = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "koushi-release-draft-"));
   const log = join(root, "gh.log");
   const gh = join(root, "gh");
@@ -47,6 +47,7 @@ exit 0
       "release-notes.md",
       "--prerelease",
       ...(forbidLinux ? ["--forbid-linux-assets"] : []),
+      ...(forbidWindows ? ["--forbid-windows-assets"] : []),
       ...assets.flatMap((asset) => ["--asset", asset])
     ],
     { encoding: "utf8", env: { ...process.env, PATH: `${root}:${process.env.PATH}` } }
@@ -102,6 +103,16 @@ test("a Mac-only run refuses to resume a draft that contains Linux assets", () =
   assert.equal(linuxRun.result.status, 0, linuxRun.result.stderr);
   assert.equal(linuxRun.calls.length, 2);
   assert.match(linuxRun.calls[1], /^release upload /);
+});
+
+test("a Mac-only run refuses to resume a draft that contains Windows assets", () => {
+  const draft = JSON.stringify({
+    draft: true, targetCommitish: "abc123", assets: ["Koushi-windows-x64-client.exe"]
+  });
+  const { result, calls } = runWithFakeGh(draft, { forbidWindows: true });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /already has Windows files/);
+  assert.equal(calls.length, 1);
 });
 
 test("a failed lookup stops the Mac-only run before any release mutation", () => {

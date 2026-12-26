@@ -18,7 +18,7 @@ for (let index = 2; index < process.argv.length; index += 2) {
     if (entry[name]) fail(`duplicate ${name}`);
     entry[name] = value;
   } else {
-    if (!["--version", "--output"].includes(name) || values.has(name)) fail(`invalid argument ${name}`);
+    if (!["--version", "--output", "--existing"].includes(name) || values.has(name)) fail(`invalid argument ${name}`);
     values.set(name, value);
   }
 }
@@ -30,10 +30,11 @@ if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
   fail(`invalid SemVer: ${version}`);
 }
 if (!entries.length) fail("missing --target");
+const allowedTargets = ["darwin-aarch64", "windows-x86_64", "linux-x86_64"];
 const platforms = {};
 for (const entry of entries) {
   const target = entry.target;
-  if (!["darwin-aarch64", "windows-x86_64", "linux-x86_64"].includes(target) || Object.hasOwn(platforms, target)) {
+  if (!allowedTargets.includes(target) || Object.hasOwn(platforms, target)) {
     fail(`invalid or duplicate target: ${target}`);
   }
   const url = entry["--url"];
@@ -42,6 +43,40 @@ for (const entry of entries) {
   const signature = readFileSync(entry["--signature-file"], "utf8").trim();
   if (!signature) fail("signature must not be empty");
   platforms[target] = { signature, url };
+}
+
+if (values.has("--existing")) {
+  let existing;
+  try {
+    existing = JSON.parse(readFileSync(values.get("--existing"), "utf8"));
+  } catch (error) {
+    fail(`cannot read existing feed: ${error.message}`);
+  }
+  const existingPlatforms = existing?.platforms;
+  if (!existing || typeof existing.version !== "string" || !existingPlatforms || typeof existingPlatforms !== "object") {
+    fail("existing feed has no version or platforms");
+  }
+  const preserved = Object.keys(existingPlatforms).filter((target) => !Object.hasOwn(platforms, target));
+  if (existing.version !== version) {
+    if (preserved.length) {
+      fail(
+        `existing feed ${existing.version} has ${preserved.join(", ")} but this run builds only ` +
+          `${Object.keys(platforms).join(", ")}; refusing to drop entries or mix versions`
+      );
+    }
+  } else {
+    for (const target of preserved) {
+      const entry = existingPlatforms[target];
+      if (!allowedTargets.includes(target)) fail(`invalid target in existing feed: ${target}`);
+      if (!entry || typeof entry.url !== "string" || !entry.url.startsWith("https://")) {
+        fail(`invalid URL for ${target} in existing feed`);
+      }
+      if (typeof entry.signature !== "string" || !entry.signature.trim()) {
+        fail(`missing signature for ${target} in existing feed`);
+      }
+      platforms[target] = { signature: entry.signature, url: entry.url };
+    }
+  }
 }
 
 writeFileSync(
