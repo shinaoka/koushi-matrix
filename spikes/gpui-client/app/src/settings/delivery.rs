@@ -29,8 +29,8 @@ use koushi_gpui_bridge::{
         NotificationDeliveryOutcomeState, NotificationDeliveryPartnerLabel,
         NotificationDeliveryPresetState, NotificationDeliverySettings,
         NotificationDeliverySinkState, NotificationDeliveryTarget, NotificationDeliveryTargets,
-        NotificationDeliveryTiming, NotificationSinkConfig, NotificationSinkSettings,
-        SettingsPatch, SmtpTls,
+        NotificationDeliveryTiming, NotificationSinkConfig, NotificationSinkSettings, RoomSummary,
+        SettingsPatch, SmtpTls, SpaceSummary, normalize_cjk_search_text,
     },
 };
 
@@ -482,6 +482,38 @@ enum Saving {
     Failed,
 }
 
+fn watch_candidates_for(
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+    watched: &[NotificationDeliveryTarget],
+    filter: &str,
+) -> Vec<(NotificationDeliveryTarget, String)> {
+    let filter = normalize_cjk_search_text(filter);
+    let rooms = rooms.iter().map(|room| {
+        (
+            NotificationDeliveryTarget::Room {
+                room_id: room.room_id.clone(),
+            },
+            room.display_label.clone(),
+        )
+    });
+    let spaces = spaces.iter().map(|space| {
+        (
+            NotificationDeliveryTarget::Space {
+                space_id: space.space_id.clone(),
+            },
+            space.display_name.clone(),
+        )
+    });
+    spaces
+        .chain(rooms)
+        .filter(|(target, label)| {
+            !watched.contains(target) && normalize_cjk_search_text(label).contains(&filter)
+        })
+        .take(8)
+        .collect()
+}
+
 pub struct SinkEditor {
     store: Entity<Store>,
     draft: NotificationSinkSettings,
@@ -844,32 +876,13 @@ impl SinkEditor {
 
     /// Rooms and spaces matching the filter that are not watched yet.
     fn watch_candidates(&self, cx: &App) -> Vec<(NotificationDeliveryTarget, String)> {
-        let filter = self.watch_filter.read(cx).value().to_lowercase();
         let state = self.store.read(cx).state();
-        let watched = &self.draft.targets.watched;
-        let rooms = state.rooms.iter().map(|r| {
-            (
-                NotificationDeliveryTarget::Room {
-                    room_id: r.room_id.clone(),
-                },
-                r.display_label.clone(),
-            )
-        });
-        let spaces = state.spaces.iter().map(|s| {
-            (
-                NotificationDeliveryTarget::Space {
-                    space_id: s.space_id.clone(),
-                },
-                s.display_name.clone(),
-            )
-        });
-        spaces
-            .chain(rooms)
-            .filter(|(target, label)| {
-                !watched.contains(target) && label.to_lowercase().contains(&filter)
-            })
-            .take(8)
-            .collect()
+        watch_candidates_for(
+            &state.rooms,
+            &state.spaces,
+            &self.draft.targets.watched,
+            self.watch_filter.read(cx).value(),
+        )
     }
 
     fn change(
@@ -1873,6 +1886,53 @@ mod tests {
         assert_eq!(minutes(90), "1.5");
         assert_eq!(minutes(100), "1.7");
         assert_eq!(minutes(0), "0");
+    }
+
+    #[test]
+    fn watched_rooms_and_spaces_match_either_width() {
+        let room = |id: &str, label: &str| -> RoomSummary {
+            serde_json::from_value(serde_json::json!({
+                "room_id": id,
+                "display_name": label,
+                "display_label": label,
+                "is_dm": false,
+                "unread_count": 0,
+                "notification_count": 0,
+                "highlight_count": 0,
+                "parent_space_ids": [],
+            }))
+            .unwrap()
+        };
+        let space = |id: &str, name: &str| -> SpaceSummary {
+            serde_json::from_value(serde_json::json!({
+                "space_id": id,
+                "display_name": name,
+                "child_room_ids": [],
+            }))
+            .unwrap()
+        };
+        let rooms = [
+            room("!full:example.invalid", "ＡＢＣ研究室"),
+            room("!half:example.invalid", "ABC研究室"),
+        ];
+        let spaces = [
+            space("!sfull:example.invalid", "ＡＢＣスペース"),
+            space("!shalf:example.invalid", "ABCスペース"),
+        ];
+        let labels = |query: &str| -> Vec<String> {
+            watch_candidates_for(&rooms, &spaces, &[], query)
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect()
+        };
+        assert_eq!(
+            labels("abc"),
+            ["ＡＢＣスペース", "ABCスペース", "ＡＢＣ研究室", "ABC研究室"]
+        );
+        assert_eq!(
+            labels("ａｂｃ"),
+            ["ＡＢＣスペース", "ABCスペース", "ＡＢＣ研究室", "ABC研究室"]
+        );
     }
 
     #[test]

@@ -24,7 +24,8 @@ use koushi_gpui_bridge::{
     },
     state::{
         ImagePack, ImagePackScope, ImagePackUsage, ImagePacksFailureKind, ImagePacksLoadState,
-        ImagePacksOperationState, normalize_shortcode, validate_mxc_uri,
+        ImagePacksOperationState, RoomSummary, normalize_cjk_search_text, normalize_shortcode,
+        validate_mxc_uri,
     },
 };
 
@@ -55,6 +56,18 @@ impl SelectItem for ScopeChoice {
     fn value(&self) -> &Self::Value {
         &self.0
     }
+}
+
+fn room_choices(rooms: &[RoomSummary], filter: &str) -> Vec<(String, String)> {
+    let filter = normalize_cjk_search_text(filter);
+    rooms
+        .iter()
+        .filter(|room| {
+            !filter.is_empty() && normalize_cjk_search_text(&room.display_label).contains(&filter)
+        })
+        .take(6)
+        .map(|room| (room.room_id.clone(), room.display_label.clone()))
+        .collect()
 }
 
 pub struct ImagePacksSection {
@@ -402,17 +415,10 @@ impl ImagePacksSection {
     }
 
     fn room_picker(&self, cx: &mut Context<Self>) -> Div {
-        let filter = self.room_filter.read(cx).value().to_lowercase();
-        let rooms: Vec<(String, String)> = self
-            .store
-            .read(cx)
-            .state()
-            .rooms
-            .iter()
-            .filter(|r| !filter.is_empty() && r.display_label.to_lowercase().contains(&filter))
-            .take(6)
-            .map(|r| (r.room_id.clone(), r.display_label.clone()))
-            .collect();
+        let rooms = room_choices(
+            &self.store.read(cx).state().rooms,
+            self.room_filter.read(cx).value(),
+        );
         let chosen = self.room.as_ref().and_then(|id| {
             self.store
                 .read(cx)
@@ -845,5 +851,45 @@ impl Render for ImagePacksSection {
                         ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn room_pack_room_picker_matches_either_width() {
+        let room = |id: &str, label: &str| -> RoomSummary {
+            serde_json::from_value(serde_json::json!({
+                "room_id": id,
+                "display_name": label,
+                "display_label": label,
+                "is_dm": false,
+                "unread_count": 0,
+                "notification_count": 0,
+                "highlight_count": 0,
+                "parent_space_ids": [],
+            }))
+            .unwrap()
+        };
+        let rooms = [
+            room("!full:example.invalid", "ＡＢＣ研究室"),
+            room("!half:example.invalid", "ABC研究室"),
+        ];
+        let ids = |query: &str| -> Vec<String> {
+            room_choices(&rooms, query)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        assert_eq!(
+            ids("abc"),
+            ["!full:example.invalid", "!half:example.invalid"]
+        );
+        assert_eq!(
+            ids("ａｂｃ"),
+            ["!full:example.invalid", "!half:example.invalid"]
+        );
     }
 }

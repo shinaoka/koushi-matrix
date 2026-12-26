@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
-    state::{AppState, DirectoryQueryState, RoomJoinRule, SpaceMembersState},
+    state::{AppState, DirectoryQueryState, RoomJoinRule, SpaceMemberEntry, SpaceMembersState},
 };
 use koushi_gpui_client::{
     explore::{Explore, Target, parse_target},
@@ -227,6 +227,31 @@ fn addresses_and_links_name_what_to_preview() {
 fn a_report_needs_a_reason() {
     assert!(!can_report("   "));
     assert!(can_report(" spam "));
+}
+
+#[test]
+fn search_space_members_matches_either_width() {
+    let member = |user_id: &str, label: &str| -> SpaceMemberEntry {
+        serde_json::from_value(serde_json::json!({
+            "user_id": user_id,
+            "display_name": null,
+            "display_label": label,
+            "original_display_label": label,
+            "avatar_url": null,
+            "power_level": 0,
+            "role": "user",
+            "membership": "space_joined",
+            "child_room_ids": [],
+            "invite_pending": false,
+            "role_options": [],
+        }))
+        .unwrap()
+    };
+    let full = [member("@full:example.invalid", "ＡＢＣ ナカムラ")];
+    let half = [member("@half:example.invalid", "ABC ナカムラ")];
+    assert_eq!(matching(&full, "abc").len(), 1);
+    assert_eq!(matching(&half, "ａｂｃ").len(), 1);
+    assert_eq!(matching(&full, "ﾅｶﾑﾗ").len(), 1);
 }
 
 #[test]

@@ -12,7 +12,7 @@ use gpui_kit::{
     },
     *,
 };
-use koushi_gpui_bridge::state::{LocaleSettings, SettingsPatch};
+use koushi_gpui_bridge::state::{LocaleSettings, SettingsPatch, normalize_cjk_search_text};
 
 use super::ui;
 use crate::{
@@ -45,10 +45,10 @@ impl SelectItem for Choice {
     }
 
     fn matches(&self, query: &str) -> bool {
-        let query = query.trim().to_lowercase();
+        let query = normalize_cjk_search_text(query.trim());
         [self.0.name, self.0.english, self.0.tag]
             .iter()
-            .any(|text| text.to_lowercase().contains(&query))
+            .any(|text| normalize_cjk_search_text(text).contains(&query))
     }
 }
 
@@ -150,5 +150,19 @@ mod tests {
         assert_eq!(found(" KO"), ["ko"]);
         assert_eq!(found("chinese").len(), 2);
         assert_eq!(found("").len(), LANGUAGES.len());
+    }
+
+    #[core::prelude::v1::test]
+    fn language_list_matches_full_width_query() {
+        let found = |query: &str| -> Vec<&str> {
+            choices()
+                .into_iter()
+                .filter(|choice| choice.matches(query))
+                .map(|choice| choice.0.tag)
+                .collect()
+        };
+        assert_eq!(found("ｊａｐａｎｅｓｅ"), ["ja"]);
+        assert_eq!(found("Japanese"), ["ja"]);
+        assert_eq!(found("ｊａｐａｎ"), ["ja"]);
     }
 }

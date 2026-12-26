@@ -31,7 +31,7 @@ use koushi_gpui_bridge::{
         ComposerSettings, ImagePackScope, ImagePacksLoadState, SettingsPatch, SettingsPatchScope,
     },
 };
-use koushi_state::{AvatarThumbnailState, resolve_image_packs_view};
+use koushi_state::{AvatarThumbnailState, normalize_cjk_search_text, resolve_image_packs_view};
 
 use crate::{i18n::t, store::Store};
 
@@ -257,7 +257,10 @@ fn push_recent(recent: &[String], emoji: &str) -> Vec<String> {
 }
 
 fn matches(query: &str, haystacks: &[&str]) -> bool {
-    haystacks.iter().any(|h| h.to_lowercase().contains(query))
+    let query = normalize_cjk_search_text(query);
+    haystacks
+        .iter()
+        .any(|h| normalize_cjk_search_text(h).contains(&query))
 }
 
 fn unicode_cell(emoji: &emojis::Emoji) -> Cell {
@@ -268,7 +271,7 @@ fn unicode_cell(emoji: &emojis::Emoji) -> Cell {
     }
 }
 
-/// The emojis whose name or shortcode contains `query` (lower case).
+/// The emojis whose name or shortcode contains `query`.
 fn search_unicode(query: &str) -> Vec<Cell> {
     CATALOG
         .iter()
@@ -327,7 +330,7 @@ impl EmojiPickerState {
         let input = crate::ui::text_input("composer.emojiSearch", window, cx);
         let input_sub = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
             if matches!(event, InputEvent::Change) {
-                this.query = input.read(cx).value().trim().to_lowercase();
+                this.query = normalize_cjk_search_text(input.read(cx).value().trim());
                 this.selected = 0;
                 let (_, columns) = this.grid_size(window, cx);
                 this.rebuild(columns, cx);
@@ -872,6 +875,15 @@ mod tests {
         assert!(search_unicode("thumbs").iter().any(|c| c.glyph == "👍"));
         assert!(search_unicode("tada").iter().any(|c| c.glyph == "🎉"));
         assert!(search_unicode("zzzzzz").is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn emoji_search_matches_full_width_smile_and_reverse() {
+        let smile = search_unicode("smile");
+        assert!(!smile.is_empty());
+        assert_eq!(search_unicode("ｓｍｉｌｅ"), smile);
+        assert!(matches("smile", &["ＳＭＩＬＥ"]));
+        assert!(matches("ｓｍｉｌｅ", &["smile"]));
     }
 
     #[core::prelude::v1::test]

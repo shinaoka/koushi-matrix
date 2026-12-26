@@ -18,7 +18,9 @@ use koushi_gpui_bridge::{
         AccountCommand, CoreCommand, RoomCommand, SavedMessagesRequest, TimelineCommand,
         TimelineEvent, TimelineItem, TimelineItemId, TimelineMessageSource,
     },
-    state::{AppState, SavedMessagesLoadState, SessionState},
+    state::{
+        AppState, RoomSummary, SavedMessagesLoadState, SessionState, normalize_cjk_search_text,
+    },
 };
 
 use super::Env;
@@ -257,22 +259,26 @@ impl ForwardDialog {
     }
 }
 
+fn forward_rooms(rooms: &[RoomSummary], filter: &str) -> Vec<(String, String)> {
+    let needle = normalize_cjk_search_text(filter.trim());
+    rooms
+        .iter()
+        .filter(|room| {
+            needle.is_empty() || normalize_cjk_search_text(&room.display_label).contains(&needle)
+        })
+        .map(|room| (room.room_id.clone(), room.display_label.clone()))
+        .collect()
+}
+
 impl Render for ForwardDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_pending) {
             self.filter.update(cx, |input, cx| input.focus(window, cx));
         }
-        let needle = self.filter.read(cx).value().trim().to_lowercase();
-        let rooms: Vec<(String, String)> = self
-            .env
-            .store
-            .read(cx)
-            .state()
-            .rooms
-            .iter()
-            .filter(|r| needle.is_empty() || r.display_label.to_lowercase().contains(&needle))
-            .map(|r| (r.room_id.clone(), r.display_label.clone()))
-            .collect();
+        let rooms = forward_rooms(
+            &self.env.store.read(cx).state().rooms,
+            self.filter.read(cx).value(),
+        );
         let theme = cx.theme().clone();
         v_flex()
             .w_full()
@@ -579,6 +585,41 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         serde_json::from_value(value).unwrap()
+    }
+
+    #[core::prelude::v1::test]
+    fn forward_matches_either_width() {
+        let room = |id: &str, label: &str| -> RoomSummary {
+            serde_json::from_value(serde_json::json!({
+                "room_id": id,
+                "display_name": label,
+                "display_label": label,
+                "is_dm": false,
+                "unread_count": 0,
+                "notification_count": 0,
+                "highlight_count": 0,
+                "parent_space_ids": [],
+            }))
+            .unwrap()
+        };
+        let rooms = [
+            room("!full:example.invalid", "ＡＢＣ研究室"),
+            room("!half:example.invalid", "ABC研究室"),
+        ];
+        let ids = |query: &str| -> Vec<String> {
+            forward_rooms(&rooms, query)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        assert_eq!(
+            ids("abc"),
+            ["!full:example.invalid", "!half:example.invalid"]
+        );
+        assert_eq!(
+            ids("ａｂｃ"),
+            ["!full:example.invalid", "!half:example.invalid"]
+        );
     }
 
     #[core::prelude::v1::test]
