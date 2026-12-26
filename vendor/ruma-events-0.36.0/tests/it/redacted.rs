@@ -1,0 +1,238 @@
+use assert_matches::assert_matches;
+use ruma_common::{
+    canonical_json::assert_to_canonical_json_eq, room_version_rules::RedactionRules,
+};
+use ruma_events::{
+    AnyMessageLikeEvent, AnyPossiblyRedactedStateEventContent, AnyStateEvent,
+    AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, AnyTimelineEvent,
+    EmptyStateKey, EventContentFromType, MessageLikeEvent, RedactContent, RedactedStateEvent,
+    RedactedSyncStateEvent, StateEvent, StateEventType, SyncMessageLikeEvent, SyncStateEvent,
+    room::{
+        create::{RedactedRoomCreateEventContent, RoomCreateEventContent},
+        message::{RedactedRoomMessageEventContent, RoomMessageEventContent},
+        name::RedactedRoomNameEventContent,
+        redaction::RoomRedactionEventContent,
+    },
+};
+use serde_json::{
+    Value as JsonValue, from_value as from_json_value, json,
+    value::to_raw_value as to_raw_json_value,
+};
+use strass::assert_let;
+
+fn unsigned() -> JsonValue {
+    json!({
+        "redacted_because": {
+            "type": "m.room.redaction",
+            "content": RoomRedactionEventContent::new_v1().with_reason("redacted because".into()),
+            "redacts": "$h29iv0s8:example.com",
+            "event_id": "$h29iv0s8:example.com",
+            "origin_server_ts": 1,
+            "sender": "@carl:example.com",
+        }
+    })
+}
+
+#[test]
+fn serialize_redacted_message_event_content() {
+    assert_to_canonical_json_eq!(RedactedRoomMessageEventContent::new(), json!({}));
+}
+
+#[test]
+fn deserialize_redacted_room_name() {
+    let json = json!({
+        "content": {},
+        "event_id": "$h29iv0s8:example.com",
+        "room_id": "!roomid:room.com",
+        "origin_server_ts": 1,
+        "sender": "@carl:example.com",
+        "state_key": "",
+        "unsigned": unsigned(),
+        "type": "m.room.name",
+    });
+
+    // Deserialize as timeline enum.
+    assert_let!(Ok(AnyTimelineEvent::State(state_event)) = from_json_value(json.clone()));
+    assert!(state_event.is_redacted());
+    assert_eq!(state_event.state_key(), "");
+    assert_eq!(state_event.room_id(), "!roomid:room.com");
+    assert_eq!(state_event.event_id(), "$h29iv0s8:example.com");
+    assert_eq!(state_event.sender(), "@carl:example.com");
+    assert_eq!(state_event.event_type(), StateEventType::RoomName);
+    assert_let!(
+        AnyStateEvent::RoomName(StateEvent::Redacted(RedactedStateEvent {
+            content: RedactedRoomNameEventContent { .. },
+            ..
+        })) = &state_event
+    );
+    assert_let!(AnyPossiblyRedactedStateEventContent::RoomName(content) = state_event.content());
+    assert_eq!(content.name.as_deref(), None);
+
+    // Deserialize as state enum.
+    assert_let!(Ok(AnyStateEvent::RoomName(state_event)) = from_json_value(json));
+    assert_matches!(state_event.state_key(), EmptyStateKey);
+    assert_eq!(state_event.room_id(), "!roomid:room.com");
+    assert_eq!(state_event.event_id(), "$h29iv0s8:example.com");
+    assert_eq!(state_event.sender(), "@carl:example.com");
+    assert_eq!(state_event.event_type(), StateEventType::RoomName);
+    assert_matches!(state_event.as_original(), None);
+}
+
+#[test]
+fn deserialize_redacted_sync_room_name() {
+    let json = json!({
+        "content": {},
+        "event_id": "$h29iv0s8:example.com",
+        "origin_server_ts": 1,
+        "sender": "@carl:example.com",
+        "state_key": "",
+        "unsigned": unsigned(),
+        "type": "m.room.name",
+    });
+
+    // Deserialize as timeline enum.
+    assert_let!(Ok(AnySyncTimelineEvent::State(state_event)) = from_json_value(json.clone()));
+    assert!(state_event.is_redacted());
+    assert_eq!(state_event.state_key(), "");
+    assert_eq!(state_event.event_id(), "$h29iv0s8:example.com");
+    assert_eq!(state_event.sender(), "@carl:example.com");
+    assert_eq!(state_event.event_type(), StateEventType::RoomName);
+    assert_let!(
+        AnySyncStateEvent::RoomName(SyncStateEvent::Redacted(RedactedSyncStateEvent {
+            content: RedactedRoomNameEventContent { .. },
+            ..
+        })) = &state_event
+    );
+    assert_let!(AnyPossiblyRedactedStateEventContent::RoomName(content) = state_event.content());
+    assert_eq!(content.name.as_deref(), None);
+
+    // Deserialize as state enum.
+    assert_let!(Ok(AnySyncStateEvent::RoomName(state_event)) = from_json_value(json));
+    assert_matches!(state_event.state_key(), EmptyStateKey);
+    assert_eq!(state_event.event_id(), "$h29iv0s8:example.com");
+    assert_eq!(state_event.sender(), "@carl:example.com");
+    assert_eq!(state_event.event_type(), StateEventType::RoomName);
+    assert_matches!(state_event.as_original(), None);
+}
+
+#[test]
+fn deserialize_redacted_message_like() {
+    let redacted = json!({
+        "content": {},
+        "event_id": "$h29iv0s8:example.com",
+        "room_id": "!roomid:room.com",
+        "origin_server_ts": 1,
+        "sender": "@carl:example.com",
+        "unsigned": unsigned(),
+        "type": "m.room.message",
+    });
+
+    assert_let!(
+        Ok(AnyTimelineEvent::MessageLike(event)) = from_json_value::<AnyTimelineEvent>(redacted)
+    );
+    assert!(event.is_redacted());
+
+    assert_let!(AnyMessageLikeEvent::RoomMessage(MessageLikeEvent::Redacted(redacted)) = event);
+    assert_eq!(redacted.event_id, "$h29iv0s8:example.com");
+    assert_eq!(redacted.room_id, "!roomid:room.com");
+}
+
+#[test]
+fn deserialize_redacted_sync_message_like() {
+    let redacted = json!({
+        "content": {},
+        "event_id": "$h29iv0s8:example.com",
+        "origin_server_ts": 1,
+        "sender": "@carl:example.com",
+        "unsigned": unsigned(),
+        "type": "m.room.message",
+    });
+
+    assert_let!(
+        Ok(AnySyncTimelineEvent::MessageLike(event)) =
+            from_json_value::<AnySyncTimelineEvent>(redacted)
+    );
+    assert!(event.is_redacted());
+
+    assert_let!(
+        AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Redacted(redacted)) = event
+    );
+    assert_eq!(redacted.event_id, "$h29iv0s8:example.com");
+}
+
+#[test]
+#[allow(deprecated)]
+fn deserialize_redacted_sync_state() {
+    let redacted = json!({
+        "content": {
+            "creator": "@carl:example.com",
+        },
+        "event_id": "$h29iv0s8:example.com",
+        "origin_server_ts": 1,
+        "sender": "@carl:example.com",
+        "state_key": "",
+        "unsigned": unsigned(),
+        "type": "m.room.create",
+    });
+
+    assert_let!(
+        Ok(AnySyncTimelineEvent::State(event)) = from_json_value::<AnySyncTimelineEvent>(redacted)
+    );
+    assert!(event.is_redacted());
+
+    assert_let!(AnySyncStateEvent::RoomCreate(SyncStateEvent::Redacted(redacted)) = event);
+    assert_eq!(redacted.event_id, "$h29iv0s8:example.com");
+    assert_eq!(redacted.content.creator.unwrap(), "@carl:example.com");
+}
+
+#[test]
+fn deserialize_redacted_custom_sync_state() {
+    let redacted = json!({
+        "content": {},
+        "event_id": "$h29iv0s8:example.com",
+        "origin_server_ts": 1,
+        "sender": "@carl:example.com",
+        "state_key": "hello there",
+        "unsigned": unsigned(),
+        "type": "m.made.up",
+    });
+
+    assert_let!(
+        Ok(AnySyncTimelineEvent::State(state_ev)) =
+            from_json_value::<AnySyncTimelineEvent>(redacted)
+    );
+    assert!(state_ev.is_redacted());
+    assert_eq!(state_ev.event_id(), "$h29iv0s8:example.com");
+}
+
+#[test]
+fn redact_message_content() {
+    let json = json!({
+        "body": "test",
+        "msgtype": "m.audio",
+        "url": "mxc://example.com/AuDi0",
+    });
+
+    let raw_json = to_raw_json_value(&json).unwrap();
+    let content = RoomMessageEventContent::from_parts("m.room.message", &raw_json).unwrap();
+
+    assert_matches!(content.redact(&RedactionRules::V6), RedactedRoomMessageEventContent { .. });
+}
+
+#[test]
+#[allow(deprecated)]
+fn redact_state_content() {
+    let json = json!({
+        "creator": "@carl:example.com",
+        "m.federate": true,
+        "room_version": "4",
+    });
+
+    let raw_json = to_raw_json_value(&json).unwrap();
+    let content = RoomCreateEventContent::from_parts("m.room.create", &raw_json).unwrap();
+
+    assert_let!(
+        RedactedRoomCreateEventContent { creator, .. } = content.redact(&RedactionRules::V6)
+    );
+    assert_eq!(creator.unwrap(), "@carl:example.com");
+}

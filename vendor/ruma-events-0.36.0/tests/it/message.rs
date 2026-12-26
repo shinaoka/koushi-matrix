@@ -1,0 +1,395 @@
+#![cfg(feature = "unstable-msc1767")]
+
+use assign::assign;
+use js_int::uint;
+use ruma_common::{
+    MilliSecondsSinceUnixEpoch, canonical_json::assert_to_canonical_json_eq, owned_event_id,
+    serde::CanBeEmpty,
+};
+#[cfg(feature = "unstable-msc3954")]
+use ruma_events::emote::EmoteEventContent;
+use ruma_events::{
+    AnyMessageLikeEvent, MessageLikeEvent,
+    message::{MessageEventContent, TextContentBlock, TextRepresentation},
+    relation::Reply,
+    room::message::Relation,
+};
+use serde_json::{from_value as from_json_value, json};
+use strass::assert_let;
+
+#[test]
+fn html_content_serialization() {
+    let message_event_content =
+        MessageEventContent::html("Hello, World!", "Hello, <em>World</em>!");
+
+    assert_to_canonical_json_eq!(
+        message_event_content,
+        json!({
+            "org.matrix.msc1767.text": [
+                { "mimetype": "text/html", "body": "Hello, <em>World</em>!" },
+                { "body": "Hello, World!" },
+            ],
+        })
+    );
+}
+
+#[test]
+fn plain_text_content_serialization() {
+    let message_event_content =
+        MessageEventContent::plain("> <@test:example.com> test\n\ntest reply");
+
+    assert_to_canonical_json_eq!(
+        message_event_content,
+        json!({
+            "org.matrix.msc1767.text": [
+                { "body": "> <@test:example.com> test\n\ntest reply" },
+            ],
+        })
+    );
+}
+
+#[test]
+fn unknown_mimetype_content_serialization() {
+    let message_event_content = MessageEventContent::from(TextContentBlock::from(vec![
+        TextRepresentation::plain("> <@test:example.com> test\n\ntest reply"),
+        TextRepresentation::new(
+            "application/json",
+            r#"{ "quote": "<@test:example.com> test", "reply": "test reply" }"#,
+        ),
+    ]));
+
+    assert_to_canonical_json_eq!(
+        message_event_content,
+        json!({
+            "org.matrix.msc1767.text": [
+                {
+                    "body": "> <@test:example.com> test\n\ntest reply",
+                },
+                {
+                    "body": r#"{ "quote": "<@test:example.com> test", "reply": "test reply" }"#,
+                    "mimetype": "application/json",
+                },
+            ],
+        })
+    );
+}
+
+#[test]
+#[cfg(feature = "markdown")]
+fn markdown_content_serialization() {
+    let formatted_message = MessageEventContent::markdown("Testing **bold** and _italic_!");
+
+    assert_to_canonical_json_eq!(
+        formatted_message,
+        json!({
+            "org.matrix.msc1767.text": [
+                {
+                    "mimetype": "text/html",
+                    "body": "Testing <strong>bold</strong> and <em>italic</em>!",
+                },
+                {
+                    "body": "Testing **bold** and _italic_!",
+                },
+            ],
+        })
+    );
+
+    let plain_message_simple = MessageEventContent::markdown("Testing a simple phrase…");
+
+    assert_to_canonical_json_eq!(
+        plain_message_simple,
+        json!({
+            "org.matrix.msc1767.text": [
+                { "body": "Testing a simple phrase…" },
+            ],
+        })
+    );
+
+    let plain_message_paragraphs =
+        MessageEventContent::markdown("Testing\n\nSeveral\n\nParagraphs.");
+
+    assert_to_canonical_json_eq!(
+        plain_message_paragraphs,
+        json!({
+            "org.matrix.msc1767.text": [
+                {
+                    "mimetype": "text/html",
+                    "body": "<p>Testing</p>\n<p>Several</p>\n<p>Paragraphs.</p>\n",
+                },
+                {
+                    "body": "Testing\n\nSeveral\n\nParagraphs.",
+                },
+            ],
+        })
+    );
+}
+
+#[test]
+fn reply_content_serialization() {
+    #[rustfmt::skip] // rustfmt wants to merge the next two lines
+    let message_event_content =
+        assign!(MessageEventContent::plain("> <@test:example.com> test\n\ntest reply"), {
+            relates_to: Some(Relation::Reply(Reply::with_event_id(
+                    owned_event_id!("$15827405538098VGFWH:example.com"),
+                ),
+            )),
+        });
+
+    assert_to_canonical_json_eq!(
+        message_event_content,
+        json!({
+            "org.matrix.msc1767.text": [
+                { "body": "> <@test:example.com> test\n\ntest reply" },
+            ],
+            "m.relates_to": {
+                "m.in_reply_to": {
+                    "event_id": "$15827405538098VGFWH:example.com",
+                },
+            },
+        }),
+    );
+}
+
+#[test]
+fn message_event_serialization() {
+    let content = MessageEventContent::plain("Hello, World!");
+    assert_to_canonical_json_eq!(
+        content,
+        json!({
+            "org.matrix.msc1767.text": [
+                { "body": "Hello, World!" },
+            ],
+        })
+    );
+}
+
+#[test]
+fn plain_text_content_deserialization() {
+    let json_data = json!({
+        "org.matrix.msc1767.text": [
+            { "body": "This is my body" },
+        ],
+    });
+
+    let content = from_json_value::<MessageEventContent>(json_data).unwrap();
+    assert_eq!(content.text.find_plain(), Some("This is my body"));
+    assert_eq!(content.text.find_html(), None);
+    #[cfg(feature = "unstable-msc3955")]
+    assert!(!content.automated);
+}
+
+#[test]
+fn html_content_deserialization() {
+    let json_data = json!({
+        "org.matrix.msc1767.text": [
+            { "mimetype": "text/html", "body": "Hello, <em>New World</em>!" },
+        ]
+    });
+
+    let content = from_json_value::<MessageEventContent>(json_data).unwrap();
+    assert_eq!(content.text.find_plain(), None);
+    assert_eq!(content.text.find_html(), Some("Hello, <em>New World</em>!"));
+    #[cfg(feature = "unstable-msc3955")]
+    assert!(!content.automated);
+}
+
+#[test]
+fn html_and_text_content_deserialization() {
+    let json_data = json!({
+        "org.matrix.msc1767.text": [
+            { "mimetype": "text/html", "body": "Hello, <em>New World</em>!" },
+            { "body": "Hello, New World!" },
+        ],
+    });
+
+    let content = from_json_value::<MessageEventContent>(json_data).unwrap();
+    assert_eq!(content.text.find_plain(), Some("Hello, New World!"));
+    assert_eq!(content.text.find_html(), Some("Hello, <em>New World</em>!"));
+    #[cfg(feature = "unstable-msc3955")]
+    assert!(!content.automated);
+}
+
+#[test]
+fn reply_content_deserialization() {
+    let json_data = json!({
+        "org.matrix.msc1767.text": [
+            { "body": "> <@test:example.com> test\n\ntest reply" },
+        ],
+        "m.relates_to": {
+            "m.in_reply_to": {
+                "event_id": "$15827405538098VGFWH:example.com"
+            }
+        }
+    });
+
+    let content = from_json_value::<MessageEventContent>(json_data).unwrap();
+    assert_eq!(content.text.find_plain(), Some("> <@test:example.com> test\n\ntest reply"));
+    assert_eq!(content.text.find_html(), None);
+
+    assert_let!(Some(Relation::Reply(reply)) = content.relates_to);
+    assert_eq!(reply.in_reply_to.event_id, "$15827405538098VGFWH:example.com");
+}
+
+#[test]
+fn thread_content_deserialization() {
+    let json_data = json!({
+        "org.matrix.msc1767.text": [
+            { "body": "Test in thread" },
+        ],
+        "m.relates_to": {
+            "rel_type": "m.thread",
+            "event_id": "$15827405538098VGFWH:example.com",
+        }
+    });
+
+    let content = from_json_value::<MessageEventContent>(json_data).unwrap();
+    assert_eq!(content.text.find_plain(), Some("Test in thread"));
+    assert_eq!(content.text.find_html(), None);
+
+    assert_let!(Some(Relation::Thread(thread)) = content.relates_to);
+    assert_eq!(thread.event_id, "$15827405538098VGFWH:example.com");
+}
+
+#[test]
+fn message_event_deserialization() {
+    let json_data = json!({
+        "content": {
+            "org.matrix.msc1767.text": [
+                { "body": "Hello, World!" },
+            ],
+        },
+        "event_id": "$event:notareal.hs",
+        "origin_server_ts": 134_829_848,
+        "room_id": "!roomid:notareal.hs",
+        "sender": "@user:notareal.hs",
+        "type": "org.matrix.msc1767.message",
+    });
+
+    assert_let!(
+        Ok(AnyMessageLikeEvent::Message(MessageLikeEvent::Original(message_event))) =
+            from_json_value::<AnyMessageLikeEvent>(json_data)
+    );
+    assert_eq!(message_event.event_id, "$event:notareal.hs");
+    assert_eq!(message_event.content.text.find_plain(), Some("Hello, World!"));
+    assert_eq!(message_event.origin_server_ts, MilliSecondsSinceUnixEpoch(uint!(134_829_848)));
+    assert_eq!(message_event.room_id, "!roomid:notareal.hs");
+    assert_eq!(message_event.sender, "@user:notareal.hs");
+    assert!(message_event.unsigned.is_empty());
+}
+
+#[test]
+#[cfg(feature = "unstable-msc3954")]
+fn emote_event_serialization() {
+    let content =
+        EmoteEventContent::html("is testing some code…", "is testing some <code>code</code>…");
+
+    assert_to_canonical_json_eq!(
+        content,
+        json!({
+            "org.matrix.msc1767.text": [
+                { "mimetype": "text/html", "body": "is testing some <code>code</code>…" },
+                { "body": "is testing some code…" },
+            ],
+        })
+    );
+}
+
+#[test]
+#[cfg(feature = "unstable-msc3954")]
+fn emote_event_deserialization() {
+    let json_data = json!({
+        "content": {
+            "org.matrix.msc1767.text": [
+                { "body": "is testing some code…" },
+            ],
+        },
+        "event_id": "$event:notareal.hs",
+        "origin_server_ts": 134_829_848,
+        "room_id": "!roomid:notareal.hs",
+        "sender": "@user:notareal.hs",
+        "type": "org.matrix.msc1767.emote",
+    });
+
+    assert_let!(
+        Ok(AnyMessageLikeEvent::Emote(MessageLikeEvent::Original(message_event))) =
+            from_json_value::<AnyMessageLikeEvent>(json_data)
+    );
+
+    assert_eq!(message_event.event_id, "$event:notareal.hs");
+    assert_eq!(message_event.origin_server_ts, MilliSecondsSinceUnixEpoch(uint!(134_829_848)));
+    assert_eq!(message_event.room_id, "!roomid:notareal.hs");
+    assert_eq!(message_event.sender, "@user:notareal.hs");
+    assert!(message_event.unsigned.is_empty());
+
+    let text = message_event.content.text;
+    assert_eq!(text.find_plain(), Some("is testing some code…"));
+    assert_eq!(text.find_html(), None);
+}
+
+#[test]
+#[cfg(feature = "unstable-msc3554")]
+fn lang_serialization() {
+    let content = TextContentBlock::from(vec![
+        assign!(TextRepresentation::plain("Bonjour le monde !"), { lang: "fr".into() }),
+        assign!(TextRepresentation::plain("Hallo Welt!"), { lang: "de".into() }),
+        assign!(TextRepresentation::plain("Hello World!"), { lang: "en".into() }),
+    ]);
+
+    assert_to_canonical_json_eq!(
+        content,
+        json!([
+            { "body": "Bonjour le monde !", "org.matrix.msc3554.lang": "fr"},
+            { "body": "Hallo Welt!", "org.matrix.msc3554.lang": "de"},
+            { "body": "Hello World!"},
+        ])
+    );
+}
+
+#[test]
+#[cfg(feature = "unstable-msc3554")]
+fn lang_deserialization() {
+    let json_data = json!([
+        { "body": "Bonjour le monde !", "org.matrix.msc3554.lang": "fr"},
+        { "body": "Hallo Welt!", "org.matrix.msc3554.lang": "de"},
+        { "body": "Hello World!"},
+    ]);
+
+    let content = from_json_value::<TextContentBlock>(json_data).unwrap();
+    assert_eq!(content[0].lang, "fr");
+    assert_eq!(content[1].lang, "de");
+    assert_eq!(content[2].lang, "en");
+}
+
+#[test]
+#[cfg(feature = "unstable-msc3955")]
+fn automated_content_serialization() {
+    let mut message_event_content =
+        MessageEventContent::plain("> <@test:example.com> test\n\ntest reply");
+    message_event_content.automated = true;
+
+    assert_to_canonical_json_eq!(
+        message_event_content,
+        json!({
+            "org.matrix.msc1767.text": [
+                { "body": "> <@test:example.com> test\n\ntest reply" },
+            ],
+            "org.matrix.msc1767.automated": true,
+        })
+    );
+}
+
+#[test]
+#[cfg(feature = "unstable-msc3955")]
+fn automated_content_deserialization() {
+    let json_data = json!({
+        "org.matrix.msc1767.text": [
+            { "mimetype": "text/html", "body": "Hello, <em>New World</em>!" },
+        ],
+        "org.matrix.msc1767.automated": true,
+    });
+
+    let content = from_json_value::<MessageEventContent>(json_data).unwrap();
+    assert_eq!(content.text.find_plain(), None);
+    assert_eq!(content.text.find_html(), Some("Hello, <em>New World</em>!"));
+    assert!(content.automated);
+}
