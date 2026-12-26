@@ -351,8 +351,14 @@ To publish Linux as well:
    gh workflow run release-native.yml --ref main -f linux=true
    ```
 
-The release then also has the AppImage and deb, and the feed lists the signed
-AppImage at the same version. A failed Linux build stops the whole publication,
+The release then includes the AppImage, deb and installable Arch Linux
+`koushi-matrix-bin-*.pkg.tar.zst`, plus the matching pacman archive, PKGBUILD
+and SRCINFO listed below. Each download has a SHA-256 file. Only the signed
+AppImage goes into the Linux updater feed. The release and rehearsal use the
+same offline Arch builder. The publish job checks the complete Linux set and
+its checksums before creating or resuming a draft.
+
+A failed Linux build stops the whole publication,
 the Mac one included. A run with `linux` off refuses to resume a draft that
 already has Linux files.
 

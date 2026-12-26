@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       linux:
-        description: Also build and publish Linux x64 (AppImage and deb)
+        description: Also build and publish Linux x64 (AppImage, deb and pacman)
         type: boolean
         default: false
 
@@ -153,7 +153,7 @@ jobs:
             "$RUNNER_TEMP/koushi-notarization-key.p8"
 
   build-linux:
-    name: Linux x64 AppImage and deb
+    name: Linux x64 AppImage, deb and pacman
     needs: prepare
     if: inputs.linux
     environment: release-windows
@@ -200,6 +200,10 @@ jobs:
           curl -fsSL --retry 3 -o runtime-x86_64 \
             https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
           spikes/gpui-client/scripts/release-linux.sh target/release runtime-x86_64 release-assets
+      - name: Build and verify the pacman package with Arch base-devel
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: spikes/gpui-client/scripts/package-pacman-docker.sh "$VERSION"
       - name: Sign and verify AppImage updater payload
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -216,8 +220,8 @@ jobs:
         with:
           name: release-linux-x64
           path: |
-            release-assets/Koushi-linux-x64.AppImage*
-            release-assets/Koushi-linux-x64.deb*
+            release-assets/Koushi-linux-x64*
+            release-assets/koushi-matrix-bin-*.pkg.tar.zst*
           if-no-files-found: error
           retention-days: 14
 
@@ -252,6 +256,9 @@ jobs:
         with:
           name: release-linux-x64
           path: release-assets
+      - name: Require complete Linux downloads
+        if: inputs.linux
+        run: node scripts/native-release.mjs check-linux-assets --version "$RELEASE_VERSION" --directory release-assets
       - name: Verify downloaded checksums
         run: cd release-assets && sha256sum --check ./*.sha256
 
