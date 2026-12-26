@@ -29,7 +29,9 @@ use koushi_protocol::event::{
 use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
 #[cfg(any(test, feature = "test-hooks"))]
 use koushi_protocol::ids::AccountKey;
-use koushi_protocol::ids::{TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind};
+use koushi_protocol::ids::{
+    RequestId, TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind,
+};
 
 use crate::live_tail_freshness::{
     FOREGROUND_LIVE_TAIL_LIMIT, LiveTailRefreshCoordinator, LiveTailSchedulerAction,
@@ -688,36 +690,60 @@ async fn backward_actor_pagination_broadcasts_paginating_before_permit_and_prese
     );
 }
 
-/// A pagination request that arrives while another page is in flight is
-/// queued, not dropped without a terminal event. The QA waiter waits for the
-/// request's own `Paginating`/terminal pair; dropping it left it in
-/// `awaiting_acceptance` until the lane deadline.
-#[tokio::test]
-async fn paginate_queued_behind_an_in_flight_page_settles_after_it() {
+struct RoomPaginationHarness {
+    actor: TimelineActorHandle,
+    events: broadcast::Receiver<CoreEvent>,
+    account_work: AccountWorkScheduler,
+    key: TimelineKey,
+    timeline: Arc<matrix_sdk_ui::timeline::Timeline>,
+    _server: matrix_sdk::test_utils::mocks::MatrixMockServer,
+}
+
+async fn spawn_room_pagination_harness(
+    room_id: &matrix_sdk::ruma::RoomId,
+    event_count: usize,
+    limited_prev_batch: Option<&str>,
+    expected_messages: u64,
+) -> RoomPaginationHarness {
     use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
     use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
 
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    let room_id = matrix_sdk::ruma::room_id!("!queued-pagination:example.org");
-    let loaded = matrix_sdk::ruma::event_id!("$loaded:example.org");
     let room = server.sync_joined_room(&client, room_id).await;
     let factory = EventFactory::new().room(room_id).sender(User::Bob);
-    server
-        .sync_room(
-            &client,
-            JoinedRoomBuilder::new(room_id)
-                .set_timeline_limited()
-                .set_timeline_prev_batch("before-loaded")
-                .add_timeline_event(factory.text_msg("loaded").event_id(loaded).into_raw_sync()),
-        )
-        .await;
+    let mut sync = JoinedRoomBuilder::new(room_id);
+    if let Some(prev_batch) = limited_prev_batch {
+        sync = sync
+            .set_timeline_limited()
+            .set_timeline_prev_batch(prev_batch);
+    }
+    let mut ts = 1_000_u64;
+    for index in 0..event_count {
+        ts += 1_000;
+        let event_id = matrix_sdk::ruma::OwnedEventId::try_from(format!(
+            "$pagination-event-{index}:example.org"
+        ))
+        .expect("synthetic event id");
+        sync = sync.add_timeline_event(
+            factory
+                .text_msg(format!("message {index}"))
+                .event_id(event_id)
+                .server_ts(ts)
+                .into_raw_sync(),
+        );
+    }
+    server.sync_room(&client, sync).await;
     server.mock_get_members().ok(vec![]).mount().await;
-    server
-        .mock_room_messages()
-        .match_from("before-loaded")
+    let messages_mock = server.mock_room_messages();
+    let messages_mock = if let Some(prev_batch) = limited_prev_batch {
+        messages_mock.match_from(prev_batch)
+    } else {
+        messages_mock
+    };
+    messages_mock
         .ok(RoomMessagesResponseTemplate::default())
-        .expect(1)
+        .expect(expected_messages)
         .mount()
         .await;
 
@@ -746,6 +772,7 @@ async fn paginate_queued_behind_an_in_flight_page_settles_after_it() {
     let (action_tx, mut action_rx) = mpsc::channel(16);
     manager.action_tx = action_tx;
     let _drain = executor::spawn(async move { while action_rx.recv().await.is_some() {} });
+    manager.event_tx = broadcast::channel(1024).0;
     let mut events = manager.event_tx.subscribe();
     let generation = manager
         .timeline_actor_generations
@@ -754,9 +781,9 @@ async fn paginate_queued_behind_an_in_flight_page_settles_after_it() {
         .generation;
     let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
-        timeline,
+        Arc::clone(&timeline),
         session,
-        fake_rid(2612),
+        fake_rid(2600),
         true,
         manager.action_tx.clone(),
         manager.event_tx.clone(),
@@ -779,7 +806,7 @@ async fn paginate_queued_behind_an_in_flight_page_settles_after_it() {
     )
     .await;
 
-    executor::timeout(Duration::from_secs(2), async {
+    executor::timeout(Duration::from_secs(5), async {
         loop {
             if let CoreEvent::Timeline(TimelineEvent::InitialItems { key: event_key, .. }) =
                 events.recv().await.expect("timeline event")
@@ -792,46 +819,81 @@ async fn paginate_queued_behind_an_in_flight_page_settles_after_it() {
     .await
     .expect("initial items must publish");
 
-    // Hold the scheduler slot so the first pagination stays in flight after it
-    // publishes `Paginating`.
-    let background = manager
-        .account_work
-        .acquire(AccountWorkKind::SearchCrawl)
-        .await;
-    actor
-        .send(TimelineActorMessage::Paginate {
-            request_id: fake_rid(2613),
-            direction: PaginationDirection::Backward,
-            event_count: 20,
-        })
-        .await;
-    executor::timeout(Duration::from_secs(2), async {
+    RoomPaginationHarness {
+        actor,
+        events,
+        account_work: manager.account_work.clone(),
+        key,
+        timeline,
+        _server: server,
+    }
+}
+
+async fn wait_for_pagination_paginating(
+    events: &mut broadcast::Receiver<CoreEvent>,
+    key: &TimelineKey,
+    request_id: RequestId,
+) {
+    executor::timeout(Duration::from_secs(5), async {
         loop {
             if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
                 request_id: Some(rid),
                 key: event_key,
-                direction: PaginationDirection::Backward,
                 state: PaginationState::Paginating,
                 ..
             }) = events.recv().await.expect("timeline event")
-                && rid == fake_rid(2613)
-                && event_key == key
+                && rid == request_id
+                && event_key == *key
             {
                 break;
             }
         }
     })
     .await
-    .expect("first pagination must publish Paginating");
+    .expect("pagination must publish Paginating");
+}
 
-    // Queue a second request while the first page is still in flight.
+/// A pagination request that arrives while another page is in flight is
+/// queued, not dropped without a terminal event. The QA waiter waits for the
+/// request's own `Paginating`/terminal pair; dropping it left it in
+/// `awaiting_acceptance` until the lane deadline.
+#[tokio::test]
+async fn paginate_queued_behind_an_in_flight_page_settles_after_it() {
+    let room_id = matrix_sdk::ruma::room_id!("!queued-pagination:example.org");
+    let RoomPaginationHarness {
+        actor,
+        mut events,
+        account_work,
+        key,
+        _server,
+        ..
+    } = spawn_room_pagination_harness(room_id, 1, Some("before-loaded"), 1).await;
+
+    // Hold the scheduler slot so the first pagination stays in flight after it
+    // publishes `Paginating`.
+    let background = account_work.acquire(AccountWorkKind::SearchCrawl).await;
+    let active_id = fake_rid(2613);
     actor
         .send(TimelineActorMessage::Paginate {
-            request_id: fake_rid(2614),
+            request_id: active_id,
             direction: PaginationDirection::Backward,
             event_count: 20,
         })
         .await;
+    wait_for_pagination_paginating(&mut events, &key, active_id).await;
+
+    // Queue a second request while the first page is still in flight.
+    let queued_id = fake_rid(2614);
+    actor
+        .send(TimelineActorMessage::Paginate {
+            request_id: queued_id,
+            direction: PaginationDirection::Backward,
+            event_count: 20,
+        })
+        .await;
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    actor.send(TimelineActorMessage::Barrier(barrier_tx)).await;
+    barrier_rx.await.expect("actor processed queued pagination");
 
     drop(background);
     let mut saw_paginating = [true, false];
@@ -847,18 +909,40 @@ async fn paginate_queued_behind_an_in_flight_page_settles_after_it() {
             }) = events.recv().await.expect("timeline event")
                 && event_key == key
             {
-                let slot = if rid == fake_rid(2613) {
+                let slot = if rid == active_id {
                     Some(0)
-                } else if rid == fake_rid(2614) {
+                } else if rid == queued_id {
                     Some(1)
                 } else {
                     None
                 };
                 if let Some(slot) = slot {
                     match state {
-                        PaginationState::Paginating => saw_paginating[slot] = true,
+                        PaginationState::Paginating => {
+                            assert!(
+                                !saw_paginating[slot],
+                                "request {slot} published Paginating twice"
+                            );
+                            if slot == 1 {
+                                assert!(
+                                    saw_terminal[0],
+                                    "queued request started before the active page settled"
+                                );
+                            }
+                            saw_paginating[slot] = true;
+                        }
                         PaginationState::Idle | PaginationState::EndReached => {
                             assert!(saw_paginating[slot], "request {slot} skipped Paginating");
+                            assert!(
+                                !saw_terminal[slot],
+                                "request {slot} published a terminal state twice"
+                            );
+                            if slot == 1 {
+                                assert!(
+                                    saw_terminal[0],
+                                    "queued request settled before the active page settled"
+                                );
+                            }
                             saw_terminal[slot] = true;
                         }
                         PaginationState::Failed { .. } => panic!("request {slot} failed"),
@@ -869,6 +953,370 @@ async fn paginate_queued_behind_an_in_flight_page_settles_after_it() {
     })
     .await
     .expect("both queued paginations must settle");
+}
+
+/// A window-only backward slide settles synchronously with `Paginating`
+/// followed by `Idle` and never reaches the SDK.
+#[tokio::test]
+async fn window_only_backward_pagination_publishes_paginating_then_idle() {
+    let room_id = matrix_sdk::ruma::room_id!("!window-only-pagination:example.org");
+    let RoomPaginationHarness {
+        actor,
+        mut events,
+        key,
+        _server,
+        ..
+    } = spawn_room_pagination_harness(room_id, ROOM_REPLAY_INITIAL_ITEMS_MAX + 20, None, 0).await;
+
+    let request_id = fake_rid(2621);
+    actor
+        .send(TimelineActorMessage::Paginate {
+            request_id,
+            direction: PaginationDirection::Backward,
+            event_count: 20,
+        })
+        .await;
+
+    let mut states = Vec::new();
+    executor::timeout(Duration::from_secs(5), async {
+        loop {
+            if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(rid),
+                key: event_key,
+                direction: PaginationDirection::Backward,
+                state,
+                ..
+            }) = events.recv().await.expect("timeline event")
+                && rid == request_id
+                && event_key == key
+            {
+                states.push(state);
+                if state == PaginationState::Idle {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("window-only backward page must settle");
+    assert_eq!(
+        states,
+        vec![PaginationState::Paginating, PaginationState::Idle]
+    );
+}
+
+/// Two queued requests that both settle synchronously (window-only slides) are
+/// drained in FIFO order in one settlement pass instead of only the first one.
+#[tokio::test]
+async fn queued_window_only_paginations_are_drained_in_order() {
+    let room_id = matrix_sdk::ruma::room_id!("!sync-drain-pagination:example.org");
+    let RoomPaginationHarness {
+        actor,
+        mut events,
+        account_work,
+        key,
+        timeline,
+        _server,
+    } = spawn_room_pagination_harness(room_id, ROOM_REPLAY_INITIAL_ITEMS_MAX + 140, None, 0).await;
+
+    // Slide the bounded window back to canonical 0 so the next backward page is
+    // a real SDK pagination instead of another window-only slide.
+    for slide in 0..3 {
+        let window_only_id = fake_rid(2624 + slide);
+        actor
+            .send(TimelineActorMessage::Paginate {
+                request_id: window_only_id,
+                direction: PaginationDirection::Backward,
+                event_count: 20,
+            })
+            .await;
+        executor::timeout(Duration::from_secs(5), async {
+            loop {
+                if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                    request_id: Some(rid),
+                    key: event_key,
+                    state: PaginationState::Idle,
+                    ..
+                }) = events.recv().await.expect("timeline event")
+                    && rid == window_only_id
+                    && event_key == key
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("window-only slide must settle");
+    }
+
+    let background = account_work.acquire(AccountWorkKind::SearchCrawl).await;
+    let active_id = fake_rid(2631);
+    actor
+        .send(TimelineActorMessage::Paginate {
+            request_id: active_id,
+            direction: PaginationDirection::Backward,
+            event_count: 20,
+        })
+        .await;
+    wait_for_pagination_paginating(&mut events, &key, active_id).await;
+
+    // Put the display window back on the bounded live-edge suffix while the
+    // active SDK page is still in flight. The queued requests then take the
+    // synchronous window-only path when they are drained.
+    let values = timeline.items().await;
+    let (acknowledged, acknowledged_rx) = oneshot::channel();
+    actor
+        .send(TimelineActorMessage::TestInjectDiff {
+            diffs: vec![
+                // Empty the display slots first so the replacement cannot reuse
+                // the previous positions and re-selects the bounded live edge.
+                eyeball_im::VectorDiff::Reset {
+                    values: eyeball_im::Vector::new(),
+                },
+                eyeball_im::VectorDiff::Reset { values },
+            ],
+            projections: BTreeSet::new(),
+            acknowledged,
+        })
+        .await;
+    acknowledged_rx.await.expect("diff batch acknowledged");
+
+    let queued_ids = [fake_rid(2632), fake_rid(2633)];
+    for request_id in queued_ids {
+        actor
+            .send(TimelineActorMessage::Paginate {
+                request_id,
+                direction: PaginationDirection::Backward,
+                event_count: 20,
+            })
+            .await;
+    }
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    actor.send(TimelineActorMessage::Barrier(barrier_tx)).await;
+    barrier_rx
+        .await
+        .expect("actor processed queued paginations");
+
+    drop(background);
+    let mut active_terminal = false;
+    let mut saw_paginating = [false, false];
+    let mut saw_terminal = [false, false];
+    executor::timeout(Duration::from_secs(5), async {
+        while !(saw_terminal[0] && saw_terminal[1]) {
+            if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(rid),
+                key: event_key,
+                direction: PaginationDirection::Backward,
+                state,
+                ..
+            }) = events.recv().await.expect("timeline event")
+                && event_key == key
+            {
+                if rid == active_id {
+                    if state != PaginationState::Paginating {
+                        active_terminal = true;
+                    }
+                    continue;
+                }
+                let slot = if rid == queued_ids[0] {
+                    Some(0)
+                } else if rid == queued_ids[1] {
+                    Some(1)
+                } else {
+                    None
+                };
+                if let Some(slot) = slot {
+                    match state {
+                        PaginationState::Paginating => {
+                            assert!(
+                                !saw_paginating[slot],
+                                "queued request {slot} published Paginating twice"
+                            );
+                            assert!(
+                                active_terminal,
+                                "queued request {slot} started before the active page settled"
+                            );
+                            if slot == 1 {
+                                assert!(
+                                    saw_terminal[0],
+                                    "queued request 1 started before request 0 settled"
+                                );
+                            }
+                            saw_paginating[slot] = true;
+                        }
+                        PaginationState::Idle => {
+                            assert!(
+                                saw_paginating[slot],
+                                "queued request {slot} skipped Paginating"
+                            );
+                            assert!(
+                                !saw_terminal[slot],
+                                "queued request {slot} published Idle twice"
+                            );
+                            assert!(active_terminal);
+                            if slot == 1 {
+                                assert!(
+                                    saw_terminal[0],
+                                    "queued request 1 settled before request 0 settled"
+                                );
+                            }
+                            saw_terminal[slot] = true;
+                        }
+                        PaginationState::EndReached | PaginationState::Failed { .. } => {
+                            panic!(
+                                "queued window-only request {slot} settled unexpectedly: {state:?}"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("both queued window-only paginations must settle");
+}
+
+/// Cancelling an in-flight pagination also settles queued requests and clears
+/// them so a later unrelated page cannot replay stale requests.
+#[tokio::test]
+async fn cancel_pagination_settles_and_clears_queued_requests() {
+    let room_id = matrix_sdk::ruma::room_id!("!cancel-pagination:example.org");
+    let RoomPaginationHarness {
+        actor,
+        mut events,
+        account_work,
+        key,
+        _server,
+        ..
+    } = spawn_room_pagination_harness(room_id, 1, Some("before-loaded"), 1).await;
+
+    let background = account_work.acquire(AccountWorkKind::SearchCrawl).await;
+    let active_id = fake_rid(2641);
+    actor
+        .send(TimelineActorMessage::Paginate {
+            request_id: active_id,
+            direction: PaginationDirection::Backward,
+            event_count: 20,
+        })
+        .await;
+    wait_for_pagination_paginating(&mut events, &key, active_id).await;
+
+    let queued_ids = [fake_rid(2642), fake_rid(2643)];
+    for request_id in queued_ids {
+        actor
+            .send(TimelineActorMessage::Paginate {
+                request_id,
+                direction: PaginationDirection::Backward,
+                event_count: 20,
+            })
+            .await;
+    }
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    actor.send(TimelineActorMessage::Barrier(barrier_tx)).await;
+    barrier_rx
+        .await
+        .expect("actor processed queued paginations");
+
+    let cancel_id = fake_rid(2644);
+    actor
+        .send(TimelineActorMessage::CancelPagination {
+            request_id: cancel_id,
+        })
+        .await;
+
+    let expected_idle_ids = [cancel_id, queued_ids[0], queued_ids[1]];
+    let mut idle_seen = [false, false, false];
+    let mut queued_paginating = [false, false];
+    executor::timeout(Duration::from_secs(5), async {
+        while !idle_seen.iter().all(|seen| *seen) {
+            if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(rid),
+                key: event_key,
+                direction: PaginationDirection::Backward,
+                state,
+                ..
+            }) = events.recv().await.expect("timeline event")
+                && event_key == key
+            {
+                match state {
+                    PaginationState::Paginating => {
+                        for (index, queued_id) in queued_ids.iter().enumerate() {
+                            if rid == *queued_id {
+                                queued_paginating[index] = true;
+                            }
+                        }
+                    }
+                    PaginationState::Idle => {
+                        for (index, expected_id) in expected_idle_ids.iter().enumerate() {
+                            if rid == *expected_id {
+                                idle_seen[index] = true;
+                            }
+                        }
+                    }
+                    PaginationState::EndReached | PaginationState::Failed { .. } => {}
+                }
+            }
+        }
+    })
+    .await
+    .expect("cancel must settle the active and queued paginations");
+    assert_eq!(
+        queued_paginating,
+        [false, false],
+        "cancelled queued requests must not start"
+    );
+
+    drop(background);
+
+    // A later unrelated page must not replay the cancelled queued requests.
+    let next_id = fake_rid(2645);
+    actor
+        .send(TimelineActorMessage::Paginate {
+            request_id: next_id,
+            direction: PaginationDirection::Backward,
+            event_count: 20,
+        })
+        .await;
+    executor::timeout(Duration::from_secs(5), async {
+        loop {
+            if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(rid),
+                key: event_key,
+                state,
+                ..
+            }) = events.recv().await.expect("timeline event")
+                && rid == next_id
+                && event_key == key
+                && state != PaginationState::Paginating
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the next page must settle");
+
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    actor.send(TimelineActorMessage::Barrier(barrier_tx)).await;
+    barrier_rx.await.expect("actor settled after the next page");
+    let mut stale_events = Vec::new();
+    while let Ok(Ok(event)) = tokio::time::timeout(Duration::from_millis(200), events.recv()).await
+    {
+        if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+            request_id: Some(rid),
+            key: event_key,
+            ..
+        }) = event
+            && event_key == key
+            && queued_ids.contains(&rid)
+        {
+            stale_events.push(format!("{rid:?}"));
+        }
+    }
+    assert!(
+        stale_events.is_empty(),
+        "cancelled queued requests replayed after a later page: {stale_events:?}"
+    );
 }
 
 #[test]

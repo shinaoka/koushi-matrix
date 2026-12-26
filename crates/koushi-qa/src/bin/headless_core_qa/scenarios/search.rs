@@ -653,7 +653,8 @@ async fn wait_for_search_result(
 
 /// Enqueues of `room_id` for `cause` since `since_ms`, from the token-only
 /// `core.search crawl_enqueued` diagnostic (#1634), correlated by its
-/// per-process room alias so other rooms and accounts do not count.
+/// per-process room alias so other rooms do not count. The alias hashes
+/// `room_id` alone, so it does not distinguish accounts in the same process.
 fn crawls_enqueued_since(since_ms: u64, room_id: &str, cause: &str) -> usize {
     let room_alias = koushi_core::search::crawl_room_diagnostic_alias(room_id);
     koushi_diagnostics::snapshot()

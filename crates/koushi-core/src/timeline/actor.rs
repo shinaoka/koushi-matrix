@@ -3208,12 +3208,20 @@ impl TimelineActor {
                                 .await;
                         }));
                     }
-                    Box::pin(self.start_pending_timeline_gap_inspection()).await;
-                    if let Some((request_id, direction, event_count)) =
-                        self.pending_paginations.pop_front()
-                    {
+                    // Queued explicit paginations are admitted before a new
+                    // gap inspection can claim the timeline. A synchronous
+                    // settlement (window-only page, admission block, invalid
+                    // direction) leaves `pagination_task` empty, so keep
+                    // draining until one really starts or the queue is empty.
+                    while self.pagination_task.is_none() {
+                        let Some((request_id, direction, event_count)) =
+                            self.pending_paginations.pop_front()
+                        else {
+                            break;
+                        };
                         Box::pin(self.handle_paginate(request_id, direction, event_count)).await;
                     }
+                    Box::pin(self.start_pending_timeline_gap_inspection()).await;
                 }
             }
             TimelineActorMessage::ShowsEvent { event_id, response } => {

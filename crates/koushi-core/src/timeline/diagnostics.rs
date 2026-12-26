@@ -528,6 +528,7 @@ fn timeline_stage_token(value: &str) -> &'static str {
         "initial_hydrate_sdk_finish" => "initial_hydrate_sdk_finish",
         "actor_paginate_start" => "actor_paginate_start",
         "actor_paginate_skip" => "actor_paginate_skip",
+        "actor_paginate_queued" => "actor_paginate_queued",
         "cancelled" => "cancelled",
         "sync_started_existing_rooms" => "sync_started_existing_rooms",
         "replay_initial_skipped" => "replay_initial_skipped",

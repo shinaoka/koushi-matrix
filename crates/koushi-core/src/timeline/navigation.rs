@@ -1503,7 +1503,7 @@ impl TimelineActor {
 
         if self.pagination_task.is_some() {
             trace_timeline_paginate(
-                "actor_paginate_skip",
+                "actor_paginate_queued",
                 request_id,
                 &self.key,
                 direction,
@@ -1810,27 +1810,50 @@ impl TimelineActor {
     }
     pub(super) fn handle_cancel_pagination(&mut self, request_id: RequestId) {
         self.cache_reset_refill_pending = false;
-        let Some(active) = self.pagination_task.take() else {
-            return;
-        };
-        active.task.abort();
-        trace_timeline_paginate(
-            "cancelled",
-            request_id,
-            &self.key,
-            active.direction,
-            active.event_count,
-            None,
-            None,
-            Some("cancelled"),
-        );
-        self.emit(CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
-            request_id: Some(request_id),
-            key: self.key.clone(),
-            direction: active.direction,
-            state: PaginationState::Idle,
-            prepend_expected: None,
-        }));
+        if let Some(active) = self.pagination_task.take() {
+            active.task.abort();
+            trace_timeline_paginate(
+                "cancelled",
+                request_id,
+                &self.key,
+                active.direction,
+                active.event_count,
+                None,
+                None,
+                Some("cancelled"),
+            );
+            self.emit(CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(request_id),
+                key: self.key.clone(),
+                direction: active.direction,
+                state: PaginationState::Idle,
+                prepend_expected: None,
+            }));
+        }
+        // The aborted task never sends `PaginationFinished`, so queued
+        // requests would otherwise stay without a terminal event and fire
+        // after the next unrelated page settles.
+        while let Some((pending_request_id, direction, event_count)) =
+            self.pending_paginations.pop_front()
+        {
+            trace_timeline_paginate(
+                "cancelled",
+                pending_request_id,
+                &self.key,
+                direction,
+                event_count,
+                None,
+                None,
+                Some("cancelled"),
+            );
+            self.emit(CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(pending_request_id),
+                key: self.key.clone(),
+                direction,
+                state: PaginationState::Idle,
+                prepend_expected: None,
+            }));
+        }
     }
     /// Re-emit `navigation_items` as `InitialItems` without touching the SDK
     /// subscription or tearing down the actor. Idempotent Subscribe supplies
