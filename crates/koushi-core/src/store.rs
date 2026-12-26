@@ -863,6 +863,10 @@ impl StoreActor {
             .join(store_id.as_str());
         let mut store_config = MatrixClientStoreConfig::new(root.join("store"), store_key)
             .with_cache_path(root.join("cache"))
+            .with_live_search_batching(
+                std::time::Duration::from_secs(15 * 60),
+                std::time::Duration::from_secs(24 * 60 * 60),
+            )
             .with_search_index_store(MatrixSearchIndexStoreConfig::new(
                 root.join(search_index_dir_name()),
                 MatrixSearchIndexKey::new(search_key.as_str()),

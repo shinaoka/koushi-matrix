@@ -39,9 +39,12 @@ budget. If the message cannot be decrypted, address
 4. To change the shared work rate or resume paused work, open **App Settings →
    Search history**. Choose **Standard**, **Fast**, or **Slow**; **Off** pauses
    search crawling and media prefetch across all accounts.
-   New messages in a room marked complete are indexed automatically, including
-   messages that arrived while Koushi was closed; the room shows as queued
-   while it catches up. **Index again** re-indexes the room from the start.
+   Newly synced messages become searchable in batches after about **15 minutes**
+   in ordinary rooms or **24 hours** in low-priority rooms. The interval starts
+   with the first waiting message and continues across restarts. The history
+   crawler also catches up older messages after Koushi reopens. The room can
+   show as queued during that catch-up. **Index again** re-indexes the room
+   from the start.
 
 **Processed** counts timeline events scanned; **indexed** counts searchable
 messages. They need not be equal. **Index media captions** and **Index file

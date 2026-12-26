@@ -531,6 +531,7 @@ struct CompletedHistoryCrawl {
     /// Latest event id when the completed crawl started; a catch-up crawl
     /// stops at this event (#996).
     latest_event_id: Option<String>,
+    completed_at_ms: u64,
     processed: u64,
     indexed: u64,
     /// The crawl resumed an earlier session's cursor, so the next newer event
@@ -882,6 +883,7 @@ pub(crate) struct SearchActor {
     last_crawl_backlog_counts: Option<(usize, usize)>,
     /// One-shot startup-delay timer; its completion is awaited in `run`.
     crawl_delay_timer: Option<executor::JoinHandle<()>>,
+    catch_up_timer: Option<executor::JoinHandle<()>>,
     /// Bumped whenever the account's content policy changes.
     ///
     /// A query verifies candidates with the policy captured when it started, so
@@ -971,6 +973,7 @@ impl SearchActor {
             crawl_delay_elapsed: false,
             last_crawl_backlog_counts: None,
             crawl_delay_timer: None,
+            catch_up_timer: None,
             content_policy_generation: 0,
             crawler_settings: restricted_crawler_settings(),
         }
@@ -1061,6 +1064,13 @@ impl SearchActor {
                 }, if self.crawl_delay_timer.is_some() => {
                     self.crawl_delay_timer = None;
                     self.crawl_delay_elapsed = true;
+                    self.start_next_history_crawl_page();
+                }
+                _ = async {
+                    self.catch_up_timer.as_mut().unwrap().await.ok();
+                }, if self.catch_up_timer.is_some() => {
+                    self.catch_up_timer = None;
+                    Box::pin(self.queue_due_catch_up()).await;
                     self.start_next_history_crawl_page();
                 }
                 sdk_result = async {
@@ -1874,18 +1884,15 @@ impl SearchActor {
             .await;
     }
 
-    /// #996: a completed room whose latest event changed since completion, and
-    /// whose latest event is not already indexed (an open room's timeline
-    /// indexes live), gets a catch-up crawl bounded by the recorded event.
+    /// Catch up from a completed room's recorded history boundary (#996).
     fn catch_up_checkpoint(
-        &self,
+        &mut self,
         room_id: &str,
         settings: &SearchCrawlerSettings,
     ) -> Option<HistoryCrawlCheckpoint> {
         let completed = self.completed_rooms.get(room_id)?;
         let latest = self.latest_event_ids.get(room_id)?;
         if completed.latest_event_id.as_deref() == Some(latest.as_str())
-            || (!completed.catch_up_required && self.document_store.contains(latest))
             || self.queued_crawl_rooms.contains(room_id)
             || self
                 .active_crawl_checkpoint
@@ -1893,6 +1900,27 @@ impl SearchActor {
                 .is_some_and(|checkpoint| checkpoint.room_id == room_id)
         {
             return None;
+        }
+        let delay = koushi_sdk::live_search_batch_delay(&self.session, room_id);
+        if delay.is_none() && !completed.catch_up_required && self.document_store.contains(latest) {
+            return None;
+        }
+        if let Some(delay) = delay {
+            let elapsed = Duration::from_millis(
+                crate::time::current_epoch_ms().saturating_sub(completed.completed_at_ms),
+            );
+            if let Some(remaining) = delay
+                .checked_sub(elapsed)
+                .filter(|duration| !duration.is_zero())
+            {
+                // Re-evaluate room tags even when no new messages arrive.
+                if self.catch_up_timer.is_none() {
+                    self.catch_up_timer = Some(executor::spawn(async move {
+                        executor::sleep(remaining.min(Duration::from_secs(60))).await;
+                    }));
+                }
+                return None;
+            }
         }
         let checkpoint = match &completed.latest_event_id {
             Some(after_event_id) => HistoryCrawlCheckpoint::catch_up(
@@ -1913,6 +1941,22 @@ impl SearchActor {
             ),
         };
         Some(checkpoint)
+    }
+
+    async fn queue_due_catch_up(&mut self) {
+        if self.crawler_is_paused() {
+            return;
+        }
+        let settings = self.crawler_settings.clone();
+        let rooms: Vec<_> = self.completed_rooms.keys().cloned().collect();
+        for room_id in rooms {
+            if self.available_crawl_rooms.contains(&room_id)
+                && let Some(checkpoint) = self.catch_up_checkpoint(&room_id, &settings)
+            {
+                self.enqueue_history_crawl(checkpoint, 0, CrawlEnqueueCause::CatchUp)
+                    .await;
+            }
+        }
     }
 
     /// Build a resume checkpoint from durable progress when an unfinished
@@ -2089,6 +2133,7 @@ impl SearchActor {
                 } else if completed {
                     let crawl = CompletedHistoryCrawl {
                         latest_event_id: checkpoint.latest_event_id_at_start.clone(),
+                        completed_at_ms: crate::time::current_epoch_ms(),
                         processed: checkpoint.processed,
                         indexed: checkpoint.indexed,
                         catch_up_required: checkpoint.resumed_from_durable,
@@ -2397,6 +2442,7 @@ impl SearchActor {
             if completed && !owes_follow_up {
                 room.backfill_complete = true;
                 room.latest_event_id = checkpoint.latest_event_id_at_start.clone();
+                room.completed_at_ms = Some(crate::time::current_epoch_ms());
                 // Written together with the cursor's removal: a crash before the
                 // catch-up runs must not lose that it is owed (#2688).
                 room.catch_up_required = checkpoint.resumed_from_durable;
@@ -2499,6 +2545,7 @@ impl SearchActor {
                     room_id.clone(),
                     CompletedHistoryCrawl {
                         latest_event_id: room.latest_event_id.clone(),
+                        completed_at_ms: room.completed_at_ms.unwrap_or_default(),
                         processed: room.processed,
                         indexed: room.indexed,
                         catch_up_required: room.catch_up_required,
@@ -2685,6 +2732,9 @@ impl SearchActor {
         if let Some(timer) = self.crawl_delay_timer.take() {
             abort_and_await_task(timer).await;
         }
+        if let Some(timer) = self.catch_up_timer.take() {
+            abort_and_await_task(timer).await;
+        }
         for room_id in stopped_room_ids {
             self.emit_history_crawl_stopped(room_id).await;
         }
@@ -2725,6 +2775,9 @@ impl Drop for SearchActor {
             task.abort();
         }
         if let Some(task) = &self.active_crawl_page {
+            task.abort();
+        }
+        if let Some(task) = &self.catch_up_timer {
             task.abort();
         }
         if let Some(task) = &self.crawl_delay_timer {

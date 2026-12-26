@@ -221,3 +221,83 @@ async fn automatic_crawl_starts_after_index_work_goes_quiet() {
         "the automatic crawl never started after index work went quiet"
     );
 }
+
+#[tokio::test]
+async fn completed_room_catch_up_respects_the_current_room_priority() {
+    use matrix_sdk::{
+        event_cache::LiveSearchBatching,
+        ruma::{
+            events::tag::{TagInfo, TagName, Tags},
+            room_id, user_id,
+        },
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let policy = LiveSearchBatching {
+        normal: Duration::from_secs(15 * 60),
+        low_priority: Duration::from_secs(24 * 60 * 60),
+    };
+    let client = server
+        .client_builder()
+        .on_builder(|builder| builder.with_live_search_batching(Some(policy)))
+        .build()
+        .await;
+    let room_id = room_id!("!crawl:example.invalid");
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@sender:example.invalid"));
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_account_data(
+                factory.tag(Tags::from([(TagName::LowPriority, TagInfo::new())])),
+            ),
+        )
+        .await;
+    let info = SessionInfo {
+        homeserver: server.server().uri(),
+        user_id: client.user_id().unwrap().to_string(),
+        device_id: client.device_id().unwrap().to_string(),
+        authentication_method: SessionAuthenticationMethod::Unknown,
+    };
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        info,
+    ));
+    let (action_tx, _action_rx) = mpsc::channel(64);
+    let (event_tx, _) = broadcast::channel(32);
+    let (_, msg_rx) = mpsc::channel(32);
+    let mut actor = SearchActor::new(
+        session,
+        action_tx,
+        event_tx,
+        msg_rx,
+        AccountWorkScheduler::default(),
+    );
+    let settings = active_crawler_settings();
+    actor.completed_rooms.insert(
+        CRAWL_ROOM.to_owned(),
+        CompletedHistoryCrawl {
+            latest_event_id: Some("$old".to_owned()),
+            completed_at_ms: crate::time::current_epoch_ms() - 16 * 60 * 1000,
+            processed: 100,
+            indexed: 100,
+            catch_up_required: false,
+        },
+    );
+    actor
+        .latest_event_ids
+        .insert(CRAWL_ROOM.to_owned(), "$new".to_owned());
+
+    assert!(actor.catch_up_checkpoint(CRAWL_ROOM, &settings).is_none());
+    assert!(actor.catch_up_timer.is_some());
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_account_data(factory.tag(Tags::new())),
+        )
+        .await;
+    assert!(actor.catch_up_checkpoint(CRAWL_ROOM, &settings).is_some());
+    actor.stop_all_history_crawls().await;
+}

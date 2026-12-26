@@ -7688,9 +7688,10 @@ stateDiagram-v2
   Events are deduplicated by id; the index upserts, so repeats are harmless.
   A completed room can be crawled again with an explicit `StartHistoryCrawl`
   (the room row's **Index again** action).
-- **Catch-up of completed rooms (#996)**: live timeline indexing covers only
-  rooms whose timeline is loaded, so messages that sync delivers to any other
-  room would otherwise never reach the index once its crawl completed.
+- **Catch-up of completed rooms (#996)**: the SDK's durable live search queue
+  covers events delivered to the cache. A catch-up crawl covers the interval
+  between the latest event and the last indexed history boundary, including
+  gaps the live delivery did not contain.
   `NotifySearchCrawlerRoomsAvailable` therefore carries each room's latest
   event id from the room list (`latest_event_ids`, a snapshot like
   `room_ids`). When a crawl completes, the actor records the latest event id it
@@ -7707,6 +7708,13 @@ stateDiagram-v2
   boundary reached only across a gap is not proof that the range is indexed. It does not re-walk the whole
   room, except when no boundary was recorded (the room had no latest event
   when its crawl started), where the only safe catch-up is a fresh crawl.
+  When durable live batching is enabled, automatic catch-up uses the same
+  room-priority durations measured from the last completed history pass.
+  The actor retains a wake only while a candidate is waiting, then refreshes
+  room tags and picks up due work. A history pass leaves roots owned by the
+  live queue to that worker, and the queue acknowledges each bounded page only
+  after its index commit. Editing and redacting previously searchable content
+  still runs immediately.
   A page preempted by timeline pagination keeps its checkpoint, including the
   persisted cursor, its history source and its first-page work. Cancelling the
   caller does not cancel the SDK's shared pagination task, so a preempted

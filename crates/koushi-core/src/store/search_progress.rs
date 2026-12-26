@@ -87,6 +87,9 @@ pub(crate) struct RoomCrawlProgress {
     /// Latest event id recorded when the backfill completed; a later change to
     /// the room's newest event queues a catch-up bounded by this (#996).
     pub latest_event_id: Option<String>,
+    /// Last completed history pass, for coalescing future automatic catch-up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at_ms: Option<u64>,
     pub processed: u64,
     pub indexed: u64,
     /// Whether a late decryption changed events of this room in place since the
