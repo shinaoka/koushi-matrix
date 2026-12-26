@@ -24,7 +24,7 @@ fn event_id(chunk: u64, index: usize) -> OwnedEventId {
 }
 
 /// A client on an unencrypted SQLite store, so a test can address one row.
-async fn client(server: &MatrixMockServer, directory: &Path) -> Client {
+async fn open_client(server: &MatrixMockServer, directory: &Path) -> Client {
     server
         .client_builder()
         .on_builder(|builder| builder.sqlite_store_with_cache_path(directory, directory, None))
@@ -106,7 +106,7 @@ async fn failed_chunk_read_while_scrolling_back_keeps_the_saved_backlog() {
     let room_id = room_id!("!read-error-scrollback:example.invalid");
     let directory = tempfile::tempdir().unwrap();
     let server = MatrixMockServer::new().await;
-    let client = client(&server, directory.path()).await;
+    let client = open_client(&server, directory.path()).await;
     seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
     server.sync_joined_room(&client, room_id).await;
     let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
@@ -151,7 +151,7 @@ async fn failed_chunk_read_during_sync_keeps_the_saved_backlog_and_the_new_messa
     let room_id = room_id!("!read-error-sync:example.invalid");
     let directory = tempfile::tempdir().unwrap();
     let server = MatrixMockServer::new().await;
-    let client = client(&server, directory.path()).await;
+    let client = open_client(&server, directory.path()).await;
     seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
     server.sync_joined_room(&client, room_id).await;
     // As in the app: a chat that is not open keeps nothing in memory, so every
@@ -214,7 +214,7 @@ async fn failed_chunk_read_during_a_limited_sync_keeps_the_saved_backlog_and_the
     let room_id = room_id!("!read-error-limited:example.invalid");
     let directory = tempfile::tempdir().unwrap();
     let server = MatrixMockServer::new().await;
-    let client = client(&server, directory.path()).await;
+    let client = open_client(&server, directory.path()).await;
     seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
     replace_content(directory.path(), &event_id(CHUNKS - 1, 1), b"not json");
 
@@ -251,7 +251,7 @@ async fn failed_chunk_read_in_a_thread_keeps_its_saved_backlog() {
     let thread = LinkedChunkId::Thread(room_id, root);
     let directory = tempfile::tempdir().unwrap();
     let server = MatrixMockServer::new().await;
-    let client = client(&server, directory.path()).await;
+    let client = open_client(&server, directory.path()).await;
     seed(&client, room_id, thread).await;
     server.sync_joined_room(&client, room_id).await;
 
@@ -336,7 +336,7 @@ async fn unreadable_saved_redaction_does_not_block_sync_or_the_other_redactions(
     let room_id = room_id!("!read-error-redaction:example.invalid");
     let directory = tempfile::tempdir().unwrap();
     let server = MatrixMockServer::new().await;
-    let client = client(&server, directory.path()).await;
+    let client = open_client(&server, directory.path()).await;
     seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
     let broken = OwnedEventId::try_from("$broken-redaction:example.invalid").unwrap();
     let healthy = OwnedEventId::try_from("$healthy-redaction:example.invalid").unwrap();
@@ -369,7 +369,7 @@ async fn saved_redaction_of_an_unreadable_message_does_not_block_sync() {
     let room_id = room_id!("!read-error-redacted:example.invalid");
     let directory = tempfile::tempdir().unwrap();
     let server = MatrixMockServer::new().await;
-    let client = client(&server, directory.path()).await;
+    let client = open_client(&server, directory.path()).await;
     seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
     let unreadable = event_id(CHUNKS - 1, 1);
     let redaction = OwnedEventId::try_from("$redaction:example.invalid").unwrap();
@@ -377,4 +377,99 @@ async fn saved_redaction_of_an_unreadable_message_does_not_block_sync() {
     replace_content(directory.path(), &unreadable, b"not json");
 
     sync_twice_and_check_the_backlog(&server, &client, room_id).await;
+}
+
+#[tokio::test]
+async fn live_redaction_of_an_unreadable_message_does_not_fail_sync() {
+    let room_id = room_id!("!live-redaction-unreadable:example.invalid");
+    let directory = tempfile::tempdir().unwrap();
+    let server = MatrixMockServer::new().await;
+    let client = open_client(&server, directory.path()).await;
+    seed(&client, room_id, LinkedChunkId::Room(room_id)).await;
+    server.sync_joined_room(&client, room_id).await;
+    let (cache, drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+
+    // An older chunk is not resident, so looking up its event reads SQLite.
+    let target = event_id(CHUNKS - 2, 1);
+    let content = replace_content(directory.path(), &target, b"not json");
+
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@peer:example.invalid"));
+    let redaction_id = OwnedEventId::try_from("$live-redaction:example.invalid").unwrap();
+    let redaction = factory.redaction(&target).event_id(&redaction_id);
+
+    let scope = server
+        .mock_sync()
+        .ok(|builder| {
+            builder.add_joined_room(JoinedRoomBuilder::new(room_id).add_timeline_event(redaction));
+        })
+        .mount_as_scoped()
+        .await;
+    let result = client.sync_once(Default::default()).await;
+    drop(scope);
+    result.expect("a live redaction of an unreadable row must not fail the sync");
+
+    // The unreadable row is still there, and every other seeded row remains.
+    assert_eq!(
+        replace_content(directory.path(), &target, b"not json"),
+        b"not json"
+    );
+    let stored = stored_backlog(&client, LinkedChunkId::Room(room_id)).await;
+    assert_eq!(
+        stored.iter().sum::<usize>(),
+        CHUNKS as usize * EVENTS_PER_CHUNK + 1,
+        "the backlog and the new redaction are stored: {stored:?}"
+    );
+    for chunk in 0..CHUNKS {
+        for index in 0..EVENTS_PER_CHUNK {
+            if (chunk, index) == (CHUNKS - 2, 1) {
+                continue;
+            }
+            let row = event_id(chunk, index);
+            let store = client.event_cache_store().lock().await.unwrap();
+            let found = store
+                .as_clean()
+                .unwrap()
+                .find_event(room_id, &row)
+                .await
+                .unwrap()
+                .unwrap_or_else(|| panic!("row {chunk}/{index} must stay"));
+            assert!(
+                found.raw().deserialize().is_ok(),
+                "row {chunk}/{index} must stay decodable"
+            );
+        }
+    }
+
+    // A later sync still succeeds instead of repeating the failure.
+    let next = OwnedEventId::try_from("$next-after-redaction:example.invalid").unwrap();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(factory.text_msg("next").event_id(&next)),
+        )
+        .await;
+
+    // Restoring the row lets a freshly opened cache apply the pending redaction.
+    replace_content(directory.path(), &target, &content);
+    drop(cache);
+    drop(drop_handles);
+    drop(client);
+    let client = open_client(&server, directory.path()).await;
+    server.sync_joined_room(&client, room_id).await;
+    client.event_cache().unwrap().room(room_id).await.unwrap();
+    let store = client.event_cache_store().lock().await.unwrap();
+    let target_event = store
+        .as_clean()
+        .unwrap()
+        .find_event(room_id, &target)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        target_event.raw().deserialize().unwrap().is_redacted(),
+        "the pending redaction must apply once the target row decodes"
+    );
 }
