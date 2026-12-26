@@ -23,7 +23,9 @@ installed=false
 cleanup() {
   local status=$?
   if "$installed"; then sudo dpkg --purge "$package" || status=1; fi
-  rm -rf -- "$work"
+  if ! rm -rf -- "$work"; then
+    echo "warning: could not remove $work (ignored)" >&2
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -80,9 +82,18 @@ launch() {
     VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
     timeout --kill-after=5s 45s dbus-run-session -- xvfb-run -a \
     -s '-screen 0 1280x900x24 -nolisten tcp' bash -eu -c '
-      "$1" --data-dir "$2" &
+      setsid "$1" --data-dir "$2" &
       pid=$!
-      trap '\''kill "$pid" 2>/dev/null || true; wait "$pid" || true'\'' EXIT
+      stop() {
+        kill -TERM -- "-$pid" 2>/dev/null || true
+        for _ in {1..50}; do
+          kill -0 -- "-$pid" 2>/dev/null || break
+          sleep 0.1
+        done
+        kill -KILL -- "-$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+      }
+      trap stop EXIT
       while kill -0 "$pid"; do
         for window in $(xdotool search --onlyvisible --name "^Koushi$" || true); do
           if xdotool getwindowgeometry "$window" | awk '\''/Geometry:/ {
@@ -106,8 +117,10 @@ launch() {
 # In a full run, launch the AppImage before APT changes the host for the deb.
 if [[ $mode != --deb-only ]]; then
   launch AppImage "$work/Koushi.AppImage"
-  rm -f -- "$work/Koushi.AppImage"
-  rm -rf -- "$work/AppImage" "$work/squashfs-root"
+  rm -f -- "$work/Koushi.AppImage" || echo "warning: could not remove the AppImage copy (ignored)" >&2
+  if ! rm -rf -- "$work/AppImage" "$work/squashfs-root"; then
+    echo "warning: could not remove the AppImage extraction directory (ignored)" >&2
+  fi
 fi
 if [[ $mode == --appimage-only ]]; then exit 0; fi
 
