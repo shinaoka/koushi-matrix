@@ -4100,9 +4100,10 @@ export function checkCoreQaTimeoutAndDirectoryOrder() {
 export function checkCoreQaRuntimeReopenOrder() {
   const rule = "core.qa.runtime_reopen_order";
   const source = coreQaProductionSource();
+  const reopen = "start_qa_runtime(data_dir_a)";
   const cases = [
-    ["cleanup_after_full_flow", "drop(conn_a)", "runtime_a.shutdown().await", "CoreRuntime::start_with_data_dir(data_dir_a)"],
-    ["run_async All restore", "drop(conn_a)", "runtime_a.shutdown().await", "CoreRuntime::start_with_data_dir(data_dir_a)"]
+    ["cleanup_after_full_flow", "drop(conn_a)", "runtime_a.shutdown().await", reopen],
+    ["run_async All restore", "drop(conn_a)", "runtime_a.shutdown().await", reopen]
   ];
   const failures = [];
   for (const [label, dropConnection, shutdown, reopen] of cases) {

@@ -18,7 +18,7 @@ use super::participants::{
     QaE2eeRecipient, QaOwnedRuntimeParticipant, QaParticipantLoginGate, SasQaOutcome,
     authenticated_session_info, cleanup_owned_e2ee_participant_best_effort,
     finish_e2ee_recipient_stage_with_owned_cleanup, login_synced_participant_for_qa, qa_data_dir,
-    refresh_device_keys_and_assert_known_for_qa, start_isolated_qa_runtime,
+    refresh_device_keys_and_assert_known_for_qa, start_isolated_qa_runtime, start_qa_runtime,
     verify_provisional_second_device_for_qa, wait_for_existing_identity_gate,
     wait_for_locked_snapshot, wait_for_matching_recovery_flow, wait_for_recovery_gate,
 };
@@ -52,7 +52,7 @@ async fn restart_stopped_qa_participant(
     stopped: StoppedQaParticipant,
     label: &str,
 ) -> Result<QaOwnedRuntimeParticipant, String> {
-    let runtime = CoreRuntime::start_with_data_dir(stopped.data_dir);
+    let runtime = start_qa_runtime(stopped.data_dir);
     let conn = runtime.attach();
     let mut participant = QaOwnedRuntimeParticipant::new(runtime, conn);
     let result: Result<(), String> = async {
@@ -884,7 +884,7 @@ pub(super) async fn run_gate_restore_stage(
         .map_err(|_| "gate restore runtime shutdown timed out".to_owned())?;
     println!("gate_restore_shutdown_complete=ok");
 
-    let reopened = CoreRuntime::start_with_data_dir(data_dir);
+    let reopened = start_qa_runtime(data_dir);
     let mut conn = reopened.attach();
     println!("gate_restore_runtime_spawned=ok");
     let query_id = conn.next_request_id();
@@ -984,7 +984,7 @@ pub(super) async fn run_gate_no_proof_stage(config: &QaConfig) -> Result<(), Str
     drop(raw);
 
     let data_dir = qa_data_dir("gate-no-proof");
-    let runtime = CoreRuntime::start_with_data_dir(data_dir.clone());
+    let runtime = start_qa_runtime(data_dir.clone());
     let mut conn = runtime.attach();
     let login_id = conn.next_request_id();
     conn.command(CoreCommand::Account(AccountCommand::LoginPassword {
@@ -1047,7 +1047,7 @@ pub(super) async fn run_gate_no_proof_stage(config: &QaConfig) -> Result<(), Str
     drop(conn);
     runtime.shutdown().await;
 
-    let reopened = CoreRuntime::start_with_data_dir(data_dir);
+    let reopened = start_qa_runtime(data_dir);
     let mut reopened_conn = reopened.attach();
     let restore_id = reopened_conn.next_request_id();
     reopened_conn

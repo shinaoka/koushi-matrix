@@ -21,12 +21,14 @@ use super::event_wait::{
     wait_for_sync_running_after_reconnect, wait_for_sync_started,
 };
 use super::fixtures::{accept_invite_for_qa, create_room_for_qa, invite_user_for_qa};
-use super::participants::{QaParticipantLoginGate, login_synced_participant_for_qa, qa_data_dir};
+use super::participants::{
+    QaParticipantLoginGate, login_synced_participant_for_qa, qa_data_dir, start_qa_runtime,
+};
 use super::registry::{EVENT_TIMEOUT, QaConfig};
 use super::{
-    AccountCommand, AccountKey, CoreCommand, CoreConnection, CoreEvent, CoreRuntime, Duration,
-    RoomCommand, SearchCommand, SearchCrawlerRoomState, SearchEvent, SearchScope, SyncCommand,
-    TimelineCommand, TimelineKey, TimelineKind,
+    AccountCommand, AccountKey, CoreCommand, CoreConnection, CoreEvent, Duration, RoomCommand,
+    SearchCommand, SearchCrawlerRoomState, SearchEvent, SearchScope, SyncCommand, TimelineCommand,
+    TimelineKey, TimelineKind,
 };
 
 /// The crawler holds automatic work for a fixed startup delay (60 s) before
@@ -129,7 +131,7 @@ pub(super) async fn run_search_crawler_catchup_scenario(config: &QaConfig) -> Re
     .await;
     let offline_event_ids = offline?;
 
-    let restarted_runtime = CoreRuntime::start_with_data_dir(data_dir_a);
+    let restarted_runtime = start_qa_runtime(data_dir_a);
     let mut restarted_conn = restarted_runtime.attach();
     let restart = run_restart_catchup_flow(
         &mut restarted_conn,

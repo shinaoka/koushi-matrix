@@ -18,7 +18,7 @@ use super::fixtures::private_room_options;
 use super::participants::{
     QaOwnedLoggedInRuntime, QaOwnedRuntimeParticipant, QaParticipantLoginGate,
     QaParticipantLoginOutcome, complete_new_identity_gate_for_qa, login_synced_participant_for_qa,
-    qa_data_dir, retain_or_cleanup_e2ee_callers_after_stage,
+    qa_data_dir, retain_or_cleanup_e2ee_callers_after_stage, start_qa_runtime,
 };
 use super::registry::{
     DEVICE_A, DEVICE_B, EVENT_TIMEOUT, QaConfig, QaScenario, QaStage, THREAD_REPLY_BODY,
@@ -65,9 +65,9 @@ use super::viewport_observation::{
 };
 use super::{
     AccountCommand, AppCommand, AppState, AuthSecret, ComposerDocument, CoreCommand,
-    CoreConnection, CoreFailure, CoreRuntime, Duration, Future, PaginationDirection,
-    ReplyQuoteState, RoomCommand, SyncCommand, TimelineBottomArrival, TimelineCommand, TimelineKey,
-    TimelineKind, TimelineUnreadPosition, TimelineViewportObservation,
+    CoreConnection, CoreFailure, Duration, Future, PaginationDirection, ReplyQuoteState,
+    RoomCommand, SyncCommand, TimelineBottomArrival, TimelineCommand, TimelineKey, TimelineKind,
+    TimelineUnreadPosition, TimelineViewportObservation,
 };
 use koushi_protocol::CoreEvent;
 use koushi_protocol::command::EventNavigationMissingTargetPolicy;
@@ -357,7 +357,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     // -----------------------------------------------------------------------
     let (mut runtime_a, mut conn_a, bootstrap_recovery_secret_a, mut account_key_a) =
         run_stage(QaStage::LoginSync, async {
-            let runtime_a = CoreRuntime::start_with_data_dir(data_dir_a.clone());
+            let runtime_a = start_qa_runtime(data_dir_a.clone());
             let mut conn_a = runtime_a.attach();
 
             let login_a_id = conn_a.next_request_id();
@@ -420,7 +420,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
     if scenario == QaScenario::TimelineStress {
         let stress = TimelineStressConfig::from_env()?;
         if stress.replay_existing {
-            let runtime_b = CoreRuntime::start_with_data_dir(data_dir_b.clone());
+            let runtime_b = start_qa_runtime(data_dir_b.clone());
             let mut conn_b = runtime_b.attach();
 
             let login_b_id = conn_b.next_request_id();
@@ -2381,7 +2381,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         drop(conn_a);
         runtime_a.shutdown().await;
 
-        let runtime_a2 = CoreRuntime::start_with_data_dir(data_dir_a);
+        let runtime_a2 = start_qa_runtime(data_dir_a);
         let mut conn_a2 = runtime_a2.attach();
 
         let restore_a_id = conn_a2.next_request_id();

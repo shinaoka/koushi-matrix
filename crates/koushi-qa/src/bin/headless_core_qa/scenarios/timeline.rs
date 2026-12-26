@@ -29,6 +29,7 @@ use super::fixtures::{
 use super::participants::{
     QaParticipantLoginGate, QaParticipantLoginOutcome, authenticated_session_info,
     complete_new_identity_gate_for_qa, login_synced_participant_for_qa, qa_data_dir,
+    start_qa_runtime,
 };
 use super::registry::{
     EVENT_TIMEOUT, QaConfig, ROOM_LIST_EVENT_TIMEOUT, SEND_QUEUE_EVENT_TIMEOUT,
@@ -41,7 +42,7 @@ use super::{
     AppCommand, AppState, AuthSecret, BTreeSet, ComposerDocument, ComposerDraftScope, ComposerKey,
     ComposerKeyEvent, ComposerKeyModifiers, ComposerResolvedAction, ComposerResolverContext,
     ComposerSelection, ComposerSendShortcut, ComposerSurface, ComposerTarget, CoreCommand,
-    CoreConnection, CoreEvent, CoreRuntime, DisplaySettings, Duration, ImageUploadCompressionMode,
+    CoreConnection, CoreEvent, DisplaySettings, Duration, ImageUploadCompressionMode,
     ImageUploadCompressionPolicy, ImageUploadCompressionState, ImageUploadDimensions,
     ImageUploadVariantInfo, ImageUploadVariantKind, LinkPreviewState, LiveSignalsEvent,
     MediaDownloadSelection, MentionIntent, MentionTarget, PaginationDirection, PaginationState,
@@ -1544,7 +1545,7 @@ pub(super) async fn run_send_queue_stage(
     drop(conn);
     runtime.shutdown().await;
 
-    let runtime = CoreRuntime::start_with_data_dir(data_dir);
+    let runtime = start_qa_runtime(data_dir);
     let mut conn = runtime.attach();
     let restore_id = conn.next_request_id();
     conn.command(CoreCommand::Account(AccountCommand::RestoreSession {
@@ -1665,7 +1666,7 @@ pub(super) async fn run_timeline_reconnect_scenario_impl(config: &QaConfig) -> R
     let data_dir_a = qa_data_dir("timeline_reconnect_a");
     let data_dir_b = qa_data_dir("timeline_reconnect_b");
 
-    let runtime_a = CoreRuntime::start_with_data_dir(data_dir_a.clone());
+    let runtime_a = start_qa_runtime(data_dir_a.clone());
     let mut conn_a = runtime_a.attach();
     let login_a_id = conn_a.next_request_id();
     conn_a
@@ -1701,7 +1702,7 @@ pub(super) async fn run_timeline_reconnect_scenario_impl(config: &QaConfig) -> R
     )
     .await?;
 
-    let runtime_b = CoreRuntime::start_with_data_dir(data_dir_b);
+    let runtime_b = start_qa_runtime(data_dir_b);
     let mut conn_b = runtime_b.attach();
     let login_b_id = conn_b.next_request_id();
     conn_b
@@ -1984,7 +1985,7 @@ pub(super) async fn run_timeline_reconnect_scenario_impl(config: &QaConfig) -> R
             })
             .count();
 
-        let restarted_runtime = CoreRuntime::start_with_data_dir(data_dir_a.clone());
+        let restarted_runtime = start_qa_runtime(data_dir_a.clone());
         let mut restarted_conn = restarted_runtime.attach();
         let restore_id = restarted_conn.next_request_id();
         restarted_conn
@@ -2150,7 +2151,7 @@ pub(super) async fn run_timeline_reconnect_scenario_impl(config: &QaConfig) -> R
                     .to_owned()
             })?;
 
-        let detached_runtime = CoreRuntime::start_with_data_dir(data_dir_a.clone());
+        let detached_runtime = start_qa_runtime(data_dir_a.clone());
         let mut detached_conn = detached_runtime.attach();
         let detached_restore_id = detached_conn.next_request_id();
         detached_conn

@@ -71,12 +71,12 @@ use super::event_wait::{
     wait_for_send_flow_completion, wait_for_session_restored, wait_for_sync_started_and_running,
 };
 use super::fixtures::create_room_for_qa;
-use super::participants::{complete_new_identity_gate_for_qa, qa_data_dir};
+use super::participants::{complete_new_identity_gate_for_qa, qa_data_dir, start_qa_runtime};
 use super::registry::{EVENT_TIMEOUT, QaConfig};
 use super::{
-    AccountCommand, AccountKey, AuthSecret, CoreCommand, CoreConnection, CoreEvent, CoreRuntime,
-    Duration, PaginationDirection, PaginationState, RequestId, SyncCommand, TimelineCommand,
-    TimelineEvent, TimelineKey,
+    AccountCommand, AccountKey, AuthSecret, CoreCommand, CoreConnection, CoreEvent, Duration,
+    PaginationDirection, PaginationState, RequestId, SyncCommand, TimelineCommand, TimelineEvent,
+    TimelineKey,
 };
 
 const LABEL: &str = "scroll_back_cached_history";
@@ -175,7 +175,7 @@ pub(super) async fn run_scroll_back_cached_history_scenario(
     let data_dir = qa_data_dir("scroll-back-cached-history");
 
     // 1. Seed: every message arrives through sync, so the event cache persists it.
-    let runtime = CoreRuntime::start_with_data_dir(data_dir.clone());
+    let runtime = start_qa_runtime(data_dir.clone());
     let mut conn = runtime.attach();
     let login_id = conn.next_request_id();
     conn.command(CoreCommand::Account(AccountCommand::LoginPassword {
@@ -236,7 +236,7 @@ pub(super) async fn run_scroll_back_cached_history_scenario(
         .await
         .map_err(|_| format!("{LABEL}: timed out shutting down the seeding runtime"))?;
 
-    let restored_runtime = CoreRuntime::start_with_data_dir(data_dir);
+    let restored_runtime = start_qa_runtime(data_dir);
     let mut restored = restored_runtime.attach();
     let restore_id = restored.next_request_id();
     restored

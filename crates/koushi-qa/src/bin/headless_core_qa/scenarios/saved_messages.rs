@@ -42,7 +42,8 @@ use super::event_wait::{
 };
 use super::fixtures::create_room_for_qa;
 use super::participants::{
-    QaParticipantLoginGate, QaParticipantLoginOutcome, login_synced_participant_for_qa, qa_data_dir,
+    QaParticipantLoginGate, QaParticipantLoginOutcome, login_synced_participant_for_qa,
+    qa_data_dir, start_qa_runtime,
 };
 use super::registry::{EVENT_TIMEOUT, QaConfig};
 
@@ -261,7 +262,7 @@ async fn run_saved_messages_flow(
         .await
         .map_err(|_| "saved_messages: runtime shutdown before reload timed out".to_owned())?;
 
-    let reopened = CoreRuntime::start_with_data_dir(data_dir.to_path_buf());
+    let reopened = start_qa_runtime(data_dir.to_path_buf());
     let reopened_conn = reopened.attach();
     let restore_id = reopened_conn.next_request_id();
     tokio::time::timeout(
