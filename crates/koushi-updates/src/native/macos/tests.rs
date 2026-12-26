@@ -33,6 +33,7 @@ fn release() -> Release {
         version: NEW.parse().unwrap(),
         url: String::new(),
         signature: String::new(),
+        can_install: true,
     }
 }
 
@@ -77,6 +78,20 @@ fn another_application_or_version_changes_nothing() {
             (Err(()), vec!["Mine.app".into()], "1.0.0".into())
         );
     }
+}
+
+#[test]
+fn a_notification_only_release_is_refused_by_install() {
+    let (home, away) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let old = app(home.path(), "Mine.app", "invalid.example.app", "1.0.0");
+    let new = app(away.path(), "Koushi.app", "invalid.example.app", NEW);
+    let mut release = release();
+    release.can_install = false;
+    assert_eq!(install(&old, &archive(&new), &release), Err(()));
+    assert_eq!(
+        fs::read_to_string(old.join("Contents/MacOS/app")).unwrap(),
+        "1.0.0"
+    );
 }
 
 #[test]

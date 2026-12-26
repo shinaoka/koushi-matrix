@@ -9,7 +9,10 @@ use minisign_verify::{PublicKey, Signature};
 use semver::Version;
 use serde::Deserialize;
 
-use crate::{PendingUpdate, channel_policy::select_newer_candidate};
+use crate::{
+    PendingUpdate,
+    channel_policy::{STABLE_UPDATE_ENDPOINT, select_newer_candidate},
+};
 
 const FEED_LIMIT: usize = 1 << 20;
 const ARCHIVE_LIMIT: usize = 1 << 30;
@@ -21,6 +24,7 @@ pub struct Release {
     version: Version,
     url: String,
     signature: String,
+    can_install: bool,
 }
 
 #[derive(Deserialize)]
@@ -40,16 +44,19 @@ pub struct Feeds {
     client: reqwest::Client,
     public_key: String,
     current: Version,
+    can_install: bool,
 }
 
 impl Feeds {
     /// `public_key` as the Tauri updater takes it. `None` when it is not one,
-    /// or when `current` is not a version.
-    pub fn new(public_key: &str, current: &str) -> Option<Self> {
-        Self::with(public_key, current, true)
+    /// or when `current` is not a version. When `can_install` is `false`,
+    /// checks still report newer releases as notification-only with a release
+    /// page link, while [`Feeds::download`] and installation refuse them.
+    pub fn new(public_key: &str, current: &str, can_install: bool) -> Option<Self> {
+        Self::with(public_key, current, can_install, true)
     }
 
-    fn with(public_key: &str, current: &str, https_only: bool) -> Option<Self> {
+    fn with(public_key: &str, current: &str, can_install: bool, https_only: bool) -> Option<Self> {
         key(public_key)?;
         Some(Self {
             client: reqwest::Client::builder()
@@ -61,6 +68,7 @@ impl Feeds {
                 .ok()?,
             public_key: public_key.to_owned(),
             current: Version::parse(current).ok()?,
+            can_install,
         })
     }
 
@@ -74,35 +82,67 @@ impl Feeds {
         let mut newest: Option<PendingUpdate<Release>> = None;
         for endpoint in endpoints {
             let bytes = self.get(endpoint, FEED_LIMIT).await?;
-            let mut manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| ())?;
-            let version = manifest.version.trim_start_matches('v');
-            let version = Version::parse(version).map_err(|_| ())?;
-            let Some(platform) = manifest.platforms.remove(target) else {
-                continue;
-            };
-            if version <= self.current {
-                continue;
+            if let Some(candidate) = self.parse_manifest(&bytes, target)? {
+                newest = Some(select_newer_candidate(newest, candidate, |update| {
+                    &update.version
+                }));
             }
-            let candidate = PendingUpdate {
-                version: version.to_string(),
-                notification_only: false,
-                release_url: None,
-                update: Release {
-                    version,
-                    url: platform.url,
-                    signature: platform.signature,
-                },
-                bytes: None,
-            };
-            newest = Some(select_newer_candidate(newest, candidate, |update| {
-                &update.version
-            }));
         }
         Ok(newest)
     }
 
+    /// Selects the newest release from already-fetched feed manifests.
+    pub fn check_manifests<'a>(
+        &self,
+        manifests: impl IntoIterator<Item = &'a [u8]>,
+        target: &str,
+    ) -> Result<Option<PendingUpdate<Release>>, ()> {
+        let mut newest: Option<PendingUpdate<Release>> = None;
+        for bytes in manifests {
+            if let Some(candidate) = self.parse_manifest(bytes, target)? {
+                newest = Some(select_newer_candidate(newest, candidate, |update| {
+                    &update.version
+                }));
+            }
+        }
+        Ok(newest)
+    }
+
+    fn parse_manifest(
+        &self,
+        bytes: &[u8],
+        target: &str,
+    ) -> Result<Option<PendingUpdate<Release>>, ()> {
+        let mut manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| ())?;
+        let version = manifest.version.trim_start_matches('v');
+        let version = Version::parse(version).map_err(|_| ())?;
+        let Some(platform) = manifest.platforms.remove(target) else {
+            return Ok(None);
+        };
+        if version <= self.current {
+            return Ok(None);
+        }
+        let notification_only = !self.can_install;
+        let release_url = notification_only.then(|| release_page_url(&version));
+        Ok(Some(PendingUpdate {
+            version: version.to_string(),
+            notification_only,
+            release_url,
+            update: Release {
+                version,
+                url: platform.url,
+                signature: platform.signature,
+                can_install: self.can_install,
+            },
+            bytes: None,
+        }))
+    }
+
     /// The archive, once its signature is known to be good.
     pub async fn download(&self, release: &Release) -> Result<Vec<u8>, ()> {
+        if !self.can_install || !release.can_install {
+            return Err(());
+        }
         let bytes = self.get(&release.url, ARCHIVE_LIMIT).await?;
         verify(
             &bytes,
@@ -125,6 +165,13 @@ impl Feeds {
         }
         Ok(bytes)
     }
+}
+
+fn release_page_url(version: &Version) -> String {
+    let releases = STABLE_UPDATE_ENDPOINT
+        .split_once("/latest/")
+        .map_or(STABLE_UPDATE_ENDPOINT, |(base, _)| base);
+    format!("{releases}/tag/v{version}")
 }
 
 /// Tauri wraps the files of minisign in another layer of Base64.
@@ -257,6 +304,9 @@ mod macos {
     /// Puts the application in the checked `archive` where `bundle` is. On
     /// failure `bundle` is as it was. The running process keeps its old files.
     pub fn install(bundle: &Path, archive: &[u8], release: &Release) -> Result<(), ()> {
+        if !release.can_install || !is_replaceable(bundle) {
+            return Err(());
+        }
         // Next to the application: only within one volume can the two be
         // exchanged in a single step.
         let staging = tempfile::Builder::new()
