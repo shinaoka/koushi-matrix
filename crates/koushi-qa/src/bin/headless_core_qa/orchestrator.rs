@@ -40,9 +40,9 @@ use super::scenario_identity::{
 use super::scenario_mcp_message_actions::run_mcp_message_actions_scenario;
 use super::scenario_read_state::{run_read_state_convergence_scenario, send_text_and_wait_event};
 use super::scenario_rooms::{
-    run_directory_stage, run_invites_dm_stage, run_room_management_stage,
-    run_room_people_projection_stage, wait_for_pin_event_completed, wait_for_pinned_state,
-    wait_for_room_list_containing, wait_for_unpin_event_completed,
+    pin_event_with_retry, run_directory_stage, run_invites_dm_stage, run_room_management_stage,
+    run_room_people_projection_stage, wait_for_pinned_state, wait_for_room_list_containing,
+    wait_for_unpin_event_completed,
 };
 use super::scenario_search::{
     poll_search_until_absent, poll_search_until_found, run_hide_redacted_stage,
@@ -1380,16 +1380,22 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             .await;
             finish_anchored_gap_isolation(&mut conn_a, gap_isolation, anchored_result).await?;
 
-            let pin_id = conn_a.next_request_id();
-            conn_a
-                .command(CoreCommand::Room(RoomCommand::PinEvent {
-                    request_id: pin_id,
-                    room_id: room_id.clone(),
-                    event_id: event1_id.clone(),
-                }))
-                .await
-                .map_err(|e| format!("submit pin event: {e}"))?;
-            wait_for_pin_event_completed(&mut conn_a, pin_id, "pin event completed").await?;
+            pin_event_with_retry(
+                &mut conn_a,
+                async |conn| {
+                    let request_id = conn.next_request_id();
+                    conn.command(CoreCommand::Room(RoomCommand::PinEvent {
+                        request_id,
+                        room_id: room_id.clone(),
+                        event_id: event1_id.clone(),
+                    }))
+                    .await
+                    .map_err(|e| format!("submit pin event: {e}"))?;
+                    Ok(request_id)
+                },
+                "pin event completed",
+            )
+            .await?;
             println!("pin_event=ok");
 
             wait_for_pinned_state(
