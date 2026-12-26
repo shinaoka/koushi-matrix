@@ -27,10 +27,11 @@ Tell us what you miss, compared with the stable release, in the
 
 ## What's Changed
 
-- Hovering a reaction shows one person per row again, with a count for the people beyond the first ten ([#2727](https://github.com/shinaoka/koushi-matrix/pull/2727)).
-- Long chats no longer keep growing in memory as you scroll back. The app now keeps a limited number of recent messages per room in memory (about 1,100 instead of more than 5,200 in the test rooms, cutting memory use by almost half), and reads older history back from the local store when you scroll up ([#2722](https://github.com/shinaoka/koushi-matrix/pull/2722)).
-- Attachments and other media that are too large to download now show a clear "too large" message instead of a generic failure with a Retry button that could never succeed ([#2720](https://github.com/shinaoka/koushi-matrix/pull/2720)).
-- A read error while loading older saved messages no longer clears the rest of that chat's stored history; you can try scrolling back again ([#2715](https://github.com/shinaoka/koushi-matrix/pull/2715)).
-- Indexing long chat histories for search now runs much faster and uses less CPU and disk, and resumes where it left off after the app is closed or interrupted instead of starting over ([#2696](https://github.com/shinaoka/koushi-matrix/pull/2696)).
+- When Koushi cannot install an update by itself, the update screen now says so and offers a button that opens the release page, instead of an install button that could not work ([#2702](https://github.com/shinaoka/koushi-matrix/pull/2702)).
+- New messages become searchable in batches, about 15 minutes after they arrive in ordinary chats and 24 hours after in low-priority ones, so search indexing does less work while you chat ([#2740](https://github.com/shinaoka/koushi-matrix/pull/2740)).
+- A message that is deleted while its saved copy cannot be read no longer stops new messages from arriving in that chat; the deletion is remembered and applied once the message can be read ([#2741](https://github.com/shinaoka/koushi-matrix/pull/2741)).
+- Scrolling back while an earlier page is still loading no longer ignores your scroll or leaves the loading state stuck; the request waits its turn and cancels cleanly ([#2734](https://github.com/shinaoka/koushi-matrix/pull/2734)).
+- If search indexing of a chat is interrupted, it now picks up where it stopped instead of starting that chat over ([#2726](https://github.com/shinaoka/koushi-matrix/pull/2726)).
+- Signing in through an older single sign-on server that leaves the device name blank now uses the standard device name for your system instead of the fixed name "Koushi" ([#2737](https://github.com/shinaoka/koushi-matrix/pull/2737)).
 
-**Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.3...v0.43.0-beta.4
+**Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.4...v0.43.0-beta.5
