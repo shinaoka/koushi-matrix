@@ -26,6 +26,8 @@ function parseArgs(argv) {
       options.prerelease = true;
     } else if (arg === "--forbid-linux-assets") {
       options.forbidLinuxAssets = true;
+    } else if (arg === "--forbid-windows-assets") {
+      options.forbidWindowsAssets = true;
     } else if (arg === "--asset") {
       const value = argv[i + 1];
       if (value === undefined) fail("missing --asset value");
@@ -81,6 +83,9 @@ function isLinuxAsset(name) {
 
 if (options.forbidLinuxAssets && existing?.assets.some(isLinuxAsset)) {
   fail(`release ${options.tag} already has Linux files, but linux is off`);
+}
+if (options.forbidWindowsAssets && existing?.assets.some((name) => name.startsWith("Koushi-windows-"))) {
+  fail(`release ${options.tag} already has Windows files, but windows is off`);
 }
 
 let result;

@@ -119,9 +119,9 @@ compatibility for already-installed macOS and Windows clients.
     `TAURI_SIGNING_PRIVATE_KEY` (secret), and
     `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (secret), loaded from the existing
     offline backup — never extracted or copied from another GitHub Environment.
-    It also supplies the updater key to the Linux job of
+    It also supplies the updater key to the Linux and Windows jobs of
     [`release-native.yml`](../../.github/workflows/release-native.yml), when
-    that run has `linux` on.
+    that run has `linux` or `windows` on.
 - **Fail-closed preflight and cross-platform guard:** Record the SHA-256 hex
   fingerprint of the trimmed shared public key once in the repository variable
   `KOUSHI_UPDATER_PUBLIC_KEY_SHA256` (or commit it in
@@ -299,9 +299,21 @@ such as `0.10.0+nightly.1`, does not make a release a beta.
 ## Native client: Mac beta
 
 The GPUI client that replaces the Tauri client (#2566) is released by hand, as a
-pre-release for Macs with Apple silicon, from
-[`release-native.yml`](../../.github/workflows/release-native.yml). The same
-workflow can also publish Linux x64; that is [off by default](#linux-x64-off-by-default).
+pre-release, from [`release-native.yml`](../../.github/workflows/release-native.yml).
+The workflow builds macOS arm64 (signed and notarized) and, when their inputs
+are on, Linux x64 (AppImage and deb) and Windows x64 (official client and
+assistant programs). It publishes only when every system selected for the
+release succeeded. The Linux and Windows jobs are gated by `release-windows`;
+the macOS job is gated by `release-macos`. Every release still needs the
+maintainer's explicit approval of each environment the run uses before it is
+published.
+
+`latest-beta.json` holds one entry for every system that has a native beta, all
+at the same version. When a run builds only some systems, the manifest step
+keeps an existing entry for another system only when it has the same version,
+and refuses to publish a new version that would drop an existing system. A
+Windows entry moves every Windows installation that includes pre-releases to
+the native client by itself, so it goes in last.
 
 Before the first one, a stable release of the Tauri client must be out that
 passes over releases without a package for its system. Older Windows versions
@@ -314,7 +326,8 @@ Windows, and then miss stable releases as well.
    checks that. Raise it in a PR for every release.
 2. Update [`native-beta.md`](native-beta.md), the text of the release.
 3. After the merge, start the workflow from `main` and approve the
-   `release-macos` environment:
+   `release-macos` environment (and `release-windows` when Linux or Windows is
+   on):
 
    ```bash
    gh workflow run release-native.yml --ref main
@@ -378,6 +391,23 @@ The `0.43.0-beta.2` rehearsal produced `Koushi-linux-x64.AppImage` and
 passed. `latest-beta.json` contained `darwin-aarch64` (fixture) and
 `linux-x86_64`; the latter matched the packaged AppImage URL and signature.
 This did not test macOS signing or Linux installation and launch.
+
+### Windows x64 (off by default, feed entry last)
+
+The workflow input `windows` is `false` unless you set it. The job is gated by
+`release-windows`, builds the official client and the assistant programs
+(`koushi-mcp.exe` and `koushi.exe`), and uploads them as unsigned executables
+with SHA-256 files. It does not yet build an installer and adds no
+`windows-x86_64` entry to `latest-beta.json`. The official Windows build is
+still refused by `predecessor.rs` until the Tauri client exclusion lands
+(#2660 item 3), so do not switch `windows` on until the Tauri client exclusion,
+the installer and the update takeover are in. A failed Windows build stops the
+whole publication, as a failed Linux build does.
+
+Do not add a Windows entry to `latest-beta.json` before all of that is done and
+tested: once the entry is in the feed, every Windows installation that includes
+pre-releases moves to the native client by itself. The entry goes in last. Every
+release still needs the maintainer's explicit approval before it is published.
 
 ## Native client Linux packaging rehearsal (#2660)
 

@@ -39,3 +39,55 @@ test("manifest preserves both signed platform entries and rejects duplicate targ
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("a Mac-only run keeps another system's entry at the same version and refuses to drop it at a new version", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-manifest-existing-"));
+  try {
+    const signature = join(directory, "artifact.sig");
+    const existing = join(directory, "existing.json");
+    const output = join(directory, "latest-beta.json");
+    writeFileSync(signature, "mac-signature");
+    writeFileSync(
+      existing,
+      JSON.stringify({
+        version: "1.2.3-beta.1",
+        platforms: {
+          "darwin-aarch64": { url: "https://example.invalid/old-mac", signature: "old-mac" },
+          "windows-x86_64": { url: "https://example.invalid/windows.exe", signature: "windows-signature" }
+        }
+      })
+    );
+    const macOnly = [
+      "scripts/desktop-updater-manifest.mjs", "--version", "1.2.3-beta.1",
+      "--target", "darwin-aarch64", "--url", "https://example.invalid/mac",
+      "--signature-file", signature, "--existing", existing, "--output", output
+    ];
+    const same = spawnSync(process.execPath, macOnly, { encoding: "utf8" });
+    assert.equal(same.status, 0, same.stderr);
+    const sameManifest = JSON.parse(readFileSync(output, "utf8"));
+    assert.equal(sameManifest.version, "1.2.3-beta.1");
+    assert.deepEqual(Object.keys(sameManifest.platforms), ["darwin-aarch64", "windows-x86_64"]);
+    assert.equal(sameManifest.platforms["darwin-aarch64"].signature, "mac-signature");
+    assert.equal(sameManifest.platforms["windows-x86_64"].signature, "windows-signature");
+
+    const newerMacOnly = [...macOnly];
+    newerMacOnly[newerMacOnly.indexOf("1.2.3-beta.1")] = "1.2.3-beta.2";
+    const refused = spawnSync(process.execPath, newerMacOnly, { encoding: "utf8" });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /refusing to drop entries or mix versions/);
+
+    const both = [
+      ...macOnly,
+      "--target", "windows-x86_64", "--url", "https://example.invalid/new-windows.exe",
+      "--signature-file", signature
+    ];
+    both[both.indexOf("1.2.3-beta.1")] = "1.2.3-beta.2";
+    const next = spawnSync(process.execPath, both, { encoding: "utf8" });
+    assert.equal(next.status, 0, next.stderr);
+    const nextManifest = JSON.parse(readFileSync(output, "utf8"));
+    assert.equal(nextManifest.version, "1.2.3-beta.2");
+    assert.equal(nextManifest.platforms["windows-x86_64"].signature, "mac-signature");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
