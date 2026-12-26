@@ -71,6 +71,22 @@ impl fmt::Debug for MatrixSearchIndexKey {
     }
 }
 
+/// Delay for a room's automatic catch-up, matching the live index worker.
+pub fn live_search_batch_delay(
+    session: &MatrixClientSession,
+    room_id: &str,
+) -> Option<std::time::Duration> {
+    let policy = session.client().event_cache()?.live_search_batching()?;
+    let room = session
+        .client()
+        .get_room(matrix_sdk::ruma::RoomId::parse(room_id).ok()?.as_ref())?;
+    Some(if room.is_low_priority() {
+        policy.low_priority
+    } else {
+        policy.normal
+    })
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MatrixSearchCandidate {
     pub room_id: String,
