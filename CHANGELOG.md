@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.42.6] - 2026-12-26
+
+### Changed
+
+- An ordinary desktop release can be dispatched from `stable/v0.42`, and dispatch on `main` is gated on the `release_branch` input (#2739).
+
+### Fixed
+
+- A failed chunk read no longer clears a chat's saved backlog (#2715, #2738).
+- Two upstream ruma fixes are backported in temporarily vendored `ruma-events` and `ruma-common` (#2735, #2736).
+
 ## [0.42.5] - 2026-12-23
 
 ### Added
