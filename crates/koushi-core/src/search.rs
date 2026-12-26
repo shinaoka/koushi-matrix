@@ -286,6 +286,8 @@ enum CrawlEnqueueCause {
     /// A joined room the crawler has not crawled yet, or crawls again from
     /// the start after its completed rooms were invalidated.
     Initial,
+    /// An unfinished durable crawl resumed from its committed cursor.
+    Resume,
     /// A completed room whose latest event changed since (#996).
     CatchUp,
     /// An explicit `StartHistoryCrawl` command.
@@ -294,10 +296,22 @@ enum CrawlEnqueueCause {
     Reopen,
 }
 
+/// A per-process keyed alias for one room in the token-only crawl enqueue
+/// diagnostic (#1634). It is not stable across processes and never names the
+/// room; QA uses it to correlate an enqueue with the room it is checking.
+pub fn crawl_room_diagnostic_alias(room_id: &str) -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+
+    static HASHER: std::sync::OnceLock<RandomState> = std::sync::OnceLock::new();
+    HASHER.get_or_init(RandomState::new).hash_one(room_id)
+}
+
 impl CrawlEnqueueCause {
     fn token(self) -> &'static str {
         match self {
             Self::Initial => "initial",
+            Self::Resume => "resume",
             Self::CatchUp => "catch_up",
             Self::Manual => "manual",
             Self::Reopen => "reopen",
@@ -1803,18 +1817,19 @@ impl SearchActor {
             if self.history_crawl_room_is_known(&room_id) {
                 continue;
             }
-            let checkpoint = self
-                .resumable_crawl_checkpoint(&room_id, &settings)
-                .unwrap_or_else(|| {
+            let (checkpoint, cause) = match self.resumable_crawl_checkpoint(&room_id, &settings) {
+                Some(checkpoint) => (checkpoint, CrawlEnqueueCause::Resume),
+                None => (
                     HistoryCrawlCheckpoint::new(
                         room_id,
                         settings.clone(),
                         self.crawl_settings_generation,
                         false,
-                    )
-                });
-            self.enqueue_history_crawl(checkpoint, 0, CrawlEnqueueCause::Initial)
-                .await;
+                    ),
+                    CrawlEnqueueCause::Initial,
+                ),
+            };
+            self.enqueue_history_crawl(checkpoint, 0, cause).await;
         }
         self.start_next_history_crawl_page();
     }
@@ -1830,7 +1845,12 @@ impl SearchActor {
             // that starts over.
             record(
                 DiagnosticEvent::new(DiagnosticLevel::Debug, "core.search", "crawl_enqueued")
-                    .field(DiagnosticField::token("cause", cause.token())),
+                    .field(DiagnosticField::token("cause", cause.token()))
+                    .field(DiagnosticField::ordinal_alias(
+                        "room_alias",
+                        "room",
+                        crawl_room_diagnostic_alias(&checkpoint.room_id),
+                    )),
             );
             self.crawl_queue.push_back(checkpoint);
             let Some(queued) = self.crawl_queue.back() else {

@@ -132,7 +132,7 @@ enum PageTerminal {
 #[derive(Debug)]
 struct PageSample {
     wall_ms: u64,
-    /// Core reported `Paginating`, so the SDK ran a pagination.
+    /// Core recorded `sdk_finish` for this page, so the SDK ran a pagination.
     reached_sdk: bool,
     terminal: PageTerminal,
     sdk_ms: u64,
@@ -459,7 +459,7 @@ async fn paginate_one_page(
     let started = std::time::Instant::now();
     let first_request_id = conn.next_request_id();
     let mut attempts = 0usize;
-    let mut reached_sdk = false;
+    let mut saw_paginating = false;
     let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     // Request ids are monotonic per connection and this page allocates none
     // besides its own, so a pagination state from this page's request ids is
@@ -491,7 +491,7 @@ async fn paginate_one_page(
             match tokio::time::timeout_at(silence_deadline.min(deadline), conn.recv_event()).await {
                 Err(_) if tokio::time::Instant::now() >= deadline => {
                     return Err(format!(
-                        "{LABEL}: timed out waiting for a terminal pagination state (sdk={reached_sdk})"
+                        "{LABEL}: timed out waiting for a terminal pagination state (paginating={saw_paginating})"
                     ));
                 }
                 Err(_) if attempt_saw_event => {
@@ -523,7 +523,7 @@ async fn paginate_one_page(
                         attempt_saw_event = true;
                         silence_deadline = tokio::time::Instant::now() + PAGE_SILENCE_PROBE;
                         match state {
-                            PaginationState::Paginating => reached_sdk = true,
+                            PaginationState::Paginating => saw_paginating = true,
                             PaginationState::Idle => break 'page PageTerminal::Idle,
                             PaginationState::EndReached => break 'page PageTerminal::EndReached,
                             PaginationState::Failed { kind } => {
@@ -541,6 +541,11 @@ async fn paginate_one_page(
     };
     let wall_ms = started.elapsed().as_millis() as u64;
     let records = paginate_records_since(cursor, first_request_id);
+    // `Paginating` is also emitted for a window-only slide that never reaches
+    // the SDK, so only the SDK completion record means a real SDK page.
+    let reached_sdk = records
+        .iter()
+        .any(|record| record.event.stage == "sdk_finish");
     let sdk_ms = stage_ms(&records, "sdk_finish", "duration");
     let gate_wait_ms = stage_ms(&records, "gate_acquired", "gate_wait");
     let skipped_for_gap_repair = records.iter().any(|record| {

@@ -1,6 +1,6 @@
 #[cfg(test)]
 use std::collections::BTreeSet;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::size_of;
 use std::sync::{Arc, Mutex};
 
@@ -1202,6 +1202,10 @@ pub(super) struct TimelineActor {
     /// coalesced emission; it runs at the end of the loop once the restore has
     /// flushed.
     pub(super) pagination_task: Option<ActivePaginationTask>,
+    /// Pagination requests that arrived while another page was in flight. They
+    /// run in arrival order after the active page settles instead of being
+    /// dropped without a terminal event.
+    pub(super) pending_paginations: VecDeque<(RequestId, PaginationDirection, u16)>,
     /// #2278: consecutive anchored forward ends reported `Idle` because the
     /// projection did not hold the final row; reset once the tail latches.
     pub(super) unconfirmed_forward_ends: u32,
@@ -2719,6 +2723,7 @@ impl TimelineActor {
             reply_quote_hydration,
             reply_quote_refresh: HashSet::new(),
             pagination_task: None,
+            pending_paginations: VecDeque::new(),
             unconfirmed_forward_ends: 0,
             focused_cache: None,
             focused_live_tail: super::focused_live_tail::FocusedLiveTail::default(),
@@ -3202,6 +3207,19 @@ impl TimelineActor {
                                 )
                                 .await;
                         }));
+                    }
+                    // Queued explicit paginations are admitted before a new
+                    // gap inspection can claim the timeline. A synchronous
+                    // settlement (window-only page, admission block, invalid
+                    // direction) leaves `pagination_task` empty, so keep
+                    // draining until one really starts or the queue is empty.
+                    while self.pagination_task.is_none() {
+                        let Some((request_id, direction, event_count)) =
+                            self.pending_paginations.pop_front()
+                        else {
+                            break;
+                        };
+                        Box::pin(self.handle_paginate(request_id, direction, event_count)).await;
                     }
                     Box::pin(self.start_pending_timeline_gap_inspection()).await;
                 }
