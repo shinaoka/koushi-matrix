@@ -2,10 +2,6 @@
 
 ## [0.42.6] - 2026-12-26
 
-### Changed
-
-- An ordinary desktop release can be dispatched from `stable/v0.42`, and dispatch on `main` is gated on the `release_branch` input (#2739).
-
 ### Fixed
 
 - A failed read of the local history no longer deletes the saved messages of a chat.
