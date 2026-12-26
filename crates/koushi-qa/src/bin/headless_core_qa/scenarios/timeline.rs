@@ -3737,6 +3737,22 @@ pub(super) async fn run_link_preview_stage(
     const URL_MESSAGE_BODY: &str = "link preview test message https://example.invalid/page";
     const URL_EXTRACTED: &str = "https://example.invalid/page";
 
+    // The stage proves live link-preview projection on the shared room. Both
+    // participants must be at the live end, as the app's renderer reports
+    // them, or a bounded-window replay can keep the new row out of B's window.
+    super::viewport_observation::report_live_end_viewport_for_qa(
+        conn_a,
+        key_a,
+        "A room at live end before link preview",
+    )
+    .await?;
+    super::viewport_observation::report_live_end_viewport_for_qa(
+        conn_b,
+        key_b,
+        "B room at live end before link preview",
+    )
+    .await?;
+
     // 1. Send a message containing a URL from conn_a to the shared timeline room.
     let txn = "qa-link-preview-txn".to_owned();
     let send_id = conn_a.next_request_id();

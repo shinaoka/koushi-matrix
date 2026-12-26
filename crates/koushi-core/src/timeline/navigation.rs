@@ -1512,6 +1512,8 @@ impl TimelineActor {
                 None,
                 Some("in_flight"),
             );
+            self.pending_paginations
+                .push_back((request_id, direction, event_count));
             return;
         }
 
@@ -1534,6 +1536,16 @@ impl TimelineActor {
                 demand.first_visible_event_id = metadata.first_event_id.clone();
                 demand.last_visible_event_id = metadata.first_event_id;
             }
+            // An accepted backward pagination publishes `Paginating` before
+            // its terminal state, including this window-only path, so a
+            // caller can distinguish an accepted page from an admission block.
+            self.emit(CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(request_id),
+                key: self.key.clone(),
+                direction,
+                state: PaginationState::Paginating,
+                prepend_expected: None,
+            }));
             let diffs = self.display_projection.reconcile_bounded_window(
                 &self.navigation_items,
                 &demand,

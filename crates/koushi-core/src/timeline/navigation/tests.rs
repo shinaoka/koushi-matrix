@@ -688,6 +688,189 @@ async fn backward_actor_pagination_broadcasts_paginating_before_permit_and_prese
     );
 }
 
+/// A pagination request that arrives while another page is in flight is
+/// queued, not dropped without a terminal event. The QA waiter waits for the
+/// request's own `Paginating`/terminal pair; dropping it left it in
+/// `awaiting_acceptance` until the lane deadline.
+#[tokio::test]
+async fn paginate_queued_behind_an_in_flight_page_settles_after_it() {
+    use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
+    use matrix_sdk_test::{JoinedRoomBuilder, User, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!queued-pagination:example.org");
+    let loaded = matrix_sdk::ruma::event_id!("$loaded:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let factory = EventFactory::new().room(room_id).sender(User::Bob);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("before-loaded")
+                .add_timeline_event(factory.text_msg("loaded").event_id(loaded).into_raw_sync()),
+        )
+        .await;
+    server.mock_get_members().ok(vec![]).mount().await;
+    server
+        .mock_room_messages()
+        .match_from("before-loaded")
+        .ok(RoomMessagesResponseTemplate::default())
+        .expect(1)
+        .mount()
+        .await;
+
+    let timeline = Arc::new(
+        koushi_timeline_builder(
+            &room,
+            TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+        )
+        .build()
+        .await
+        .expect("room timeline"),
+    );
+    let session = Arc::new(MatrixClientSession::from_client_for_testing(
+        client,
+        SessionInfo {
+            homeserver: "http://example.invalid".into(),
+            user_id: User::Alice.to_string(),
+            device_id: "DEVICE".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let key = TimelineKey::room(AccountKey(User::Alice.to_string()), room_id.to_string());
+    let mut manager = live_tail_test_manager(HashMap::new());
+    let (action_tx, mut action_rx) = mpsc::channel(16);
+    manager.action_tx = action_tx;
+    let _drain = executor::spawn(async move { while action_rx.recv().await.is_some() {} });
+    let mut events = manager.event_tx.subscribe();
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let actor = TimelineActor::spawn_unclaimed(
+        key.clone(),
+        timeline,
+        session,
+        fake_rid(2612),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        Arc::clone(&manager.thread_root_projection_service),
+        false,
+        true,
+        Arc::clone(&manager.timeline_actor_generations),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+
+    executor::timeout(Duration::from_secs(2), async {
+        loop {
+            if let CoreEvent::Timeline(TimelineEvent::InitialItems { key: event_key, .. }) =
+                events.recv().await.expect("timeline event")
+                && event_key == key
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("initial items must publish");
+
+    // Hold the scheduler slot so the first pagination stays in flight after it
+    // publishes `Paginating`.
+    let background = manager
+        .account_work
+        .acquire(AccountWorkKind::SearchCrawl)
+        .await;
+    actor
+        .send(TimelineActorMessage::Paginate {
+            request_id: fake_rid(2613),
+            direction: PaginationDirection::Backward,
+            event_count: 20,
+        })
+        .await;
+    executor::timeout(Duration::from_secs(2), async {
+        loop {
+            if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(rid),
+                key: event_key,
+                direction: PaginationDirection::Backward,
+                state: PaginationState::Paginating,
+                ..
+            }) = events.recv().await.expect("timeline event")
+                && rid == fake_rid(2613)
+                && event_key == key
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("first pagination must publish Paginating");
+
+    // Queue a second request while the first page is still in flight.
+    actor
+        .send(TimelineActorMessage::Paginate {
+            request_id: fake_rid(2614),
+            direction: PaginationDirection::Backward,
+            event_count: 20,
+        })
+        .await;
+
+    drop(background);
+    let mut saw_paginating = [true, false];
+    let mut saw_terminal = [false, false];
+    executor::timeout(Duration::from_secs(5), async {
+        while !(saw_terminal[0] && saw_terminal[1]) {
+            if let CoreEvent::Timeline(TimelineEvent::PaginationStateChanged {
+                request_id: Some(rid),
+                key: event_key,
+                direction: PaginationDirection::Backward,
+                state,
+                ..
+            }) = events.recv().await.expect("timeline event")
+                && event_key == key
+            {
+                let slot = if rid == fake_rid(2613) {
+                    Some(0)
+                } else if rid == fake_rid(2614) {
+                    Some(1)
+                } else {
+                    None
+                };
+                if let Some(slot) = slot {
+                    match state {
+                        PaginationState::Paginating => saw_paginating[slot] = true,
+                        PaginationState::Idle | PaginationState::EndReached => {
+                            assert!(saw_paginating[slot], "request {slot} skipped Paginating");
+                            saw_terminal[slot] = true;
+                        }
+                        PaginationState::Failed { .. } => panic!("request {slot} failed"),
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("both queued paginations must settle");
+}
+
 #[test]
 fn resubscribe_replay_keeps_scrolled_room_context_complete() {
     let key = room_key();
