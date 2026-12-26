@@ -1,0 +1,121 @@
+name: Rehearse native Linux packages
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/native-linux-packages.yml
+      - .github/workflows/release-native.yml
+      - .cargo/config.toml
+      - .gitmodules
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - crates/**
+      - spikes/gpui-client/**
+      - vendor/matrix-rust-sdk
+      - apps/desktop/package.json
+      - apps/desktop/src/i18n/**
+      - apps/desktop/src-tauri/icons/**
+      - apps/desktop/src-tauri/packaging/package-managed
+      - scripts/check-sdk-submodule.mjs
+      - scripts/ci-apt-install.sh
+      - scripts/native-release.mjs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    # Keep the baseline of the shipped Tauri packages.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      KACHE_EXPLAIN_MISS: "1"
+      CARGO_BUILD_JOBS: "4"
+      RUST_TEST_THREADS: "4"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Check SDK and native version
+        id: native
+        run: |
+          node scripts/check-sdk-submodule.mjs
+          node scripts/native-release.mjs version --github-output
+      - name: Install build and packaging tools
+        run: |
+          scripts/ci-apt-install.sh libasound2-dev libdbus-1-dev libfontconfig-dev \
+            libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
+            libzstd-dev pkg-config desktop-file-utils dpkg-dev fakeroot squashfs-tools
+      - name: Build official client
+        working-directory: spikes/gpui-client
+        run: cargo build --release --locked -p koushi-gpui-client --features official
+      - name: Build assistant programs
+        run: cargo build --release --locked -p koushi-mcp --bins
+      - name: Package and verify Linux archives
+        run: |
+          curl -fsSL --retry 3 -o runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          spikes/gpui-client/scripts/release-linux.sh target/release runtime-x86_64 release-assets
+      - name: Build and verify the pacman package with Arch base-devel
+        env:
+          VERSION: ${{ steps.native.outputs.version }}
+        run: spikes/gpui-client/scripts/package-pacman-docker.sh "$VERSION"
+      - name: Check replacement and rollback of the shipped package
+        run: |
+          curl -fsSL --retry 3 -o stable.deb \
+            https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.5/Koushi-linux-x64.deb
+          fakeroot spikes/gpui-client/scripts/check-linux-replacement.sh \
+            stable.deb release-assets/Koushi-linux-x64.deb
+      - name: Save rehearsal packages
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-linux-x64-rehearsal
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    needs: packages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ci-apt-install.sh
+            /spikes/gpui-client/scripts/test-linux-packages.sh
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-linux-x64-rehearsal
+          path: release-assets
+      - name: Check deb ABI, dependency resolution, launch and removal on clean Jammy
+        run: |
+          # Install only the harness; let APT resolve the deb's application dependencies.
+          # SYS_ADMIN lets the smoke harness isolate each launch in a network namespace.
+          docker run --rm --cap-add SYS_ADMIN --volume "$PWD:/rehearsal:ro" \
+            --workdir /rehearsal ubuntu:22.04 bash -euc '
+              KOUSHI_CI_SUDO= scripts/ci-apt-install.sh sudo binutils dbus-daemon \
+                fonts-dejavu-core xauth xdotool xvfb mesa-vulkan-drivers
+              useradd --create-home smoke
+              printf "smoke ALL=(ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/smoke
+              runuser -u smoke -- spikes/gpui-client/scripts/test-linux-packages.sh --deb-only release-assets
+            '
+      - name: Check AppImage ABI and launch on clean Jammy
+        run: |
+          # The AppImage uses desktop libraries supplied by the host, not by the deb.
+          docker run --rm --cap-add SYS_ADMIN --volume "$PWD:/rehearsal:ro" \
+            --workdir /rehearsal ubuntu:22.04 bash -euc '
+              KOUSHI_CI_SUDO= scripts/ci-apt-install.sh sudo binutils dbus-daemon \
+                fonts-dejavu-core xauth xdotool xvfb \
+                libasound2 libfontconfig1 libssl3 libvulkan1 libwayland-client0 \
+                libx11-xcb1 libxkbcommon-x11-0 mesa-vulkan-drivers xdg-utils libdbus-1-3
+              useradd --create-home smoke
+              printf "smoke ALL=(ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/smoke
+              runuser -u smoke -- spikes/gpui-client/scripts/test-linux-packages.sh --appimage-only release-assets
+            '

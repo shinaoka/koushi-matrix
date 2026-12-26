@@ -325,6 +325,16 @@ jobs:
         run: node --test scripts/sdk-upstream-main-check.test.mjs scripts/sdk-security-advisory-check.test.mjs
       - name: Native client release rules
         run: node --test scripts/native-release.test.mjs
+      - name: SDK SQLite history lookup budget
+        working-directory: vendor/matrix-rust-sdk
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          set -o pipefail
+          cargo test --locked -p matrix-sdk-sqlite --lib --features bundled \
+            -- event_cache_store::tests::search_cursor_reads_use_index_lookups --exact \
+            | tee "$RUNNER_TEMP/sqlite-history-lookup-tests.log"
+          grep -F 'test result: ok. 1 passed;' "$RUNNER_TEMP/sqlite-history-lookup-tests.log"
       - name: Release version checker tests
         run: node --test scripts/desktop-release-version.test.mjs
       # The checker itself installs nothing, so it is testable here without the

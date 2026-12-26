@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.6] - 2026-12-26
+
+### Fixed
+
+- A failed read of the local history no longer deletes the saved messages of a chat.
+- Two upstream ruma fixes are backported in temporarily vendored `ruma-events` and `ruma-common` (#2735, #2736).
+
 ## [0.42.5] - 2026-12-23
 
 ### Added
