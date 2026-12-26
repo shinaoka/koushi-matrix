@@ -495,6 +495,21 @@ describe("desktop release scripts", () => {
     expect(workflow).toMatch(
       /publish-release:[\s\S]*needs:\s*\[prepare, build-macos, build-windows, build-linux\]/
     );
+
+    // A stable maintenance release is an explicit dispatch on stable/v0.42,
+    // never a push; experimental stays pre-release-only.
+    expect(workflow).toContain("push:\n    branches: [main]");
+    expect(workflow).toContain(
+      "inputs.release_branch == 'experimental' &&\n" +
+        "       github.ref == 'refs/heads/experimental')"
+    );
+    expect(workflow).toContain(
+      "inputs.release_branch == 'stable/v0.42' &&\n" +
+        "       github.ref == 'refs/heads/stable/v0.42')"
+    );
+    expect(workflow).toMatch(
+      /Refuse an ordinary release from an unsupported branch\n[\s\S]*?github\.ref != 'refs\/heads\/stable\/v0\.42'/
+    );
   });
 
   test("npm audits gate the runtime graph and only record the full graph (#1965)", () => {
