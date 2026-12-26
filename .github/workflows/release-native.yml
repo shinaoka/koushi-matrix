@@ -342,11 +342,19 @@ jobs:
         id: current-beta
         run: |
           mkdir -p current-beta
-          if gh release download latest-beta --repo "$GITHUB_REPOSITORY" \
-            --pattern latest-beta.json --dir current-beta 2>/dev/null; then
+          # Only a genuinely missing latest-beta release means there is no feed
+          # yet. Any other lookup or download failure stops publication instead
+          # of silently writing a feed that drops other systems.
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/latest-beta" --jq .tag_name \
+            >/dev/null 2>"$RUNNER_TEMP/beta-feed-error.txt"; then
+            gh release download latest-beta --repo "$GITHUB_REPOSITORY" \
+              --pattern latest-beta.json --dir current-beta
             echo "present=true" >> "$GITHUB_OUTPUT"
-          else
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/beta-feed-error.txt"; then
             echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/beta-feed-error.txt" >&2
+            exit 1
           fi
 
       # The archive of this very release: the feed changes in one step. Each
