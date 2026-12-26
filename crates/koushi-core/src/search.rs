@@ -301,12 +301,10 @@ enum CrawlEnqueueCause {
 /// room; QA uses it to correlate an enqueue with the room it is checking.
 pub fn crawl_room_diagnostic_alias(room_id: &str) -> u64 {
     use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hash, Hasher};
+    use std::hash::BuildHasher;
 
     static HASHER: std::sync::OnceLock<RandomState> = std::sync::OnceLock::new();
-    let mut hasher = HASHER.get_or_init(RandomState::new).build_hasher();
-    room_id.hash(&mut hasher);
-    hasher.finish()
+    HASHER.get_or_init(RandomState::new).hash_one(room_id)
 }
 
 impl CrawlEnqueueCause {
