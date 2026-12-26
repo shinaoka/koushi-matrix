@@ -13,7 +13,7 @@ on:
       linux:
         description: Also build and publish Linux x64 (AppImage, deb and pacman)
         type: boolean
-        default: false
+        default: true
       windows:
         description: Also build Windows x64 (official client and assistant programs)
         type: boolean

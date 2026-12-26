@@ -296,14 +296,14 @@ this purpose when its SemVer prerelease field is non-empty, such as
 `0.10.0-alpha.1`, `0.10.0-beta.1`, or `0.10.0-rc.1`. Build metadata alone,
 such as `0.10.0+nightly.1`, does not make a release a beta.
 
-## Native client: Mac beta
+## Native client beta
 
 The GPUI client that replaces the Tauri client (#2566) is released by hand, as a
 pre-release, from [`release-native.yml`](../../.github/workflows/release-native.yml).
-The workflow builds macOS arm64 (signed and notarized) and, when their inputs
-are on, Linux x64 (AppImage and deb) and Windows x64 (official client and
-assistant programs). It publishes only when every system selected for the
-release succeeded. The Linux and Windows jobs are gated by `release-windows`;
+By default the workflow builds macOS arm64 (signed and notarized) and Linux
+x64 (AppImage, deb and pacman). Windows x64 (official client and assistant
+programs) remains opt-in. Publication requires every selected build to
+succeed. The Linux and Windows jobs are gated by `release-windows`;
 the macOS job is gated by `release-macos`. Every release still needs the
 maintainer's explicit approval of each environment the run uses before it is
 published.
@@ -325,7 +325,8 @@ Windows, and then miss stable releases as well.
    a version after the Tauri client's; `node scripts/native-release.mjs version`
    checks that. Raise it in a PR for every release.
 2. Update [`native-beta.md`](native-beta.md), the text of the release.
-3. After the merge, start the workflow from `main` and approve the
+3. Check the [Linux prerequisites](#linux-x64) before including Linux.
+   After the merge, start the workflow from `main` and approve the
    `release-macos` environment (and `release-windows` when Linux or Windows is
    on):
 
@@ -343,28 +344,25 @@ client leaves that feed alone; its clients still read `latest.json`.
 with a throwaway updater key and without Apple. Do not open its result on a
 computer whose Koushi data is in use.
 
-### Linux x64 (off by default)
+### Linux x64
 
-The workflow input `linux` is `false` unless you set it. The Linux job is then
-skipped, and neither the release nor `latest-beta.json` has anything for Linux.
-Do not switch it on before the notifications that
-[#2660](https://github.com/shinaoka/koushi-matrix/issues/2660) requires for the
-first Linux beta are in, so that a Mac beta never waits for them.
+The workflow selects Linux by default. Before the first Linux beta, confirm
+the notification requirements in [#2660](https://github.com/shinaoka/koushi-matrix/issues/2660)
+are met. Announce Linux x64 in `native-beta.md` and `README.md` in the release
+PR, including the Ubuntu 22.04 baseline and manual installation and updates.
+Approve both `release-macos` and `release-windows`. The latter supplies the
+Linux updater key even when Windows is off.
 
-To publish Linux as well:
+For a Mac-only beta, including while Linux prerequisites are pending, clear
+the Linux checkbox or run the following command. The existing feed and draft
+checks still apply.
 
-1. In the release PR, announce it in [`native-beta.md`](native-beta.md) and the
-   `README.md`: Linux x64 (Ubuntu 22.04 baseline), installed and updated by hand,
-   no in-app updates.
-2. Start the workflow with the input on, and approve `release-macos` and
-   `release-windows`. The latter supplies the same updater key to the Linux job;
-   it does not build a Windows beta.
+```bash
+gh workflow run release-native.yml --ref main -f linux=false
+```
 
-   ```bash
-   gh workflow run release-native.yml --ref main -f linux=true
-   ```
-
-The release then includes the AppImage, deb and installable Arch Linux
+With Linux selected, the release includes the AppImage, deb and installable
+Arch Linux package
 `koushi-matrix-bin-*.pkg.tar.zst`, plus the matching pacman archive, PKGBUILD
 and SRCINFO listed below. Each download has a SHA-256 file. Only the signed
 AppImage goes into the Linux updater feed. The release and rehearsal use the
