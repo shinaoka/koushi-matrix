@@ -29,11 +29,9 @@ use super::event_wait::{
     wait_for_logged_in, wait_for_ready_snapshot, wait_for_sync_started_and_running,
 };
 use super::fixtures::create_room_for_qa;
-use super::participants::{complete_new_identity_gate_for_qa, qa_data_dir};
+use super::participants::{complete_new_identity_gate_for_qa, qa_data_dir, start_qa_runtime};
 use super::registry::QaConfig;
-use super::{
-    AccountCommand, AccountKey, AuthSecret, CoreCommand, CoreRuntime, Duration, SyncCommand,
-};
+use super::{AccountCommand, AccountKey, AuthSecret, CoreCommand, Duration, SyncCommand};
 
 /// Default and bounded fixture dimensions, to keep the lane fast and
 /// reproducible; override through the documented environment variables.
@@ -115,7 +113,7 @@ pub(super) async fn run_idle_sync_gap_inspection_scenario(config: &QaConfig) -> 
     );
 
     let data_dir_a = qa_data_dir("idle_sync_gap_inspection_a");
-    let runtime_a = CoreRuntime::start_with_data_dir(data_dir_a.clone());
+    let runtime_a = start_qa_runtime(data_dir_a.clone());
     let mut conn_a = runtime_a.attach();
 
     let login_a_id = conn_a.next_request_id();

@@ -30,11 +30,11 @@ use super::event_wait::{
     wait_for_sync_started_and_running,
 };
 use super::fixtures::create_room_for_qa;
-use super::participants::{complete_new_identity_gate_for_qa, qa_data_dir};
+use super::participants::{complete_new_identity_gate_for_qa, qa_data_dir, start_qa_runtime};
 use super::registry::{EVENT_TIMEOUT, QaConfig};
 use super::{
-    AccountCommand, AccountKey, AuthSecret, CoreCommand, CoreConnection, CoreEvent, CoreRuntime,
-    SyncCommand, TimelineCommand, TimelineKey,
+    AccountCommand, AccountKey, AuthSecret, CoreCommand, CoreConnection, CoreEvent, SyncCommand,
+    TimelineCommand, TimelineKey,
 };
 use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
 use koushi_state::RoomListReadiness;
@@ -50,7 +50,7 @@ pub(super) async fn run_cached_read_before_first_sync_scenario(
         .map_err(|_| "cached read: proxy setup failed".to_owned())?;
     let proxied_config = config.with_homeserver(proxy.homeserver_url());
     let data_dir = qa_data_dir("cached-read-before-first-sync");
-    let runtime = CoreRuntime::start_with_data_dir(data_dir.clone());
+    let runtime = start_qa_runtime(data_dir.clone());
     let mut conn = runtime.attach();
 
     let login_id = conn.next_request_id();
@@ -110,7 +110,7 @@ pub(super) async fn run_cached_read_before_first_sync_scenario(
         .map_err(|_| "cached read: timed out shutting down the seeding runtime".to_owned())?;
     proxy.hold_sliding_sync_responses();
 
-    let restored_runtime = CoreRuntime::start_with_data_dir(data_dir);
+    let restored_runtime = start_qa_runtime(data_dir);
     let mut restored = restored_runtime.attach();
     let restore_id = restored.next_request_id();
     restored

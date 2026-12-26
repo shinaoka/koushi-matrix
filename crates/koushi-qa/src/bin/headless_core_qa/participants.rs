@@ -729,6 +729,19 @@ where
     }
 }
 
+/// The production live-search batching window is 15 minutes, longer than a
+/// headless QA deadline. QA runtimes use a short delay so the real deferred
+/// search worker indexes freshly synced messages while a scenario can still
+/// poll search; the product default is unchanged.
+const QA_SEARCH_BATCH_DELAY: Duration = Duration::from_secs(2);
+
+/// Start a headless QA runtime with the QA live-search batching delay.
+/// Isolated same-user secondary runtimes keep the product delay; none of their
+/// current scenarios query search.
+pub(super) fn start_qa_runtime(data_dir: std::path::PathBuf) -> CoreRuntime {
+    CoreRuntime::start_with_search_batch_delay_for_testing(data_dir, QA_SEARCH_BATCH_DELAY)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "pre-existing internal signature; grouping its inputs is a separate refactor"
@@ -744,7 +757,7 @@ pub(super) async fn login_synced_participant_for_qa(
     gate: QaParticipantLoginGate<'_>,
 ) -> Result<QaParticipantLoginOutcome, String> {
     login_synced_participant_on_runtime_for_qa(
-        CoreRuntime::start_with_data_dir(data_dir),
+        start_qa_runtime(data_dir),
         homeserver,
         username,
         password,

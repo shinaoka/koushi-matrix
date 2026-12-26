@@ -4,7 +4,7 @@ use super::event_wait::{
 };
 use super::participants::{
     QaOwnedRuntimeParticipant, QaParticipantLoginOutcome,
-    cleanup_owned_e2ee_participant_best_effort,
+    cleanup_owned_e2ee_participant_best_effort, start_qa_runtime,
 };
 use super::{
     AccountCommand, AccountKey, CoreCommand, CoreConnection, CoreEvent, CoreFailure, CoreRuntime,
@@ -66,7 +66,7 @@ pub(super) async fn cleanup_after_login_sync(
     drop(conn_a);
     runtime_a.shutdown().await;
 
-    let runtime_a2 = CoreRuntime::start_with_data_dir(data_dir_a);
+    let runtime_a2 = start_qa_runtime(data_dir_a);
     let mut conn_a2 = runtime_a2.attach();
 
     let restore_a_id = conn_a2.next_request_id();
@@ -248,7 +248,7 @@ pub(super) async fn cleanup_after_full_flow(
     drop(conn_a);
     runtime_a.shutdown().await;
 
-    let runtime_a2 = CoreRuntime::start_with_data_dir(data_dir_a);
+    let runtime_a2 = start_qa_runtime(data_dir_a);
     let mut conn_a2 = runtime_a2.attach();
 
     let restore_a_id = conn_a2.next_request_id();

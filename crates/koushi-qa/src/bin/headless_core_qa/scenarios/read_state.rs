@@ -6,12 +6,14 @@ use super::event_wait::{
     wait_for_session_restored, wait_for_sync_running_after_reconnect, wait_for_sync_started,
 };
 use super::fixtures::{accept_invite_for_qa, create_room_for_qa, invite_user_for_qa};
-use super::participants::{QaParticipantLoginGate, login_synced_participant_for_qa, qa_data_dir};
+use super::participants::{
+    QaParticipantLoginGate, login_synced_participant_for_qa, qa_data_dir, start_qa_runtime,
+};
 use super::registry::{EVENT_TIMEOUT, QaConfig};
 use super::{
-    AccountCommand, AccountKey, CoreCommand, CoreConnection, CoreEvent, CoreRuntime,
-    LiveSignalsEvent, SyncCommand, TimelineBottomArrival, TimelineCommand, TimelineEvent,
-    TimelineItemId, TimelineKey, TimelineKind, TimelineReadStateSync, TimelineViewportObservation,
+    AccountCommand, AccountKey, CoreCommand, CoreConnection, CoreEvent, LiveSignalsEvent,
+    SyncCommand, TimelineBottomArrival, TimelineCommand, TimelineEvent, TimelineItemId,
+    TimelineKey, TimelineKind, TimelineReadStateSync, TimelineViewportObservation,
 };
 
 struct ReadStateRestartCheckpoint {
@@ -102,7 +104,7 @@ pub(super) async fn run_read_state_convergence_scenario(config: &QaConfig) -> Re
         .await
         .map_err(|_| "read-state convergence runtime shutdown timed out".to_owned())?;
 
-    let restarted_runtime = CoreRuntime::start_with_data_dir(data_dir_a);
+    let restarted_runtime = start_qa_runtime(data_dir_a);
     let mut restarted_conn = restarted_runtime.attach();
     let restore_id = restarted_conn.next_request_id();
     restarted_conn

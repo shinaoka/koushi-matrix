@@ -54,7 +54,7 @@ use super::event_wait::{
     wait_for_session_restored, wait_for_sync_running_after_reconnect, wait_for_sync_started,
     wait_for_sync_started_and_running,
 };
-use super::participants::{complete_new_identity_gate_for_qa, qa_data_dir};
+use super::participants::{complete_new_identity_gate_for_qa, qa_data_dir, start_qa_runtime};
 use super::registry::{EVENT_TIMEOUT, QaConfig};
 use super::{
     AccountCommand, AccountKey, AppCommand, AuthSecret, CoreCommand, CoreConnection, CoreRuntime,
@@ -512,7 +512,7 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
         .map_err(|_| format!("{LABEL}: proxy setup failed"))?;
     let proxied = config.with_homeserver(proxy.homeserver_url());
     let data_dir = qa_data_dir("inactive-room-history");
-    let runtime = CoreRuntime::start_with_data_dir(data_dir.clone());
+    let runtime = start_qa_runtime(data_dir.clone());
     let mut session = login(&proxied, runtime).await?;
     start_sync(&mut session, "inactive history sync").await?;
     let room_ids = seed.rooms.clone();
@@ -764,7 +764,7 @@ pub(super) async fn run_inactive_room_history_scenario(config: &QaConfig) -> Res
     // restored session hears nothing from the server, so the room list and
     // the reopened window can only come from the encrypted local stores.
     proxy.hold_sliding_sync_responses();
-    let restored_runtime = CoreRuntime::start_with_data_dir(data_dir);
+    let restored_runtime = start_qa_runtime(data_dir);
     let mut events = restored_runtime.attach();
     let restore_id = events.next_request_id();
     events
