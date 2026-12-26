@@ -18,8 +18,9 @@ use std::hash::{Hash, Hasher};
 
 use indexmap::{Equivalent, IndexSet};
 use serde::{Deserialize, Serialize};
+use serde_json::to_value as to_json_value;
 use thiserror::Error;
-use tracing::instrument;
+use tracing::{instrument, warn};
 
 use crate::{
     OwnedRoomId, OwnedUserId, PrivOwnedStr,
@@ -326,7 +327,10 @@ impl Ruleset {
         event: &Raw<T>,
         context: &PushConditionRoomCtx,
     ) -> Option<AnyPushRuleRef<'_>> {
-        let event = FlattenedJson::from_raw(event);
+        let Ok(event) = to_json_value(event).map(FlattenedJson::from_value) else {
+            warn!("event could not be flattened");
+            return None;
+        };
 
         if event.get_str("sender").is_some_and(|sender| sender == context.user_id) {
             // no need to look at the rules if the event was by the user themselves
