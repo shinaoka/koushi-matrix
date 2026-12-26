@@ -132,7 +132,7 @@ impl AddExisting {
         let model = crate::sidebar::space_add_rooms(&self.store, cx);
         match model {
             Some(model) if model.space_id == self.space_id => {
-                matching_candidates(model.candidates, self.search.read(cx).value())
+                matching_candidates(model.candidates, &self.search.read(cx).value())
             }
             _ => Vec::new(),
         }

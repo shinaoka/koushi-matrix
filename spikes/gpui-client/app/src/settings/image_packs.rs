@@ -417,7 +417,7 @@ impl ImagePacksSection {
     fn room_picker(&self, cx: &mut Context<Self>) -> Div {
         let rooms = room_choices(
             &self.store.read(cx).state().rooms,
-            self.room_filter.read(cx).value(),
+            &self.room_filter.read(cx).value(),
         );
         let chosen = self.room.as_ref().and_then(|id| {
             self.store

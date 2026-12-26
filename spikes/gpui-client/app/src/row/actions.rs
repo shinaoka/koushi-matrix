@@ -277,7 +277,7 @@ impl Render for ForwardDialog {
         }
         let rooms = forward_rooms(
             &self.env.store.read(cx).state().rooms,
-            self.filter.read(cx).value(),
+            &self.filter.read(cx).value(),
         );
         let theme = cx.theme().clone();
         v_flex()

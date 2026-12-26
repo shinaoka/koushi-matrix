@@ -881,7 +881,7 @@ impl SinkEditor {
             &state.rooms,
             &state.spaces,
             &self.draft.targets.watched,
-            self.watch_filter.read(cx).value(),
+            &self.watch_filter.read(cx).value(),
         )
     }
 
