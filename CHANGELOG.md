@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- A failed chunk read no longer clears a chat's saved backlog (#2715, #2738).
+- A failed read of the local history no longer deletes the saved messages of a chat.
 - Two upstream ruma fixes are backported in temporarily vendored `ruma-events` and `ruma-common` (#2735, #2736).
 
 ## [0.42.5] - 2026-12-23
