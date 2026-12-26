@@ -15,6 +15,7 @@ export const testkitTargets = [
   "device_display_name.rs",
   "dm_space_ids.rs",
   "event_cache_lifecycle.rs",
+  "event_cache_read_error.rs",
   "event_redaction.rs",
   "issue_1105_authentication_audit.rs",
   "issue_1105_lifecycle_audit.rs",
