@@ -12,7 +12,7 @@ mod space_leave_children;
 mod unnamed_public;
 
 use super::event_wait::{
-    QaEventDeadline, wait_for_dm_room_in_room_list, wait_for_initial_items,
+    QaEventDeadline, QaEventSource, wait_for_dm_room_in_room_list, wait_for_initial_items,
     wait_for_invite_in_snapshot, wait_for_item_with_body, wait_for_room_created,
     wait_for_room_in_room_list, wait_for_room_joined, wait_for_send_flow_completion,
     wait_for_space_in_space_list, wait_for_user_invited,
@@ -1236,18 +1236,33 @@ async fn wait_for_invite_declined(
     }
 }
 
-pub(super) async fn wait_for_pin_event_completed(
-    conn: &mut CoreConnection,
-    request_id: koushi_protocol::ids::RequestId,
+/// Why waiting for a pin event stopped before `PinEventCompleted`.
+enum PinEventWaitFailure {
+    Retryable(String),
+    Fatal(String),
+}
+
+async fn wait_for_pin_event_completed<S: QaEventSource>(
+    source: &mut S,
+    request_id: RequestId,
+    deadline: QaEventDeadline,
     label: &str,
-) -> Result<(), String> {
-    let deadline = QaEventDeadline::after(EVENT_TIMEOUT);
+) -> Result<(), PinEventWaitFailure> {
     loop {
         let event = deadline
-            .recv(conn)
+            .recv(source)
             .await
-            .map_err(|_| format!("{label}: timed out waiting for RoomEvent::PinEventCompleted"))?
-            .map_err(|lag| format!("{label}: event stream lagged (skipped={})", lag.skipped))?;
+            .map_err(|_| {
+                PinEventWaitFailure::Fatal(format!(
+                    "{label}: timed out waiting for RoomEvent::PinEventCompleted"
+                ))
+            })?
+            .map_err(|lag| {
+                PinEventWaitFailure::Fatal(format!(
+                    "{label}: event stream lagged (skipped={})",
+                    lag.skipped
+                ))
+            })?;
 
         match event {
             CoreEvent::Room(RoomEvent::PinEventCompleted {
@@ -1257,9 +1272,58 @@ pub(super) async fn wait_for_pin_event_completed(
                 request_id: ev_id,
                 failure,
             } if ev_id == request_id => {
-                return Err(format!("{label} failed: {failure:?}"));
+                // A Synapse pin state event can fail transiently after the
+                // anchored-history burst; the state event is idempotent, so a
+                // single retry is safe while a persistent rejection still
+                // fails the stage on the second attempt. `Sdk` covers both
+                // transient SDK errors and local state errors, so it gets the
+                // same single bounded retry.
+                let message = format!("{label} failed: {failure:?}");
+                return Err(
+                    if matches!(
+                        failure,
+                        CoreFailure::RoomOperationFailed {
+                            kind: RoomFailureKind::Network | RoomFailureKind::Sdk
+                        }
+                    ) {
+                        PinEventWaitFailure::Retryable(message)
+                    } else {
+                        PinEventWaitFailure::Fatal(message)
+                    },
+                );
             }
             _ => continue,
+        }
+    }
+}
+
+pub(super) async fn pin_event_with_retry<S, F>(
+    source: &mut S,
+    mut submit: F,
+    label: &str,
+) -> Result<(), String>
+where
+    S: QaEventSource,
+    F: AsyncFnMut(&mut S) -> Result<RequestId, String>,
+{
+    let mut first_failure = None;
+    let mut deadline = None;
+    loop {
+        let request_id = submit(source).await?;
+        let current_deadline =
+            *deadline.get_or_insert_with(|| QaEventDeadline::after(EVENT_TIMEOUT));
+        match wait_for_pin_event_completed(source, request_id, current_deadline, label).await {
+            Ok(()) => return Ok(()),
+            Err(PinEventWaitFailure::Retryable(message)) if first_failure.is_none() => {
+                first_failure = Some(message);
+            }
+            Err(PinEventWaitFailure::Retryable(message))
+            | Err(PinEventWaitFailure::Fatal(message)) => {
+                return Err(match first_failure {
+                    Some(first) => format!("{first}; retry: {message}"),
+                    None => message,
+                });
+            }
         }
     }
 }
