@@ -1,0 +1,6 @@
+{
+  "git": {
+    "sha1": "94200a9f6db48a55a235259c3de455942c2f9a5f"
+  },
+  "path_in_vcs": "crates/ruma-events"
+}
