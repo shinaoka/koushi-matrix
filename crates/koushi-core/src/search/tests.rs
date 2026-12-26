@@ -1236,29 +1236,45 @@ async fn a_queued_crawl_records_whether_it_catches_up_or_starts_over() {
     let settings = SearchCrawlerSettings::default();
     const SETTLED: &str = "!settled:example.invalid";
     const NEW: &str = "!new:example.invalid";
+    const RESUMING: &str = "!resuming:example.invalid";
 
     let mut progress = progress_record("instance", &settings);
     let settled = progress.room_mut(SETTLED);
     settled.backfill_complete = true;
     settled.latest_event_id = Some("$settled-latest".to_owned());
+    progress.room_mut(RESUMING).resume_checkpoint =
+        Some(crate::store::search_progress::RoomCrawlResumeCheckpoint {
+            persisted_cursor: "21".to_owned(),
+            anchor_event_id: "$resuming-anchor".to_owned(),
+            latest_event_id_at_start: "$resuming-latest".to_owned(),
+            store_tail_event_id: Some("$resuming-latest".to_owned()),
+            pending_redactions: Default::default(),
+        });
     actor.search_progress = Some(progress);
     actor.search_progress_index_instance = "instance".to_owned();
 
     let cursor = koushi_diagnostics::test_support::detail_cursor();
     actor
         .handle_rooms_available(rooms_available(
-            &[SETTLED, NEW],
-            &[(SETTLED, "$newer-than-completion"), (NEW, "$new-latest")],
+            &[SETTLED, NEW, RESUMING],
+            &[
+                (SETTLED, "$newer-than-completion"),
+                (NEW, "$new-latest"),
+                (RESUMING, "$resuming-latest"),
+            ],
             &settings,
         ))
         .await;
 
-    // Other search tests may record in parallel; these two must be present.
-    let causes = koushi_diagnostics::test_support::detail_records_since(cursor)
+    // Other search tests may record in parallel; these must be present.
+    let records = koushi_diagnostics::test_support::detail_records_since(cursor)
         .into_iter()
         .filter(|record| {
             record.event.source == "core.search" && record.event.stage == "crawl_enqueued"
         })
+        .collect::<Vec<_>>();
+    let causes = records
+        .iter()
         .filter_map(|record| {
             record
                 .event
@@ -1274,6 +1290,26 @@ async fn a_queued_crawl_records_whether_it_catches_up_or_starts_over() {
         .collect::<Vec<_>>();
     assert!(causes.contains(&"catch_up"), "the settled room catches up");
     assert!(causes.contains(&"initial"), "the new room starts its crawl");
+    assert!(
+        causes.contains(&"resume"),
+        "an unfinished durable crawl resumes instead of starting over"
+    );
+    let new_alias = crate::search::crawl_room_diagnostic_alias(NEW);
+    assert!(
+        records.iter().any(|record| {
+            record.event.fields.iter().any(|field| {
+                field.key == "room_alias"
+                    && matches!(
+                        field.value,
+                        koushi_diagnostics::DiagnosticValue::OrdinalAlias {
+                            kind: "room",
+                            ordinal,
+                        } if ordinal == new_alias
+                    )
+            })
+        }),
+        "the enqueue carries the room's process-scoped alias"
+    );
 }
 
 /// The record is only trusted for the index and content policy it was written

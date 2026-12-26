@@ -177,11 +177,11 @@ pub(super) async fn run_search_crawler_stage(
     // diagnostic ring is bounded, so check it on every turn, not once at the end.
     let completed_deadline = tokio::time::Instant::now() + Duration::from_secs(CRAWL_TIMEOUT_SECS);
     loop {
-        let restarted = crawls_enqueued_since(speed_changed_at_ms, "initial");
+        let restarted = crawls_enqueued_since(speed_changed_at_ms, room_id, "initial");
         if restarted != 0 {
             return Err(format!(
                 "crawl_throttle: speed change started {restarted} crawl(s) over (catch_ups={})",
-                crawls_enqueued_since(speed_changed_at_ms, "catch_up")
+                crawls_enqueued_since(speed_changed_at_ms, room_id, "catch_up")
             ));
         }
         match conn.snapshot().search_crawler.rooms.get(room_id) {
@@ -202,11 +202,11 @@ pub(super) async fn run_search_crawler_stage(
         }
         let _ = tokio::time::timeout(Duration::from_secs(5), conn.recv_event()).await;
     }
-    let restarted = crawls_enqueued_since(speed_changed_at_ms, "initial");
+    let restarted = crawls_enqueued_since(speed_changed_at_ms, room_id, "initial");
     if restarted != 0 {
         return Err(format!(
             "crawl_throttle: speed change started {restarted} crawl(s) over (catch_ups={})",
-            crawls_enqueued_since(speed_changed_at_ms, "catch_up")
+            crawls_enqueued_since(speed_changed_at_ms, room_id, "catch_up")
         ));
     }
     println!("crawl_throttle=ok");
@@ -651,9 +651,11 @@ async fn wait_for_search_result(
     }
 }
 
-/// Crawls the search actors queued for `cause` since `since_ms`, from the
-/// token-only `core.search crawl_enqueued` diagnostic (#1634).
-fn crawls_enqueued_since(since_ms: u64, cause: &str) -> usize {
+/// Enqueues of `room_id` for `cause` since `since_ms`, from the token-only
+/// `core.search crawl_enqueued` diagnostic (#1634), correlated by its
+/// per-process room alias so other rooms and accounts do not count.
+fn crawls_enqueued_since(since_ms: u64, room_id: &str, cause: &str) -> usize {
+    let room_alias = koushi_core::search::crawl_room_diagnostic_alias(room_id);
     koushi_diagnostics::snapshot()
         .records
         .iter()
@@ -666,6 +668,16 @@ fn crawls_enqueued_since(since_ms: u64, cause: &str) -> usize {
                         && matches!(
                             field.value,
                             koushi_diagnostics::DiagnosticValue::Token(value) if value == cause
+                        )
+                })
+                && record.event.fields.iter().any(|field| {
+                    field.key == "room_alias"
+                        && matches!(
+                            field.value,
+                            koushi_diagnostics::DiagnosticValue::OrdinalAlias {
+                                kind: "room",
+                                ordinal,
+                            } if ordinal == room_alias
                         )
                 })
         })
