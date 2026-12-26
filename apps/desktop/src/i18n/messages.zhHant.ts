@@ -1543,7 +1543,7 @@ export const zhHant: Catalog = {
   "settings.recoveryKeySaved": "已儲存復原金鑰",
   "settings.createNewRecoveryKey": "建立新的…",
   "settings.recoveryKey": "復原金鑰",
-  "settings.recoveryKeyShowHint": "Koushi 不會儲存您的復原金鑰，因此無法在此再次顯示既有的金鑰。若已遺失，請建立新的金鑰：新的金鑰會顯示在安全備份頁面，在您確認已儲存之前該頁面會一直保留。",
+  "settings.recoveryKeyShowHint": "無法在此再次顯示既有的復原金鑰。若已遺失，請建立新的金鑰：新的金鑰會顯示在安全備份頁面，在您確認已儲存之前該頁面會一直保留。",
   "settings.recoveryKeyGateBlocks": "安全備份就緒之前無法建立新的復原金鑰。",
   "settings.changeSecureBackupPassphrase": "變更安全備份密語",
   "settings.oldSecureBackupSecret": "目前的復原密碼",

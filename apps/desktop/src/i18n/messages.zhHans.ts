@@ -1543,7 +1543,7 @@ export const zhHans: Catalog = {
   "settings.recoveryKeySaved": "恢复密钥已保存",
   "settings.createNewRecoveryKey": "新建…",
   "settings.recoveryKey": "恢复密钥",
-  "settings.recoveryKeyShowHint": "Koushi 不会保存您的恢复密钥，因此无法在此再次显示已有的密钥。如果已遗失，请创建新的密钥：新密钥会显示在安全备份页面，在您确认已保存之前该页面会一直保留。",
+  "settings.recoveryKeyShowHint": "无法在此再次显示已有的恢复密钥。如果已遗失，请创建新的密钥：新密钥会显示在安全备份页面，在您确认已保存之前该页面会一直保留。",
   "settings.recoveryKeyGateBlocks": "安全备份就绪之前无法创建新的恢复密钥。",
   "settings.changeSecureBackupPassphrase": "更改安全备份密码短语",
   "settings.oldSecureBackupSecret": "当前恢复密钥或短语",

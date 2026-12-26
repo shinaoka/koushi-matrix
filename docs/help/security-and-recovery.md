@@ -113,11 +113,23 @@ history, not diagnostic information.
 ## Show or replace your recovery key from Settings
 
 Once your backup is active, **Settings → Encryption** has a **Recovery key**
-section. Koushi never stores your recovery key and cannot read one back later,
-so the account's current key cannot be shown again from Settings; the section
-says so rather than offering a key it cannot read. A key that is still on screen
-from another step, such as a passphrase change, does appear here until you
-choose **I saved the recovery key**.
+section. The account's current key cannot be shown again from Settings; the
+section says so rather than offering a key it cannot display. A key that is
+still on screen from another step, such as a passphrase change, does appear here
+until you choose **I saved the recovery key**.
+
+Koushi can also keep a copy of your recovery key in this computer's secure
+credential store (macOS Keychain, Windows Credential Manager, or the system
+secret service on Linux). The native client offers this with **Also keep it on
+this computer**, on by default, when it shows a new key and when you enter a key
+at the recovery or verification screen. With a kept copy, the recovery or
+verification screen offers **Use the key kept on this computer**, and signing
+out asks whether to leave the copy on this computer. In the native client,
+**Settings → Encryption → Recovery key** reports whether a copy is kept and
+offers **Remove from this computer**; removing it does not change the recovery
+key itself, so make sure you have it somewhere else. A copy kept only on this
+computer is lost if the computer is lost or shared; save the key outside the
+computer as well.
 
 **Create new…** replaces a lost key after an explicit confirmation: your
 previous recovery key and security phrase stop working, including in other
