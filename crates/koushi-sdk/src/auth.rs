@@ -1254,7 +1254,6 @@ pub async fn finish_oidc_login(
                         AuthFailureStage::OidcCallback,
                     ))
                 })?
-                .initial_device_display_name("Koushi")
                 .request_refresh_token();
             if let Some(device_id) = requested_device_id.as_deref() {
                 login = login.device_id(device_id);

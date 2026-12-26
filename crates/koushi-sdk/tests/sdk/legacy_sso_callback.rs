@@ -11,6 +11,7 @@ use koushi_state::DelegatedAuthMethod;
 use std::{
     io::{Read, Write},
     net::TcpListener,
+    sync::{Arc, Mutex},
     thread,
 };
 
@@ -151,56 +152,154 @@ fn legacy_sso_callback_without_a_login_token_is_rejected() {
     });
 }
 
-/// A disposable local homeserver advertising only `m.login.sso`.
-///
-/// Every request is synthetic: synthetic host, synthetic device IDs, synthetic
-/// login tokens. Nothing here is logged or persisted.
-fn spawn_legacy_sso_server() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("test server should bind");
-    let addr = listener
-        .local_addr()
-        .expect("test server should have an address");
+/// #2729: a legacy SSO sign-in with a blank device name must not send the
+/// literal `"Koushi"` as the initial device name; the platform default must
+/// then be applied by `ensure_device_display_name`.
+#[test]
+fn legacy_sso_blank_device_name_reaches_platform_default() {
+    let fixture = LegacySsoFixture::start();
+    let store = tempfile::tempdir().expect("sso store");
+    let runtime = runtime();
 
-    thread::spawn(move || {
-        for _ in 0..64 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            let mut request = [0_u8; 4096];
-            let bytes_read = stream.read(&mut request).unwrap_or(0);
-            let request = String::from_utf8_lossy(&request[..bytes_read]);
-            let (status, body) = if request.starts_with("GET /_matrix/client/v3/login HTTP/1.1") {
-                (200, r#"{"flows":[{"type":"m.login.sso"}]}"#.to_owned())
-            } else if request.starts_with("GET /_matrix/client/versions HTTP/1.1") {
-                (200, r#"{"versions":["v1.1","v1.2","v1.3"]}"#.to_owned())
-            } else if request.starts_with("POST /_matrix/client/v3/login HTTP/1.1") {
-                let device_id = request
-                    .split_once("\r\n\r\n")
-                    .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(body).ok())
-                    .and_then(|body| body["device_id"].as_str().map(str::to_owned))
-                    .unwrap_or_else(|| "SSODEVICE".to_owned());
-                (
-                    200,
-                    format!(
-                        r#"{{"access_token":"sso-token","device_id":"{device_id}","user_id":"@sso:example.invalid"}}"#
-                    ),
-                )
-            } else {
-                (
-                    404,
-                    r#"{"errcode":"M_NOT_FOUND","error":"not found"}"#.to_owned(),
-                )
-            };
+    runtime.block_on(async {
+        let (pending, _) = koushi_sdk::start_oidc_login_with_store(
+            &fixture.homeserver,
+            "com.github.shinaoka.koushi-matrix:/auth/callback",
+            Some(&store_config(store.path(), 41)),
+            Some("SSODEVICE"),
+            false,
+            DelegatedAuthMethod::Sso,
+            false,
+        )
+        .await
+        .expect("legacy SSO authorization");
 
-            let response = format!(
-                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            if stream.write_all(response.as_bytes()).is_err() {
-                return;
-            }
-        }
+        let session = koushi_sdk::finish_oidc_login(
+            pending,
+            "com.github.shinaoka.koushi-matrix:/auth/callback?loginToken=synthetic",
+        )
+        .await
+        .expect("legacy callback completes");
+
+        let platform_name = koushi_state::DisplayPlatform::Linux.oauth_device_display_name();
+        let outcome = koushi_sdk::ensure_device_display_name(&session, platform_name).await;
+
+        assert_eq!(outcome, koushi_sdk::MatrixDeviceNameOutcome::Renamed);
+        assert_eq!(
+            fixture.device_display_name(),
+            Some(platform_name.to_owned())
+        );
     });
+}
 
-    format!("http://{addr}")
+struct LegacySsoFixture {
+    homeserver: String,
+    device: Arc<Mutex<DeviceState>>,
+}
+
+struct DeviceState {
+    device_id: String,
+    display_name: Option<String>,
+}
+
+impl LegacySsoFixture {
+    /// A disposable local homeserver advertising only `m.login.sso`.
+    ///
+    /// Every request is synthetic: synthetic host, synthetic device IDs,
+    /// synthetic login tokens. Nothing here is logged or persisted.
+    fn start() -> Self {
+        let device = Arc::new(Mutex::new(DeviceState {
+            device_id: "SSODEVICE".to_owned(),
+            display_name: None,
+        }));
+        let server_device = Arc::clone(&device);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("test server should bind");
+        let addr = listener
+            .local_addr()
+            .expect("test server should have an address");
+
+        thread::spawn(move || {
+            for _ in 0..64 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = [0_u8; 4096];
+                let bytes_read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..bytes_read]);
+                let (status, body) = if request.starts_with("GET /_matrix/client/v3/login HTTP/1.1")
+                {
+                    (200, r#"{"flows":[{"type":"m.login.sso"}]}"#.to_owned())
+                } else if request.starts_with("GET /_matrix/client/versions HTTP/1.1") {
+                    (200, r#"{"versions":["v1.1","v1.2","v1.3"]}"#.to_owned())
+                } else if request.starts_with("POST /_matrix/client/v3/login HTTP/1.1") {
+                    let parsed = request
+                        .split_once("\r\n\r\n")
+                        .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(body).ok())
+                        .unwrap_or_default();
+                    let device_id = parsed["device_id"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| "SSODEVICE".to_owned());
+                    let requested_name = parsed["initial_device_display_name"]
+                        .as_str()
+                        .map(str::to_owned);
+                    let mut device = server_device.lock().unwrap();
+                    device.device_id = device_id.clone();
+                    if let Some(name) = requested_name {
+                        device.display_name = Some(name);
+                    }
+                    (
+                        200,
+                        format!(
+                            r#"{{"access_token":"sso-token","device_id":"{device_id}","user_id":"@sso:example.invalid"}}"#
+                        ),
+                    )
+                } else if request.starts_with("GET /_matrix/client/v3/devices HTTP/1.1") {
+                    let device = server_device.lock().unwrap();
+                    let body = serde_json::json!({
+                        "devices": [{
+                            "device_id": device.device_id,
+                            "display_name": device.display_name,
+                        }]
+                    });
+                    (200, body.to_string())
+                } else if request.starts_with("PUT /_matrix/client/v3/devices/") {
+                    let parsed = request
+                        .split_once("\r\n\r\n")
+                        .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(body).ok())
+                        .unwrap_or_default();
+                    if let Some(name) = parsed["display_name"].as_str() {
+                        server_device.lock().unwrap().display_name = Some(name.to_owned());
+                    }
+                    (200, "{}".to_owned())
+                } else {
+                    (
+                        404,
+                        r#"{"errcode":"M_NOT_FOUND","error":"not found"}"#.to_owned(),
+                    )
+                };
+
+                let response = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                if stream.write_all(response.as_bytes()).is_err() {
+                    return;
+                }
+            }
+        });
+
+        Self {
+            homeserver: format!("http://{addr}"),
+            device,
+        }
+    }
+
+    fn device_display_name(&self) -> Option<String> {
+        self.device.lock().unwrap().display_name.clone()
+    }
+}
+
+fn spawn_legacy_sso_server() -> String {
+    LegacySsoFixture::start().homeserver
 }
