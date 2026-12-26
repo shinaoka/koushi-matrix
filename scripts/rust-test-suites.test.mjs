@@ -60,7 +60,19 @@ test("ordinary Rust CI runs exactly one feature-unified workspace test command",
   const workflow = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
   const rustJob = workflow.match(/\n  rust:\n([\s\S]*?)(?=\n  [a-z0-9_-]+:\n)/)?.[1];
   assert.ok(rustJob, "Rust CI job exists");
-  const commands = [...rustJob.matchAll(/^\s*(?:run: )?(cargo test [^\n]+)/gm)]
+  // The SDK owns a separate lockfile and its private SQLite unit tests cannot
+  // run as targets of the Koushi workspace. Keep its one proof scoped to the
+  // vendored workspace and continue to reject extra Koushi test commands.
+  const sdkLookupStep = rustJob.match(
+    /^      - name: SDK SQLite history lookup budget\n[\s\S]*?(?=^      - name: )/m
+  )?.[0];
+  assert.ok(sdkLookupStep, "the SQLite lookup budget is enforced in Rust CI");
+  assert.match(sdkLookupStep, /^        working-directory: vendor\/matrix-rust-sdk$/m);
+  assert.match(sdkLookupStep, /cargo test --locked -p matrix-sdk-sqlite --lib --features bundled/);
+  assert.match(sdkLookupStep, /event_cache_store::tests::search_cursor_reads_use_index_lookups --exact/);
+  assert.match(sdkLookupStep, /grep -F 'test result: ok\. 1 passed;'/);
+  const rootSteps = rustJob.replace(sdkLookupStep, "");
+  const commands = [...rootSteps.matchAll(/^\s*(?:run: )?(cargo test [^\n]+)/gm)]
     .map((match) => match[1]);
   assert.equal(commands.length, 1, "per-package follow-up proofs rebuild an already tested graph");
   assert.match(commands[0], /--profile ci --workspace --exclude sidebar-composition --exclude key-management/);
