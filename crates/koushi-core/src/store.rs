@@ -161,6 +161,8 @@ pub struct StoreActor {
     /// #1134: whether this process is the only owner of the SDK store root.
     exclusive_store_root: bool,
     #[cfg(any(test, feature = "test-hooks"))]
+    search_batch_delay_for_testing: Option<std::time::Duration>,
+    #[cfg(any(test, feature = "test-hooks"))]
     composer_draft_io_probe: Arc<Mutex<Option<ComposerDraftIoProbe>>>,
     #[cfg(test)]
     composer_draft_replace_fault: Arc<std::sync::atomic::AtomicBool>,
@@ -712,6 +714,8 @@ impl StoreActor {
             data_dir,
             exclusive_store_root: false,
             #[cfg(any(test, feature = "test-hooks"))]
+            search_batch_delay_for_testing: None,
+            #[cfg(any(test, feature = "test-hooks"))]
             composer_draft_io_probe: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             composer_draft_replace_fault: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -738,6 +742,8 @@ impl StoreActor {
             data_dir,
             exclusive_store_root: false,
             #[cfg(any(test, feature = "test-hooks"))]
+            search_batch_delay_for_testing: None,
+            #[cfg(any(test, feature = "test-hooks"))]
             composer_draft_io_probe: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             composer_draft_replace_fault: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -754,6 +760,15 @@ impl StoreActor {
     /// keep the SDK's cross-process store coordination.
     pub fn with_exclusive_store_root(mut self) -> Self {
         self.exclusive_store_root = true;
+        self
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn with_search_batch_delay_for_testing(
+        mut self,
+        delay: std::time::Duration,
+    ) -> Self {
+        self.search_batch_delay_for_testing = Some(delay);
         self
     }
 
@@ -784,6 +799,7 @@ impl StoreActor {
             data_dir,
             // Test/QA fixtures may be pointed at a reusable data directory.
             exclusive_store_root: false,
+            search_batch_delay_for_testing: None,
             #[cfg(any(test, feature = "test-hooks"))]
             composer_draft_io_probe: Arc::new(Mutex::new(None)),
             #[cfg(test)]
@@ -861,12 +877,17 @@ impl StoreActor {
             .join("accounts")
             .join("v2")
             .join(store_id.as_str());
+        let (normal, low_priority) = (
+            std::time::Duration::from_secs(15 * 60),
+            std::time::Duration::from_secs(24 * 60 * 60),
+        );
+        #[cfg(any(test, feature = "test-hooks"))]
+        let (normal, low_priority) = self
+            .search_batch_delay_for_testing
+            .map_or((normal, low_priority), |delay| (delay, delay));
         let mut store_config = MatrixClientStoreConfig::new(root.join("store"), store_key)
             .with_cache_path(root.join("cache"))
-            .with_live_search_batching(
-                std::time::Duration::from_secs(15 * 60),
-                std::time::Duration::from_secs(24 * 60 * 60),
-            )
+            .with_live_search_batching(normal, low_priority)
             .with_search_index_store(MatrixSearchIndexStoreConfig::new(
                 root.join(search_index_dir_name()),
                 MatrixSearchIndexKey::new(search_key.as_str()),
