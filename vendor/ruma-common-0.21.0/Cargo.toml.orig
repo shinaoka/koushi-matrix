@@ -1,0 +1,127 @@
+[package]
+name = "ruma-common"
+version = "0.21.0"
+description = "Common types for other ruma crates."
+homepage = "https://ruma.dev/"
+keywords = ["matrix", "chat", "messaging", "ruma"]
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/ruma/ruma"
+edition = "2024"
+rust-version = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[package.metadata.cargo-machete]
+ignored = [
+    # Only used to enable the `js` feature for WASM.
+    "getrandom",
+]
+
+[features]
+# These feature gates exist only for the tests. Disabling them results in a
+# compile error.
+default = ["client", "server"]
+client = []
+server = []
+
+api = ["dep:date_header", "dep:http", "dep:konst"]
+js = ["getrandom?/wasm_js", "uuid?/js"]
+rand = ["dep:rand", "dep:getrandom", "dep:uuid"]
+
+# Enable `*_ref!` macros that allow to get a `&'static` identifier.
+unstable-identifier-ref-macros = []
+unstable-msc2870 = []
+unstable-msc3417 = []
+unstable-msc3768 = []
+unstable-msc3843 = []
+unstable-msc3930 = []
+unstable-msc3931 = []
+unstable-msc3932 = ["unstable-msc3931"]
+unstable-msc4108 = []
+unstable-msc4140 = []
+unstable-msc4143 = []
+unstable-msc4186 = []
+unstable-msc4195 = []
+# Profile Updates Sliding Sync Extension
+unstable-msc4262 = []
+# Thread subscriptions.
+unstable-msc4306 = []
+# OAuth step up authentication
+unstable-msc4363 = ["ruma-identifiers-validation/unstable-msc4363"]
+# Secure out-of-band channel for QR code sign in
+unstable-msc4388 = []
+# M_SENDER_IGNORED
+unstable-msc4406 = []
+# User Status Profile Fields.
+unstable-msc4426 = []
+unstable-msc4484 = []
+unstable-msc4494 = []
+# Selective Presence
+unstable-msc4495 = []
+# Revised Social Presence
+unstable-msc4532 = []
+unstable-msc4536 = []
+unstable-msc4559 = []
+unstable-msc4560 = []
+
+# Allow IDs to exceed 255 bytes.
+compat-arbitrary-length-ids = ["ruma-identifiers-validation/compat-arbitrary-length-ids"]
+
+# Don't validate `ServerSigningKeyVersion`.
+compat-server-signing-key-version = ["ruma-identifiers-validation/compat-server-signing-key-version"]
+
+# Allow some mandatory fields to be missing, defaulting them to an empty string
+# in deserialization.
+compat-empty-string-null = []
+
+# Allow certain fields to be `null` for compatibility, treating that the same as
+# the field being absent.
+compat-null = []
+
+# Allow certain fields to be absent even though the spec marks them as
+# mandatory. Deserialization will yield a default value like an empty string.
+compat-optional = []
+
+[dependencies]
+as_variant = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+date_header = { version = "1.0.5", optional = true }
+form_urlencoded = "1.0.0"
+getrandom = { version = "0.4.2", optional = true }
+http = { workspace = true, optional = true }
+indexmap = { version = "2.0.0", features = ["serde"] }
+js_int = { workspace = true, features = ["serde"] }
+konst = { version = "0.4.3", default-features = false, features = ["cmp", "iter", "parsing"], optional = true }
+percent-encoding = "2.1.0"
+rand = { workspace = true, optional = true }
+regex = { version = "1.5.6", default-features = false, features = ["std", "perf"] }
+ruma-identifiers-validation = { workspace = true }
+ruma-macros = { workspace = true }
+serde = { workspace = true }
+serde_html_form = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+smallvec = { version = "1.15.2", features = ["const_generics", "union"], optional = true }
+thiserror = { workspace = true }
+time = "0.3.47"
+tracing = { workspace = true, features = ["attributes"] }
+triomphe = { version = "0.1.16", default-features = false, features = ["std"], optional = true }
+url = { workspace = true }
+uuid = { version = "1.0.0", optional = true, features = ["v4"] }
+web-time = { workspace = true }
+wildmatch = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+assert_matches = { workspace = true }
+assign = { workspace = true }
+macro_rules_attribute = "0.2.2"
+maplit = { workspace = true }
+smol-macros = "0.1.1"
+strass = { workspace = true }
+trybuild = "1.0.71"
+
+[lints]
+workspace = true

@@ -30,6 +30,15 @@ License: Apache-2.0
 Copyright: Copyright The Matrix.org Foundation C.I.C.
 Notes: Vendored, statically linked into desktop release binaries. Fork changes are documented in `docs/upstream/matrix-rust-sdk-feedback.md`; modified source files carry either an inline `// Matrix desktop fork patch surface:` marker or a `// Modified for the Koushi desktop fork` notice after the upstream header. The upstream Apache-2.0 license text is included at `vendor/matrix-rust-sdk/LICENSE` and reproduced in release artifacts via `LICENSE-APACHE`.
 
+Project: ruma (`ruma-common`, `ruma-events`)
+Repository: https://github.com/ruma/ruma
+Upstream commit: published crates `ruma-common` 0.21.0 and `ruma-events` 0.36.0, plus a backport of two upstream fixes (ruma/ruma#2701 and part of ruma/ruma#2702)
+Source path: the crates.io archives
+Local path: `vendor/ruma-common-0.21.0`, `vendor/ruma-events-0.36.0`
+License: MIT
+Copyright: see the `LICENSE` file in each directory
+Notes: Temporary; statically linked into desktop release binaries. Each directory's `README.md` records the archive checksum and the applied diff. Remove when a release with both changes exists.
+
 Project: heif-oxide HEIF test fixture
 Repository: https://github.com/marcusgrass/heif-oxide
 Upstream commit: published crate `heif-oxide` 0.1.0
