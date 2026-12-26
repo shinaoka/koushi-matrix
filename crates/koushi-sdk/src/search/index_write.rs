@@ -88,9 +88,43 @@ async fn index_events_with(
         .room(room.room_id())
         .await
         .map_err(|_| MatrixSearchError::Internal)?;
+    let mut events = events;
+    // The durable live queue owns these roots until their due batch. A history
+    // scan may certify its cursor because the pending IDs survive independently.
+    if room
+        .client()
+        .event_cache()
+        .and_then(|cache| cache.live_search_batching())
+        .is_some()
+    {
+        let pending = {
+            let (EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store)) =
+                room.client()
+                    .event_cache_store()
+                    .lock()
+                    .await
+                    .map_err(|_| MatrixSearchError::Internal)?;
+            store
+                .pending_search_ids(
+                    &room_id,
+                    events
+                        .iter()
+                        .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+                        .collect(),
+                )
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?
+        };
+        if !pending.is_empty() {
+            let pending: HashSet<_> = pending.into_iter().collect();
+            events.retain(|event| event.event_id().is_none_or(|id| !pending.contains(id)));
+        }
+    }
+    if events.is_empty() {
+        return Ok(());
+    }
     let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
     let client = session.client();
-    let mut events = events;
     let roots = roots_to_refresh(&room, &room_cache, &redaction_rules, &events).await?;
     // After the redactions, so each root is rewritten in the same commit.
     events.extend(roots);

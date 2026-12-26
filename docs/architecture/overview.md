@@ -859,6 +859,14 @@ Each account remains an in-process actor system in `koushi-core`:
   history is repaired by back-pagination, at most one request per batch, and the
   crawl then reads the repaired range from the store: it advances and certifies
   only over what it read there, and keeps its durable cursor across the repair.
+  Live room messages have a separate schedule. The SDK persists their
+  pending identifiers in the same event-cache transaction as the messages.
+  This queue references the existing encrypted events and survives closing the
+  client. The account search worker resolves their current versions and batches
+  them after 15 minutes in ordinary rooms and 24 hours in low-priority rooms.
+  Edits and redactions retain the immediate consistency path. History crawl
+  checkpoints continue to recover gaps, and cannot publish deferred roots
+  ahead of the live search worker.
   The one replay case is a batch that committed but whose checkpoint was not
   saved: after a restart that batch is delivered again. The crawler's write asks
   the committed index which document versions it holds and writes only the rest;

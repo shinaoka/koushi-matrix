@@ -16,12 +16,15 @@ mod cli_fixture;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use koushi_core::runtime::CoreRuntime;
 use koushi_mcp_host::{BridgeAccount, BridgeAccounts};
 
 use super::diagnostics::QaTcpProxy;
-use super::participants::{QaParticipantLoginGate, login_synced_participant_for_qa, qa_data_dir};
+use super::participants::{
+    QaParticipantLoginGate, login_synced_participant_on_runtime_for_qa, qa_data_dir,
+};
 use super::registry::{ENV_HOMESERVER, ENV_PASSWORD_A, ENV_USER_A};
 
 /// Set to `1` to serve MCP clients instead of running a QA scenario.
@@ -166,9 +169,17 @@ async fn host(
         .map_or_else(|| homeserver.clone(), QaTcpProxy::homeserver_url);
 
     let data_dir = qa_data_dir("mcp-host");
-    let mut participant = login_synced_participant_for_qa(
+    let runtime = if fixture_proxy.is_some() {
+        CoreRuntime::start_with_search_batch_delay_for_testing(
+            data_dir.clone(),
+            Duration::from_secs(2),
+        )
+    } else {
+        CoreRuntime::start_with_data_dir(data_dir.clone())
+    };
+    let mut participant = login_synced_participant_on_runtime_for_qa(
+        runtime,
         &login_homeserver,
-        data_dir.clone(),
         &username,
         &password,
         DEVICE_DISPLAY_NAME,

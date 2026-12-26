@@ -2192,3 +2192,22 @@ Known limits: thread caches are not trimmed. The UI timeline keeps its
 aggregations of unloaded events. Upstreaming intent: propose the mechanism next
 to auto-shrink, and the store-backed focus separately; it needs no embedder
 policy.
+
+## 2026-12-26: Transactional search indexing batches
+
+The SDK event-cache worker currently commits new room messages as they arrive.
+A client wrapper cannot defer this internal writer or mark pending work in the
+same transaction as the event cache update. The fork adds opt-in batch
+intervals, an SQLite queue that refers to event-cache rows, and bounded drains
+on the existing worker. The client supplies the intervals. The worker reads
+the room's current tag before choosing an interval and preserves the timely
+edit and redaction paths. The SQLite store acknowledges only the generation
+that completed.
+
+The generic change covers searchable messages according to room priority.
+Scope exclusion: Agent Swarm support.
+
+Upstreaming intent: propose a durable, opt-in indexing schedule for clients
+using persisted event caches, with intervals and room selection owned by
+the embedding client. The queue and commit acknowledgement are candidates
+for a store contract shared by persistent backends.

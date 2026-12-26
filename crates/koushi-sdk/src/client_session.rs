@@ -31,6 +31,7 @@ pub struct MatrixClientStoreConfig {
     cache_path: Option<PathBuf>,
     key: MatrixClientStoreKey,
     search_index_store: Option<MatrixSearchIndexStoreConfig>,
+    live_search_batching: Option<matrix_sdk::event_cache::LiveSearchBatching>,
     /// #1134: whether this process is the only owner of `path`.
     exclusive_store_root: bool,
 }
@@ -42,6 +43,7 @@ impl MatrixClientStoreConfig {
             cache_path: None,
             key,
             search_index_store: None,
+            live_search_batching: None,
             // The SDK's multi-process store coordination stays on by default:
             // every entry point that can be pointed at a shared store root keeps
             // its cross-process locks.
@@ -81,6 +83,19 @@ impl MatrixClientStoreConfig {
         search_index_store: MatrixSearchIndexStoreConfig,
     ) -> Self {
         self.search_index_store = Some(search_index_store);
+        self
+    }
+
+    /// Set the product's live search delays for ordinary and low-priority rooms.
+    pub fn with_live_search_batching(
+        mut self,
+        normal: std::time::Duration,
+        low_priority: std::time::Duration,
+    ) -> Self {
+        self.live_search_batching = Some(matrix_sdk::event_cache::LiveSearchBatching {
+            normal,
+            low_priority,
+        });
         self
     }
 
@@ -125,9 +140,9 @@ impl MatrixClientStoreConfig {
             builder
         };
         match &self.search_index_store {
-            Some(search_index_store) => {
-                builder.search_index_store(search_index_store.as_sdk_store_kind())
-            }
+            Some(search_index_store) => builder
+                .search_index_store(search_index_store.as_sdk_store_kind())
+                .with_live_search_batching(self.live_search_batching),
             None => builder,
         }
     }
@@ -614,6 +629,9 @@ pub async fn logout(session: &MatrixClientSession) -> Result<(), PasswordLoginEr
 pub enum ProvisionalEncryptionSyncError {
     Sdk,
 }
+
+#[cfg(test)]
+mod live_search_tests;
 
 #[cfg(test)]
 mod tests {

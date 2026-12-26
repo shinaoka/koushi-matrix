@@ -664,6 +664,22 @@ impl CoreRuntime {
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_isolation::assert_not_user_profile(&data_dir);
         let account_store_actor = StoreActor::new(data_dir.clone());
+        Self::start_with_account_store(data_dir, account_store_actor)
+    }
+
+    /// Observe the real deferred search worker within a headless QA deadline.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn start_with_search_batch_delay_for_testing(
+        data_dir: PathBuf,
+        delay: std::time::Duration,
+    ) -> Self {
+        crate::test_isolation::assert_not_user_profile(&data_dir);
+        let account_store_actor =
+            StoreActor::new(data_dir.clone()).with_search_batch_delay_for_testing(delay);
+        Self::start_with_account_store(data_dir, account_store_actor)
+    }
+
+    fn start_with_account_store(data_dir: PathBuf, account_store_actor: StoreActor) -> Self {
         let composer_draft_store_actor = StoreActor::new(data_dir.clone());
         #[cfg(any(test, feature = "test-hooks"))]
         let native_artifacts: Arc<dyn NativeArtifactPort> =
