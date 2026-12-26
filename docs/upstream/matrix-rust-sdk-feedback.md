@@ -2111,3 +2111,45 @@ edits and redactions; one run each, not a controlled comparison):
 Peak memory of the process did not grow (54 MB before, 41 MB after for 200
 rooms). Upstreaming intent: propose the merge policy with an explicit final
 merge; the receipts belong to the fork's own indexing path.
+
+## 2026-12-25: a failed chunk read no longer clears the stored chunks
+
+When the event cache could not read a stored chunk, it cleared the whole linked
+chunk of that room or thread, whatever the error (Koushi #2705). One unreadable
+row or one transient SQLite error therefore removed the saved backlog, and the
+next back-pagination reported the start of the conversation. This happened on
+back-pagination and wherever the last chunk is loaded, which with the #2614
+unload policy includes every sync for a room that is not open.
+
+On `stable/v0.42` the patch is the three fork commits `74be11625`, `d7b7973fb`
+and `6fd3bd48d`, directly on top of `60c50731`, the SDK revision that v0.42.5
+pins. No other SDK commit comes with them (port of #2715).
+
+The patch, in the room and thread caches:
+
+- Back-pagination returns the read error and keeps the stored chunks, so the
+  same request can be retried.
+- `persistence::load_last_chunk_and_metadata` replaces the four copies of
+  "load the last chunk, clear on error". If only the last chunk cannot be read,
+  it stores a new empty chunk after it. Returning the error there would fail
+  every sync response containing the room for as long as the chunk is
+  unreadable, and new events could not be stored.
+- Describing the gap of a limited sync no longer fails the sync response when an
+  older chunk cannot be read; the gap itself is already stored.
+- Rebuilding the pending redactions of a room skips and logs a redaction, or a
+  redacted event, that cannot be decoded, and keeps it stored. It used to fail
+  the creation of the room's cache, and so every sync for that room. The SQLite
+  `get_room_events` skips undecodable rows only when asked for
+  `m.room.redaction`; it still reports them for any other request. Query errors
+  are still returned. SQLite JSON and MessagePack decoding errors now map to the
+  existing `Serialization` and `InvalidData` store errors, so that they can be
+  told apart from query errors.
+
+Unchanged: chunks that were read but whose links are malformed are still
+cleared (`test_load_from_storage_resilient_to_failure`), as is a chunk that does
+not fit the linked chunk in memory. Known limit: history older than a
+permanently unreadable chunk stays stored but cannot be reached by
+back-pagination.
+
+Tests: `event_cache_read_error` in `koushi-core-testkit`. Upstreaming intent:
+propose as is; it adds no public API.
