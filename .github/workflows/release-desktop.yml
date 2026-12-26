@@ -10,13 +10,16 @@ on:
       - apps/desktop/src-tauri/tauri.macos.conf.json
   workflow_dispatch:
     inputs:
-      # An ordinary release may be cut from the stable maintenance branch, and a
-      # release candidate from the agent integration branch before it reaches
-      # main (epic #2124). Naming the branch here is the whole gate: a dispatch
-      # on any other ref, or one where this input does not match the ref, still
-      # runs only on main.
+      # An ordinary release may be cut from main or the stable maintenance
+      # branch, and a release candidate from the agent integration branch before
+      # it reaches main (epic #2124). Naming the branch here is the whole gate: a
+      # dispatch on any other ref, or one where this input does not match the
+      # ref, does not run.
+      # Ordinary stable release:
+      #   gh workflow run release-desktop.yml --repo shinaoka/koushi-matrix \
+      #     --ref stable/v0.42 -f release_branch=stable/v0.42
       release_branch:
-        description: "Branch to release from: stable/v0.42 for an ordinary release, or experimental for a pre-release only"
+        description: "Branch to release from: main (default) or stable/v0.42 for an ordinary release, or experimental for a pre-release only"
         required: false
         type: string
 
@@ -30,12 +33,16 @@ permissions:
 jobs:
   prepare:
     name: Validate release version
-    # main releases on a version push. The stable maintenance branch may be
+    # main releases on a version push, or on an explicit dispatch naming main
+    # (or leaving the input empty). The stable maintenance branch may be
     # released by an explicit dispatch whose input names that branch (an
     # ordinary release); the agent integration branch may also be released that
     # way, but the version script below then has to report a pre-release.
     if: >-
-      github.ref == 'refs/heads/main' ||
+      (github.ref == 'refs/heads/main' &&
+       (github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' &&
+         (inputs.release_branch == '' || inputs.release_branch == 'main')))) ||
       (github.event_name == 'workflow_dispatch' &&
        inputs.release_branch == 'experimental' &&
        github.ref == 'refs/heads/experimental') ||
