@@ -634,7 +634,8 @@ stateDiagram-v2
   only while the gate is `Ready`; the resulting
   `RecoveryKeyDeliveryRequired` closes cached reading, so the prompt — not
   Settings — owns that reveal. Settings never reads, stores, or re-derives an
-  older key: an account's current key is unrecoverable once its reveal is gone. Only one key flow runs at a time: setup (including
+  older key: without a kept copy (see **Kept recovery key** below), an account's
+  current key is unrecoverable once its reveal is gone. Only one key flow runs at a time: setup (including
   re-enable and reset) and passphrase change are each rejected while either is
   in flight (`SettingUp`/`Changing`) or awaits confirmation
   (`RecoveryKeyReady`/`Changed`), because AccountActor holds a single copy.
