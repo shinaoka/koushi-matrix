@@ -8,9 +8,9 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use koushi_protocol::{
-    command::{InitialBackfillPolicy, TimelineCommand},
+    command::TimelineCommand,
     event::{CoreEvent, PaginationDirection, PaginationState, TimelineEvent},
-    ids::{AccountKey, TimelineKey, TimelineKind},
+    ids::{AccountKey, TimelineKey},
 };
 use koushi_sdk::MatrixClientSession;
 use matrix_sdk::{
@@ -18,27 +18,20 @@ use matrix_sdk::{
     cross_process_lock::CrossProcessLockConfig,
     linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update},
     ruma::{
-        OwnedEventId, OwnedUserId, RoomId,
-        events::{
-            receipt::{ReceiptThread, ReceiptType},
-            room::message::RoomMessageEventContentWithoutRelation,
-        },
+        OwnedEventId, RoomId, events::room::message::RoomMessageEventContentWithoutRelation,
         room_id, user_id,
     },
-    test_utils::mocks::{
-        MatrixMockServer, RoomContextResponseTemplate, RoomMessagesResponseTemplate,
-    },
+    test_utils::mocks::MatrixMockServer,
 };
 use matrix_sdk_base::event_cache::{Event, Gap};
-use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+use matrix_sdk_test::event_factory::EventFactory;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::{TimelineManagerControl, TimelineMessage, TimelineResidencyDiagnostics};
 use crate::{
     executor,
     timeline::{
-        NavigationProjectionIngress, NavigationProjectionIntent, RoomPayloadDiagnostics,
-        batch_delta::take_copied_rows,
+        NavigationProjectionIngress, NavigationProjectionIntent,
         test_support::{fake_rid, live_tail_test_manager},
     },
 };
@@ -47,25 +40,16 @@ use crate::{
 pub(super) const EVENTS_PER_CHUNK: usize = 128;
 const GAP_TOKEN: &str = "stored-gap-token";
 /// Stored chunks above the gap in the deep variant: beyond the 32-batch ceiling.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const DEEP_GAP_CHUNKS: usize = 40;
-const SMALL_UPDATES: usize = 100;
-const SCROLL_BACK_EVENTS: u64 = 5_000;
 pub(super) const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) fn main_room() -> &'static RoomId {
     room_id!("!payload-main:example.invalid")
 }
 
-pub(super) fn other_room() -> &'static RoomId {
-    room_id!("!payload-other:example.invalid")
-}
-
 pub(super) fn stored_id(index: usize) -> OwnedEventId {
     OwnedEventId::try_from(format!("$stored-{index}:example.invalid")).expect("synthetic id")
-}
-
-pub(super) fn is_plain_text(index: usize) -> bool {
-    !matches!(index % 10, 2 | 3 | 6 | 7)
 }
 
 /// 60 % short text, 20 % formatted, 10 % reactions, 10 % edits, and one
@@ -108,7 +92,9 @@ fn stored_event(factory: &EventFactory, index: usize) -> Event {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum GapVariant {
     None,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     Visible,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     Deep,
 }
 
@@ -116,7 +102,9 @@ impl GapVariant {
     fn chunks_above(self) -> Option<usize> {
         match self {
             Self::None => None,
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
             Self::Visible => Some(1),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
             Self::Deep => Some(DEEP_GAP_CHUNKS),
         }
     }
@@ -237,6 +225,7 @@ pub(super) struct Reader {
     pub(super) account: AccountKey,
     sequence: u64,
     /// History requests already attributed to a reported step.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     requests_seen: usize,
     actor: executor::JoinHandle<()>,
     drain: executor::JoinHandle<()>,
@@ -272,6 +261,7 @@ impl Reader {
             events,
             account: AccountKey(user),
             sequence: 0,
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
             requests_seen: 0,
             actor: executor::spawn(manager.run()),
             drain,
@@ -489,8 +479,28 @@ async fn payload_counters_report_each_layer_and_only_loaded_history() {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod baseline {
     use super::*;
+    use crate::timeline::{RoomPayloadDiagnostics, batch_delta::take_copied_rows};
+    use koushi_protocol::{command::InitialBackfillPolicy, ids::TimelineKind};
+    use matrix_sdk::{
+        ruma::{
+            OwnedUserId,
+            events::receipt::{ReceiptThread, ReceiptType},
+        },
+        test_utils::mocks::{RoomContextResponseTemplate, RoomMessagesResponseTemplate},
+    };
+    use matrix_sdk_test::JoinedRoomBuilder;
 
     const PASSPHRASE: Option<&str> = Some("synthetic-store-secret");
+    const SMALL_UPDATES: usize = 100;
+    const SCROLL_BACK_EVENTS: u64 = 5_000;
+
+    fn other_room() -> &'static RoomId {
+        room_id!("!payload-other:example.invalid")
+    }
+
+    fn is_plain_text(index: usize) -> bool {
+        !matches!(index % 10, 2 | 3 | 6 | 7)
+    }
 
     fn setting(name: &str) -> String {
         std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set"))
