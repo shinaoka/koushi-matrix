@@ -9,6 +9,7 @@ on:
       - .github/workflows/native-client.yml
       - apps/desktop/src/i18n/**
       - crates/**
+      - scripts/lib/local-homeserver-qa.mjs
       - spikes/gpui-client/**
       - vendor/matrix-rust-sdk
   pull_request:
@@ -46,7 +47,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libdbus-1-dev libfontconfig-dev \
             libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
-            libzstd-dev pkg-config
+            libzstd-dev pkg-config \
+            dbus-bin dbus-daemon fonts-dejavu-core gnome-keyring \
+            libasound2t64 libayatana-appindicator3-1 libgtk-3-0 libnss3 \
+            libsecret-1-0 libvulkan1 libwebkit2gtk-4.1-0 libxdo3 \
+            mesa-vulkan-drivers webkit2gtk-driver xdg-utils xvfb zstd
       # The version spikes/gpui-client/rust-toolchain.toml names.
       - name: Install Rust toolchain (1.100.0)
         uses: dtolnay/rust-toolchain@1.100.0
@@ -65,3 +70,53 @@ jobs:
         run: cargo clippy -p koushi-gpui-client --features official --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --no-fail-fast --locked
+      - name: Cache Tuwunel v2.0.0 download
+        if: runner.os == 'Linux'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/koushi/tuwunel/v2.0.0
+          key: tuwunel-v2.0.0-x86_64-v1-linux-gnu-1e4df9d39b6a62d4c98fd8732c57525b03e4c61654df1d2b7cfb61da9af97a0d
+      - name: Install Tuwunel v2.0.0
+        if: runner.os == 'Linux'
+        env:
+          TUWUNEL_URL: https://github.com/matrix-construct/tuwunel/releases/download/v2.0.0-assets/v2.0.0-assets-release-default-x86_64-v1-linux-gnu-tuwunel.zst
+          TUWUNEL_SHA256: 1e4df9d39b6a62d4c98fd8732c57525b03e4c61654df1d2b7cfb61da9af97a0d
+        run: |
+          mkdir -p "$HOME/.cache/koushi/tuwunel/v2.0.0" "$HOME/.local/bin"
+          archive="$HOME/.cache/koushi/tuwunel/v2.0.0/tuwunel.zst"
+          if [[ ! -s "$archive" ]]; then
+            curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$archive" "$TUWUNEL_URL"
+          fi
+          printf '%s  %s\n' "$TUWUNEL_SHA256" "$archive" | sha256sum --check --strict
+          unzstd -f -o "$HOME/.local/bin/tuwunel" "$archive"
+          chmod 0755 "$HOME/.local/bin/tuwunel"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Verify Tuwunel is runnable
+        if: runner.os == 'Linux'
+        run: tuwunel --version
+      - name: Download the released Tauri client (0.42.5)
+        if: runner.os == 'Linux'
+        env:
+          TAURI_DEB_URL: https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.5/Koushi-linux-x64.deb
+          TAURI_DEB_SHA256: 2050ab9fa965069bebe52816dbb8695c19e5b0aed0aab2763abb105be09bedcf
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
+            -o "$RUNNER_TEMP/Koushi-linux-x64.deb" "$TAURI_DEB_URL"
+          printf '%s  %s\n' "$TAURI_DEB_SHA256" "$RUNNER_TEMP/Koushi-linux-x64.deb" |
+            sha256sum --check --strict
+          dpkg-deb -x "$RUNNER_TEMP/Koushi-linux-x64.deb" "$RUNNER_TEMP/koushi-tauri"
+      - name: Build the official native clients for the Tauri interop checks
+        if: runner.os == 'Linux'
+        run: |
+          cargo build -p koushi-gpui-client --features official --locked
+          cp "$GITHUB_WORKSPACE/target/debug/koushi-gpui-client" "$RUNNER_TEMP/koushi-native-official"
+          cargo build -p koushi-gpui-client --features official-driver --locked
+          cp "$GITHUB_WORKSPACE/target/debug/koushi-gpui-client" "$RUNNER_TEMP/koushi-native-official-driver"
+      - name: Tauri client exclusion and data takeover (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+            node scripts/linux-tauri-interop.mjs \
+              --tauri-binary="$RUNNER_TEMP/koushi-tauri/usr/bin/koushi-desktop" \
+              --native-official="$RUNNER_TEMP/koushi-native-official" \
+              --native-official-driver="$RUNNER_TEMP/koushi-native-official-driver"

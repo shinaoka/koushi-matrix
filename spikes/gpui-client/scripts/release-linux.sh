@@ -30,8 +30,9 @@ for program in app/usr/bin/*; do
   readelf -h "$program" | grep -q 'Advanced Micro Devices X86-64'
 done
 icons=$root/apps/desktop/src-tauri/icons
-for size in 32x32 128x128 512x512; do
+for size in 32x32 128x128 256x256@2 512x512; do
   file=$size
+  if [[ $size == 256x256@2 ]]; then file=128x128@2x; fi
   if [[ $size == 512x512 ]]; then file=icon; fi
   install -Dm644 "$icons/$file.png" "app/usr/share/icons/hicolor/$size/apps/koushi-desktop.png"
 done
@@ -90,6 +91,7 @@ CONTROL
 deb=Koushi-linux-x64.deb
 dpkg-deb --root-owner-group --build app "$out/$deb"
 mv app/DEBIAN debian/binary
+"$here/package-rpm.sh" "$tmp/app" "$version" "$out"
 
 # Type 2 AppImage. Keep the helpers beside the executable in both formats.
 ln -s usr/bin/koushi-desktop app/AppRun

@@ -175,6 +175,7 @@ pub fn segmented(
                     .py_1()
                     .map(|this| if chosen { this.primary() } else { this.ghost() })
                     .selected(chosen)
+                    .aria_selected(chosen)
                     .accessibility_label(label.clone())
                     .child(
                         div()

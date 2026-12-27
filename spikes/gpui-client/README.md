@@ -61,6 +61,11 @@ KOUSHI_GPUI_SANDBOX=$PWD/../../artifacts/gpui-sandbox cargo test -p koushi-gpui-
 
 The second one needs `sandbox.mjs serve`; every test makes its own accounts.
 
+On Linux, `scripts/linux-tauri-interop.mjs` checks the exclusion and the data
+takeover against the released Tauri client. It uses the official build and a
+test build with `--features official-driver` (the official build plus GPUI
+Kit's driver), under Xvfb with a session bus and Secret Service.
+
 To operate the real window, build with `--features driver` and use
 `scripts/drive.sh`. Switches for that:
 
@@ -124,7 +129,7 @@ macOS shows notification banners only for an application bundle:
   to be tried by a person.
 - No calls, voice messages or spell checking. Only the official
   build updates itself, and only on Macs with Apple silicon.
-- Only tried on macOS. Linux and Windows builds have not been attempted.
+- Only tried on a real desktop on macOS. Linux builds are exercised headlessly on CI (exclusion, data takeover, package launch and the headless tests); drawing, fonts, input methods, scaling and the tray on Linux have not been tried on a real computer. Windows builds have not been attempted.
 
 ## Lessons about GPUI's `list`
 

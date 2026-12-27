@@ -576,7 +576,7 @@ release still needs the maintainer's explicit approval before it is published.
 | System | Tauri-client exclusion | Native beta build | Updates |
 | --- | --- | --- | --- |
 | macOS arm64 | shared socket | signed and notarized app and updater archive (always) | in-app, from `latest-beta.json` |
-| Linux x64 | session-bus name | AppImage and deb when `linux` is on | `unsupported`; install a new beta by hand |
+| Linux x64 | session-bus name | AppImage, deb, RPM and pacman when `linux` is on | `unsupported`; install a new beta by hand |
 | Windows x64 | session mutex and window | official client and assistant executables when `windows` is on; no installer or feed entry yet | `unsupported` |
 
 The two clients must never run at once: two processes on one crypto store
