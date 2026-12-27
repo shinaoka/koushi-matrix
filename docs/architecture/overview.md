@@ -570,26 +570,57 @@ Any other build of the client has names of its own and refuses the official
 folder.
 
 The release workflow (`release-native.yml`) builds the systems selected for a
-release (`macos` on by default, `linux` and `windows` off by default), and
-publishes only when every selected system succeeded. Every release still needs
-the maintainer's explicit approval before it is published.
+release (`macos` on by default, `linux` and `windows` off by default; separate
+off-by-default `windows_feed` controls whether `windows-x86_64` is added to
+`latest-beta.json`), and publishes only when every selected system succeeded.
+Every release still needs the maintainer's explicit approval before it is
+published.
 
 | System | Tauri-client exclusion | Native beta build | Updates |
 | --- | --- | --- | --- |
 | macOS arm64 | shared socket | signed and notarized app and updater archive when `macos` is on (default) | in-app, from `latest-beta.json` |
 | Linux x64 | session-bus name | AppImage, deb, RPM and pacman packages when `linux` is on | notification-only; install a new beta by hand |
-| Windows x64 | not yet: the official build is refused until the Tauri client is kept out | official client, assistant executables and signed updater installer when `windows` is on | notification-only; install a new beta by hand |
+| Windows x64 | session mutex and window | official client, assistant executables and signed updater installer when `windows` is on | notification-only; install a new beta by hand |
 
 The two clients must never run at once: two processes on one crypto store
 corrupt encryption sessions. Released Tauri versions know nothing of the native
 client, so the native client honors their single-instance mark (a socket on
-macOS, a session-bus name on Linux): it leaves when the mark is held, and holds
-the mark itself otherwise. When it cannot tell, it does not start. On macOS the
-socket is shared by everyone on the computer: while another person's Koushi
-holds it, the native client looks for a Tauri client of the same person instead,
-and cannot keep out one that starts later. Two native
-clients are kept apart by a lock in the data folder. A platform without this
-exclusion gets no official build.
+macOS, a session-bus name on Linux, a mutex and a window on Windows): it leaves
+when the mark is held, and holds the mark itself otherwise. When it cannot tell,
+it does not start. On macOS the socket is shared by everyone on the computer:
+while another person's Koushi holds it, the native client looks for a Tauri
+client of the same person instead, and cannot keep out one that starts later.
+On Windows a Tauri client that finds the mutex without the window starts anyway,
+so the native client makes the window first and keeps both until its process
+ends. The mark there belongs to one login session: when it starts, the native
+client also looks for a Tauri process of the same user in every session. While
+one runs it does not start, and gives the mark up before it says so. A Tauri
+client started later in another session is not kept out, nor is one seen there
+that runs as administrator. Two native clients are kept apart by a lock in the
+data folder. A platform without this exclusion gets no official build.
+
+On Windows a second start asks the window of the first to show itself, with the
+message (`WM_COPYDATA`) of the Tauri client. Windows does not say who sent a
+message, so to a native client it means "show" whoever sent it: what it carries
+is never read. Nor can the client behind a window be known for certain, so the
+native client sends nothing but that request. An address that the browser
+returned to takes another way, a named pipe that each native client keeps while
+it runs. Only this user may open it, and not from another computer. Before
+anything is read from it, the client asks the system which process is at the
+other end, and hangs up unless that one belongs to the same user and runs the
+very program file that the client runs: the paths that the system reports must
+be equal, also in upper and lower case. A second start looks at the pipe's owner
+in the same way before it says anything. The address then goes to the tab that
+waits for it, and is ignored when none does. The check keeps out other programs,
+not one of the same user that controls a Koushi process or starts Koushi with an
+address of its own, as the browser does; against that stands the `state` of the
+sign-in.
+
+The Tauri client knows only the message, and its Windows builds are not signed,
+so neither side can be told from a program that looks like it. An address does
+not pass between the two clients in either direction, nor between native clients
+in different folders: the running client is shown, and the sign-in has to be
+started again from there.
 
 Both clients are updated from the same feeds with the same key, so either can be
 followed by the other. The update lifecycle and the channel policy are
@@ -606,9 +637,10 @@ refuses to drop an entry at a new version. A missing system can be added to an
 already published same-version pre-release from the same commit without
 replacing its assets. Each platform entry carries the asset URL on the tagged
 release (the release tag's target is the commit) and its updater signature; the
-adjacent `.sha256` asset records the SHA-256. A Windows entry in
-`latest-beta.json` moves every Windows installation that includes pre-releases
-to the native client by itself, so it always goes in last.
+adjacent `.sha256` asset records the SHA-256. A Windows entry in `latest-beta.json` moves every Windows installation that
+includes pre-releases to the native client by itself, so it is gated by the
+separate off-by-default `windows_feed` input (requiring `windows=true`) and
+always goes in last.
 
 ## Runtime Model
 

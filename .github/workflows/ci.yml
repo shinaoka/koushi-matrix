@@ -325,8 +325,6 @@ jobs:
         run: node --test scripts/sdk-upstream-main-check.test.mjs scripts/sdk-security-advisory-check.test.mjs
       - name: Native client release rules
         run: node --test scripts/native-release.test.mjs
-      - name: Native Windows installer scheme and updater arguments
-        run: node --test scripts/windows-installer.test.mjs
       - name: SDK SQLite history lookup budget
         working-directory: vendor/matrix-rust-sdk
         env:

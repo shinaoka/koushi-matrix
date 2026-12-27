@@ -21,16 +21,19 @@ drawn natively instead of in a web view.
   single file, so replace it with the older one.
 - Stay on the stable release for any system that is not included in this
   release.
+- When Windows is included: it does not start while the older Koushi runs, also
+  in another Windows session of yours, but it cannot stop an older Koushi that
+  you start later in another session. Do not use the two that way.
 
 The release workflow builds the systems chosen for a run: macOS arm64 (signed
 and notarized, on by default), and Linux x64 (AppImage, deb, RPM and pacman) and
 Windows x64 (official client, assistant programs and installer) when enabled.
 It publishes only when every system selected for it succeeded.
 `latest-beta.json` has one entry per system at the same version, with the
-Windows entry last; once it is present, every Windows installation that
-includes pre-releases moves to the native client by itself. Every release,
-including this beta, is published only after the maintainer's explicit
-approval.
+Windows entry added last (gated separately by `windows_feed`); once it is
+present, every Windows installation that includes pre-releases moves to the
+native client by itself. Every release, including this beta, is published only
+after the maintainer's explicit approval.
 
 Playing audio and video inside the window needs macOS 14 or later. On an older
 system they open in another app.
