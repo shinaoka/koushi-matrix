@@ -1,10 +1,15 @@
-**This is a beta of the new Koushi for Mac**, for Macs with Apple silicon and
-macOS 12 or later. Its window is drawn natively instead of in a web view.
+**This is a beta of the new Koushi**, for macOS 12 or later on Apple silicon
+and, when included in this release, Linux x64 and Windows x64. Its window is
+drawn natively instead of in a web view.
 
 - It takes the place of the Koushi you have. Your accounts, messages and
   settings stay as they are, and you do not sign in again.
 - Quit the older Koushi first. The two never run at once.
-- Installed copies that include pre-releases are updated to it by themselves.
+- On macOS, installed copies that include pre-releases are updated to it by
+  themselves. On Windows, a Tauri client that includes pre-releases moves to the
+  native client through `latest-beta.json`; later native updates are offered as
+  notifications only. Linux packages and all non-macOS updates are installed by
+  hand.
 - To go back, install the
   [latest stable release](https://github.com/shinaoka/koushi-matrix/releases/latest)
   over it, and turn off "include pre-releases" there. On Linux, install the
@@ -14,20 +19,21 @@ macOS 12 or later. Its window is drawn natively instead of in a web view.
   package; build the older package with `makepkg` from that release, then
   install it with `sudo pacman -U <older.pkg.tar.zst>`. The AppImage is a
   single file, so replace it with the older one.
-- There is no beta for Windows yet, and a Mac-only release carries no Linux
-  beta either. Stay on the stable release.
-- When there is one for Windows: it does not start while the older Koushi runs,
-  also in another Windows session of yours, but it cannot stop an older Koushi
-  that you start later in another session. Do not use the two that way.
+- Stay on the stable release for any system that is not included in this
+  release.
+- When Windows is included: it does not start while the older Koushi runs, also
+  in another Windows session of yours, but it cannot stop an older Koushi that
+  you start later in another session. Do not use the two that way.
 
-The release workflow builds macOS arm64 (signed and notarized), and can also
-build Linux x64 (AppImage, deb, RPM and pacman) and Windows x64 (official client and
-assistant programs) when the maintainer enables those systems. It publishes a
-release only when every system selected for it succeeded. A Windows entry in
-`latest-beta.json` would move every Windows installation that includes
-pre-releases to the native client by itself, so it goes in last; there is no
-Windows entry yet. Every release, including this beta, is published only after
-the maintainer's explicit approval.
+The release workflow builds the systems chosen for a run: macOS arm64 (signed
+and notarized, on by default), and Linux x64 (AppImage, deb, RPM and pacman) and
+Windows x64 (official client, assistant programs and installer) when enabled.
+It publishes only when every system selected for it succeeded.
+`latest-beta.json` has one entry per system at the same version, with the
+Windows entry added last (gated separately by `windows_feed`); once it is
+present, every Windows installation that includes pre-releases moves to the
+native client by itself. Every release, including this beta, is published only
+after the maintainer's explicit approval.
 
 Playing audio and video inside the window needs macOS 14 or later. On an older
 system they open in another app.

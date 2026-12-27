@@ -1,21 +1,32 @@
 name: Release native client
 
-# The GPUI client that replaces the Tauri client (#2566): pre-releases for Macs
-# with Apple silicon, and for Linux x64 or Windows x64 when their inputs are
-# switched on. Only by hand, and only from main. The signing keys are in the
-# environment `release-macos`; the updater key for the other systems is in
-# `release-windows`. A maintainer has to approve each environment a run uses.
-# Every selected system must succeed before the release is published. The
-# procedure is in docs/releases/desktop-release.md.
+# The GPUI client that replaces the Tauri client (#2566): pre-releases for
+# macOS arm64 (on by default), Linux x64 and Windows x64 (off by default). Each
+# run chooses its systems; `windows_feed` (off by default, requires `windows`)
+# controls whether `windows-x86_64` is written to `latest-beta.json`. The feed
+# keeps the entries of systems it did not build at the same version, with
+# Windows last. Only by hand, from main or a published release tag on main. The
+# signing keys are in the environment `release-macos`; the updater key for the
+# other systems is in `release-windows`. A maintainer has to approve each
+# environment a run uses. Every selected system must succeed before the release
+# is published. The procedure is in docs/releases/desktop-release.md.
 on:
   workflow_dispatch:
     inputs:
+      macos:
+        description: Build and publish macOS arm64 (signed and notarized)
+        type: boolean
+        default: true
       linux:
-        description: Also build and publish Linux x64 (AppImage, deb, RPM and pacman)
+        description: Build and publish Linux x64 (AppImage, deb, RPM and pacman)
         type: boolean
         default: false
       windows:
-        description: Also build Windows x64 (official client and assistant programs)
+        description: Build and publish Windows x64 (installer and assistant programs)
+        type: boolean
+        default: false
+      windows_feed:
+        description: Add Windows x64 to latest-beta.json (moves Windows pre-release clients; requires windows=true)
         type: boolean
         default: false
 
@@ -30,7 +41,7 @@ permissions:
 jobs:
   prepare:
     name: Validate release version
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -42,18 +53,69 @@ jobs:
       - name: Validate the version
         id: version
         run: node scripts/native-release.mjs version --github-output
-      - name: Require a new release tag
+      - name: Require main or the matching release tag
         env:
+          REF: ${{ github.ref }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
-          if git rev-parse --quiet --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
-            echo "Release tag already exists: $RELEASE_TAG" >&2
+          if [[ "$REF" != "refs/heads/main" && "$REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo "Dispatch from main or from the release tag $RELEASE_TAG" >&2
             exit 1
           fi
+      - name: Require commit to be on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "Dispatched commit $GITHUB_SHA is not on origin/main" >&2
+            exit 1
+          fi
+      - name: Require a new release tag or the same commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          if git rev-parse --quiet --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
+            tag_commit=$(git rev-parse "$RELEASE_TAG^{commit}")
+            if [[ "$tag_commit" != "$RELEASE_COMMIT" ]]; then
+              echo "Release tag $RELEASE_TAG already exists at $tag_commit, not $RELEASE_COMMIT" >&2
+              exit 1
+            fi
+            echo "Release tag $RELEASE_TAG already exists at this commit; adding the selected systems"
+          elif [[ "$REF" == "refs/tags/$RELEASE_TAG" ]]; then
+            echo "Dispatched release tag $RELEASE_TAG was not found in git tags" >&2
+            exit 1
+          fi
+          if [[ "$REF" == "refs/tags/$RELEASE_TAG" ]]; then
+            if ! release_info=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '[.draft, .target_commitish] | @tsv'); then
+              echo "Tag dispatch requires an existing published release for $RELEASE_TAG" >&2
+              exit 1
+            fi
+            IFS=$'\t' read -r release_draft release_commit <<< "$release_info"
+            if [[ "$release_draft" != "false" ]]; then
+              echo "Tag dispatch requires a published release for $RELEASE_TAG" >&2
+              exit 1
+            fi
+            if [[ "$release_commit" != "$RELEASE_COMMIT" ]]; then
+              echo "Published release $RELEASE_TAG targets $release_commit, not $RELEASE_COMMIT" >&2
+              exit 1
+            fi
+          fi
+      - name: Require at least one selected system
+        if: ${{ !inputs.macos && !inputs.linux && !inputs.windows }}
+        run: |
+          echo "Select at least one of macos, linux, windows" >&2
+          exit 1
+      - name: Require windows when windows_feed is on
+        if: ${{ inputs.windows_feed && !inputs.windows }}
+        run: |
+          echo "windows_feed requires windows=true" >&2
+          exit 1
 
   build-macos:
     name: macOS arm64 signed and notarized
     needs: prepare
+    if: inputs.macos
     environment: release-macos
     runs-on: macos-15
     timeout-minutes: 120
@@ -232,7 +294,7 @@ jobs:
           retention-days: 14
 
   build-windows:
-    name: Windows x64 official client and assistant programs
+    name: Windows x64 official client, assistant programs and installer
     needs: prepare
     if: inputs.windows
     environment: release-windows
@@ -252,6 +314,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
       - name: Submodule sync guard
         run: node scripts/check-sdk-submodule.mjs
       - name: Preflight shared updater public key
@@ -259,11 +323,34 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: node scripts/desktop-release-preflight.mjs --windows-updater
+      # Only for its command that signs the installer for the updater.
+      - name: Install the Tauri CLI
+        run: npm --prefix apps/desktop ci
       - name: Build the client
         working-directory: spikes/gpui-client
         run: cargo build --release --locked -p koushi-gpui-client --features official
       - name: Build the programs for assistants
         run: cargo build --release --locked -p koushi-mcp --bins
+      - name: Ensure NSIS is available
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            $nsisDir = Join-Path ${env:ProgramFiles(x86)} "NSIS"
+            if (-not (Test-Path -LiteralPath (Join-Path $nsisDir "makensis.exe"))) {
+              choco install nsis.install --version 3.13.0 -y --no-progress
+              if ($LASTEXITCODE -ne 0) {
+                throw "choco install nsis.install failed with exit code $LASTEXITCODE"
+              }
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $nsisDir "makensis.exe"))) {
+              throw "NSIS installed without makensis.exe at $nsisDir"
+            }
+            Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+            $env:PATH = "$nsisDir;$env:PATH"
+          }
+          makensis -VERSION
+          if ($LASTEXITCODE -ne 0) {
+            throw "makensis -VERSION failed with exit code $LASTEXITCODE"
+          }
       - name: Stage Windows executables and checksums
         run: |
           $assets = "release-assets"
@@ -286,6 +373,43 @@ jobs:
               [System.Text.Encoding]::ASCII
             )
           }
+      - name: Build the Windows installer
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node spikes/gpui-client/scripts/release-windows.mjs "$env:VERSION" target/release target/release/koushi-gpui-client.exe release-assets
+      - name: Sign and verify the Windows installer for the updater
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $installer = "release-assets/Koushi-windows-x64-unsigned.exe"
+          if (-not (Test-Path -LiteralPath $installer)) { throw "Missing Windows installer" }
+          npm --prefix apps/desktop exec -- tauri signer sign $installer | Out-Null
+          $signaturePath = "$installer.sig"
+          if (-not (Test-Path -LiteralPath $signaturePath) -or (Get-Item -LiteralPath $signaturePath).Length -eq 0) {
+            throw "Missing Windows updater signature"
+          }
+          $root = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          try {
+            $archive = Join-Path $root 'minisign.zip'
+            Invoke-WebRequest 'https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip' -OutFile $archive
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLower() -ne '37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479') {
+              throw 'Verifier checksum mismatch'
+            }
+            Expand-Archive $archive -DestinationPath $root
+            $verifier = Join-Path $root 'minisign-win64/x86_64/minisign.exe'
+            $public = Join-Path $root 'public.txt'
+            $signature = Join-Path $root 'signature.txt'
+            [IO.File]::WriteAllBytes($public, [Convert]::FromBase64String($env:KOUSHI_UPDATER_PUBLIC_KEY.Trim()))
+            [IO.File]::WriteAllBytes($signature, [Convert]::FromBase64String((Get-Content $signaturePath -Raw).Trim()))
+            & $verifier -V -m $installer -p $public -x $signature | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Windows updater signature verification failed' }
+          } finally {
+            Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+          }
       - name: Upload verified release assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -302,7 +426,8 @@ jobs:
     if: >-
       !cancelled() &&
       needs.prepare.result == 'success' &&
-      needs.build-macos.result == 'success' &&
+      (needs.build-macos.result == 'success' ||
+      (!inputs.macos && needs.build-macos.result == 'skipped')) &&
       (needs.build-linux.result == 'success' ||
       (!inputs.linux && needs.build-linux.result == 'skipped')) &&
       (needs.build-windows.result == 'success' ||
@@ -314,11 +439,14 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      PUBLISH_MACOS: ${{ inputs.macos }}
       PUBLISH_LINUX: ${{ inputs.linux }}
       PUBLISH_WINDOWS: ${{ inputs.windows }}
+      PUBLISH_WINDOWS_FEED: ${{ inputs.windows_feed }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Download verified assets
+        if: inputs.macos
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-macos-arm64
@@ -336,11 +464,15 @@ jobs:
         with:
           name: release-windows-x64
           path: release-assets
+      - name: Require complete Windows downloads
+        if: inputs.windows
+        run: node scripts/native-release.mjs check-windows-assets --version "$RELEASE_VERSION" --directory release-assets
       - name: Verify downloaded checksums
         run: cd release-assets && sha256sum --check ./*.sha256
 
       - name: Fetch current beta feed
         id: current-beta
+        if: inputs.macos || inputs.linux || inputs.windows_feed
         run: |
           mkdir -p current-beta
           # Only a genuinely missing latest-beta release means there is no feed
@@ -362,19 +494,31 @@ jobs:
       # system has its own target, URL and signature; entries for systems not
       # built in this run are kept only when they have this version.
       - name: Create beta updater manifest
+        if: inputs.macos || inputs.linux || inputs.windows_feed
         run: |
           downloads="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
           declare -A urls=(
             [darwin-aarch64]="$downloads/Koushi-macos-arm64.app.tar.gz"
             [linux-x86_64]="$downloads/Koushi-linux-x64.AppImage"
+            [windows-x86_64]="$downloads/Koushi-windows-x64-unsigned.exe"
           )
           declare -A signatures=(
             [darwin-aarch64]="release-assets/Koushi-macos-arm64.app.tar.gz.sig"
             [linux-x86_64]="release-assets/Koushi-linux-x64.AppImage.sig"
+            [windows-x86_64]="release-assets/Koushi-windows-x64-unsigned.exe.sig"
           )
-          targets=(darwin-aarch64)
+          # Windows is always last: its entry moves every Windows installation
+          # that includes pre-releases to the native client by itself, and is
+          # only added when `windows_feed` is explicitly enabled.
+          targets=()
+          if [[ "$PUBLISH_MACOS" == true ]]; then
+            targets+=(darwin-aarch64)
+          fi
           if [[ "$PUBLISH_LINUX" == true ]]; then
             targets+=(linux-x86_64)
+          fi
+          if [[ "$PUBLISH_WINDOWS_FEED" == true ]]; then
+            targets+=(windows-x86_64)
           fi
           args=(--version "$RELEASE_VERSION")
           for target in "${targets[@]}"; do
@@ -390,6 +534,7 @@ jobs:
           node scripts/desktop-updater-manifest.mjs "${args[@]}" --output latest-beta.json
 
       - name: Create or resume hidden draft
+        id: draft
         run: |
           args=(
             --repo "$GITHUB_REPOSITORY"
@@ -398,11 +543,16 @@ jobs:
             --version "$RELEASE_VERSION"
             --notes-file docs/releases/native-beta.md
             --prerelease
+            --allow-published-add
           )
           for asset in release-assets/*; do
             args+=(--asset "$asset")
           done
-          # A draft left by a run with `linux` or `windows` on keeps those files.
+          # A draft left by a run with `macos`, `linux` or `windows` on keeps
+          # those files.
+          if [[ "$PUBLISH_MACOS" != true ]]; then
+            args+=(--forbid-macos-assets)
+          fi
           if [[ "$PUBLISH_LINUX" != true ]]; then
             args+=(--forbid-linux-assets)
           fi
@@ -412,9 +562,11 @@ jobs:
           node scripts/desktop-release-draft.mjs "${args[@]}"
 
       - name: Publish completed release
+        if: steps.draft.outputs.already_published != 'true'
         run: gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
 
       - name: Offer it to clients that include pre-releases
+        if: inputs.macos || inputs.linux || inputs.windows_feed
         run: >-
           gh release upload latest-beta latest-beta.json
           --repo "$GITHUB_REPOSITORY" --clobber

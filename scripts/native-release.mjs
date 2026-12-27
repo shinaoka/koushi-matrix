@@ -8,6 +8,8 @@
 //     feeds, and an update never goes back.
 //   native-release.mjs check-linux-assets --version V --directory DIR
 //     Require all Linux downloads before creating or resuming a draft.
+//   native-release.mjs check-windows-assets --version V --directory DIR
+//     Require the Windows installer, updater signature and downloads.
 //   native-release.mjs may-publish-beta --version V --feed FILE
 //     Whether the Tauri client's release V may replace the beta feed in FILE.
 //     Prints `true` or `false`. Not once the feed offers the native client.
@@ -61,6 +63,21 @@ export function checkLinuxAssets(version, files) {
   }
 }
 
+export function checkWindowsAssets(version, files) {
+  parse(version);
+  const packages = [
+    "Koushi-windows-x64-unsigned.exe",
+    "Koushi-windows-x64-client.exe",
+    "Koushi-windows-x64-mcp.exe",
+    "Koushi-windows-x64-cli.exe"
+  ];
+  const required = packages.flatMap((file) => [file, `${file}.sha256`]);
+  required.push("Koushi-windows-x64-unsigned.exe.sig");
+  for (const file of required) {
+    if (!files.includes(file)) throw new Error(`missing Windows release asset: ${file}`);
+  }
+}
+
 function value(name) {
   const at = process.argv.indexOf(name);
   if (at === -1 || !process.argv[at + 1]) throw new Error(`missing ${name}`);
@@ -79,6 +96,8 @@ function main() {
     if (process.argv.includes("--github-output")) appendFileSync(process.env.GITHUB_OUTPUT, lines);
   } else if (command === "check-linux-assets") {
     checkLinuxAssets(value("--version"), readdirSync(value("--directory")));
+  } else if (command === "check-windows-assets") {
+    checkWindowsAssets(value("--version"), readdirSync(value("--directory")));
   } else if (command === "may-publish-beta") {
     console.log(mayPublishBeta(value("--version"), readFileSync(value("--feed"), "utf8")));
   } else {
