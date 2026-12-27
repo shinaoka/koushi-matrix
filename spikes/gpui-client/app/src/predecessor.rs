@@ -61,29 +61,65 @@ pub fn hand_over() -> bool {
     false
 }
 
-/// What a second start says on Windows: `folder|program|argument|...`, ended
-/// by a zero.
+/// What a second start says on Windows.
 #[cfg(any(windows, test))]
-mod message {
-    pub fn write(folder: &str, arguments: impl Iterator<Item = String>) -> Vec<u8> {
-        let mut said = folder.to_owned();
-        for argument in arguments {
-            said.push('|');
-            said.push_str(&argument);
-        }
-        said.push('\0');
-        said.into_bytes()
+mod start {
+    use koushi_gpui_bridge::sign_in::is_browser_return;
+
+    /// What a process was started with. Never printed: the browser's answer
+    /// signs an account in.
+    pub struct Start {
+        pub folder: String,
+        /// The program's name first.
+        pub arguments: Vec<String>,
     }
 
-    /// The addresses among the arguments that the browser returned to. An
-    /// argument with a `|` in it cannot be told from two; the browser's
-    /// answers have none.
-    pub fn returns(said: &[u8]) -> Vec<String> {
-        let said = said.split(|byte| *byte == 0).next().unwrap_or_default();
-        String::from_utf8_lossy(said)
-            .split('|')
-            .skip(2)
-            .filter(|argument| koushi_gpui_bridge::sign_in::is_browser_return(argument))
+    impl Start {
+        #[cfg(windows)]
+        pub fn own() -> Self {
+            let folder = std::env::current_dir().unwrap_or_default();
+            Self {
+                folder: folder.to_string_lossy().into_owned(),
+                arguments: std::env::args_os()
+                    .map(|argument| argument.to_string_lossy().into_owned())
+                    .collect(),
+            }
+        }
+
+        /// The addresses among the arguments that the browser returned to.
+        pub fn answers(&self) -> Vec<String> {
+            let arguments = self.arguments.iter().skip(1);
+            arguments
+                .filter(|argument| is_browser_return(argument))
+                .cloned()
+                .collect()
+        }
+
+        /// As `tauri-plugin-single-instance` writes it:
+        /// `folder|program|argument|...`, ended by a zero.
+        pub fn message(&self, with_answers: bool) -> Vec<u8> {
+            let mut said = self.folder.clone();
+            for argument in &self.arguments {
+                if with_answers || !is_browser_return(argument) {
+                    said.push('|');
+                    said.push_str(argument);
+                }
+            }
+            said.push('\0');
+            said.into_bytes()
+        }
+    }
+
+    /// Answers for the pipe. No argument has a zero in it.
+    pub fn pack(answers: &[String]) -> Vec<u8> {
+        answers.join("\0").into_bytes()
+    }
+
+    /// Whatever else was said is left out.
+    pub fn unpack(said: &[u8]) -> Vec<String> {
+        said.split(|byte| *byte == 0)
+            .filter_map(|answer| std::str::from_utf8(answer).ok())
+            .filter(|answer| is_browser_return(answer))
             .map(str::to_owned)
             .collect()
     }
@@ -441,47 +477,64 @@ mod probe_tests {
 }
 
 #[cfg(test)]
-mod message_tests {
+mod start_tests {
     use koushi_gpui_bridge::sign_in::REDIRECT_URI;
 
-    use super::message::{returns, write};
+    use super::start::{Start, pack, unpack};
 
-    #[test]
-    fn a_second_start_passes_on_the_browsers_answer_and_nothing_else() {
-        let answer = format!("{REDIRECT_URI}?code=synthetic&state=synthetic");
-        let start = |arguments: &[&str]| {
-            let arguments = arguments.iter().map(|argument| argument.to_string());
-            returns(&write("C:\\synthetic", arguments))
-        };
-        assert_eq!(start(&["koushi.exe", &answer]), [answer.as_str()]);
-        assert!(start(&["koushi.exe"]).is_empty());
-        assert!(start(&["koushi.exe", "--data-dir", "D:\\synthetic"]).is_empty());
-        assert!(start(&["koushi.exe", "https://example.invalid/"]).is_empty());
-        // The program's own name is not an argument.
-        assert!(start(&[&answer]).is_empty());
-        // As `tauri-plugin-single-instance` 2.4.2 writes it.
-        let plugin = format!("C:\\synthetic|koushi-desktop.exe|{answer}\0");
-        let arguments = ["koushi-desktop.exe".to_owned(), answer.clone()];
-        let ours = write("C:\\synthetic", arguments.into_iter());
-        assert_eq!(ours, plugin.as_bytes());
-        assert_eq!(returns(plugin.as_bytes()), [answer.as_str()]);
+    fn answer() -> String {
+        format!("{REDIRECT_URI}?code=synthetic&state=synthetic")
+    }
+
+    fn start(arguments: &[&str]) -> Start {
+        Start {
+            folder: "C:\\synthetic".to_owned(),
+            arguments: arguments.iter().map(|one| one.to_string()).collect(),
+        }
     }
 
     #[test]
-    fn a_message_of_any_other_shape_says_nothing() {
+    fn only_the_browsers_answer_is_passed_on() {
+        let answer = answer();
+        assert_eq!(start(&["koushi.exe", &answer]).answers(), [answer.as_str()]);
+        assert!(start(&["koushi.exe"]).answers().is_empty());
+        let folder = ["koushi.exe", "--data-dir", "D:\\synthetic"];
+        assert!(start(&folder).answers().is_empty());
+        let other = ["koushi.exe", "https://example.invalid/"];
+        assert!(start(&other).answers().is_empty());
+        // The program's own name is not an argument.
+        assert!(start(&[&answer]).answers().is_empty());
+    }
+
+    #[test]
+    fn the_message_is_the_plugins_and_can_leave_the_answer_out() {
+        let answer = answer();
+        let start = start(&["koushi-desktop.exe", &answer, "other"]);
+        // As `tauri-plugin-single-instance` 2.4.2 writes it.
+        let plugins = format!("C:\\synthetic|koushi-desktop.exe|{answer}|other\0");
+        assert_eq!(start.message(true), plugins.as_bytes());
+        assert_eq!(
+            start.message(false),
+            b"C:\\synthetic|koushi-desktop.exe|other\0"
+        );
+    }
+
+    #[test]
+    fn the_pipe_carries_answers_and_nothing_else() {
+        let answers = [answer(), REDIRECT_URI.to_owned()];
+        assert_eq!(unpack(&pack(&answers)), answers);
+        assert_eq!(unpack(&pack(&answers[..1])), answers[..1]);
         for said in [
             &b""[..],
             b"\0",
-            b"|",
-            b"||\0",
-            b"\xff\xfe|\xff|\xff",
-            b"no end",
+            b"\0\0",
+            b"\xff\0\xfe",
+            b"https://example.invalid/",
         ] {
-            assert!(returns(said).is_empty());
+            assert!(unpack(said).is_empty());
         }
-        // Nothing after the end is read.
-        let after = format!("folder|program\0|{REDIRECT_URI}?state=synthetic");
-        assert!(returns(after.as_bytes()).is_empty());
+        let mixed = format!("other\0{}\0--data-dir", answers[0]);
+        assert_eq!(unpack(mixed.as_bytes()), answers[..1]);
     }
 }
 

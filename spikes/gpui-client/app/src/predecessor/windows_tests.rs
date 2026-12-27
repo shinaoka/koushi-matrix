@@ -14,13 +14,20 @@ use std::{
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use koushi_gpui_bridge::sign_in::REDIRECT_URI;
-use windows_sys::Win32::{
-    Foundation::{ERROR_INVALID_HANDLE, HANDLE},
-    System::Threading::CreateEventW,
-    UI::WindowsAndMessaging::{FindWindowW, PM_REMOVE, PeekMessageW},
+use windows_sys::{
+    Win32::{
+        Foundation::{ERROR_INVALID_HANDLE, HANDLE},
+        System::Threading::CreateEventW,
+        UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, PM_REMOVE, PeekMessageW},
+    },
+    w,
 };
 
-use super::*;
+use super::{
+    pipe::{Caller, Listener, deliver},
+    *,
+};
+use crate::resident::Address;
 
 const ROLE: &str = "KOUSHI_TEST_MARK_ROLE";
 const NAME: &str = "KOUSHI_TEST_MARK_NAME";
@@ -34,6 +41,18 @@ const SHORT: Duration = Duration::from_millis(400);
 
 fn answer_url() -> String {
     format!("{REDIRECT_URI}?code=synthetic&state=synthetic")
+}
+
+/// What the browser starts a client with.
+fn with_answer() -> Start {
+    Start {
+        folder: "folder".to_owned(),
+        arguments: vec!["program".to_owned(), answer_url()],
+    }
+}
+
+fn returned() -> Ask {
+    Ask::Return(Address(answer_url()))
 }
 
 fn name(test: &str) -> String {
@@ -58,8 +77,10 @@ fn claim_unless(
     elsewhere: Elsewhere,
 ) -> (Claim, UnboundedReceiver<Ask>) {
     let (asks, asked) = unbounded();
-    let said = message::write("folder", ["program".to_owned(), answer_url()].into_iter());
-    (claim_as(name, patience, said, asks, elsewhere), asked)
+    (
+        claim_as(name, patience, with_answer(), asks, elsewhere),
+        asked,
+    )
 }
 
 fn next(asked: &mut UnboundedReceiver<Ask>) -> Ask {
@@ -182,10 +203,14 @@ struct Program(PathBuf);
 
 impl Program {
     fn named(name: &str) -> Self {
-        let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
         // The number makes it a name that no other test run has.
-        let program = folder.join(format!("{name}-{}.exe", std::process::id()));
+        Self::at(name, &format!("{name}-{}.exe", std::process::id()))
+    }
+
+    fn at(folder: &str, file_name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("{folder}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join(file_name);
         std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
         Self(program)
     }
@@ -213,10 +238,10 @@ fn find_any(names: &Names) -> HWND {
     window
 }
 
-/// Sends the arguments as `tell` does, naming a window they are said to be
-/// from. Whether they were taken.
+/// Sends the browser's answer as the plugin does, naming a window it is said to
+/// be from. Whether it was taken.
 fn send_as(from: HWND, to: HWND) -> bool {
-    let said = own_message();
+    let said = with_answer().message(true);
     let data = COPYDATASTRUCT {
         dwData: ARGUMENTS,
         cbData: said.len() as u32,
@@ -267,7 +292,7 @@ fn another_process() {
         "native" => native_client(&name, &quit),
         "foreign window" => foreign_window(&name, &quit, false),
         "foreign mark" => foreign_window(&name, &quit, true),
-        "foreign sender" => foreign_sender(&name),
+        "sender" => sender(&name),
         other => panic!("no such role: {other}"),
     }
 }
@@ -304,7 +329,7 @@ fn tauri_client(name: &str, quit: &AtomicBool) {
 
 fn native_client(name: &str, quit: &AtomicBool) {
     let (asks, mut asked) = unbounded();
-    let claim = claim_as(name, PATIENCE, own_message(), asks, nowhere());
+    let claim = claim_as(name, PATIENCE, Start::own(), asks, nowhere());
     say(&format!("{claim:?}"));
     while claim == Claim::Ours && !quit.load(Ordering::Acquire) {
         if let Ok(ask) = asked.try_recv() {
@@ -375,11 +400,17 @@ fn foreign_window(name: &str, quit: &AtomicBool, with_mutex: bool) {
     std::process::exit(STAYED);
 }
 
-/// A program that is not Koushi and tells the client it is one, in each way a
-/// sender can be named.
-fn foreign_sender(name: &str) {
+/// The name of a second client's mark, whose window `sender` names.
+fn bystander(name: &str) -> String {
+    format!("{name}-bystander")
+}
+
+/// Brings the client the browser's answer without asking itself who that is: by
+/// messages, in each way a sender can be named, and through the pipe.
+fn sender(name: &str) {
     let names = Names::of(name);
     let client = find_any(&names);
+    let bystander = find_any(&Names::of(&bystander(name)));
     // A window of its own, of a class every process has.
     // SAFETY: the names end with a zero, and the other pointers may be null.
     let own = unsafe {
@@ -399,15 +430,22 @@ fn foreign_sender(name: &str) {
         )
     };
     assert!(!own.is_null());
-    for from in [null_mut(), own, client] {
+    for from in [null_mut(), own, client, bystander] {
         say(&format!("taken: {}", send_as(from, client)));
     }
+    let mut process = 0;
+    // SAFETY: `process` is written.
+    unsafe { GetWindowThreadProcessId(client, &mut process) };
+    // The system lets it in, as it is the same user's. What it says after that
+    // is up to the client.
+    let caller = Caller::new(&names, process, LONG).expect("the client's pipe");
+    say(&format!("heard: {}", caller.say(&[answer_url()], LONG)));
     std::process::exit(STAYED);
 }
 
 /// Finding 2 of the review of #2760: names and an answer are not enough.
 #[test]
-fn a_foreign_window_is_trusted_neither_as_receiver_nor_as_sender() {
+fn a_foreign_window_is_told_nothing_and_keeps_nobody_out() {
     let foreign = Program::named("foreign");
     let koushi = Program::named("koushi");
 
@@ -437,20 +475,82 @@ fn a_foreign_window_is_trusted_neither_as_receiver_nor_as_sender() {
     assert_eq!(first.says().as_deref(), Some("asked Show"));
     drop(second);
     other.quit_silently();
-
-    // As sender, while another Koushi of this user runs, which it could be
-    // taken for: however it names itself, the client is shown and the
-    // browser's answer among the arguments is dropped.
-    let another = koushi.start("native", &name("foreign-another"));
-    assert_eq!(another.says().as_deref(), Some("Ours"));
-    let mut sender = foreign.start("foreign sender", &name_here);
-    for _ in 0..3 {
-        assert_eq!(sender.says().as_deref(), Some("taken: true"));
-        assert_eq!(first.says().as_deref(), Some("asked Show"));
-    }
-    assert_eq!(sender.ended(), STAYED);
     first.quit_silently();
+}
+
+/// Finding of the third review of #2760: a message proves nothing about its
+/// sender, whichever window it names, also that of a Koushi which runs. The
+/// pipe believes the system, not the caller.
+#[test]
+fn only_the_same_program_can_bring_the_browsers_answer() {
+    let koushi = Program::named("koushi-returns");
+    let foreign = Program::named("foreign-returns");
+    // Looks the same to anyone who asks for the file's name only.
+    let namesake = Program::at("namesake", koushi.file_name());
+    let name = name("returns");
+    let client = koushi.start("native", &name);
+    assert_eq!(client.says().as_deref(), Some("Ours"));
+    let another = koushi.start("native", &bystander(&name));
+    assert_eq!(another.says().as_deref(), Some("Ours"));
+
+    // The last one shows that the others fail for what they are, not for how
+    // they try.
+    for (program, believed) in [(&foreign, false), (&namesake, false), (&koushi, true)] {
+        let mut sender = program.start("sender", &name);
+        for _ in 0..4 {
+            assert_eq!(sender.says().as_deref(), Some("taken: true"));
+            assert_eq!(client.says().as_deref(), Some("asked Show"));
+        }
+        if believed {
+            assert_eq!(client.says().as_deref(), Some("asked Return(Address(..))"));
+        }
+        let heard = format!("heard: {believed}");
+        assert_eq!(sender.says(), Some(heard));
+        assert_eq!(sender.ended(), STAYED);
+    }
+    client.quit_silently();
     another.quit_silently();
+}
+
+/// A program that was there first and has the name of a client's pipe.
+#[test]
+fn a_pipe_that_is_not_the_clients_own_is_told_nothing() {
+    let name = name("squatted");
+    let names = Names::of(&name);
+    // It has no pipe itself.
+    let tauri = Other::tauri(&name);
+    assert_eq!(tauri.says().as_deref(), Some("running"));
+    let client = tauri.process.id();
+    assert!(!deliver(&names, client, &[answer_url()], SHORT));
+
+    let (asks, mut asked) = unbounded();
+    let pipe = Listener::new(&names, client).unwrap();
+    assert!(Listener::new(&names, client).is_none(), "one at a time");
+    std::thread::spawn(move || pipe.listen(asks));
+    assert!(!deliver(&names, client, &[answer_url()], LONG));
+    assert!(asked.try_recv().is_err());
+    // It would have heard it.
+    let caller = Caller::new(&names, client, LONG).unwrap();
+    assert!(caller.say(&[answer_url()], LONG));
+    assert_eq!(next(&mut asked), returned());
+}
+
+#[test]
+fn a_caller_that_says_nothing_does_not_keep_the_next_one_out() {
+    let name = name("silent");
+    let names = Names::of(&name);
+    let own = std::process::id();
+    assert!(!deliver(&names, own, &[answer_url()], SHORT), "no pipe yet");
+    let (claim, mut asked) = claim_here(&name, SHORT);
+    assert_eq!(claim, Claim::Ours);
+    let _silent = Caller::new(&names, own, LONG).unwrap();
+    assert!(deliver(&names, own, &[answer_url()], LONG));
+    assert_eq!(next(&mut asked), returned());
+    // Nor does one that says something else, which is not passed on.
+    let other = "https://example.invalid/".to_owned();
+    assert!(deliver(&names, own, &[other, answer_url()], LONG));
+    assert_eq!(next(&mut asked), returned());
+    assert!(asked.try_recv().is_err());
 }
 
 /// Finding 2 of the second review of #2760: the refusal is shown until someone
@@ -554,8 +654,8 @@ fn a_mutex_that_cannot_be_made_is_told_from_one_that_is_there() {
     assert_eq!(claim, Claim::Failed(ERROR_INVALID_HANDLE));
 }
 
-/// It names no window, so that it cannot be told from any other program: the
-/// browser's answer that it was started with is dropped.
+/// It knows only the message, which anyone can send: the browser's answer that
+/// it was started with is dropped.
 #[test]
 fn a_tauri_client_started_later_leaves_and_only_shows_this_one() {
     let name = name("native-first");

@@ -1,15 +1,14 @@
-//! Whose a process is. The names of a window and a mutex are no secret, so
-//! neither says who made it: before this client tells a window anything, or
-//! believes what a message says, it looks at the process behind the window.
+//! Whose a process is. The names of a window, a mutex and a pipe are no secret,
+//! so none says who made it: before this client tells anyone anything, or
+//! believes what it is told, it looks at the process itself.
 //!
-//! A process is trusted when it belongs to the same user and its program has
-//! the Tauri client's file name or this one's. That keeps out other people's
-//! programs and those that only use the names. It does not keep out a program
-//! of the same user that is made to look like Koushi.
+//! A window is told something when its process belongs to the same user and its
+//! program has the Tauri client's file name or this one's. That keeps out other
+//! people's programs and those that only use the names. It does not keep out a
+//! program of the same user that is made to look like Koushi.
 //!
-//! Windows does not tell who sent a message, only which window the sender
-//! names. A program that names the window of a Koushi that runs is taken for
-//! that one.
+//! The browser's answer is believed only from a process of the same user that
+//! runs the very file this one runs. A file name is not enough there.
 
 use std::{
     ffi::c_void,
@@ -20,8 +19,12 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_NO_MORE_FILES, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE,
+        LocalFree,
     },
-    Security::{EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
+    Security::{
+        Authorization::ConvertSidToStringSidW, EqualSid, GetTokenInformation, PSID, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
+    },
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -42,11 +45,11 @@ const LONGEST_PATH: usize = 1 << 15;
 const PAUSE: Duration = Duration::from_millis(100);
 
 /// Closed when dropped.
-struct Owned(HANDLE);
+pub struct Owned(pub HANDLE);
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        // SAFETY: made from a handle this module was given to close, once.
+        // SAFETY: made from a handle that its maker was given to close, once.
         unsafe { CloseHandle(self.0) };
     }
 }
@@ -81,18 +84,38 @@ impl User {
         (told != 0).then_some(Self(user))
     }
 
+    /// Points into this value.
+    fn identifier(&self) -> PSID {
+        // SAFETY: the buffer was filled in by the system with this structure.
+        unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+    }
+
     fn is(&self, other: &Self) -> bool {
-        // SAFETY: both buffers were filled in by the system with this
-        // structure, whose pointer is to a valid identifier in the same buffer.
-        unsafe {
-            let sid = |user: &Self| (*user.0.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-            EqualSid(sid(self), sid(other)) != 0
-        }
+        // SAFETY: both identifiers are valid, and live as long as their users.
+        unsafe { EqualSid(self.identifier(), other.identifier()) != 0 }
     }
 }
 
-/// The file name of a process's program.
-fn program(process: HANDLE) -> Option<String> {
+/// This user, as the system's text form of access rights names one.
+pub fn user() -> Option<String> {
+    // SAFETY: as in `koushi`.
+    let user = User::of(unsafe { GetCurrentProcess() })?;
+    let mut text = null_mut();
+    // SAFETY: the identifier is valid, and `text` receives a text that ends with
+    // a zero and is freed here, after it was copied.
+    unsafe {
+        if ConvertSidToStringSidW(user.identifier(), &mut text) == 0 {
+            return None;
+        }
+        let length = (0..).take_while(|&unit| *text.add(unit) != 0).count();
+        let copied = String::from_utf16(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        copied.ok()
+    }
+}
+
+/// The path of the file that a process runs.
+fn path(process: HANDLE) -> Option<Vec<u16>> {
     let mut path = vec![0u16; LONGEST_PATH];
     let mut length = path.len() as u32;
     // SAFETY: the caller's handle is open, or stands for this process, and
@@ -103,7 +126,13 @@ fn program(process: HANDLE) -> Option<String> {
     if told == 0 {
         return None;
     }
-    let path = String::from_utf16_lossy(path.get(..length as usize)?);
+    path.truncate(length as usize);
+    Some(path)
+}
+
+/// Its name alone.
+fn program(process: HANDLE) -> Option<String> {
+    let path = String::from_utf16_lossy(&path(process)?);
     path.rsplit('\\').next().map(str::to_owned)
 }
 
@@ -122,9 +151,9 @@ fn is_one_of(program: &str, programs: &[impl AsRef<str>]) -> bool {
 }
 
 /// The process, held so that its number is not given to another one, when it
-/// is this user's and runs one of these programs. `None` also when that cannot
-/// be told, as of a process that runs as administrator when this one does not.
-fn trusted(process: u32, programs: &[impl AsRef<str>]) -> Option<Owned> {
+/// is this user's. `None` also when that cannot be told, as of a process that
+/// runs as administrator when this one does not.
+fn of_this_user(process: u32) -> Option<Owned> {
     // SAFETY: no pointers; the handle is closed when dropped.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process) };
     if handle.is_null() {
@@ -133,7 +162,26 @@ fn trusted(process: u32, programs: &[impl AsRef<str>]) -> Option<Owned> {
     let handle = Owned(handle);
     // SAFETY: as in `koushi`.
     let own = User::of(unsafe { GetCurrentProcess() })?;
-    (User::of(handle.0)?.is(&own) && is_one_of(&program(handle.0)?, programs)).then_some(handle)
+    User::of(handle.0)?.is(&own).then_some(handle)
+}
+
+/// Such a process when it runs one of these programs.
+fn trusted(process: u32, programs: &[impl AsRef<str>]) -> Option<Owned> {
+    let handle = of_this_user(process)?;
+    is_one_of(&program(handle.0)?, programs).then_some(handle)
+}
+
+/// Such a process when it runs the same file as this one. The same file reached
+/// by another path does not count.
+pub fn same_program(process: u32) -> Option<Owned> {
+    let handle = of_this_user(process)?;
+    // SAFETY: as in `koushi`.
+    let own = path(unsafe { GetCurrentProcess() })?;
+    // Not lossy, which could make two paths look the same.
+    let text = |path: Vec<u16>| String::from_utf16(&path).ok();
+    text(path(handle.0)?)?
+        .eq_ignore_ascii_case(&text(own)?)
+        .then_some(handle)
 }
 
 /// `None` when there is no such window any more.
@@ -144,19 +192,22 @@ fn owner(window: HWND) -> Option<u32> {
     (thread != 0).then_some(process)
 }
 
-/// Whether the window is of a Koushi of this user.
-pub fn owns(window: HWND) -> bool {
-    let Some(process) = owner(window) else {
-        return false;
-    };
-    // Asked again while the process is held: its number was not another one's.
-    trusted(process, &koushi()).is_some_and(|_held| owner(window) == Some(process))
+/// A process that has a window.
+pub struct Client {
+    pub number: u32,
+    /// So that the number stays its own.
+    _held: Owned,
 }
 
-/// Whether the window that a message names as its sender is of another Koushi of
-/// this user. No window, as the plugin names none, is nobody's.
-pub fn is_another(window: HWND) -> bool {
-    owner(window) != Some(std::process::id()) && owns(window)
+/// The process behind the window, when it is a Koushi of this user.
+pub fn behind(window: HWND) -> Option<Client> {
+    let number = owner(window)?;
+    let held = trusted(number, &koushi())?;
+    // Asked again while the process is held: its number was not another one's.
+    (owner(window) == Some(number)).then_some(Client {
+        number,
+        _held: held,
+    })
 }
 
 /// Whether this user runs another process of one of these programs, in any
