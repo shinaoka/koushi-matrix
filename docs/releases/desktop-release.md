@@ -296,24 +296,47 @@ this purpose when its SemVer prerelease field is non-empty, such as
 `0.10.0-alpha.1`, `0.10.0-beta.1`, or `0.10.0-rc.1`. Build metadata alone,
 such as `0.10.0+nightly.1`, does not make a release a beta.
 
-## Native client: Mac beta
+## Native client beta
 
 The GPUI client that replaces the Tauri client (#2566) is released by hand, as a
 pre-release, from [`release-native.yml`](../../.github/workflows/release-native.yml).
-The workflow builds macOS arm64 (signed and notarized) and, when their inputs
-are on, Linux x64 (AppImage and deb) and Windows x64 (official client and
-assistant programs). It publishes only when every system selected for the
-release succeeded. The Linux and Windows jobs are gated by `release-windows`;
-the macOS job is gated by `release-macos`. Every release still needs the
-maintainer's explicit approval of each environment the run uses before it is
-published.
+Each dispatch chooses its systems with the boolean inputs `macos` (on by
+default), `linux` and `windows` (both off by default):
 
-`latest-beta.json` holds one entry for every system that has a native beta, all
-at the same version. When a run builds only some systems, the manifest step
-keeps an existing entry for another system only when it has the same version,
-and refuses to publish a new version that would drop an existing system. A
-Windows entry moves every Windows installation that includes pre-releases to
-the native client by itself, so it goes in last.
+| Input | System built and published |
+| --- | --- |
+| `macos` | macOS arm64, signed and notarized (always on unless turned off) |
+| `linux` | Linux x64 AppImage, deb and pacman packages |
+| `windows` | Windows x64 official client, assistant programs and signed updater installer |
+
+It publishes only when every system selected for the release succeeded. The
+Linux and Windows jobs are gated by `release-windows`; the macOS job is gated by
+`release-macos`. Every release still needs the maintainer's explicit approval
+of each environment the run uses before it is published. A run with no system
+selected fails in `prepare` before anything is built.
+
+`latest-beta.json` is one feed, not one feed per system. It holds one entry for
+every system that has a native beta, all at the same version. When a run builds
+only some systems, the manifest step keeps an existing entry for another system
+only when it has the same version, and refuses to publish a new version that
+would drop an existing system. Thus a macOS-only run never drops or overwrites
+an existing `windows-x86_64` entry, and to raise the version of the feed every
+system already in it must be selected. A Windows entry moves every Windows
+installation that includes pre-releases to the native client by itself, so it
+always goes in last.
+
+How to read `latest-beta.json`:
+
+- Top-level `version` is the native client version shared by all platform
+  entries; `pub_date` is when the manifest was written.
+- `platforms` is keyed by updater target (`darwin-aarch64`, `linux-x86_64`,
+  `windows-x86_64`, with Windows last). Each entry has `url` (the asset on this
+  version's tagged pre-release) and `signature` (the minisign signature from the
+  adjacent `.sig` asset).
+- The release tag's target commit is the commit the entry was built from; each
+  asset's SHA-256 is in the adjacent `<asset>.sha256` file on the same tagged
+  pre-release. An entry is complete only when its version, commit, SHA-256 and
+  signature all match the published asset.
 
 Before the first one, a stable release of the Tauri client must be out that
 passes over releases without a package for its system. Older Windows versions
@@ -326,15 +349,22 @@ Windows, and then miss stable releases as well.
    checks that. Raise it in a PR for every release.
 2. Update [`native-beta.md`](native-beta.md), the text of the release.
 3. After the merge, start the workflow from `main` and approve the
-   `release-macos` environment (and `release-windows` when Linux or Windows is
-   on):
+   `release-macos` environment when `macos` is on and `release-windows` when
+   `linux` or `windows` is on:
 
    ```bash
+   # macOS only (the default)
    gh workflow run release-native.yml --ref main
+
+   # macOS, Linux and Windows together
+   gh workflow run release-native.yml --ref main -f linux=true -f windows=true
+
+   # Linux only, keeping the other systems' entries at the same version
+   gh workflow run release-native.yml --ref main -f macos=false -f linux=true
    ```
 
-It signs, notarizes and checks the same way as above, publishes the pre-release
-with `Koushi-macos-arm64.dmg` and the updater archive, and then puts
+It signs, notarizes and checks macOS the same way as above, builds the selected
+systems, publishes the pre-release with their assets, and then puts
 `latest-beta.json` on the `latest-beta` Release. From then on every Mac that
 includes pre-releases is offered the native client. A later release of the Tauri
 client leaves that feed alone; its clients still read `latest.json`.
@@ -347,7 +377,8 @@ computer whose Koushi data is in use.
 
 The workflow input `linux` is `false` unless you set it. The Linux job is then
 skipped, and neither the release nor `latest-beta.json` has anything for Linux.
-Do not switch it on before the notifications that
+A Linux-only dispatch uses `-f macos=false -f linux=true`; it keeps same-version
+entries for macOS and Windows. Do not switch it on before the notifications that
 [#2660](https://github.com/shinaoka/koushi-matrix/issues/2660) requires for the
 first Linux beta are in, so that a Mac beta never waits for them.
 
@@ -396,17 +427,19 @@ This did not test macOS signing or Linux installation and launch.
 
 The workflow input `windows` is `false` unless you set it. The job is gated by
 `release-windows`, builds the official client and the assistant programs
-(`koushi-mcp.exe` and `koushi.exe`), and uploads them as unsigned executables
-with SHA-256 files. It does not yet build an installer and adds no
-`windows-x86_64` entry to `latest-beta.json`. The official Windows build is
-still refused by `predecessor.rs` until the Tauri client exclusion lands
-(#2660 item 3), so do not switch `windows` on until the Tauri client exclusion,
-the installer and the update takeover are in. A failed Windows build stops the
-whole publication, as a failed Linux build does.
+(`koushi-mcp.exe` and `koushi.exe`), builds the unsigned per-user installer
+(`Koushi-windows-x64-unsigned.exe`), signs it with the shared updater key and
+verifies the signature against `KOUSHI_UPDATER_PUBLIC_KEY`. It uploads the
+installer, the executables and their SHA-256 files. A Windows-only dispatch uses
+`-f macos=false -f windows=true`; it keeps same-version entries for the other
+systems and refuses a new version that would drop them.
 
-Do not add a Windows entry to `latest-beta.json` before all of that is done and
-tested: once the entry is in the feed, every Windows installation that includes
-pre-releases moves to the native client by itself. The entry goes in last. Every
+The `windows-x86_64` entry goes into `latest-beta.json` last. Once it is in the
+feed, every Windows installation that includes pre-releases moves to the native
+client by itself, so do not add it before the Tauri client exclusion, installer
+takeover and update tests required by
+[#2660](https://github.com/shinaoka/koushi-matrix/issues/2660) are in. A failed
+Windows build stops the whole publication, as a failed Linux build does. Every
 release still needs the maintainer's explicit approval before it is published.
 
 ## Native client Linux packaging rehearsal (#2660)

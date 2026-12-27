@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { checkLinuxAssets, mayPublishBeta, nativeVersion } from "./native-release.mjs";
+import { checkLinuxAssets, checkWindowsAssets, mayPublishBeta, nativeVersion } from "./native-release.mjs";
 
 const manifest = (version) =>
   `[workspace]\nmembers = []\n\n[workspace.package]\nversion = "${version}"\n\n[profile.dev]\n`;
@@ -40,4 +40,21 @@ test("a Linux beta requires all three packages, metadata, checksums and updater 
     );
   }
   assert.throws(() => checkLinuxAssets("0.43.0-beta.4", files), /0\.43\.0beta\.4/);
+});
+
+test("a Windows beta requires the signed installer and every executable with checksums", () => {
+  const files = [
+    "Koushi-windows-x64-unsigned.exe",
+    "Koushi-windows-x64-client.exe",
+    "Koushi-windows-x64-mcp.exe",
+    "Koushi-windows-x64-cli.exe"
+  ].flatMap((file) => [file, `${file}.sha256`]);
+  files.push("Koushi-windows-x64-unsigned.exe.sig");
+  checkWindowsAssets("0.43.0-beta.3", files);
+  for (const missing of files) {
+    assert.throws(
+      () => checkWindowsAssets("0.43.0-beta.3", files.filter((file) => file !== missing)),
+      (error) => error.message.includes(missing)
+    );
+  }
 });

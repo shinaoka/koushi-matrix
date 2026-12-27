@@ -30,7 +30,9 @@ if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
   fail(`invalid SemVer: ${version}`);
 }
 if (!entries.length) fail("missing --target");
-const allowedTargets = ["darwin-aarch64", "windows-x86_64", "linux-x86_64"];
+// Windows goes last in the feed: its entry moves every Windows installation
+// that includes pre-releases to the native client by itself.
+const allowedTargets = ["darwin-aarch64", "linux-x86_64", "windows-x86_64"];
 const platforms = {};
 for (const entry of entries) {
   const target = entry.target;
@@ -79,12 +81,17 @@ if (values.has("--existing")) {
   }
 }
 
+const orderedPlatforms = {};
+for (const target of allowedTargets) {
+  if (Object.hasOwn(platforms, target)) orderedPlatforms[target] = platforms[target];
+}
+
 writeFileSync(
   output,
   `${JSON.stringify({
     version,
     pub_date: new Date().toISOString(),
-    platforms
+    platforms: orderedPlatforms
   }, null, 2)}\n`,
   "utf8"
 );

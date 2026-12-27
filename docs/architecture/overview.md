@@ -570,14 +570,15 @@ Any other build of the client has names of its own and refuses the official
 folder.
 
 The release workflow (`release-native.yml`) builds the systems selected for a
-release, and publishes only when every selected system succeeded. Every
-release still needs the maintainer's explicit approval before it is published.
+release (`macos` on by default, `linux` and `windows` off by default), and
+publishes only when every selected system succeeded. Every release still needs
+the maintainer's explicit approval before it is published.
 
 | System | Tauri-client exclusion | Native beta build | Updates |
 | --- | --- | --- | --- |
-| macOS arm64 | shared socket | signed and notarized app and updater archive (always) | in-app, from `latest-beta.json` |
-| Linux x64 | session-bus name | AppImage and deb when `linux` is on | `unsupported`; install a new beta by hand |
-| Windows x64 | not yet: the official build is refused until the Tauri client is kept out | official client and assistant executables when `windows` is on; no installer or feed entry yet | `unsupported` |
+| macOS arm64 | shared socket | signed and notarized app and updater archive when `macos` is on (default) | in-app, from `latest-beta.json` |
+| Linux x64 | session-bus name | AppImage, deb and pacman packages when `linux` is on | `unsupported`; install a new beta by hand |
+| Windows x64 | not yet: the official build is refused until the Tauri client is kept out | official client, assistant executables and signed updater installer when `windows` is on | `unsupported` |
 
 The two clients must never run at once: two processes on one crypto store
 corrupt encryption sessions. Released Tauri versions know nothing of the native
@@ -600,9 +601,11 @@ macOS arm64 and reports `unsupported` elsewhere.
 
 `latest-beta.json` holds one entry for every system that has a native beta, all
 at the same version; a run keeps same-version entries it did not build and
-refuses to drop an entry at a new version. A Windows entry in
-`latest-beta.json` moves every Windows installation that includes pre-releases
-to the native client by itself, so it goes in last.
+refuses to drop an entry at a new version. Each platform entry carries the
+asset URL on the tagged release (the release tag's target is the commit) and its
+updater signature; the adjacent `.sha256` asset records the SHA-256. A Windows
+entry in `latest-beta.json` moves every Windows installation that includes
+pre-releases to the native client by itself, so it always goes in last.
 
 ## Runtime Model
 

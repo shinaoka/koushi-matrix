@@ -15,7 +15,7 @@ import { test } from "node:test";
 const script = resolve(dirname(fileURLToPath(import.meta.url)), "desktop-release-draft.mjs");
 const assets = ["release-assets/a.dmg", "release-assets/latest.json"];
 
-function runWithFakeGh(apiOutput, { forbidLinux = false, forbidWindows = false, apiStatus = 0 } = {}) {
+function runWithFakeGh(apiOutput, { forbidMacos = false, forbidLinux = false, forbidWindows = false, apiStatus = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "koushi-release-draft-"));
   const log = join(root, "gh.log");
   const gh = join(root, "gh");
@@ -46,6 +46,7 @@ exit 0
       "--notes-file",
       "release-notes.md",
       "--prerelease",
+      ...(forbidMacos ? ["--forbid-macos-assets"] : []),
       ...(forbidLinux ? ["--forbid-linux-assets"] : []),
       ...(forbidWindows ? ["--forbid-windows-assets"] : []),
       ...assets.flatMap((asset) => ["--asset", asset])
@@ -112,6 +113,16 @@ test("a Mac-only run refuses to resume a draft that contains Windows assets", ()
   const { result, calls } = runWithFakeGh(draft, { forbidWindows: true });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /already has Windows files/);
+  assert.equal(calls.length, 1);
+});
+
+test("a run without macOS refuses to resume a draft that contains macOS assets", () => {
+  const draft = JSON.stringify({
+    draft: true, targetCommitish: "abc123", assets: ["Koushi-macos-arm64.dmg"]
+  });
+  const { result, calls } = runWithFakeGh(draft, { forbidMacos: true });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /already has macOS files/);
   assert.equal(calls.length, 1);
 });
 

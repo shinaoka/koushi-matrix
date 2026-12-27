@@ -24,6 +24,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--prerelease") {
       options.prerelease = true;
+    } else if (arg === "--forbid-macos-assets") {
+      options.forbidMacosAssets = true;
     } else if (arg === "--forbid-linux-assets") {
       options.forbidLinuxAssets = true;
     } else if (arg === "--forbid-windows-assets") {
@@ -81,6 +83,9 @@ function isLinuxAsset(name) {
   return name.startsWith("Koushi-linux-") || name.startsWith("koushi-matrix-bin-");
 }
 
+if (options.forbidMacosAssets && existing?.assets.some((name) => name.startsWith("Koushi-macos-"))) {
+  fail(`release ${options.tag} already has macOS files, but macos is off`);
+}
 if (options.forbidLinuxAssets && existing?.assets.some(isLinuxAsset)) {
   fail(`release ${options.tag} already has Linux files, but linux is off`);
 }

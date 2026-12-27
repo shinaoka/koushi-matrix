@@ -1,21 +1,26 @@
 name: Release native client
 
-# The GPUI client that replaces the Tauri client (#2566): pre-releases for Macs
-# with Apple silicon, and for Linux x64 or Windows x64 when their inputs are
-# switched on. Only by hand, and only from main. The signing keys are in the
-# environment `release-macos`; the updater key for the other systems is in
-# `release-windows`. A maintainer has to approve each environment a run uses.
-# Every selected system must succeed before the release is published. The
-# procedure is in docs/releases/desktop-release.md.
+# The GPUI client that replaces the Tauri client (#2566): pre-releases for
+# macOS arm64 (on by default), Linux x64 and Windows x64 (off by default). Each
+# run chooses its systems; the feed keeps the entries of systems it did not
+# build at the same version, with Windows last. Only by hand, and only from
+# main. The signing keys are in the environment `release-macos`; the updater key
+# for the other systems is in `release-windows`. A maintainer has to approve
+# each environment a run uses. Every selected system must succeed before the
+# release is published. The procedure is in docs/releases/desktop-release.md.
 on:
   workflow_dispatch:
     inputs:
+      macos:
+        description: Build and publish macOS arm64 (signed and notarized)
+        type: boolean
+        default: true
       linux:
-        description: Also build and publish Linux x64 (AppImage, deb and pacman)
+        description: Build and publish Linux x64 (AppImage, deb and pacman)
         type: boolean
         default: false
       windows:
-        description: Also build Windows x64 (official client and assistant programs)
+        description: Build and publish Windows x64 (installer and assistant programs)
         type: boolean
         default: false
 
@@ -50,10 +55,16 @@ jobs:
             echo "Release tag already exists: $RELEASE_TAG" >&2
             exit 1
           fi
+      - name: Require at least one selected system
+        if: ${{ !inputs.macos && !inputs.linux && !inputs.windows }}
+        run: |
+          echo "Select at least one of macos, linux, windows" >&2
+          exit 1
 
   build-macos:
     name: macOS arm64 signed and notarized
     needs: prepare
+    if: inputs.macos
     environment: release-macos
     runs-on: macos-15
     timeout-minutes: 120
@@ -251,6 +262,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
       - name: Submodule sync guard
         run: node scripts/check-sdk-submodule.mjs
       - name: Preflight shared updater public key
@@ -258,11 +271,20 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: node scripts/desktop-release-preflight.mjs --windows-updater
+      # Only for its command that signs the installer for the updater.
+      - name: Install the Tauri CLI
+        run: npm --prefix apps/desktop ci
       - name: Build the client
         working-directory: spikes/gpui-client
         run: cargo build --release --locked -p koushi-gpui-client --features official
       - name: Build the programs for assistants
         run: cargo build --release --locked -p koushi-mcp --bins
+      - name: Ensure NSIS is available
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+          makensis -VERSION
       - name: Stage Windows executables and checksums
         run: |
           $assets = "release-assets"
@@ -285,6 +307,43 @@ jobs:
               [System.Text.Encoding]::ASCII
             )
           }
+      - name: Build the Windows installer
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node spikes/gpui-client/scripts/release-windows.mjs "$env:VERSION" target/release target/release/koushi-gpui-client.exe release-assets
+      - name: Sign and verify the Windows installer for the updater
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $installer = "release-assets/Koushi-windows-x64-unsigned.exe"
+          if (-not (Test-Path -LiteralPath $installer)) { throw "Missing Windows installer" }
+          npm --prefix apps/desktop exec -- tauri signer sign $installer | Out-Null
+          $signaturePath = "$installer.sig"
+          if (-not (Test-Path -LiteralPath $signaturePath) -or (Get-Item -LiteralPath $signaturePath).Length -eq 0) {
+            throw "Missing Windows updater signature"
+          }
+          $root = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          try {
+            $archive = Join-Path $root 'minisign.zip'
+            Invoke-WebRequest 'https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip' -OutFile $archive
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLower() -ne '37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479') {
+              throw 'Verifier checksum mismatch'
+            }
+            Expand-Archive $archive -DestinationPath $root
+            $verifier = Join-Path $root 'minisign-win64/x86_64/minisign.exe'
+            $public = Join-Path $root 'public.txt'
+            $signature = Join-Path $root 'signature.txt'
+            [IO.File]::WriteAllBytes($public, [Convert]::FromBase64String($env:KOUSHI_UPDATER_PUBLIC_KEY.Trim()))
+            [IO.File]::WriteAllBytes($signature, [Convert]::FromBase64String((Get-Content $signaturePath -Raw).Trim()))
+            & $verifier -V -m $installer -p $public -x $signature | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Windows updater signature verification failed' }
+          } finally {
+            Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+          }
       - name: Upload verified release assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -301,7 +360,8 @@ jobs:
     if: >-
       !cancelled() &&
       needs.prepare.result == 'success' &&
-      needs.build-macos.result == 'success' &&
+      (needs.build-macos.result == 'success' ||
+      (!inputs.macos && needs.build-macos.result == 'skipped')) &&
       (needs.build-linux.result == 'success' ||
       (!inputs.linux && needs.build-linux.result == 'skipped')) &&
       (needs.build-windows.result == 'success' ||
@@ -313,11 +373,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      PUBLISH_MACOS: ${{ inputs.macos }}
       PUBLISH_LINUX: ${{ inputs.linux }}
       PUBLISH_WINDOWS: ${{ inputs.windows }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Download verified assets
+        if: inputs.macos
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-macos-arm64
@@ -335,6 +397,9 @@ jobs:
         with:
           name: release-windows-x64
           path: release-assets
+      - name: Require complete Windows downloads
+        if: inputs.windows
+        run: node scripts/native-release.mjs check-windows-assets --version "$RELEASE_VERSION" --directory release-assets
       - name: Verify downloaded checksums
         run: cd release-assets && sha256sum --check ./*.sha256
 
@@ -366,14 +431,24 @@ jobs:
           declare -A urls=(
             [darwin-aarch64]="$downloads/Koushi-macos-arm64.app.tar.gz"
             [linux-x86_64]="$downloads/Koushi-linux-x64.AppImage"
+            [windows-x86_64]="$downloads/Koushi-windows-x64-unsigned.exe"
           )
           declare -A signatures=(
             [darwin-aarch64]="release-assets/Koushi-macos-arm64.app.tar.gz.sig"
             [linux-x86_64]="release-assets/Koushi-linux-x64.AppImage.sig"
+            [windows-x86_64]="release-assets/Koushi-windows-x64-unsigned.exe.sig"
           )
-          targets=(darwin-aarch64)
+          # Windows is always last: its entry moves every Windows installation
+          # that includes pre-releases to the native client by itself.
+          targets=()
+          if [[ "$PUBLISH_MACOS" == true ]]; then
+            targets+=(darwin-aarch64)
+          fi
           if [[ "$PUBLISH_LINUX" == true ]]; then
             targets+=(linux-x86_64)
+          fi
+          if [[ "$PUBLISH_WINDOWS" == true ]]; then
+            targets+=(windows-x86_64)
           fi
           args=(--version "$RELEASE_VERSION")
           for target in "${targets[@]}"; do
@@ -401,7 +476,11 @@ jobs:
           for asset in release-assets/*; do
             args+=(--asset "$asset")
           done
-          # A draft left by a run with `linux` or `windows` on keeps those files.
+          # A draft left by a run with `macos`, `linux` or `windows` on keeps
+          # those files.
+          if [[ "$PUBLISH_MACOS" != true ]]; then
+            args+=(--forbid-macos-assets)
+          fi
           if [[ "$PUBLISH_LINUX" != true ]]; then
             args+=(--forbid-linux-assets)
           fi
