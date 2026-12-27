@@ -44,6 +44,7 @@ fn main() {
     }
     let mut args = std::env::args().skip(1);
     let (mut data_dir, mut login) = (None, None);
+    let mut returns = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data-dir" => match args.next() {
@@ -54,6 +55,8 @@ fn main() {
                 Some(file) => login = Some(PathBuf::from(file)),
                 None => fail(USAGE),
             },
+            // What the browser returned to, on Windows and Linux.
+            _ if koushi_gpui_bridge::sign_in::is_browser_return(&arg) => returns.push(arg),
             // What the Tauri client was started with is passed on by its updater.
             _ if OFFICIAL => {}
             _ => fail(USAGE),
@@ -61,9 +64,12 @@ fn main() {
     }
     // Held until the process ends.
     let data = data_dir::claim(data_dir.clone()).unwrap_or_else(|refusal| {
-        // The window of the running one may have been put away.
+        // The window of the running one may have been put away, or it may wait
+        // for the browser, which started this one with the answer.
         if refusal == data_dir::Refusal::InUse
-            && data_dir::folder(data_dir).is_some_and(|folder| instance::call(&folder))
+            && ((OFFICIAL && predecessor::hand_over())
+                || data_dir::folder(data_dir)
+                    .is_some_and(|folder| instance::call(&folder, &returns)))
         {
             std::process::exit(0)
         }
@@ -81,6 +87,10 @@ fn main() {
     }
     // Without it a second start only says that the app is running.
     let _ = instance::listen(&data.path, asks.0.clone());
+    // The browser started this process; handle the answer once the app runs.
+    for url in returns {
+        let _ = asks.0.unbounded_send(resident::Ask::Return(resident::Address(url)));
+    }
     let login: Option<Login> = login.map(|path| {
         std::fs::read(path)
             .ok()

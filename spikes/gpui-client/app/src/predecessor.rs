@@ -6,8 +6,9 @@
 //! starts second leaves and the first shows its window.
 
 use futures::channel::mpsc::UnboundedSender;
+use koushi_gpui_bridge::sign_in::is_browser_return;
 
-use crate::resident::Ask;
+use crate::resident::{Address, Ask};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Claim {
@@ -24,6 +25,24 @@ pub enum Claim {
 
 pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
     platform::claim(asks)
+}
+
+/// Gives what this process was started with to the one that holds the mark, as
+/// a second Tauri client does. On Windows the mark's window takes it; until
+/// that mark is in place nothing is handed over.
+pub fn hand_over() -> bool {
+    #[cfg(windows)]
+    return platform::hand_over();
+    #[cfg(not(windows))]
+    false
+}
+
+/// The browser's answers among a second start's arguments.
+pub fn browser_returns(arguments: impl IntoIterator<Item = String>) -> Vec<String> {
+    arguments
+        .into_iter()
+        .filter(|argument| is_browser_return(argument))
+        .collect()
 }
 
 /// Outcome of probing the macOS shared socket before trying to place our own.
@@ -220,7 +239,10 @@ mod platform {
 
     #[zbus::interface(name = "org.SingleInstance.DBus")]
     impl Owner {
-        fn execute_callback(&self, _arguments: Vec<String>, _folder: String) {
+        fn execute_callback(&self, arguments: Vec<String>, _folder: String) {
+            for url in browser_returns(arguments) {
+                let _ = self.0.unbounded_send(Ask::Return(Address(url)));
+            }
             let _ = self.0.unbounded_send(Ask::Show);
         }
     }
@@ -247,12 +269,17 @@ mod platform {
             }
             Err(zbus::Error::NameTaken) => {
                 if let Ok(connection) = Connection::session() {
+                    let arguments = std::env::args().collect::<Vec<String>>();
+                    let folder = std::env::current_dir()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
                     let _ = connection.call_method(
                         Some(NAME),
                         PATH,
                         Some("org.SingleInstance.DBus"),
                         "ExecuteCallback",
-                        &(Vec::<String>::new(), String::new()),
+                        &(arguments, folder),
                     );
                 }
                 Claim::Running
@@ -273,6 +300,34 @@ mod platform {
 
     pub fn claim(_: UnboundedSender<Ask>) -> Claim {
         Claim::Unknown
+    }
+
+    pub(super) fn hand_over() -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod browser_return_tests {
+    use koushi_gpui_bridge::sign_in::REDIRECT_URI;
+
+    use super::browser_returns;
+
+    #[test]
+    fn a_second_start_passes_on_only_the_browsers_answers() {
+        let answer = format!("{REDIRECT_URI}?code=synthetic&state=synthetic");
+        let arguments = [
+            "koushi-desktop.exe".to_owned(),
+            answer.clone(),
+            "--data-dir".to_owned(),
+            "D:\\synthetic".to_owned(),
+            "https://example.invalid/".to_owned(),
+        ];
+        assert_eq!(browser_returns(arguments), [answer.clone()]);
+        assert!(browser_returns(Vec::new()).is_empty());
+        // A synthetic answer with another scheme is not ours.
+        let other = answer.replace("koushi-matrix:", "koushi-gpui:");
+        assert!(browser_returns([other]).is_empty());
     }
 }
 
