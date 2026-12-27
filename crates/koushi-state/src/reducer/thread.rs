@@ -968,7 +968,14 @@ pub(crate) fn refresh_room_thread_badge_totals(state: &mut AppState, room_id: &s
         unread += u64::from(attention.unread);
         highlight += u64::from(attention.highlight);
     }
-    if let Some(room) = state.room_mut(room_id) {
+    let needs_update = state
+        .rooms
+        .iter()
+        .find(|room| room.room_id == room_id)
+        .is_some_and(|room| {
+            room.thread_unread_count != unread || room.thread_highlight_count != highlight
+        });
+    if needs_update && let Some(room) = state.room_mut(room_id) {
         room.thread_unread_count = unread;
         room.thread_highlight_count = highlight;
     }
