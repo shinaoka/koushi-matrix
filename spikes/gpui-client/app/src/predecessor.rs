@@ -8,7 +8,7 @@
 use futures::channel::mpsc::UnboundedSender;
 use koushi_gpui_bridge::sign_in::is_browser_return;
 
-use crate::resident::{Address, Ask};
+use crate::resident::Ask;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Claim {
@@ -231,6 +231,7 @@ mod platform {
     use zbus::blocking::{Connection, connection};
 
     use super::*;
+    use crate::resident::Address;
 
     const NAME: &str = "chat.koushi.desktop.SingleInstance";
     const PATH: &str = "/chat/koushi/desktop/SingleInstance";
