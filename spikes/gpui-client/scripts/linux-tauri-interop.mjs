@@ -99,11 +99,30 @@ function cleanupOnSignal() {
     }
   }
   for (const dir of activeDirs) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // best effort
-    }
+    removeRoot(dir);
+  }
+}
+
+// The xdg document portal mounts a FUSE filesystem at $XDG_RUNTIME_DIR/doc,
+// which cannot be removed with the rest of the test folder.
+function unmountDocumentPortal(runtimeDir) {
+  const portal = join(runtimeDir, "doc");
+  if (!existsSync(portal)) return;
+  for (const [command, args] of [
+    ["fusermount3", ["-u", portal]],
+    ["fusermount", ["-u", portal]],
+    ["umount", ["-l", portal]],
+  ]) {
+    if (spawnSync(command, args, { stdio: "ignore" }).status === 0) return;
+  }
+}
+
+function removeRoot(root) {
+  unmountDocumentPortal(join(root, "runtime"));
+  try {
+    rmSync(root, { recursive: true, force: true });
+  } catch {
+    // best effort: clean-up must never decide the test result
   }
 }
 
@@ -359,7 +378,7 @@ async function withSession(prefix, fn) {
       activePids.delete(bus.pid);
     }
     activeDirs.delete(root);
-    rmSync(root, { recursive: true, force: true });
+    removeRoot(root);
   }
 }
 
@@ -467,7 +486,7 @@ async function testWithoutSessionBus(env) {
     if (code !== 2) {
       throw new Error(`official build without a session bus exited ${code}, expected 2`);
     }
-    if (!stderr.includes("another Koushi may be running")) {
+    if (!stderr.includes("Another Koushi may be running")) {
       throw new Error("official build without a session bus did not refuse to start");
     }
   } finally {
