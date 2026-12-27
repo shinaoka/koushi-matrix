@@ -48,6 +48,7 @@ export function checkLinuxAssets(version, files) {
   const packages = [
     "Koushi-linux-x64.AppImage",
     "Koushi-linux-x64.deb",
+    "Koushi-linux-x64.rpm",
     "Koushi-linux-x64-pacman.tar.gz",
     "Koushi-linux-x64.PKGBUILD",
     "Koushi-linux-x64.SRCINFO",

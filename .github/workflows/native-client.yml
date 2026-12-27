@@ -66,10 +66,7 @@ jobs:
       # Credentials in the system's store and no local-qa feature: what a user runs.
       - name: Clippy the client as users get it
         run: cargo clippy -p koushi-gpui-client --locked -- -D warnings
-      # Not on Windows, where the build refuses until it can keep the Tauri
-      # client out (app/src/predecessor.rs).
       - name: Clippy the official build
-        if: runner.os != 'Windows'
         run: cargo clippy -p koushi-gpui-client --features official --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --no-fail-fast --locked

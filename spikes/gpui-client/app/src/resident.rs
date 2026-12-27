@@ -20,10 +20,22 @@ use crate::{
 const MIN_SIZE: (f32, f32) = (640., 420.);
 
 /// What the tray, or a second start of the app, asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     Show,
+    /// The browser returned from a sign-in, to a second start.
+    Return(Address),
     Quit,
+}
+
+/// Signs an account in, so it is never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Address(pub String);
+
+impl std::fmt::Debug for Address {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Address(..)")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,12 +81,12 @@ pub fn start(
 ) {
     cx.set_quit_mode(QuitMode::Explicit);
     let (sender, mut asked) = asks;
-    let pump = cx.spawn(async move |cx| {
-        while let Some(ask) = asked.next().await {
-            cx.update(|cx| match ask {
-                Ask::Show => show(cx),
-                Ask::Quit => cx.quit(),
-            });
+    let pump = cx.spawn({
+        let tabs = tabs.clone();
+        async move |cx| {
+            while let Some(ask) = asked.next().await {
+                cx.update(|cx| answer(ask, &tabs, cx));
+            }
         }
     });
     cx.set_global(Resident {
@@ -99,6 +111,18 @@ pub fn start(
     })
     .detach();
     show(cx);
+}
+
+/// Does what was asked for.
+pub fn answer(ask: Ask, tabs: &Entity<AccountTabs>, cx: &mut App) {
+    match ask {
+        Ask::Show => show(cx),
+        // Ignored unless a tab waits for exactly this answer.
+        Ask::Return(Address(url)) => {
+            tabs.read(cx).accounts().browser_return().open(&url);
+        }
+        Ask::Quit => cx.quit(),
+    }
 }
 
 /// Brings the window to the front, or makes one.
@@ -361,7 +385,13 @@ fn hide(_: &mut Window, _: &mut App) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{Close, on_close};
+    use super::{Address, Ask, Close, on_close};
+
+    #[test]
+    fn the_browsers_answer_is_never_printed() {
+        let ask = Ask::Return(Address("scheme:/callback?code=synthetic".to_owned()));
+        assert_eq!(format!("{ask:?}"), "Return(Address(..))");
+    }
 
     #[test]
     fn only_a_window_that_can_come_back_is_put_away() {

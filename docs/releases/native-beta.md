@@ -7,11 +7,21 @@ macOS 12 or later. Its window is drawn natively instead of in a web view.
 - Installed copies that include pre-releases are updated to it by themselves.
 - To go back, install the
   [latest stable release](https://github.com/shinaoka/koushi-matrix/releases/latest)
-  over it, and turn off "include pre-releases" there.
-- There is no beta for Windows and Linux yet. Stay on the stable release.
+  over it, and turn off "include pre-releases" there. On Linux, install the
+  older package with its dependencies: `sudo apt install --allow-downgrades
+  ./<older>.deb` or `sudo dnf downgrade ./<older>.rpm`. The 0.42.6 release
+  ships only the pacman archive, `PKGBUILD` and `SRCINFO`, not a built
+  package; build the older package with `makepkg` from that release, then
+  install it with `sudo pacman -U <older.pkg.tar.zst>`. The AppImage is a
+  single file, so replace it with the older one.
+- There is no beta for Windows yet, and a Mac-only release carries no Linux
+  beta either. Stay on the stable release.
+- When there is one for Windows: it does not start while the older Koushi runs,
+  also in another Windows session of yours, but it cannot stop an older Koushi
+  that you start later in another session. Do not use the two that way.
 
 The release workflow builds macOS arm64 (signed and notarized), and can also
-build Linux x64 (AppImage and deb) and Windows x64 (official client and
+build Linux x64 (AppImage, deb, RPM and pacman) and Windows x64 (official client and
 assistant programs) when the maintainer enables those systems. It publishes a
 release only when every system selected for it succeeded. A Windows entry in
 `latest-beta.json` would move every Windows installation that includes

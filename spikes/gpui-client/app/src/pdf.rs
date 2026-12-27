@@ -311,6 +311,9 @@ mod tests {
 
     #[test]
     fn japanese_text_without_its_font_is_drawn_or_reported() {
+        // Loading the system font database can be slow on a busy Windows runner;
+        // warm it before the render's own time limit.
+        let _ = system_font(&["Yu Gothic"], false);
         let file = pdf("100 100", "BT /J 80 Tf 10 20 Td <6F22> Tj ET");
         let page = Document::parse(file).unwrap().draw(0, 100.).unwrap();
         let dark = page
