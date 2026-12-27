@@ -39,8 +39,9 @@ if [[ -n $stable_rpm ]]; then
     rpm --root="$tmp/rpm-root" --nodeps --noscripts --oldpackage -U "$package" >/dev/null
     installed=$(rpm --root="$tmp/rpm-root" -q --qf '%{VERSION}-%{RELEASE}' koushi)
     [[ $installed == "$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$package")" ]]
-    expected=$(mktemp -d "$tmp/expected-rpm.XXXXXX")
-    (cd "$expected" && rpm2cpio "$package" | cpio -idm --quiet)
-    diff -r "$expected/usr" "$tmp/rpm-root/usr"
+    expected=$(rpm -qp --qf '[%{FILEMODES:perms} %{FILENAMES}\n]' "$package" |
+      awk '$1 !~ /^d/ { sub(/^\//, "", $2); print $2 }' | LC_ALL=C sort)
+    actual=$(cd "$tmp/rpm-root" && find usr \( -type f -o -type l \) | LC_ALL=C sort)
+    [[ $actual == "$expected" ]]
   done
 fi

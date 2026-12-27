@@ -38,6 +38,10 @@ URL: https://github.com/shinaoka/koushi-matrix
 BuildArch: x86_64
 AutoReqProv: yes
 Requires: xdg-utils
+# Loaded through the desktop integration rather than DT_NEEDED.
+Requires: libvulkan.so.1()(64bit)
+Requires: libwayland-client.so.0()(64bit)
+Requires: libX11-xcb.so.1()(64bit)
 Recommends: gnome-keyring
 Recommends: xdg-desktop-portal
 %description
@@ -55,8 +59,11 @@ cp -a "${app}/usr" %{buildroot}/
 /usr/share/icons/hicolor/256x256@2/apps/koushi-desktop.png
 /usr/share/icons/hicolor/512x512/apps/koushi-desktop.png
 SPEC
-rpmbuild --define "_topdir $top" -bb "$tmp/koushi.spec" >/dev/null
+if ! rpmbuild --define "_topdir $top" -bb "$tmp/koushi.spec" >"$tmp/rpmbuild.log" 2>&1; then
+  cat "$tmp/rpmbuild.log" >&2
+  exit 1
+fi
 mapfile -t rpms < <(find "$top/RPMS" -maxdepth 2 -name '*.rpm' -print)
 [[ ${#rpms[@]} == 1 ]]
-cp "${rpms[0]}" "$out/Koushi-linux-x64.rpm"
+install -m 644 "${rpms[0]}" "$out/Koushi-linux-x64.rpm"
 (cd "$out" && sha256sum Koushi-linux-x64.rpm > Koushi-linux-x64.rpm.sha256)

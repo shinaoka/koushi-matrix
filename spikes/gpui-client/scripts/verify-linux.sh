@@ -19,6 +19,8 @@ depends=$(dpkg-deb -f "$deb" Depends)
 [[ $(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$rpm") == "${version/-/\~}-1" ]]
 requires=$(rpm -qp --requires "$rpm")
 [[ $requires == *libc.so.6* && $requires == *xdg-utils* ]]
+[[ $requires == *libvulkan.so.1* && $requires == *libwayland-client.so.0* ]]
+[[ $requires == *libX11-xcb.so.1* ]]
 [[ $requires != *webkit* && $requires != *gtk* ]]
 
 tmp=$(mktemp -d)
