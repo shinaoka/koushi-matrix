@@ -52,6 +52,8 @@ async fn in_room_request_received_before_sender_device_keys_remains_actionable()
         client: recipient.clone(),
         diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
         search_index_directory: None,
+        search_index_key: None,
+        search_membership: std::sync::Arc::default(),
         info: SessionInfo {
             homeserver: server.server().uri(),
             user_id: recipient_id.to_string(),

@@ -17,6 +17,8 @@ async fn session(server: &MatrixMockServer) -> MatrixClientSession {
         client,
         diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
         search_index_directory: None,
+        search_index_key: None,
+        search_membership: std::sync::Arc::default(),
     }
 }
 

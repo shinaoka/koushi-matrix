@@ -41,6 +41,11 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
 
+mod membership;
+mod segment_sync;
+pub use membership::MatrixSearchMembershipDiagnostics;
+pub(crate) use membership::SearchMembershipRuntime;
+
 use super::{MatrixSearchError, matrix_search_error_from_index};
 use crate::MatrixClientSession;
 
@@ -59,11 +64,309 @@ pub async fn index_room_events_now(
     room_id: &str,
     events: Vec<TimelineEvent>,
 ) -> Result<(), MatrixSearchError> {
-    index_events_with(session, room_id, events, held_documents).await
+    index_room_events_fast(session, room_id, events).await
+}
+
+/// Production crawler write path using narrow authenticated local membership
+/// metadata bound to `meta.json` (#2770 workstream B), retaining `held_documents`
+/// via `search_then_lock` as the fallback authority for missing, stale,
+/// unreadable, or keyless evidence.
+async fn index_room_events_fast(
+    session: &MatrixClientSession,
+    room_id: &str,
+    events: Vec<TimelineEvent>,
+) -> Result<(), MatrixSearchError> {
+    if events.is_empty() {
+        return Ok(());
+    }
+
+    let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    let Some(room) = session.client().get_room(&room_id) else {
+        return Err(MatrixSearchError::Query);
+    };
+    let (room_cache, _drop_handles) = room
+        .client()
+        .event_cache()
+        .ok_or(MatrixSearchError::Internal)?
+        .room(room.room_id())
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let mut events = events;
+    // The durable live queue owns these roots until their due batch. A history
+    // scan may certify its cursor because the pending IDs survive independently.
+    if room
+        .client()
+        .event_cache()
+        .and_then(|cache| cache.live_search_batching())
+        .is_some()
+    {
+        let pending = {
+            let (EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store)) =
+                room.client()
+                    .event_cache_store()
+                    .lock()
+                    .await
+                    .map_err(|_| MatrixSearchError::Internal)?;
+            store
+                .pending_search_ids(
+                    &room_id,
+                    events
+                        .iter()
+                        .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+                        .collect(),
+                )
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?
+        };
+        if !pending.is_empty() {
+            let pending: HashSet<_> = pending.into_iter().collect();
+            events.retain(|event| event.event_id().is_none_or(|id| !pending.contains(id)));
+        }
+    }
+    if events.is_empty() {
+        return Ok(());
+    }
+    let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
+    let client = session.client();
+    let roots_refresh = roots_to_refresh(&room, &room_cache, &redaction_rules, &events).await?;
+    // After the redactions, so each root is rewritten in the same commit.
+    events.extend(roots_refresh);
+
+    let room_dir: Option<PathBuf> = session
+        .search_index_directory()
+        .map(|directory| directory.join(room_id.as_str()));
+    let record: Option<PathBuf> = room_dir.as_ref().map(|dir| dir.join("meta.json"));
+    let roots = document_roots(&redaction_rules, &events);
+    let query = document_query_for_roots(&roots);
+    let index = client.search_index();
+
+    // Phase 1: optimistic narrow lookup before acquiring the writer lock,
+    // accepted only if `meta.json` is byte-for-byte unchanged once locked.
+    let (mut guard, missing) = if roots.is_empty() {
+        (index.lock().await, Some(events.clone()))
+    } else if let (Some(room_dir), Some(record)) = (room_dir.as_ref(), record.as_ref()) {
+        match read_record(record) {
+            Ok(None) => {
+                // Room has no committed index yet: `held` is empty.
+                let computed = unindexed_events(
+                    &room,
+                    &room_cache,
+                    &redaction_rules,
+                    &events,
+                    &HashSet::new(),
+                )
+                .await?;
+                let guard = index.lock().await;
+                let unchanged = read_record(record).ok() == Some(None);
+                if unchanged {
+                    session
+                        .search_membership()
+                        .record_fast_hit(session.diagnostic_counters());
+                    (guard, Some(computed))
+                } else {
+                    (guard, None)
+                }
+            }
+            Ok(Some(before_bytes)) => {
+                let runtime = session.search_membership_arc();
+                let room_dir_owned = room_dir.clone();
+                let room_id_str = room_id.to_string();
+                let key = session.search_index_key().cloned();
+                let roots_owned = roots.clone();
+                let before_for_task = before_bytes.clone();
+                let optimistic = tokio::task::spawn_blocking(move || {
+                    membership::lookup_optimistic(
+                        &runtime,
+                        &room_dir_owned,
+                        &room_id_str,
+                        &before_for_task,
+                        key.as_ref(),
+                        &roots_owned,
+                    )
+                })
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?;
+                match optimistic {
+                    membership::OptimisticLookupResult::Hit(held) => {
+                        let computed =
+                            unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
+                                .await?;
+                        let guard = index.lock().await;
+                        let unchanged =
+                            read_record(record).ok().as_ref() == Some(&Some(before_bytes));
+                        if unchanged {
+                            session
+                                .search_membership()
+                                .record_fast_hit(session.diagnostic_counters());
+                            (guard, Some(computed))
+                        } else {
+                            (guard, None)
+                        }
+                    }
+                    membership::OptimisticLookupResult::NeedsSync => (index.lock().await, None),
+                }
+            }
+            Err(_) => (index.lock().await, None),
+        }
+    } else {
+        (index.lock().await, None)
+    };
+
+    // Phase 2: locked resolution when optimistic lookup was missing, stale, or
+    // overtaken by another writer.
+    let mut fallback_diag_before = None;
+    let events = match (missing, &query) {
+        (Some(missing), _) => missing,
+        (None, None) => events,
+        (None, Some(query)) => {
+            let resolved_held = if let (Some(room_dir), Some(record)) =
+                (room_dir.as_ref(), record.as_ref())
+            {
+                let current_meta = read_record(record).map_err(|_| MatrixSearchError::Internal)?;
+                match current_meta {
+                    None => {
+                        session
+                            .search_membership()
+                            .record_fast_hit(session.diagnostic_counters());
+                        Some(HashSet::new())
+                    }
+                    Some(meta_bytes) => {
+                        let runtime = session.search_membership_arc();
+                        let room_dir_owned = room_dir.clone();
+                        let room_id_str = room_id.to_string();
+                        let key = session.search_index_key().cloned();
+                        let roots_owned = roots.clone();
+                        let locked = tokio::task::spawn_blocking(move || {
+                            membership::sync_and_lookup_locked(
+                                &runtime,
+                                &room_dir_owned,
+                                &room_id_str,
+                                &meta_bytes,
+                                key.as_ref(),
+                                &roots_owned,
+                            )
+                        })
+                        .await
+                        .map_err(|_| MatrixSearchError::Internal)?;
+                        if let Some(outcome) = locked {
+                            if let Some(stats) = outcome.sync_stats {
+                                session.search_membership().record_metadata_sync(
+                                    session.diagnostic_counters(),
+                                    stats.opened_files,
+                                    stats.opened_bytes,
+                                );
+                            }
+                            session
+                                .search_membership()
+                                .record_fast_hit(session.diagnostic_counters());
+                            Some(outcome.held)
+                        } else {
+                            None
+                        }
+                    }
+                }
+            } else {
+                None
+            };
+
+            let held = match resolved_held {
+                Some(held) => held,
+                None => {
+                    // Release the lock briefly to snapshot SDK diagnostics before
+                    // falling back; `search_then_lock` releases it immediately anyway.
+                    drop(guard);
+                    fallback_diag_before = Some(index.diagnostics().await);
+                    guard = index.lock().await;
+                    let held;
+                    (guard, held) = search_then_lock(index, guard, record.as_deref(), || {
+                        held_documents_fallback(session, &room, query)
+                    })
+                    .await?;
+                    held
+                }
+            };
+            unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await?
+        }
+    };
+
+    if events.is_empty() {
+        drop(guard);
+        if let Some(before) = fallback_diag_before {
+            let after = index.diagnostics().await;
+            session.search_membership().record_component_io(
+                session.diagnostic_counters(),
+                after
+                    .opened_files_total
+                    .saturating_sub(before.opened_files_total),
+                after
+                    .decrypted_bytes_total
+                    .saturating_sub(before.decrypted_bytes_total),
+            );
+        }
+        return Ok(());
+    }
+
+    let meta_before_commit = record
+        .as_deref()
+        .and_then(|path| read_record(path).ok().flatten());
+    let written_count = events.len() as u64;
+    guard
+        .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
+        .await
+        .map_err(|error| matrix_search_error_from_index(&error))?;
+    session
+        .search_membership()
+        .record_effective_write(session.diagnostic_counters(), written_count);
+
+    // Phase 3: while still holding the writer lock, incrementally sync the
+    // newly flushed segment(s) into the authenticated membership store so the
+    // next batch stays on the fast path across committed generations.
+    if let (Some(room_dir), Some(record)) = (room_dir, record)
+        && let Ok(Some(after_bytes)) = read_record(&record)
+        && meta_before_commit.as_deref() != Some(after_bytes.as_slice())
+    {
+        let runtime = session.search_membership_arc();
+        let room_id_str = room_id.to_string();
+        let key = session.search_index_key().cloned();
+        if let Ok(Some(stats)) = tokio::task::spawn_blocking(move || {
+            membership::sync_after_commit_locked(
+                &runtime,
+                &room_dir,
+                &room_id_str,
+                &after_bytes,
+                key.as_ref(),
+            )
+        })
+        .await
+        {
+            session.search_membership().record_metadata_sync(
+                session.diagnostic_counters(),
+                stats.opened_files,
+                stats.opened_bytes,
+            );
+        }
+    }
+
+    drop(guard);
+    if let Some(before) = fallback_diag_before {
+        let after = index.diagnostics().await;
+        session.search_membership().record_component_io(
+            session.diagnostic_counters(),
+            after
+                .opened_files_total
+                .saturating_sub(before.opened_files_total),
+            after
+                .decrypted_bytes_total
+                .saturating_sub(before.decrypted_bytes_total),
+        );
+    }
+
+    Ok(())
 }
 
 /// [`index_room_events_now`] with the lookup of the committed documents as a
 /// parameter, so a test can let another writer in at a chosen point.
+#[cfg(test)]
 async fn index_events_with(
     session: &MatrixClientSession,
     room_id: &str,
@@ -135,7 +438,23 @@ async fn index_events_with(
     let query = document_query(&redaction_rules, &events);
     let optimistic = async || {
         let held = match &query {
-            Some(query) => held_documents(&room, query).await?,
+            Some(query) => {
+                // `lookup_then_lock` runs before the index lock is acquired, so
+                // sampling SDK diagnostics around the lookup cannot deadlock.
+                let before = session.client().search_index().diagnostics().await;
+                let result = held_documents(&room, query).await;
+                let after = session.client().search_index().diagnostics().await;
+                session.search_membership().record_component_io(
+                    session.diagnostic_counters(),
+                    after
+                        .opened_files_total
+                        .saturating_sub(before.opened_files_total),
+                    after
+                        .decrypted_bytes_total
+                        .saturating_sub(before.decrypted_bytes_total),
+                );
+                result?
+            }
             None => HashSet::new(),
         };
         unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await
@@ -159,10 +478,15 @@ async fn index_events_with(
     if events.is_empty() {
         return Ok(());
     }
+    let written_count = events.len() as u64;
     guard
         .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
         .await
-        .map_err(|error| matrix_search_error_from_index(&error))
+        .map_err(|error| matrix_search_error_from_index(&error))?;
+    session
+        .search_membership()
+        .record_effective_write(session.diagnostic_counters(), written_count);
+    Ok(())
 }
 
 /// The cached messages whose document a redaction in `events` can leave stale.
@@ -270,6 +594,7 @@ fn may_be_message(event: &TimelineEvent) -> bool {
 
 /// Run `lookup`, then take the writer lock. The result is returned only if no
 /// commit landed in between; `None` means there is no trustworthy lookup.
+#[cfg(test)]
 async fn lookup_then_lock<G, T, E, L, W>(
     record: Option<&Path>,
     lookup: impl FnOnce() -> L,
@@ -374,18 +699,27 @@ fn document_root(rules: &RedactionRules, event: &AnySyncTimelineEvent) -> Option
     (!root.as_str().contains(['"', '\\'])).then_some(root)
 }
 
-/// One query for every document the batch can change: each query opens (and
-/// decrypts) the whole index.
-fn document_query(rules: &RedactionRules, events: &[TimelineEvent]) -> Option<String> {
-    let roots: HashSet<OwnedEventId> = events
+/// Unique document roots the batch can inspect or change.
+fn document_roots(rules: &RedactionRules, events: &[TimelineEvent]) -> HashSet<OwnedEventId> {
+    events
         .iter()
         .filter_map(|event| document_root(rules, &event.raw().deserialize().ok()?))
-        .collect();
+        .collect()
+}
+
+/// One query for every document the batch can change: each query opens (and
+/// decrypts) the whole index when executed via `room.search`.
+fn document_query_for_roots(roots: &HashSet<OwnedEventId>) -> Option<String> {
     let terms: Vec<String> = roots
         .iter()
         .map(|root| format!("event_id:\"{root}\" OR original_event_id:\"{root}\""))
         .collect();
     (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+#[cfg(test)]
+fn document_query(rules: &RedactionRules, events: &[TimelineEvent]) -> Option<String> {
+    document_query_for_roots(&document_roots(rules, events))
 }
 
 /// The ids of the documents the committed index holds for `query`.
@@ -401,6 +735,23 @@ async fn held_documents(
         .into_iter()
         .map(|(_, event_id)| event_id)
         .collect())
+}
+
+/// [`held_documents`] with lock-free aggregate counter recording for reader
+/// builds and fallback lookups (#2770).
+///
+/// Must not acquire `SearchIndex::diagnostics()` here because `search_then_lock`
+/// relies on `held_documents` taking the index mutex exactly once.
+async fn held_documents_fallback(
+    session: &MatrixClientSession,
+    room: &matrix_sdk::Room,
+    query: &str,
+) -> Result<HashSet<OwnedEventId>, MatrixSearchError> {
+    let result = held_documents(room, query).await;
+    session
+        .search_membership()
+        .record_fallback_lookup(session.diagnostic_counters(), 0, 0);
+    result
 }
 
 /// What the committed index must say before an event is written.
@@ -644,6 +995,12 @@ async fn bundled_replacement_is_redacted(
 
 #[cfg(test)]
 mod race_tests;
+
+#[cfg(test)]
+mod membership_tests;
+
+#[cfg(test)]
+mod membership_bench;
 
 #[cfg(test)]
 mod tests {

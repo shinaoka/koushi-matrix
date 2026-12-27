@@ -75,6 +75,7 @@ pub enum PendingOidcLogin {
     OAuth {
         client: matrix_sdk::Client,
         search_index_directory: Option<std::path::PathBuf>,
+        search_index_key: Option<crate::MatrixSearchIndexKey>,
         homeserver: String,
         requested_device_id: Option<String>,
         /// The identity this login must turn out to be. An aborted attempt
@@ -84,6 +85,7 @@ pub enum PendingOidcLogin {
     Sso {
         client: matrix_sdk::Client,
         search_index_directory: Option<std::path::PathBuf>,
+        search_index_key: Option<crate::MatrixSearchIndexKey>,
         homeserver: String,
         requested_device_id: Option<String>,
         /// The identity this login must turn out to be. An aborted attempt
@@ -1017,6 +1019,8 @@ async fn login_with_password_on_store(
         diagnostic_counters,
         search_index_directory: store_config
             .and_then(MatrixClientStoreConfig::search_index_directory),
+        search_index_key: store_config.and_then(MatrixClientStoreConfig::search_index_key),
+        search_membership: std::sync::Arc::default(),
         info: SessionInfo {
             homeserver: homeserver.normalized(),
             user_id,
@@ -1112,6 +1116,8 @@ pub async fn start_oidc_login_with_store(
                     client,
                     search_index_directory: store_config
                         .and_then(MatrixClientStoreConfig::search_index_directory),
+                    search_index_key: store_config
+                        .and_then(MatrixClientStoreConfig::search_index_key),
                     homeserver: homeserver.normalized(),
                     requested_device_id,
                     saved_identity,
@@ -1141,6 +1147,8 @@ pub async fn start_oidc_login_with_store(
                         client,
                         search_index_directory: store_config
                             .and_then(MatrixClientStoreConfig::search_index_directory),
+                        search_index_key: store_config
+                            .and_then(MatrixClientStoreConfig::search_index_key),
                         homeserver: homeserver.normalized(),
                         requested_device_id,
                         saved_identity,
@@ -1172,6 +1180,8 @@ pub async fn start_oidc_login_with_store(
                             client,
                             search_index_directory: store_config
                                 .and_then(MatrixClientStoreConfig::search_index_directory),
+                            search_index_key: store_config
+                                .and_then(MatrixClientStoreConfig::search_index_key),
                             homeserver: homeserver.normalized(),
                             requested_device_id,
                             saved_identity,
@@ -1206,6 +1216,7 @@ pub async fn finish_oidc_login(
     let (
         client,
         search_index_directory,
+        search_index_key,
         homeserver,
         authentication_method,
         requested_device_id,
@@ -1215,6 +1226,7 @@ pub async fn finish_oidc_login(
             client,
             homeserver,
             search_index_directory,
+            search_index_key,
             requested_device_id,
             saved_identity,
         } => {
@@ -1232,6 +1244,7 @@ pub async fn finish_oidc_login(
             (
                 client,
                 search_index_directory,
+                search_index_key,
                 homeserver,
                 koushi_state::SessionAuthenticationMethod::OAuth,
                 requested_device_id,
@@ -1242,6 +1255,7 @@ pub async fn finish_oidc_login(
             client,
             homeserver,
             search_index_directory,
+            search_index_key,
             requested_device_id,
             saved_identity,
         } => {
@@ -1268,6 +1282,7 @@ pub async fn finish_oidc_login(
             (
                 client,
                 search_index_directory,
+                search_index_key,
                 homeserver,
                 koushi_state::SessionAuthenticationMethod::Sso,
                 requested_device_id,
@@ -1313,6 +1328,8 @@ pub async fn finish_oidc_login(
         client,
         diagnostic_counters,
         search_index_directory,
+        search_index_key,
+        search_membership: std::sync::Arc::default(),
         info: SessionInfo {
             homeserver,
             user_id,
