@@ -10,14 +10,15 @@ macOS 12 or later. Its window is drawn natively instead of in a web view.
   over it, and turn off "include pre-releases" there.
 - There is no beta for Windows and Linux yet. Stay on the stable release.
 
-The release workflow builds macOS arm64 (signed and notarized), and can also
-build Linux x64 (AppImage and deb) and Windows x64 (official client and
-assistant programs) when the maintainer enables those systems. It publishes a
-release only when every system selected for it succeeded. A Windows entry in
-`latest-beta.json` would move every Windows installation that includes
-pre-releases to the native client by itself, so it goes in last; there is no
-Windows entry yet. Every release, including this beta, is published only after
-the maintainer's explicit approval.
+The release workflow builds the systems chosen for a run: macOS arm64 (signed
+and notarized, on by default), and Linux x64 (AppImage, deb and pacman) and
+Windows x64 (official client, assistant programs and installer) when enabled.
+It publishes only when every system selected for it succeeded.
+`latest-beta.json` has one entry per system at the same version, with the
+Windows entry last; once it is present, every Windows installation that
+includes pre-releases moves to the native client by itself. Every release,
+including this beta, is published only after the maintainer's explicit
+approval.
 
 Playing audio and video inside the window needs macOS 14 or later. On an older
 system they open in another app.

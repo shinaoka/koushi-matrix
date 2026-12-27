@@ -242,7 +242,7 @@ jobs:
           retention-days: 14
 
   build-windows:
-    name: Windows x64 official client and assistant programs
+    name: Windows x64 official client, assistant programs and installer
     needs: prepare
     if: inputs.windows
     environment: release-windows
