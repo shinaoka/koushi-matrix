@@ -60,6 +60,8 @@ async fn fixture(store: SearchIndexStoreKind, directory: Option<&Path>) -> Fixtu
         client: client.clone(),
         diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
         search_index_directory: directory.map(ToOwned::to_owned),
+        search_index_key: None,
+        search_membership: std::sync::Arc::default(),
     };
     let factory = EventFactory::new()
         .room(room())

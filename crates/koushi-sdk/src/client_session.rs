@@ -113,6 +113,12 @@ impl MatrixClientStoreConfig {
             .map(|store| store.path().to_owned())
     }
 
+    pub(crate) fn search_index_key(&self) -> Option<crate::MatrixSearchIndexKey> {
+        self.search_index_store
+            .as_ref()
+            .map(|store| store.key().clone())
+    }
+
     pub(crate) fn sdk_store_key(&self) -> &[u8; 32] {
         self.key.expose_key()
     }
@@ -128,7 +134,10 @@ impl MatrixClientStoreConfig {
         true
     }
 
-    fn apply_to_builder(&self, builder: matrix_sdk::ClientBuilder) -> matrix_sdk::ClientBuilder {
+    pub(crate) fn apply_to_builder(
+        &self,
+        builder: matrix_sdk::ClientBuilder,
+    ) -> matrix_sdk::ClientBuilder {
         let sqlite_config = matrix_sdk::SqliteStoreConfig::new(&self.path)
             .pool_max_size(DESKTOP_SQLITE_STORE_POOL_MAX_SIZE)
             .key(Some(self.key.expose_key()));
@@ -190,6 +199,10 @@ pub struct MatrixClientSession {
     pub(super) diagnostic_counters: Arc<koushi_diagnostics::DiagnosticCounterContext>,
     /// Where the search index is stored; the SDK does not expose it (#2688).
     pub(super) search_index_directory: Option<PathBuf>,
+    /// Key for the encrypted search index store, when configured (#2770).
+    pub(super) search_index_key: Option<crate::MatrixSearchIndexKey>,
+    /// Session-scoped runtime and bounded counters for crawler membership checks (#2770).
+    pub(super) search_membership: Arc<crate::search::SearchMembershipRuntime>,
 }
 
 /// Coarse result of the authenticated MSC4186 invite-list contract probe.
@@ -209,6 +222,8 @@ impl MatrixClientSession {
             info,
             diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
             search_index_directory: None,
+            search_index_key: None,
+            search_membership: Arc::default(),
         }
     }
     #[cfg(any(test, feature = "test-hooks"))]
@@ -217,8 +232,34 @@ impl MatrixClientSession {
         self.search_index_directory = Some(directory.to_owned());
         self
     }
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn with_search_index_store_for_testing(
+        mut self,
+        directory: &Path,
+        key: crate::MatrixSearchIndexKey,
+    ) -> Self {
+        self.search_index_directory = Some(directory.to_owned());
+        self.search_index_key = Some(key);
+        self
+    }
     pub(crate) fn search_index_directory(&self) -> Option<&Path> {
         self.search_index_directory.as_deref()
+    }
+    pub(crate) fn search_index_key(&self) -> Option<&crate::MatrixSearchIndexKey> {
+        self.search_index_key.as_ref()
+    }
+    pub(crate) fn search_membership(&self) -> &crate::search::SearchMembershipRuntime {
+        self.search_membership.as_ref()
+    }
+    pub(crate) fn search_membership_arc(&self) -> Arc<crate::search::SearchMembershipRuntime> {
+        self.search_membership.clone()
+    }
+    pub(crate) fn diagnostic_counters(&self) -> &koushi_diagnostics::DiagnosticCounterContext {
+        self.diagnostic_counters.as_ref()
+    }
+    pub fn search_membership_diagnostics(&self) -> crate::MatrixSearchMembershipDiagnostics {
+        self.search_membership.snapshot()
     }
     pub fn client(&self) -> matrix_sdk::Client {
         self.client.clone()
@@ -535,6 +576,8 @@ pub async fn restore_session_with_store(
         info: session.info.clone(),
         search_index_directory: store_config
             .and_then(MatrixClientStoreConfig::search_index_directory),
+        search_index_key: store_config.and_then(MatrixClientStoreConfig::search_index_key),
+        search_membership: Arc::default(),
     })
 }
 

@@ -27,6 +27,10 @@ impl MatrixSearchIndexStoreConfig {
         self.path.as_path()
     }
 
+    pub(crate) fn key(&self) -> &MatrixSearchIndexKey {
+        &self.key
+    }
+
     pub(super) fn as_sdk_store_kind(&self) -> matrix_sdk::search_index::SearchIndexStoreKind {
         matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
             self.path.clone(),
@@ -60,7 +64,7 @@ impl MatrixSearchIndexKey {
         }
     }
 
-    fn expose_key(&self) -> &str {
+    pub(crate) fn expose_key(&self) -> &str {
         self.key.as_str()
     }
 }
@@ -1169,7 +1173,8 @@ pub async fn merge_room_index(
 }
 
 mod index_write;
-pub use index_write::index_room_events_now;
+pub use index_write::{MatrixSearchMembershipDiagnostics, index_room_events_now};
+pub(crate) use index_write::SearchMembershipRuntime;
 
 #[cfg(test)]
 mod tests {

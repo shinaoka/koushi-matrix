@@ -3736,3 +3736,58 @@ async fn replay_overtaken_by_other_commits_writes_only_the_missing_documents() {
         ["$missing:example.invalid"]
     );
 }
+
+/// #2770 workstream B: end-to-end persisted history crawl pages and cold replay
+/// against an encrypted room index with its search key avoid full Tantivy
+/// reader construction across generations and replays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn crawler_pages_and_replay_avoid_full_reader_builds_on_encrypted_index() {
+    let room_id = room_id!("!crawl-fast-membership:example.invalid");
+    let (server, client, _keyless_session, index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 250, "fastcrawlword").await;
+    let session = Arc::new(
+        MatrixClientSession::from_client_for_testing(
+            client.clone(),
+            SessionInfo {
+                homeserver: server.server().uri(),
+                user_id: client.user_id().unwrap().to_string(),
+                device_id: client.device_id().unwrap().to_string(),
+                authentication_method: SessionAuthenticationMethod::Unknown,
+            },
+        )
+        .with_search_index_store_for_testing(
+            index_dir.path(),
+            koushi_sdk::MatrixSearchIndexKey::new("synthetic-batch-key"),
+        ),
+    );
+
+    let first_commits = crawl_counting_commits(&session, index_dir.path(), room_id).await;
+    assert!(first_commits >= 2, "expected multiple crawled commit batches");
+
+    let after_first = session.search_membership_diagnostics();
+    assert_eq!(after_first.reader_builds_total, 0);
+    assert_eq!(after_first.fallback_lookups_total, 0);
+    assert!(after_first.fast_hits_total >= 2);
+
+    // Cold replay of the entire room must commit nothing and build zero readers.
+    let replay_commits = crawl_counting_commits(&session, index_dir.path(), room_id).await;
+    assert_eq!(replay_commits, 0, "replaying indexed history must not commit");
+
+    let after_replay = session.search_membership_diagnostics();
+    assert_eq!(after_replay.reader_builds_total, 0);
+    assert_eq!(after_replay.fallback_lookups_total, 0);
+    assert_eq!(
+        after_replay.effective_writes_total,
+        after_first.effective_writes_total
+    );
+    assert_eq!(
+        client
+            .get_room(room_id)
+            .unwrap()
+            .search("fastcrawlword", 1, None)
+            .await
+            .unwrap()
+            .total_count,
+        250
+    );
+}

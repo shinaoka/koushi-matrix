@@ -88,6 +88,8 @@ async fn authoritative_notification_mode_reads_server_instead_of_cached_rules() 
         client,
         diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
         search_index_directory: None,
+        search_index_key: None,
+        search_membership: std::sync::Arc::default(),
     };
     Mock::given(method("GET"))
         .and(path("/_matrix/client/v3/pushrules/"))
