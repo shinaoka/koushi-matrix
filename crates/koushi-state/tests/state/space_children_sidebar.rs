@@ -74,7 +74,7 @@ fn state_with_children(children: Vec<SpaceChildSummary>) -> AppState {
         parent_side_child_room_ids: vec!["!joined:example.invalid".to_owned()],
         order: None,
     }];
-    state.rooms = vec![joined_room("!joined:example.invalid", "Joined Room")];
+    state.rooms = (vec![joined_room("!joined:example.invalid", "Joined Room")]).into();
     state.space_children = SpaceChildrenState {
         selected_space_id: Some(SPACE_ID.to_owned()),
         generation: 1,

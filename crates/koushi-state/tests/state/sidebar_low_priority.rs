@@ -122,7 +122,8 @@ fn mixed_state() -> AppState {
                 room("!low-dm:example.invalid", "Alpha Low", true, 6, 4),
                 100,
             )),
-        ],
+        ]
+        .into(),
         ..Default::default()
     }
 }

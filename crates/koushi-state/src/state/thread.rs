@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+use super::SharedMap;
 
 use super::errors::OperationFailureKind;
 use super::preview_formula::PreviewFormula;
@@ -333,10 +334,14 @@ pub enum ThreadRootProjectionStatus {
 /// timeline lifetime, so repeated reply diffs cannot start a fetch loop.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ThreadRootProjectionState {
-    entries: BTreeMap<(String, String), ThreadRootProjectionStatus>,
+    entries: SharedMap<(String, String), ThreadRootProjectionStatus>,
 }
 
 impl ThreadRootProjectionState {
+    pub fn compact(&mut self) {
+        self.entries.compact();
+    }
+
     pub fn get(&self, room_id: &str, root_event_id: &str) -> Option<&ThreadRootProjectionStatus> {
         self.entries
             .get(&(room_id.to_owned(), root_event_id.to_owned()))
@@ -416,7 +421,9 @@ impl ThreadRootProjectionState {
             activity_timestamp_ms,
         };
         let changed = self.entries.get(&(room_id.clone(), root_event_id.clone())) != Some(&next);
-        self.entries.insert((room_id, root_event_id), next);
+        if changed {
+            self.entries.insert((room_id, root_event_id), next);
+        }
         changed
     }
 
@@ -434,7 +441,9 @@ impl ThreadRootProjectionState {
             failure_kind,
         };
         let changed = self.entries.get(&(room_id.clone(), root_event_id.clone())) != Some(&next);
-        self.entries.insert((room_id, root_event_id), next);
+        if changed {
+            self.entries.insert((room_id, root_event_id), next);
+        }
         changed
     }
 
@@ -446,10 +455,17 @@ impl ThreadRootProjectionState {
 
     /// Forget all projection lifecycle state for an unsubscribed Room.
     pub fn clear_room(&mut self, room_id: &str) -> bool {
-        let before = self.entries.len();
-        self.entries
-            .retain(|(entry_room_id, _), _| entry_room_id != room_id);
-        before != self.entries.len()
+        let keys: Vec<(String, String)> = self
+            .entries
+            .iter()
+            .filter(|((entry_room_id, _), _)| entry_room_id == room_id)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let changed = !keys.is_empty();
+        for key in keys {
+            self.entries.remove(&key);
+        }
+        changed
     }
 }
 

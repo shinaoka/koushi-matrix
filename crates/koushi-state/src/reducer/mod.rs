@@ -2772,7 +2772,7 @@ pub(crate) fn refresh_open_room_summary_display_projection(
     state: &mut AppState,
     own_user_id: Option<&str>,
 ) -> bool {
-    crate::state::refresh_room_summary_display_projection(
+    crate::state::refresh_room_summary_display_projection_shared(
         &mut state.rooms,
         &state.profile,
         own_user_id,

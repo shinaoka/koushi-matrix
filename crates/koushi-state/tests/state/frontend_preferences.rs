@@ -172,7 +172,7 @@ fn rust_sidebar_projects_complete_sections_order_and_local_space_presentation() 
             "!low:example.invalid".to_owned(),
         ],
     }];
-    state.rooms = vec![
+    state.rooms = (vec![
         room(
             "!normal-b:example.invalid",
             "Beta",
@@ -203,7 +203,8 @@ fn rust_sidebar_projects_complete_sections_order_and_local_space_presentation() 
             RoomTags::default(),
             5,
         ),
-    ];
+    ])
+    .into();
 
     state.settings.values.sidebar = SidebarSettings {
         category: SidebarCategory::Rooms,

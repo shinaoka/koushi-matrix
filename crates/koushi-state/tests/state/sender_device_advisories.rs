@@ -58,7 +58,7 @@ fn room(room_id: &str) -> RoomSummary {
 fn ready_state() -> AppState {
     AppState {
         session: SessionState::Ready(session_info("@me:example.test")),
-        rooms: vec![room(ROOM), room(DM)],
+        rooms: vec![room(ROOM), room(DM)].into(),
         ..AppState::default()
     }
 }
@@ -112,7 +112,7 @@ fn empty_set_removes_the_room_entry() {
 #[test]
 fn updates_outside_ready_or_for_unknown_rooms_are_dropped() {
     let mut state = AppState {
-        rooms: vec![room(ROOM)],
+        rooms: vec![room(ROOM)].into(),
         ..AppState::default()
     };
     assert!(update(&mut state, ROOM, &[BOB]).is_empty());
@@ -229,7 +229,7 @@ fn seed_after_an_accepted_clear_moves_past_its_tombstone() {
 #[test]
 fn seed_outside_ready_or_for_unknown_rooms_is_dropped() {
     let mut state = AppState {
-        rooms: vec![room(DM)],
+        rooms: vec![room(DM)].into(),
         ..AppState::default()
     };
     assert!(seed(&mut state, DM).is_empty());

@@ -115,7 +115,7 @@ fn dock_badge_count(state: &AppState) -> u64 {
         .map(|(room_id, settings)| (room_id.clone(), settings.mode))
         .collect();
     native_attention_state_from_rooms(NativeAttentionProjectionInput {
-        rooms: &state.rooms,
+        rooms: &state.rooms.to_vec(),
         active_room_id: None,
         muted_room_ids: &[],
         room_notification_modes: &room_notification_modes,

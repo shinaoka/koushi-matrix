@@ -756,8 +756,7 @@ impl AppActor {
         use koushi_protocol::event::{CoreEvent, IntentOutcome};
         match result {
             Ok(()) => {
-                let before_state = self.snapshot_tx.borrow().state.clone();
-                let published_generation = self.publish_state_change(&before_state);
+                let published_generation = self.publish_state_change();
                 self.emit(CoreEvent::IntentLifecycle {
                     request_id,
                     outcome: IntentOutcome::Committed,
@@ -768,8 +767,7 @@ impl AppActor {
                 // A failed save or clear can still have moved the state - a binding written
                 // before a later step failed, or a credential swept with it - so what the
                 // frontend renders is republished before the failure is reported.
-                let before_state = self.snapshot_tx.borrow().state.clone();
-                self.publish_state_change(&before_state);
+                self.publish_state_change();
                 self.emit(CoreEvent::OperationFailed {
                     request_id,
                     failure,

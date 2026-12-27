@@ -128,7 +128,7 @@ fn bounded_state() -> AppState {
             parent_side_child_room_ids: Vec::new(),
             order: None,
         }],
-        rooms,
+        rooms: rooms.into(),
         ..Default::default()
     }
 }

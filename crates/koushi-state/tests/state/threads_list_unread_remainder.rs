@@ -59,7 +59,7 @@ fn every_counted_thread_root_is_selectable_in_the_threads_list() {
             device_id: "VIEWER".into(),
             authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
         }),
-        rooms: vec![room()],
+        rooms: vec![room()].into(),
         ..AppState::default()
     };
     reduce(
@@ -129,7 +129,7 @@ fn observed_unread_root_remains_selectable_when_thread_service_fails() {
             device_id: "VIEWER".into(),
             authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
         }),
-        rooms: vec![room()],
+        rooms: vec![room()].into(),
         ..AppState::default()
     };
     reduce(

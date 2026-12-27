@@ -50,6 +50,7 @@ test-hooks = ["koushi-sdk/test-hooks", "koushi-store/test-hooks", "dep:dirs"]
 
 [dev-dependencies]
 dirs = "6"
+koushi-state = { path = "../koushi-state", features = ["test-hooks"] }
 koushi-sdk = { path = "../koushi-sdk", features = ["test-hooks"] }
 koushi-store = { path = "../koushi-store", features = ["test-hooks"] }
 # Decodable PNG fixtures for upload-output preparation tests. Already a

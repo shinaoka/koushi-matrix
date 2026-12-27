@@ -14,7 +14,7 @@ async fn direct_history_preserves_open_gui_navigation_and_read_state_on_success_
     };
     let (mut actor, _, _, mut account, mut events, ..) =
         app_actor_event_navigation_fixture(data.path(), state);
-    actor.state.rooms = vec![unread_diagnostic_room("!gui:example.invalid")];
+    actor.state.rooms = (vec![unread_diagnostic_room("!gui:example.invalid")]).into();
     actor.state.navigation.active_room_id = Some("!gui:example.invalid".into());
     actor.state.navigation.active_space_id = Some("!space:example.invalid".into());
     let before = actor.state.clone();

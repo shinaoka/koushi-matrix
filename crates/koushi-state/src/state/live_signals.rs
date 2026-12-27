@@ -2,14 +2,15 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
+use super::SharedMap;
 use super::profile::{
     AvatarImage, AvatarThumbnailState, ProfileState, UserProfile, matrix_account_name,
 };
 
 #[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LiveSignalsState {
-    pub rooms: BTreeMap<String, RoomLiveSignals>,
-    pub presence: BTreeMap<String, PresenceKind>,
+    pub rooms: SharedMap<String, RoomLiveSignals>,
+    pub presence: SharedMap<String, PresenceKind>,
 }
 
 impl fmt::Debug for LiveSignalsState {
@@ -404,11 +405,24 @@ pub fn refresh_live_typing_user_display_projection(
     profiles: &ProfileState,
     own_user_id: Option<&str>,
 ) -> bool {
+    let mut rooms_to_update = Vec::new();
+    for (room_id, room) in live_signals.rooms.iter() {
+        let needs_update = room.typing_users.iter().any(|typing_user| {
+            resolve_live_typing_label(profiles, room_id, &typing_user.user_id, own_user_id)
+                != typing_user.display_label
+        });
+        if needs_update {
+            rooms_to_update.push(room_id.clone());
+        }
+    }
     let mut changed = false;
-    for (room_id, room) in live_signals.rooms.iter_mut() {
+    for room_id in rooms_to_update {
+        let Some(room) = live_signals.rooms.get_mut(&room_id) else {
+            continue;
+        };
         for typing_user in &mut room.typing_users {
             let display_label =
-                resolve_live_typing_label(profiles, room_id, &typing_user.user_id, own_user_id);
+                resolve_live_typing_label(profiles, &room_id, &typing_user.user_id, own_user_id);
             if typing_user.display_label != display_label {
                 typing_user.display_label = display_label;
                 changed = true;
@@ -423,9 +437,32 @@ pub fn refresh_live_receipt_display_projection(
     profiles: &ProfileState,
     own_user_id: Option<&str>,
 ) -> bool {
-    let mut changed = false;
-    for (room_id, room) in live_signals.rooms.iter_mut() {
+    let mut rooms_to_update = Vec::new();
+    for (room_id, room) in live_signals.rooms.iter() {
         let relevant_room_profiles = profiles.room_users.get(room_id);
+        let needs_update = room.receipt_summaries().any(|summary| {
+            summary.readers.iter().any(|receipt| {
+                let enriched = enrich_live_receipt(
+                    receipt.clone(),
+                    profiles,
+                    relevant_room_profiles,
+                    own_user_id,
+                );
+                receipt.display_name != enriched.display_name
+                    || receipt.original_display_label != enriched.original_display_label
+                    || receipt.avatar != enriched.avatar
+            })
+        });
+        if needs_update {
+            rooms_to_update.push(room_id.clone());
+        }
+    }
+    let mut changed = false;
+    for room_id in rooms_to_update {
+        let Some(room) = live_signals.rooms.get_mut(&room_id) else {
+            continue;
+        };
+        let relevant_room_profiles = profiles.room_users.get(&room_id);
         for summary in room.receipt_summaries_mut() {
             for receipt in &mut summary.readers {
                 let enriched = enrich_live_receipt(

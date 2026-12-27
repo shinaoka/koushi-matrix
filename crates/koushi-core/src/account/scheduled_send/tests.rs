@@ -2341,7 +2341,7 @@ async fn server_cancel_pruning_drops_cancelled_retired_entry() {
     }))
     .expect("synthetic room summary");
     let mut state = koushi_state::AppState {
-        rooms: vec![room],
+        rooms: vec![room].into(),
         ..koushi_state::AppState::default()
     };
     state.scheduled_sends.insert(item.clone());

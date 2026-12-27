@@ -3,6 +3,8 @@ use crate::timeline::FocusedProjectionCommitted;
 use std::collections::BTreeMap;
 
 use koushi_protocol::event::{AccountEvent, RoomEvent, TimelineEvent};
+mod state_copy_tests;
+
 use koushi_state::{
     DisplaySettings, RoomSummary, RoomTags, SessionInfo, SettingsPatch, SpaceMemberEntry,
     SpaceMemberMembership, SpaceMembersProjection, UserProfile,
@@ -610,7 +612,7 @@ pub(super) fn unread_diagnostic_room(room_id: &str) -> RoomSummary {
 fn app_loop_trace_ignores_subthreshold_iterations() {
     let _diagnostic_lock = koushi_diagnostics::test_support::lock();
     let before = koushi_diagnostics::test_support::detail_cursor();
-    app_loop_trace("test_boundary", 1, 2, Duration::from_millis(99));
+    app_loop_trace("test_boundary", 1, Duration::from_millis(99));
     assert!(
         !koushi_diagnostics::test_support::detail_records_since(before)
             .iter()
@@ -633,7 +635,7 @@ fn is_test_boundary_app_loop_record(record: &koushi_diagnostics::DiagnosticRecor
 fn app_loop_trace_records_at_threshold_without_environment_switch() {
     let _diagnostic_lock = koushi_diagnostics::test_support::lock();
     let before = koushi_diagnostics::test_support::detail_cursor();
-    app_loop_trace("test_boundary", 3, 4, Duration::from_millis(100));
+    app_loop_trace("test_boundary", 3, Duration::from_millis(100));
     let records = koushi_diagnostics::test_support::detail_records_since(before);
     let record = records
         .iter()
@@ -1520,10 +1522,11 @@ async fn event_navigation_publishes_gap_repair_hold_with_its_room_selection() {
         }),
         ..AppState::default()
     };
-    state.rooms = vec![
+    state.rooms = (vec![
         unread_diagnostic_room(away_room),
         unread_diagnostic_room(target_room),
-    ];
+    ])
+    .into();
     state.navigation.active_room_id = Some(away_room.to_owned());
     state.timeline.room_id = Some(away_room.to_owned());
     let (
@@ -1645,7 +1648,8 @@ async fn committed_room_cleanup_bypasses_a_saturated_account_mailbox() {
         rooms: vec![
             unread_diagnostic_room(old_room),
             unread_diagnostic_room(next_room),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     };
     state.navigation.active_room_id = Some(old_room.to_owned());
@@ -2075,7 +2079,8 @@ async fn same_batch_select_room_settles_only_final_selection() {
         rooms: vec![
             unread_diagnostic_room(first_room),
             unread_diagnostic_room(second_room),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     };
     // Exercise the defensive case where the first selection was already
@@ -3548,7 +3553,7 @@ async fn avatar_thumbnail_updated_settles_activity_sender_avatar_copies() {
         _prepared,
         _focused,
     ) = app_actor_event_navigation_fixture(data_dir.path(), state);
-    actor.state.rooms = vec![unread_diagnostic_room(room_id)];
+    actor.state.rooms = (vec![unread_diagnostic_room(room_id)]).into();
     let mut row = koushi_state::ActivityRow::event(
         room_id.to_owned(),
         "$event:example.org".to_owned(),
@@ -4227,10 +4232,11 @@ async fn run_app_actor_cross_room_missing_navigation(
         }),
         ..AppState::default()
     };
-    state.rooms = vec![
+    state.rooms = (vec![
         unread_diagnostic_room(room_a),
         unread_diagnostic_room(room_b),
-    ];
+    ])
+    .into();
     state.navigation.active_room_id = Some(room_a.to_owned());
     state.timeline.room_id = Some(room_a.to_owned());
 
@@ -4647,10 +4653,11 @@ async fn event_navigation_preserves_opening_through_internal_room_selection() {
         }),
         ..AppState::default()
     };
-    state.rooms = vec![
+    state.rooms = (vec![
         unread_diagnostic_room(room_a),
         unread_diagnostic_room(room_b),
-    ];
+    ])
+    .into();
     state.navigation.active_room_id = Some(room_a.to_owned());
     state.timeline.room_id = Some(room_a.to_owned());
 
@@ -4835,10 +4842,11 @@ async fn event_navigation_external_room_selection_fences_stale_work() {
         }),
         ..AppState::default()
     };
-    state.rooms = vec![
+    state.rooms = (vec![
         unread_diagnostic_room(room_a),
         unread_diagnostic_room(room_b),
-    ];
+    ])
+    .into();
     state.navigation.active_room_id = Some(room_a.to_owned());
     state.timeline.room_id = Some(room_a.to_owned());
 
@@ -5004,10 +5012,11 @@ async fn run_event_navigation_latest_source_case(
         }),
         ..AppState::default()
     };
-    state.rooms = vec![
+    state.rooms = (vec![
         unread_diagnostic_room(room_a),
         unread_diagnostic_room(room_b),
-    ];
+    ])
+    .into();
     state.navigation.active_room_id = Some(room_a.to_owned());
     state.timeline.room_id = Some(room_a.to_owned());
 
@@ -5271,10 +5280,11 @@ async fn run_event_navigation_external_supersession_case(command: CoreCommand) {
         }),
         ..AppState::default()
     };
-    state.rooms = vec![
+    state.rooms = (vec![
         unread_diagnostic_room(room_a),
         unread_diagnostic_room(room_b),
-    ];
+    ])
+    .into();
     state.navigation.active_room_id = Some(room_a.to_owned());
     state.timeline.room_id = Some(room_a.to_owned());
 
@@ -5600,7 +5610,6 @@ async fn current_event_navigation_deadline_failure_clears_focused_owner_and_fenc
             event_id: newer_event_id.clone(),
         },
     };
-    let before_newer_opening = actor.state.clone();
     reduce(
         &mut actor.state,
         AppAction::EventNavigationStarted {
@@ -5632,7 +5641,7 @@ async fn current_event_navigation_deadline_failure_clears_focused_owner_and_fenc
         allow_live_fallback: true,
         generation: Some(TimelineGeneration(newer_generation)),
     });
-    actor.publish_state_delta(&before_newer_opening);
+    actor.publish_state_delta_from_published();
     let _ = event_rx.recv().await.expect("newer opening publication");
     let pending_event_after_opening = actor.pending_event_navigation.clone();
     let pending_focused_after_opening = actor.pending_focused_navigation.clone();
@@ -5835,7 +5844,7 @@ async fn leaving_a_selected_space_child_routes_a_space_children_reload() {
         }),
         ..AppState::default()
     };
-    state.rooms = vec![unread_diagnostic_room(child_id)];
+    state.rooms = (vec![unread_diagnostic_room(child_id)]).into();
     state.spaces = vec![koushi_state::SpaceSummary {
         space_id: space_id.to_owned(),
         raw_name: None,

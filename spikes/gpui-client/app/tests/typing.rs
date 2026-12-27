@@ -49,7 +49,7 @@ fn open<'a>(
         "parent_space_ids": [],
     }))
     .unwrap();
-    state.rooms = vec![room];
+    state.rooms = vec![room].into();
     state.navigation.active_room_id = Some(ROOM.into());
     let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
     let store = cx.new(|cx| Store::new(bridge, msgs, cx));

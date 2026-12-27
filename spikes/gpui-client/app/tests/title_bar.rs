@@ -168,7 +168,7 @@ impl TitleBarCase {
             "recency_stamp": 1_700_000_000_000u64,
         }))
         .unwrap();
-        state.rooms = vec![room];
+        state.rooms = vec![room].into();
         state.navigation.active_room_id = Some("!room:example.invalid".into());
         self.snapshots
             .unbounded_send(BridgeMsg::State(Arc::new(state)))

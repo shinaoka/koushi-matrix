@@ -186,6 +186,18 @@ pub(super) struct DeferredReducerSideEffects {
 }
 
 impl DeferredReducerSideEffects {
+    pub(super) fn is_empty(&self) -> bool {
+        !self.cancel_activity_resolution
+            && !self.cancel_event_navigation_owner
+            && self.navigation.is_none()
+            && self.room_activity.is_none()
+            && self.composer_drafts.is_none()
+            && !self.composer_drafts_discarded
+            && self.scheduled_sends.is_none()
+            && self.release_focused_timeline.is_none()
+            && self.superseded_search_request.is_none()
+    }
+
     pub(super) fn discards_composer_drafts(&self) -> bool {
         self.composer_drafts_discarded
     }

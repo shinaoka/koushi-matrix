@@ -86,7 +86,7 @@ fn ready_state(spaces: Vec<SpaceSummary>, rooms: Vec<RoomSummary>) -> AppState {
     AppState {
         session: SessionState::Ready(session_info()),
         spaces,
-        rooms,
+        rooms: rooms.into(),
         ..AppState::default()
     }
 }

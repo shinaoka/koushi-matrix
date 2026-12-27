@@ -809,7 +809,7 @@ fn frontend_app_state_for_platform(state: AppState, platform: DisplayPlatform) -
             space_members: state.space_members,
             sync: state.sync.into(),
             spaces: state.spaces,
-            rooms: state.rooms,
+            rooms: state.rooms.to_vec(),
             invites: state.invites,
             invite_workflow: state.invite_workflow,
             room_notification_settings: state.room_notification_settings,

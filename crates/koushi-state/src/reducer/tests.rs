@@ -195,13 +195,13 @@ fn test_room(room_id: &str, avatar: Option<AvatarImage>) -> crate::state::RoomSu
 #[test]
 fn room_list_bootstrap_does_not_publish_unproven_empty_snapshot() {
     let mut state = ready_state();
-    state.rooms = vec![test_room("!cached:example.invalid", None)];
-    let cached_rooms = state.rooms.clone();
+    state.rooms = (vec![test_room("!cached:example.invalid", None)]).into();
+    let cached_rooms = state.rooms.to_vec();
     reduce(
         &mut state,
         AppAction::RoomListUpdated {
             spaces: Vec::new(),
-            rooms: cached_rooms,
+            rooms: (cached_rooms),
         },
     );
     let cached_projection = state.room_list.clone();
@@ -219,7 +219,7 @@ fn room_list_bootstrap_does_not_publish_unproven_empty_snapshot() {
             generation: 7,
             source: crate::state::RoomListSource::Live,
             spaces: Vec::new(),
-            rooms: Vec::new(),
+            rooms: (Vec::new()),
             invites: Vec::new(),
         },
     );
@@ -239,13 +239,13 @@ fn room_list_bootstrap_does_not_publish_unproven_empty_snapshot() {
 #[test]
 fn room_list_bootstrap_does_not_clear_cached_rooms_for_invite_only_provisional_snapshot() {
     let mut state = ready_state();
-    state.rooms = vec![test_room("!cached:example.invalid", None)];
-    let cached_rooms = state.rooms.clone();
+    state.rooms = (vec![test_room("!cached:example.invalid", None)]).into();
+    let cached_rooms = state.rooms.to_vec();
     reduce(
         &mut state,
         AppAction::RoomListUpdated {
             spaces: Vec::new(),
-            rooms: cached_rooms,
+            rooms: (cached_rooms),
         },
     );
     reduce(
@@ -262,7 +262,7 @@ fn room_list_bootstrap_does_not_clear_cached_rooms_for_invite_only_provisional_s
             generation: 8,
             source: crate::state::RoomListSource::Live,
             spaces: Vec::new(),
-            rooms: Vec::new(),
+            rooms: (Vec::new()),
             invites: vec![crate::state::InvitePreview {
                 room_id: "!invite:example.invalid".to_owned(),
                 display_name: "Invite".to_owned(),
@@ -284,13 +284,13 @@ fn room_list_bootstrap_does_not_clear_cached_rooms_for_invite_only_provisional_s
 #[test]
 fn room_list_bootstrap_accepts_current_authoritative_zero_and_retains_failed_cache() {
     let mut state = ready_state();
-    state.rooms = vec![test_room("!cached:example.invalid", None)];
-    let cached_rooms = state.rooms.clone();
+    state.rooms = (vec![test_room("!cached:example.invalid", None)]).into();
+    let cached_rooms = state.rooms.to_vec();
     reduce(
         &mut state,
         AppAction::RoomListUpdated {
             spaces: Vec::new(),
-            rooms: cached_rooms,
+            rooms: (cached_rooms),
         },
     );
     reduce(
@@ -306,7 +306,7 @@ fn room_list_bootstrap_accepts_current_authoritative_zero_and_retains_failed_cac
             generation: 11,
             source: crate::state::RoomListSource::Live,
             spaces: Vec::new(),
-            rooms: Vec::new(),
+            rooms: (Vec::new()),
             invites: Vec::new(),
         },
     );
@@ -316,13 +316,13 @@ fn room_list_bootstrap_accepts_current_authoritative_zero_and_retains_failed_cac
         crate::state::RoomListReadiness::Ready { generation: 11, .. }
     ));
 
-    state.rooms = vec![test_room("!cached-again:example.invalid", None)];
-    let cached_rooms = state.rooms.clone();
+    state.rooms = (vec![test_room("!cached-again:example.invalid", None)]).into();
+    let cached_rooms = state.rooms.to_vec();
     reduce(
         &mut state,
         AppAction::RoomListUpdated {
             spaces: Vec::new(),
-            rooms: cached_rooms,
+            rooms: (cached_rooms),
         },
     );
     reduce(
@@ -477,7 +477,7 @@ fn an_authoritative_room_list_reaches_the_crawler_while_paused_and_when_empty() 
             generation: 23,
             source: crate::state::RoomListSource::Live,
             spaces: Vec::new(),
-            rooms: Vec::new(),
+            rooms: (Vec::new()),
             invites: Vec::new(),
         },
     );
@@ -522,10 +522,11 @@ fn avatar_thumbnail_updates_rust_owned_snapshots() {
             avatar: Some(test_avatar(mxc_uri)),
         },
     );
-    state.rooms = vec![test_room(
+    state.rooms = (vec![test_room(
         "!room:example.invalid",
         Some(test_avatar(mxc_uri)),
-    )];
+    )])
+    .into();
     state.spaces = vec![crate::state::SpaceSummary {
         avatar: Some(test_avatar(mxc_uri)),
         ..test_space("!space:example.invalid")
@@ -653,13 +654,14 @@ fn room_list_updates_preserve_downloaded_avatar_thumbnails() {
     let mut state = ready_state();
     let mxc_uri = "mxc://example.invalid/avatar";
     let thumbnail = ready_avatar_thumbnail("preserved");
-    state.rooms = vec![test_room(
+    state.rooms = (vec![test_room(
         "!room:example.invalid",
         Some(AvatarImage {
             mxc_uri: mxc_uri.to_owned(),
             thumbnail: thumbnail.clone(),
         }),
-    )];
+    )])
+    .into();
 
     let effects = reduce(
         &mut state,
@@ -794,7 +796,7 @@ fn live_signal_actions_update_rust_owned_state() {
     unread_room.notification_count = 2;
     unread_room.highlight_count = 1;
     unread_room.marked_unread = true;
-    state.rooms = vec![unread_room];
+    state.rooms = (vec![unread_room]).into();
 
     let effects = reduce(
         &mut state,
@@ -871,7 +873,7 @@ fn room_list_update_does_not_reintroduce_stale_unread_after_fully_read_marker() 
     let mut room = test_room("!room:example.invalid", None);
     room.latest_event = Some(latest_event.clone());
     room.recency_stamp = Some(42);
-    state.rooms = vec![room];
+    state.rooms = (vec![room]).into();
 
     reduce(
         &mut state,
@@ -921,7 +923,7 @@ fn room_list_update_suppresses_stale_unread_when_read_marker_event_differs_from_
     let mut room = test_room("!room:example.invalid", None);
     room.latest_event = Some(latest_event.clone());
     room.recency_stamp = Some(42);
-    state.rooms = vec![room];
+    state.rooms = (vec![room]).into();
 
     reduce(
         &mut state,
@@ -966,7 +968,7 @@ fn room_list_update_preserves_unread_when_latest_event_changes_after_local_read(
     let mut room = test_room("!room:example.invalid", None);
     room.latest_event = Some(latest_event("$old-latest:example.invalid", 42));
     room.recency_stamp = Some(42);
-    state.rooms = vec![room];
+    state.rooms = (vec![room]).into();
 
     reduce(
         &mut state,
@@ -1016,7 +1018,7 @@ fn room_list_update_keeps_a_new_message_unread_after_it_was_first_observed_witho
     room.recency_stamp = Some(42);
     room.unread_count = 1;
     room.notification_count = 1;
-    state.rooms = vec![room];
+    state.rooms = (vec![room]).into();
     reduce(
         &mut state,
         AppAction::FullyReadMarkerUpdated {
@@ -1734,7 +1736,7 @@ fn thread_unread_observation_stamps_the_threads_list_row() {
     }
 
     let mut state = ready_state();
-    state.rooms = vec![test_room("!r:example.invalid", None)];
+    state.rooms = (vec![test_room("!r:example.invalid", None)]).into();
     reduce(
         &mut state,
         AppAction::OpenThreadsList {
@@ -1806,7 +1808,7 @@ fn spaces_without_an_order_follow_room_id_not_arrival_order() {
                 test_space("!space-b:example.invalid"),
                 test_space("!space-a:example.invalid"),
             ],
-            rooms: Vec::new(),
+            rooms: (Vec::new()),
         },
     );
 
@@ -1847,7 +1849,7 @@ fn room_list_updates_sort_spaces_by_order_then_room_id() {
                 test_space_with_order("!space-a:example.invalid", None),
                 test_space_with_order("!space-b:example.invalid", Some("m")),
             ],
-            rooms: Vec::new(),
+            rooms: (Vec::new()),
         },
     );
 
@@ -1883,7 +1885,7 @@ fn synced(spaces: &[(&str, Option<&str>)]) -> AppAction {
             .iter()
             .map(|(id, order)| test_space_with_order(id, *order))
             .collect(),
-        rooms: Vec::new(),
+        rooms: (Vec::new()),
     }
 }
 
@@ -1947,7 +1949,7 @@ fn two_reorders_before_sync_do_not_flicker_when_the_first_write_lands() {
         &mut state,
         AppAction::RoomListUpdated {
             spaces: landed,
-            rooms: Vec::new(),
+            rooms: (Vec::new()),
         },
     );
     assert_eq!(space_ids(&state), shown);
@@ -1963,7 +1965,7 @@ fn two_reorders_before_sync_do_not_flicker_when_the_first_write_lands() {
         &mut state,
         AppAction::RoomListUpdated {
             spaces: landed,
-            rooms: Vec::new(),
+            rooms: (Vec::new()),
         },
     );
     assert_eq!(space_ids(&state), shown);
@@ -2014,7 +2016,7 @@ fn live_room_list(state: &mut AppState, spaces: Vec<crate::state::SpaceSummary>)
             generation: 1,
             source: crate::state::RoomListSource::Live,
             spaces,
-            rooms: Vec::new(),
+            rooms: (Vec::new()),
             invites: Vec::new(),
         },
     )
@@ -2135,7 +2137,7 @@ fn subspaces_on_the_flat_rail_sort_by_their_own_order() {
         &mut state,
         AppAction::RoomListUpdated {
             spaces: vec![parent, test_space_with_order(SPACE_A, Some("a"))],
-            rooms: Vec::new(),
+            rooms: (Vec::new()),
         },
     );
     assert_eq!(space_ids(&state), [SPACE_A, SPACE_B]);

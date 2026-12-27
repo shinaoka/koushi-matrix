@@ -660,7 +660,8 @@ fn unrelated_settings_update_preserves_the_raw_native_badge_total() {
         rooms: vec![
             room("!plain:example.invalid", "Plain", false, 1, 0, 0),
             room("!notified:example.invalid", "Notified", false, 4, 2, 0),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     };
     state.settings.values.notifications.badges = true;
@@ -688,7 +689,8 @@ fn re_enabling_badges_reprojects_the_raw_room_unread_total() {
         rooms: vec![
             room("!plain:example.invalid", "Plain", false, 1, 0, 0),
             room("!notified:example.invalid", "Notified", false, 4, 2, 0),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     };
     state.settings.values.notifications.badges = false;

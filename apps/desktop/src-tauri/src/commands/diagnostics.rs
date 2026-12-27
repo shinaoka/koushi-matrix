@@ -993,7 +993,8 @@ mod qa_tests {
                     is_encrypted: false,
                     joined_members: 0,
                 },
-            ],
+            ]
+            .into(),
             ..Default::default()
         };
 

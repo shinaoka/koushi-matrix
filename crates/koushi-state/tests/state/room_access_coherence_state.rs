@@ -55,7 +55,7 @@ fn room_summary(room_id: &str) -> RoomSummary {
 }
 
 fn ready_room_list(state: &mut AppState) {
-    state.rooms = vec![room_summary(ROOM)];
+    state.rooms = (vec![room_summary(ROOM)]).into();
     state.room_list.readiness = RoomListReadiness::Ready {
         source: RoomListSource::Live,
         generation: 1,

@@ -44,7 +44,7 @@ fn room(room_id: &str) -> RoomSummary {
 fn ready_state() -> AppState {
     AppState {
         session: SessionState::Ready(session_info()),
-        rooms: vec![room("room-a"), room("room-b")],
+        rooms: vec![room("room-a"), room("room-b")].into(),
         ..AppState::default()
     }
 }

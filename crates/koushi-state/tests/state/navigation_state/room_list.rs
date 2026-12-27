@@ -285,7 +285,7 @@ fn avatar_thumbnail_update_refreshes_people_filter_room_avatar_surface() {
     let mut state = ready_state();
     let mxc_uri = "mxc://example.invalid/dm-avatar";
     let thumbnail = ready_avatar_thumbnail("people-filter");
-    state.rooms = vec![RoomSummary {
+    state.rooms = (vec![RoomSummary {
         display_name_placeholder: None,
         display_label_placeholder: None,
         room_id: "dm-a".to_owned(),
@@ -312,7 +312,8 @@ fn avatar_thumbnail_update_refreshes_people_filter_room_avatar_surface() {
         dm_space_ids: vec!["space-a".to_owned()],
         is_encrypted: false,
         joined_members: 0,
-    }];
+    }])
+    .into();
 
     reduce(
         &mut state,
@@ -353,7 +354,7 @@ fn avatar_thumbnail_update_refreshes_people_filter_room_avatar_surface() {
 #[test]
 fn local_alias_update_refreshes_open_dm_room_labels_and_notification_candidate() {
     let mut state = ready_state();
-    state.rooms = vec![RoomSummary {
+    state.rooms = (vec![RoomSummary {
         display_name_placeholder: None,
         display_label_placeholder: None,
         room_id: "dm-a".to_owned(),
@@ -377,9 +378,10 @@ fn local_alias_update_refreshes_open_dm_room_labels_and_notification_candidate()
         dm_space_ids: Vec::new(),
         is_encrypted: false,
         joined_members: 0,
-    }];
+    }])
+    .into();
     state.native_attention = native_attention_state_from_rooms(NativeAttentionProjectionInput {
-        rooms: &state.rooms,
+        rooms: &state.rooms.to_vec(),
         active_room_id: None,
         muted_room_ids: &[],
         room_notification_modes: &std::collections::HashMap::new(),
@@ -437,7 +439,7 @@ fn local_alias_update_keeps_candidate_on_eligible_room_when_muted_room_ties() {
     eligible_room.display_label = "Bob Upstream".to_owned();
     eligible_room.original_display_label = "Bob Upstream".to_owned();
     eligible_room.dm_user_ids = vec!["@bob:example.invalid".to_owned()];
-    state.rooms = vec![muted_room.clone(), eligible_room];
+    state.rooms = (vec![muted_room.clone(), eligible_room]).into();
     state.room_notification_settings.insert(
         muted_room.room_id,
         koushi_state::RoomNotificationSettings {
@@ -450,7 +452,7 @@ fn local_alias_update_keeps_candidate_on_eligible_room_when_muted_room_ties() {
         koushi_state::RoomNotificationMode::Mute,
     )]);
     state.native_attention = native_attention_state_from_rooms(NativeAttentionProjectionInput {
-        rooms: &state.rooms,
+        rooms: &state.rooms.to_vec(),
         active_room_id: None,
         muted_room_ids: &[],
         room_notification_modes: &room_notification_modes,
@@ -582,7 +584,7 @@ fn transient_room_list_update_is_whole_state_inert_before_readiness_bump() {
         state.session = session;
         state.room_list.readiness = koushi_state::RoomListReadiness::Uninitialized;
         state.spaces = spaces();
-        state.rooms = rooms();
+        state.rooms = (rooms()).into();
         let before = state.clone();
 
         assert!(
@@ -625,7 +627,7 @@ fn transient_room_list_snapshots_are_whole_state_inert_before_invites_write() {
         provisional.room_list.readiness = koushi_state::RoomListReadiness::Uninitialized;
         provisional.invites = vec![existing_invite.clone()];
         provisional.spaces = spaces();
-        provisional.rooms = rooms();
+        provisional.rooms = (rooms()).into();
         let before = provisional.clone();
         assert!(
             reduce(
@@ -650,7 +652,7 @@ fn transient_room_list_snapshots_are_whole_state_inert_before_invites_write() {
         };
         authoritative.invites = vec![existing_invite.clone()];
         authoritative.spaces = spaces();
-        authoritative.rooms = rooms();
+        authoritative.rooms = (rooms()).into();
         let before = authoritative.clone();
         assert!(
             reduce(
@@ -714,7 +716,7 @@ fn room_list_update_clears_missing_active_space_and_room() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -867,7 +869,8 @@ fn room_list_update_moves_active_room_when_it_leaves_selected_space() {
                 is_encrypted: false,
                 joined_members: 0,
             },
-        ],
+        ]
+        .into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -1035,7 +1038,8 @@ fn room_list_update_moves_active_room_when_it_disappears_from_selected_space() {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 0,
-        }],
+        }]
+        .into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -1135,7 +1139,7 @@ fn room_list_update_keeps_active_dm_global_with_selected_space() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("dm-a".to_owned()),

@@ -280,7 +280,7 @@ fn submitting_scoped_search_carries_rust_resolved_room_filter() {
     dm_child.is_dm = true;
     dm_child.dm_space_ids = vec!["space-a".to_owned()];
     let outside = room_summary("outside");
-    state.rooms = vec![space_child, dm_child, outside];
+    state.rooms = (vec![space_child, dm_child, outside]).into();
 
     let space_scope = SearchScope::CurrentSpace {
         space_id: "space-a".to_owned(),
@@ -348,7 +348,7 @@ fn search_results_carry_rust_owned_space_context_label() {
     room.display_name = "Ops".to_owned();
     room.display_label = "Ops".to_owned();
     room.parent_space_ids = vec!["space-fallback".to_owned(), "space-active".to_owned()];
-    state.rooms = vec![room];
+    state.rooms = (vec![room]).into();
     state.spaces = vec![
         SpaceSummary {
             space_id: "space-fallback".to_owned(),
@@ -420,7 +420,7 @@ fn dm_search_results_never_carry_a_space_context_label() {
     // that space.
     dm.dm_space_ids = vec!["space-active".to_owned()];
     dm.parent_space_ids = vec!["space-fallback".to_owned()];
-    state.rooms = vec![dm];
+    state.rooms = (vec![dm]).into();
     state.spaces = vec![
         SpaceSummary {
             space_id: "space-fallback".to_owned(),
@@ -961,7 +961,7 @@ fn closing_search_clears_state_and_emits_event() {
 #[test]
 fn selecting_another_room_closes_current_room_search() {
     let mut state = ready_state();
-    state.rooms = vec![room_summary("room-a"), room_summary("room-b")];
+    state.rooms = (vec![room_summary("room-a"), room_summary("room-b")]).into();
     state.navigation.active_room_id = Some("room-a".to_owned());
     state.timeline.room_id = Some("room-a".to_owned());
     state.search = SearchState::Results {

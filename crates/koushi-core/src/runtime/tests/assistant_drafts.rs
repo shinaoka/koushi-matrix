@@ -18,7 +18,7 @@ fn session() -> SessionInfo {
 fn ready_state() -> AppState {
     let mut state = AppState {
         session: SessionState::Ready(session()),
-        rooms: vec![unread_diagnostic_room(ROOM), unread_diagnostic_room(OTHER)],
+        rooms: vec![unread_diagnostic_room(ROOM), unread_diagnostic_room(OTHER)].into(),
         ..AppState::default()
     };
     state.navigation.active_room_id = Some(OTHER.to_owned());

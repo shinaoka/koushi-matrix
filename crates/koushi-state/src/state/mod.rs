@@ -47,12 +47,17 @@ mod sender_device_advisories;
 mod session;
 mod session_status;
 mod settings;
+mod shared;
 mod sliding_sync;
 mod space_children;
 mod space_members;
 mod sync;
 mod thread;
 mod timeline;
+
+#[cfg(feature = "test-hooks")]
+pub use shared::counters as shared_counters;
+pub use shared::{RoomCollection, SharedMap, SharedVec};
 
 // ── Re-exports: media_download ──────────────────────────────────────────────
 pub use media_download::{MediaTransferProgress, TimelineMediaDownloadState};
@@ -210,10 +215,11 @@ pub use profile::{
     ProfileResolutionSource, ProfileState, ProfileUpdateRequest, ProfileUpdateState, UserProfile,
     genuine_sender_name_hint, is_ignored_user, matrix_account_name, normalize_local_user_alias,
     refresh_profile_user_display_projection, refresh_room_settings_member_display_projection,
-    refresh_room_summary_display_projection, resolve_optional_user_display_name,
-    resolve_optional_user_display_name_in_room, resolve_people_label, resolve_sender_label,
-    resolve_sender_label_ref, resolve_timeline_user_display_label,
-    resolve_timeline_user_display_label_in_room, resolve_user_display_name,
+    refresh_room_summary_display_projection, refresh_room_summary_display_projection_shared,
+    resolve_optional_user_display_name, resolve_optional_user_display_name_in_room,
+    resolve_people_label, resolve_sender_label, resolve_sender_label_ref,
+    resolve_timeline_user_display_label, resolve_timeline_user_display_label_in_room,
+    resolve_user_display_name,
 };
 
 // ── Re-exports: space children ────────────────────────────────────────────
@@ -452,7 +458,7 @@ pub struct AppState {
     /// `(room_id, root_event_id)`. The Threads list rows read the unread half and
     /// the reducer sums both halves into the room's thread badge fields.
     #[serde(skip)]
-    pub thread_unread: BTreeMap<(String, String), ThreadRootAttention>,
+    pub thread_unread: SharedMap<(String, String), ThreadRootAttention>,
     /// #1683: per room, the activity the last successful local mark-read
     /// cleared. Decides which later unread snapshots are stale.
     #[serde(skip)]
@@ -523,7 +529,7 @@ pub struct AppState {
     /// Space ID (see `space_order::reconcile_space_order_echoes`).
     #[serde(skip)]
     pub space_order_echoes: BTreeMap<String, crate::space_order::SpaceOrderEcho>,
-    pub rooms: Vec<RoomSummary>,
+    pub rooms: SharedVec<RoomSummary>,
     pub invites: Vec<InvitePreview>,
     #[serde(default)]
     pub invite_workflow: InviteWorkflowState,
@@ -622,7 +628,7 @@ impl Default for AppState {
             session_disclosure_epoch: 0,
             sliding_sync_capability: SlidingSyncCapabilityState::Unknown,
             thread_delivery: ThreadDeliveryDiagnostic::default(),
-            thread_unread: BTreeMap::new(),
+            thread_unread: SharedMap::default(),
             locally_read_activity: BTreeMap::new(),
             device_cleanup: DeviceCleanupState::Idle,
             current_session_status: CurrentSessionStatusState::Idle,
@@ -652,7 +658,7 @@ impl Default for AppState {
             navigation: NavigationState::default(),
             spaces: Vec::new(),
             space_order_echoes: BTreeMap::new(),
-            rooms: Vec::new(),
+            rooms: SharedVec::default(),
             invites: Vec::new(),
             invite_workflow: InviteWorkflowState::default(),
             room_list: RoomListProjection::default(),
@@ -779,6 +785,13 @@ impl std::fmt::Debug for AppState {
 }
 
 impl AppState {
+    /// Mutable access to one room by ID, recording only that entry in the
+    /// shared room slice.
+    pub fn room_mut(&mut self, room_id: &str) -> Option<&mut RoomSummary> {
+        let index = self.rooms.iter().position(|room| room.room_id == room_id)?;
+        self.rooms.get_mut(index)
+    }
+
     /// The agent role of the account this state belongs to (#2110), if any.
     ///
     /// The single fact behind every owner-facing interruption: an agent

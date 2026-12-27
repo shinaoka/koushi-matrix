@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 
-use koushi_state::{RoomSummary, SpaceChildrenState, SpaceSummary};
+use koushi_state::{RoomCollection, SpaceChildrenState, SpaceSummary};
 use serde_json::{Value, json};
 
 /// The largest `max_depth` this build expands.
@@ -71,7 +71,7 @@ pub(crate) fn list_spaces(spaces: &[SpaceSummary]) -> Value {
 /// reports a `room_not_found` error instead of an empty list.
 pub(crate) fn space_rooms(
     spaces: &[SpaceSummary],
-    rooms: &[RoomSummary],
+    rooms: &(impl RoomCollection + ?Sized),
     children: &SpaceChildrenState,
     space_id: &str,
     max_depth: usize,
@@ -109,7 +109,7 @@ pub(crate) fn space_rooms(
             }
             seen.push(child_id.clone());
             let child_space = spaces.iter().find(|space| &space.space_id == child_id);
-            let child_room = rooms.iter().find(|room| &room.room_id == child_id);
+            let child_room = rooms.room_iter().find(|room| &room.room_id == child_id);
             let loaded_child = loaded.iter().find(|child| child.room_id == *child_id);
             let is_space =
                 child_space.is_some() || loaded_child.is_some_and(|child| child.is_space);

@@ -55,7 +55,8 @@ fn every_row_fills_the_column(cx: &mut TestAppContext) {
     // More than a section shows at once, so that the "show more" row exists.
     state.rooms = (0..8)
         .map(|i| room(i, if i == 7 { LONG } else { "Short" }, false))
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
     let store = cx.new(|cx| Store::new(bridge, msgs, cx));
     let (_root, cx) = cx.add_window_view(|window, cx| {
@@ -101,7 +102,10 @@ fn an_unfolded_section_folds_from_its_header(cx: &mut TestAppContext) {
     let (bridge, rx) = Bridge::start(dir).unwrap();
     drop(rx);
     let mut state = AppState::default();
-    state.rooms = (0..8).map(|i| room(i, "Short", false)).collect();
+    state.rooms = (0..8)
+        .map(|i| room(i, "Short", false))
+        .collect::<Vec<_>>()
+        .into();
     let mut unfolded = state.clone();
     unfolded
         .settings
@@ -156,7 +160,8 @@ fn only_a_chat_with_one_person_has_a_person() {
         room(1, "One", true),
         room(2, "Two", true),
         room(3, "Not a chat", false),
-    ];
+    ]
+    .into();
     let people = ["@one:example.invalid", "@two:example.invalid"].map(str::to_owned);
     state.rooms[1].dm_user_ids = people[..1].to_vec();
     state.rooms[2].dm_user_ids = people.to_vec();

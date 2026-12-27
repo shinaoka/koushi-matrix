@@ -69,7 +69,7 @@ fn selecting_space_filters_rooms_and_keeps_dms_global() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         ..AppState::default()
     };
 
@@ -126,7 +126,7 @@ fn selecting_account_home_clears_active_room_without_subscribing_default_room() 
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -209,7 +209,7 @@ fn room_list_update_keeps_empty_selected_space_empty() {
                 order: None,
             },
         ],
-        rooms: rooms(),
+        rooms: rooms().into(),
         ..AppState::default()
     };
 
@@ -220,7 +220,7 @@ fn room_list_update_keeps_empty_selected_space_empty() {
         },
     );
     let updated_spaces = state.spaces.clone();
-    let updated_rooms = state.rooms.clone();
+    let updated_rooms = state.rooms.to_vec();
     let effects = reduce(
         &mut state,
         AppAction::RoomListUpdated {
@@ -307,7 +307,7 @@ fn selecting_space_restores_last_non_dm_room_for_that_space() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: all_spaces,
-        rooms: all_rooms,
+        rooms: all_rooms.into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -365,7 +365,7 @@ fn selecting_space_restores_last_dm_and_dms_surface_for_that_space() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -421,7 +421,7 @@ fn provisional_room_list_projection_preserves_navigation_memory() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -466,7 +466,7 @@ fn authoritative_room_list_projection_invalidates_removed_selection() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -572,7 +572,7 @@ fn selecting_room_subscribes_timeline_and_clears_thread() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: None,
@@ -619,7 +619,7 @@ fn selecting_current_room_does_not_resubscribe_timeline() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -657,7 +657,7 @@ fn selecting_non_dm_room_moves_scope_to_containing_space_or_home() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -723,7 +723,7 @@ fn selecting_dm_room_preserves_current_space_scope() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: Some("room-a".to_owned()),
@@ -761,7 +761,7 @@ fn selecting_a_space_without_a_room_keeps_the_space_and_clears_the_room() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_room_id: Some("dm-a".to_owned()),
             ..Default::default()
@@ -806,7 +806,7 @@ fn selecting_a_space_without_a_room_resolves_a_gone_space_to_home() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_room_id: Some("dm-a".to_owned()),
             ..Default::default()
@@ -851,7 +851,7 @@ fn restoring_prior_navigation_snapshot_puts_back_filter_projection_and_space_mem
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         navigation: koushi_state::NavigationState {
             active_space_id: Some("space-a".to_owned()),
             active_room_id: None,
@@ -921,7 +921,7 @@ fn restoring_prior_navigation_snapshot_prunes_departed_spaces_and_rooms_when_liv
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
         spaces: spaces(),
-        rooms: rooms(),
+        rooms: rooms().into(),
         ..AppState::default()
     };
     state.room_list.readiness = koushi_state::RoomListReadiness::Ready {

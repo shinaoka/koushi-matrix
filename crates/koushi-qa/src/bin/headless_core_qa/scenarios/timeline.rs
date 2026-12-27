@@ -4114,7 +4114,7 @@ fn assert_upload_ux_state_contract(room_id: &str) -> Result<(), String> {
             device_id: "QADEVICE".to_owned(),
             authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
         }),
-        rooms: vec![native_attention_room(room_id, "QA Room", false, 0, 0, 0)],
+        rooms: vec![native_attention_room(room_id, "QA Room", false, 0, 0, 0)].into(),
         ..AppState::default()
     };
     reduce(

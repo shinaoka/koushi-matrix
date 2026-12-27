@@ -339,7 +339,7 @@ fn invite_list_updated_preserves_avatar_thumbnails_from_room_snapshot_state() {
     let mut state = ready_state();
     let mxc_uri = "mxc://example.invalid/shared-avatar";
     let thumbnail = ready_avatar_thumbnail("shared");
-    state.rooms = vec![koushi_state::RoomSummary {
+    state.rooms = (vec![koushi_state::RoomSummary {
         display_name_placeholder: None,
         display_label_placeholder: None,
         room_id: "!dm-avatar:localhost".to_owned(),
@@ -366,7 +366,8 @@ fn invite_list_updated_preserves_avatar_thumbnails_from_room_snapshot_state() {
         dm_space_ids: vec![],
         is_encrypted: false,
         joined_members: 0,
-    }];
+    }])
+    .into();
 
     reduce(
         &mut state,

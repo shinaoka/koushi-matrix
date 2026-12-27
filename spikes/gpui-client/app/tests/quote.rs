@@ -49,7 +49,7 @@ fn open<'a>(
         "parent_space_ids": [],
     }))
     .unwrap();
-    state.rooms = vec![room];
+    state.rooms = vec![room].into();
     state.navigation.active_room_id = Some(ROOM.into());
     // Core has opened the thread of the file's message.
     state.thread = ThreadPaneState::Open {

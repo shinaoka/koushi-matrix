@@ -657,7 +657,7 @@ mod tests {
         latest_event.message_text = Some(text.to_owned());
 
         crate::AppState {
-            rooms: vec![room],
+            rooms: vec![room].into(),
             ..crate::AppState::default()
         }
     }

@@ -379,7 +379,7 @@ fn marking_a_room_unread_does_not_fabricate_an_unread_message_count() {
     room.unread_count = 0;
     room.notification_count = 0;
     room.highlight_count = 0;
-    state.rooms = vec![room];
+    state.rooms = (vec![room]).into();
 
     reduce(
         &mut state,
@@ -730,7 +730,8 @@ fn room_list_sort_supports_recent_and_locale_modes() {
                 is_encrypted: false,
                 joined_members: 0,
             },
-        ],
+        ]
+        .into(),
         ..AppState::default()
     };
 
@@ -1212,12 +1213,13 @@ fn active_sort_recomputes_from_mute_and_mentions_actions_without_changing_select
     notification.notification_count = 1;
     let mut ordinary = active_sort_room("ordinary", false, &[], &[], Some(950));
     ordinary.unread_count = 1;
-    state.rooms = vec![
+    state.rooms = (vec![
         active_sort_room("selected", false, &[], &[], Some(1_000)),
         notification,
         ordinary,
         mention,
-    ];
+    ])
+    .into();
 
     // Attention-first ordering is no longer the default (#542), so this
     // test selects it explicitly to keep proving the legacy recompute path.
@@ -1339,12 +1341,13 @@ fn sidebar_global_dms_uses_the_authoritative_conversation_activity_order() {
 #[test]
 fn sidebar_room_rows_carry_the_projected_access_condition() {
     let mut state = ready_state();
-    state.rooms = {
+    state.rooms = ({
         let mut room_list = rooms();
         room_list.push(active_sort_room("unprojected", false, &[], &[], None));
         room_list.push(active_sort_room("mixed-unnamed", false, &[], &[], None));
         room_list
-    };
+    })
+    .into();
     state.spaces = spaces();
     state.room_access = BTreeMap::from([
         (
@@ -1518,7 +1521,7 @@ fn recent_order_uses_the_server_recency_stamp_when_activity_is_absent() {
     newer.recency_stamp = Some(200);
     let mut older = dm_room_for_activity("dm-older", "Member 1", None);
     older.recency_stamp = Some(100);
-    state.rooms = vec![newer, older];
+    state.rooms = (vec![newer, older]).into();
     use_recent_first_for_home_dms(&mut state);
 
     let sidebar = compose_sidebar_for_state(&state);
@@ -1550,7 +1553,7 @@ fn recent_order_keeps_a_real_conversation_above_a_recency_stamp_bump() {
         }),
     );
     talked.recency_stamp = Some(100);
-    state.rooms = vec![joined, talked];
+    state.rooms = (vec![joined, talked]).into();
     use_recent_first_for_home_dms(&mut state);
 
     let sidebar = compose_sidebar_for_state(&state);
@@ -1575,7 +1578,7 @@ fn activity_sort_uses_the_server_recency_stamp_between_read_rooms() {
     newer.recency_stamp = Some(200);
     let mut older = dm_room_for_activity("dm-older", "Member 1", None);
     older.recency_stamp = Some(100);
-    state.rooms = vec![newer, older];
+    state.rooms = (vec![newer, older]).into();
 
     let sidebar = compose_sidebar_for_state(&state);
 
@@ -1661,13 +1664,14 @@ fn default_sidebar_order_is_recent_conversation_order_in_home_and_every_space() 
     room_mention.notification_count = 1;
     let mut dm_unread = active_sort_room("dm-unread", true, &[], &["space-a"], Some(400));
     dm_unread.unread_count = 2;
-    state.rooms = vec![
+    state.rooms = (vec![
         active_sort_room("room-newer", false, &["space-a"], &[], Some(900)),
         room_unread,
         room_mention,
         active_sort_room("dm-newer", true, &[], &["space-a"], Some(950)),
         dm_unread,
-    ];
+    ])
+    .into();
 
     let home = compose_sidebar_for_state(&state);
     // #1589: every non-DM room here belongs to the Space, so Home lists none.

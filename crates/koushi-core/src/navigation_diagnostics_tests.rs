@@ -22,7 +22,8 @@ fn state() -> AppState {
         rooms: vec![
             room("!private-a:example.test", false),
             room("!private-b:example.test", true),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     }
 }

@@ -30,7 +30,8 @@ fn shown_room_state() -> AppState {
         rooms: vec![
             unread_diagnostic_room(ROOM),
             unread_diagnostic_room(OTHER_ROOM),
-        ],
+        ]
+        .into(),
         secure_backup_gate: koushi_state::SecureBackupGateState::Ready,
         ..AppState::default()
     };

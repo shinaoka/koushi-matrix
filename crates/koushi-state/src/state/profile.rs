@@ -677,6 +677,37 @@ pub fn refresh_room_summary_display_projection(
     changed
 }
 
+pub fn refresh_room_summary_display_projection_shared(
+    rooms: &mut crate::state::SharedVec<super::room::RoomSummary>,
+    profiles: &ProfileState,
+    own_user_id: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    for index in 0..rooms.len() {
+        let Some(current) = rooms.get(index) else {
+            continue;
+        };
+        let (display_label, original_display_label, display_label_placeholder) =
+            projected_room_summary_display_labels(current, profiles, own_user_id);
+        let avatar = projected_room_summary_avatar(current, profiles);
+        if current.display_label != display_label
+            || current.original_display_label != original_display_label
+            || current.display_label_placeholder != display_label_placeholder
+            || current.avatar != avatar
+        {
+            let Some(room) = rooms.get_mut(index) else {
+                continue;
+            };
+            room.display_label = display_label;
+            room.original_display_label = original_display_label;
+            room.display_label_placeholder = display_label_placeholder;
+            room.avatar = avatar;
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn projected_room_summary_display_labels(
     room: &super::room::RoomSummary,
     profiles: &ProfileState,

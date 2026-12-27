@@ -215,7 +215,8 @@ fn sidebar_rows_mirror_the_label_placeholder() {
             Some(RoomNamePlaceholder::EmptyWas {
                 previous_names: "Alice".to_owned(),
             }),
-        )],
+        )]
+        .into(),
         ..AppState::default()
     };
 

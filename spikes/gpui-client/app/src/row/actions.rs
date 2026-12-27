@@ -259,10 +259,13 @@ impl ForwardDialog {
     }
 }
 
-fn forward_rooms(rooms: &[RoomSummary], filter: &str) -> Vec<(String, String)> {
+fn forward_rooms<'a>(
+    rooms: impl IntoIterator<Item = &'a RoomSummary>,
+    filter: &str,
+) -> Vec<(String, String)> {
     let needle = normalize_cjk_search_text(filter.trim());
     rooms
-        .iter()
+        .into_iter()
         .filter(|room| {
             needle.is_empty() || normalize_cjk_search_text(&room.display_label).contains(&needle)
         })

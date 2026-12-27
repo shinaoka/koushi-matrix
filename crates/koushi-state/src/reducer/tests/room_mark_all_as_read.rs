@@ -46,7 +46,7 @@ fn thread_only_unread_room() -> RoomSummary {
 
 fn state_with_thread_unread() -> AppState {
     let mut state = ready_state();
-    state.rooms = vec![thread_only_unread_room(), test_room(OTHER_ROOM, None)];
+    state.rooms = (vec![thread_only_unread_room(), test_room(OTHER_ROOM, None)]).into();
     state.thread_unread.insert(
         (READ_ROOM.to_owned(), ROOT.to_owned()),
         ThreadRootAttention {

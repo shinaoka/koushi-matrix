@@ -300,7 +300,7 @@ pub(crate) fn handle_room_left_locally(state: &mut AppState, room_id: String) ->
         .iter()
         .find(|room| room.room_id == room_id)
         .map(|room| room.joined_members);
-    let mut rooms = state.rooms.clone();
+    let mut rooms = state.rooms.to_vec();
     rooms.retain(|room| room.room_id != room_id);
     let mut effects = effects;
     effects.extend(handle_room_list_updated_with_crawler(
@@ -437,7 +437,7 @@ fn handle_room_list_updated_with_crawler(
             .room_activity
             .retain_rooms(|room_id| !locally_left.contains(room_id));
     }
-    state.rooms = rooms;
+    state.rooms.set(rooms);
     retain_navigation_room_memory(state, authoritative);
     recompute_room_list_projection(state);
     state.composer_drafts.retain_rooms(&retained_room_ids);
@@ -662,7 +662,7 @@ pub(crate) fn handle_room_list_snapshot_provisional(
             merged_spaces.push(space);
         }
     }
-    let mut merged_rooms = state.rooms.clone();
+    let mut merged_rooms = state.rooms.to_vec();
     merged_rooms.retain(|room| {
         !merged_spaces
             .iter()
@@ -798,7 +798,9 @@ pub(crate) fn handle_room_activity_loaded(
     activity: crate::state::RoomActivityState,
 ) -> Vec<AppEffect> {
     state.room_activity = activity;
-    let merged = state.room_activity.merge_into_rooms(&mut state.rooms);
+    let merged = state
+        .room_activity
+        .merge_into_shared_rooms(&mut state.rooms);
     if !merged {
         return Vec::new();
     }
@@ -806,13 +808,16 @@ pub(crate) fn handle_room_activity_loaded(
     vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
 }
 
-fn newly_unread_room_id(previous_rooms: &[RoomSummary], rooms: &[RoomSummary]) -> Option<String> {
+fn newly_unread_room_id(
+    previous_rooms: &impl crate::state::RoomCollection,
+    rooms: &impl crate::state::RoomCollection,
+) -> Option<String> {
     let previous_by_id: HashMap<&str, &RoomSummary> = previous_rooms
-        .iter()
+        .room_iter()
         .map(|room| (room.room_id.as_str(), room))
         .collect();
     rooms
-        .iter()
+        .room_iter()
         .filter_map(|room| {
             let previous = previous_by_id.get(room.room_id.as_str())?;
             (room.unread_count > previous.unread_count)
@@ -827,13 +832,13 @@ fn newly_unread_room_id(previous_rooms: &[RoomSummary], rooms: &[RoomSummary]) -
 /// latest event that stayed the same is not what raised the unread count, and an
 /// event of the user's own is never shown back to them.
 fn latest_event_is_new_and_foreign(
-    previous_rooms: &[RoomSummary],
-    rooms: &[RoomSummary],
+    previous_rooms: &impl crate::state::RoomCollection,
+    rooms: &impl crate::state::RoomCollection,
     room_id: &str,
     own_user_id: Option<&str>,
 ) -> bool {
-    let latest_event_id = |list: &[RoomSummary]| {
-        list.iter()
+    let latest_event_id = |list: &dyn crate::state::RoomCollection| {
+        list.room_iter()
             .find(|room| room.room_id == room_id)
             .and_then(|room| room.latest_event.as_ref())
             .map(|event| (event.event_id.clone(), event.sender_id.clone()))
@@ -973,14 +978,15 @@ pub(crate) fn handle_room_tags_updated(
         return Vec::new();
     }
 
-    let Some(room) = state.rooms.iter_mut().find(|room| room.room_id == room_id) else {
+    let Some(current) = state.rooms.iter().find(|room| room.room_id == room_id) else {
         return Vec::new();
     };
-
-    if room.tags == tags {
+    if current.tags == tags {
         return Vec::new();
     }
-
+    let Some(room) = state.room_mut(&room_id) else {
+        return Vec::new();
+    };
     room.tags = tags;
     vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
 }
@@ -995,16 +1001,17 @@ pub(crate) fn handle_room_tag_set(
         return Vec::new();
     }
 
-    let Some(room) = state.rooms.iter_mut().find(|room| room.room_id == room_id) else {
+    let Some(current) = state.rooms.iter().find(|room| room.room_id == room_id) else {
         return Vec::new();
     };
-
-    let mut tags = room.tags.clone();
+    let mut tags = current.tags.clone();
     tags.set(tag, info);
-    if room.tags == tags {
+    if current.tags == tags {
         return Vec::new();
     }
-
+    let Some(room) = state.room_mut(&room_id) else {
+        return Vec::new();
+    };
     room.tags = tags;
     vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
 }
@@ -1018,16 +1025,17 @@ pub(crate) fn handle_room_tag_removed(
         return Vec::new();
     }
 
-    let Some(room) = state.rooms.iter_mut().find(|room| room.room_id == room_id) else {
+    let Some(current) = state.rooms.iter().find(|room| room.room_id == room_id) else {
         return Vec::new();
     };
-
-    let mut tags = room.tags.clone();
+    let mut tags = current.tags.clone();
     tags.remove(tag);
-    if room.tags == tags {
+    if current.tags == tags {
         return Vec::new();
     }
-
+    let Some(room) = state.room_mut(&room_id) else {
+        return Vec::new();
+    };
     room.tags = tags;
     vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
 }
@@ -1279,7 +1287,7 @@ pub(crate) fn handle_room_marked_as_read_succeeded(
     }
 
     let _ = request_id;
-    if let Some(room) = state.rooms.iter_mut().find(|room| room.room_id == room_id) {
+    if let Some(room) = state.room_mut(&room_id) {
         room.marked_unread = false;
         room.unread_count = 0;
         room.notification_count = 0;
@@ -1332,7 +1340,7 @@ pub(crate) fn settle_room_list_read_boundary(
         return false;
     }
 
-    let Some(room) = state.rooms.iter_mut().find(|room| room.room_id == room_id) else {
+    let Some(room) = state.rooms.iter().find(|room| room.room_id == room_id) else {
         return false;
     };
     let list_shows_boundary = room
@@ -1350,14 +1358,12 @@ pub(crate) fn settle_room_list_read_boundary(
         return false;
     }
     let cleared = room.unread_count > 0 || room.notification_count > 0 || room.highlight_count > 0;
-    room.unread_count = 0;
     // Room-level counters can include thread replies this device has not observed
     // yet, and a thread highlight cannot be restored once dropped; keep them for
     // the echo, which knows the thread's own read state.
-    if room.thread_unread_count == 0 {
-        room.notification_count = 0;
-        room.highlight_count = 0;
-    }
+    let clear_thread_counters = room.thread_unread_count == 0;
+    let needs_update = room.unread_count > 0
+        || (clear_thread_counters && (room.notification_count > 0 || room.highlight_count > 0));
     // Record the covered activity even when there was nothing left to clear: the
     // echo may have settled these counts already, and a later snapshot that still
     // shows this activity is stale either way.
@@ -1365,6 +1371,13 @@ pub(crate) fn settle_room_list_read_boundary(
     state
         .locally_read_activity
         .insert(room_id.to_owned(), activity);
+    if needs_update && let Some(room) = state.room_mut(room_id) {
+        room.unread_count = 0;
+        if clear_thread_counters {
+            room.notification_count = 0;
+            room.highlight_count = 0;
+        }
+    }
     if !cleared {
         return false;
     }
@@ -1429,7 +1442,7 @@ pub(crate) fn handle_room_and_threads_marked_as_read_succeeded(
         });
 
     let mut room_list_changed = false;
-    if let Some(room) = state.rooms.iter_mut().find(|room| room.room_id == room_id) {
+    if let Some(room) = state.room_mut(&room_id) {
         if room.marked_unread {
             room.marked_unread = false;
             room_list_changed = true;
@@ -1517,7 +1530,7 @@ pub(crate) fn handle_room_marked_as_unread_succeeded(
     }
 
     let _ = request_id;
-    if let Some(room) = state.rooms.iter_mut().find(|room| room.room_id == room_id) {
+    if let Some(room) = state.room_mut(&room_id) {
         room.marked_unread = unread;
         recompute_room_list_projection(state);
     }

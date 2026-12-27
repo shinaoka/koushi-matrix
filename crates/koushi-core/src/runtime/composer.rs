@@ -243,11 +243,11 @@ impl AppActor {
             self.composer_draft_rejected_tx.clone(),
         )
     }
-    pub(super) async fn load_composer_drafts_for_current_session(&mut self) {
+    pub(super) async fn load_composer_drafts_for_current_session(&mut self) -> bool {
         let Some(key_id) = composer_draft_session_key(&self.state) else {
             self.composer_draft_load_status = ComposerDraftLoadStatus::Unloaded;
             self.composer_draft_reload_required = false;
-            return;
+            return false;
         };
         if matches!(
             &self.composer_draft_load_status,
@@ -256,7 +256,7 @@ impl AppActor {
                 if settled_key == &key_id
         ) && !self.composer_draft_reload_required
         {
-            return;
+            return false;
         }
         // A session transition may leave the same account key (lock/unlock).
         // Flush the captured old draft before reloading it; selection state was
@@ -286,7 +286,7 @@ impl AppActor {
                     self.composer_draft_store_actor
                         .notify_composer_draft_load_completed_for_testing();
                 }
-                return;
+                return false;
             }
         };
         let effects = reduce(&mut self.state, AppAction::ComposerDraftsLoaded { drafts });
@@ -296,6 +296,7 @@ impl AppActor {
         #[cfg(any(test, feature = "test-hooks"))]
         self.composer_draft_store_actor
             .notify_composer_draft_load_completed_for_testing();
+        true
     }
     pub(super) async fn schedule_composer_draft_persist(
         &mut self,

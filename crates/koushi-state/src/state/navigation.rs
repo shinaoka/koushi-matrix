@@ -5,6 +5,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::{RoomCollection, SharedVec};
+
 use crate::state::settings::SidebarSectionReveal;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -458,7 +460,7 @@ pub struct RoomListProjection {
     pub readiness: RoomListReadiness,
     pub active_filter: RoomListFilter,
     pub sort: RoomListSort,
-    pub items: Vec<RoomListProjectionItem>,
+    pub items: SharedVec<RoomListProjectionItem>,
     /// Room IDs removed by a successful local leave, kept out of provisional
     /// room-list snapshots until the server confirms the membership change.
     #[serde(skip)]
@@ -537,7 +539,7 @@ pub fn compute_room_list_projection(
     sort: RoomListSort,
     active_space_id: Option<&str>,
     spaces: &[super::room::SpaceSummary],
-    rooms: &[super::room::RoomSummary],
+    rooms: &(impl RoomCollection + ?Sized),
     room_notification_settings: &HashMap<String, super::RoomNotificationSettings>,
     invites: &[super::room::InvitePreview],
 ) -> RoomListProjection {
@@ -556,7 +558,7 @@ pub fn compute_room_list_projection(
             })
             .collect(),
         _ => rooms
-            .iter()
+            .room_iter()
             .filter(|room| {
                 room_visible_in_active_space(
                     room,
@@ -586,7 +588,7 @@ pub fn compute_room_list_projection(
     match sort {
         RoomListSort::Activity => {
             let room_by_id: HashMap<&str, &super::room::RoomSummary> = rooms
-                .iter()
+                .room_iter()
                 .map(|room| (room.room_id.as_str(), room))
                 .collect();
             items.sort_by(|left, right| {
@@ -604,7 +606,7 @@ pub fn compute_room_list_projection(
         }
         RoomListSort::RecentFirst => {
             let room_by_id: HashMap<&str, &super::room::RoomSummary> = rooms
-                .iter()
+                .room_iter()
                 .map(|room| (room.room_id.as_str(), room))
                 .collect();
             items.sort_by(|left, right| {
@@ -616,7 +618,7 @@ pub fn compute_room_list_projection(
         }
         RoomListSort::NormalLocale => {
             let label_by_id: HashMap<&str, &str> = rooms
-                .iter()
+                .room_iter()
                 .map(|room| (room.room_id.as_str(), room.display_label.as_str()))
                 .collect();
             items.sort_by(|left, right| {
@@ -641,7 +643,7 @@ pub fn compute_room_list_projection(
         readiness: RoomListReadiness::default(),
         active_filter,
         sort,
-        items,
+        items: items.into(),
         locally_left_room_ids: BTreeSet::new(),
     }
 }

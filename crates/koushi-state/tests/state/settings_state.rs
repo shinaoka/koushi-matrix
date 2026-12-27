@@ -683,7 +683,8 @@ fn settings_loaded_recomputes_room_list_projection_and_sorts_open_threads() {
         rooms: vec![
             test_room("!alpha:example.invalid", "Alpha", 100),
             test_room("!beta:example.invalid", "Beta", 200),
-        ],
+        ]
+        .into(),
         threads_list: koushi_state::ThreadsListState::Open {
             room_id: "!alpha:example.invalid".to_owned(),
             request_id: 1,
@@ -776,7 +777,8 @@ fn settings_update_recomputes_room_list_projection_and_resorts_open_threads() {
         rooms: vec![
             test_room("!alpha:example.invalid", "Alpha", 100),
             test_room("!beta:example.invalid", "Beta", 200),
-        ],
+        ]
+        .into(),
         threads_list: koushi_state::ThreadsListState::Open {
             room_id: "!alpha:example.invalid".to_owned(),
             request_id: 1,
@@ -884,7 +886,8 @@ fn settings_update_without_sort_changes_does_not_emit_room_or_threads_list_event
         rooms: vec![
             test_room("!alpha:example.invalid", "Alpha", 100),
             test_room("!beta:example.invalid", "Beta", 200),
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
 

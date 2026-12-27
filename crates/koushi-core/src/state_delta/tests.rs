@@ -1025,7 +1025,8 @@ fn scheduled_sends_panel_slice_reaches_the_delta_on_open_mutation_and_close() {
         rooms: vec![
             room("!room:example.invalid"),
             room("!other:example.invalid"),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     };
 
@@ -1183,7 +1184,8 @@ fn scheduled_sends_panel_space_membership_removal_reaches_the_delta() {
         rooms: vec![
             room("!room:example.invalid"),
             dm_room("!dm:example.invalid", &["!space:example.invalid"]),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     };
     state.navigation.active_space_id = Some("!space:example.invalid".to_owned());
@@ -1319,7 +1321,7 @@ fn scheduled_sends_panel_navigation_closures_reach_the_delta() {
             space("!space-a:example.invalid", &["!room:example.invalid"]),
             space("!space-b:example.invalid", &["!room:example.invalid"]),
         ],
-        rooms: vec![room("!room:example.invalid")],
+        rooms: vec![room("!room:example.invalid")].into(),
         ..AppState::default()
     };
     state.navigation.active_space_id = Some("!space-a:example.invalid".to_owned());
@@ -1359,7 +1361,7 @@ fn scheduled_sends_panel_navigation_closures_reach_the_delta() {
     let mut state = AppState {
         session: ready_session(),
         spaces: vec![space("!space:example.invalid", &["!room:example.invalid"])],
-        rooms: vec![room("!room:example.invalid")],
+        rooms: vec![room("!room:example.invalid")].into(),
         ..AppState::default()
     };
     state.navigation.active_space_id = Some("!space:example.invalid".to_owned());
@@ -1416,7 +1418,7 @@ fn scheduled_sends_panel_logout_closure_reaches_the_delta() {
             device_id: "DEVICE".to_owned(),
             authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
         }),
-        rooms: vec![room("!room:example.invalid")],
+        rooms: vec![room("!room:example.invalid")].into(),
         ..AppState::default()
     };
     state.scheduled_sends = ScheduledSendStore {
