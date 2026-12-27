@@ -32,7 +32,7 @@ ${StrStr}
 
 !define PRODUCT_NAME "Koushi"
 !define PRODUCT_IDENTIFIER "chat.koushi.desktop"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_IDENTIFIER}"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
 !define SCHEME_MATRIX "com.github.shinaoka.koushi-matrix"
 !define SCHEME_DESKTOP "koushi-desktop"
 
@@ -140,9 +140,8 @@ Section "Koushi" SecMain
   Call RegisterSchemes
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  CreateDirectory "$SMPROGRAMS\Koushi"
-  CreateShortcut "$SMPROGRAMS\Koushi\Koushi.lnk" "$INSTDIR\koushi-desktop.exe" "" "$INSTDIR\koushi-desktop.exe" 0
-  CreateShortcut "$SMPROGRAMS\Koushi\Uninstall Koushi.lnk" "$INSTDIR\uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\Koushi.lnk" "$INSTDIR\koushi-desktop.exe" "" "$INSTDIR\koushi-desktop.exe" 0
+  CreateShortcut "$SMPROGRAMS\Uninstall Koushi.lnk" "$INSTDIR\uninstall.exe"
   CreateShortcut "$DESKTOP\Koushi.lnk" "$INSTDIR\koushi-desktop.exe" "" "$INSTDIR\koushi-desktop.exe" 0
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT_NAME}"
@@ -170,9 +169,8 @@ Section "Uninstall"
   Delete "$INSTDIR\koushi.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
-  Delete "$SMPROGRAMS\Koushi\Koushi.lnk"
-  Delete "$SMPROGRAMS\Koushi\Uninstall Koushi.lnk"
-  RMDir "$SMPROGRAMS\Koushi"
+  Delete "$SMPROGRAMS\Koushi.lnk"
+  Delete "$SMPROGRAMS\Uninstall Koushi.lnk"
   Delete "$DESKTOP\Koushi.lnk"
   Call un.RemoveSchemes
   DeleteRegKey HKCU "Software\Koushi\Koushi"
