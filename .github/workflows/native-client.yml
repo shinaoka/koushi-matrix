@@ -94,11 +94,11 @@ jobs:
       - name: Verify Tuwunel is runnable
         if: runner.os == 'Linux'
         run: tuwunel --version
-      - name: Download the released Tauri client (0.42.5)
+      - name: Download the released Tauri client (0.42.6)
         if: runner.os == 'Linux'
         env:
-          TAURI_DEB_URL: https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.5/Koushi-linux-x64.deb
-          TAURI_DEB_SHA256: 2050ab9fa965069bebe52816dbb8695c19e5b0aed0aab2763abb105be09bedcf
+          TAURI_DEB_URL: https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.6/Koushi-linux-x64.deb
+          TAURI_DEB_SHA256: 09053687088e294e1f420d1d5cb0ba56d1a17093a1387a78efc3fc1df8c0cde8
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
             -o "$RUNNER_TEMP/Koushi-linux-x64.deb" "$TAURI_DEB_URL"

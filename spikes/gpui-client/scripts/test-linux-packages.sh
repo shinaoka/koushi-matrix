@@ -5,9 +5,11 @@ set -euo pipefail
 mode=full
 case ${1:-} in
   --deb-only|--appimage-only|--rpm-only) mode=$1; shift ;;
-  -*) echo "usage: $0 [--deb-only|--appimage-only|--rpm-only] RELEASE-ASSETS" >&2; exit 2 ;;
+  -*) echo "usage: $0 [--deb-only|--appimage-only|--rpm-only] RELEASE-ASSETS [RELEASED_DEB]" >&2; exit 2 ;;
 esac
-assets=$(realpath "${1:?usage: $0 [--deb-only|--appimage-only|--rpm-only] RELEASE-ASSETS}")
+assets=$(realpath "${1:?usage: $0 [--deb-only|--appimage-only|--rpm-only] RELEASE-ASSETS [RELEASED_DEB]}")
+released_deb=${2:-}
+if [[ -n $released_deb ]]; then released_deb=$(realpath "$released_deb"); fi
 root=$(realpath "$(dirname "$0")/../../..")
 deb="$assets/Koushi-linux-x64.deb"
 rpm="$assets/Koushi-linux-x64.rpm"
@@ -137,6 +139,14 @@ installed=true
 "$root/scripts/ci-apt-install.sh" "$deb"
 [[ $(dpkg-query -W -f='${Status}' "$package") == 'install ok installed' ]]
 launch deb /usr/bin/koushi-desktop
+if [[ -n $released_deb ]]; then
+  # The way back: install the released Tauri deb over the native one and
+  # start the installed client.
+  "$root/scripts/ci-apt-install.sh" --allow-downgrades "$released_deb"
+  [[ $(dpkg-query -W -f='${Status}' "$package") == 'install ok installed' ]]
+  [[ $(dpkg-query -W -f='${Version}' "$package") == "$(dpkg-deb -f "$released_deb" Version)" ]]
+  launch released-deb /usr/bin/koushi-desktop
+fi
 sudo dpkg --purge "$package"
 installed=false
 [[ ! -e /usr/bin/koushi-desktop ]]

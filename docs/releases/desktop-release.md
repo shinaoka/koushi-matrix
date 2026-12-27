@@ -546,9 +546,11 @@ dpkg root it unpacks the released 0.42.6 deb, replaces it with the native deb,
 then restores 0.42.6, comparing the installed files with the package contents
 at each step; an RPM root does the same with the released 0.42.6 RPM,
 comparing the installed file list and checking the installed files' contents
-and metadata with `rpm -V --nodeps`. This checks file replacement only. It does
-not configure dependencies or start either client. Never run the official
-build against a profile in use.
+and metadata with `rpm -V --nodeps`. That check covers file replacement only:
+it does not configure dependencies or start either client. The smoke job
+installs the native deb, starts it, then installs the released 0.42.6 deb over
+it and starts the installed Tauri client. Never run the official build against
+a profile in use.
 
 Before publishing, follow [#2660](https://github.com/shinaoka/koushi-matrix/issues/2660)
 for client exclusion, synthetic account takeover and rollback, installation
