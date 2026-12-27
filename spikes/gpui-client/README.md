@@ -52,6 +52,11 @@ KOUSHI_GPUI_SANDBOX=$PWD/../../artifacts/gpui-sandbox cargo test -p koushi-gpui-
 
 The second one needs `sandbox.mjs serve`; every test makes its own accounts.
 
+On Linux, `scripts/linux-tauri-interop.mjs` checks the exclusion and the data
+takeover against the released Tauri client. It uses the official build and a
+test build with `--features official-driver` (the official build plus GPUI
+Kit's driver), under Xvfb with a session bus and Secret Service.
+
 To operate the real window, build with `--features driver` and use
 `scripts/drive.sh`. Switches for that:
 

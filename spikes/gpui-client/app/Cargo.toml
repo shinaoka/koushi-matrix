@@ -47,6 +47,9 @@ local-qa = ["koushi-gpui-bridge/local-qa"]
 # The build that replaces the Tauri client: it uses that client's accounts, and
 # the two never run at once.
 official = ["koushi-gpui-bridge/official"]
+# The official build with GPUI Kit's test driver, for checks that open a real
+# Tauri profile and credential store. Never part of a build for users.
+official-driver = ["gpui-kit/driver", "official"]
 
 [dev-dependencies]
 koushi-gpui-bridge = { path = "../bridge", features = ["local-qa"] }
