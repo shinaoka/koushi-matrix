@@ -308,6 +308,8 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
+    use std::time::Duration;
+
     use zbus::blocking::{Connection, connection};
 
     use super::*;
@@ -316,6 +318,8 @@ mod platform {
     const NAME: &str = "chat.koushi.desktop.SingleInstance";
     const PATH: &str = "/chat/koushi/desktop/SingleInstance";
     const INTERFACE: &str = "org.SingleInstance.DBus";
+    /// For the client that has the name. One that hangs never answers.
+    const PATIENCE: Duration = Duration::from_secs(5);
 
     struct Owner(UnboundedSender<Ask>);
 
@@ -360,14 +364,20 @@ mod platform {
                 std::mem::forget(connection);
                 Claim::Ours
             }
-            Err(zbus::Error::NameTaken) => bring(Connection::session(), std::env::args().collect()),
+            Err(zbus::Error::NameTaken) => bring(session(), std::env::args().collect()),
             Err(_) => Claim::Unknown,
         }
     }
 
+    pub(super) fn session() -> zbus::Result<Connection> {
+        connection::Builder::session()?
+            .method_timeout(PATIENCE)
+            .build()
+    }
+
     /// Brings this start's arguments to the client that has the name. It runs
-    /// and has them only if it answers without an error. The error itself is
-    /// not passed on.
+    /// and has them only if it answers in time and without an error. The error
+    /// itself is not passed on.
     pub(super) fn bring(session: zbus::Result<Connection>, arguments: Vec<String>) -> Claim {
         let returns = !browser_returns(arguments.iter().cloned()).is_empty();
         let folder = std::env::current_dir()

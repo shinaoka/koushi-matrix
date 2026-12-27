@@ -2,9 +2,12 @@
 
 use futures::channel::mpsc::unbounded;
 use koushi_gpui_bridge::sign_in::REDIRECT_URI;
-use zbus::blocking::{Connection, connection};
+use zbus::blocking::connection;
 
-use super::{platform::bring, *};
+use super::{
+    platform::{bring, session},
+    *,
+};
 use crate::resident::Address;
 
 const PRIVATE: &str = "KOUSHI_TEST_PRIVATE_BUS";
@@ -47,29 +50,36 @@ fn a_second_start_leaves_only_when_the_first_took_the_address() {
 
     // Without an address it is only shown.
     let start = || vec!["koushi-desktop".to_owned()];
-    assert_eq!(bring(Connection::session(), start()), Claim::Running);
+    assert_eq!(bring(session(), start()), Claim::Running);
     assert_eq!(asked.try_recv().ok(), Some(Ask::Show));
     assert!(asked.try_recv().is_err());
 
     // It still has the name, but nobody hears what it is told.
     drop(asked);
     assert_eq!(claim(asks), Claim::Undelivered);
-    assert_eq!(bring(Connection::session(), start()), Claim::Unknown);
+    assert_eq!(bring(session(), start()), Claim::Unknown);
 }
 
-/// Whoever has the name does not know the call.
+/// Whoever has the name does not know the call, or never answers it.
 #[test]
 fn a_callback_that_fails_is_not_called_handed_over() {
     if !on_a_private_bus("a_callback_that_fails_is_not_called_handed_over") {
         return;
     }
-    let _other = connection::Builder::session()
-        .and_then(|builder| builder.name(NAME))
-        .and_then(connection::Builder::build)
-        .unwrap();
-    let (asks, mut asked) = unbounded();
-    assert_eq!(claim(asks), Claim::Undelivered);
-    assert!(asked.try_recv().is_err());
+    for answers in [true, false] {
+        let other = connection::Builder::session()
+            .and_then(|builder| builder.name(NAME))
+            .and_then(connection::Builder::build)
+            .unwrap();
+        if answers {
+            // From now on it says that there is no such object.
+            other.object_server();
+        }
+        let (asks, mut asked) = unbounded();
+        assert_eq!(claim(asks), Claim::Undelivered);
+        assert!(asked.try_recv().is_err());
+        other.close().unwrap();
+    }
 }
 
 #[test]
