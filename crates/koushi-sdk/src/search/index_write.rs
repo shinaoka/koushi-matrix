@@ -67,7 +67,7 @@ pub async fn index_room_events_now(
 
 /// [`index_room_events_now`] with the lookup of the committed documents as a
 /// parameter, so a test can let another writer in at a chosen point.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 async fn index_events_with(
     session: &MatrixClientSession,
     room_id: &str,
@@ -146,12 +146,23 @@ async fn index_events_with_membership(
     // After the redactions, so each root is rewritten in the same commit.
     events.extend(roots);
 
-    let room_dir: Option<PathBuf> = session
-        .search_index_directory()
+    let directory = session.search_index_directory().map(ToOwned::to_owned);
+    let room_dir: Option<PathBuf> = directory
+        .as_ref()
         .map(|directory| directory.join(room_id.as_str()));
     let record: Option<PathBuf> = room_dir
         .as_ref()
         .map(|directory| directory.join("meta.json"));
+    let membership_key = directory.as_deref().and_then(membership::key_for_directory);
+    let fast_candidate = events.iter().all(|event| {
+        is_plain_indexable_room_message(event)
+            || event
+                .raw()
+                .deserialize()
+                .ok()
+                .and_then(|parsed| document_root(&redaction_rules, &parsed))
+                .is_none()
+    });
     let roots: HashSet<OwnedEventId> = events
         .iter()
         .filter_map(|event| document_root(&redaction_rules, &event.raw().deserialize().ok()?))
@@ -174,11 +185,19 @@ async fn index_events_with_membership(
             .await;
         };
         if use_membership
-            && let (Some(room_dir), Some(record)) = (room_dir.as_deref(), record.as_deref())
+            && fast_candidate
+            && let (Some(room_dir), Some(record), Some(key)) = (
+                room_dir.as_deref(),
+                record.as_deref(),
+                membership_key.as_deref(),
+            )
         {
+            let key = key.as_bytes();
             let record_bytes = read_record(record).ok().flatten();
             if let Some(record_bytes) = record_bytes.as_deref() {
-                if let Some(held) = membership::lookup(room_dir, record_bytes, &roots, counters) {
+                if let Some(held) =
+                    membership::lookup(room_dir, key, record_bytes, &roots, counters)
+                {
                     let outcome =
                         unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
                             .await?;
@@ -186,9 +205,9 @@ async fn index_events_with_membership(
                         return Ok(outcome);
                     }
                 } else if let Ok(Some(state)) =
-                    membership::rebuild(&room, room_dir, record, record_bytes, counters).await
+                    membership::rebuild(&room, room_dir, key, record, record_bytes, counters).await
                 {
-                    let held = membership::lookup_shared(&state, &roots);
+                    let held = membership::lookup_shared(&state, key, &roots);
                     let outcome =
                         unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
                             .await?;
@@ -249,15 +268,26 @@ async fn index_events_with_membership(
         .await
         .map_err(|error| matrix_search_error_from_index(&error))?;
     if use_membership
-        && let (Some(room_dir), Some(record)) = (room_dir.as_deref(), record.as_deref())
+        && let (Some(room_dir), Some(record), Some(key)) = (
+            room_dir.as_deref(),
+            record.as_deref(),
+            membership_key.as_deref(),
+        )
     {
         let base = match before_record.as_ref() {
             Some(Ok(Some(bytes))) => membership::CommitBase::Present(bytes),
             Some(Ok(None)) => membership::CommitBase::Missing,
             _ => membership::CommitBase::Unknown,
         };
-        let committed =
-            membership::record_commit(room_dir, record, base, added_ids.as_deref(), counters);
+        let committed = membership::record_commit(
+            room_dir,
+            key.as_bytes(),
+            record,
+            base,
+            None,
+            added_ids.as_deref(),
+            counters,
+        );
         if committed {
             counters.add(COUNTER_EFFECTIVE_WRITES, events.len() as u64);
         }

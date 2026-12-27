@@ -140,9 +140,15 @@ impl MatrixClientStoreConfig {
             builder
         };
         match &self.search_index_store {
-            Some(search_index_store) => builder
-                .search_index_store(search_index_store.as_sdk_store_kind())
-                .with_live_search_batching(self.live_search_batching),
+            Some(search_index_store) => {
+                crate::search::register_search_index_key(
+                    search_index_store.path(),
+                    search_index_store.key().expose_key(),
+                );
+                builder
+                    .search_index_store(search_index_store.as_sdk_store_kind())
+                    .with_live_search_batching(self.live_search_batching)
+            }
             None => builder,
         }
     }

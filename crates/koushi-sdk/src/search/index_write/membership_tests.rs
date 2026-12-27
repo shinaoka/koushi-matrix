@@ -41,6 +41,7 @@ async fn open_client(
     sdk_dir: &Path,
     cache_dir: &Path,
 ) -> Client {
+    crate::search::register_search_index_key(directory, KEY);
     let store =
         SearchIndexStoreKind::encrypted_directory_ngram(directory.to_owned(), KEY.into(), 2, 4)
             .unwrap();
@@ -294,7 +295,7 @@ async fn missing_stale_and_interrupted_metadata_recover_without_duplicate_writes
 
     // Simulate an interrupted metadata append.
     std::fs::write(
-        sidecar(fixture.directory.path(), "koushi-membership-v1.log"),
+        sidecar(fixture.directory.path(), "koushi-membership-v2.log"),
         b"partial",
     )
     .unwrap();
@@ -314,12 +315,12 @@ async fn missing_stale_and_interrupted_metadata_recover_without_duplicate_writes
     // Missing metadata.
     std::fs::remove_file(sidecar(
         fixture.directory.path(),
-        "koushi-membership-v1.snap",
+        "koushi-membership-v2.snap",
     ))
     .unwrap();
     let _ = std::fs::remove_file(sidecar(
         fixture.directory.path(),
-        "koushi-membership-v1.log",
+        "koushi-membership-v2.log",
     ));
     clear_cache_for_testing(&fixture.directory.path().join(room().as_str()));
     index_room_events_now(&fixture.session, room().as_str(), batch.clone())
@@ -359,7 +360,7 @@ async fn missing_stale_and_interrupted_metadata_recover_without_duplicate_writes
     // Missing metadata on an existing index whose sidecar never existed.
     std::fs::remove_file(sidecar(
         fixture.directory.path(),
-        "koushi-membership-v1.snap",
+        "koushi-membership-v2.snap",
     ))
     .unwrap();
     clear_cache_for_testing(&fixture.directory.path().join(room().as_str()));
@@ -531,5 +532,92 @@ async fn a_foreign_commit_between_metadata_lookup_and_lock_is_not_trusted() {
     assert_eq!(
         hits(&fixture.client, "racebeta").await,
         ["$race-b:example.invalid"]
+    );
+}
+
+/// #2770: a missing or truncated component is not certified from metadata.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn corrupt_component_is_not_certified_from_membership_metadata() {
+    let fixture = setup().await;
+    let factory = EventFactory::new()
+        .room(room())
+        .sender(user_id!("@writer:example.invalid"));
+    let batch = vec![message(
+        &factory,
+        "$corrupt:example.invalid",
+        "corruptneedle",
+    )];
+    save_events(&fixture.client, &batch).await;
+    index_room_events_now(&fixture.session, room().as_str(), batch.clone())
+        .await
+        .unwrap();
+    let committed = commit_record(fixture.directory.path()).await;
+    assert_eq!(
+        hits(&fixture.client, "corruptneedle").await,
+        ["$corrupt:example.invalid"]
+    );
+
+    let room_dir = fixture.directory.path().join(room().as_str());
+    let component = std::fs::read_dir(&room_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("term"))
+        .expect("index has a terms component");
+    let mut bytes = std::fs::read(&component).unwrap();
+    bytes.truncate(bytes.len() / 2);
+    std::fs::write(&component, bytes).unwrap();
+
+    let result = index_room_events_now(&fixture.session, room().as_str(), batch).await;
+    assert!(result.is_err(), "corrupt components must fail the batch");
+    assert_eq!(commit_record(fixture.directory.path()).await, committed);
+}
+
+/// #2770: a foreign commit between the metadata lookup and the writer lock
+/// invalidates the lookup even on the fast path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_commit_after_metadata_lookup_invalidates_the_fast_lookup() {
+    let fixture = setup().await;
+    let factory = EventFactory::new()
+        .room(room())
+        .sender(user_id!("@writer:example.invalid"));
+    let batch = vec![message(
+        &factory,
+        "$lookup-a:example.invalid",
+        "lookupalpha",
+    )];
+    save_events(&fixture.client, &batch).await;
+    index_room_events_now(&fixture.session, room().as_str(), batch.clone())
+        .await
+        .unwrap();
+    let room_dir = fixture.directory.path().join(room().as_str());
+    let record = room_dir.join("meta.json");
+    let record_bytes = read_record(&record).unwrap().unwrap();
+    let roots: std::collections::HashSet<_> = batch
+        .iter()
+        .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+        .collect();
+    let key = KEY.as_bytes();
+    let counters = &fixture.session.diagnostic_counters;
+    let foreign = vec![message(&factory, "$lookup-b:example.invalid", "lookupbeta")];
+    save_events(&fixture.client, &foreign).await;
+    let client = fixture.client.clone();
+    let (_, found) = super::lookup_then_lock(
+        Some(&record),
+        || async {
+            let held =
+                super::super::membership::lookup(&room_dir, key, &record_bytes, &roots, counters)
+                    .expect("metadata answers the lookup");
+            assert!(held.contains(&EventId::parse("$lookup-a:example.invalid").unwrap()));
+            sdk_write(&client, foreign).await;
+            Ok::<_, crate::MatrixSearchError>(held)
+        },
+        || async { fixture.client.search_index().lock().await },
+    )
+    .await
+    .unwrap();
+    assert!(
+        found.is_none(),
+        "a commit before the lock must invalidate the lookup"
     );
 }

@@ -214,6 +214,12 @@ pub use retention::{
     retention_diagnostics,
 };
 
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn register_search_index_key_for_testing(directory: &std::path::Path, key: &str) {
+    crate::search::register_search_index_key(directory, key);
+}
+
 pub use search::{
     MatrixLiteralCandidate, MatrixLiteralSearchPager, MatrixPersistedEventCursor,
     MatrixPersistedEventPage, MatrixPersistedEventPageOutcome, MatrixPersistedGapPosition,

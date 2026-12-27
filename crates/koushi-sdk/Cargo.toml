@@ -21,6 +21,7 @@ required-features = ["smoke"]
 [dependencies]
 eyeball-im = "0.9"
 futures-util = "0.3"
+hmac = "0.12"
 koushi-diagnostics = { path = "../koushi-diagnostics" }
 koushi-state = { path = "../koushi-state" }
 matrix-sdk = { workspace = true }

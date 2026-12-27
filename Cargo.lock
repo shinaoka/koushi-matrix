@@ -3551,6 +3551,7 @@ version = "0.1.0"
 dependencies = [
  "eyeball-im",
  "futures-util",
+ "hmac 0.12.1",
  "koushi-diagnostics",
  "koushi-sdk",
  "koushi-state",

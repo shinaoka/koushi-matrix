@@ -2961,7 +2961,7 @@ async fn benchmark_history_commit_batching_single_room_and_multi_room() {
 
         let mut room_search_ms = Vec::new();
         for q in 0..20 {
-            let needle = format!("b{:04}", (q * 17) % 1000);
+            let needle = format!("needle{:04}", (q * 17) % 1000);
             let t0 = std::time::Instant::now();
             let _ = koushi_sdk::search_message_candidates_scoped(
                 &session,
@@ -3356,6 +3356,10 @@ async fn benchmark_crawler_membership_populated_index() {
     }
     let seed_s = seed_started.elapsed().as_secs_f64();
     let session = indexed_session_for(&client, &server, index_dir.path());
+    koushi_sdk::register_search_index_key_for_testing(
+        index_dir.path(),
+        "synthetic-membership-bench-key",
+    );
 
     let setup_started = std::time::Instant::now();
     let setup_cpu = process_cpu_seconds();
@@ -3579,6 +3583,7 @@ async fn ordinary_crawler_membership_checks_avoid_full_readers() {
     let room_id = room_id!("!membership-crawler:example.invalid");
     let (_server, _client, session, index_dir, _sdk_dir, _cache_dir) =
         setup_persisted_room(room_id, 40, "crawlmemb").await;
+    koushi_sdk::register_search_index_key_for_testing(index_dir.path(), "synthetic-batch-key");
     let crawl = async |session: &Arc<MatrixClientSession>| {
         let mut checkpoint = HistoryCrawlCheckpoint::new(
             room_id.to_string(),
