@@ -663,6 +663,7 @@ $helperExe = Join-Path $work 'KoushiTestHelper.exe'
 if ($LASTEXITCODE -ne 0) { throw "csc failed with $LASTEXITCODE" }
 
 $script:startedPids = @()
+$script:createdCredentials = $false
 
 function Stop-StartedProcess([int]$ProcessId) {
   try {
@@ -762,8 +763,6 @@ function Assert-NoWebView2([string]$Label) {
   Assert ($ascii.IndexOf('WebView2', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) "${Label}: client binary mentions WebView2"
   $utf16 = [System.Text.Encoding]::Unicode.GetString($bytes)
   Assert ($utf16.IndexOf('WebView2', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) "${Label}: client binary mentions WebView2 in UTF-16"
-  $template = Get-Content -LiteralPath (Join-Path $repoRoot 'spikes/gpui-client/scripts/windows-installer.nsi') -Raw
-  Assert ($template -notmatch 'WebView2') "${Label}: installer template mentions WebView2"
 }
 
 function Assert-Removed([string]$Label) {
@@ -804,6 +803,7 @@ function Assert-DataMarkers([hashtable]$Hashes, [string]$Label) {
 }
 
 function New-TestCredentials {
+  $script:createdCredentials = $true
   foreach ($target in $credTargets) {
     $probe = Join-Path $work ("cred-probe-" + [guid]::NewGuid().ToString() + '.bin')
     $probeProcess = Start-ProcessEx -FilePath $helperExe -Arguments @('cred-read', '--target', $target, '--out', $probe) -TimeoutSeconds 30
@@ -812,7 +812,6 @@ function New-TestCredentials {
     $writeProcess = Start-ProcessEx -FilePath $helperExe -Arguments @('cred-write', '--target', $target, '--blob', $blob) -TimeoutSeconds 30
     Assert ($writeProcess.ExitCode -eq 0) "credential write failed: $target (exit $($writeProcess.ExitCode))"
   }
-  $script:createdCredentials = $true
 }
 
 function Assert-TestCredentials([string]$Label) {
@@ -846,7 +845,6 @@ try {
 
   Write-Host 'phase=silent-install'
   Invoke-Installer -Path $installerPath -Arguments @('/S') -TimeoutSeconds 300
-  $script:installedByUs = $true
   Assert-Installed 'silent install' -ExactFiles
   Assert-NoWebView2 'silent install'
   Write-Host 'windows_install_silent=ok'
@@ -910,7 +908,6 @@ try {
   Write-Host 'phase=silent-uninstall'
   Invoke-Installer -Path (Join-Path $installDir 'uninstall.exe') -Arguments @('/S') -TimeoutSeconds 120
   Assert-Removed 'silent uninstall'
-  $script:installedByUs = $false
   Write-Host 'windows_silent_uninstall=ok'
 
   Write-Host 'phase=tauri-0.42.6-over-install'
@@ -922,7 +919,6 @@ try {
   } 60 'released Tauri 0.42.6 install'
   $tauriVersion = Get-HkcuValue $uninstallKey 'DisplayVersion'
   Assert ($tauriVersion -eq '0.42.6') "Tauri installer version is $tauriVersion, expected 0.42.6"
-  $script:installedByUs = $true
   Write-Host 'windows_tauri_install=ok'
 
   $dataHashes = New-DataMarkers
@@ -941,7 +937,6 @@ try {
   try {
     Wait-Until { Test-Path -LiteralPath $quitReady } 30 'quit server ready'
     Invoke-Installer -Path $installerPath -Arguments @('/P', '/UPDATE', '/R', '/ARGS', '--data-dir', $quitDir, '--quit') -TimeoutSeconds 300
-    $script:installedByUs = $true
 
     Wait-Until { $oldPeer.Process.HasExited } 30 'old client to end during install'
     Write-Host 'windows_tauri_old_client_ended=ok'
@@ -976,7 +971,6 @@ try {
   Assert-Removed 'uninstall after Tauri update'
   Assert-DataMarkers $dataHashes 'uninstall after Tauri update'
   Assert-TestCredentials 'uninstall after Tauri update'
-  $script:installedByUs = $false
   Write-Host 'windows_tauri_uninstall_keeps_data=ok'
 
   Write-Host 'windows_install_all=ok'

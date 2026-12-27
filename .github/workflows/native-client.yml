@@ -156,29 +156,55 @@ jobs:
         id: native
         run: |
           node scripts/check-sdk-submodule.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/native-release.mjs version --github-output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Native installer and release rules tests
-        run: node --test scripts/windows-installer.test.mjs scripts/native-release.test.mjs
+        run: |
+          node --test scripts/windows-installer.test.mjs scripts/native-release.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Ensure NSIS 3.13.0 is available
         run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
-            $nsisDir = Join-Path ${env:ProgramFiles(x86)} "NSIS"
-            if (-not (Test-Path -LiteralPath (Join-Path $nsisDir "makensis.exe"))) {
-              choco install nsis.install --version 3.13.0 -y --no-progress
-              if ($LASTEXITCODE -ne 0) {
-                throw "choco install nsis.install failed with exit code $LASTEXITCODE"
-              }
+          function Get-NSISVersion([string]$Path) {
+            $text = (& $Path -VERSION 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "makensis -VERSION failed for $Path" }
+            return $text
+          }
+          $isPinned = { param($text) $text -match '(?<![0-9.])3\.13(?:\.0)?(?![0-9.])' }
+          $nsisDir = Join-Path ${env:ProgramFiles(x86)} "NSIS"
+          $makensis = $null
+          $existing = Get-Command makensis -ErrorAction SilentlyContinue
+          if ($existing) {
+            $text = Get-NSISVersion $existing.Path
+            if (& $isPinned $text) { $makensis = $existing.Path }
+          }
+          $pinnedExe = Join-Path $nsisDir "makensis.exe"
+          if (-not $makensis -and (Test-Path -LiteralPath $pinnedExe)) {
+            $text = Get-NSISVersion $pinnedExe
+            if (& $isPinned $text) { $makensis = $pinnedExe }
+          }
+          if (-not $makensis) {
+            choco install nsis.install --version 3.13.0 -y --no-progress --force
+            if ($LASTEXITCODE -ne 0) {
+              throw "choco install nsis.install failed with exit code $LASTEXITCODE"
             }
-            if (-not (Test-Path -LiteralPath (Join-Path $nsisDir "makensis.exe"))) {
+            if (-not (Test-Path -LiteralPath $pinnedExe)) {
               throw "NSIS installed without makensis.exe at $nsisDir"
             }
-            Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
-            $env:PATH = "$nsisDir;$env:PATH"
+            $text = Get-NSISVersion $pinnedExe
+            if (-not (& $isPinned $text)) {
+              throw "NSIS 3.13.0 required, got: $text"
+            }
+            $makensis = $pinnedExe
           }
-          makensis -VERSION
-          if ($LASTEXITCODE -ne 0) {
-            throw "makensis -VERSION failed with exit code $LASTEXITCODE"
+          $makensisDir = Split-Path -Parent $makensis
+          if (-not (($env:PATH -split ';') -contains $makensisDir)) {
+            Add-Content -Path $env:GITHUB_PATH -Value $makensisDir
+            $env:PATH = "$makensisDir;$env:PATH"
           }
+          $text = Get-NSISVersion $makensis
+          Write-Host "makensis: $text ($makensis)"
+          if (-not (& $isPinned $text)) { throw "NSIS 3.13.0 required, got: $text" }
       - name: Build the official client
         working-directory: spikes/gpui-client
         run: cargo build --release --locked -p koushi-gpui-client --features official
@@ -206,16 +232,16 @@ jobs:
           RUST_TEST_THREADS: "4"
         run: |
           cargo test --locked -p koushi-gpui-client --lib predecessor::windows::tests:: -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p koushi-gpui-client --bin koushi-gpui-client tests:: -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows installer, update over Tauri 0.42.6, and hand-over checks
-        env:
-          CARGO_BUILD_JOBS: "8"
-          RUST_TEST_THREADS: "4"
         run: |
           pwsh -NoProfile -File spikes/gpui-client/scripts/test-windows-install.ps1 `
             -Installer release-assets/Koushi-windows-x64-unsigned.exe `
             -TauriInstaller "$env:KOUSHI_TAURI_INSTALLER" `
             -Version "${{ steps.native.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload Windows install logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
