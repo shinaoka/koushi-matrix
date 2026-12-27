@@ -99,8 +99,11 @@ Function .onInit
     StrCpy $RestartApp "1"
   no_restart:
 
-  ; The Tauri updater's default mode is passive (/P), which here installs
-  ; without prompts and shows no wizard pages, as /S does.
+  ; An update never asks questions. The Tauri updater's default mode is
+  ; passive (/P); both /S and /P install without wizard pages here.
+  StrCmp $IsUpdate "1" 0 check_silent
+    SetSilent silent
+  check_silent:
   ${StrStr} $R0 $CMDLINE "/S"
   StrCmp $R0 "" check_passive
     SetSilent silent

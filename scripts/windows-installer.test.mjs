@@ -20,7 +20,7 @@ test("the native Windows installer registers the Tauri client's URL schemes per 
   assert.deepEqual(schemes, ["com.github.shinaoka.koushi-matrix", "koushi-desktop"]);
   assert.match(template, /RequestExecutionLevel user/);
   assert.match(template, /InstallDir "\$LOCALAPPDATA\\Koushi"/);
-  assert.match(template, /installMode: "currentUser"|currentUser/);
+  assert.match(template, /currentUser/);
   for (const scheme of schemes) {
     assert.ok(
       template.includes(`!define SCHEME_${scheme === "koushi-desktop" ? "DESKTOP" : "MATRIX"} "${scheme}"`),
