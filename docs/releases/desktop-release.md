@@ -427,9 +427,12 @@ host's desktop libraries. Neither the release nor the updater feed changes.
 The oldest supported distribution is **Ubuntu 22.04 LTS (glibc 2.35)**, the
 image the Linux release and rehearsal build on and the same baseline as the
 Tauri client. The Rust 1.100.0 toolchain itself only needs glibc 2.17, so the
-release image, not the compiler, sets the floor. Every shipped ELF is checked
-against glibc 2.35 by `test-linux-packages.sh`; an RPM distribution therefore
-needs glibc 2.35 or newer (RHEL 9, with glibc 2.34, is too old). The packages
+release image, not the compiler, sets the floor. The rehearsal's
+`test-linux-packages.sh` checks every shipped ELF against glibc 2.35; the
+release workflow builds on Ubuntu 22.04 but does not run that script, checking
+package metadata, contents, checksums and the binaries with `verify-linux.sh`.
+An RPM distribution therefore needs glibc 2.35 or newer (RHEL 9, with glibc
+2.34, is too old). The packages
 keep the Tauri client's package names, desktop entry, icon and scheme names,
 and put `koushi-desktop`, `koushi-mcp` and `koushi` in `/usr/bin`; none
 depends on WebKitGTK or GTK.

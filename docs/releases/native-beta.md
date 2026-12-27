@@ -8,10 +8,14 @@ macOS 12 or later. Its window is drawn natively instead of in a web view.
 - To go back, install the
   [latest stable release](https://github.com/shinaoka/koushi-matrix/releases/latest)
   over it, and turn off "include pre-releases" there. On Linux, install the
-  older package: `sudo rpm -U --oldpackage <older.rpm>`,
-  `sudo dpkg -i <older.deb>`, or `sudo pacman -U <older.pkg.tar.zst>`; the
-  AppImage is a single file, so replace it with the older one.
-- There is no beta for Windows yet. Stay on the stable release.
+  older package with its dependencies: `sudo apt install --allow-downgrades
+  ./<older>.deb` or `sudo dnf downgrade ./<older>.rpm`. The 0.42.6 release
+  ships only the pacman archive, `PKGBUILD` and `SRCINFO`, not a built
+  package; build the older package with `makepkg` from that release, then
+  install it with `sudo pacman -U <older.pkg.tar.zst>`. The AppImage is a
+  single file, so replace it with the older one.
+- There is no beta for Windows yet, and a Mac-only release carries no Linux
+  beta either. Stay on the stable release.
 
 The release workflow builds macOS arm64 (signed and notarized), and can also
 build Linux x64 (AppImage, deb, RPM and pacman) and Windows x64 (official client and
