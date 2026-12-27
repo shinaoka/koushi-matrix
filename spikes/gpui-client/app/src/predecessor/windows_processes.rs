@@ -194,7 +194,14 @@ fn owner(window: HWND) -> Option<u32> {
 pub struct Client {
     pub number: u32,
     /// So that the number stays its own.
-    _held: Owned,
+    held: Owned,
+}
+
+impl Client {
+    /// Whether its program has this file name.
+    pub fn runs(&self, name: &str) -> bool {
+        program(self.held.0).is_some_and(|program| is_one_of(&program, &[name]))
+    }
 }
 
 /// The process behind the window, when it is a Koushi of this user.
@@ -202,10 +209,7 @@ pub fn behind(window: HWND) -> Option<Client> {
     let number = owner(window)?;
     let held = trusted(number, &koushi())?;
     // Asked again while the process is held: its number was not another one's.
-    (owner(window) == Some(number)).then_some(Client {
-        number,
-        _held: held,
-    })
+    (owner(window) == Some(number)).then_some(Client { number, held })
 }
 
 /// Whether this user runs another process of one of these programs, in any

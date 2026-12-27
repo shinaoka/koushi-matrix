@@ -378,26 +378,45 @@ mod platform {
     /// Brings this start's arguments to the client that has the name. It runs
     /// and has them only if it answers in time and without an error. The error
     /// itself is not passed on.
+    ///
+    /// The Tauri client answers in any case, but takes an address only when it
+    /// is all that a start was given (`handle_cli_arguments` of
+    /// `tauri-plugin-deep-link` 2.4). So each address goes alone, whatever else
+    /// was there, which this client ignores next to one as well (`parse_args`).
     pub(super) fn bring(session: zbus::Result<Connection>, arguments: Vec<String>) -> Claim {
-        let returns = !browser_returns(arguments.iter().cloned()).is_empty();
+        let returns = browser_returns(arguments.iter().skip(1).cloned());
+        let failure = if returns.is_empty() {
+            Claim::Unknown
+        } else {
+            Claim::Undelivered
+        };
+        let calls = if returns.is_empty() {
+            vec![arguments]
+        } else {
+            let program = arguments.into_iter().next().unwrap_or_default();
+            returns
+                .into_iter()
+                .map(|url| vec![program.clone(), url])
+                .collect()
+        };
         let folder = std::env::current_dir()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
         let answered = session.and_then(|connection| {
-            connection.call_method(
-                Some(NAME),
-                PATH,
-                Some(INTERFACE),
-                "ExecuteCallback",
-                &(arguments, folder),
-            )
+            calls.into_iter().try_for_each(|arguments| {
+                connection
+                    .call_method(
+                        Some(NAME),
+                        PATH,
+                        Some(INTERFACE),
+                        "ExecuteCallback",
+                        &(arguments, folder.as_str()),
+                    )
+                    .map(drop)
+            })
         });
-        match answered {
-            Ok(_) => Claim::Running,
-            Err(_) if returns => Claim::Undelivered,
-            Err(_) => Claim::Unknown,
-        }
+        answered.map_or(failure, |()| Claim::Running)
     }
 }
 

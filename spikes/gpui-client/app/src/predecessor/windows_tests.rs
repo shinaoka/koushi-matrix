@@ -292,6 +292,7 @@ fn another_process() {
     match role.as_str() {
         "tauri" => tauri_client(&name, &quit),
         "native" => native_client(&name, &quit),
+        "native without pipe" => native_client_without_pipe(&name, &quit),
         "closing" => closing_client(&name, &quit),
         "foreign pipe" => foreign_pipe(&name),
         "foreign window" => foreign_window(&name, &quit, false),
@@ -334,6 +335,20 @@ fn tauri_client(name: &str, quit: &AtomicBool) {
 fn native_client(name: &str, quit: &AtomicBool) {
     let (asks, mut asked) = unbounded();
     let claim = claim_as(name, PATIENCE, answers::own(), asks, nowhere());
+    stay(claim, &mut asked, quit)
+}
+
+/// One that could not make its pipe, whose name nobody has after that.
+fn native_client_without_pipe(name: &str, quit: &AtomicBool) {
+    let (asks, mut asked) = unbounded();
+    let taken = Listener::new(&Names::of(name), std::process::id()).unwrap();
+    let claim = claim_as(name, PATIENCE, Vec::new(), asks, nowhere());
+    drop(taken);
+    assert!(Caller::new(&Names::of(name), std::process::id(), SHORT).is_none());
+    stay(claim, &mut asked, quit)
+}
+
+fn stay(claim: Claim, asked: &mut UnboundedReceiver<Ask>, quit: &AtomicBool) {
     say(&format!("{claim:?}"));
     while claim == Claim::Ours && !quit.load(Ordering::Acquire) {
         if let Ok(ask) = asked.try_recv() {
@@ -601,8 +616,30 @@ fn a_native_client_in_another_folder_is_shown_and_the_address_called_undelivered
     first.quit_silently();
 }
 
+/// That there is no pipe does not make it the Tauri client, nor does the file
+/// name, which an official build of either has.
+#[test]
+fn a_native_client_without_a_pipe_is_shown_and_the_address_called_undelivered() {
+    let koushi = Program::tauri("koushi-no-pipe");
+    let copy = Program::tauri("koushi-no-pipe-elsewhere");
+    let name = name("no-pipe");
+    let first = koushi.start("native without pipe", &name);
+    assert_eq!(first.says().as_deref(), Some("Ours"));
+    // This very program is asked twice, as it might have been closing.
+    for (program, asked) in [(&copy, 1), (&koushi, 2)] {
+        let mut second = program.start("native", &name);
+        assert_eq!(second.says().as_deref(), Some("Undelivered"));
+        assert_eq!(second.ended(), 0);
+        for _ in 0..asked {
+            assert_eq!(first.says().as_deref(), Some("asked Show"));
+        }
+    }
+    first.quit_silently();
+}
+
 /// Finding 1 of the fourth review of #2760: the window of a program that looks
 /// like Koushi is asked to show itself, and is not told the browser's answer.
+/// Nor does the second start leave as if it had been.
 #[test]
 fn a_client_without_a_pipe_of_its_own_is_only_asked_to_show_itself() {
     let koushi = Program::named("koushi-asks");
@@ -611,7 +648,7 @@ fn a_client_without_a_pipe_of_its_own_is_only_asked_to_show_itself() {
     let other = namesake.start("foreign mark", &name);
     assert_eq!(other.says().as_deref(), Some("running"));
     let mut second = koushi.start("native", &name);
-    assert_eq!(second.says().as_deref(), Some("Running"));
+    assert_eq!(second.says().as_deref(), Some("Undelivered"));
     assert_eq!(second.ended(), 0);
     assert_eq!(other.says().as_deref(), Some("heard 0 answers"));
     other.quit_silently();

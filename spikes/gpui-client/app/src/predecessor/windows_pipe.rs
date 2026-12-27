@@ -13,8 +13,8 @@
 
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-        GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE,
+        INVALID_HANDLE_VALUE,
     },
     Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -282,15 +282,6 @@ impl Caller {
         write(&self.0, &answers::pack(answers), patience)
             && read(&self.0, &mut [0], patience) == Some(&[1])
     }
-}
-
-/// Whether there is a pipe of the client with this number, whoever made it. It
-/// is not called, so its owner does not notice. When that cannot be told, there
-/// may be one.
-pub fn is_there(names: &Names, process: u32) -> bool {
-    let name = names.pipe(process);
-    // SAFETY: the name ends with a zero. The error is read at once.
-    unsafe { WaitNamedPipeW(name.as_ptr(), 1) != 0 || GetLastError() != ERROR_FILE_NOT_FOUND }
 }
 
 /// Gives the browser's answers to the client with this number. `false` when it

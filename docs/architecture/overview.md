@@ -631,8 +631,13 @@ A second start with an address leaves as if all went well only when the running
 client said that it has the address: through the pipe on Windows, by answering
 the call on the session bus without an error on Linux. That a window was shown
 is not enough. Otherwise the second start says that the address did not arrive
-and ends with an error, also when another program has the name of the pipe. The
-one exception is the Tauri client on Windows, which is shown and nothing more.
+and ends with an error, also when another program has the name of the pipe or
+the running client has no pipe. The one exception is the Tauri client on
+Windows, which is shown and nothing more. It is known by the window that its
+plugin makes, whose style no native client's window has; a client that is not
+known to be that one counts as a native one. On Linux the Tauri client answers
+the call also when it ignores an address, which it does when a start was given
+anything else with it, so each address is brought in a call of its own.
 
 Both clients are updated from the same feeds with the same key, so either can be
 followed by the other. The update lifecycle and the channel policy are

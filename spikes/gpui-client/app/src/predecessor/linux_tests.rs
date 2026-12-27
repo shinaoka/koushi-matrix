@@ -60,6 +60,57 @@ fn a_second_start_leaves_only_when_the_first_took_the_address() {
     assert_eq!(bring(session(), start()), Claim::Unknown);
 }
 
+/// Takes an address as the Tauri client does, and answers in any case:
+/// `handle_cli_arguments` of `tauri-plugin-deep-link` 2.4.9.
+struct Tauri(std::sync::mpsc::Sender<Option<String>>);
+
+#[zbus::interface(name = "org.SingleInstance.DBus")]
+impl Tauri {
+    fn execute_callback(&self, arguments: Vec<String>, _folder: String) {
+        let mut arguments = arguments.into_iter();
+        arguments.next();
+        let url = arguments.next();
+        let alone = arguments.next().is_none();
+        let _ = self.0.send(url.filter(|_| alone));
+    }
+}
+
+/// `parse_args` takes an address among other arguments, the Tauri client does
+/// not.
+#[test]
+fn the_tauri_client_gets_each_address_alone() {
+    if !on_a_private_bus("the_tauri_client_gets_each_address_alone") {
+        return;
+    }
+    let (took, taken) = std::sync::mpsc::channel();
+    let _tauri = connection::Builder::session()
+        .and_then(|builder| builder.name(NAME))
+        .and_then(|builder| builder.serve_at("/chat/koushi/desktop/SingleInstance", Tauri(took)))
+        .and_then(connection::Builder::build)
+        .unwrap();
+    let another = format!("{REDIRECT_URI}?code=another&state=another");
+    let start = |arguments: &[&str]| {
+        let program = ["koushi-desktop"].iter().chain(arguments);
+        let arguments = program.map(|&argument| argument.to_owned()).collect();
+        assert_eq!(bring(session(), arguments), Claim::Running);
+        taken.try_iter().collect::<Vec<_>>()
+    };
+    let url = answer_url();
+    let one = [Some(url.clone())];
+    assert!(start(&[&url]) == one);
+    assert!(start(&[&url, "--extra"]) == one);
+    assert!(start(&["--data-dir", "folder", &url]) == one);
+    assert!(start(&[&url, &another]) == [Some(url.clone()), Some(another.clone())]);
+    // Without an address it hears of the start all the same, and is shown.
+    assert!(start(&[]) == [None]);
+    assert!(start(&["--extra", "--more"]) == [None]);
+
+    // The test harness was started with more than the address, too.
+    let (asks, _asked) = unbounded();
+    assert_eq!(claim(asks), Claim::Running);
+    assert!(taken.try_iter().collect::<Vec<_>>() == one);
+}
+
 /// Whoever has the name does not know the call, or never answers it.
 #[test]
 fn a_callback_that_fails_is_not_called_handed_over() {

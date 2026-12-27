@@ -41,9 +41,10 @@ use windows_sys::Win32::{
     },
     UI::WindowsAndMessaging::{
         ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-        DispatchMessageW, FindWindowExW, GetDesktopWindow, GetMessageW, MSG, MSGFLT_ALLOW,
-        PM_NOREMOVE, PeekMessageW, RegisterClassExW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-        WM_CLOSE, WM_COPYDATA, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        DispatchMessageW, FindWindowExW, GWL_EXSTYLE, GetDesktopWindow, GetMessageW,
+        GetWindowLongW, MSG, MSGFLT_ALLOW, PM_NOREMOVE, PeekMessageW, RegisterClassExW,
+        SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE, WM_COPYDATA, WNDCLASSEXW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     },
 };
 
@@ -61,6 +62,9 @@ const ARGUMENTS: usize = 1542;
 /// What the plugin takes for a start without arguments:
 /// `folder|program|argument|...`, ended by a zero.
 const SHOW: &[u8] = b"|koushi\0";
+/// What the plugin's window has and this client's never had. `place` must not
+/// make one with these.
+const PLUGIN_STYLE: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT;
 /// For another client that is starting or ending.
 const PATIENCE: Duration = Duration::from_secs(5);
 const PAUSE: Duration = Duration::from_millis(50);
@@ -90,27 +94,25 @@ pub fn hand_over() -> Handed {
 
 /// Has the client behind the window show itself, and gives it the browser's
 /// answers if it is this very program. That it shows itself does not say that it
-/// has them: only its word through the pipe does.
+/// has them: only its word through the pipe does. The Tauri client, which cannot
+/// give it, is only shown; a client that is not known to be that one, for
+/// whatever reason, is one that did not get them.
 fn hand(names: &Names, window: HWND, answers: &[String], patience: Duration) -> Handed {
     let begin = Instant::now();
     let Some(client) = processes::behind(window) else {
         return Handed::Nobody;
     };
+    // Before it is told anything, as its window may be gone after that.
+    let tauri = is_tauri(window, &client);
     if !tell(window, patience) {
         return Handed::Nobody;
     }
-    if answers.is_empty() {
+    if answers.is_empty() || tauri {
         return Handed::Over;
     }
     if processes::same_program(client.number).is_none() {
-        // Not told them in any case. The file's name does not tell the Tauri
-        // client from a native one in another folder, but only a native one has
-        // a pipe, and has it before its window takes anything.
-        return if pipe::is_there(names, client.number) {
-            Handed::Undelivered
-        } else {
-            Handed::Over
-        };
+        // A native one in another folder, most likely. Not told them.
+        return Handed::Undelivered;
     }
     let left = || patience.saturating_sub(begin.elapsed());
     if pipe::deliver(names, client.number, answers, left()) {
@@ -121,6 +123,15 @@ fn hand(names: &Names, window: HWND, answers: &[String], patience: Duration) -> 
         // It has begun to close since it was asked first.
         Handed::Nobody
     }
+}
+
+/// Whether the window is one that the Tauri client's plugin made. Neither the
+/// file's name, which a native client has, too, nor a pipe that is not there,
+/// which a native client may have failed to make, says so.
+fn is_tauri(window: HWND, client: &processes::Client) -> bool {
+    // SAFETY: no pointers. A window that is gone has no style.
+    let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) }.cast_unsigned();
+    client.runs(processes::TAURI) && style & PLUGIN_STYLE == PLUGIN_STYLE
 }
 
 pub(super) struct Names {
