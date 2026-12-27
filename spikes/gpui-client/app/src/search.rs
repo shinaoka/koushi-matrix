@@ -44,11 +44,11 @@ enum Hit {
 }
 
 fn matching_rooms<'a>(
-    rooms: impl IntoIterator<Item = &'a RoomSummary>,
+    rooms: impl Iterator<Item = &'a RoomSummary> + 'a,
     query: &str,
 ) -> impl Iterator<Item = &'a RoomSummary> + 'a {
     let needle = normalize_cjk_search_text(query);
-    rooms.into_iter().filter(move |room| {
+    rooms.filter(move |room| {
         needle.is_empty() || normalize_cjk_search_text(&room.display_label).contains(&needle)
     })
 }
@@ -220,7 +220,7 @@ impl SearchDialog {
     fn hits(&self, cx: &App) -> Vec<Hit> {
         let state = self.store.read(cx).state();
         let query = self.query(cx);
-        let rooms = matching_rooms(&state.rooms, &query)
+        let rooms = matching_rooms(state.rooms.iter(), &query)
             .take(QUICK_SWITCH_ROWS)
             .map(|room| Hit::Room(room.room_id.clone()));
         let messages = match &state.search {
@@ -724,7 +724,7 @@ mod tests {
             room("!half:example.invalid", "ABC研究室"),
         ];
         let ids = |query: &str| -> Vec<&str> {
-            matching_rooms(&rooms, query)
+            matching_rooms(rooms.iter(), query)
                 .map(|room| room.room_id.as_str())
                 .collect()
         };

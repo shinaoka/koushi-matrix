@@ -254,7 +254,8 @@ mod navigation {
             room_summary(ROOM_A1, "Room A1", &[SPACE_A]),
             room_summary(ROOM_A2, "Room A2", &[SPACE_A]),
             room_summary(ROOM_B1, "Room B1", &[SPACE_B]),
-        ];
+        ]
+        .into();
         state.navigation.active_space_id = space.map(str::to_owned);
         state.navigation.active_room_id = room.map(str::to_owned);
         state.saved_messages.load = SavedMessagesLoadState::Loaded;
