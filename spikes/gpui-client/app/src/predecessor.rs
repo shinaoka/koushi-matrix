@@ -26,6 +26,45 @@ pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
     platform::claim(asks)
 }
 
+/// Gives what this process was started with to the one that holds the mark, as
+/// a second Tauri client does. `false` when nobody took it, and on systems
+/// where the browser does not return through a second start's arguments, or
+/// where these are not passed on yet (Linux).
+pub fn hand_over() -> bool {
+    #[cfg(windows)]
+    return platform::hand_over();
+    #[cfg(not(windows))]
+    false
+}
+
+/// What a second start says on Windows: `folder|program|argument|...`, ended
+/// by a zero.
+#[cfg(any(windows, test))]
+mod message {
+    pub fn write(folder: &str, arguments: impl Iterator<Item = String>) -> Vec<u8> {
+        let mut said = folder.to_owned();
+        for argument in arguments {
+            said.push('|');
+            said.push_str(&argument);
+        }
+        said.push('\0');
+        said.into_bytes()
+    }
+
+    /// The addresses among the arguments that the browser returned to. An
+    /// argument with a `|` in it cannot be told from two; the browser's
+    /// answers have none.
+    pub fn returns(said: &[u8]) -> Vec<String> {
+        let said = said.split(|byte| *byte == 0).next().unwrap_or_default();
+        String::from_utf8_lossy(said)
+            .split('|')
+            .skip(2)
+            .filter(|argument| koushi_gpui_bridge::sign_in::is_browser_return(argument))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
 /// Outcome of probing the macOS shared socket before trying to place our own.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug, PartialEq, Eq)]
@@ -262,12 +301,14 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+#[path = "predecessor/windows.rs"]
+mod platform;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod platform {
     use super::*;
 
-    // The Tauri client starts anyway when it finds the mark but no window that
-    // answers for it, so a mutex alone would not keep it out.
     #[cfg(feature = "official")]
     compile_error!("an official build must keep the Tauri client out on this system first");
 
@@ -355,6 +396,51 @@ mod probe_tests {
             interpret_socket_probe(Err(ErrorKind::Other), || unreachable!(), || unreachable!()),
             SocketProbe::Done(Claim::Unknown)
         );
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use koushi_gpui_bridge::sign_in::REDIRECT_URI;
+
+    use super::message::{returns, write};
+
+    #[test]
+    fn a_second_start_passes_on_the_browsers_answer_and_nothing_else() {
+        let answer = format!("{REDIRECT_URI}?code=synthetic&state=synthetic");
+        let start = |arguments: &[&str]| {
+            let arguments = arguments.iter().map(|argument| argument.to_string());
+            returns(&write("C:\\synthetic", arguments))
+        };
+        assert_eq!(start(&["koushi.exe", &answer]), [answer.as_str()]);
+        assert!(start(&["koushi.exe"]).is_empty());
+        assert!(start(&["koushi.exe", "--data-dir", "D:\\synthetic"]).is_empty());
+        assert!(start(&["koushi.exe", "https://example.invalid/"]).is_empty());
+        // The program's own name is not an argument.
+        assert!(start(&[&answer]).is_empty());
+        // As `tauri-plugin-single-instance` 2.4.2 writes it.
+        let plugin = format!("C:\\synthetic|koushi-desktop.exe|{answer}\0");
+        let arguments = ["koushi-desktop.exe".to_owned(), answer.clone()];
+        let ours = write("C:\\synthetic", arguments.into_iter());
+        assert_eq!(ours, plugin.as_bytes());
+        assert_eq!(returns(plugin.as_bytes()), [answer.as_str()]);
+    }
+
+    #[test]
+    fn a_message_of_any_other_shape_says_nothing() {
+        for said in [
+            &b""[..],
+            b"\0",
+            b"|",
+            b"||\0",
+            b"\xff\xfe|\xff|\xff",
+            b"no end",
+        ] {
+            assert!(returns(said).is_empty());
+        }
+        // Nothing after the end is read.
+        let after = format!("folder|program\0|{REDIRECT_URI}?state=synthetic");
+        assert!(returns(after.as_bytes()).is_empty());
     }
 }
 

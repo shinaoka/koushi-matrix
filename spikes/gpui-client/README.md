@@ -27,8 +27,7 @@ There are three builds:
   `koushi-desktop`, so nobody signs in again. The two never run at once:
   whichever starts second shows the first and leaves (`predecessor.rs`).
   `scripts/release-macos.sh` packages it, and
-  [the runbook](../../docs/releases/desktop-release.md) says how it is released. It does
-  not build for Windows yet, where that is missing.
+  [the runbook](../../docs/releases/desktop-release.md) says how it is released.
 
 ## Try it
 

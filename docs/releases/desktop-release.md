@@ -398,11 +398,10 @@ The workflow input `windows` is `false` unless you set it. The job is gated by
 `release-windows`, builds the official client and the assistant programs
 (`koushi-mcp.exe` and `koushi.exe`), and uploads them as unsigned executables
 with SHA-256 files. It does not yet build an installer and adds no
-`windows-x86_64` entry to `latest-beta.json`. The official Windows build is
-still refused by `predecessor.rs` until the Tauri client exclusion lands
-(#2660 item 3), so do not switch `windows` on until the Tauri client exclusion,
-the installer and the update takeover are in. A failed Windows build stops the
-whole publication, as a failed Linux build does.
+`windows-x86_64` entry to `latest-beta.json`. The client keeps the Tauri client
+out, but do not switch `windows` on until the installer and the update takeover
+are in as well (#2660 item 3). A failed Windows build stops the whole
+publication, as a failed Linux build does.
 
 Do not add a Windows entry to `latest-beta.json` before all of that is done and
 tested: once the entry is in the feed, every Windows installation that includes

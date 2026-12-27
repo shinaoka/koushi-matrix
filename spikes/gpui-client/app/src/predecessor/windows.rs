@@ -1,0 +1,364 @@
+//! The mark on Windows, as `tauri-plugin-single-instance` 2.4 makes it: a
+//! mutex that exists, and a window that takes a second start's arguments.
+//!
+//! The plugin leaves only when it finds both. When it finds the mutex without
+//! the window it starts anyway, unmarked. So whenever this process has a handle
+//! to the mutex, its window is there: made before, and gone after. A process
+//! that made the mutex anew is then alone, because every Tauri client keeps its
+//! handle until it leaves, also one that started unmarked.
+//!
+//! Both names belong to one login session: a Tauri client that the same person
+//! runs in another session at the same time is not seen, as it does not see
+//! others of its own kind there.
+
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    ptr::{null, null_mut},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+use windows_sys::{
+    Win32::{
+        Foundation::{
+            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND,
+            LPARAM, LRESULT, LocalFree, SetLastError, WPARAM,
+        },
+        Security::{
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            SECURITY_ATTRIBUTES,
+        },
+        System::{
+            DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW,
+        },
+        UI::WindowsAndMessaging::{
+            ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+            DispatchMessageW, FindWindowW, GetMessageW, MSG, MSGFLT_ALLOW, RegisterClassExW,
+            SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE, WM_COPYDATA, WNDCLASSEXW,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        },
+    },
+    w,
+};
+
+use super::*;
+use crate::resident::Address;
+
+/// `identifier` in `apps/desktop/src-tauri/tauri.conf.json`.
+const IDENTIFIER: &str = "chat.koushi.desktop";
+/// `WMCOPYDATA_SINGLE_INSTANCE_DATA` of the plugin.
+const ARGUMENTS: usize = 1542;
+/// More than a command line can hold, in any encoding.
+const LONGEST: usize = 1 << 20;
+/// For another client that is starting or ending.
+const PATIENCE: Duration = Duration::from_secs(5);
+const PAUSE: Duration = Duration::from_millis(50);
+
+/// Who may use the mutex: its owner, administrators, the system, and whoever is
+/// logged in here. Without the last, a Tauri client could not open the mutex of
+/// a client that was started as administrator, and would start.
+const ACCESS: *const u16 =
+    w!("D:(A;;0x1F0001;;;OW)(A;;0x1F0001;;;BA)(A;;0x1F0001;;;SY)(A;;0x1F0001;;;IU)");
+
+pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
+    claim_as(IDENTIFIER, PATIENCE, own_message(), asks)
+}
+
+pub fn hand_over() -> bool {
+    find(&Names::of(IDENTIFIER)).is_some_and(|window| tell(window, &own_message(), PATIENCE))
+}
+
+/// What this process was started with.
+pub(super) fn own_message() -> Vec<u8> {
+    let folder = std::env::current_dir().unwrap_or_default();
+    let arguments = std::env::args_os().map(|argument| argument.to_string_lossy().into_owned());
+    message::write(&folder.to_string_lossy(), arguments)
+}
+
+pub(super) struct Names {
+    pub(super) mutex: Vec<u16>,
+    pub(super) class: Vec<u16>,
+    pub(super) window: Vec<u16>,
+}
+
+impl Names {
+    pub(super) fn of(identifier: &str) -> Self {
+        let wide = |end: &str| format!("{identifier}-{end}\0").encode_utf16().collect();
+        Self {
+            mutex: wide("sim"),
+            class: wide("sic"),
+            window: wide("siw"),
+        }
+    }
+}
+
+thread_local! {
+    /// Of the thread that made the window, which is where it is called.
+    static ASKS: RefCell<Option<UnboundedSender<Ask>>> = const { RefCell::new(None) };
+}
+
+/// The window belongs to a thread of its own, so that a second start is
+/// answered however busy the app is, and until the process ends.
+pub(super) fn claim_as(
+    identifier: &str,
+    patience: Duration,
+    said: Vec<u8>,
+    asks: UnboundedSender<Ask>,
+) -> Claim {
+    let names = Names::of(identifier);
+    let (tell, told) = mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("koushi-predecessor".into())
+        .spawn(move || {
+            ASKS.set(Some(asks));
+            let claim = take(&names, patience, &said);
+            let _ = tell.send(claim);
+            if claim == Claim::Ours {
+                answer_forever()
+            }
+        });
+    if thread.is_err() {
+        return Claim::Unknown;
+    }
+    told.recv().unwrap_or(Claim::Unknown)
+}
+
+fn take(names: &Names, patience: Duration, said: &[u8]) -> Claim {
+    if !register(names) {
+        return Claim::Unknown;
+    }
+    let start = Instant::now();
+    loop {
+        match find(names) {
+            Some(window) => {
+                let left = patience.saturating_sub(start.elapsed());
+                if tell(window, said, left) {
+                    return Claim::Running;
+                }
+                // It ended just now, does not answer, or may not be spoken to
+                // because it runs as administrator.
+            }
+            None if place(names) => return Claim::Ours,
+            // A client is between making the one and the other, or between
+            // removing them, or runs unmarked.
+            None => {}
+        }
+        if start.elapsed() >= patience {
+            return Claim::Unknown;
+        }
+        std::thread::sleep(PAUSE);
+    }
+}
+
+pub(super) fn register(names: &Names) -> bool {
+    let class = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        style: 0,
+        lpfnWndProc: Some(answer),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        // SAFETY: null names this program, which is never unloaded.
+        hInstance: unsafe { GetModuleHandleW(null()) },
+        hIcon: null_mut(),
+        hCursor: null_mut(),
+        hbrBackground: null_mut(),
+        lpszMenuName: null(),
+        lpszClassName: names.class.as_ptr(),
+        hIconSm: null_mut(),
+    };
+    // SAFETY: `class` is filled in, its name ends with a zero and is copied, and
+    // `answer` has the signature of a window procedure. The error is read at
+    // once. Classes are each process's own, so one that is there is this one.
+    unsafe { RegisterClassExW(&class) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS }
+}
+
+/// Makes the window and then the mutex. `false`, with neither left, when the
+/// mutex was there already or one of them cannot be made.
+pub(super) fn place(names: &Names) -> bool {
+    // Found by its name although it is never shown. One for messages only
+    // (`HWND_MESSAGE`) would not be.
+    // SAFETY: the class is registered by this process, both names end with a
+    // zero, and no other pointer is passed.
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            names.class.as_ptr(),
+            names.window.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        )
+    };
+    if window.is_null() {
+        return false;
+    }
+    // From a client with fewer rights than this one. When this fails, that one
+    // leaves all the same, but is not heard.
+    // SAFETY: `window` was made above, by this thread, and null asks for no
+    // report.
+    unsafe { ChangeWindowMessageFilterEx(window, WM_COPYDATA, MSGFLT_ALLOW, null_mut()) };
+    if make_mutex(names) {
+        return true;
+    }
+    // SAFETY: as above; the handle to the mutex is closed by now.
+    unsafe { DestroyWindow(window) };
+    false
+}
+
+/// `true` when it was not there before. It is then this process's until that
+/// ends, and its handle is never closed.
+fn make_mutex(names: &Names) -> bool {
+    let mut descriptor: *mut c_void = null_mut();
+    // SAFETY: `ACCESS` ends with a zero, `descriptor` receives a pointer that is
+    // freed below, and its length is not asked for.
+    let described = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            ACCESS,
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        )
+    };
+    if described == 0 {
+        return false;
+    }
+    let access = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    // SAFETY: `access` and its descriptor live until after the call, which
+    // copies them, and the name ends with a zero. The error is read at once.
+    let (mutex, error) = unsafe {
+        SetLastError(0);
+        let mutex = CreateMutexW(&access, 0, names.mutex.as_ptr());
+        (mutex, GetLastError())
+    };
+    // SAFETY: allocated by the conversion above and used no more.
+    unsafe { LocalFree(descriptor) };
+    if mutex.is_null() {
+        return false;
+    }
+    if error == ERROR_ALREADY_EXISTS {
+        // Kept open it would outlive its owner, and count as a mark.
+        // SAFETY: a handle of this function's own, used no more.
+        unsafe { CloseHandle(mutex) };
+        return false;
+    }
+    true
+}
+
+pub(super) fn find(names: &Names) -> Option<HWND> {
+    // SAFETY: both names end with a zero.
+    let window = unsafe { FindWindowW(names.class.as_ptr(), names.window.as_ptr()) };
+    (!window.is_null()).then_some(window)
+}
+
+/// Whether the window took the message, as this one's and the plugin's do.
+pub(super) fn tell(window: HWND, said: &[u8], patience: Duration) -> bool {
+    let Ok(length) = u32::try_from(said.len()) else {
+        return false;
+    };
+    let data = COPYDATASTRUCT {
+        dwData: ARGUMENTS,
+        cbData: length,
+        lpData: said.as_ptr().cast_mut().cast(),
+    };
+    let mut taken = 0;
+    // SAFETY: `data` and the bytes it points to live until the call returns, and
+    // the system copies them for the receiver, which may only read. A window
+    // that is gone makes the call fail.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            window,
+            WM_COPYDATA,
+            0,
+            &raw const data as LPARAM,
+            SMTO_ABORTIFHUNG,
+            u32::try_from(patience.as_millis())
+                .unwrap_or(u32::MAX)
+                .max(1),
+            &mut taken,
+        )
+    };
+    sent != 0 && taken == 1
+}
+
+/// Messages to the window are answered inside of `GetMessageW`.
+fn answer_forever() -> ! {
+    let mut message = MSG::default();
+    loop {
+        // SAFETY: `message` is written before it is read, and null means every
+        // window of this thread.
+        unsafe {
+            if GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                DispatchMessageW(&message);
+            }
+        }
+    }
+}
+
+/// The window's procedure.
+unsafe extern "system" fn answer(
+    window: HWND,
+    message: u32,
+    first: WPARAM,
+    second: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_COPYDATA => {
+            // SAFETY: with this message the system passes a structure and bytes
+            // that it copied for the receiver and keeps until this returns.
+            if let Some(returns) = unsafe { received(second as *const COPYDATASTRUCT) } {
+                ASKS.with_borrow(|asks| {
+                    let Some(asks) = asks else { return };
+                    for url in returns {
+                        let _ = asks.unbounded_send(Ask::Return(Address(url)));
+                    }
+                    let _ = asks.unbounded_send(Ask::Show);
+                });
+            }
+            1
+        }
+        // Whoever closes every window of this process must not take the mark
+        // from it while it runs.
+        WM_CLOSE => 0,
+        // SAFETY: the arguments are the system's own, passed on unchanged.
+        _ => unsafe { DefWindowProcW(window, message, first, second) },
+    }
+}
+
+/// The browser's answers in a second start's arguments. `None` for a message
+/// about something else.
+///
+/// # Safety
+///
+/// `data` is null or points to a structure whose `lpData` is null or points to
+/// `cbData` bytes, all of it readable and unchanged during the call.
+unsafe fn received(data: *const COPYDATASTRUCT) -> Option<Vec<String>> {
+    // SAFETY: promised by the caller.
+    let data = unsafe { data.as_ref() }?;
+    if data.dwData != ARGUMENTS {
+        return None;
+    }
+    let length = data.cbData as usize;
+    if data.lpData.is_null() || length > LONGEST {
+        return Some(Vec::new());
+    }
+    // SAFETY: not null, and as long as the caller promised.
+    let said = unsafe { std::slice::from_raw_parts(data.lpData.cast::<u8>(), length) };
+    Some(message::returns(said))
+}
+
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+mod tests;

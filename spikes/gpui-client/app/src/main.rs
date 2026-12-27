@@ -61,9 +61,11 @@ fn main() {
     }
     // Held until the process ends.
     let data = data_dir::claim(data_dir.clone()).unwrap_or_else(|refusal| {
-        // The window of the running one may have been put away.
+        // The window of the running one may have been put away, or it may wait
+        // for the browser, which started this one with the answer.
         if refusal == data_dir::Refusal::InUse
-            && data_dir::folder(data_dir).is_some_and(|folder| instance::call(&folder))
+            && ((OFFICIAL && predecessor::hand_over())
+                || data_dir::folder(data_dir).is_some_and(|folder| instance::call(&folder)))
         {
             std::process::exit(0)
         }

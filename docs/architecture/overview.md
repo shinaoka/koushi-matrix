@@ -577,18 +577,23 @@ release still needs the maintainer's explicit approval before it is published.
 | --- | --- | --- | --- |
 | macOS arm64 | shared socket | signed and notarized app and updater archive (always) | in-app, from `latest-beta.json` |
 | Linux x64 | session-bus name | AppImage and deb when `linux` is on | `unsupported`; install a new beta by hand |
-| Windows x64 | not yet: the official build is refused until the Tauri client is kept out | official client and assistant executables when `windows` is on; no installer or feed entry yet | `unsupported` |
+| Windows x64 | session mutex and window | official client and assistant executables when `windows` is on; no installer or feed entry yet | `unsupported` |
 
 The two clients must never run at once: two processes on one crypto store
 corrupt encryption sessions. Released Tauri versions know nothing of the native
 client, so the native client honors their single-instance mark (a socket on
-macOS, a session-bus name on Linux): it leaves when the mark is held, and holds
-the mark itself otherwise. When it cannot tell, it does not start. On macOS the
-socket is shared by everyone on the computer: while another person's Koushi
-holds it, the native client looks for a Tauri client of the same person instead,
-and cannot keep out one that starts later. Two native
-clients are kept apart by a lock in the data folder. A platform without this
-exclusion gets no official build.
+macOS, a session-bus name on Linux, a mutex and a window on Windows): it leaves
+when the mark is held, and holds the mark itself otherwise. When it cannot tell,
+it does not start. On macOS the socket is shared by everyone on the computer:
+while another person's Koushi holds it, the native client looks for a Tauri
+client of the same person instead, and cannot keep out one that starts later.
+On Windows a Tauri client that finds the mutex without the window starts anyway,
+so the native client makes the window first and keeps both until its process
+ends. A second start passes its arguments to the window, and the browser's
+answer among them goes to the tab that waits for it. The mark there belongs to
+one login session: a Tauri client of the same person in another session is not
+seen. Two native clients are kept apart by a lock in the data folder. A platform
+without this exclusion gets no official build.
 
 Both clients are updated from the same feeds with the same key, so either can be
 followed by the other. The update lifecycle and the channel policy are
