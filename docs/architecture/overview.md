@@ -577,18 +577,55 @@ release still needs the maintainer's explicit approval before it is published.
 | --- | --- | --- | --- |
 | macOS arm64 | shared socket | signed and notarized app and updater archive (always) | in-app, from `latest-beta.json` |
 | Linux x64 | session-bus name | AppImage, deb, RPM and pacman when `linux` is on | `unsupported`; install a new beta by hand |
-| Windows x64 | not yet: the official build is refused until the Tauri client is kept out | official client and assistant executables when `windows` is on; no installer or feed entry yet | `unsupported` |
+| Windows x64 | session mutex and window | official client and assistant executables when `windows` is on; no installer or feed entry yet | `unsupported` |
 
 The two clients must never run at once: two processes on one crypto store
 corrupt encryption sessions. Released Tauri versions know nothing of the native
 client, so the native client honors their single-instance mark (a socket on
-macOS, a session-bus name on Linux): it leaves when the mark is held, and holds
-the mark itself otherwise. When it cannot tell, it does not start. On macOS the
-socket is shared by everyone on the computer: while another person's Koushi
-holds it, the native client looks for a Tauri client of the same person instead,
-and cannot keep out one that starts later. Two native
-clients are kept apart by a lock in the data folder. A platform without this
-exclusion gets no official build.
+macOS, a session-bus name on Linux, a mutex and a window on Windows): it leaves
+when the mark is held, and holds the mark itself otherwise. When it cannot tell,
+it does not start. On macOS the socket is shared by everyone on the computer:
+while another person's Koushi holds it, the native client looks for a Tauri
+client of the same person instead, and cannot keep out one that starts later.
+On Windows a Tauri client that finds the mutex without the window starts anyway,
+so the native client makes the window first and keeps both until its process
+ends. The mark there belongs to one login session: when it starts, the native
+client also looks for a Tauri process of the same user in every session. While
+one runs it does not start, and gives the mark up before it says so. A Tauri
+client started later in another session is not kept out, nor is one seen there
+that runs as administrator. Two native clients are kept apart by a lock in the
+data folder. A platform without this exclusion gets no official build.
+
+On Windows a second start asks the window of the first to show itself, with the
+message (`WM_COPYDATA`) of the Tauri client. Windows does not say who sent a
+message, so to a native client it means "show" whoever sent it: what it carries
+is never read. Nor can the client behind a window be known for certain, so the
+native client sends nothing but that request. An address that the browser
+returned to takes another way, a named pipe that each native client keeps while
+it runs. Only this user may open it, and not from another computer. Before
+anything is read from it, the client asks the system which process is at the
+other end, and hangs up unless that one belongs to the same user and runs the
+very program file that the client runs: the paths that the system reports must
+be equal, also in upper and lower case. A second start looks at the pipe's owner
+in the same way before it says anything. The address then goes to the tab that
+waits for it, and is ignored when none does. The check keeps out other programs,
+not one of the same user that controls a Koushi process or starts Koushi with an
+address of its own, as the browser does; against that stands the `state` of the
+sign-in. The connection within this computer through which any second start can
+ask a client to show itself or to quit carries no address on Windows, in either
+direction, so the pipe is the only way.
+
+A client that is busy still takes the request and the address, and does both
+later, in order. One that is closing takes neither. The second start then waits
+up to five seconds for it to end and starts by itself, instead of leaving with
+an address that nobody has. No tab waits for that address in the new client, so
+it is ignored and the sign-in has to be started again.
+
+The Tauri client knows only the message, and its Windows builds are not signed,
+so neither side can be told from a program that looks like it. An address does
+not pass between the two clients in either direction, nor between native clients
+in different folders: the running client is shown, and the sign-in has to be
+started again from there.
 
 Both clients are updated from the same feeds with the same key, so either can be
 followed by the other. The update lifecycle and the channel policy are

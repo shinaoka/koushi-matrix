@@ -55,6 +55,8 @@ fn show_with(
 pub(super) fn show(name: &str, reason: &str) {
     const MB_OK: u32 = 0;
     const MB_ICONERROR: u32 = 0x10;
+    // This process has no other window to bring it to the front.
+    const MB_SETFOREGROUND: u32 = 0x1_0000;
     let title = wide(name);
     let body = wide(reason);
     // SAFETY: both buffers are NUL-terminated UTF-16 and outlive the call.
@@ -63,7 +65,7 @@ pub(super) fn show(name: &str, reason: &str) {
             std::ptr::null_mut(),
             body.as_ptr(),
             title.as_ptr(),
-            MB_OK | MB_ICONERROR,
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
         );
     }
 }

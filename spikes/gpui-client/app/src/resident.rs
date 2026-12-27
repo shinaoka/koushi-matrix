@@ -89,6 +89,17 @@ pub fn start(
             }
         }
     });
+    // A client that is closing must not take what it will not do any more. Now a
+    // second start is told so, waits for the end and then starts by itself.
+    #[cfg(windows)]
+    cx.on_app_quit({
+        let sender = sender.clone();
+        move |_| {
+            sender.close_channel();
+            async {}
+        }
+    })
+    .detach();
     cx.set_global(Resident {
         tabs,
         login,

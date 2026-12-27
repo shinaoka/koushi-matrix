@@ -1,6 +1,10 @@
 //! A second start of the app shows the window of the first, which may have
 //! been put away. The first listens on this computer only and leaves the port
 //! in its data folder, with a word that proves the caller could read it.
+//!
+//! A second start also brings the addresses that the browser returned to, except
+//! on Windows. There they take the named pipe of `predecessor` and no other way,
+//! so this one neither sends nor takes any.
 
 use std::{
     fs::{self, OpenOptions},
@@ -21,7 +25,7 @@ const PATIENCE: Duration = Duration::from_secs(1);
 const WORD: usize = 32;
 /// More than a browser return needs, and never a reason to read on.
 const LONGEST: usize = 64 * 1024;
-const MOST: usize = 16;
+const MOST: usize = if cfg!(windows) { 0 } else { 16 };
 /// A request with this count asks the running process to quit.
 const QUIT: u32 = u32::MAX;
 
@@ -162,9 +166,19 @@ fn acknowledge(mut stream: TcpStream) -> io::Result<()> {
     Ok(())
 }
 
+/// Tells the process that uses `folder` to show its window.
+pub fn show(folder: &Path) -> bool {
+    send(folder, &[])
+}
+
 /// Tells the process that uses `folder` to show its window and handle the
 /// browser returns, if any.
+#[cfg(not(windows))]
 pub fn call(folder: &Path, returns: &[String]) -> bool {
+    send(folder, returns)
+}
+
+fn send(folder: &Path, returns: &[String]) -> bool {
     let ask = || -> io::Result<()> {
         let mut stream = connect(folder)?;
         let count = u32::try_from(returns.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
@@ -199,7 +213,7 @@ mod tests {
     fn only_a_caller_that_read_the_folder_is_heard() {
         let folder = std::env::temp_dir().join(format!("koushi-instance-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
-        assert!(!call(&folder, &[]));
+        assert!(!show(&folder));
         let (asks, mut asked) = futures::channel::mpsc::unbounded();
         let listener = listen(&folder, asks).unwrap();
         #[cfg(unix)]
@@ -211,20 +225,22 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        assert!(call(&folder, &[]));
+        assert!(show(&folder));
         assert_eq!(asked.try_recv().ok(), Some(Ask::Show));
 
-        // The browser's answer reaches the running process, and only that.
+        // The browser's answer reaches the running process, and only that. On
+        // Windows it does not: there it has a way of its own.
         let answer = format!("{REDIRECT_URI}?code=synthetic&state=synthetic");
-        assert!(call(
-            &folder,
-            &[answer.clone(), "https://example.invalid/".to_owned()]
-        ));
-        assert_eq!(
-            asked.try_recv().ok(),
-            Some(Ask::Return(Address(answer.clone())))
-        );
-        assert_eq!(asked.try_recv().ok(), Some(Ask::Show));
+        let other = "https://example.invalid/".to_owned();
+        let taken = send(&folder, &[answer.clone(), other]);
+        assert_eq!(taken, cfg!(not(windows)));
+        if taken {
+            assert_eq!(
+                asked.try_recv().ok(),
+                Some(Ask::Return(Address(answer.clone())))
+            );
+            assert_eq!(asked.try_recv().ok(), Some(Ask::Show));
+        }
         assert!(!format!("{asked:?}").contains(&answer));
         assert!(asked.try_recv().is_err());
 
@@ -236,7 +252,7 @@ mod tests {
         let text = fs::read_to_string(folder.join(FILE)).unwrap();
         let (port, _) = text.split_once(' ').unwrap();
         fs::write(folder.join(FILE), format!("{port} {}", "0".repeat(WORD))).unwrap();
-        assert!(!call(&folder, &[answer]));
+        assert!(!send(&folder, &[answer]));
         assert!(asked.try_recv().is_err());
 
         drop(listener);
@@ -273,7 +289,7 @@ mod tests {
                 )
             ));
         });
-        assert!(!call(
+        assert!(!send(
             &folder,
             &[format!(
                 "{}?code=secret&state=secret",

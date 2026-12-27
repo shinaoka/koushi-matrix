@@ -216,7 +216,12 @@ impl Accounts {
             changes: Default::default(),
             watchers: Default::default(),
             tabs_changed: Default::default(),
-            tracker: Mutex::new(AttentionTracker::new(PLATFORM)),
+            tracker: Mutex::new({
+                let tracker = AttentionTracker::new(PLATFORM);
+                #[cfg(target_os = "linux")]
+                let tracker = tracker.with_sound_backend();
+                tracker
+            }),
             sound: Default::default(),
             focused: AtomicBool::new(false),
             focus_generation: AtomicU64::new(0),

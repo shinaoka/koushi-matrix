@@ -7,7 +7,10 @@ extern crate gpui_kit as gpui;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod startup_dialog;
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::*;
 use koushi_gpui_bridge::{
@@ -91,6 +94,60 @@ fn parse_args(
     Ok(parsed)
 }
 
+/// For a client that is closing: on Windows it takes nothing any more, least of
+/// all an address, and this one starts as soon as that one ended.
+const CLOSING: Duration = if cfg!(windows) {
+    Duration::from_secs(5)
+} else {
+    Duration::ZERO
+};
+
+/// What `claim` claims, or `None` when the client that has it was reached.
+fn claim_or_reach<T>(
+    patience: Duration,
+    mut claim: impl FnMut() -> Result<T, data_dir::Refusal>,
+    mut reach: impl FnMut() -> bool,
+) -> Result<Option<T>, data_dir::Refusal> {
+    let begin = Instant::now();
+    loop {
+        match claim() {
+            Err(data_dir::Refusal::InUse) => {
+                if reach() {
+                    return Ok(None);
+                }
+                if begin.elapsed() >= patience {
+                    return Err(data_dir::Refusal::InUse);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            claimed => return claimed.map(Some),
+        }
+    }
+}
+
+/// Has the client that uses the data folder show its window, and gives it the
+/// browser's answers. `false` when it did not take all of that.
+fn reach(folder: Option<PathBuf>, returns: &[String]) -> bool {
+    if OFFICIAL && predecessor::hand_over() {
+        return true;
+    }
+    let Some(folder) = folder else { return false };
+    // The answers go through the pipe of `hand_over` or not at all. Who has
+    // some does not leave as if they had been taken.
+    #[cfg(windows)]
+    return returns.is_empty() && instance::show(&folder);
+    #[cfg(not(windows))]
+    instance::call(&folder, returns)
+}
+
+/// None of them is named when one is refused: it may sign an account in.
+fn arguments() -> Option<Vec<String>> {
+    std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.into_string().ok())
+        .collect()
+}
+
 fn queue_returns(
     asks: &futures::channel::mpsc::UnboundedSender<resident::Ask>,
     returns: impl IntoIterator<Item = String>,
@@ -111,7 +168,10 @@ fn main() {
         login,
         returns,
         quit,
-    } = parse_args(std::env::args().skip(1), OFFICIAL).unwrap_or_else(|message| fail(message));
+    } = arguments()
+        .ok_or(USAGE)
+        .and_then(|arguments| parse_args(arguments, OFFICIAL))
+        .unwrap_or_else(|message| fail(message));
     if quit {
         // The installer asks the running client to close its stores and end.
         let Some(folder) = data_dir::folder(data_dir) else {
@@ -120,26 +180,24 @@ fn main() {
         std::process::exit(if instance::quit(&folder) { 0 } else { 1 });
     }
     // Held until the process ends.
-    let data = data_dir::claim(data_dir.clone()).unwrap_or_else(|refusal| {
-        // The window of the running one may have been put away, or it may wait
-        // for the browser, which started this one with the answer.
-        if refusal == data_dir::Refusal::InUse
-            && ((OFFICIAL && predecessor::hand_over())
-                || data_dir::folder(data_dir)
-                    .is_some_and(|folder| instance::call(&folder, &returns)))
-        {
-            std::process::exit(0)
-        }
-        fail(refusal.message())
-    });
+    // The window of the running one may have been put away, or it may wait for
+    // the browser, which started this one with the answer.
+    let data = claim_or_reach(
+        CLOSING,
+        || data_dir::claim(data_dir.clone()),
+        || reach(data_dir::folder(data_dir.clone()), &returns),
+    )
+    .unwrap_or_else(|refusal| fail(refusal.message()))
+    .unwrap_or_else(|| std::process::exit(0));
     let asks = futures::channel::mpsc::unbounded();
     let predecessor = OFFICIAL.then(|| predecessor::claim(asks.0.clone()));
     if let Some(claim) = predecessor {
-        match claim {
-            predecessor::Claim::Ours | predecessor::Claim::WithoutMark => {}
+        if claim == predecessor::Claim::Running {
             // It shows its window now.
-            predecessor::Claim::Running => std::process::exit(0),
-            predecessor::Claim::Unknown => fail("Another Koushi may be running"),
+            std::process::exit(0)
+        }
+        if let Some(reason) = claim.refusal() {
+            fail(&reason)
         }
     }
     // Without it a second start only says that the app is running.
@@ -227,7 +285,7 @@ mod tests {
 
     use crate::oauth_fixture::{OAUTH_USER_ID, OauthFixture, with_state};
 
-    use super::{parse_args, queue_returns};
+    use super::{claim_or_reach, data_dir::Refusal, parse_args, queue_returns};
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -299,6 +357,67 @@ mod tests {
         fixture
             .authorize(&authorization_url)
             .expect("the fixture returns an answer")
+    }
+
+    /// What a second start does with an address. On Windows the pipe asks the
+    /// running process for this (`predecessor`), and `instance` takes none.
+    fn bring(
+        folder: &std::path::Path,
+        asks: &mpsc::UnboundedSender<resident::Ask>,
+        answer: String,
+    ) {
+        #[cfg(not(windows))]
+        {
+            let _ = asks;
+            assert!(instance::call(folder, &[answer]));
+        }
+        #[cfg(windows)]
+        {
+            queue_returns(asks, [answer]);
+            assert!(instance::show(folder));
+        }
+    }
+
+    #[test]
+    fn a_second_start_leaves_only_when_the_first_was_reached() {
+        const LONG: Duration = Duration::from_secs(60);
+        // Nobody uses the folder.
+        let free = claim_or_reach(LONG, || Ok(1), || unreachable!());
+        assert_eq!(free, Ok(Some(1)));
+        // The first runs, however late it answers.
+        let mut tries = 0;
+        let reached = claim_or_reach(
+            LONG,
+            || Err::<(), _>(Refusal::InUse),
+            || {
+                tries += 1;
+                tries == 3
+            },
+        );
+        assert_eq!((reached, tries), (Ok(None), 3));
+        // It is closing: it takes nothing, and ends.
+        let mut tries = 0;
+        let ended = claim_or_reach(
+            LONG,
+            || {
+                tries += 1;
+                if tries < 3 {
+                    Err(Refusal::InUse)
+                } else {
+                    Ok(tries)
+                }
+            },
+            || false,
+        );
+        assert_eq!(ended, Ok(Some(3)));
+        // It neither answers nor ends.
+        let stuck = || Err::<(), _>(Refusal::InUse);
+        let refused = claim_or_reach(Duration::ZERO, stuck, || false);
+        assert_eq!(refused, Err(Refusal::InUse));
+        // Waiting would not help.
+        let unusable = || Err::<(), _>(Refusal::Unusable);
+        let refused = claim_or_reach(LONG, unusable, || unreachable!());
+        assert_eq!(refused, Err(Refusal::Unusable));
     }
 
     fn signed_in(bridge: &Bridge) -> bool {
@@ -385,6 +504,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The client that asked for it ended in the meantime: the one that the
+    /// browser starts runs as usual, and does not go to the server with it.
+    #[gpui::test]
+    fn a_new_process_runs_as_usual_with_an_address_nobody_waits_for(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let fixture = OauthFixture::start();
+        let dir = temp_dir("nobody");
+        let (accounts, events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+        let (bridge, mut bridge_rx) = accounts.open();
+        let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
+        let answer = pending_answer(&fixture, &bridge, &mut bridge_rx);
+        bridge.cancel_browser_sign_in();
+
+        let parsed = parse_args([answer], true).expect("a browser return is not USAGE");
+        let (asks, asked) = mpsc::unbounded();
+        queue_returns(&asks, parsed.returns);
+        cx.update(|cx| resident::start(tabs.clone(), None, (asks.clone(), asked), cx));
+        wait_for(cx, "the address to be looked at", || asks.is_empty());
+        std::thread::sleep(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!signed_in(&bridge));
+        assert_eq!(fixture.observations().token_request_count(), 0);
+        assert_eq!(cx.windows().len(), 1, "its window is there");
+
+        tabs.update(cx, |tabs, _| tabs.shutdown());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// From then on a second start is not told that anything was taken, so that
+    /// it waits and starts by itself.
+    #[cfg(windows)]
+    #[gpui::test]
+    fn a_closing_process_takes_nothing_from_a_second_start(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir = temp_dir("closing");
+        let folder = temp_dir("closing-folder");
+        let (accounts, events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+        let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
+        let (asks, asked) = mpsc::unbounded();
+        let _instance = instance::listen(&folder, asks.clone()).unwrap();
+        cx.update(|cx| resident::start(tabs.clone(), None, (asks.clone(), asked), cx));
+        cx.run_until_parked();
+        assert!(instance::show(&folder));
+
+        cx.quit();
+        assert!(asks.is_closed());
+        assert!(!instance::show(&folder));
+
+        tabs.update(cx, |tabs, _| tabs.shutdown());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[gpui::test]
     fn the_running_process_takes_the_browsers_answer_from_the_asks_channel(
         cx: &mut TestAppContext,
@@ -400,31 +574,31 @@ mod tests {
 
         let (asks, asked) = mpsc::unbounded();
         let _instance = instance::listen(&folder, asks.clone()).unwrap();
-        cx.update(|cx| resident::start(tabs.clone(), None, (asks, asked), cx));
+        cx.update(|cx| resident::start(tabs.clone(), None, (asks.clone(), asked), cx));
         cx.run_until_parked();
 
         // An unsolicited callback and one that repeats a wrong state are ignored.
         let unsolicited = format!("{REDIRECT_URI}?code=synthetic&state=unsolicited");
-        assert!(instance::call(&folder, &[unsolicited]));
+        bring(&folder, &asks, unsolicited);
         std::thread::sleep(Duration::from_millis(100));
         cx.run_until_parked();
         assert!(!signed_in(&bridge));
 
         let answer = pending_answer(&fixture, &bridge, &mut bridge_rx);
-        assert!(instance::call(&folder, &[with_state(&answer, "forged")]));
+        bring(&folder, &asks, with_state(&answer, "forged"));
         std::thread::sleep(Duration::from_millis(100));
         cx.run_until_parked();
         assert!(!signed_in(&bridge));
 
         // The answer the waiting tab expects completes its sign-in.
-        assert!(instance::call(&folder, std::slice::from_ref(&answer)));
+        bring(&folder, &asks, answer.clone());
         wait_for(cx, "the running process to finish the sign-in", || {
             signed_in(&bridge)
         });
         assert_eq!(fixture.observations().token_request_count(), 1);
 
         // An answer that was already used is ignored too.
-        assert!(instance::call(&folder, &[answer]));
+        bring(&folder, &asks, answer);
         std::thread::sleep(Duration::from_millis(100));
         cx.run_until_parked();
         assert_eq!(fixture.observations().token_request_count(), 1);
