@@ -11,7 +11,7 @@ macOS 12 or later. Its window is drawn natively instead of in a web view.
 - There is no beta for Windows and Linux yet. Stay on the stable release.
 
 The release workflow builds macOS arm64 (signed and notarized), and can also
-build Linux x64 (AppImage and deb) and Windows x64 (official client and
+build Linux x64 (AppImage, deb, RPM and pacman) and Windows x64 (official client and
 assistant programs) when the maintainer enables those systems. It publishes a
 release only when every system selected for it succeeded. A Windows entry in
 `latest-beta.json` would move every Windows installation that includes

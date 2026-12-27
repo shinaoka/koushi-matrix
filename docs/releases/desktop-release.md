@@ -301,7 +301,7 @@ such as `0.10.0+nightly.1`, does not make a release a beta.
 The GPUI client that replaces the Tauri client (#2566) is released by hand, as a
 pre-release, from [`release-native.yml`](../../.github/workflows/release-native.yml).
 The workflow builds macOS arm64 (signed and notarized) and, when their inputs
-are on, Linux x64 (AppImage and deb) and Windows x64 (official client and
+are on, Linux x64 (AppImage, deb, RPM and pacman) and Windows x64 (official client and
 assistant programs). It publishes only when every system selected for the
 release succeeded. The Linux and Windows jobs are gated by `release-windows`;
 the macOS job is gated by `release-macos`. Every release still needs the
@@ -364,7 +364,7 @@ To publish Linux as well:
    gh workflow run release-native.yml --ref main -f linux=true
    ```
 
-The release then includes the AppImage, deb and installable Arch Linux
+The release then includes the AppImage, deb, RPM and installable Arch Linux
 `koushi-matrix-bin-*.pkg.tar.zst`, plus the matching pacman archive, PKGBUILD
 and SRCINFO listed below. Each download has a SHA-256 file. Only the signed
 AppImage goes into the Linux updater feed. The release and rehearsal use the
@@ -418,9 +418,21 @@ both helpers on Ubuntu 22.04, the existing Tauri Linux release baseline.
 The regular [native client CI](../../.github/workflows/native-client.yml)
 uses Ubuntu 24.04.
 
-The rehearsal saves unsigned x64 AppImage, deb and pacman packages with their
-SHA-256 files as a seven-day workflow artifact. The AppImage uses the host's desktop libraries.
-Neither the release nor the updater feed changes.
+The rehearsal saves unsigned x64 AppImage, deb, RPM and pacman packages with
+their SHA-256 files as a seven-day workflow artifact. The AppImage uses the
+host's desktop libraries. Neither the release nor the updater feed changes.
+
+### Oldest supported Linux distribution
+
+The oldest supported distribution is **Ubuntu 22.04 LTS (glibc 2.35)**, the
+image the Linux release and rehearsal build on and the same baseline as the
+Tauri client. The Rust 1.100.0 toolchain itself only needs glibc 2.17, so the
+release image, not the compiler, sets the floor. Every shipped ELF is checked
+against glibc 2.35 by `test-linux-packages.sh`; an RPM distribution therefore
+needs glibc 2.35 or newer (RHEL 9, with glibc 2.34, is too old). The packages
+keep the Tauri client's package names, desktop entry, icon and scheme names,
+and put `koushi-desktop`, `koushi-mcp` and `koushi` in `/usr/bin`; none
+depends on WebKitGTK or GTK.
 
 The pacman build uses Arch Linux makepkg offline. It produces
 `Koushi-linux-x64-pacman.tar.gz`, the matching `Koushi-linux-x64.PKGBUILD` and
@@ -440,10 +452,10 @@ KACHE_EXPLAIN_MISS=1 cargo build --release --locked -p koushi-mcp --bins
 spikes/gpui-client/scripts/release-linux.sh --pacman-only "${CARGO_TARGET_DIR:-target}/release" pacman-assets
 ```
 
-The job extracts all three packages and checks their contents. In a disposable
-dpkg root it unpacks the released 0.42.5 deb, replaces it with the native deb,
-then restores 0.42.5, comparing the installed files at each step. This checks
-file replacement only. It does not configure dependencies or start either
+The job extracts all four packages and checks their contents. In a disposable
+dpkg root it unpacks the released 0.42.6 deb, replaces it with the native deb,
+then restores 0.42.6, comparing the installed files at each step; an RPM root
+does the same with the released 0.42.6 RPM. This checks file replacement only. It does not configure dependencies or start either
 client. Never run the official build against a profile in use.
 
 Before publishing, follow [#2660](https://github.com/shinaoka/koushi-matrix/issues/2660)

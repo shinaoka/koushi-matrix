@@ -48,7 +48,8 @@ jobs:
         run: |
           scripts/ci-apt-install.sh libasound2-dev libdbus-1-dev libfontconfig-dev \
             libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
-            libzstd-dev pkg-config desktop-file-utils dpkg-dev fakeroot squashfs-tools
+            libzstd-dev pkg-config desktop-file-utils dpkg-dev fakeroot squashfs-tools \
+            cpio rpm
       - name: Build official client
         working-directory: spikes/gpui-client
         run: cargo build --release --locked -p koushi-gpui-client --features official
@@ -63,12 +64,15 @@ jobs:
         env:
           VERSION: ${{ steps.native.outputs.version }}
         run: spikes/gpui-client/scripts/package-pacman-docker.sh "$VERSION"
-      - name: Check replacement and rollback of the shipped package
+      - name: Check replacement and rollback of the shipped packages
         run: |
           curl -fsSL --retry 3 -o stable.deb \
-            https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.5/Koushi-linux-x64.deb
+            https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.6/Koushi-linux-x64.deb
+          curl -fsSL --retry 3 -o stable.rpm \
+            https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.6/Koushi-linux-x64.rpm
           fakeroot spikes/gpui-client/scripts/check-linux-replacement.sh \
-            stable.deb release-assets/Koushi-linux-x64.deb
+            stable.deb release-assets/Koushi-linux-x64.deb \
+            stable.rpm release-assets/Koushi-linux-x64.rpm
       - name: Save rehearsal packages
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -118,4 +122,12 @@ jobs:
               useradd --create-home smoke
               printf "smoke ALL=(ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/smoke
               runuser -u smoke -- spikes/gpui-client/scripts/test-linux-packages.sh --appimage-only release-assets
+            '
+      - name: Check RPM ABI and payload on clean Jammy
+        run: |
+          docker run --rm --volume "$PWD:/rehearsal:ro" --workdir /rehearsal \
+            ubuntu:22.04 bash -euc '
+              KOUSHI_CI_SUDO= scripts/ci-apt-install.sh binutils cpio rpm
+              useradd --create-home smoke
+              runuser -u smoke -- spikes/gpui-client/scripts/test-linux-packages.sh --rpm-only release-assets
             '
