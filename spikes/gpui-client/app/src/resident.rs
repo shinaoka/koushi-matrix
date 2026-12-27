@@ -162,8 +162,13 @@ fn open(cx: &mut App) {
             resident.opening = false;
             match opened {
                 Ok((window, shell)) => {
+                    #[cfg(windows)]
+                    let tabs = resident.tabs.clone();
                     resident.window = Some(window);
                     cx.set_global(Front(window, shell.downgrade()));
+                    // The taskbar button is new; show what was already waiting.
+                    #[cfg(windows)]
+                    tabs.read(cx).refresh_badge();
                 }
                 // An app without a window or a way to one is of no use.
                 Err(_) => cx.quit(),
