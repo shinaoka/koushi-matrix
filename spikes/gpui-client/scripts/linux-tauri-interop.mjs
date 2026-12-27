@@ -486,6 +486,12 @@ async function testWithoutSessionBus(env) {
     if (code !== 2) {
       throw new Error(`official build without a session bus exited ${code}, expected 2`);
     }
+    if (!child.stderr.readableEnded) {
+      await new Promise((resolve) => {
+        child.stderr.once("end", resolve);
+        child.stderr.once("close", resolve);
+      });
+    }
     if (!stderr.includes("Another Koushi may be running")) {
       throw new Error("official build without a session bus did not refuse to start");
     }
