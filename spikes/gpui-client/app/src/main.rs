@@ -65,9 +65,11 @@ fn main() {
     }
     // Held until the process ends.
     let data = data_dir::claim(data_dir.clone()).unwrap_or_else(|refusal| {
-        // The window of the running one may have been put away.
+        // The window of the running one may have been put away, or it may wait
+        // for the browser, which started this one with the answer.
         if refusal == data_dir::Refusal::InUse
-            && data_dir::folder(data_dir).is_some_and(|folder| instance::call(&folder))
+            && ((OFFICIAL && predecessor::hand_over())
+                || data_dir::folder(data_dir).is_some_and(|folder| instance::call(&folder)))
         {
             std::process::exit(0)
         }
@@ -76,11 +78,12 @@ fn main() {
     let asks = futures::channel::mpsc::unbounded();
     let predecessor = OFFICIAL.then(|| predecessor::claim(asks.0.clone()));
     if let Some(claim) = predecessor {
-        match claim {
-            predecessor::Claim::Ours | predecessor::Claim::WithoutMark => {}
+        if claim == predecessor::Claim::Running {
             // It shows its window now.
-            predecessor::Claim::Running => std::process::exit(0),
-            predecessor::Claim::Unknown => fail("Another Koushi may be running"),
+            std::process::exit(0)
+        }
+        if let Some(reason) = claim.refusal() {
+            fail(&reason)
         }
     }
     // Without it a second start only says that the app is running.

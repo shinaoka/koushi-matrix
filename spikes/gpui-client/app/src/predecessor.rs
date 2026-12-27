@@ -18,12 +18,82 @@ pub enum Claim {
     WithoutMark,
     /// The other client runs, and was asked to show its window.
     Running,
+    /// The Tauri client of this user still runs, but cannot be asked for its
+    /// window: on Windows, most likely in another login session.
+    Elsewhere,
     /// It cannot be told whether the other client runs.
     Unknown,
+    /// Nor can the mark be made: the system's error.
+    Failed(u32),
+}
+
+impl Claim {
+    /// Why this process must not start, when it must not and no other one shows
+    /// its window instead.
+    pub fn refusal(self) -> Option<String> {
+        match self {
+            Claim::Ours | Claim::WithoutMark | Claim::Running => None,
+            Claim::Elsewhere => Some(
+                "The older Koushi is still running, perhaps in another Windows session of yours; \
+                 quit it there first"
+                    .into(),
+            ),
+            Claim::Unknown => Some("Another Koushi may be running".into()),
+            Claim::Failed(error) => Some(format!(
+                "Another Koushi may be running (system error {error})"
+            )),
+        }
+    }
 }
 
 pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
     platform::claim(asks)
+}
+
+/// Has the one that holds the mark show its window, and gives it the browser's
+/// answer if it is this very program. `false` when nobody took it, and on systems
+/// where the browser does not return through a second start's arguments, or
+/// where these are not passed on yet (Linux).
+pub fn hand_over() -> bool {
+    #[cfg(windows)]
+    return platform::hand_over();
+    #[cfg(not(windows))]
+    false
+}
+
+/// The addresses that the browser returned to, which it starts a client with on
+/// Windows. Never printed: they sign an account in.
+#[cfg(any(windows, test))]
+mod answers {
+    use koushi_gpui_bridge::sign_in::is_browser_return;
+
+    /// Those that this process was started with.
+    #[cfg(windows)]
+    pub fn own() -> Vec<String> {
+        among(std::env::args_os().map(|argument| argument.to_string_lossy().into_owned()))
+    }
+
+    /// The first argument is the program's name.
+    pub fn among(arguments: impl Iterator<Item = String>) -> Vec<String> {
+        arguments
+            .skip(1)
+            .filter(|argument| is_browser_return(argument))
+            .collect()
+    }
+
+    /// For the pipe. No argument has a zero in it.
+    pub fn pack(answers: &[String]) -> Vec<u8> {
+        answers.join("\0").into_bytes()
+    }
+
+    /// Whatever else was said is left out.
+    pub fn unpack(said: &[u8]) -> Vec<String> {
+        said.split(|byte| *byte == 0)
+            .filter_map(|answer| std::str::from_utf8(answer).ok())
+            .filter(|answer| is_browser_return(answer))
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 /// Outcome of probing the macOS shared socket before trying to place our own.
@@ -262,17 +332,36 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+#[path = "predecessor/windows.rs"]
+mod platform;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod platform {
     use super::*;
 
-    // The Tauri client starts anyway when it finds the mark but no window that
-    // answers for it, so a mutex alone would not keep it out.
     #[cfg(feature = "official")]
     compile_error!("an official build must keep the Tauri client out on this system first");
 
     pub fn claim(_: UnboundedSender<Ask>) -> Claim {
         Claim::Unknown
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::Claim;
+
+    #[test]
+    fn only_a_claim_that_leaves_doubt_is_refused_and_says_why() {
+        for claim in [Claim::Ours, Claim::WithoutMark, Claim::Running] {
+            assert_eq!(claim.refusal(), None);
+        }
+        let elsewhere = Claim::Elsewhere.refusal().unwrap();
+        assert!(elsewhere.contains("another Windows session"));
+        let unknown = Claim::Unknown.refusal().unwrap();
+        let failed = Claim::Failed(5).refusal().unwrap();
+        assert!(failed.contains("system error 5") && !unknown.contains("system error"));
     }
 }
 
@@ -355,6 +444,47 @@ mod probe_tests {
             interpret_socket_probe(Err(ErrorKind::Other), || unreachable!(), || unreachable!()),
             SocketProbe::Done(Claim::Unknown)
         );
+    }
+}
+
+#[cfg(test)]
+mod answers_tests {
+    use koushi_gpui_bridge::sign_in::REDIRECT_URI;
+
+    use super::answers::{among, pack, unpack};
+
+    fn answer() -> String {
+        format!("{REDIRECT_URI}?code=synthetic&state=synthetic")
+    }
+
+    #[test]
+    fn only_the_browsers_answer_is_passed_on() {
+        let among = |arguments: &[&str]| among(arguments.iter().map(|one| one.to_string()));
+        let answer = answer();
+        assert_eq!(among(&["koushi.exe", &answer]), [answer.as_str()]);
+        assert!(among(&["koushi.exe"]).is_empty());
+        assert!(among(&["koushi.exe", "--data-dir", "D:\\synthetic"]).is_empty());
+        assert!(among(&["koushi.exe", "https://example.invalid/"]).is_empty());
+        // The program's own name is not an argument.
+        assert!(among(&[&answer]).is_empty());
+    }
+
+    #[test]
+    fn the_pipe_carries_answers_and_nothing_else() {
+        let answers = [answer(), REDIRECT_URI.to_owned()];
+        assert_eq!(unpack(&pack(&answers)), answers);
+        assert_eq!(unpack(&pack(&answers[..1])), answers[..1]);
+        for said in [
+            &b""[..],
+            b"\0",
+            b"\0\0",
+            b"\xff\0\xfe",
+            b"https://example.invalid/",
+        ] {
+            assert!(unpack(said).is_empty());
+        }
+        let mixed = format!("other\0{}\0--data-dir", answers[0]);
+        assert_eq!(unpack(mixed.as_bytes()), answers[..1]);
     }
 }
 
