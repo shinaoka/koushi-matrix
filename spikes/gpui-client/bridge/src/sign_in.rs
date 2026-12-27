@@ -154,6 +154,11 @@ impl Bridge {
     }
 }
 
+/// Whether the browser returned to this build with `url`.
+pub fn is_browser_return(url: &str) -> bool {
+    is_oidc_callback(url, REDIRECT_URI)
+}
+
 /// Takes the addresses the system opens this app with.
 #[derive(Clone)]
 pub struct BrowserReturn(Weak<Inner>);
@@ -162,7 +167,7 @@ impl BrowserReturn {
     /// The tab `url` signs in, which is told to go on. `None` for anything
     /// that is not the one answer some tab waits for.
     pub fn open(&self, url: &str) -> Option<AccountTabId> {
-        if !is_oidc_callback(url, REDIRECT_URI) {
+        if !is_browser_return(url) {
             return None;
         }
         let accounts = self.0.upgrade()?;

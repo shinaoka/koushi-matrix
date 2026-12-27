@@ -16,7 +16,13 @@ use koushi_gpui_bridge::{
     sign_in::REDIRECT_URI,
     state::SessionState,
 };
-use koushi_gpui_client::{Login, session::SessionView, store::Store};
+use koushi_gpui_client::{
+    Login,
+    accounts::AccountTabs,
+    resident::{self, Address, Ask},
+    session::SessionView,
+    store::Store,
+};
 use oauth_fixture::{OAUTH_USER_ID, OauthFixture, TokenExchangeMode, with_state};
 
 fn exists(cx: &mut VisualTestContext, id: &'static str) -> bool {
@@ -138,5 +144,45 @@ fn the_browser_signs_in_the_tab_that_opened_it(cx: &mut TestAppContext) {
         })
     });
     accounts.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On Windows the browser starts the app a second time, and that one passes on
+/// the address (`predecessor.rs`).
+#[gpui::test]
+fn an_answer_passed_on_by_a_second_start_goes_to_the_tab_that_waits(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-second-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (accounts, mut events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+    accounts.restore();
+    futures::executor::block_on(async {
+        while !matches!(events.next().await, Some(AccountsMsg::Show(_))) {}
+    });
+    let (bridge, _rx) = accounts.open();
+    let browser = accounts.browser_return();
+    let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
+    let answer = |state: &str| format!("{REDIRECT_URI}?code=synthetic&state={state}");
+    let wait_for = |state: &str| {
+        let page = "https://example.invalid/authorize";
+        bridge.expect_browser(page, state.to_owned()).unwrap();
+    };
+    let pass_on = |cx: &mut TestAppContext, state: &str| {
+        let ask = Ask::Return(Address(answer(state)));
+        cx.update(|cx| resident::answer(ask, &tabs, cx));
+    };
+
+    wait_for("one");
+    pass_on(cx, "forged");
+    assert!(
+        browser.open(&answer("one")).is_some(),
+        "the tab still waits"
+    );
+
+    wait_for("two");
+    pass_on(cx, "two");
+    assert!(browser.open(&answer("two")).is_none(), "the tab has it");
+    tabs.update(cx, |tabs, _| tabs.shutdown());
     let _ = std::fs::remove_dir_all(&dir);
 }

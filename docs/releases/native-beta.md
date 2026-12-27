@@ -16,6 +16,9 @@ macOS 12 or later. Its window is drawn natively instead of in a web view.
   single file, so replace it with the older one.
 - There is no beta for Windows yet, and a Mac-only release carries no Linux
   beta either. Stay on the stable release.
+- When there is one for Windows: it does not start while the older Koushi runs,
+  also in another Windows session of yours, but it cannot stop an older Koushi
+  that you start later in another session. Do not use the two that way.
 
 The release workflow builds macOS arm64 (signed and notarized), and can also
 build Linux x64 (AppImage, deb, RPM and pacman) and Windows x64 (official client and
