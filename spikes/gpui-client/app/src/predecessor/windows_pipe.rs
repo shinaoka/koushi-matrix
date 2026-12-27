@@ -159,25 +159,48 @@ impl Listener {
     pub fn listen(self, asks: UnboundedSender<Ask>) {
         let mut buffer = vec![0; LONGEST as usize];
         loop {
-            // SAFETY: the pipe is open, and nothing is read or written.
-            let called = unsafe {
-                within(&self.0, INFINITE, |operation| {
-                    ConnectNamedPipe(self.0.0, operation)
-                })
-            };
-            match called {
-                // Or it called before this one waited for it.
-                Ok(_) | Err(ERROR_PIPE_CONNECTED) => {
-                    if self.answer(&mut buffer, &asks).is_err() {
-                        return;
-                    }
+            if self.called() {
+                if self.answer(&mut buffer, &asks).is_err() {
+                    return;
                 }
+            } else {
                 // It hung up again already, most likely.
-                Err(_) => std::thread::sleep(PAUSE),
+                std::thread::sleep(PAUSE);
             }
-            // SAFETY: the pipe is open. Hangs up on whoever is still there.
-            unsafe { DisconnectNamedPipe(self.0.0) };
+            self.hang_up();
         }
+    }
+
+    /// Waits for a caller. `false` when there is none after all.
+    fn called(&self) -> bool {
+        // SAFETY: the pipe is open, and nothing is read or written.
+        let called = unsafe {
+            within(&self.0, INFINITE, |operation| {
+                ConnectNamedPipe(self.0.0, operation)
+            })
+        };
+        // Or it called before this one waited for it.
+        matches!(called, Ok(_) | Err(ERROR_PIPE_CONNECTED))
+    }
+
+    /// On whoever is still there.
+    fn hang_up(&self) {
+        // SAFETY: the pipe is open.
+        unsafe { DisconnectNamedPipe(self.0.0) };
+    }
+
+    /// What the next caller says, heard as by a foreign program: without a look
+    /// at who calls. Empty when it hangs up without a word.
+    #[cfg(test)]
+    pub fn overhear(&self) -> Vec<u8> {
+        let mut buffer = vec![0; LONGEST as usize];
+        let said = if self.called() {
+            read(&self.0, &mut buffer, Duration::from_secs(60)).map(<[u8]>::to_vec)
+        } else {
+            None
+        };
+        self.hang_up();
+        said.unwrap_or_default()
     }
 
     /// Hears the caller out, if it is another start of this very program. An
@@ -262,7 +285,8 @@ impl Caller {
 }
 
 /// Gives the browser's answers to the client with this number. `false` when it
-/// has no pipe, as the Tauri client, or is another program.
+/// has no pipe, as the Tauri client, is another program, or did not say that it
+/// has them.
 pub fn deliver(names: &Names, process: u32, answers: &[String], patience: Duration) -> bool {
     let start = Instant::now();
     Caller::new(names, process, patience).is_some_and(|caller| {

@@ -35,7 +35,13 @@ There are three builds:
   file, as the system tells it (`predecessor/windows_pipe.rs`). So it does not
   pass between the Tauri client and the native one, in either direction, nor
   between copies of the native one in different folders: the running client is
-  shown, but a sign-in that waits for that address does not get it.
+  shown, but a sign-in that waits for that address does not get it. A second
+  start whose address a native client did not acknowledge says so and ends with
+  an error; only the Tauri client, known by its window, is excepted. A client that is closing takes neither: the second start waits up to
+  five seconds for it to end and then starts by itself. On Linux and macOS a second start brings
+  the address over a connection within this computer that only a reader of the
+  data folder can use (`instance.rs`), and on Linux also with the arguments of
+  the Tauri client's session-bus call. On Windows neither carries one.
   `scripts/release-macos.sh` packages it, and
   [the runbook](../../docs/releases/desktop-release.md) says how it is released.
 
@@ -129,8 +135,10 @@ macOS shows notification banners only for an application bundle:
   but cannot play the file; files known to exceed 64 MiB do not show Play.
 - PDFs are drawn in the client's own process, on a thread with limits on time,
   size and pixels but none on memory.
-- The browser can only return to a bundled application
-  (`scripts/bundle-macos.sh`), and the bundle is signed for one machine only.
+- The browser returns to a bundled application on macOS (`scripts/bundle-macos.sh`),
+  to the Linux desktop entry, and to the Windows installer
+  (`scripts/windows-installer.nsi`). The macOS trial bundle is signed for one
+  machine only.
 - Automatic checks never touch the real keychain or another server; both have
   to be tried by a person.
 - No calls, voice messages or spell checking. Only the official

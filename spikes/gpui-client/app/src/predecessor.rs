@@ -6,6 +6,7 @@
 //! starts second leaves and the first shows its window.
 
 use futures::channel::mpsc::UnboundedSender;
+use koushi_gpui_bridge::sign_in::is_browser_return;
 
 use crate::resident::Ask;
 
@@ -16,8 +17,12 @@ pub enum Claim {
     /// No Tauri client of this user runs now, but another user holds the
     /// shared mark, so a Tauri client started later cannot be kept out.
     WithoutMark,
-    /// The other client runs, and was asked to show its window.
+    /// The other client runs, and was asked to show its window. It has the
+    /// browser's answer, if there was one, unless it is the Tauri client on
+    /// Windows, which is only ever shown.
     Running,
+    /// The other client runs, but did not take the browser's answer.
+    Undelivered,
     /// The Tauri client of this user still runs, but cannot be asked for its
     /// window: on Windows, most likely in another login session.
     Elsewhere,
@@ -38,6 +43,7 @@ impl Claim {
                  quit it there first"
                     .into(),
             ),
+            Claim::Undelivered => Some(UNDELIVERED.into()),
             Claim::Unknown => Some("Another Koushi may be running".into()),
             Claim::Failed(error) => Some(format!(
                 "Another Koushi may be running (system error {error})"
@@ -46,26 +52,52 @@ impl Claim {
     }
 }
 
+/// Without the address, which signs an account in.
+pub const UNDELIVERED: &str =
+    "The Koushi that runs did not get the browser's answer; start the sign-in again there";
+
 pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
     platform::claim(asks)
 }
 
-/// Has the one that holds the mark show its window, and gives it the browser's
-/// answer if it is this very program. `false` when nobody took it, and on systems
-/// where the browser does not return through a second start's arguments, or
-/// where these are not passed on yet (Linux).
-pub fn hand_over() -> bool {
+/// What became of a second start's request to the client that runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handed {
+    /// It shows its window. It also said that it has the browser's answer, if
+    /// there was one. The Tauri client on Windows cannot be given that, and is
+    /// only shown.
+    Over,
+    /// It shows its window, but never said that it has the browser's answer.
+    Undelivered,
+    /// Nobody took anything, or the client is closing. Worth another try.
+    Nobody,
+}
+
+/// Has the client that holds the mark show its window, and gives it the
+/// browser's answer if it is this very program. Only on Windows: elsewhere a
+/// second start that finds the data folder in use reaches the first through
+/// that folder (`instance`), and on Linux one that finds the mark brings its
+/// arguments along (`claim`).
+pub fn hand_over() -> Handed {
     #[cfg(windows)]
     return platform::hand_over();
     #[cfg(not(windows))]
-    false
+    Handed::Nobody
+}
+
+/// The browser's answers among a second start's arguments.
+pub fn browser_returns(arguments: impl IntoIterator<Item = String>) -> Vec<String> {
+    arguments
+        .into_iter()
+        .filter(|argument| is_browser_return(argument))
+        .collect()
 }
 
 /// The addresses that the browser returned to, which it starts a client with on
 /// Windows. Never printed: they sign an account in.
 #[cfg(any(windows, test))]
 mod answers {
-    use koushi_gpui_bridge::sign_in::is_browser_return;
+    use super::{browser_returns, is_browser_return};
 
     /// Those that this process was started with.
     #[cfg(windows)]
@@ -75,10 +107,7 @@ mod answers {
 
     /// The first argument is the program's name.
     pub fn among(arguments: impl Iterator<Item = String>) -> Vec<String> {
-        arguments
-            .skip(1)
-            .filter(|argument| is_browser_return(argument))
-            .collect()
+        browser_returns(arguments.skip(1))
     }
 
     /// For the pipe. No argument has a zero in it.
@@ -279,19 +308,39 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
+    use std::time::Duration;
+
     use zbus::blocking::{Connection, connection};
 
     use super::*;
+    use crate::resident::Address;
 
     const NAME: &str = "chat.koushi.desktop.SingleInstance";
     const PATH: &str = "/chat/koushi/desktop/SingleInstance";
+    const INTERFACE: &str = "org.SingleInstance.DBus";
+    /// For the client that has the name. One that hangs never answers.
+    const PATIENCE: Duration = Duration::from_secs(5);
 
     struct Owner(UnboundedSender<Ask>);
 
     #[zbus::interface(name = "org.SingleInstance.DBus")]
     impl Owner {
-        fn execute_callback(&self, _arguments: Vec<String>, _folder: String) {
-            let _ = self.0.unbounded_send(Ask::Show);
+        /// An error when nobody hears of it any more, so that the caller does
+        /// not leave as if it had been taken.
+        fn execute_callback(
+            &self,
+            arguments: Vec<String>,
+            _folder: String,
+        ) -> zbus::fdo::Result<()> {
+            let returns = browser_returns(arguments)
+                .into_iter()
+                .map(|url| Ask::Return(Address(url)));
+            for ask in returns.chain([Ask::Show]) {
+                self.0
+                    .unbounded_send(ask)
+                    .map_err(|_| zbus::fdo::Error::Failed("closing".into()))?;
+            }
+            Ok(())
         }
     }
 
@@ -315,22 +364,65 @@ mod platform {
                 std::mem::forget(connection);
                 Claim::Ours
             }
-            Err(zbus::Error::NameTaken) => {
-                if let Ok(connection) = Connection::session() {
-                    let _ = connection.call_method(
-                        Some(NAME),
-                        PATH,
-                        Some("org.SingleInstance.DBus"),
-                        "ExecuteCallback",
-                        &(Vec::<String>::new(), String::new()),
-                    );
-                }
-                Claim::Running
-            }
+            Err(zbus::Error::NameTaken) => bring(session(), std::env::args().collect()),
             Err(_) => Claim::Unknown,
         }
     }
+
+    pub(super) fn session() -> zbus::Result<Connection> {
+        connection::Builder::session()?
+            .method_timeout(PATIENCE)
+            .build()
+    }
+
+    /// Brings this start's arguments to the client that has the name. It runs
+    /// and has them only if it answers in time and without an error. The error
+    /// itself is not passed on.
+    ///
+    /// The Tauri client answers in any case, but takes an address only when it
+    /// is all that a start was given (`handle_cli_arguments` of
+    /// `tauri-plugin-deep-link` 2.4). So each address goes alone, whatever else
+    /// was there, which this client ignores next to one as well (`parse_args`).
+    pub(super) fn bring(session: zbus::Result<Connection>, arguments: Vec<String>) -> Claim {
+        let returns = browser_returns(arguments.iter().skip(1).cloned());
+        let failure = if returns.is_empty() {
+            Claim::Unknown
+        } else {
+            Claim::Undelivered
+        };
+        let calls = if returns.is_empty() {
+            vec![arguments]
+        } else {
+            let program = arguments.into_iter().next().unwrap_or_default();
+            returns
+                .into_iter()
+                .map(|url| vec![program.clone(), url])
+                .collect()
+        };
+        let folder = std::env::current_dir()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let answered = session.and_then(|connection| {
+            calls.into_iter().try_for_each(|arguments| {
+                connection
+                    .call_method(
+                        Some(NAME),
+                        PATH,
+                        Some(INTERFACE),
+                        "ExecuteCallback",
+                        &(arguments, folder.as_str()),
+                    )
+                    .map(drop)
+            })
+        });
+        answered.map_or(failure, |()| Claim::Running)
+    }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "predecessor/linux_tests.rs"]
+mod linux_tests;
 
 #[cfg(windows)]
 #[path = "predecessor/windows.rs"]
@@ -349,6 +441,30 @@ mod platform {
 }
 
 #[cfg(test)]
+mod browser_return_tests {
+    use koushi_gpui_bridge::sign_in::REDIRECT_URI;
+
+    use super::browser_returns;
+
+    #[test]
+    fn a_second_start_passes_on_only_the_browsers_answers() {
+        let answer = format!("{REDIRECT_URI}?code=synthetic&state=synthetic");
+        let arguments = [
+            "koushi-desktop.exe".to_owned(),
+            answer.clone(),
+            "--data-dir".to_owned(),
+            "D:\\synthetic".to_owned(),
+            "https://example.invalid/".to_owned(),
+        ];
+        assert_eq!(browser_returns(arguments), vec![answer]);
+        assert!(browser_returns(Vec::new()).is_empty());
+        // An address with another scheme is not ours.
+        let other = "https://example.invalid/auth/callback?code=synthetic&state=synthetic";
+        assert!(browser_returns([other.to_owned()]).is_empty());
+    }
+}
+
+#[cfg(test)]
 mod refusal_tests {
     use super::Claim;
 
@@ -359,6 +475,8 @@ mod refusal_tests {
         }
         let elsewhere = Claim::Elsewhere.refusal().unwrap();
         assert!(elsewhere.contains("another Windows session"));
+        let undelivered = Claim::Undelivered.refusal().unwrap();
+        assert!(undelivered.contains("start the sign-in again"));
         let unknown = Claim::Unknown.refusal().unwrap();
         let failed = Claim::Failed(5).refusal().unwrap();
         assert!(failed.contains("system error 5") && !unknown.contains("system error"));
