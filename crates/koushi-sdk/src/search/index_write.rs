@@ -153,7 +153,7 @@ async fn index_events_with_membership(
     let record: Option<PathBuf> = room_dir
         .as_ref()
         .map(|directory| directory.join("meta.json"));
-    let membership_key = directory.as_deref().and_then(membership::key_for_directory);
+    let membership_key = session.search_index_key.as_ref().map(|key| key.as_bytes());
     let fast_candidate = events.iter().all(|event| {
         is_plain_indexable_room_message(event)
             || event
@@ -186,13 +186,9 @@ async fn index_events_with_membership(
         };
         if use_membership
             && fast_candidate
-            && let (Some(room_dir), Some(record), Some(key)) = (
-                room_dir.as_deref(),
-                record.as_deref(),
-                membership_key.as_deref(),
-            )
+            && let (Some(room_dir), Some(record), Some(key)) =
+                (room_dir.as_deref(), record.as_deref(), membership_key)
         {
-            let key = key.as_bytes();
             let record_bytes = read_record(record).ok().flatten();
             if let Some(record_bytes) = record_bytes.as_deref() {
                 if let Some(held) =
@@ -257,6 +253,12 @@ async fn index_events_with_membership(
         return Ok(());
     }
     let before_record = record.as_deref().map(read_record);
+    let prior_valid = match (before_record.as_ref(), room_dir.as_deref(), membership_key) {
+        (Some(Ok(Some(bytes))), Some(room_dir), Some(key)) if use_membership => {
+            Some(membership::is_valid_at(room_dir, key, bytes, counters))
+        }
+        _ => None,
+    };
     let added_ids = outcome.ordinary_ids;
     guard
         .bulk_handle_timeline_event(
@@ -268,11 +270,8 @@ async fn index_events_with_membership(
         .await
         .map_err(|error| matrix_search_error_from_index(&error))?;
     if use_membership
-        && let (Some(room_dir), Some(record), Some(key)) = (
-            room_dir.as_deref(),
-            record.as_deref(),
-            membership_key.as_deref(),
-        )
+        && let (Some(room_dir), Some(record), Some(key)) =
+            (room_dir.as_deref(), record.as_deref(), membership_key)
     {
         let base = match before_record.as_ref() {
             Some(Ok(Some(bytes))) => membership::CommitBase::Present(bytes),
@@ -281,10 +280,10 @@ async fn index_events_with_membership(
         };
         let committed = membership::record_commit(
             room_dir,
-            key.as_bytes(),
+            key,
             record,
             base,
-            None,
+            prior_valid,
             added_ids.as_deref(),
             counters,
         );

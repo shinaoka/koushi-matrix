@@ -21,6 +21,7 @@ async fn room_alias_collision_is_distinct_from_network_failure_and_redacts_serve
         client,
         diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
         search_index_directory: None,
+        search_index_key: None,
     };
     Mock::given(method("POST"))
         .and(path_regex(r"/_matrix/client/.*/createRoom"))

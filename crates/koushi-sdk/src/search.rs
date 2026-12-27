@@ -1172,14 +1172,14 @@ pub async fn merge_room_index(
     let record = room_dir
         .as_ref()
         .map(|directory| directory.join("meta.json"));
-    let key = directory.as_deref().and_then(membership::key_for_directory);
+    let key = session.search_index_key.as_ref().map(|key| key.as_bytes());
     let client = session.client();
     let mut guard = client.search_index().lock().await;
     let before_record = record.as_deref().map(index_write::read_record);
-    let prior_valid = match (before_record.as_ref(), room_dir.as_deref(), key.as_deref()) {
+    let prior_valid = match (before_record.as_ref(), room_dir.as_deref(), key) {
         (Some(Ok(Some(bytes))), Some(room_dir), Some(key)) => Some(membership::is_valid_at(
             room_dir,
-            key.as_bytes(),
+            key,
             bytes,
             &session.diagnostic_counters,
         )),
@@ -1188,8 +1188,7 @@ pub async fn merge_room_index(
     guard
         .merge_segments(&room_id)
         .map_err(|error| matrix_search_error_from_index(&error))?;
-    if let (Some(room_dir), Some(record), Some(key)) =
-        (room_dir.as_deref(), record.as_deref(), key.as_deref())
+    if let (Some(room_dir), Some(record), Some(key)) = (room_dir.as_deref(), record.as_deref(), key)
     {
         let base = match before_record.as_ref() {
             Some(Ok(Some(bytes))) => membership::CommitBase::Present(bytes),
@@ -1198,7 +1197,7 @@ pub async fn merge_room_index(
         };
         membership::record_commit(
             room_dir,
-            key.as_bytes(),
+            key,
             record,
             base,
             prior_valid,
@@ -1207,11 +1206,6 @@ pub async fn merge_room_index(
         );
     }
     Ok(())
-}
-
-/// Register the search-index key for authenticated membership metadata.
-pub(crate) fn register_search_index_key(directory: &Path, key: &str) {
-    membership::register_key(directory, key);
 }
 
 /// Bounded aggregate counters for the crawler's committed-membership lookup.

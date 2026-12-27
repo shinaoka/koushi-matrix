@@ -422,6 +422,21 @@ fn indexed_session_for(
     Arc::new(session.with_search_index_directory_for_testing(index_dir))
 }
 
+/// [`indexed_session_for`] with the encrypted index key for membership metadata.
+fn indexed_session_with_key_for(
+    client: &matrix_sdk::Client,
+    server: &MatrixMockServer,
+    index_dir: &std::path::Path,
+    key: &str,
+) -> Arc<MatrixClientSession> {
+    let session = Arc::unwrap_or_clone(session_for(client, server));
+    Arc::new(
+        session
+            .with_search_index_directory_for_testing(index_dir)
+            .with_search_index_key_for_testing(key),
+    )
+}
+
 /// A second writer that never leaves the room index idle (#2688).
 ///
 /// It takes the index lock again as soon as it releases it, and every turn

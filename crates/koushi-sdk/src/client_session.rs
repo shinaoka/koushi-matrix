@@ -113,6 +113,12 @@ impl MatrixClientStoreConfig {
             .map(|store| store.path().to_owned())
     }
 
+    pub(crate) fn search_index_key(&self) -> Option<Zeroizing<String>> {
+        self.search_index_store
+            .as_ref()
+            .map(|store| Zeroizing::new(store.key().expose_key().to_owned()))
+    }
+
     pub(crate) fn sdk_store_key(&self) -> &[u8; 32] {
         self.key.expose_key()
     }
@@ -140,15 +146,9 @@ impl MatrixClientStoreConfig {
             builder
         };
         match &self.search_index_store {
-            Some(search_index_store) => {
-                crate::search::register_search_index_key(
-                    search_index_store.path(),
-                    search_index_store.key().expose_key(),
-                );
-                builder
-                    .search_index_store(search_index_store.as_sdk_store_kind())
-                    .with_live_search_batching(self.live_search_batching)
-            }
+            Some(search_index_store) => builder
+                .search_index_store(search_index_store.as_sdk_store_kind())
+                .with_live_search_batching(self.live_search_batching),
             None => builder,
         }
     }
@@ -196,6 +196,8 @@ pub struct MatrixClientSession {
     pub(super) diagnostic_counters: Arc<koushi_diagnostics::DiagnosticCounterContext>,
     /// Where the search index is stored; the SDK does not expose it (#2688).
     pub(super) search_index_directory: Option<PathBuf>,
+    /// Search-index key for authenticating local membership metadata (#2770).
+    pub(super) search_index_key: Option<Zeroizing<String>>,
 }
 
 /// Coarse result of the authenticated MSC4186 invite-list contract probe.
@@ -215,12 +217,19 @@ impl MatrixClientSession {
             info,
             diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
             search_index_directory: None,
+            search_index_key: None,
         }
     }
     #[cfg(any(test, feature = "test-hooks"))]
     #[doc(hidden)]
     pub fn with_search_index_directory_for_testing(mut self, directory: &Path) -> Self {
         self.search_index_directory = Some(directory.to_owned());
+        self
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn with_search_index_key_for_testing(mut self, key: &str) -> Self {
+        self.search_index_key = Some(Zeroizing::new(key.to_owned()));
         self
     }
     pub(crate) fn search_index_directory(&self) -> Option<&Path> {
@@ -541,6 +550,7 @@ pub async fn restore_session_with_store(
         info: session.info.clone(),
         search_index_directory: store_config
             .and_then(MatrixClientStoreConfig::search_index_directory),
+        search_index_key: store_config.and_then(MatrixClientStoreConfig::search_index_key),
     })
 }
 

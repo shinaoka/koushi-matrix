@@ -36,7 +36,6 @@ use matrix_sdk::{
     ruma::{EventId, OwnedEventId},
 };
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
 
 use super::{MatrixSearchError, index_write::read_record, matrix_search_error_from_index};
 
@@ -70,22 +69,6 @@ const MAX_VERIFIED_ROOMS: usize = 64;
 /// One reader build covers the 100k and 1M acceptance scales.
 const REBUILD_FIRST_LIMIT: usize = 1_000_000;
 const REBUILD_MAX_DOCS: usize = 2_000_000;
-
-/// Search-index keys by index directory, registered when a store is built.
-fn keys() -> &'static Mutex<HashMap<PathBuf, Zeroizing<String>>> {
-    static KEYS: OnceLock<Mutex<HashMap<PathBuf, Zeroizing<String>>>> = OnceLock::new();
-    KEYS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-pub(super) fn register_key(directory: &Path, key: &str) {
-    let mut keys = keys().lock().unwrap_or_else(|error| error.into_inner());
-    keys.insert(directory.to_owned(), Zeroizing::new(key.to_owned()));
-}
-
-pub(super) fn key_for_directory(directory: &Path) -> Option<Zeroizing<String>> {
-    let keys = keys().lock().unwrap_or_else(|error| error.into_inner());
-    keys.get(directory).cloned()
-}
 
 #[derive(Default)]
 pub(super) struct MembershipState {
@@ -333,6 +316,13 @@ fn invalid_data(message: &str) -> io::Error {
 }
 
 fn component_manifest(room_dir: &Path) -> io::Result<Manifest> {
+    let key_path = room_dir.join("seshat-index.key");
+    if !key_path.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "encrypted index key file is missing",
+        ));
+    }
     let mut manifest = BTreeMap::new();
     for entry in fs::read_dir(room_dir)? {
         let entry = entry?;
@@ -340,11 +330,7 @@ fn component_manifest(room_dir: &Path) -> io::Result<Manifest> {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if name == "meta.json"
-            || name == "seshat-index.key"
-            || name == SNAPSHOT_FILE
-            || name == LOG_FILE
-            || name.starts_with('.')
+        if name == "meta.json" || name == SNAPSHOT_FILE || name == LOG_FILE || name.starts_with('.')
         {
             continue;
         }
@@ -693,10 +679,10 @@ fn verified_snapshot(
     key: &[u8],
     room_dir: &Path,
     key_tag: [u8; 32],
+    file: &mut File,
     counters: &DiagnosticCounterContext,
 ) -> Option<VerifiedSnapshot> {
-    let path = snapshot_path(room_dir);
-    let meta = fs::metadata(&path).ok()?;
+    let meta = file.metadata().ok()?;
     let stamp = file_stamp(&meta);
     if let Some(snapshot) = verified_get(room_dir)
         && snapshot.key_tag == key_tag
@@ -704,7 +690,9 @@ fn verified_snapshot(
     {
         return Some(snapshot);
     }
-    let bytes = fs::read(&path).ok()?;
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_to_end(&mut bytes).ok()?;
     counters.add(COUNTER_METADATA_BYTES_READ, bytes.len() as u64);
     let (state, ids_offset, count) = parse_snapshot(key, &bytes, false).ok()?;
     let snapshot = VerifiedSnapshot {
@@ -749,7 +737,8 @@ fn point_lookup(
     roots: &HashSet<OwnedEventId>,
     counters: &DiagnosticCounterContext,
 ) -> Option<HashSet<OwnedEventId>> {
-    let snapshot = verified_snapshot(key, room_dir, key_tag, counters)?;
+    let mut file = File::open(snapshot_path(room_dir)).ok()?;
+    let snapshot = verified_snapshot(key, room_dir, key_tag, &mut file, counters)?;
     let mut wanted: HashMap<[u8; 32], Vec<OwnedEventId>> = HashMap::new();
     for root in roots {
         wanted
@@ -758,7 +747,6 @@ fn point_lookup(
             .push(root.clone());
     }
     let mut held = HashSet::new();
-    let mut file = File::open(snapshot_path(room_dir)).ok()?;
     for (hash, ids) in &wanted {
         if sorted_contains(&mut file, snapshot.ids_offset, snapshot.ids_count, *hash).ok()? {
             held.extend(ids.iter().cloned());

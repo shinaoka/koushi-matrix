@@ -1479,6 +1479,7 @@ mod start_direct_message_tests {
             info,
             diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
             search_index_directory: None,
+            search_index_key: None,
         }
     }
 
@@ -2210,6 +2211,7 @@ mod space_member_role_convergence_tests {
             info,
             diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
             search_index_directory: None,
+            search_index_key: None,
         }
     }
 
@@ -2376,6 +2378,7 @@ mod mark_all_as_read_tests {
             info,
             diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
             search_index_directory: None,
+            search_index_key: None,
         }
     }
 

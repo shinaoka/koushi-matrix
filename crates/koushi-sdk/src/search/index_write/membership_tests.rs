@@ -41,7 +41,6 @@ async fn open_client(
     sdk_dir: &Path,
     cache_dir: &Path,
 ) -> Client {
-    crate::search::register_search_index_key(directory, KEY);
     let store =
         SearchIndexStoreKind::encrypted_directory_ngram(directory.to_owned(), KEY.into(), 2, 4)
             .unwrap();
@@ -91,6 +90,7 @@ fn session_for(
         },
     )
     .with_search_index_directory_for_testing(directory)
+    .with_search_index_key_for_testing(KEY)
 }
 
 fn message(factory: &EventFactory, id: &str, body: &str) -> TimelineEvent {
@@ -620,4 +620,35 @@ async fn a_foreign_commit_after_metadata_lookup_invalidates_the_fast_lookup() {
         found.is_none(),
         "a commit before the lock must invalidate the lookup"
     );
+}
+
+/// #2770: a missing encrypted-index key file invalidates the metadata and
+/// defers to the authoritative SDK lookup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_index_key_file_is_not_certified_from_metadata() {
+    let fixture = setup().await;
+    let factory = EventFactory::new()
+        .room(room())
+        .sender(user_id!("@writer:example.invalid"));
+    let batch = vec![message(
+        &factory,
+        "$keyfile:example.invalid",
+        "keyfileneedle",
+    )];
+    save_events(&fixture.client, &batch).await;
+    index_room_events_now(&fixture.session, room().as_str(), batch.clone())
+        .await
+        .unwrap();
+    let committed = commit_record(fixture.directory.path()).await;
+    let room_dir = fixture.directory.path().join(room().as_str());
+    std::fs::remove_file(room_dir.join("seshat-index.key")).unwrap();
+    let before = search_membership_diagnostics(&fixture.session).await;
+
+    let _ = index_room_events_now(&fixture.session, room().as_str(), batch).await;
+    let after = search_membership_diagnostics(&fixture.session).await;
+    assert_eq!(
+        after.fast_lookups, before.fast_lookups,
+        "metadata must not certify a missing key file"
+    );
+    assert_eq!(commit_record(fixture.directory.path()).await, committed);
 }

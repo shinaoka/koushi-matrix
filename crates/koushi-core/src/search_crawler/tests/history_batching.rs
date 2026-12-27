@@ -3355,8 +3355,9 @@ async fn benchmark_crawler_membership_populated_index() {
         }
     }
     let seed_s = seed_started.elapsed().as_secs_f64();
-    let session = indexed_session_for(&client, &server, index_dir.path());
-    koushi_sdk::register_search_index_key_for_testing(
+    let session = indexed_session_with_key_for(
+        &client,
+        &server,
         index_dir.path(),
         "synthetic-membership-bench-key",
     );
@@ -3581,9 +3582,10 @@ async fn benchmark_crawler_membership_populated_index() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordinary_crawler_membership_checks_avoid_full_readers() {
     let room_id = room_id!("!membership-crawler:example.invalid");
-    let (_server, _client, session, index_dir, _sdk_dir, _cache_dir) =
+    let (server, client, _session, index_dir, _sdk_dir, _cache_dir) =
         setup_persisted_room(room_id, 40, "crawlmemb").await;
-    koushi_sdk::register_search_index_key_for_testing(index_dir.path(), "synthetic-batch-key");
+    let session =
+        indexed_session_with_key_for(&client, &server, index_dir.path(), "synthetic-batch-key");
     let crawl = async |session: &Arc<MatrixClientSession>| {
         let mut checkpoint = HistoryCrawlCheckpoint::new(
             room_id.to_string(),

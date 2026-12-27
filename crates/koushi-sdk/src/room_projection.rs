@@ -638,6 +638,7 @@ mod active_member_snapshot_tests {
             info,
             diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
             search_index_directory: None,
+            search_index_key: None,
         }
     }
 
@@ -774,6 +775,7 @@ mod room_permission_tests {
             info,
             diagnostic_counters: koushi_diagnostics::DiagnosticCounterContext::registered(),
             search_index_directory: None,
+            search_index_key: None,
         }
     }
 
