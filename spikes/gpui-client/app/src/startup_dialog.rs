@@ -1,6 +1,9 @@
+#[cfg(target_os = "linux")]
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
+#[cfg(target_os = "linux")]
 pub(super) fn show(name: &str, reason: &str) {
     show_with(
         name,
@@ -18,6 +21,7 @@ pub(super) fn show(name: &str, reason: &str) {
     );
 }
 
+#[cfg(target_os = "linux")]
 fn show_with(
     title: &str,
     body: &str,
@@ -47,7 +51,41 @@ fn show_with(
     }
 }
 
-#[cfg(test)]
+#[cfg(target_os = "windows")]
+pub(super) fn show(name: &str, reason: &str) {
+    const MB_OK: u32 = 0;
+    const MB_ICONERROR: u32 = 0x10;
+    let title = wide(name);
+    let body = wide(reason);
+    // SAFETY: both buffers are NUL-terminated UTF-16 and outlive the call.
+    unsafe {
+        message_box_w(
+            std::ptr::null_mut(),
+            body.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+unsafe extern "system" {
+    #[link_name = "MessageBoxW"]
+    fn message_box_w(
+        window: *mut std::ffi::c_void,
+        text: *const u16,
+        caption: *const u16,
+        kind: u32,
+    ) -> i32;
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::show_with;
 
@@ -101,5 +139,21 @@ mod tests {
                 |helper, _| panic!("unexpected spawn: {helper}"),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod wide_tests {
+    use super::wide;
+
+    #[test]
+    fn windows_dialog_text_is_nul_terminated_utf16() {
+        let encoded = wide("Koushi 光");
+        assert_eq!(encoded.last(), Some(&0));
+        assert_eq!(
+            &encoded[..encoded.len() - 1],
+            "Koushi 光".encode_utf16().collect::<Vec<_>>().as_slice()
+        );
+        assert_eq!(encoded.iter().filter(|&&unit| unit == 0).count(), 1);
     }
 }
