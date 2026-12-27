@@ -109,8 +109,10 @@ macOS shows notification banners only for an application bundle:
   but cannot play the file; files known to exceed 64 MiB do not show Play.
 - PDFs are drawn in the client's own process, on a thread with limits on time,
   size and pixels but none on memory.
-- The browser can only return to a bundled application
-  (`scripts/bundle-macos.sh`), and the bundle is signed for one machine only.
+- The browser returns to a bundled application on macOS (`scripts/bundle-macos.sh`),
+  to the Linux desktop entry, and to the Windows installer
+  (`scripts/windows-installer.nsi`). The macOS trial bundle is signed for one
+  machine only.
 - Automatic checks never touch the real keychain or another server; both have
   to be tried by a person.
 - No calls, voice messages or spell checking. Only the official
