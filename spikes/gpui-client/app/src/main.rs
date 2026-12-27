@@ -1,6 +1,10 @@
+// A release build must not open a console window next to the app; debug and
+// test builds keep stderr visible.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 extern crate gpui_kit as gpui;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod startup_dialog;
 
 use std::path::PathBuf;
@@ -76,7 +80,7 @@ fn main() {
             predecessor::Claim::Ours | predecessor::Claim::WithoutMark => {}
             // It shows its window now.
             predecessor::Claim::Running => std::process::exit(0),
-            predecessor::Claim::Unknown => fail("another Koushi may be running"),
+            predecessor::Claim::Unknown => fail("Another Koushi may be running"),
         }
     }
     // Without it a second start only says that the app is running.
@@ -139,7 +143,7 @@ fn main() {
 
 fn fail(message: &str) -> ! {
     eprintln!("{message}");
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     startup_dialog::show(koushi_gpui_client::NAME, message);
     std::process::exit(2)
 }
