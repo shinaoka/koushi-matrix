@@ -342,7 +342,10 @@ impl DiagnosticCounterContext {
     }
 
     pub fn value(&self, name: &'static str) -> u64 {
-        lock_best_effort(&self.counters).get(name).copied().unwrap_or(0)
+        lock_best_effort(&self.counters)
+            .get(name)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn reset(&self, name: &'static str) {

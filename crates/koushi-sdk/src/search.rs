@@ -1164,20 +1164,25 @@ pub async fn merge_room_index(
     let room_dir = session
         .search_index_directory()
         .map(|directory| directory.join(room_id.as_str()));
-    let record = room_dir.as_ref().map(|directory| directory.join("meta.json"));
+    let record = room_dir
+        .as_ref()
+        .map(|directory| directory.join("meta.json"));
     let client = session.client();
     let mut guard = client.search_index().lock().await;
-    let before_record = record
-        .as_deref()
-        .and_then(|record| index_write::read_record(record).ok().flatten());
+    let before_record = record.as_deref().map(index_write::read_record);
     guard
         .merge_segments(&room_id)
         .map_err(|error| matrix_search_error_from_index(&error))?;
     if let (Some(room_dir), Some(record)) = (room_dir.as_deref(), record.as_deref()) {
+        let base = match before_record.as_ref() {
+            Some(Ok(Some(bytes))) => membership::CommitBase::Present(bytes),
+            Some(Ok(None)) => membership::CommitBase::Missing,
+            _ => membership::CommitBase::Unknown,
+        };
         membership::record_commit(
             room_dir,
             record,
-            before_record.as_deref(),
+            base,
             Some(&[]),
             &session.diagnostic_counters,
         );

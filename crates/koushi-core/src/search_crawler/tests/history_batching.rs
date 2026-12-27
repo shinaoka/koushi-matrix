@@ -3381,12 +3381,7 @@ async fn benchmark_crawler_membership_populated_index() {
                 .redaction;
             let (cache, _handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
             guard
-                .bulk_handle_timeline_event(
-                    page.events.into_iter(),
-                    &cache,
-                    room_id,
-                    &rules,
-                )
+                .bulk_handle_timeline_event(page.events.into_iter(), &cache, room_id, &rules)
                 .await
                 .unwrap();
         }
@@ -3447,12 +3442,8 @@ async fn benchmark_crawler_membership_populated_index() {
             checkpoint: next,
             completed,
             ..
-        } = run_history_crawl_page(
-            session.clone(),
-            AccountWorkScheduler::default(),
-            checkpoint,
-        )
-        .await
+        } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint)
+            .await
         else {
             panic!("membership benchmark crawl failed");
         };
@@ -3548,8 +3539,7 @@ async fn benchmark_crawler_membership_populated_index() {
         &counters_before,
         &counters_after,
     );
-    let replay_component_files =
-        diag_after.opened_files_total - diag_before.opened_files_total;
+    let replay_component_files = diag_after.opened_files_total - diag_before.opened_files_total;
     let replay_component_bytes =
         diag_after.decrypted_bytes_total - diag_before.decrypted_bytes_total;
     println!(
@@ -3624,14 +3614,22 @@ async fn ordinary_crawler_membership_checks_avoid_full_readers() {
     crawl(&session).await;
     let first = koushi_sdk::search_membership_diagnostics(&session).await;
     assert_eq!(first.effective_writes, 40);
-    assert_eq!(first.fallback_lookups, 1, "only the empty index lookup falls back");
+    assert_eq!(
+        first.fallback_lookups, 1,
+        "only the empty index lookup falls back"
+    );
     assert_eq!(first.rebuilds, 0);
     assert_eq!(first.reader_builds, 0);
-    assert!(first.fast_lookups >= 3, "later batches use committed metadata");
+    assert!(
+        first.fast_lookups >= 3,
+        "later batches use committed metadata"
+    );
     assert!(first.metadata_bytes_written > 0);
     let committed = commit_record(index_dir.path(), room_id);
     assert_eq!(
-        count_search_hits(&session, room_id, "crawlmemb").await.len(),
+        count_search_hits(&session, room_id, "crawlmemb")
+            .await
+            .len(),
         40
     );
 
@@ -3644,7 +3642,9 @@ async fn ordinary_crawler_membership_checks_avoid_full_readers() {
     assert!(replay.fast_lookups > first.fast_lookups);
     assert_eq!(commit_record(index_dir.path(), room_id), committed);
     assert_eq!(
-        count_search_hits(&session, room_id, "crawlmemb").await.len(),
+        count_search_hits(&session, room_id, "crawlmemb")
+            .await
+            .len(),
         40
     );
 }

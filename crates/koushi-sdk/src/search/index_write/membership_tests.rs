@@ -4,13 +4,9 @@ use std::path::Path;
 
 use matrix_sdk::{
     Client,
-    deserialized_responses::{
-        TimelineEvent, UnableToDecryptInfo, UnableToDecryptReason,
-    },
+    deserialized_responses::{TimelineEvent, UnableToDecryptInfo, UnableToDecryptReason},
     ruma::{
-        EventId, RoomId,
-        event_id,
-        events::room::message::RoomMessageEventContentWithoutRelation,
+        EventId, RoomId, event_id, events::room::message::RoomMessageEventContentWithoutRelation,
         room_id, user_id,
     },
     search_index::SearchIndexStoreKind,
@@ -45,13 +41,9 @@ async fn open_client(
     sdk_dir: &Path,
     cache_dir: &Path,
 ) -> Client {
-    let store = SearchIndexStoreKind::encrypted_directory_ngram(
-        directory.to_owned(),
-        KEY.into(),
-        2,
-        4,
-    )
-    .unwrap();
+    let store =
+        SearchIndexStoreKind::encrypted_directory_ngram(directory.to_owned(), KEY.into(), 2, 4)
+            .unwrap();
     server
         .client_builder()
         .on_builder(|builder| {
@@ -102,10 +94,7 @@ fn session_for(
 
 fn message(factory: &EventFactory, id: &str, body: &str) -> TimelineEvent {
     let id = EventId::parse(id).unwrap();
-    factory
-        .text_msg(body)
-        .event_id(&id)
-        .into_event()
+    factory.text_msg(body).event_id(&id).into_event()
 }
 
 async fn save_events(client: &Client, events: &[TimelineEvent]) {
@@ -166,7 +155,13 @@ async fn ordinary_checks_avoid_full_readers_across_generations_and_restart() {
 
     // Existing index populated by the SDK subscriber, with no crawler metadata.
     let seeds: Vec<_> = (0..64)
-        .map(|n| message(&factory, &format!("$seed{n}:example.invalid"), &format!("seed{n} body")))
+        .map(|n| {
+            message(
+                &factory,
+                &format!("$seed{n}:example.invalid"),
+                &format!("seed{n} body"),
+            )
+        })
         .collect();
     save_events(&fixture.client, &seeds).await;
     sdk_write(&fixture.client, seeds).await;
@@ -190,11 +185,17 @@ async fn ordinary_checks_avoid_full_readers_across_generations_and_restart() {
         .await
         .unwrap();
     let after_first = search_membership_diagnostics(&fixture.session).await;
-    assert_eq!(after_first.rebuilds, 1, "existing index metadata is rebuilt once");
+    assert_eq!(
+        after_first.rebuilds, 1,
+        "existing index metadata is rebuilt once"
+    );
     assert_eq!(after_first.fallback_lookups, 0);
     assert_eq!(after_first.reader_builds, 1);
     assert_eq!(after_first.effective_writes, 2);
-    assert_eq!(hits(&fixture.client, "batchonealpha").await, ["$one-a:example.invalid"]);
+    assert_eq!(
+        hits(&fixture.client, "batchonealpha").await,
+        ["$one-a:example.invalid"]
+    );
 
     let committed = commit_record(fixture.directory.path()).await;
     index_room_events_now(&fixture.session, room().as_str(), batch_two.clone())
@@ -222,7 +223,10 @@ async fn ordinary_checks_avoid_full_readers_across_generations_and_restart() {
     assert_eq!(after_duplicate.effective_writes, 4);
     assert_eq!(after_duplicate.component_files_opened, opened);
     assert_eq!(after_duplicate.component_bytes_opened, decrypted);
-    assert_eq!(hits(&fixture.client, "batchonealpha").await, ["$one-a:example.invalid"]);
+    assert_eq!(
+        hits(&fixture.client, "batchonealpha").await,
+        ["$one-a:example.invalid"]
+    );
 
     index_room_events_now(&fixture.session, room().as_str(), batch_three.clone())
         .await
@@ -232,7 +236,10 @@ async fn ordinary_checks_avoid_full_readers_across_generations_and_restart() {
     assert_eq!(after_third.fallback_lookups, 0);
     assert_eq!(after_third.reader_builds, after_first.reader_builds);
     assert_eq!(after_third.effective_writes, 5);
-    assert_eq!(hits(&fixture.client, "batchthree").await, ["$three:example.invalid"]);
+    assert_eq!(
+        hits(&fixture.client, "batchthree").await,
+        ["$three:example.invalid"]
+    );
 
     // Restart: the on-disk metadata bound to the committed generation is
     // trusted without rebuilding or opening a reader.
@@ -244,7 +251,7 @@ async fn ordinary_checks_avoid_full_readers_across_generations_and_restart() {
     drop(fixture.client);
     let client = open_client(&server, &directory_path, &sdk_path, &cache_path).await;
     let session = session_for(&client, &server, &directory_path);
-    clear_cache_for_testing();
+    clear_cache_for_testing(&fixture.directory.path().join(room().as_str()));
     let committed = commit_record(&directory_path).await;
     index_room_events_now(&session, room().as_str(), batch_two.clone())
         .await
@@ -257,8 +264,14 @@ async fn ordinary_checks_avoid_full_readers_across_generations_and_restart() {
     assert_eq!(restarted.rebuilds, 0);
     assert_eq!(restarted.effective_writes, 0);
     assert!(restarted.metadata_bytes_read > 0);
-    assert_eq!(hits(&client, "batchtwoalpha").await, ["$two-a:example.invalid"]);
-    assert_eq!(hits(&client, "batchonealpha").await, ["$one-a:example.invalid"]);
+    assert_eq!(
+        hits(&client, "batchtwoalpha").await,
+        ["$two-a:example.invalid"]
+    );
+    assert_eq!(
+        hits(&client, "batchonealpha").await,
+        ["$one-a:example.invalid"]
+    );
 }
 
 /// Missing, truncated and foreign-commit-stale metadata recover through
@@ -280,9 +293,12 @@ async fn missing_stale_and_interrupted_metadata_recover_without_duplicate_writes
     let committed = commit_record(fixture.directory.path()).await;
 
     // Simulate an interrupted metadata append.
-    std::fs::write(sidecar(fixture.directory.path(), "koushi-membership-v1.log"), b"partial")
-        .unwrap();
-    clear_cache_for_testing();
+    std::fs::write(
+        sidecar(fixture.directory.path(), "koushi-membership-v1.log"),
+        b"partial",
+    )
+    .unwrap();
+    clear_cache_for_testing(&fixture.directory.path().join(room().as_str()));
     index_room_events_now(&fixture.session, room().as_str(), batch.clone())
         .await
         .unwrap();
@@ -290,12 +306,22 @@ async fn missing_stale_and_interrupted_metadata_recover_without_duplicate_writes
     let recovered = search_membership_diagnostics(&fixture.session).await;
     assert_eq!(recovered.rebuilds, 1);
     assert_eq!(recovered.effective_writes, 2);
-    assert_eq!(hits(&fixture.client, "metarecoveralpha").await, ["$m-a:example.invalid"]);
+    assert_eq!(
+        hits(&fixture.client, "metarecoveralpha").await,
+        ["$m-a:example.invalid"]
+    );
 
     // Missing metadata.
-    std::fs::remove_file(sidecar(fixture.directory.path(), "koushi-membership-v1.snap")).unwrap();
-    let _ = std::fs::remove_file(sidecar(fixture.directory.path(), "koushi-membership-v1.log"));
-    clear_cache_for_testing();
+    std::fs::remove_file(sidecar(
+        fixture.directory.path(),
+        "koushi-membership-v1.snap",
+    ))
+    .unwrap();
+    let _ = std::fs::remove_file(sidecar(
+        fixture.directory.path(),
+        "koushi-membership-v1.log",
+    ));
+    clear_cache_for_testing(&fixture.directory.path().join(room().as_str()));
     index_room_events_now(&fixture.session, room().as_str(), batch.clone())
         .await
         .unwrap();
@@ -306,7 +332,11 @@ async fn missing_stale_and_interrupted_metadata_recover_without_duplicate_writes
 
     // A commit by the SDK subscriber leaves the metadata stale. The crawler
     // notices the generation change and does not rewrite the replayed batch.
-    let foreign = vec![message(&factory, "$foreign:example.invalid", "foreigncommit")];
+    let foreign = vec![message(
+        &factory,
+        "$foreign:example.invalid",
+        "foreigncommit",
+    )];
     save_events(&fixture.client, &foreign).await;
     sdk_write(&fixture.client, foreign).await;
     let committed = commit_record(fixture.directory.path()).await;
@@ -317,12 +347,22 @@ async fn missing_stale_and_interrupted_metadata_recover_without_duplicate_writes
     let recovered = search_membership_diagnostics(&fixture.session).await;
     assert_eq!(recovered.rebuilds, 3);
     assert_eq!(recovered.effective_writes, 2);
-    assert_eq!(hits(&fixture.client, "foreigncommit").await, ["$foreign:example.invalid"]);
-    assert_eq!(hits(&fixture.client, "metarecoveralpha").await, ["$m-a:example.invalid"]);
+    assert_eq!(
+        hits(&fixture.client, "foreigncommit").await,
+        ["$foreign:example.invalid"]
+    );
+    assert_eq!(
+        hits(&fixture.client, "metarecoveralpha").await,
+        ["$m-a:example.invalid"]
+    );
 
     // Missing metadata on an existing index whose sidecar never existed.
-    std::fs::remove_file(sidecar(fixture.directory.path(), "koushi-membership-v1.snap")).unwrap();
-    clear_cache_for_testing();
+    std::fs::remove_file(sidecar(
+        fixture.directory.path(),
+        "koushi-membership-v1.snap",
+    ))
+    .unwrap();
+    clear_cache_for_testing(&fixture.directory.path().join(room().as_str()));
     index_room_events_now(&fixture.session, room().as_str(), batch.clone())
         .await
         .unwrap();
@@ -356,7 +396,7 @@ async fn edits_redactions_and_late_decryption_stay_correct() {
             EventId::parse(root_id).unwrap(),
             RoomMessageEventContentWithoutRelation::text_plain("editedneedle"),
         )
-        .event_id(&EventId::parse(edit_id).unwrap())
+        .event_id(EventId::parse(edit_id).unwrap())
         .into_event();
     save_events(&fixture.client, std::slice::from_ref(&edit)).await;
     index_room_events_now(&fixture.session, room().as_str(), vec![edit.clone()])
@@ -372,7 +412,9 @@ async fn edits_redactions_and_late_decryption_stay_correct() {
         .unwrap();
     assert_eq!(commit_record(fixture.directory.path()).await, committed);
     assert_eq!(
-        search_membership_diagnostics(&fixture.session).await.effective_writes,
+        search_membership_diagnostics(&fixture.session)
+            .await
+            .effective_writes,
         2
     );
 
@@ -385,7 +427,10 @@ async fn edits_redactions_and_late_decryption_stay_correct() {
     let after_ordinary = search_membership_diagnostics(&fixture.session).await;
     assert_eq!(after_ordinary.rebuilds, 1);
     assert_eq!(after_ordinary.effective_writes, 3);
-    assert_eq!(hits(&fixture.client, "aftereditneedle").await, ["$after-edit:example.invalid"]);
+    assert_eq!(
+        hits(&fixture.client, "aftereditneedle").await,
+        ["$after-edit:example.invalid"]
+    );
 
     // Redaction removes the root/current document and replay commits nothing.
     let redaction = factory
@@ -405,7 +450,9 @@ async fn edits_redactions_and_late_decryption_stay_correct() {
         .unwrap();
     assert_eq!(commit_record(fixture.directory.path()).await, committed);
     assert_eq!(
-        search_membership_diagnostics(&fixture.session).await.effective_writes,
+        search_membership_diagnostics(&fixture.session)
+            .await
+            .effective_writes,
         4
     );
 
@@ -414,7 +461,9 @@ async fn edits_redactions_and_late_decryption_stay_correct() {
     let decrypted = message(&factory, late_id.as_str(), "laten needle");
     let utd = decrypted.to_utd(UnableToDecryptInfo {
         session_id: None,
-        reason: UnableToDecryptReason::MissingMegolmSession { withheld_code: None },
+        reason: UnableToDecryptReason::MissingMegolmSession {
+            withheld_code: None,
+        },
     });
     save_events(&fixture.client, std::slice::from_ref(&utd)).await;
     let committed = commit_record(fixture.directory.path()).await;
@@ -428,14 +477,19 @@ async fn edits_redactions_and_late_decryption_stay_correct() {
     index_room_events_now(&fixture.session, room().as_str(), vec![decrypted.clone()])
         .await
         .unwrap();
-    assert_eq!(hits(&fixture.client, "laten needle").await, [late_id.as_str()]);
+    assert_eq!(
+        hits(&fixture.client, "laten needle").await,
+        [late_id.as_str()]
+    );
     let committed = commit_record(fixture.directory.path()).await;
     index_room_events_now(&fixture.session, room().as_str(), vec![decrypted])
         .await
         .unwrap();
     assert_eq!(commit_record(fixture.directory.path()).await, committed);
     assert_eq!(
-        search_membership_diagnostics(&fixture.session).await.effective_writes,
+        search_membership_diagnostics(&fixture.session)
+            .await
+            .effective_writes,
         5
     );
 }
@@ -470,6 +524,12 @@ async fn a_foreign_commit_between_metadata_lookup_and_lock_is_not_trusted() {
     assert_eq!(commit_record(fixture.directory.path()).await, after_foreign);
     let diagnostics = search_membership_diagnostics(&fixture.session).await;
     assert_eq!(diagnostics.effective_writes, 1);
-    assert_eq!(hits(&fixture.client, "racealpha").await, ["$race-a:example.invalid"]);
-    assert_eq!(hits(&fixture.client, "racebeta").await, ["$race-b:example.invalid"]);
+    assert_eq!(
+        hits(&fixture.client, "racealpha").await,
+        ["$race-a:example.invalid"]
+    );
+    assert_eq!(
+        hits(&fixture.client, "racebeta").await,
+        ["$race-b:example.invalid"]
+    );
 }

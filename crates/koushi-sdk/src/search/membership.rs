@@ -166,12 +166,8 @@ fn note_cached_len(room_dir: &Path, len: usize) {
 }
 
 #[cfg(test)]
-pub(super) fn clear_cache_for_testing() {
-    let mut cache = lock_cache();
-    cache.entries.clear();
-    cache.counts.clear();
-    cache.ticks.clear();
-    cache.total_ids = 0;
+pub(super) fn clear_cache_for_testing(room_dir: &Path) {
+    lock_cache().remove(room_dir);
 }
 
 fn generation_hash(record: &[u8]) -> [u8; 32] {
@@ -400,10 +396,7 @@ fn append_log(
     Ok(body.len() as u64)
 }
 
-fn cached_or_loaded(
-    room_dir: &Path,
-    counters: &DiagnosticCounterContext,
-) -> Option<SharedState> {
+fn cached_or_loaded(room_dir: &Path, counters: &DiagnosticCounterContext) -> Option<SharedState> {
     if let Some(entry) = cached(room_dir) {
         return Some(entry);
     }
@@ -522,6 +515,17 @@ pub(super) async fn rebuild(
     Ok(Some(entry))
 }
 
+/// The commit record observed before a write.
+#[derive(Clone, Copy)]
+pub(super) enum CommitBase<'a> {
+    /// No committed index existed (the record was absent).
+    Missing,
+    /// The exact bytes of the committed record.
+    Present(&'a [u8]),
+    /// The record could not be read, so it proves nothing.
+    Unknown,
+}
+
 /// Advance the metadata after a commit through the crawler.
 ///
 /// `added` is the batch's newly committed ordinary-message ids; `Some(&[])`
@@ -531,12 +535,20 @@ pub(super) async fn rebuild(
 pub(super) fn record_commit(
     room_dir: &Path,
     record_path: &Path,
-    before: Option<&[u8]>,
+    before: CommitBase<'_>,
     added: Option<&[OwnedEventId]>,
     counters: &DiagnosticCounterContext,
 ) -> bool {
-    let after = read_record(record_path).ok().flatten();
-    if before == after.as_deref() {
+    let after = match read_record(record_path) {
+        Ok(after) => after,
+        Err(_) => return true,
+    };
+    let unchanged = match (before, after.as_deref()) {
+        (CommitBase::Present(before), Some(after)) => before == after,
+        (CommitBase::Missing, None) => true,
+        _ => false,
+    };
+    if unchanged {
         return false;
     }
     let Some(after) = after else {
@@ -546,41 +558,45 @@ pub(super) fn record_commit(
         return true;
     };
     let after_generation = generation_hash(&after);
-    if let Some(before) = before {
-        let before_generation = generation_hash(before);
-        let Some(entry) = cached(room_dir) else {
-            return true;
-        };
-        let mut state = entry.write().unwrap_or_else(|error| error.into_inner());
-        if state.generation != before_generation {
-            return true;
+    match before {
+        CommitBase::Present(before) => {
+            let before_generation = generation_hash(before);
+            let Some(entry) = cached(room_dir) else {
+                return true;
+            };
+            let mut state = entry.write().unwrap_or_else(|error| error.into_inner());
+            if state.generation != before_generation {
+                return true;
+            }
+            let hashes: Vec<[u8; 32]> = added.iter().map(|id| event_fingerprint(id)).collect();
+            match append_log(room_dir, before_generation, after_generation, &hashes) {
+                Ok(bytes) => {
+                    counters.add(COUNTER_METADATA_BYTES_WRITTEN, bytes);
+                    state.generation = after_generation;
+                    state.ids.extend(hashes);
+                    let len = state.ids.len();
+                    drop(state);
+                    note_cached_len(room_dir, len);
+                }
+                Err(_) => {
+                    // Leave the old generation cached; the next lookup sees a
+                    // mismatch and rebuilds from the committed index.
+                }
+            }
         }
-        let hashes: Vec<[u8; 32]> = added.iter().map(|id| event_fingerprint(id)).collect();
-        match append_log(room_dir, before_generation, after_generation, &hashes) {
-            Ok(bytes) => {
+        CommitBase::Missing => {
+            let state = MembershipState {
+                generation: after_generation,
+                ids: added.iter().map(|id| event_fingerprint(id)).collect(),
+            };
+            let len = state.ids.len();
+            if let Ok(bytes) = write_snapshot(room_dir, &state) {
                 counters.add(COUNTER_METADATA_BYTES_WRITTEN, bytes);
-                state.generation = after_generation;
-                state.ids.extend(hashes);
-                let len = state.ids.len();
-                drop(state);
-                note_cached_len(room_dir, len);
-            }
-            Err(_) => {
-                // Leave the old generation cached; the next lookup sees a
-                // mismatch and rebuilds from the committed index.
+                let entry = Arc::new(RwLock::new(state));
+                insert_cached(room_dir, entry, len);
             }
         }
-    } else {
-        let state = MembershipState {
-            generation: after_generation,
-            ids: added.iter().map(|id| event_fingerprint(id)).collect(),
-        };
-        let len = state.ids.len();
-        if let Ok(bytes) = write_snapshot(room_dir, &state) {
-            counters.add(COUNTER_METADATA_BYTES_WRITTEN, bytes);
-            let entry = Arc::new(RwLock::new(state));
-            insert_cached(room_dir, entry, len);
-        }
+        CommitBase::Unknown => {}
     }
     true
 }

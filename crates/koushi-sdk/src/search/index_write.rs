@@ -42,11 +42,8 @@ use matrix_sdk::{
 use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
 
 use super::{
-    MatrixSearchError,
-    membership::{
-        self, COUNTER_EFFECTIVE_WRITES, COUNTER_FALLBACK_LOOKUPS, COUNTER_READER_BUILDS,
-    },
-    matrix_search_error_from_index,
+    MatrixSearchError, matrix_search_error_from_index,
+    membership::{self, COUNTER_EFFECTIVE_WRITES, COUNTER_FALLBACK_LOOKUPS, COUNTER_READER_BUILDS},
 };
 use crate::MatrixClientSession;
 
@@ -152,7 +149,9 @@ async fn index_events_with_membership(
     let room_dir: Option<PathBuf> = session
         .search_index_directory()
         .map(|directory| directory.join(room_id.as_str()));
-    let record: Option<PathBuf> = room_dir.as_ref().map(|directory| directory.join("meta.json"));
+    let record: Option<PathBuf> = room_dir
+        .as_ref()
+        .map(|directory| directory.join("meta.json"));
     let roots: HashSet<OwnedEventId> = events
         .iter()
         .filter_map(|event| document_root(&redaction_rules, &event.raw().deserialize().ok()?))
@@ -165,8 +164,14 @@ async fn index_events_with_membership(
         .is_some();
     let optimistic = async || {
         let Some(query) = query.as_ref() else {
-            return unindexed_events(&room, &room_cache, &redaction_rules, &events, &HashSet::new())
-                .await;
+            return unindexed_events(
+                &room,
+                &room_cache,
+                &redaction_rules,
+                &events,
+                &HashSet::new(),
+            )
+            .await;
         };
         if use_membership
             && let (Some(room_dir), Some(record)) = (room_dir.as_deref(), record.as_deref())
@@ -180,14 +185,8 @@ async fn index_events_with_membership(
                     if outcome.fast_eligible {
                         return Ok(outcome);
                     }
-                } else if let Ok(Some(state)) = membership::rebuild(
-                    &room,
-                    room_dir,
-                    record,
-                    record_bytes,
-                    counters,
-                )
-                .await
+                } else if let Ok(Some(state)) =
+                    membership::rebuild(&room, room_dir, record, record_bytes, counters).await
                 {
                     let held = membership::lookup_shared(&state, &roots);
                     let outcome =
@@ -238,9 +237,7 @@ async fn index_events_with_membership(
     if events.is_empty() {
         return Ok(());
     }
-    let before_record = record
-        .as_deref()
-        .and_then(|record| read_record(record).ok().flatten());
+    let before_record = record.as_deref().map(read_record);
     let added_ids = outcome.ordinary_ids;
     guard
         .bulk_handle_timeline_event(
@@ -254,13 +251,13 @@ async fn index_events_with_membership(
     if use_membership
         && let (Some(room_dir), Some(record)) = (room_dir.as_deref(), record.as_deref())
     {
-        let committed = membership::record_commit(
-            room_dir,
-            record,
-            before_record.as_deref(),
-            added_ids.as_deref(),
-            counters,
-        );
+        let base = match before_record.as_ref() {
+            Some(Ok(Some(bytes))) => membership::CommitBase::Present(bytes),
+            Some(Ok(None)) => membership::CommitBase::Missing,
+            _ => membership::CommitBase::Unknown,
+        };
+        let committed =
+            membership::record_commit(room_dir, record, base, added_ids.as_deref(), counters);
         if committed {
             counters.add(COUNTER_EFFECTIVE_WRITES, events.len() as u64);
         }
