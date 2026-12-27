@@ -289,7 +289,6 @@ async function waitFor(description, predicate, timeoutMs = 60000) {
 
 async function killProcessGroup(child, signal = "SIGTERM") {
   if (!child) return;
-  activeGroups.delete(child);
   const groupAlive = () => {
     try {
       process.kill(-child.pid, 0);
@@ -332,6 +331,7 @@ async function killProcessGroup(child, signal = "SIGTERM") {
       // already gone
     }
   }
+  activeGroups.delete(child);
 }
 
 async function withSession(prefix, fn) {
