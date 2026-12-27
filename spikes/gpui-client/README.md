@@ -122,7 +122,7 @@ macOS shows notification banners only for an application bundle:
   build updates itself, and only on Macs with Apple silicon.
 - Join, leave and invite lines are English in every language: Core gives them
   no message id yet.
-- Only tried on macOS. Linux and Windows builds have not been attempted.
+- Only tried on a real desktop on macOS. Linux builds are exercised headlessly on CI (exclusion, data takeover, package launch and the headless tests); drawing, fonts, input methods, scaling and the tray on Linux have not been tried on a real computer. Windows builds have not been attempted.
 
 ## Lessons about GPUI's `list`
 

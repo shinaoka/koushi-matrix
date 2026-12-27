@@ -64,6 +64,56 @@ const nativeOfficialDriver = resolve(requiredOption("native-official-driver"));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const activeGroups = new Set();
+const activePids = new Set();
+const activeDirs = new Set();
+
+function trackGroup(child) {
+  activeGroups.add(child);
+  return child;
+}
+
+function trackPid(pid) {
+  activePids.add(pid);
+  return pid;
+}
+
+function cleanupOnSignal() {
+  for (const child of activeGroups) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
+  for (const pid of activePids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
+  for (const dir of activeDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // best effort
+    }
+  }
+}
+
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    cleanupOnSignal();
+    process.exit(1);
+  });
+}
+
 function requiredOption(name) {
   const value = args.get(name);
   if (!value) {
@@ -171,33 +221,39 @@ async function startDbus(env) {
 }
 
 async function startKeyring(env) {
-  const child = spawn(
-    "gnome-keyring-daemon",
-    ["--foreground", "--unlock", "--components=secrets"],
-    { env, stdio: ["pipe", "pipe", "ignore"], detached: true }
+  const child = trackGroup(
+    spawn(
+      "gnome-keyring-daemon",
+      ["--foreground", "--unlock", "--components=secrets"],
+      { env, stdio: ["pipe", "pipe", "ignore"], detached: true }
+    )
   );
-  let output = "";
-  child.stdout.on("data", (chunk) => {
-    output += chunk.toString();
-  });
-  child.stdin.end(`${KEYRING_PASSWORD}\n`);
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    if (busHasName(env, "org.freedesktop.secrets")) {
-      const parsed = {};
-      for (const line of output.split(/\r?\n/)) {
-        const match = /^([A-Z0-9_]+)=(.*)$/.exec(line);
-        if (match) parsed[match[1]] = match[2];
+  try {
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk.toString();
+    });
+    child.stdin.end(`${KEYRING_PASSWORD}\n`);
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      if (busHasName(env, "org.freedesktop.secrets")) {
+        const parsed = {};
+        for (const line of output.split(/\r?\n/)) {
+          const match = /^([A-Z0-9_]+)=(.*)$/.exec(line);
+          if (match) parsed[match[1]] = match[2];
+        }
+        return { child, env: parsed };
       }
-      return { child, env: parsed };
+      if (child.exitCode !== null) {
+        throw new Error("gnome-keyring-daemon exited before the Secret Service was ready");
+      }
+      await sleep(100);
     }
-    if (child.exitCode !== null) {
-      throw new Error("gnome-keyring-daemon exited before the Secret Service was ready");
-    }
-    await sleep(100);
+    throw new Error("Secret Service did not become ready");
+  } catch (error) {
+    await killProcessGroup(child);
+    throw error;
   }
-  await killProcessGroup(child);
-  throw new Error("Secret Service did not become ready");
 }
 
 function busHasName(env, name) {
@@ -232,23 +288,46 @@ async function waitFor(description, predicate, timeoutMs = 60000) {
 }
 
 async function killProcessGroup(child, signal = "SIGTERM") {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    process.kill(-child.pid, signal);
-  } catch {
+  if (!child) return;
+  activeGroups.delete(child);
+  const groupAlive = () => {
+    try {
+      process.kill(-child.pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (groupAlive()) {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      // already gone
+    }
+  } else if (child.exitCode === null && child.signalCode === null) {
     try {
       child.kill(signal);
     } catch {
-      return;
+      // already gone
     }
   }
-  const exited = await Promise.race([
-    new Promise((resolve) => child.once("exit", () => resolve(true))),
-    sleep(5000).then(() => false),
-  ]);
-  if (!exited && child.exitCode === null && child.signalCode === null) {
+  const deadline = Date.now() + 5000;
+  while (
+    Date.now() < deadline &&
+    (groupAlive() || child.exitCode === null || child.signalCode === null)
+  ) {
+    await sleep(50);
+  }
+  if (groupAlive()) {
     try {
       process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill("SIGKILL");
     } catch {
       // already gone
     }
@@ -257,21 +336,29 @@ async function killProcessGroup(child, signal = "SIGTERM") {
 
 async function withSession(prefix, fn) {
   const root = mkdtempSync(join(tmpdir(), `koushi-linux-interop-${prefix}-`));
+  activeDirs.add(root);
   const dirs = appDirectories(root);
   const env = baseEnvironment(dirs);
-  const bus = await startDbus(env);
-  const sessionEnv = { ...env, DBUS_SESSION_BUS_ADDRESS: bus.address };
-  const keyring = await startKeyring(sessionEnv);
-  const fullEnv = { ...sessionEnv, ...keyring.env };
+  let bus = null;
+  let keyring = null;
   try {
+    bus = await startDbus(env);
+    trackPid(bus.pid);
+    const sessionEnv = { ...env, DBUS_SESSION_BUS_ADDRESS: bus.address };
+    keyring = await startKeyring(sessionEnv);
+    const fullEnv = { ...sessionEnv, ...keyring.env };
     return await fn({ root, dirs, env: fullEnv });
   } finally {
-    await killProcessGroup(keyring.child);
-    try {
-      process.kill(bus.pid, "SIGTERM");
-    } catch {
-      // already gone
+    if (keyring) await killProcessGroup(keyring.child);
+    if (bus) {
+      try {
+        process.kill(bus.pid, "SIGTERM");
+      } catch {
+        // already gone
+      }
+      activePids.delete(bus.pid);
     }
+    activeDirs.delete(root);
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -290,21 +377,25 @@ function waitForExit(child, timeoutMs) {
 }
 
 async function testTauriFirst(env) {
-  const tauriChild = spawn(tauriBinary, [], {
-    env,
-    stdio: "ignore",
-    detached: true,
-  });
+  const tauriChild = trackGroup(
+    spawn(tauriBinary, [], {
+      env,
+      stdio: "ignore",
+      detached: true,
+    })
+  );
   try {
     await waitFor(
       "the Tauri client to hold the single-instance name",
       () => tauriChild.exitCode === null && busHasName(env, SESSION_BUS_NAME)
     );
-    const nativeChild = spawn(nativeOfficial, [], {
-      env,
-      stdio: "ignore",
-      detached: true,
-    });
+    const nativeChild = trackGroup(
+      spawn(nativeOfficial, [], {
+        env,
+        stdio: "ignore",
+        detached: true,
+      })
+    );
     try {
       const code = await waitForExit(nativeChild, 20000);
       if (code !== 0) {
@@ -323,22 +414,26 @@ async function testTauriFirst(env) {
 }
 
 async function testNativeFirst(env) {
-  const nativeChild = spawn(nativeOfficial, [], {
-    env,
-    stdio: "ignore",
-    detached: true,
-  });
+  const nativeChild = trackGroup(
+    spawn(nativeOfficial, [], {
+      env,
+      stdio: "ignore",
+      detached: true,
+    })
+  );
   let tauriChild = null;
   try {
     await waitFor(
       "the native client to hold the single-instance name",
       () => nativeChild.exitCode === null && busHasName(env, SESSION_BUS_NAME)
     );
-    tauriChild = spawn(tauriBinary, [], {
-      env,
-      stdio: "ignore",
-      detached: true,
-    });
+    tauriChild = trackGroup(
+      spawn(tauriBinary, [], {
+        env,
+        stdio: "ignore",
+        detached: true,
+      })
+    );
     const code = await waitForExit(tauriChild, 20000);
     if (code !== 0) {
       throw new Error(`the Tauri client did not hand over to native (exit ${code})`);
@@ -356,11 +451,13 @@ async function testNativeFirst(env) {
 async function testWithoutSessionBus(env) {
   const noBus = { ...env };
   delete noBus.DBUS_SESSION_BUS_ADDRESS;
-  const child = spawn(nativeOfficial, [], {
-    env: noBus,
-    stdio: ["ignore", "ignore", "pipe"],
-    detached: true,
-  });
+  const child = trackGroup(
+    spawn(nativeOfficial, [], {
+      env: noBus,
+      stdio: ["ignore", "ignore", "pipe"],
+      detached: true,
+    })
+  );
   let stderr = "";
   child.stderr.on("data", (chunk) => {
     stderr += chunk.toString();
@@ -380,7 +477,7 @@ async function testWithoutSessionBus(env) {
 
 async function sendTauriMessage(wd, message, server, token, userId, roomId) {
   const composerSelector = '.composer-inline-editor[role="textbox"]';
-  await wd.waitFor("the Tauri composer", () =>
+  await waitFor("the Tauri composer", () =>
     wd.exec(
       (selector) => Boolean(document.querySelector(selector)),
       [composerSelector]
@@ -454,7 +551,10 @@ function encryptedCount(events, userId) {
 async function roomEvents(server, token, roomId) {
   const response = await fetch(
     `${server}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/messages?dir=b&limit=50`,
-    { headers: { authorization: `Bearer ${token}` } }
+    {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15000),
+    }
   );
   if (!response.ok) {
     throw new Error(`room messages read failed with HTTP ${response.status}`);
@@ -474,6 +574,7 @@ class WebDriver {
       method,
       headers: { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(60000),
     });
     const text = await response.text();
     let json;
@@ -555,20 +656,6 @@ class WebDriver {
     if (!clicked) throw new Error(`button not found: ${text}`);
   }
 
-  async waitFor(description, predicate, timeoutMs = 60000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      try {
-        const value = await predicate();
-        if (value) return value;
-      } catch {
-        // Retry until the deadline.
-      }
-      await sleep(200);
-    }
-    throw new Error(`timed out waiting for ${description}`);
-  }
-
   async close() {
     if (!this.sessionId) return;
     const sessionId = this.sessionId;
@@ -583,10 +670,8 @@ class WebDriver {
 
 async function startWebDriver(env) {
   const port = await freePort();
-  const child = spawn(
-    "WebKitWebDriver",
-    [`--port=${port}`, "--host=127.0.0.1"],
-    {
+  const child = trackGroup(
+    spawn("WebKitWebDriver", [`--port=${port}`, "--host=127.0.0.1"], {
       env: {
         ...env,
         TAURI_AUTOMATION: "true",
@@ -594,17 +679,24 @@ async function startWebDriver(env) {
       },
       stdio: "ignore",
       detached: true,
-    }
+    })
   );
   const base = `http://127.0.0.1:${port}`;
-  await waitFor(
-    "WebKitWebDriver to listen",
-    async () => {
-      const response = await fetch(`${base}/status`);
-      return response.ok;
-    },
-    15000
-  );
+  try {
+    await waitFor(
+      "WebKitWebDriver to listen",
+      async () => {
+        const response = await fetch(`${base}/status`, {
+          signal: AbortSignal.timeout(5000),
+        });
+        return response.ok;
+      },
+      15000
+    );
+  } catch (error) {
+    await killProcessGroup(child);
+    throw error;
+  }
   return { child, base };
 }
 
@@ -618,13 +710,13 @@ async function openTauriSession(driver) {
 }
 
 async function signInTauri(wd, server, user) {
-  await wd.waitFor("the Tauri sign-in screen", () =>
+  await waitFor("the Tauri sign-in screen", () =>
     wd.exec(() => Boolean(document.querySelector('[data-testid="auth-screen"]')))
   );
   const changeServer = await wd.find("css selector", "button.auth-change-server");
   if (!changeServer.length) throw new Error("Tauri sign-in has no Change server button");
   await wd.click(changeServer[0]);
-  await wd.waitFor("the homeserver field", () =>
+  await waitFor("the homeserver field", () =>
     wd.exec(() => Boolean(document.querySelector('input[name="homeserver"]')))
   );
   const values = {
@@ -654,7 +746,7 @@ async function signInTauri(wd, server, user) {
   const submit = await wd.find("css selector", "button.auth-submit");
   await wd.click(submit[0]);
 
-  const state = await wd.waitFor(
+  const state = await waitFor(
     "the Tauri account to sign in",
     () =>
       wd.exec(() => {
@@ -672,7 +764,7 @@ async function signInTauri(wd, server, user) {
   if (state === "bootstrap") {
     await wd.setInput('input[aria-label="Backup passphrase"]', BOOTSTRAP_PASSPHRASE);
     await wd.clickText("Create secure backup");
-    await wd.waitFor(
+    await waitFor(
       "the recovery key reveal",
       () =>
         wd.exec(() =>
@@ -683,7 +775,7 @@ async function signInTauri(wd, server, user) {
       60000
     );
     await wd.clickText("I saved the recovery key");
-    await wd.waitFor(
+    await waitFor(
       "the Tauri main window after bootstrap",
       () =>
         wd.exec(
@@ -812,6 +904,7 @@ async function testTakeover() {
       port,
       dataDir: serverData,
     });
+    trackPid(homeserver.pid);
     let driver = null;
     let wd = null;
     let native = null;
@@ -843,7 +936,7 @@ async function testTakeover() {
           await wd.click(add[0]);
         }
         await signInTauri(wd, server, user);
-        await wd.waitFor("the Encrypted Room row", () =>
+        await waitFor("the Encrypted Room row", () =>
           wd.exec((roomName) => {
             const rows = Array.from(document.querySelectorAll('[data-testid="room-item"]'));
             const row = rows.find((candidate) =>
@@ -866,12 +959,12 @@ async function testTakeover() {
       const settingsButton = await wd.find("css selector", "button.app-settings-button");
       if (!settingsButton.length) throw new Error("Tauri App Settings button not found");
       await wd.click(settingsButton[0]);
-      await wd.waitFor("the appearance settings tab", () =>
+      await waitFor("the appearance settings tab", () =>
         wd.exec(() => Boolean(document.querySelector("#settings-tab-appearance")))
       );
       const appearance = await wd.find("css selector", "#settings-tab-appearance");
       await wd.click(appearance[0]);
-      await wd.waitFor("the Dark theme control", () =>
+      await waitFor("the Dark theme control", () =>
         wd.exec(() =>
           Array.from(document.querySelectorAll("button")).some(
             (button) => button.textContent.trim() === "Dark"
@@ -879,7 +972,7 @@ async function testTakeover() {
         )
       );
       await wd.clickText("Dark");
-      await wd.waitFor("the dark theme", () =>
+      await waitFor("the dark theme", () =>
         wd.exec(() => document.documentElement.dataset.theme === "dark")
       );
       await wd.close();
@@ -906,49 +999,77 @@ async function testTakeover() {
       }
 
       const socketPath = join(dirs.tmp, "gpui.sock");
-      native = spawn(nativeOfficialDriver, [], {
-        env: {
-          ...env,
-          GPUI_KIT_DRIVER: `socket:${socketPath}`,
-          GPUI_KIT_DRIVER_SIZE: "1200x800",
-        },
-        stdio: "ignore",
-        detached: true,
-      });
+      native = trackGroup(
+        spawn(nativeOfficialDriver, [], {
+          env: {
+            ...env,
+            GPUI_KIT_DRIVER: `socket:${socketPath}`,
+            GPUI_KIT_DRIVER_SIZE: "1200x800",
+          },
+          stdio: "ignore",
+          detached: true,
+        })
+      );
       gpui = new GpuiDriver(socketPath);
       await gpui.connect();
-      const tabs = await waitFor(
-        "the native client to restore three accounts",
+      await waitFor(
+        "the native client to restore every ready account",
         async () => {
           const found = await gpui.send("find role:tab");
-          return found.ok && found.count === users.length ? found : null;
+          if (!found.ok || found.count !== users.length) return null;
+          return found.elements.every((element) => element.label?.includes("Ready"))
+            ? found
+            : null;
         },
         60000
       );
-      const selected = tabs.elements.find((element) => element.selected);
+      for (let index = 0; index < users.length; index += 1) {
+        const selectedTab = await gpui.send(`click role:tab nth=${index}`);
+        if (!selectedTab.ok) {
+          throw new Error("the native client could not select a restored account");
+        }
+        await gpui.send("wait 200");
+        const currentTabs = await gpui.send("find role:tab");
+        if (!currentTabs.elements?.[index]?.selected) {
+          throw new Error("the native client did not select the restored account");
+        }
+        await waitFor(
+          "the Encrypted Room row in the native client",
+          async () => {
+            const found = await gpui.send(`find label:"${ROOM_NAME}"`);
+            return found.ok && found.count >= 1 ? found : null;
+          },
+          30000
+        );
+        const clicked = await gpui.send(`click label:"${ROOM_NAME}"`);
+        if (!clicked.ok) throw new Error("the native client could not open the room");
+        await waitFor(
+          "the native composer",
+          async () => {
+            const found = await gpui.send("find role:multiline-text-input");
+            return found.ok && found.count >= 1 ? found : null;
+          },
+          30000
+        );
+      }
+      const currentTabs = await gpui.send("find role:tab");
+      const selected = currentTabs.elements?.find((element) => element.selected);
       const selectedName = selected?.label?.split(":")[0];
       const selectedUser = users.find((user) => user.username === selectedName);
       if (!selectedUser) {
         throw new Error("the native client did not select a restored synthetic account");
       }
-      await waitFor(
-        "the Encrypted Room row in the native client",
-        async () => {
-          const found = await gpui.send(`find label:"${ROOM_NAME}"`);
-          return found.ok && found.count >= 1 ? found : null;
-        },
-        30000
-      );
-      const clicked = await gpui.send(`click label:"${ROOM_NAME}"`);
-      if (!clicked.ok) throw new Error("the native client could not open the room");
-      await waitFor(
-        "the native composer",
-        async () => {
-          const found = await gpui.send("find role:multiline-text-input");
-          return found.ok && found.count >= 1 ? found : null;
-        },
-        30000
-      );
+      for (const user of users) {
+        const message = `from tauri ${user.name}`;
+        await waitFor(
+          "a Tauri encrypted message in the native timeline",
+          async () => {
+            const found = await gpui.send(`find label:"${message}"`);
+            return found.ok && found.count >= 1 ? found : null;
+          },
+          30000
+        );
+      }
       const fieldClick = await gpui.send("click role:multiline-text-input");
       if (!fieldClick.ok) throw new Error("the native client could not focus its composer");
       const nativeMessage = `from native ${selectedUser.name}`;
@@ -976,6 +1097,36 @@ async function testTakeover() {
           ) > before,
         30000
       );
+      const settingsClick = await gpui.send("click id:title-settings");
+      if (!settingsClick.ok) {
+        throw new Error("the native client could not open app settings");
+      }
+      await gpui.send("wait 300");
+      await waitFor(
+        "the dark theme in the native settings",
+        async () => {
+          const found = await gpui.send("find role:button label:Dark");
+          return found.ok && found.elements?.some((element) => element.selected)
+            ? found
+            : null;
+        },
+        15000
+      );
+      const lightClick = await gpui.send("click role:button label:Light");
+      if (!lightClick.ok) {
+        throw new Error("the native client could not change the theme");
+      }
+      await waitFor(
+        "the light theme in the native settings",
+        async () => {
+          const found = await gpui.send("find role:button label:Light");
+          return found.ok && found.elements?.some((element) => element.selected)
+            ? found
+            : null;
+        },
+        15000
+      );
+      await gpui.send("wait 300");
       await gpui.send("quit");
       gpui.close();
       gpui = null;
@@ -988,29 +1139,62 @@ async function testTakeover() {
 
       reopenedDriver = await startWebDriver(env);
       reopened = await openTauriSession(reopenedDriver);
-      await reopened.waitFor("the Tauri client to restore every account", () =>
+      await waitFor("the Tauri client to restore every ready account", () =>
         reopened.exec((expected) => {
-          const tabs = document.querySelectorAll(".account-tab").length;
+          const tabs = Array.from(document.querySelectorAll(".account-tab"));
           const auth = Boolean(document.querySelector('[data-testid="auth-screen"]'));
-          return tabs === expected && !auth;
+          return (
+            tabs.length === expected &&
+            !auth &&
+            tabs.every((tab) => tab.dataset.status === "ready")
+          );
         }, [users.length])
       );
-      await reopened.waitFor("the dark theme from the shared settings", () =>
-        reopened.exec(() => document.documentElement.dataset.theme === "dark")
+      await waitFor("the light theme from the native settings", () =>
+        reopened.exec(() => document.documentElement.dataset.theme === "light")
       );
-      await reopened.waitFor("the native message in the Tauri timeline", async () => {
+      const expectedMessages = [
+        ...users.map((user) => `from tauri ${user.name}`),
+        nativeMessage,
+      ];
+      for (let index = 0; index < users.length; index += 1) {
+        await reopened.exec((tabIndex) => {
+          document.querySelectorAll(".account-tab")[tabIndex]?.click();
+        }, [index]);
+        await waitFor("the selected Tauri account tab", () =>
+          reopened.exec(
+            (tabIndex) =>
+              document.querySelectorAll(".account-tab")[tabIndex]?.dataset.selected ===
+              "true",
+            [index]
+          )
+        );
+        await waitFor("the Encrypted Room row in Tauri", () =>
+          reopened.exec((roomName) => {
+            const rows = Array.from(document.querySelectorAll('[data-testid="room-item"]'));
+            return rows.some((candidate) =>
+              (candidate.textContent ?? "").includes(roomName)
+            );
+          }, [ROOM_NAME])
+        );
         await reopened.exec((roomName) => {
           const rows = Array.from(document.querySelectorAll('[data-testid="room-item"]'));
-          const row = rows.find((candidate) =>
-            (candidate.textContent ?? "").includes(roomName)
-          );
-          row?.click();
+          rows
+            .find((candidate) => (candidate.textContent ?? "").includes(roomName))
+            ?.click();
         }, [ROOM_NAME]);
-        return reopened.exec(
-          (message) => (document.body.innerText ?? "").includes(message),
-          [nativeMessage]
+        await waitFor("the Tauri composer", () =>
+          reopened.exec(() =>
+            Boolean(document.querySelector('.composer-inline-editor[role="textbox"]'))
+          )
         );
-      }, 60000);
+        await waitFor("the Tauri timeline messages", () =>
+          reopened.exec((messages) => {
+            const body = document.body.innerText ?? "";
+            return messages.every((message) => body.includes(message));
+          }, [expectedMessages])
+        );
+      }
     } finally {
       if (gpui) gpui.close();
       if (wd) await wd.close();
@@ -1019,6 +1203,7 @@ async function testTakeover() {
       await killProcessGroup(driver?.child);
       await killProcessGroup(reopenedDriver?.child);
       await stopProcess(homeserver);
+      activePids.delete(homeserver.pid);
     }
   });
 }

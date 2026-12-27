@@ -9,6 +9,7 @@ on:
       - .github/workflows/native-client.yml
       - apps/desktop/src/i18n/**
       - crates/**
+      - scripts/lib/local-homeserver-qa.mjs
       - spikes/gpui-client/**
       - vendor/matrix-rust-sdk
   pull_request:
