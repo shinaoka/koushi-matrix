@@ -107,13 +107,12 @@ function cleanupOnSignal() {
 // which cannot be removed with the rest of the test folder.
 function unmountDocumentPortal(runtimeDir) {
   const portal = join(runtimeDir, "doc");
-  if (!existsSync(portal)) return;
   for (const [command, args] of [
     ["fusermount3", ["-u", portal]],
     ["fusermount", ["-u", portal]],
     ["umount", ["-l", portal]],
   ]) {
-    if (spawnSync(command, args, { stdio: "ignore" }).status === 0) return;
+    if (spawnSync(command, args, { stdio: "ignore", timeout: 10000 }).status === 0) return;
   }
 }
 
@@ -121,8 +120,9 @@ function removeRoot(root) {
   unmountDocumentPortal(join(root, "runtime"));
   try {
     rmSync(root, { recursive: true, force: true });
-  } catch {
+  } catch (error) {
     // best effort: clean-up must never decide the test result
+    console.warn(`linux-tauri-interop: could not remove ${root}: ${error.message}`);
   }
 }
 
