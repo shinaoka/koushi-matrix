@@ -183,8 +183,9 @@ impl Render for NotificationsPage {
                 ))
             })
             .children(Self::permission_action(permission).map(|button| button.self_start()))
-            // No catalogue id exists for this notice (reported).
-            .when(!cfg!(target_os = "macos"), |this| {
+            // Linux notifications are still being added; macOS and Windows report
+            // their real permission state above.
+            .when(cfg!(target_os = "linux"), |this| {
                 this.child(crate::ui::muted(
                     SharedString::from(
                         "Banners, sounds and the badge are not available on this platform yet.",

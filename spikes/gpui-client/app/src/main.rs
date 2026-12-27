@@ -1,6 +1,10 @@
+// A release build must not open a console window next to the app; debug and
+// test builds keep stderr visible.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 extern crate gpui_kit as gpui;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod startup_dialog;
 
 use std::path::PathBuf;
@@ -142,11 +146,7 @@ fn main() {
 
 fn fail(message: &str) -> ! {
     eprintln!("{message}");
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     startup_dialog::show(koushi_gpui_client::NAME, message);
-    #[cfg(windows)]
-    if OFFICIAL {
-        predecessor::show_refusal(koushi_gpui_client::NAME, message);
-    }
     std::process::exit(2)
 }

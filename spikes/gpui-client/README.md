@@ -120,8 +120,6 @@ macOS shows notification banners only for an application bundle:
   to be tried by a person.
 - No calls, voice messages or spell checking. Only the official
   build updates itself, and only on Macs with Apple silicon.
-- Join, leave and invite lines are English in every language: Core gives them
-  no message id yet.
 - Only tried on macOS. Linux and Windows builds have not been attempted.
 
 ## Lessons about GPUI's `list`

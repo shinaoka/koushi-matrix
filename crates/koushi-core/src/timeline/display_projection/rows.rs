@@ -449,6 +449,11 @@ fn notice_can_join_group(item: &TimelineItem) -> bool {
     let Some(notice) = item.notice_i18n.as_ref() else {
         return false;
     };
+    // Membership lines stay one row per event (#2041/#2749), as they did
+    // before they gained a localized kind.
+    if notice.key.is_membership() {
+        return false;
+    }
     !matches!(
         notice.key,
         TimelineNoticeI18nKey::UnableToDecrypt

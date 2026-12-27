@@ -34,13 +34,13 @@ impl Claim {
         match self {
             Claim::Ours | Claim::WithoutMark | Claim::Running => None,
             Claim::Elsewhere => Some(
-                "the older Koushi is still running, perhaps in another Windows session of yours; \
+                "The older Koushi is still running, perhaps in another Windows session of yours; \
                  quit it there first"
                     .into(),
             ),
-            Claim::Unknown => Some("another Koushi may be running".into()),
+            Claim::Unknown => Some("Another Koushi may be running".into()),
             Claim::Failed(error) => Some(format!(
-                "another Koushi may be running (system error {error})"
+                "Another Koushi may be running (system error {error})"
             )),
         }
     }
@@ -59,12 +59,6 @@ pub fn hand_over() -> bool {
     return platform::hand_over();
     #[cfg(not(windows))]
     false
-}
-
-/// Shows why this process does not start.
-#[cfg(windows)]
-pub fn show_refusal(title: &str, reason: &str) {
-    platform::show_refusal(title, reason);
 }
 
 /// What a second start says on Windows: `folder|program|argument|...`, ended

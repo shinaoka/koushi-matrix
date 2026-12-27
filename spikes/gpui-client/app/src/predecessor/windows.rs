@@ -44,10 +44,10 @@ use windows_sys::{
         },
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-            DispatchMessageW, FindWindowExW, GetDesktopWindow, GetMessageW, HWND_MESSAGE,
-            MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MSG, MSGFLT_ALLOW, MessageBoxW, PM_NOREMOVE,
-            PeekMessageW, RegisterClassExW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE,
-            WM_COPYDATA, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            DispatchMessageW, FindWindowExW, GetDesktopWindow, GetMessageW, HWND_MESSAGE, MSG,
+            MSGFLT_ALLOW, PM_NOREMOVE, PeekMessageW, RegisterClassExW, SMTO_ABORTIFHUNG,
+            SendMessageTimeoutW, WM_CLOSE, WM_COPYDATA, WNDCLASSEXW, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
     w,
@@ -84,23 +84,6 @@ pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
         patience: PATIENCE,
     };
     claim_as(IDENTIFIER, PATIENCE, own_message(), asks, elsewhere)
-}
-
-/// Shows why this process does not start, and waits until that was read. It has
-/// no other window, and one started from the desktop has no console to read.
-pub fn show_refusal(title: &str, reason: &str) {
-    let wide = |text: &str| format!("{text}\0").encode_utf16().collect::<Vec<u16>>();
-    let (title, reason) = (wide(title), wide(reason));
-    // SAFETY: both texts end with a zero and live until the call returns, and
-    // null means that the message belongs to no window.
-    unsafe {
-        MessageBoxW(
-            null_mut(),
-            reason.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
-        )
-    };
 }
 
 pub fn hand_over() -> bool {
