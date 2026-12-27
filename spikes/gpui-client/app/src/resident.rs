@@ -72,6 +72,19 @@ struct Resident {
 
 impl Global for Resident {}
 
+/// A client that is closing must not take what it will not do any more: from
+/// then on a second start is told so, waits for the end and starts by itself.
+/// Called before anything else that is to happen at the end, which can take a
+/// while.
+#[cfg(windows)]
+pub fn hear_nothing_when_closing(asks: mpsc::UnboundedSender<Ask>, cx: &App) {
+    cx.on_app_quit(move |_| {
+        asks.close_channel();
+        async {}
+    })
+    .detach();
+}
+
 /// Opens the window and keeps the app running without it.
 pub fn start(
     tabs: Entity<AccountTabs>,
@@ -89,17 +102,6 @@ pub fn start(
             }
         }
     });
-    // A client that is closing must not take what it will not do any more. Now a
-    // second start is told so, waits for the end and then starts by itself.
-    #[cfg(windows)]
-    cx.on_app_quit({
-        let sender = sender.clone();
-        move |_| {
-            sender.close_channel();
-            async {}
-        }
-    })
-    .detach();
     cx.set_global(Resident {
         tabs,
         login,

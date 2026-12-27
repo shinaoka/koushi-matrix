@@ -488,8 +488,9 @@ unsafe extern "system" fn answer(
                 return 1;
             }
             ASKS.with_borrow(|asks| {
-                // This process may not stay, or is closing and hears nothing any
-                // more (`resident::start`), so the sender must not leave.
+                // This process may not stay, or is closing
+                // (`resident::hear_nothing_when_closing`), so the sender must
+                // not leave.
                 let taken = asks
                     .as_ref()
                     .is_some_and(|asks| asks.unbounded_send(Ask::Show).is_ok());

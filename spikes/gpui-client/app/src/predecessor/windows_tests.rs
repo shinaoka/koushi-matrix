@@ -338,7 +338,7 @@ fn native_client(name: &str, quit: &AtomicBool) {
 }
 
 /// One that closes its stores: it has its mark until it ends, and nobody hears
-/// what a second start brings (`resident::start`).
+/// what a second start brings (`resident::hear_nothing_when_closing`).
 fn closing_client(name: &str, quit: &AtomicBool) {
     let (asks, asked) = unbounded();
     let claim = claim_as(name, PATIENCE, Vec::new(), asks, nowhere());

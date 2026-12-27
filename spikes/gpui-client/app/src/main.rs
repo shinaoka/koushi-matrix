@@ -179,9 +179,9 @@ fn main() {
         };
         std::process::exit(if instance::quit(&folder) { 0 } else { 1 });
     }
-    // Held until the process ends.
-    // The window of the running one may have been put away, or it may wait for
-    // the browser, which started this one with the answer.
+    // Held until the process ends. The window of the one that has it may have
+    // been put away, or it may wait for the browser, which started this one with
+    // the answer.
     let data = claim_or_reach(
         CLOSING,
         || data_dir::claim(data_dir.clone()),
@@ -244,6 +244,8 @@ fn main() {
         let (assistants, states) = Assistants::start(&accounts, folder.clone());
         let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
         let assistants = AssistantCenter::start(assistants, states, tabs.clone(), cx);
+        #[cfg(windows)]
+        resident::hear_nothing_when_closing(asks.0.clone(), cx);
         cx.on_app_quit({
             let tabs = tabs.clone();
             move |cx| {
@@ -546,12 +548,23 @@ mod tests {
         let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
         let (asks, asked) = mpsc::unbounded();
         let _instance = instance::listen(&folder, asks.clone()).unwrap();
+        let heard_late = std::rc::Rc::new(std::cell::Cell::new(None));
+        cx.update(|cx| {
+            resident::hear_nothing_when_closing(asks.clone(), cx);
+            // As the stores, which are closed after that.
+            let (asks, heard_late) = (asks.clone(), heard_late.clone());
+            cx.on_app_quit(move |_| {
+                heard_late.set(Some(asks.unbounded_send(resident::Ask::Show).is_ok()));
+                async {}
+            })
+            .detach();
+        });
         cx.update(|cx| resident::start(tabs.clone(), None, (asks.clone(), asked), cx));
         cx.run_until_parked();
         assert!(instance::show(&folder));
 
         cx.quit();
-        assert!(asks.is_closed());
+        assert_eq!(heard_late.get(), Some(false));
         assert!(!instance::show(&folder));
 
         tabs.update(cx, |tabs, _| tabs.shutdown());
