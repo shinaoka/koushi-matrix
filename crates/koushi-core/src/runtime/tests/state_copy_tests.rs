@@ -443,6 +443,122 @@ async fn small_batches_do_not_copy_or_scan_the_large_state_collections() {
     );
 }
 
+#[tokio::test]
+async fn profile_and_avatar_updates_do_not_materialize_live_signal_rooms() {
+    let data_dir = tempfile::tempdir().expect("runtime data directory");
+    let mut state = fixture_state();
+    let target_room = "!room-0:example.invalid";
+    let reader_id = "@reader:example.invalid";
+    let avatar_uri = "mxc://example.invalid/avatar";
+    state.live_signals.rooms.insert(
+        target_room.to_owned(),
+        RoomLiveSignals {
+            receipts_by_event: [(
+                "$event:example.invalid".to_owned(),
+                koushi_state::LiveEventReceiptSummary {
+                    readers: vec![koushi_state::LiveReadReceipt {
+                        user_id: reader_id.to_owned(),
+                        display_name: Some("Reader".to_owned()),
+                        original_display_label: "Reader".to_owned(),
+                        avatar: Some(koushi_state::AvatarImage {
+                            mxc_uri: avatar_uri.to_owned(),
+                            thumbnail: koushi_state::AvatarThumbnailState::NotRequested,
+                        }),
+                        timestamp_ms: Some(1),
+                    }],
+                    total_count: 1,
+                    overflow_count: 0,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            typing_users: vec![koushi_state::LiveTypingUser {
+                user_id: reader_id.to_owned(),
+                display_label: Some("reader".to_owned()),
+            }],
+            ..RoomLiveSignals::default()
+        },
+    );
+    state.live_signals.rooms.compact();
+    let (mut actor, _command_tx, _action_tx, _account_rx, mut events, _snapshot_rx, ..) =
+        app_actor_event_navigation_fixture(data_dir.path(), state);
+    let _ = commit(&mut actor, &mut events, Vec::new()).await;
+
+    // A profile update with no live-signal display changes must not copy any
+    // of the populated room-signal entries.
+    reset_state_copy_counters();
+    let before_profile = actor.state.clone();
+    let deltas = commit(
+        &mut actor,
+        &mut events,
+        vec![AppAction::UserProfilesUpdated {
+            profiles: vec![koushi_state::UserProfile {
+                user_id: "@new:example.invalid".to_owned(),
+                display_name: Some("New User".to_owned()),
+                display_label: "New User".to_owned(),
+                original_display_label: "New User".to_owned(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            }],
+        }],
+    )
+    .await;
+    assert_eq!(deltas.len(), 1);
+    assert!(deltas[0].changed.live_signals_rooms.is_none());
+    assert_eq!(actor.state.live_signals.rooms, before_profile.live_signals.rooms);
+    assert_eq!(
+        deep_clones(),
+        0,
+        "profile refresh copied live-signal rooms without changes"
+    );
+
+    // An avatar thumbnail update reaches only the one room whose reader owns
+    // the MXC, not every populated room.
+    reset_state_copy_counters();
+    let ready = koushi_state::AvatarThumbnailState::Ready {
+        source_ref: "avatar/synthetic".to_owned(),
+        width: Some(18),
+        height: Some(18),
+        mime_type: Some("image/png".to_owned()),
+    };
+    let deltas = commit(
+        &mut actor,
+        &mut events,
+        vec![AppAction::AvatarThumbnailUpdated {
+            mxc_uri: avatar_uri.to_owned(),
+            thumbnail: ready.clone(),
+        }],
+    )
+    .await;
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(
+        actor
+            .state
+            .live_signals
+            .rooms
+            .get(target_room)
+            .and_then(|room| room.receipts_by_event.get("$event:example.invalid"))
+            .and_then(|summary| summary.readers.first())
+            .and_then(|reader| reader.avatar.as_ref())
+            .map(|avatar| &avatar.thumbnail),
+        Some(&ready)
+    );
+    assert!(
+        deep_clones() <= 4,
+        "avatar update copied {} live-signal entries",
+        deep_clones()
+    );
+    assert_eq!(
+        actor
+            .state
+            .live_signals
+            .rooms
+            .get("!room-1:example.invalid")
+            .map(|room| room.receipt_event_count()),
+        Some(0)
+    );
+}
+
 fn process_cpu_seconds() -> f64 {
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
     let Some(rest) = stat.rsplit_once(')').map(|(_, rest)| rest) else {

@@ -500,7 +500,25 @@ pub(crate) fn handle_avatar_thumbnail_updated(
         room_list_changed |=
             update_avatar_thumbnail(&mut invite.avatar, &mxc_uri, thumbnail.clone());
     }
-    for (_, room) in state.live_signals.rooms.iter_mut() {
+    let rooms_to_update: Vec<String> = state
+        .live_signals
+        .rooms
+        .iter()
+        .filter(|(_, room)| {
+            room.receipt_summaries().any(|summary| {
+                summary.readers.iter().any(|reader| {
+                    reader.avatar.as_ref().is_some_and(|avatar| {
+                        avatar.mxc_uri == mxc_uri && avatar.thumbnail != thumbnail
+                    })
+                })
+            })
+        })
+        .map(|(room_id, _)| room_id.clone())
+        .collect();
+    for room_id in rooms_to_update {
+        let Some(room) = state.live_signals.rooms.get_mut(&room_id) else {
+            continue;
+        };
         for summary in room.receipt_summaries_mut() {
             for reader in &mut summary.readers {
                 if update_avatar_thumbnail(&mut reader.avatar, &mxc_uri, thumbnail.clone()) {

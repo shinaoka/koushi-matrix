@@ -3,9 +3,9 @@
 //! Each value keeps an immutable shared base plus a shared overlay of edits.
 //! Cloning a state for a versioned snapshot shares both maps, so publication is
 //! O(1) per collection. A mutation copies only the small overlay (bounded by a
-//! compaction threshold) and records its revision, so comparing a live state
-//! with its published snapshot can skip unchanged collections in O(1) and
-//! inspect only the edited keys otherwise.
+//! compaction threshold), so comparing a live state with its published
+//! snapshot can skip unchanged collections when the overlays are still shared
+//! and inspect only the edited keys otherwise.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,7 +54,6 @@ const COMPACT_EDITS: usize = 64;
 pub struct SharedVec<T> {
     base: Arc<Vec<T>>,
     edits: Arc<BTreeMap<usize, T>>,
-    revision: u64,
 }
 
 impl<T> Default for SharedVec<T> {
@@ -68,14 +67,12 @@ impl<T> SharedVec<T> {
         Self {
             base: Arc::new(values),
             edits: Arc::new(BTreeMap::new()),
-            revision: 0,
         }
     }
 
     pub fn set(&mut self, values: Vec<T>) {
         self.base = Arc::new(values);
         self.edits = Arc::new(BTreeMap::new());
-        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn len(&self) -> usize {
@@ -122,7 +119,7 @@ impl<T> SharedVec<T> {
         if !self.shares_base(previous) {
             return None;
         }
-        if self.revision == previous.revision {
+        if Arc::ptr_eq(&self.edits, &previous.edits) {
             return Some(BTreeSet::new());
         }
         let mut keys = BTreeSet::new();
@@ -170,7 +167,6 @@ impl<T: Clone> SharedVec<T> {
         }
         self.base = Arc::new(values);
         self.edits = Arc::new(BTreeMap::new());
-        self.revision = self.revision.wrapping_add(1);
     }
 
     fn prepare_edit(&mut self, index: usize) -> Option<&mut T> {
@@ -182,7 +178,6 @@ impl<T: Clone> SharedVec<T> {
             let value = self.edit_value(index)?;
             self.edits_mut().insert(index, value);
         }
-        self.revision = self.revision.wrapping_add(1);
         self.edits_mut().get_mut(&index)
     }
 
@@ -194,7 +189,6 @@ impl<T: Clone> SharedVec<T> {
     /// the edit overlay; it is meant for bulk passes and tests, not a
     /// single-entry update.
     pub fn iter_mut(&mut self) -> std::collections::btree_map::ValuesMut<'_, usize, T> {
-        self.revision = self.revision.wrapping_add(1);
         if self.edits.len() >= COMPACT_EDITS {
             self.compact();
         }
@@ -268,7 +262,6 @@ impl<T: Clone> Clone for SharedVec<T> {
         Self {
             base: Arc::clone(&self.base),
             edits: Arc::clone(&self.edits),
-            revision: self.revision,
         }
     }
 }
@@ -276,10 +269,15 @@ impl<T: Clone> Clone for SharedVec<T> {
 impl<T: PartialEq> PartialEq for SharedVec<T> {
     fn eq(&self, other: &Self) -> bool {
         if self.shares_base(other) {
-            if self.revision == other.revision {
+            if Arc::ptr_eq(&self.edits, &other.edits) {
                 return true;
             }
-            return self.edits == other.edits;
+            let mut keys = BTreeSet::new();
+            keys.extend(self.edits.keys().copied());
+            keys.extend(other.edits.keys().copied());
+            return keys
+                .into_iter()
+                .all(|index| self.get(index) == other.get(index));
         }
         self.len() == other.len() && self.iter().zip(other.iter()).all(|(a, b)| a == b)
     }
@@ -389,7 +387,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for SharedVec<T> {
 pub struct SharedMap<K, V> {
     base: Arc<BTreeMap<K, V>>,
     edits: Arc<BTreeMap<K, Option<V>>>,
-    revision: u64,
 }
 
 impl<K, V> Default for SharedMap<K, V> {
@@ -403,14 +400,12 @@ impl<K, V> SharedMap<K, V> {
         Self {
             base: Arc::new(values),
             edits: Arc::new(BTreeMap::new()),
-            revision: 0,
         }
     }
 
     pub fn set(&mut self, values: BTreeMap<K, V>) {
         self.base = Arc::new(values);
         self.edits = Arc::new(BTreeMap::new());
-        self.revision = self.revision.wrapping_add(1);
     }
 }
 
@@ -498,14 +493,12 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         }
         self.base = Arc::new(values);
         self.edits = Arc::new(BTreeMap::new());
-        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Mutable iterator over every logical entry. This materializes all
     /// entries into the overlay; it is meant for bulk passes, not a
     /// single-entry update.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
-        self.revision = self.revision.wrapping_add(1);
         if self.edits.len() >= COMPACT_EDITS {
             self.compact();
         }
@@ -539,7 +532,6 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
             self.compact();
         }
         self.edits_mut().insert(key, Some(value));
-        self.revision = self.revision.wrapping_add(1);
         previous
     }
 
@@ -550,6 +542,9 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
             record_deep_clone();
         }
         previous.as_ref()?;
+        if self.edits.len() >= COMPACT_EDITS && !self.edits.contains_key(key) {
+            self.compact();
+        }
         let base_has_key = self.base.contains_key(key);
         let edits = self.edits_mut();
         if base_has_key {
@@ -557,7 +552,6 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         } else {
             edits.remove(key);
         }
-        self.revision = self.revision.wrapping_add(1);
         previous
     }
 
@@ -599,7 +593,6 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
             record_deep_clone();
             self.edits_mut().insert(owned, Some(value));
         }
-        self.revision = self.revision.wrapping_add(1);
         match self.edits_mut().get_mut(key) {
             Some(Some(value)) => Some(value),
             _ => None,
@@ -633,7 +626,7 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         if !self.shares_base(previous) {
             return None;
         }
-        if self.revision == previous.revision {
+        if Arc::ptr_eq(&self.edits, &previous.edits) {
             return Some(BTreeSet::new());
         }
         let mut keys = BTreeSet::new();
@@ -656,7 +649,6 @@ impl<K: Clone, V: Clone> Clone for SharedMap<K, V> {
         Self {
             base: Arc::clone(&self.base),
             edits: Arc::clone(&self.edits),
-            revision: self.revision,
         }
     }
 }
@@ -664,10 +656,15 @@ impl<K: Clone, V: Clone> Clone for SharedMap<K, V> {
 impl<K: Ord, V: PartialEq> PartialEq for SharedMap<K, V> {
     fn eq(&self, other: &Self) -> bool {
         if self.shares_base(other) {
-            if self.revision == other.revision {
+            if Arc::ptr_eq(&self.edits, &other.edits) {
                 return true;
             }
-            return self.edits == other.edits;
+            let mut keys = BTreeSet::new();
+            keys.extend(self.edits.keys());
+            keys.extend(other.edits.keys());
+            return keys
+                .into_iter()
+                .all(|key| self.get(key) == other.get(key));
         }
         self.len() == other.len()
             && self.iter().zip(other.iter()).all(
@@ -853,5 +850,107 @@ impl RoomCollection for Vec<crate::state::RoomSummary> {
 impl RoomCollection for SharedVec<crate::state::RoomSummary> {
     fn room_iter(&self) -> Box<dyn Iterator<Item = &crate::state::RoomSummary> + '_> {
         Box::new(self.iter())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COMPACT_EDITS, SharedMap, SharedVec};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn shared_vec_compares_effective_values_for_shared_bases() {
+        let base = SharedVec::new(vec![10, 20, 30]);
+
+        let mut left = base.clone();
+        let mut right = base.clone();
+        *left.get_mut(0).unwrap() = 11;
+        *right.get_mut(0).unwrap() = 12;
+        assert_ne!(left, right);
+        assert_eq!(left.changed_indices(&right), Some(BTreeSet::from([0])));
+        assert_eq!(right.changed_indices(&left), Some(BTreeSet::from([0])));
+
+        let mut touched = base.clone();
+        *touched.get_mut(1).unwrap() = 20;
+        assert_eq!(touched, base);
+        assert_eq!(touched.changed_indices(&base), Some(BTreeSet::new()));
+        assert_eq!(base.changed_indices(&touched), Some(BTreeSet::new()));
+
+        let mut reverted = base.clone();
+        *reverted.get_mut(2).unwrap() = 99;
+        assert_ne!(reverted, base);
+        assert_eq!(reverted.changed_indices(&base), Some(BTreeSet::from([2])));
+        *reverted.get_mut(2).unwrap() = 30;
+        assert_eq!(reverted, base);
+        assert_eq!(reverted.changed_indices(&base), Some(BTreeSet::new()));
+    }
+
+    #[test]
+    fn shared_map_compares_effective_values_for_shared_bases() {
+        let base = SharedMap::new(BTreeMap::from([("a", 1), ("b", 2), ("c", 3)]));
+
+        let mut left = base.clone();
+        let mut right = base.clone();
+        left.insert("a", 10);
+        right.insert("a", 20);
+        assert_ne!(left, right);
+        assert_eq!(
+            left.changed_keys(&right),
+            Some(BTreeSet::from(["a"]))
+        );
+        assert_eq!(
+            right.changed_keys(&left),
+            Some(BTreeSet::from(["a"]))
+        );
+
+        let mut touched = base.clone();
+        *touched.get_mut("b").unwrap() = 2;
+        assert_eq!(touched, base);
+        assert_eq!(touched.changed_keys(&base), Some(BTreeSet::new()));
+        assert_eq!(base.changed_keys(&touched), Some(BTreeSet::new()));
+
+        let mut inserted_same = base.clone();
+        assert_eq!(inserted_same.insert("c", 3), Some(3));
+        assert_eq!(inserted_same, base);
+        assert_eq!(
+            inserted_same.changed_keys(&base),
+            Some(BTreeSet::new())
+        );
+
+        let mut reverted = base.clone();
+        reverted.insert("b", 99);
+        assert_ne!(reverted, base);
+        assert_eq!(
+            reverted.changed_keys(&base),
+            Some(BTreeSet::from(["b"]))
+        );
+        reverted.insert("b", 2);
+        assert_eq!(reverted, base);
+        assert_eq!(reverted.changed_keys(&base), Some(BTreeSet::new()));
+
+        let mut removed_then_restored = base.clone();
+        assert_eq!(removed_then_restored.remove(&"a"), Some(1));
+        assert_ne!(removed_then_restored, base);
+        assert_eq!(
+            removed_then_restored.changed_keys(&base),
+            Some(BTreeSet::from(["a"]))
+        );
+        removed_then_restored.insert("a", 1);
+        assert_eq!(removed_then_restored, base);
+        assert_eq!(
+            removed_then_restored.changed_keys(&base),
+            Some(BTreeSet::new())
+        );
+    }
+
+    #[test]
+    fn shared_map_remove_compacts_tombstones() {
+        let entries: BTreeMap<usize, usize> = (0..80).map(|key| (key, key)).collect();
+        let mut map = SharedMap::new(entries);
+        for key in 0..70 {
+            assert_eq!(map.remove(&key), Some(key));
+        }
+        assert_eq!(map.len(), 10);
+        assert!(map.edits.len() < COMPACT_EDITS);
     }
 }
