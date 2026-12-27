@@ -144,11 +144,11 @@ mod linux {
             self.labels
                 .iter()
                 .map(|(label, ask)| {
-                    let ask = *ask;
+                    let ask = ask.clone();
                     StandardItem {
                         label: label.clone(),
                         activate: Box::new(move |item: &mut Self| {
-                            let _ = item.asks.unbounded_send(ask);
+                            let _ = item.asks.unbounded_send(ask.clone());
                         }),
                         ..Default::default()
                     }

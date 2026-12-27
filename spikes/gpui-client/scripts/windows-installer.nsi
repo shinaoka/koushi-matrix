@@ -71,14 +71,17 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 Koushi contributors"
 Var RestartApp
 Var AppArgs
 Var IsUpdate
+Var SwitchLine
 
 Function .onInit
   StrCpy $RestartApp "0"
   StrCpy $AppArgs ""
   StrCpy $IsUpdate "0"
+  StrCpy $SwitchLine $CMDLINE
 
-  ; The arguments after /ARGS go to the client. Strip the switch before
-  ; looking for /R, so its text cannot be read as a restart switch.
+  ; The arguments after /ARGS go to the client. Take them out of the
+  ; command line that is searched for installer switches below, so that an
+  ; address containing /R or /P cannot be read as one.
   ${StrStr} $R0 $CMDLINE "/ARGS"
   StrCmp $R0 "" no_args
     StrCpy $AppArgs $R0 "" 5
@@ -88,13 +91,21 @@ Function .onInit
       StrCpy $AppArgs $AppArgs "" 1
       Goto trim_args
   no_args:
+  StrCmp $R0 "" switches
+    StrLen $R1 $CMDLINE
+    StrLen $R2 $R0
+    IntOp $R1 $R1 - $R2
+    StrCpy $SwitchLine ""
+    StrCmp $R1 0 switches
+    StrCpy $SwitchLine $CMDLINE $R1
+  switches:
 
-  ${StrStr} $R0 $CMDLINE "/UPDATE"
+  ${StrStr} $R0 $SwitchLine "/UPDATE"
   StrCmp $R0 "" no_update
     StrCpy $IsUpdate "1"
   no_update:
 
-  ${StrStr} $R0 $CMDLINE "/R"
+  ${StrStr} $R0 $SwitchLine "/R"
   StrCmp $R0 "" no_restart
     StrCpy $RestartApp "1"
   no_restart:
@@ -104,11 +115,11 @@ Function .onInit
   StrCmp $IsUpdate "1" 0 check_silent
     SetSilent silent
   check_silent:
-  ${StrStr} $R0 $CMDLINE "/S"
+  ${StrStr} $R0 $SwitchLine "/S"
   StrCmp $R0 "" check_passive
     SetSilent silent
   check_passive:
-  ${StrStr} $R0 $CMDLINE "/P"
+  ${StrStr} $R0 $SwitchLine "/P"
   StrCmp $R0 "" done_init
     SetSilent silent
   done_init:
