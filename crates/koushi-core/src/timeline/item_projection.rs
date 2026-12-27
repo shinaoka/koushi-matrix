@@ -1343,7 +1343,8 @@ pub(super) fn has_user_visible_content(item: &TimelineItem) -> bool {
         item.body.as_deref(),
         item.media.as_ref(),
         item.formatted.as_ref(),
-    ) || item.poll.is_some()
+    ) || item.notice_i18n.is_some()
+        || item.poll.is_some()
 }
 
 pub(super) fn timeline_content_is_renderable(
@@ -2498,6 +2499,7 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
             });
             let has_renderable_content =
                 timeline_content_is_renderable(body.as_deref(), media.as_ref(), formatted.as_ref())
+                    || notice_i18n.is_some()
                     || poll.is_some();
             let can_hold_reactions = content.as_msglike().is_some();
             let can_react = timeline_item_can_react(
@@ -3584,28 +3586,50 @@ fn membership_change_projection(
     display_name: &str,
     change: Option<MembershipChange>,
 ) -> MessageProjection {
-    let action = match change {
+    let (key, names_target) = match change {
         Some(MembershipChange::Joined) | Some(MembershipChange::InvitationAccepted) => {
-            "joined the room"
+            (TimelineNoticeI18nKey::MemberJoined, false)
         }
-        Some(MembershipChange::Left) => "left the room",
-        Some(MembershipChange::Banned) => "was banned",
-        Some(MembershipChange::Unbanned) => "was unbanned",
-        Some(MembershipChange::Kicked) => "was kicked",
-        Some(MembershipChange::Invited) => "was invited",
-        Some(MembershipChange::InvitationRejected) => "rejected the invite",
-        Some(MembershipChange::InvitationRevoked) => "had their invite revoked",
-        Some(MembershipChange::Knocked) => "knocked",
-        Some(MembershipChange::KnockAccepted) => "had their knock accepted",
-        Some(MembershipChange::KnockRetracted) => "retracted their knock",
-        Some(MembershipChange::KnockDenied) => "had their knock denied",
-        Some(MembershipChange::KickedAndBanned) => "was kicked and banned",
-        Some(MembershipChange::None) => "had a membership update",
+        Some(MembershipChange::Left) => (TimelineNoticeI18nKey::MemberLeft, false),
+        Some(MembershipChange::InvitationRejected) => {
+            (TimelineNoticeI18nKey::MemberInvitationRejected, false)
+        }
+        Some(MembershipChange::Knocked) => (TimelineNoticeI18nKey::MemberKnocked, false),
+        Some(MembershipChange::KnockRetracted) => {
+            (TimelineNoticeI18nKey::MemberKnockRetracted, false)
+        }
+        Some(MembershipChange::None) => (TimelineNoticeI18nKey::MemberUpdated, true),
         Some(MembershipChange::Error) | Some(MembershipChange::NotImplemented) | None => {
-            "had a membership change"
+            (TimelineNoticeI18nKey::MemberChanged, true)
         }
+        Some(MembershipChange::Invited) => (TimelineNoticeI18nKey::MemberInvited, true),
+        Some(MembershipChange::InvitationRevoked) => {
+            (TimelineNoticeI18nKey::MemberInvitationRevoked, true)
+        }
+        Some(MembershipChange::KnockAccepted) => (TimelineNoticeI18nKey::MemberKnockAccepted, true),
+        Some(MembershipChange::KnockDenied) => (TimelineNoticeI18nKey::MemberKnockDenied, true),
+        Some(MembershipChange::Kicked) => (TimelineNoticeI18nKey::MemberKicked, true),
+        Some(MembershipChange::KickedAndBanned) => {
+            (TimelineNoticeI18nKey::MemberKickedAndBanned, true)
+        }
+        Some(MembershipChange::Banned) => (TimelineNoticeI18nKey::MemberBanned, true),
+        Some(MembershipChange::Unbanned) => (TimelineNoticeI18nKey::MemberUnbanned, true),
     };
-    non_user_content_projection(&format!("{display_name} {action}"))
+    MessageProjection {
+        body: None,
+        notice_i18n: Some(TimelineNoticeI18n {
+            key,
+            value: names_target.then(|| display_name.to_owned()),
+            old_name: None,
+            new_name: None,
+            replacement_room_id: None,
+        }),
+        body_is_user_content: false,
+        message_kind: TimelineMessageKind::Notice,
+        spoiler_spans: Vec::new(),
+        media: None,
+        formatted: None,
+    }
 }
 
 fn profile_change_projection(

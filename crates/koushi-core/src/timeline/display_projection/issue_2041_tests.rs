@@ -377,12 +377,18 @@ fn notices_with_per_event_work_are_never_counted() {
 
 #[test]
 fn membership_lines_are_not_a_group_kind() {
-    // A membership line is a notice with no localized kind (`notice_i18n` is
-    // None), so #2041 leaves it alone: "Alice joined the room" twice is two
-    // events, not one line with a count.
+    // #2749 gives membership lines a localized kind, but #2041 still leaves
+    // them one row per event: two joins are two events, not one counted line.
     let joined = |event_id: &str, at_ms: u64| {
-        let mut item = timeline_item(event_id, Some("Alice joined the room"), SENDER, false);
+        let mut item = timeline_item(event_id, Some("sentence"), SENDER, false);
         item.message_kind = TimelineMessageKind::Notice;
+        item.notice_i18n = Some(TimelineNoticeI18n {
+            key: TimelineNoticeI18nKey::MemberJoined,
+            value: None,
+            old_name: None,
+            new_name: None,
+            replacement_room_id: None,
+        });
         item.timestamp_ms = Some(at_ms);
         item
     };

@@ -24,6 +24,7 @@ mod toolbar;
 #[allow(unused_imports)] // for the composer's preview and the document viewer
 pub(crate) use text::message_text;
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -365,6 +366,20 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
     } else {
         message_row(&props, &env, &id, unread.is_some(), window, cx)
     };
+    #[cfg(feature = "official-driver")]
+    let row = {
+        let label = if item.unable_to_decrypt.is_some() {
+            "unable-to-decrypt".to_owned()
+        } else {
+            item.body.clone().unwrap_or_default()
+        };
+        div()
+            .id(SharedString::from(format!("{id}:test-row")))
+            .test_support()
+            .aria_label(SharedString::from(label))
+            .child(row)
+            .into_any_element()
+    };
     match unread {
         Some(unread) => v_flex()
             .w_full()
@@ -375,9 +390,8 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
     }
 }
 
-/// The notice as the sender's name and a sentence in the active language, the
-/// way the shipping timeline words it: a profile change's sentence already
-/// starts with the sender, so the name is not repeated.
+/// The notice as the sender's name and a sentence in the active language: an
+/// actor's sentence starts with the sender, so the bold name is not repeated.
 fn notice_parts(item: &TimelineItem) -> Option<(String, String)> {
     let notice = item.notice_i18n.as_ref()?;
     let id = serde_json::to_value(notice.key).ok()?.as_str()?.to_owned();
@@ -385,23 +399,42 @@ fn notice_parts(item: &TimelineItem) -> Option<(String, String)> {
     let value = notice.value.clone().unwrap_or_default();
     let old_name = notice.old_name.clone().unwrap_or_default();
     let new_name = notice.new_name.clone().unwrap_or_default();
-    let sentence = crate::i18n::tf(
-        &id,
-        &[
-            ("sender", &sender),
-            ("value", &value),
-            ("oldName", &old_name),
-            ("newName", &new_name),
-        ],
-    )
-    .to_string();
-    if id.starts_with("timeline.notice.profile") {
-        let rest = sentence
-            .strip_prefix(&sender)
-            .map(str::to_owned)
-            .unwrap_or(sentence);
-        Some((sender, rest))
+    let subject_is_value = notice.key.subject_is_value();
+    if subject_is_value || crate::i18n::starts_with_sender(&id) {
+        let subject = if subject_is_value {
+            value.clone()
+        } else {
+            sender.clone()
+        };
+        let sentence = crate::i18n::tf(
+            &id,
+            &[
+                (
+                    "sender",
+                    if subject_is_value {
+                        sender.as_str()
+                    } else {
+                        ""
+                    },
+                ),
+                ("value", if subject_is_value { "" } else { value.as_str() }),
+                ("oldName", &old_name),
+                ("newName", &new_name),
+            ],
+        )
+        .to_string();
+        Some((subject, sentence))
     } else {
+        let sentence = crate::i18n::tf(
+            &id,
+            &[
+                ("sender", &sender),
+                ("value", &value),
+                ("oldName", &old_name),
+                ("newName", &new_name),
+            ],
+        )
+        .to_string();
         Some((sender, format!(" {sentence}")))
     }
 }
@@ -435,6 +468,7 @@ fn notice_row(
         let rest = body.strip_prefix(&name).map(str::to_owned).unwrap_or(body);
         (name, format!(" {rest}"))
     });
+    let rest = rest.trim_start().to_owned();
     let group = notice_group(item);
     // An opened group tells each event's own time.
     let time = group
@@ -487,9 +521,14 @@ fn notice_row(
                 }
             })
         })
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name.clone())
+                .test_text(name),
+        )
         .children(time)
-        .child(div().min_w_0().child(rest.trim_start().to_owned()))
+        .child(div().min_w_0().child(rest.clone()).test_text(rest))
         .children(toggle)
         .children(controls)
         .into_any_element()
