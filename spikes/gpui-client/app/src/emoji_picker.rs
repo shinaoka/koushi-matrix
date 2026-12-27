@@ -330,7 +330,7 @@ impl EmojiPickerState {
         let input = crate::ui::text_input("composer.emojiSearch", window, cx);
         let input_sub = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
             if matches!(event, InputEvent::Change) {
-                this.query = normalize_cjk_search_text(input.read(cx).value().trim());
+                this.query = input.read(cx).value().trim().to_owned();
                 this.selected = 0;
                 let (_, columns) = this.grid_size(window, cx);
                 this.rebuild(columns, cx);

@@ -147,22 +147,11 @@ mod tests {
         };
         assert_eq!(found("日本"), ["ja"]);
         assert_eq!(found("japan"), ["ja"]);
-        assert_eq!(found(" KO"), ["ko"]);
-        assert_eq!(found("chinese").len(), 2);
-        assert_eq!(found("").len(), LANGUAGES.len());
-    }
-
-    #[core::prelude::v1::test]
-    fn language_list_matches_full_width_query() {
-        let found = |query: &str| -> Vec<&str> {
-            choices()
-                .into_iter()
-                .filter(|choice| choice.matches(query))
-                .map(|choice| choice.0.tag)
-                .collect()
-        };
         assert_eq!(found("ｊａｐａｎｅｓｅ"), ["ja"]);
         assert_eq!(found("Japanese"), ["ja"]);
         assert_eq!(found("ｊａｐａｎ"), ["ja"]);
+        assert_eq!(found(" KO"), ["ko"]);
+        assert_eq!(found("chinese").len(), 2);
+        assert_eq!(found("").len(), LANGUAGES.len());
     }
 }
