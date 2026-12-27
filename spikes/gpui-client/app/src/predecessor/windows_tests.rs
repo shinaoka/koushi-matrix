@@ -40,10 +40,26 @@ fn name(test: &str) -> String {
     format!("invalid.example.koushi-{}-{test}", std::process::id())
 }
 
+/// Without a look at the processes: a Koushi may run on this computer.
+fn nowhere() -> Elsewhere {
+    Elsewhere {
+        programs: Vec::new(),
+        patience: Duration::ZERO,
+    }
+}
+
 fn claim_here(name: &str, patience: Duration) -> (Claim, UnboundedReceiver<Ask>) {
+    claim_unless(name, patience, nowhere())
+}
+
+fn claim_unless(
+    name: &str,
+    patience: Duration,
+    elsewhere: Elsewhere,
+) -> (Claim, UnboundedReceiver<Ask>) {
     let (asks, asked) = unbounded();
     let said = message::write("folder", ["program".to_owned(), answer_url()].into_iter());
-    (claim_as(name, patience, said, asks), asked)
+    (claim_as(name, patience, said, asks, elsewhere), asked)
 }
 
 fn next(asked: &mut UnboundedReceiver<Ask>) -> Ask {
@@ -288,7 +304,7 @@ fn tauri_client(name: &str, quit: &AtomicBool) {
 
 fn native_client(name: &str, quit: &AtomicBool) {
     let (asks, mut asked) = unbounded();
-    let claim = claim_as(name, PATIENCE, own_message(), asks);
+    let claim = claim_as(name, PATIENCE, own_message(), asks, nowhere());
     say(&format!("{claim:?}"));
     while claim == Claim::Ours && !quit.load(Ordering::Acquire) {
         if let Ok(ask) = asked.try_recv() {
@@ -422,14 +438,90 @@ fn a_foreign_window_is_trusted_neither_as_receiver_nor_as_sender() {
     drop(second);
     other.quit_silently();
 
-    // As sender. No other process has the client's file name, so that a sender
-    // that names no window cannot be taken for one.
+    // As sender, while another Koushi of this user runs, which it could be
+    // taken for: however it names itself, the client is shown and the
+    // browser's answer among the arguments is dropped.
+    let another = koushi.start("native", &name("foreign-another"));
+    assert_eq!(another.says().as_deref(), Some("Ours"));
     let mut sender = foreign.start("foreign sender", &name_here);
     for _ in 0..3 {
-        assert_eq!(sender.says().as_deref(), Some("taken: false"));
+        assert_eq!(sender.says().as_deref(), Some("taken: true"));
+        assert_eq!(first.says().as_deref(), Some("asked Show"));
     }
     assert_eq!(sender.ended(), STAYED);
     first.quit_silently();
+    another.quit_silently();
+}
+
+/// Finding 2 of the second review of #2760: the refusal is shown until someone
+/// reads it, and a second start must not hand over to this one meanwhile.
+#[test]
+fn a_client_refused_for_one_elsewhere_leaves_no_mark() {
+    let older = Program::named("older");
+    let runs = older.start("native", &name("elsewhere-older"));
+    assert_eq!(runs.says().as_deref(), Some("Ours"));
+
+    let name = name("elsewhere");
+    let names = Names::of(&name);
+    let elsewhere = Elsewhere {
+        programs: vec![older.file_name().to_owned()],
+        patience: SHORT,
+    };
+    let (claim, mut asked) = claim_unless(&name, SHORT, elsewhere);
+    assert_eq!(claim, Claim::Elsewhere);
+    // SAFETY: both names end with a zero.
+    let window = unsafe { FindWindowW(names.class.as_ptr(), names.window.as_ptr()) };
+    assert!(window.is_null(), "its window is gone");
+    // SAFETY: the name ends with a zero, and null means the usual access. The
+    // error is read at once.
+    let (mutex, error) = unsafe {
+        let mutex = CreateMutexW(null(), 0, names.mutex.as_ptr());
+        (mutex, GetLastError())
+    };
+    assert!(!mutex.is_null());
+    // SAFETY: made above and closed once.
+    unsafe { CloseHandle(mutex) };
+    assert_ne!(error, ERROR_ALREADY_EXISTS, "its mutex is gone");
+    assert!(asked.try_recv().is_err());
+    // So another one starts by itself, instead of leaving to this one.
+    let second = Other::native(&name);
+    assert_eq!(second.says().as_deref(), Some("Ours"));
+}
+
+/// The plugin waits for an answer without an end, so there has to be one.
+#[test]
+fn nothing_is_taken_before_the_look_elsewhere_is_over() {
+    let older = Program::named("waited");
+    let runs = older.start("native", &name("look-older"));
+    assert_eq!(runs.says().as_deref(), Some("Ours"));
+
+    let name = name("look");
+    let claiming = std::thread::spawn({
+        let name = name.clone();
+        let elsewhere = Elsewhere {
+            programs: vec![older.file_name().to_owned()],
+            patience: LONG,
+        };
+        move || claim_unless(&name, SHORT, elsewhere)
+    });
+    let start = Instant::now();
+    let window = loop {
+        if let Some(window) = find(&Names::of(&name)) {
+            break window;
+        }
+        assert!(start.elapsed() < LONG, "no window");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!send_as(null_mut(), window));
+    // A Tauri client that finds the mark now leaves, and does not hang.
+    let mut tauri = Other::tauri(&name);
+    assert_eq!(tauri.ended(), 0);
+    drop(runs);
+    let (claim, mut asked) = claiming.join().unwrap();
+    assert_eq!(claim, Claim::Ours);
+    assert!(asked.try_recv().is_err());
+    assert!(send_as(null_mut(), window));
+    assert_eq!(next(&mut asked), Ask::Show);
 }
 
 /// What the look at the start of an official build does, with a file name of
@@ -439,13 +531,13 @@ fn a_client_of_the_same_user_is_seen_among_the_processes_until_it_ends() {
     let koushi = Program::named("listed");
     let programs = [koushi.file_name()];
     assert_eq!(processes::another_runs(&programs), Some(false));
-    assert!(processes::gone(&programs, Duration::ZERO));
+    assert!(processes::gone(&programs, Duration::ZERO, || ()));
     let native = koushi.start("native", &name("listed"));
     assert_eq!(native.says().as_deref(), Some("Ours"));
     assert_eq!(processes::another_runs(&programs), Some(true));
-    assert!(!processes::gone(&programs, SHORT));
+    assert!(!processes::gone(&programs, SHORT, || ()));
     drop(native);
-    assert!(processes::gone(&programs, LONG));
+    assert!(processes::gone(&programs, LONG, || ()));
 }
 
 /// Another kind of object has the mutex's name, so that it cannot be made.
@@ -462,8 +554,10 @@ fn a_mutex_that_cannot_be_made_is_told_from_one_that_is_there() {
     assert_eq!(claim, Claim::Failed(ERROR_INVALID_HANDLE));
 }
 
+/// It names no window, so that it cannot be told from any other program: the
+/// browser's answer that it was started with is dropped.
 #[test]
-fn a_tauri_client_started_later_leaves_and_hands_over_the_browsers_answer() {
+fn a_tauri_client_started_later_leaves_and_only_shows_this_one() {
     let name = name("native-first");
     let (claim, mut asked) = claim_here(&name, SHORT);
     assert_eq!(claim, Claim::Ours);
@@ -471,8 +565,8 @@ fn a_tauri_client_started_later_leaves_and_hands_over_the_browsers_answer() {
         let mut tauri = Other::tauri(&name);
         assert_eq!(tauri.says(), None);
         assert_eq!(tauri.ended(), 0);
-        assert_eq!(next(&mut asked), Ask::Return(Address(answer_url())));
         assert_eq!(next(&mut asked), Ask::Show);
+        assert!(asked.try_recv().is_err());
     }
 }
 
@@ -517,7 +611,6 @@ fn a_native_client_started_during_an_update_stays_and_the_restarted_one_leaves()
     let mut new = Other::tauri(&name);
     assert_eq!(new.says(), None);
     assert_eq!(new.ended(), 0);
-    assert_eq!(native.says().as_deref(), Some("asked Return(Address(..))"));
     assert_eq!(native.says().as_deref(), Some("asked Show"));
 }
 
@@ -594,7 +687,7 @@ fn a_client_that_does_not_answer_is_not_joined() {
     let hung = name.clone();
     std::thread::spawn(move || {
         let names = Names::of(&hung);
-        tell.send(register(&names) && place(&names) == Placed::Ours)
+        tell.send(register(&names) && matches!(place(&names), Placed::Ours(_)))
             .unwrap();
         let _ = sleep.recv();
     });
@@ -634,10 +727,7 @@ fn the_mark_stays_when_someone_closes_the_window_or_says_something_else() {
     send(WM_COPYDATA, &other);
     assert_eq!(find(&Names::of(&name)), Some(window));
     assert!(asked.try_recv().is_err());
-    // A start without anything to say. Its sender names no window, so another
-    // client has to run.
-    let another = Other::native(&format!("{name}-another"));
-    assert_eq!(another.says().as_deref(), Some("Ours"));
+    // A start without anything to say.
     let empty = COPYDATASTRUCT {
         dwData: ARGUMENTS,
         ..other

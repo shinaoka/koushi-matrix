@@ -10,9 +10,14 @@
 //! Both names belong to one login session. A Tauri client that the same person
 //! runs in another session is looked for among the processes, once, at the
 //! start. One that is started there later sees no mark and is not kept out.
+//! Until that look is over the window takes nothing, and when one is found the
+//! mark is given up again.
 //!
-//! The names are no secret. Nothing is told to a window, and no message is
-//! believed, before the process behind it was looked at (`processes`).
+//! The names are no secret. Nothing is told to a window before the process
+//! behind it was looked at (`processes`). A message's arguments are believed
+//! only when it names a window of another Koushi, which the plugin never does:
+//! any other message shows this client and its arguments are dropped, also the
+//! browser's answer from a Tauri client.
 
 use std::{
     cell::RefCell,
@@ -25,8 +30,8 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND,
-            LPARAM, LRESULT, LocalFree, SetLastError, WPARAM,
+            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE,
+            HWND, LPARAM, LRESULT, LocalFree, SetLastError, WPARAM,
         },
         Security::{
             Authorization::{
@@ -39,10 +44,10 @@ use windows_sys::{
         },
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-            DispatchMessageW, FindWindowExW, GetDesktopWindow, GetMessageW, MB_ICONERROR, MB_OK,
-            MB_SETFOREGROUND, MSG, MSGFLT_ALLOW, MessageBoxW, RegisterClassExW, SMTO_ABORTIFHUNG,
-            SendMessageTimeoutW, WM_CLOSE, WM_COPYDATA, WNDCLASSEXW, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_POPUP,
+            DispatchMessageW, FindWindowExW, GetDesktopWindow, GetMessageW, HWND_MESSAGE,
+            MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MSG, MSGFLT_ALLOW, MessageBoxW, PM_NOREMOVE,
+            PeekMessageW, RegisterClassExW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE,
+            WM_COPYDATA, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
     w,
@@ -74,13 +79,11 @@ const ACCESS: *const u16 =
     w!("D:(A;;0x1F0001;;;OW)(A;;0x1F0001;;;BA)(A;;0x1F0001;;;SY)(A;;0x1F0001;;;IU)");
 
 pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
-    let claim = claim_as(IDENTIFIER, PATIENCE, own_message(), asks);
-    // The mark says that no Tauri client runs in this session. One that is just
-    // ending, or that starts now and finds the mark, is gone soon.
-    if claim == Claim::Ours && !processes::gone(&[processes::TAURI], PATIENCE) {
-        return Claim::Elsewhere;
-    }
-    claim
+    let elsewhere = Elsewhere {
+        programs: vec![processes::TAURI.to_owned()],
+        patience: PATIENCE,
+    };
+    claim_as(IDENTIFIER, PATIENCE, own_message(), asks, elsewhere)
 }
 
 /// Shows why this process does not start, and waits until that was read. It has
@@ -128,8 +131,17 @@ impl Names {
     }
 }
 
+/// The look for clients that the mark does not reach.
+pub(super) struct Elsewhere {
+    /// File names. None of them may run.
+    pub(super) programs: Vec<String>,
+    /// How long one that runs is waited for.
+    pub(super) patience: Duration,
+}
+
 thread_local! {
-    /// Of the thread that made the window, which is where it is called.
+    /// Of the thread that made the window, which is where it is called. There
+    /// is none before this process is sure to stay.
     static ASKS: RefCell<Option<UnboundedSender<Ask>>> = const { RefCell::new(None) };
 }
 
@@ -140,18 +152,33 @@ pub(super) fn claim_as(
     patience: Duration,
     said: Vec<u8>,
     asks: UnboundedSender<Ask>,
+    elsewhere: Elsewhere,
 ) -> Claim {
     let names = Names::of(identifier);
     let (tell, told) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("koushi-predecessor".into())
         .spawn(move || {
-            ASKS.set(Some(asks));
-            let claim = take(&names, patience, &said);
-            let _ = tell.send(claim);
-            if claim == Claim::Ours {
-                answer_forever()
+            let mark = match take(&names, patience, &said) {
+                Ok(mark) => mark,
+                Err(claim) => {
+                    let _ = tell.send(claim);
+                    return;
+                }
+            };
+            // The mark says that no Tauri client runs in this session. One that
+            // is just ending, or that starts now and finds the mark, is gone
+            // soon, if the window answers it.
+            if !processes::gone(&elsewhere.programs, elsewhere.patience, answer_waiting) {
+                // Before anyone hears of it: the refusal is shown for as long
+                // as nobody reads it.
+                mark.remove();
+                let _ = tell.send(Claim::Elsewhere);
+                return;
             }
+            ASKS.set(Some(asks));
+            let _ = tell.send(Claim::Ours);
+            answer_forever()
         });
     if thread.is_err() {
         return Claim::Unknown;
@@ -159,9 +186,10 @@ pub(super) fn claim_as(
     told.recv().unwrap_or(Claim::Unknown)
 }
 
-fn take(names: &Names, patience: Duration, said: &[u8]) -> Claim {
+/// The mark, or why this process does not have it.
+fn take(names: &Names, patience: Duration, said: &[u8]) -> Result<Mark, Claim> {
     if !register(names) {
-        return Claim::Unknown;
+        return Err(Claim::Unknown);
     }
     let start = Instant::now();
     loop {
@@ -169,7 +197,7 @@ fn take(names: &Names, patience: Duration, said: &[u8]) -> Claim {
             Some(window) => {
                 let left = patience.saturating_sub(start.elapsed());
                 if tell(window, said, left) {
-                    return Claim::Running;
+                    return Err(Claim::Running);
                 }
                 // It ended just now, or does not answer.
                 None
@@ -177,7 +205,7 @@ fn take(names: &Names, patience: Duration, said: &[u8]) -> Claim {
             // That none was found proves nothing; whether the mutex is there
             // decides.
             None => match place(names) {
-                Placed::Ours => return Claim::Ours,
+                Placed::Ours(mark) => return Ok(mark),
                 // A client is between making the one and the other, or between
                 // removing them, or runs unmarked, or its window cannot be
                 // trusted.
@@ -188,7 +216,7 @@ fn take(names: &Names, patience: Duration, said: &[u8]) -> Claim {
             },
         };
         if start.elapsed() >= patience {
-            return failure.map_or(Claim::Unknown, Claim::Failed);
+            return Err(failure.map_or(Claim::Unknown, Claim::Failed));
         }
         std::thread::sleep(PAUSE);
     }
@@ -216,9 +244,30 @@ pub(super) fn register(names: &Names) -> bool {
     unsafe { RegisterClassExW(&class) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// Stays when this value is dropped: only `remove` takes it away before the
+/// process ends.
+#[derive(Debug)]
+pub(super) struct Mark {
+    mutex: HANDLE,
+    window: HWND,
+}
+
+impl Mark {
+    /// On the thread that made it. The mutex goes first, so that it is never
+    /// there without the window.
+    fn remove(self) {
+        // SAFETY: both were made by `place`, on this thread, and are used no
+        // more.
+        unsafe {
+            CloseHandle(self.mutex);
+            DestroyWindow(self.window);
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(super) enum Placed {
-    Ours,
+    Ours(Mark),
     /// The mutex was there already.
     Taken,
     /// The window or the mutex cannot be made: the system's error.
@@ -256,17 +305,18 @@ pub(super) fn place(names: &Names) -> Placed {
     // SAFETY: `window` was made above, by this thread, and null asks for no
     // report.
     unsafe { ChangeWindowMessageFilterEx(window, WM_COPYDATA, MSGFLT_ALLOW, null_mut()) };
-    let placed = make_mutex(names);
-    if placed != Placed::Ours {
-        // SAFETY: as above; there is no handle to the mutex by now.
-        unsafe { DestroyWindow(window) };
+    match make_mutex(names) {
+        Ok(mutex) => Placed::Ours(Mark { mutex, window }),
+        Err(placed) => {
+            // SAFETY: as above; there is no handle to the mutex by now.
+            unsafe { DestroyWindow(window) };
+            placed
+        }
     }
-    placed
 }
 
-/// When it was not there before, it is this process's until that ends, and its
-/// handle is never closed.
-fn make_mutex(names: &Names) -> Placed {
+/// The mutex, when it was not there before.
+fn make_mutex(names: &Names) -> Result<HANDLE, Placed> {
     let mut descriptor: *mut c_void = null_mut();
     // SAFETY: `ACCESS` ends with a zero, `descriptor` receives a pointer that is
     // freed below, and its length is not asked for.
@@ -280,7 +330,7 @@ fn make_mutex(names: &Names) -> Placed {
     };
     if described == 0 {
         // SAFETY: takes nothing. Nothing was called since.
-        return Placed::Failed(unsafe { GetLastError() });
+        return Err(Placed::Failed(unsafe { GetLastError() }));
     }
     let access = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -299,15 +349,15 @@ fn make_mutex(names: &Names) -> Placed {
     if mutex.is_null() {
         // Not the same as a mutex that is there: access to that one may be
         // denied, or the name is another kind of object's.
-        return Placed::Failed(error);
+        return Err(Placed::Failed(error));
     }
     if error == ERROR_ALREADY_EXISTS {
         // Kept open it would outlive its owner, and count as a mark.
         // SAFETY: a handle of this function's own, used no more.
         unsafe { CloseHandle(mutex) };
-        return Placed::Taken;
+        return Err(Placed::Taken);
     }
-    Placed::Ours
+    Ok(mutex)
 }
 
 /// The window of a Koushi of this user. Windows of the same name that belong to
@@ -336,7 +386,47 @@ pub(super) fn find(names: &Names) -> Option<HWND> {
     None
 }
 
-/// Whether the window took the message, as this one's and the plugin's do.
+/// A window that a message can name as its sender. Never shown, and found by
+/// nobody who looks for the mark. Destroyed when dropped.
+struct Sender(HWND);
+
+impl Sender {
+    /// Names no window when none can be made: the message then shows the other
+    /// client all the same.
+    fn new() -> Self {
+        // SAFETY: a class every process has, both texts end with a zero, and
+        // the other pointers may be null.
+        Self(unsafe {
+            CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!(""),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        })
+    }
+}
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: made by `new`, on this thread, which it cannot leave.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+}
+
+/// Whether the window took the message, as this one's and the plugin's do. It
+/// names a window of this process, without which a native client would drop the
+/// arguments.
 pub(super) fn tell(window: HWND, said: &[u8], patience: Duration) -> bool {
     let Ok(length) = u32::try_from(said.len()) else {
         return false;
@@ -346,6 +436,7 @@ pub(super) fn tell(window: HWND, said: &[u8], patience: Duration) -> bool {
         cbData: length,
         lpData: said.as_ptr().cast_mut().cast(),
     };
+    let sender = Sender::new();
     let mut taken = 0;
     // SAFETY: `data` and the bytes it points to live until the call returns, and
     // the system copies them for the receiver, which may only read. A window
@@ -354,7 +445,7 @@ pub(super) fn tell(window: HWND, said: &[u8], patience: Duration) -> bool {
         SendMessageTimeoutW(
             window,
             WM_COPYDATA,
-            0,
+            sender.0 as WPARAM,
             &raw const data as LPARAM,
             SMTO_ABORTIFHUNG,
             u32::try_from(patience.as_millis())
@@ -364,6 +455,15 @@ pub(super) fn tell(window: HWND, said: &[u8], patience: Duration) -> bool {
         )
     };
     sent != 0 && taken == 1
+}
+
+/// Answers those who wait for the window now. The plugin waits without an end.
+fn answer_waiting() {
+    let mut message = MSG::default();
+    // SAFETY: `message` may be written, and null means every window of this
+    // thread. What others sent is answered inside of the call; what was posted
+    // stays for `answer_forever`.
+    unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, PM_NOREMOVE) };
 }
 
 /// Messages to the window are answered inside of `GetMessageW`.
@@ -391,19 +491,20 @@ unsafe extern "system" fn answer(
         WM_COPYDATA => {
             // SAFETY: with this message the system passes a structure and bytes
             // that it copied for the receiver and keeps until this returns.
-            if let Some(returns) = unsafe { received(second as *const COPYDATASTRUCT) } {
-                if !processes::may_have_sent(first as HWND) {
-                    return 0;
-                }
-                ASKS.with_borrow(|asks| {
-                    let Some(asks) = asks else { return };
+            let Some(returns) = (unsafe { received(second as *const COPYDATASTRUCT) }) else {
+                return 1;
+            };
+            ASKS.with_borrow(|asks| {
+                // This process may not stay, so the sender must not leave.
+                let Some(asks) = asks else { return 0 };
+                if processes::is_another(first as HWND) {
                     for url in returns {
                         let _ = asks.unbounded_send(Ask::Return(Address(url)));
                     }
-                    let _ = asks.unbounded_send(Ask::Show);
-                });
-            }
-            1
+                }
+                let _ = asks.unbounded_send(Ask::Show);
+                1
+            })
         }
         // Whoever closes every window of this process must not take the mark
         // from it while it runs.

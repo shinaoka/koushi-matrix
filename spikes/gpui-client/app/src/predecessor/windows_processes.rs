@@ -1,11 +1,15 @@
 //! Whose a process is. The names of a window and a mutex are no secret, so
 //! neither says who made it: before this client tells a window anything, or
-//! believes a message, it looks at the process behind it.
+//! believes what a message says, it looks at the process behind the window.
 //!
 //! A process is trusted when it belongs to the same user and its program has
 //! the Tauri client's file name or this one's. That keeps out other people's
 //! programs and those that only use the names. It does not keep out a program
 //! of the same user that is made to look like Koushi.
+//!
+//! Windows does not tell who sent a message, only which window the sender
+//! names. A program that names the window of a Koushi that runs is taken for
+//! that one.
 
 use std::{
     ffi::c_void,
@@ -149,15 +153,9 @@ pub fn owns(window: HWND) -> bool {
     trusted(process, &koushi()).is_some_and(|_held| owner(window) == Some(process))
 }
 
-/// Whether a message to this process may come from another Koushi of this user,
-/// as far as Windows tells. It does not say who sent a message; the sender may
-/// name a window of its own. The plugin names none. It waits for the answer,
-/// though, so its process is there while this is asked: a message is false when
-/// no other Koushi runs.
-pub fn may_have_sent(window: HWND) -> bool {
-    if window.is_null() {
-        return another_runs(&koushi()) == Some(true);
-    }
+/// Whether the window that a message names as its sender is of another Koushi of
+/// this user. No window, as the plugin names none, is nobody's.
+pub fn is_another(window: HWND) -> bool {
     owner(window) != Some(std::process::id()) && owns(window)
 }
 
@@ -193,14 +191,15 @@ pub fn another_runs(programs: &[impl AsRef<str>]) -> Option<bool> {
     (unsafe { GetLastError() } == ERROR_NO_MORE_FILES).then_some(false)
 }
 
-/// Waits for such processes to end. `false` when one still runs after that
-/// time, or it cannot be told.
-pub fn gone(programs: &[impl AsRef<str>], patience: Duration) -> bool {
+/// Waits for such processes to end, and calls `meanwhile` again and again.
+/// `false` when one still runs after that time, or it cannot be told.
+pub fn gone(programs: &[impl AsRef<str>], patience: Duration, meanwhile: impl Fn()) -> bool {
     let start = Instant::now();
     while another_runs(programs) != Some(false) {
         if start.elapsed() >= patience {
             return false;
         }
+        meanwhile();
         std::thread::sleep(PAUSE);
     }
     true

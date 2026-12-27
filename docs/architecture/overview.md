@@ -589,16 +589,19 @@ while another person's Koushi holds it, the native client looks for a Tauri
 client of the same person instead, and cannot keep out one that starts later.
 On Windows a Tauri client that finds the mutex without the window starts anyway,
 so the native client makes the window first and keeps both until its process
-ends. A second start passes its arguments to the window, and the browser's
-answer among them goes to the tab that waits for it. The mark there belongs to
-one login session: when it starts, the native client also looks for a Tauri
-process of the same user in every session and does not start while one runs, but
-a Tauri client started later in another session is not kept out, nor is one seen
-there that runs as administrator. A window gets the arguments, and a message is
-believed, only when the process behind it is a Koushi program of the same user;
-a sender that names no window, as the Tauri client is, only has to coincide with
-another running Koushi. Two native clients are kept apart by a lock in the data
-folder. A platform without this exclusion gets no official build.
+ends. The mark there belongs to one login session: when it starts, the native
+client also looks for a Tauri process of the same user in every session. While
+one runs it does not start, and gives the mark up before it says so. A Tauri
+client started later in another session is not kept out, nor is one seen there
+that runs as administrator. A second start passes its arguments to the window of
+the first, only when the process behind that is a Koushi program of the same
+user. A native client that gets them hands the browser's answer among them to
+the tab that waits for it, only when the message names a window of another such
+process. Any other message shows the native client and its arguments are dropped.
+The Tauri client names no window, so an address that the browser opened with it
+is dropped as well while the native client runs. Two native clients are kept
+apart by a lock in the data folder. A platform without this exclusion gets no
+official build.
 
 Both clients are updated from the same feeds with the same key, so either can be
 followed by the other. The update lifecycle and the channel policy are
