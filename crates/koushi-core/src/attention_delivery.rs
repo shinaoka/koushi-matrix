@@ -76,6 +76,14 @@ impl AttentionTracker {
         }
     }
 
+    /// A shell can supply a player even when the platform baseline has none.
+    /// Playback still requires admission and reports the actual backend outcome.
+    #[must_use]
+    pub fn with_sound_backend(mut self) -> Self {
+        self.can_sound = true;
+        self
+    }
+
     pub fn observe(
         &mut self,
         tab: &AccountTabId,
@@ -212,6 +220,21 @@ mod tests {
             unread_count: 1,
             highlight_count: 0,
         }
+    }
+
+    #[test]
+    fn linux_native_sound_respects_the_account_switch_and_cooldown() {
+        let tab = AccountTabId::from_string("1".into());
+        let mut baseline = AttentionTracker::new(DisplayPlatform::Linux);
+        assert!(!baseline.observe(&tab, &alerting(1), Instant::now()).sound);
+        let mut tracker = AttentionTracker::new(DisplayPlatform::Linux).with_sound_backend();
+        let now = Instant::now();
+        let mut silent = alerting(1);
+        silent.settings.values.notifications.sound = false;
+        assert!(!tracker.observe(&tab, &silent, now).sound);
+        assert!(tracker.observe(&tab, &alerting(2), now).sound);
+        tracker.sound_played(now);
+        assert!(!tracker.observe(&tab, &alerting(3), now).sound);
     }
 
     #[test]

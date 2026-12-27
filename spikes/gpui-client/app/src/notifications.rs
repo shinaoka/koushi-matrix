@@ -5,11 +5,12 @@
 //! macOS shows banners only for an application bundle that the user allowed to
 //! (`scripts/bundle-macos.sh`); a bare binary has the badge and the sound.
 //! Windows shows toasts under the installed app's identity and an unread count
-//! as a taskbar overlay icon. Other platforms deliver nothing and say so.
+//! as a taskbar overlay icon. Linux uses the session bus. Other platforms
+//! deliver nothing and say so.
 
 use std::{
     future::Future,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -31,51 +32,122 @@ const READABLE: Duration = Duration::from_secs(5);
 /// Banners whose click is awaited; the oldest makes room.
 const MAX_WAITING: usize = 64;
 
+enum Withdrawal {
+    Close,
+    #[cfg(target_os = "linux")]
+    Replaced,
+}
+
 struct Waiting {
     tab: AccountTabId,
     shown: Instant,
-    withdraw: oneshot::Sender<()>,
+    withdraw: oneshot::Sender<Withdrawal>,
+    delayed: Option<Arc<()>>,
+    #[cfg(target_os = "linux")]
+    place: Place,
 }
 
 static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 
+/// Where a banner appears. On Linux a room of an account has one place, which
+/// its newer banner takes over; elsewhere every banner stands alone.
+#[derive(Clone)]
+struct Place {
+    #[cfg(target_os = "linux")]
+    room: u32,
+    #[cfg(target_os = "linux")]
+    slot: platform::Slot,
+}
+
+impl Place {
+    #[cfg(target_os = "linux")]
+    fn claim(waiting: &mut Vec<Waiting>, tab: &AccountTabId, room_id: &str) -> Self {
+        let room = platform::room_key(tab.as_str(), room_id);
+        if let Some(i) = waiting
+            .iter()
+            .position(|w| w.tab == *tab && w.place.room == room)
+        {
+            // The replacement owns the same server id. Stop listening without closing it.
+            let old = waiting.remove(i);
+            let _ = old.withdraw.send(Withdrawal::Replaced);
+            return old.place;
+        }
+        Self {
+            room,
+            slot: platform::Slot::default(),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn claim(_: &mut Vec<Waiting>, _: &AccountTabId, _: &str) -> Self {
+        Self {}
+    }
+}
+
 /// The platform's banner surface, one implementation per operating system.
 /// Kept private so tests can drive the routing below with a fake banner.
 trait Banner: Sized {
+    type Id;
     fn post(title: String, body: String) -> impl Future<Output = Option<Self>>;
-    fn id(&self) -> String;
+    /// Posts at the banner's place, unless it was withdrawn before its turn.
+    fn post_at(
+        _place: &Place,
+        payload: NativeNotificationPayload,
+        withdrawn: &mut oneshot::Receiver<Withdrawal>,
+    ) -> impl Future<Output = Option<Self>> {
+        async move {
+            if !matches!(withdrawn.try_recv(), Ok(None)) {
+                return None;
+            }
+            Self::post(payload.title, payload.body).await
+        }
+    }
+    fn id(&self) -> Self::Id;
     fn clicked(self) -> impl Future<Output = bool>;
-    fn remove(id: &str) -> impl Future<Output = ()>;
+    fn remove(id: &Self::Id) -> impl Future<Output = ()>;
 }
 
 /// Shows a banner until it is answered or withdrawn. Whether it was clicked.
-pub async fn show(tab: AccountTabId, payload: NativeNotificationPayload) -> bool {
-    show_banner::<platform::Banner>(tab, payload).await
+pub fn show(tab: AccountTabId, payload: NativeNotificationPayload) -> impl Future<Output = bool> {
+    show_banner::<platform::Banner>(tab, payload)
 }
 
-async fn show_banner<B: Banner>(tab: AccountTabId, payload: NativeNotificationPayload) -> bool {
-    let Some(banner) = B::post(payload.title, payload.body).await else {
-        return false;
-    };
-    let (withdraw, withdrawn) = oneshot::channel();
-    {
+/// Not an `async fn`: the banner is registered by the call itself, before the
+/// future is spawned, so a clear cannot overtake a banner still being posted.
+fn show_banner<B: Banner>(
+    tab: AccountTabId,
+    payload: NativeNotificationPayload,
+) -> impl Future<Output = bool> {
+    let (withdraw, mut withdrawn) = oneshot::channel();
+    let place = {
         let mut waiting = WAITING.lock().unwrap();
         waiting.retain(|banner| !banner.withdraw.is_canceled());
+        let place = Place::claim(&mut waiting, &tab, &payload.target.room_id);
         if waiting.len() >= MAX_WAITING {
-            let _ = waiting.remove(0).withdraw.send(());
+            let _ = waiting.remove(0).withdraw.send(Withdrawal::Close);
         }
         waiting.push(Waiting {
             tab,
             shown: Instant::now(),
             withdraw,
+            delayed: None,
+            #[cfg(target_os = "linux")]
+            place: place.clone(),
         });
-    }
-    let id = banner.id();
-    match futures::future::select(Box::pin(banner.clicked()), withdrawn).await {
-        Either::Left((clicked, _)) => clicked,
-        Either::Right(_) => {
-            B::remove(&id).await;
-            false
+        place
+    };
+    async move {
+        let Some(banner) = B::post_at(&place, payload, &mut withdrawn).await else {
+            return false;
+        };
+        let id = banner.id();
+        match futures::future::select(withdrawn, Box::pin(banner.clicked())).await {
+            Either::Right((clicked, _)) => clicked,
+            Either::Left((Ok(Withdrawal::Close), _)) => {
+                B::remove(&id).await;
+                false
+            }
+            Either::Left(_) => false,
         }
     }
 }
@@ -87,24 +159,43 @@ pub fn clear(tab: &AccountTabId, at_once: bool, cx: &gpui_kit::App) {
 }
 
 fn clear_banners(tab: &AccountTabId, at_once: bool, cx: &gpui_kit::App) {
-    let mut waiting = WAITING.lock().unwrap();
-    let (gone, kept) = std::mem::take(&mut *waiting)
-        .into_iter()
-        .partition(|banner| banner.tab == *tab);
-    *waiting = kept;
-    for banner in gone {
-        let rest = READABLE.saturating_sub(banner.shown.elapsed());
-        if at_once || rest.is_zero() {
-            let _ = banner.withdraw.send(());
-            continue;
-        }
+    withdraw(tab, at_once, |rest, token| {
         let timer = cx.background_executor().timer(rest);
         cx.background_executor()
             .spawn(async move {
                 timer.await;
-                let _ = banner.withdraw.send(());
+                expire(&token);
             })
             .detach();
+    });
+}
+
+fn withdraw(tab: &AccountTabId, at_once: bool, mut schedule: impl FnMut(Duration, Arc<()>)) {
+    let mut waiting = WAITING.lock().unwrap();
+    for i in (0..waiting.len()).rev() {
+        let banner = &mut waiting[i];
+        if banner.tab != *tab {
+            continue;
+        }
+        let rest = READABLE.saturating_sub(banner.shown.elapsed());
+        if at_once || rest.is_zero() {
+            let _ = waiting.remove(i).withdraw.send(Withdrawal::Close);
+        } else if banner.delayed.is_none() {
+            // Keep it addressable for sign-out or replacement during the grace period.
+            let token = Arc::new(());
+            banner.delayed = Some(token.clone());
+            schedule(rest, token);
+        }
+    }
+}
+
+fn expire(token: &Arc<()>) {
+    let mut waiting = WAITING.lock().unwrap();
+    if let Some(i) = waiting
+        .iter()
+        .position(|w| w.delayed.as_ref().is_some_and(|t| Arc::ptr_eq(t, token)))
+    {
+        let _ = waiting.remove(i).withdraw.send(Withdrawal::Close);
     }
 }
 
@@ -218,7 +309,7 @@ mod platform {
     /// Plays the alert sound chosen in System Settings. Call it on the main
     /// thread. The system stores nothing for its default, an empty text for
     /// "None", a path for a sound of the user's own, and a name otherwise.
-    pub fn play_sound() -> Outcome {
+    pub async fn play_sound() -> Outcome {
         let setting = NSUserDefaults::standardUserDefaults()
             .stringForKey(&NSString::from_str("com.apple.sound.beep.sound"))
             .map(|value| value.to_string());
@@ -358,6 +449,8 @@ mod platform {
     pub struct Banner(mac_usernotifications::NotificationHandle);
 
     impl super::Banner for Banner {
+        type Id = String;
+
         async fn post(title: String, body: String) -> Option<Self> {
             mac_usernotifications::check_bundle().ok()?;
             let id = format!(
@@ -385,17 +478,19 @@ mod platform {
             response.is_ok_and(|response| response.is_default_action())
         }
 
-        async fn remove(id: &str) {
+        async fn remove(id: &String) {
             mac_usernotifications::cancel_pending(id).await;
             mac_usernotifications::close_delivered(id).await;
         }
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-mod platform {
-    pub fn set_badge(_count: u64) {}
+#[cfg(target_os = "linux")]
+#[path = "notifications/linux.rs"]
+mod platform;
 
+#[cfg(not(any(target_os = "macos", windows)))]
+mod unsupported_permissions {
     pub fn ask_permission() -> impl Future<Output = super::Permission> + 'static {
         permission()
     }
@@ -409,15 +504,23 @@ mod platform {
     }
     pub fn save_suppression(_: u8) {}
     pub fn open_system_settings() {}
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+mod platform {
+    pub use super::unsupported_permissions::*;
+    pub fn set_badge(_count: u64) {}
 
     /// No sound is played here; Core is told so.
-    pub fn play_sound() -> super::NativeAttentionSoundOutcome {
+    pub async fn play_sound() -> super::NativeAttentionSoundOutcome {
         super::NativeAttentionSoundOutcome::Unsupported
     }
 
     pub struct Banner;
 
     impl super::Banner for Banner {
+        type Id = String;
+
         async fn post(_title: String, _body: String) -> Option<Self> {
             None
         }
@@ -430,7 +533,7 @@ mod platform {
             false
         }
 
-        async fn remove(_id: &str) {}
+        async fn remove(_id: &String) {}
     }
 }
 
@@ -573,6 +676,8 @@ mod platform {
     }
 
     impl super::Banner for Banner {
+        type Id = String;
+
         async fn post(title: String, body: String) -> Option<Self> {
             let _winrt = WinRt::init();
             let xml = toast_xml(&title, &body);
@@ -634,7 +739,7 @@ mod platform {
             clicked
         }
 
-        async fn remove(id: &str) {
+        async fn remove(id: &String) {
             remove_banner(id).await;
         }
     }
@@ -952,7 +1057,7 @@ mod platform {
         }
     }
 
-    pub fn play_sound() -> Outcome {
+    pub async fn play_sound() -> Outcome {
         match unsafe { MessageBeep(MESSAGEBOX_STYLE(u32::MAX)) } {
             Ok(()) => Outcome::Played,
             Err(_) => Outcome::Failed,
@@ -1026,6 +1131,8 @@ mod tests {
     }
 
     impl Banner for FakeBanner {
+        type Id = String;
+
         async fn post(_title: String, _body: String) -> Option<Self> {
             let id = format!("fake-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
             let (click, receiver) = oneshot::channel();
@@ -1052,7 +1159,7 @@ mod tests {
             click.await.unwrap_or(false)
         }
 
-        async fn remove(id: &str) {
+        async fn remove(id: &String) {
             REMOVED.with(|removed| removed.borrow_mut().push(id.to_owned()));
         }
     }
@@ -1115,6 +1222,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_banner_cleared_before_its_turn_is_never_posted(cx: &mut TestAppContext) {
+        reset();
+        let tab = AccountTabId::from_string("early".into());
+        // Registered by the call, although nothing has polled it yet.
+        let shown = show_banner::<FakeBanner>(tab.clone(), payload());
+        cx.update(|cx| clear_banners(&tab, true, cx));
+        assert!(!futures::executor::block_on(shown));
+        POSTED.with(|posted| assert!(posted.borrow().is_empty()));
+        REMOVED.with(|removed| assert!(removed.borrow().is_empty()));
+    }
+
+    #[gpui::test]
+    fn a_late_withdrawal_leaves_the_newer_banner(cx: &mut TestAppContext) {
+        reset();
+        cx.executor().allow_parking();
+        let tab = AccountTabId::from_string("late".into());
+        let older = start_show(cx, tab.clone());
+        cx.run_until_parked();
+        cx.update(|cx| clear_banners(&tab, false, cx));
+        let newer = start_show(cx, tab.clone());
+        cx.run_until_parked();
+        let id = POSTED.with(|posted| posted.borrow()[1].id.clone());
+        cx.executor().advance_clock(READABLE);
+        cx.run_until_parked();
+        assert_eq!(*older.lock().unwrap(), Some(false));
+        assert_eq!(*newer.lock().unwrap(), None);
+        REMOVED.with(|removed| assert!(!removed.borrow().contains(&id)));
+        cx.update(|cx| clear_banners(&tab, true, cx));
+        cx.run_until_parked();
+        assert_eq!(*newer.lock().unwrap(), Some(false));
+        REMOVED.with(|removed| assert!(removed.borrow().contains(&id)));
+    }
+
+    #[gpui::test]
     fn clearing_an_account_leaves_other_accounts_banners(cx: &mut TestAppContext) {
         reset();
         cx.executor().allow_parking();
@@ -1148,3 +1289,6 @@ mod tests {
         assert_eq!(*result_two.lock().unwrap(), Some(false));
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests;
