@@ -89,7 +89,9 @@ fn main() {
     let _ = instance::listen(&data.path, asks.0.clone());
     // The browser started this process; handle the answer once the app runs.
     for url in returns {
-        let _ = asks.0.unbounded_send(resident::Ask::Return(resident::Address(url)));
+        let _ = asks
+            .0
+            .unbounded_send(resident::Ask::Return(resident::Address(url)));
     }
     let login: Option<Login> = login.map(|path| {
         std::fs::read(path)

@@ -149,7 +149,10 @@ mod tests {
 
         // The browser's answer reaches the running process, and only that.
         let answer = format!("{REDIRECT_URI}?code=synthetic&state=synthetic");
-        assert!(call(&folder, &[answer.clone(), "https://example.invalid/".to_owned()]));
+        assert!(call(
+            &folder,
+            &[answer.clone(), "https://example.invalid/".to_owned()]
+        ));
         assert_eq!(
             asked.try_recv().ok(),
             Some(Ask::Return(Address(answer.clone())))

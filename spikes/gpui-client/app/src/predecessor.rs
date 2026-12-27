@@ -324,11 +324,11 @@ mod browser_return_tests {
             "D:\\synthetic".to_owned(),
             "https://example.invalid/".to_owned(),
         ];
-        assert_eq!(browser_returns(arguments), [answer.clone()]);
+        assert_eq!(browser_returns(arguments), vec![answer]);
         assert!(browser_returns(Vec::new()).is_empty());
-        // A synthetic answer with another scheme is not ours.
-        let other = answer.replace("koushi-matrix:", "koushi-gpui:");
-        assert!(browser_returns([other]).is_empty());
+        // An address with another scheme is not ours.
+        let other = "https://example.invalid/auth/callback?code=synthetic&state=synthetic";
+        assert!(browser_returns([other.to_owned()]).is_empty());
     }
 }
 
