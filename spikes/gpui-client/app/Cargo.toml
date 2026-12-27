@@ -77,6 +77,8 @@ objc2-core-video = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
 zbus = "5"
+async-io = "2"
+async-process = "2"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.27", default-features = false }

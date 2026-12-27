@@ -4,10 +4,10 @@
 //!
 //! macOS shows banners only for an application bundle that the user allowed to
 //! (`scripts/bundle-macos.sh`); a bare binary has the badge and the sound.
-//! Other platforms deliver nothing and say so.
+//! Linux uses the session bus. Other platforms report no support.
 
 use std::{
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -29,38 +29,82 @@ const READABLE: Duration = Duration::from_secs(5);
 /// Banners whose click is awaited; the oldest makes room.
 const MAX_WAITING: usize = 64;
 
+enum Withdrawal {
+    Close,
+    #[cfg(target_os = "linux")]
+    Replaced,
+}
+
 struct Waiting {
     tab: AccountTabId,
     shown: Instant,
-    withdraw: oneshot::Sender<()>,
+    withdraw: oneshot::Sender<Withdrawal>,
+    delayed: Option<Arc<()>>,
+    #[cfg(target_os = "linux")]
+    room: u32,
+    #[cfg(target_os = "linux")]
+    slot: platform::Slot,
 }
 
 static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 
 /// Shows a banner until it is answered or withdrawn. Whether it was clicked.
-pub async fn show(tab: AccountTabId, payload: NativeNotificationPayload) -> bool {
-    let Some(banner) = platform::Banner::post(payload.title, payload.body).await else {
-        return false;
-    };
+pub fn show(tab: AccountTabId, payload: NativeNotificationPayload) -> impl Future<Output = bool> {
+    // Register before spawning so a clear cannot overtake an in-flight Notify.
+    #[cfg(target_os = "linux")]
+    let room = platform::room_key(tab.as_str(), &payload.target.room_id);
+    #[cfg(target_os = "linux")]
+    let slot;
     let (withdraw, withdrawn) = oneshot::channel();
     {
         let mut waiting = WAITING.lock().unwrap();
         waiting.retain(|banner| !banner.withdraw.is_canceled());
+        #[cfg(target_os = "linux")]
+        {
+            slot = if let Some(i) = waiting.iter().position(|w| w.tab == tab && w.room == room) {
+                // The replacement owns the same server id. Stop listening without closing it.
+                let old = waiting.remove(i);
+                let _ = old.withdraw.send(Withdrawal::Replaced);
+                old.slot
+            } else {
+                platform::Slot::default()
+            };
+        }
         if waiting.len() >= MAX_WAITING {
-            let _ = waiting.remove(0).withdraw.send(());
+            let _ = waiting.remove(0).withdraw.send(Withdrawal::Close);
         }
         waiting.push(Waiting {
             tab,
             shown: Instant::now(),
             withdraw,
+            delayed: None,
+            #[cfg(target_os = "linux")]
+            room,
+            #[cfg(target_os = "linux")]
+            slot: slot.clone(),
         });
     }
-    let id = banner.id();
-    match futures::future::select(Box::pin(banner.clicked()), withdrawn).await {
-        Either::Left((clicked, _)) => clicked,
-        Either::Right(_) => {
-            platform::remove(&id).await;
-            false
+    async move {
+        let mut withdrawn = withdrawn;
+        #[cfg(target_os = "linux")]
+        let posted = platform::post(&slot, room, payload, &mut withdrawn).await;
+        #[cfg(not(target_os = "linux"))]
+        if !matches!(withdrawn.try_recv(), Ok(None)) {
+            return false;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let posted = platform::Banner::post(payload.title, payload.body).await;
+        let Some(banner) = posted else {
+            return false;
+        };
+        let id = banner.id();
+        match futures::future::select(withdrawn, Box::pin(banner.clicked())).await {
+            Either::Right((clicked, _)) => clicked,
+            Either::Left((Ok(Withdrawal::Close), _)) => {
+                platform::remove(&id).await;
+                false
+            }
+            Either::Left(_) => false,
         }
     }
 }
@@ -68,24 +112,43 @@ pub async fn show(tab: AccountTabId, payload: NativeNotificationPayload) -> bool
 /// Withdraws the banners of an account: at once when it may no longer show
 /// anything, else once each could be read.
 pub fn clear(tab: &AccountTabId, at_once: bool, cx: &gpui_kit::App) {
-    let mut waiting = WAITING.lock().unwrap();
-    let (gone, kept) = std::mem::take(&mut *waiting)
-        .into_iter()
-        .partition(|banner| banner.tab == *tab);
-    *waiting = kept;
-    for banner in gone {
-        let rest = READABLE.saturating_sub(banner.shown.elapsed());
-        if at_once || rest.is_zero() {
-            let _ = banner.withdraw.send(());
-            continue;
-        }
+    withdraw(tab, at_once, |rest, token| {
         let timer = cx.background_executor().timer(rest);
         cx.background_executor()
             .spawn(async move {
                 timer.await;
-                let _ = banner.withdraw.send(());
+                expire(&token);
             })
             .detach();
+    });
+}
+
+fn withdraw(tab: &AccountTabId, at_once: bool, mut schedule: impl FnMut(Duration, Arc<()>)) {
+    let mut waiting = WAITING.lock().unwrap();
+    for i in (0..waiting.len()).rev() {
+        let banner = &mut waiting[i];
+        if banner.tab != *tab {
+            continue;
+        }
+        let rest = READABLE.saturating_sub(banner.shown.elapsed());
+        if at_once || rest.is_zero() {
+            let _ = waiting.remove(i).withdraw.send(Withdrawal::Close);
+        } else if banner.delayed.is_none() {
+            // Keep it addressable for sign-out or replacement during the grace period.
+            let token = Arc::new(());
+            banner.delayed = Some(token.clone());
+            schedule(rest, token);
+        }
+    }
+}
+
+fn expire(token: &Arc<()>) {
+    let mut waiting = WAITING.lock().unwrap();
+    if let Some(i) = waiting
+        .iter()
+        .position(|w| w.delayed.as_ref().is_some_and(|t| Arc::ptr_eq(t, token)))
+    {
+        let _ = waiting.remove(i).withdraw.send(Withdrawal::Close);
     }
 }
 
@@ -199,7 +262,7 @@ mod platform {
     /// Plays the alert sound chosen in System Settings. Call it on the main
     /// thread. The system stores nothing for its default, an empty text for
     /// "None", a path for a sound of the user's own, and a name otherwise.
-    pub fn play_sound() -> Outcome {
+    pub async fn play_sound() -> Outcome {
         let setting = NSUserDefaults::standardUserDefaults()
             .stringForKey(&NSString::from_str("com.apple.sound.beep.sound"))
             .map(|value| value.to_string());
@@ -373,9 +436,12 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[path = "notifications/linux.rs"]
+mod platform;
+
 #[cfg(not(target_os = "macos"))]
-mod platform {
-    pub fn set_badge(_count: u64) {}
+mod unsupported_permissions {
 
     pub fn ask_permission() -> impl Future<Output = super::Permission> + 'static {
         permission()
@@ -390,9 +456,15 @@ mod platform {
     }
     pub fn save_suppression(_: u8) {}
     pub fn open_system_settings() {}
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod platform {
+    pub use super::unsupported_permissions::*;
+    pub fn set_badge(_count: u64) {}
 
     /// No sound is played here; Core is told so.
-    pub fn play_sound() -> super::NativeAttentionSoundOutcome {
+    pub async fn play_sound() -> super::NativeAttentionSoundOutcome {
         super::NativeAttentionSoundOutcome::Unsupported
     }
 
@@ -414,3 +486,6 @@ mod platform {
 
     pub async fn remove(_id: &str) {}
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests;

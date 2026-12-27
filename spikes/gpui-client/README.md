@@ -93,6 +93,10 @@ macOS shows notification banners only for an application bundle:
 - Notifications, sounds and the Dock badge, all counted by Core with the same
   rules as the shipping client. On macOS, the main window warns when the system
   blocks an enabled item. Settings shows which items macOS blocks.
+  Linux uses the freedesktop notification service for banners and their
+  default click action, and Unity LauncherEntry for badges on compatible
+  desktops. Sound uses `canberra-gtk-play` or, if absent, `pw-play` or
+  `paplay` with the freedesktop sound theme.
 - AI assistants on this computer through `koushi-mcp`: a dialog for each
   permission, and their settings. In a trial bundle that program is missing.
 - Pictures of rooms, spaces and the own account; diagnostics report.
@@ -115,7 +119,7 @@ macOS shows notification banners only for an application bundle:
   to be tried by a person.
 - No calls, voice messages or spell checking. Only the official
   build updates itself, and only on Macs with Apple silicon.
-- Only tried on macOS. Linux and Windows builds have not been attempted.
+- Linux desktop integration depends on the notification service and launcher.
 
 ## Lessons about GPUI's `list`
 

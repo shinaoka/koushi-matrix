@@ -38,6 +38,9 @@ pub struct AccountTabs {
     permission_pending: bool,
     refresh_again: Option<bool>,
     _pump: Task<()>,
+    // Replacing the task cancels a stale count while the session bus connects.
+    #[cfg(target_os = "linux")]
+    badge_update: Option<Task<()>>,
     #[cfg(target_os = "macos")]
     _activation: Option<(notifications::ActivationObserver, Task<()>)>,
 }
@@ -88,6 +91,8 @@ impl AccountTabs {
             permission_pending: false,
             refresh_again: None,
             _pump: pump,
+            #[cfg(target_os = "linux")]
+            badge_update: None,
             #[cfg(target_os = "macos")]
             _activation: activation,
         }
@@ -173,7 +178,7 @@ impl AccountTabs {
         let badge_changed = self.permission.blocked(2) != permission.blocked(2);
         self.permission = permission;
         if badge_changed && self.tabs.badge_count > 0 {
-            self.set_badge(self.tabs.badge_count);
+            self.set_badge(self.tabs.badge_count, cx);
         }
         let before = self.reminder.suppressed;
         self.reminder.observe(permission);
@@ -187,15 +192,22 @@ impl AccountTabs {
         self.accounts.shutdown();
     }
 
-    fn set_badge(&self, count: u64) {
-        notifications::set_badge(if self.permission.blocked(2) { 0 } else { count });
+    fn set_badge(&mut self, count: u64, _cx: &mut Context<Self>) {
+        let count = if self.permission.blocked(2) { 0 } else { count };
+        #[cfg(target_os = "linux")]
+        {
+            self.badge_update =
+                Some(_cx.spawn(async move |_, _| notifications::set_badge(count).await));
+        }
+        #[cfg(not(target_os = "linux"))]
+        notifications::set_badge(count);
     }
 
     fn apply(&mut self, msg: AccountsMsg, cx: &mut Context<Self>) {
         match msg {
             AccountsMsg::Tabs(tabs) => {
                 if tabs.badge_count != self.tabs.badge_count {
-                    self.set_badge(tabs.badge_count);
+                    self.set_badge(tabs.badge_count, cx);
                 }
                 let ready = |tabs: &AccountTabsSnapshot| {
                     tabs.tabs
@@ -239,7 +251,7 @@ impl AccountTabs {
                         let outcome = if permission.blocked(1) {
                             koushi_gpui_bridge::state::NativeAttentionSoundOutcome::Skipped
                         } else {
-                            notifications::play_sound()
+                            notifications::play_sound().await
                         };
                         let _ = done.send(outcome);
                     }
