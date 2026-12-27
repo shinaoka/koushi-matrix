@@ -201,6 +201,10 @@ test("the native Windows installer does not launch twice after an interactive /R
   );
 });
 
+test("the native Windows installer does not require WebView2", () => {
+  assert.doesNotMatch(template, /WebView2/i);
+});
+
 test("the installer version is numeric for VIProductVersion", () => {
   assert.equal(numericVersion("0.43.0-beta.5"), "0.43.0.5");
   assert.equal(numericVersion("0.43.0"), "0.43.0.0");
