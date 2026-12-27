@@ -2603,7 +2603,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
                     }],
                 },
             );
-            m
+            m.into()
         },
         presence: {
             let mut m = BTreeMap::new();
@@ -2611,7 +2611,7 @@ fn frontend_app_state_golden_matches_maximally_populated_state() {
                 "@fixture:example.invalid".to_owned(),
                 koushi_state::PresenceKind::Online,
             );
-            m
+            m.into()
         },
     };
 

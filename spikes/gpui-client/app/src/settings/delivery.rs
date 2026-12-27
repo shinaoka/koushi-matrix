@@ -482,14 +482,14 @@ enum Saving {
     Failed,
 }
 
-fn watch_candidates_for(
-    rooms: &[RoomSummary],
+fn watch_candidates_for<'a>(
+    rooms: impl IntoIterator<Item = &'a RoomSummary>,
     spaces: &[SpaceSummary],
     watched: &[NotificationDeliveryTarget],
     filter: &str,
 ) -> Vec<(NotificationDeliveryTarget, String)> {
     let filter = normalize_cjk_search_text(filter);
-    let rooms = rooms.iter().map(|room| {
+    let rooms = rooms.into_iter().map(|room| {
         (
             NotificationDeliveryTarget::Room {
                 room_id: room.room_id.clone(),

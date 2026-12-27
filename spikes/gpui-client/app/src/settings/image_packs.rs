@@ -58,10 +58,13 @@ impl SelectItem for ScopeChoice {
     }
 }
 
-fn room_choices(rooms: &[RoomSummary], filter: &str) -> Vec<(String, String)> {
+fn room_choices<'a>(
+    rooms: impl IntoIterator<Item = &'a RoomSummary>,
+    filter: &str,
+) -> Vec<(String, String)> {
     let filter = normalize_cjk_search_text(filter);
     rooms
-        .iter()
+        .into_iter()
         .filter(|room| {
             !filter.is_empty() && normalize_cjk_search_text(&room.display_label).contains(&filter)
         })

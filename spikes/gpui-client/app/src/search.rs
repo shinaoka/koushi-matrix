@@ -44,11 +44,11 @@ enum Hit {
 }
 
 fn matching_rooms<'a>(
-    rooms: &'a [RoomSummary],
+    rooms: impl IntoIterator<Item = &'a RoomSummary>,
     query: &str,
 ) -> impl Iterator<Item = &'a RoomSummary> + 'a {
     let needle = normalize_cjk_search_text(query);
-    rooms.iter().filter(move |room| {
+    rooms.into_iter().filter(move |room| {
         needle.is_empty() || normalize_cjk_search_text(&room.display_label).contains(&needle)
     })
 }
