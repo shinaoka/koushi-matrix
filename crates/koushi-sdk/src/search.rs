@@ -1173,8 +1173,8 @@ pub async fn merge_room_index(
 }
 
 mod index_write;
-pub use index_write::{MatrixSearchMembershipDiagnostics, index_room_events_now};
 pub(crate) use index_write::SearchMembershipRuntime;
+pub use index_write::{MatrixSearchMembershipDiagnostics, index_room_events_now};
 
 #[cfg(test)]
 mod tests {

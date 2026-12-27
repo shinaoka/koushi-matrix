@@ -3762,7 +3762,10 @@ async fn crawler_pages_and_replay_avoid_full_reader_builds_on_encrypted_index() 
     );
 
     let first_commits = crawl_counting_commits(&session, index_dir.path(), room_id).await;
-    assert!(first_commits >= 2, "expected multiple crawled commit batches");
+    assert!(
+        first_commits >= 2,
+        "expected multiple crawled commit batches"
+    );
 
     let after_first = session.search_membership_diagnostics();
     assert_eq!(after_first.reader_builds_total, 0);
@@ -3771,7 +3774,10 @@ async fn crawler_pages_and_replay_avoid_full_reader_builds_on_encrypted_index() 
 
     // Cold replay of the entire room must commit nothing and build zero readers.
     let replay_commits = crawl_counting_commits(&session, index_dir.path(), room_id).await;
-    assert_eq!(replay_commits, 0, "replaying indexed history must not commit");
+    assert_eq!(
+        replay_commits, 0,
+        "replaying indexed history must not commit"
+    );
 
     let after_replay = session.search_membership_diagnostics();
     assert_eq!(after_replay.reader_builds_total, 0);

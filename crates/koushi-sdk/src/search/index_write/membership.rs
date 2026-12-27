@@ -30,9 +30,7 @@ use rand::RngCore;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::Value as SqlValue};
 use sha2::{Digest, Sha256};
 
-use super::segment_sync::{
-    self, RoomCryptoKeys, RoomProtection, SegmentIoStats, SegmentReadError,
-};
+use super::segment_sync::{self, RoomCryptoKeys, RoomProtection, SegmentIoStats, SegmentReadError};
 use crate::MatrixSearchIndexKey;
 
 const MEMBERSHIP_DB_FILE: &str = "koushi-membership.sqlite3";
@@ -92,8 +90,8 @@ impl BoundedKeyCache {
     }
 
     fn insert(&mut self, key: KeyCacheEntryKey, value: Arc<RoomCryptoKeys>) {
-        if self.entries.contains_key(&key) {
-            self.entries.insert(key, value);
+        if let Some(existing) = self.entries.get_mut(&key) {
+            *existing = value;
             return;
         }
         while self.entries.len() >= MAX_CACHED_ROOM_KEYS {
@@ -365,13 +363,19 @@ pub(super) fn sync_and_lookup_locked(
         }
     }
 
-    let sync_stats =
-        sync_db_to_generation(room_dir, &db_path, room_id, raw_meta, &gen_hash, &protection)
-            .ok()?;
+    let sync_stats = sync_db_to_generation(
+        room_dir,
+        &db_path,
+        room_id,
+        raw_meta,
+        &gen_hash,
+        &protection,
+    )
+    .ok()?;
 
     let conn = open_connection(&db_path, true).ok()?;
-    let held = lookup_verified_in_connection(&conn, room_id, &gen_hash, &protection, roots)
-        .ok()??;
+    let held =
+        lookup_verified_in_connection(&conn, room_id, &gen_hash, &protection, roots).ok()??;
     Some(LockedLookupOutcome {
         held,
         sync_stats: Some(sync_stats),
@@ -393,7 +397,15 @@ pub(super) fn sync_after_commit_locked(
         .ok()??;
     let gen_hash = sha256_bytes(raw_meta);
     let db_path = room_dir.join(MEMBERSHIP_DB_FILE);
-    sync_db_to_generation(room_dir, &db_path, room_id, raw_meta, &gen_hash, &protection).ok()
+    sync_db_to_generation(
+        room_dir,
+        &db_path,
+        room_id,
+        raw_meta,
+        &gen_hash,
+        &protection,
+    )
+    .ok()
 }
 
 fn open_connection(path: &Path, read_only: bool) -> rusqlite::Result<Connection> {
@@ -636,9 +648,7 @@ fn apply_incremental_sync(
 
                 {
                     let mut del_stmt = tx
-                        .prepare_cached(
-                            "DELETE FROM docs WHERE segment_id = ?1 AND doc_id = ?2",
-                        )
+                        .prepare_cached("DELETE FROM docs WHERE segment_id = ?1 AND doc_id = ?2")
                         .map_err(|_| SyncError::CorruptDb)?;
                     for doc_id in deleted_docs {
                         del_stmt
@@ -723,8 +733,7 @@ fn apply_incremental_sync(
             del_opstamp: target.del_opstamp,
             doc_count: seg_count,
         };
-        upsert_segment_row(&tx, room_id, &stored, protection)
-            .map_err(|_| SyncError::CorruptDb)?;
+        upsert_segment_row(&tx, room_id, &stored, protection).map_err(|_| SyncError::CorruptDb)?;
         final_segments.push(stored);
     }
 
@@ -769,29 +778,47 @@ fn apply_incremental_sync(
     Ok(())
 }
 
+struct StoredMetaRow {
+    schema_version: i64,
+    protected: i64,
+    generation_hash: Vec<u8>,
+    total_docs: i64,
+    segments_digest: Vec<u8>,
+    auth_blob: Vec<u8>,
+}
+
+fn query_meta_row(conn: &Connection) -> rusqlite::Result<Option<StoredMetaRow>> {
+    conn.query_row(
+        "SELECT schema_version, protected, generation_hash, total_docs, segments_digest, auth_blob
+         FROM meta WHERE id = 1",
+        [],
+        |row| {
+            Ok(StoredMetaRow {
+                schema_version: row.get(0)?,
+                protected: row.get(1)?,
+                generation_hash: row.get(2)?,
+                total_docs: row.get(3)?,
+                segments_digest: row.get(4)?,
+                auth_blob: row.get(5)?,
+            })
+        },
+    )
+    .optional()
+}
+
 fn load_and_verify_existing_segments(
     tx: &rusqlite::Transaction<'_>,
     room_id: &str,
     protection: &RoomProtection,
 ) -> rusqlite::Result<Option<HashMap<String, StoredSegmentRow>>> {
-    let meta_row: Option<(i64, i64, Vec<u8>, i64, Vec<u8>, Vec<u8>)> = tx
-        .query_row(
-            "SELECT schema_version, protected, generation_hash, total_docs, segments_digest, auth_blob
-             FROM meta WHERE id = 1",
-            [],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((schema_version, protected, gen_hash, total_docs, seg_digest, auth_blob)) = meta_row
+    let Some(StoredMetaRow {
+        schema_version,
+        protected,
+        generation_hash: gen_hash,
+        total_docs,
+        segments_digest: seg_digest,
+        auth_blob,
+    }) = query_meta_row(tx)?
     else {
         return Ok(None);
     };
@@ -819,9 +846,8 @@ fn load_and_verify_existing_segments(
         return Ok(None);
     }
 
-    let mut stmt = tx.prepare(
-        "SELECT segment_id, max_doc, del_opstamp, doc_count, auth_blob FROM segments",
-    )?;
+    let mut stmt =
+        tx.prepare("SELECT segment_id, max_doc, del_opstamp, doc_count, auth_blob FROM segments")?;
     let rows = stmt.query_map([], |row| {
         let segment_id: String = row.get(0)?;
         let max_doc: i64 = row.get(1)?;
@@ -901,26 +927,14 @@ fn lookup_verified_in_connection(
     protection: &RoomProtection,
     roots: &HashSet<OwnedEventId>,
 ) -> io::Result<Option<HashSet<OwnedEventId>>> {
-    let meta_row: Option<(i64, i64, Vec<u8>, i64, Vec<u8>, Vec<u8>)> = conn
-        .query_row(
-            "SELECT schema_version, protected, generation_hash, total_docs, segments_digest, auth_blob
-             FROM meta WHERE id = 1",
-            [],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(io::Error::other)?;
-
-    let Some((schema_version, protected, gen_hash, total_docs, seg_digest, auth_blob)) = meta_row
+    let Some(StoredMetaRow {
+        schema_version,
+        protected,
+        generation_hash: gen_hash,
+        total_docs,
+        segments_digest: seg_digest,
+        auth_blob,
+    }) = query_meta_row(conn).map_err(io::Error::other)?
     else {
         return Ok(None);
     };
@@ -993,8 +1007,7 @@ fn lookup_verified_in_connection(
             .map_err(io::Error::other)?;
 
         for row in rows {
-            let (segment_id, doc_id, pk_tag, dk_tag, payload) =
-                row.map_err(io::Error::other)?;
+            let (segment_id, doc_id, pk_tag, dk_tag, payload) = row.map_err(io::Error::other)?;
             let doc_id = u32::try_from(doc_id)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid doc_id"))?;
             let (event_id_str, original_id_str) = decode_doc_payload(
@@ -1035,10 +1048,9 @@ fn sha256_bytes(data: &[u8]) -> [u8; 32] {
 fn compute_id_tag(protection: &RoomProtection, domain: &[u8], id: &str) -> [u8; TAG_LEN] {
     let full: [u8; 32] = match protection {
         RoomProtection::Encrypted(keys) => {
-            let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(
-                &*keys.membership_hash_key,
-            )
-            .expect("32-byte HMAC key");
+            let mut mac =
+                <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&*keys.membership_hash_key)
+                    .expect("32-byte HMAC key");
             mac.update(domain);
             mac.update(id.as_bytes());
             mac.finalize().into_bytes().into()
@@ -1076,13 +1088,7 @@ fn compute_segments_digest(segments: &[StoredSegmentRow]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-fn doc_aad(
-    room_id: &str,
-    segment_id: &str,
-    doc_id: u32,
-    pk_tag: &[u8],
-    dk_tag: &[u8],
-) -> Vec<u8> {
+fn doc_aad(room_id: &str, segment_id: &str, doc_id: u32, pk_tag: &[u8], dk_tag: &[u8]) -> Vec<u8> {
     let mut aad = Vec::with_capacity(room_id.len() + segment_id.len() + 64);
     aad.extend_from_slice(b"doc:v1|");
     aad.extend_from_slice((room_id.len() as u32).to_be_bytes().as_slice());

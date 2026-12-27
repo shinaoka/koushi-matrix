@@ -204,8 +204,8 @@ pub(super) fn unlock_room_keys(
 
     let mut store_key = Zeroizing::new([0u8; KEY_SIZE]);
     store_key.copy_from_slice(encrypted_key);
-    let mut decryptor = Aes256Ctr::new_from_slices(derived_enc, iv)
-        .map_err(|_| io::Error::other("cipher init"))?;
+    let mut decryptor =
+        Aes256Ctr::new_from_slices(derived_enc, iv).map_err(|_| io::Error::other("cipher init"))?;
     decryptor
         .try_apply_keystream(&mut *store_key)
         .map_err(|_| io::Error::other("keyfile decrypt"))?;
@@ -236,10 +236,7 @@ pub(super) fn unlock_room_keys(
 }
 
 /// Decrypt and authenticate a Tantivy encrypted component (`iv || ciphertext || mac`).
-pub(super) fn decrypt_component(
-    data: &[u8],
-    keys: &RoomCryptoKeys,
-) -> io::Result<Vec<u8>> {
+pub(super) fn decrypt_component(data: &[u8], keys: &RoomCryptoKeys) -> io::Result<Vec<u8>> {
     if data.len() < IV_SIZE + MAC_LENGTH {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -297,15 +294,16 @@ pub(super) fn parse_meta_json(
             "event_id field is not fast",
         ));
     }
-    let original_event_id_field = index_meta
-        .schema
-        .get_field("original_event_id")
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "missing original_event_id field",
-            )
-        })?;
+    let original_event_id_field =
+        index_meta
+            .schema
+            .get_field("original_event_id")
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "missing original_event_id field",
+                )
+            })?;
 
     let segments = index_meta
         .segments
@@ -402,9 +400,9 @@ pub(super) fn stream_segment_membership<E>(
 
     let index = Index::open(narrow_dir)
         .map_err(|err| SegmentReadError::Io(io::Error::other(format!("Index::open: {err}"))))?;
-    let segments = index
-        .searchable_segments()
-        .map_err(|err| SegmentReadError::Io(io::Error::other(format!("searchable_segments: {err}"))))?;
+    let segments = index.searchable_segments().map_err(|err| {
+        SegmentReadError::Io(io::Error::other(format!("searchable_segments: {err}")))
+    })?;
     let Some(segment) = segments
         .into_iter()
         .find(|seg| seg.id().uuid_string() == segment_id)
@@ -415,8 +413,9 @@ pub(super) fn stream_segment_membership<E>(
         )));
     };
 
-    let reader = SegmentReader::open(&segment)
-        .map_err(|err| SegmentReadError::Io(io::Error::other(format!("SegmentReader::open: {err}"))))?;
+    let reader = SegmentReader::open(&segment).map_err(|err| {
+        SegmentReadError::Io(io::Error::other(format!("SegmentReader::open: {err}")))
+    })?;
     let event_id_col = reader
         .fast_fields()
         .str("event_id")
@@ -663,9 +662,8 @@ impl Directory for NarrowSegmentDirectory {
                         Some("idx" | "term")
                     )
                 {
-                    let handle =
-                        VerifiedRangedHandle::open(bytes, keys, self.io_stats.clone())
-                            .map_err(|err| open_read_io_err(path, err))?;
+                    let handle = VerifiedRangedHandle::open(bytes, keys, self.io_stats.clone())
+                        .map_err(|err| open_read_io_err(path, err))?;
                     return Ok(FileSlice::new(Arc::new(handle)));
                 }
                 let decrypted = decrypt_component(bytes.as_slice(), keys)

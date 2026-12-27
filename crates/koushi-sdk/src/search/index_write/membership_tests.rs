@@ -14,10 +14,7 @@ use matrix_sdk::{
     event_cache::LiveSearchBatching,
     ruma::{
         EventId, RoomId, event_id,
-        events::{
-            AnySyncTimelineEvent,
-            room::message::RoomMessageEventContentWithoutRelation,
-        },
+        events::{AnySyncTimelineEvent, room::message::RoomMessageEventContentWithoutRelation},
         room_id,
         serde::Raw,
         user_id,
@@ -288,10 +285,7 @@ async fn concurrent_live_commit_syncs_incrementally_without_reader_build_or_dupl
         let mut guard = client.search_index().lock().await;
         guard
             .bulk_handle_timeline_event(
-                live_target
-                    .iter()
-                    .chain(live_evictors.iter())
-                    .cloned(),
+                live_target.iter().chain(live_evictors.iter()).cloned(),
                 &cache,
                 room_id,
                 &rules,
@@ -319,8 +313,14 @@ async fn concurrent_live_commit_syncs_incrementally_without_reader_build_or_dupl
         "only the single genuinely new event should be written"
     );
     assert_eq!(metrics.effective_events_written_total, 1);
-    assert_eq!(search_hits(&client, room_id, "unique_livetarget_0").await, 1);
-    assert_eq!(search_hits(&client, room_id, "unique_crawlernew_0").await, 1);
+    assert_eq!(
+        search_hits(&client, room_id, "unique_livetarget_0").await,
+        1
+    );
+    assert_eq!(
+        search_hits(&client, room_id, "unique_crawlernew_0").await,
+        1
+    );
 }
 
 /// Missing, stale, corrupted/tampered metadata, and keyless encrypted sessions
@@ -344,7 +344,12 @@ async fn missing_stale_and_tampered_metadata_recover_cleanly_without_losing_even
     index_room_events_now(&session, room_id.as_str(), batch_a.clone())
         .await
         .unwrap();
-    assert_eq!(session.search_membership_diagnostics().effective_writes_total, 1);
+    assert_eq!(
+        session
+            .search_membership_diagnostics()
+            .effective_writes_total,
+        1
+    );
 
     // 1. Missing metadata DB: remove DB files and replay batch_a -> rebuilds, 0 writes.
     std::fs::remove_file(&db).unwrap();
@@ -354,8 +359,16 @@ async fn missing_stale_and_tampered_metadata_recover_cleanly_without_losing_even
         .await
         .unwrap();
     assert!(db.is_file());
-    assert_eq!(session.search_membership_diagnostics().effective_writes_total, 1);
-    assert_eq!(session.search_membership_diagnostics().reader_builds_total, 0);
+    assert_eq!(
+        session
+            .search_membership_diagnostics()
+            .effective_writes_total,
+        1
+    );
+    assert_eq!(
+        session.search_membership_diagnostics().reader_builds_total,
+        0
+    );
 
     // 2. Stale metadata DB (from G0 while index is at G1): must detect mismatch & re-sync.
     let _ = std::fs::remove_file(db.with_file_name(format!("{MEMBERSHIP_DB_NAME}-wal")));
@@ -364,8 +377,16 @@ async fn missing_stale_and_tampered_metadata_recover_cleanly_without_losing_even
     index_room_events_now(&session, room_id.as_str(), batch_a.clone())
         .await
         .unwrap();
-    assert_eq!(session.search_membership_diagnostics().effective_writes_total, 1);
-    assert_eq!(session.search_membership_diagnostics().reader_builds_total, 0);
+    assert_eq!(
+        session
+            .search_membership_diagnostics()
+            .effective_writes_total,
+        1
+    );
+    assert_eq!(
+        session.search_membership_diagnostics().reader_builds_total,
+        0
+    );
 
     // 3. Corrupted SQLite file (garbage bytes): must recreate DB cleanly.
     let _ = std::fs::remove_file(db.with_file_name(format!("{MEMBERSHIP_DB_NAME}-wal")));
@@ -374,8 +395,16 @@ async fn missing_stale_and_tampered_metadata_recover_cleanly_without_losing_even
     index_room_events_now(&session, room_id.as_str(), batch_a.clone())
         .await
         .unwrap();
-    assert_eq!(session.search_membership_diagnostics().effective_writes_total, 1);
-    assert_eq!(session.search_membership_diagnostics().reader_builds_total, 0);
+    assert_eq!(
+        session
+            .search_membership_diagnostics()
+            .effective_writes_total,
+        1
+    );
+    assert_eq!(
+        session.search_membership_diagnostics().reader_builds_total,
+        0
+    );
 
     // 4. Tampered AEAD ciphertext in a matched row (valid SQLite, bit-flipped payload):
     // AEAD check must reject the tampered row and trigger a clean rebuild.
@@ -405,25 +434,46 @@ async fn missing_stale_and_tampered_metadata_recover_cleanly_without_losing_even
     index_room_events_now(&session, room_id.as_str(), mixed)
         .await
         .unwrap();
-    assert_eq!(session.search_membership_diagnostics().effective_writes_total, 2);
     assert_eq!(
-        session.search_membership_diagnostics().effective_events_written_total,
+        session
+            .search_membership_diagnostics()
+            .effective_writes_total,
+        2
+    );
+    assert_eq!(
+        session
+            .search_membership_diagnostics()
+            .effective_events_written_total,
         8
     );
-    assert_eq!(session.search_membership_diagnostics().reader_builds_total, 0);
+    assert_eq!(
+        session.search_membership_diagnostics().reader_builds_total,
+        0
+    );
     assert_eq!(search_hits(&client, room_id, "unique_rec-b_2").await, 1);
 
     // 5. Tampered `meta.total_docs` header: AEAD header verification must reject & rebuild.
     {
         let conn = Connection::open(&db).unwrap();
-        conn.execute("UPDATE meta SET total_docs = total_docs + 1 WHERE id = 1", [])
-            .unwrap();
+        conn.execute(
+            "UPDATE meta SET total_docs = total_docs + 1 WHERE id = 1",
+            [],
+        )
+        .unwrap();
     }
     index_room_events_now(&session, room_id.as_str(), batch_b.clone())
         .await
         .unwrap();
-    assert_eq!(session.search_membership_diagnostics().effective_writes_total, 2);
-    assert_eq!(session.search_membership_diagnostics().reader_builds_total, 0);
+    assert_eq!(
+        session
+            .search_membership_diagnostics()
+            .effective_writes_total,
+        2
+    );
+    assert_eq!(
+        session.search_membership_diagnostics().reader_builds_total,
+        0
+    );
 
     // 6. Encrypted index with NO session key: must fail closed to `held_documents` fallback.
     let keyless_session = MatrixClientSession::from_client_for_testing(
@@ -472,7 +522,10 @@ async fn edits_and_redactions_keep_exact_search_results_and_write_counts_without
     index_room_events_now(&session, room_id.as_str(), vec![original.clone()])
         .await
         .unwrap();
-    assert_eq!(search_hits(&client, room_id, "alphaoriginalneedle").await, 1);
+    assert_eq!(
+        search_hits(&client, room_id, "alphaoriginalneedle").await,
+        1
+    );
 
     // Edit 1 replaces original.
     let edit1 = factory
@@ -488,16 +541,27 @@ async fn edits_and_redactions_keep_exact_search_results_and_write_counts_without
     index_room_events_now(&session, room_id.as_str(), vec![edit1.clone()])
         .await
         .unwrap();
-    assert_eq!(search_hits(&client, room_id, "alphaoriginalneedle").await, 0);
+    assert_eq!(
+        search_hits(&client, room_id, "alphaoriginalneedle").await,
+        0
+    );
     assert_eq!(search_hits(&client, room_id, "betaeditedneedle").await, 1);
 
     // Replaying both original and edit1 must commit nothing.
-    let writes_before = session.search_membership_diagnostics().effective_writes_total;
-    index_room_events_now(&session, room_id.as_str(), vec![original.clone(), edit1.clone()])
-        .await
-        .unwrap();
+    let writes_before = session
+        .search_membership_diagnostics()
+        .effective_writes_total;
+    index_room_events_now(
+        &session,
+        room_id.as_str(),
+        vec![original.clone(), edit1.clone()],
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        session.search_membership_diagnostics().effective_writes_total,
+        session
+            .search_membership_diagnostics()
+            .effective_writes_total,
         writes_before
     );
 
@@ -562,7 +626,9 @@ async fn edits_and_redactions_keep_exact_search_results_and_write_counts_without
     assert_eq!(search_hits(&client, room_id, "betaeditedneedle").await, 0);
 
     // Replaying the root redaction must be a no-op (0 writes, 0 reader builds).
-    let writes_after_redact = session.search_membership_diagnostics().effective_writes_total;
+    let writes_after_redact = session
+        .search_membership_diagnostics()
+        .effective_writes_total;
     index_room_events_now(&session, room_id.as_str(), vec![redact_root])
         .await
         .unwrap();
@@ -601,16 +667,20 @@ async fn late_decryption_indexes_once_decrypted_and_dedups_replay() {
         utd_raw,
         matrix_sdk::deserialized_responses::UnableToDecryptInfo {
             session_id: Some("synthetic-session".into()),
-            reason: matrix_sdk::deserialized_responses::UnableToDecryptReason::MissingMegolmSession {
-                withheld_code: None,
-            },
+            reason:
+                matrix_sdk::deserialized_responses::UnableToDecryptReason::MissingMegolmSession {
+                    withheld_code: None,
+                },
         },
     );
     save_events(&client, room_id, std::slice::from_ref(&utd)).await;
     index_room_events_now(&session, room_id.as_str(), vec![utd])
         .await
         .unwrap();
-    assert_eq!(search_hits(&client, room_id, "latedecryptedneedle").await, 0);
+    assert_eq!(
+        search_hits(&client, room_id, "latedecryptedneedle").await,
+        0
+    );
 
     // Room key arrives and the event is replaced with its decrypted plaintext.
     let decrypted = EventFactory::new()
@@ -624,9 +694,14 @@ async fn late_decryption_indexes_once_decrypted_and_dedups_replay() {
     index_room_events_now(&session, room_id.as_str(), vec![decrypted.clone()])
         .await
         .unwrap();
-    assert_eq!(search_hits(&client, room_id, "latedecryptedneedle").await, 1);
+    assert_eq!(
+        search_hits(&client, room_id, "latedecryptedneedle").await,
+        1
+    );
 
-    let writes_before_replay = session.search_membership_diagnostics().effective_writes_total;
+    let writes_before_replay = session
+        .search_membership_diagnostics()
+        .effective_writes_total;
     index_room_events_now(&session, room_id.as_str(), vec![decrypted])
         .await
         .unwrap();
@@ -683,7 +758,10 @@ async fn interrupted_metadata_update_and_cold_restart_recover_cleanly() {
         index_room_events_now(&session, room_id.as_str(), batch_2.clone())
             .await
             .unwrap();
-        assert_eq!(session.search_membership_diagnostics().reader_builds_total, 0);
+        assert_eq!(
+            session.search_membership_diagnostics().reader_builds_total,
+            0
+        );
     }
 
     // 1. Clean cold restart: persisted metadata matches committed meta.json ->
@@ -800,12 +878,12 @@ async fn durable_live_batching_defers_live_roots_while_fast_membership_handles_h
     let client = server
         .client_builder()
         .on_builder(|builder| {
-            config.apply_to_builder(builder).with_live_search_batching(Some(
-                LiveSearchBatching {
+            config
+                .apply_to_builder(builder)
+                .with_live_search_batching(Some(LiveSearchBatching {
                     normal: Duration::from_secs(15 * 60),
                     low_priority: Duration::from_secs(24 * 60 * 60),
-                },
-            ))
+                }))
         })
         .build()
         .await;

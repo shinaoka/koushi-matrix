@@ -283,7 +283,8 @@ async fn run_mode(scale: usize, mode: &str, seed_dir: &Path) {
 
     let (cache_events, batches) = build_workload_batches(room_id);
     let server = MatrixMockServer::new().await;
-    let (client, session) = open_bench_client(&server, &work_index_dir, room_id, &cache_events).await;
+    let (client, session) =
+        open_bench_client(&server, &work_index_dir, room_id, &cache_events).await;
 
     let disk_before = dir_size_bytes(&work_index_dir);
 
@@ -320,7 +321,9 @@ async fn run_mode(scale: usize, mode: &str, seed_dir: &Path) {
                 .saturating_sub(setup_sdk.opened_files_total),
             setup_io_after.rchar.saturating_sub(setup_io.rchar),
             setup_io_after.wchar.saturating_sub(setup_io.wchar),
-            setup_io_after.read_bytes.saturating_sub(setup_io.read_bytes),
+            setup_io_after
+                .read_bytes
+                .saturating_sub(setup_io.read_bytes),
             setup_io_after
                 .write_bytes
                 .saturating_sub(setup_io.write_bytes),

@@ -148,9 +148,14 @@ async fn index_room_events_fast(
         match read_record(record) {
             Ok(None) => {
                 // Room has no committed index yet: `held` is empty.
-                let computed =
-                    unindexed_events(&room, &room_cache, &redaction_rules, &events, &HashSet::new())
-                        .await?;
+                let computed = unindexed_events(
+                    &room,
+                    &room_cache,
+                    &redaction_rules,
+                    &events,
+                    &HashSet::new(),
+                )
+                .await?;
                 let guard = index.lock().await;
                 let unchanged = read_record(record).ok() == Some(None);
                 if unchanged {
