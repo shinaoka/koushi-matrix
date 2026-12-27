@@ -43,14 +43,6 @@ fn answer_url() -> String {
     format!("{REDIRECT_URI}?code=synthetic&state=synthetic")
 }
 
-/// What the browser starts a client with.
-fn with_answer() -> Start {
-    Start {
-        folder: "folder".to_owned(),
-        arguments: vec!["program".to_owned(), answer_url()],
-    }
-}
-
 fn returned() -> Ask {
     Ask::Return(Address(answer_url()))
 }
@@ -78,7 +70,7 @@ fn claim_unless(
 ) -> (Claim, UnboundedReceiver<Ask>) {
     let (asks, asked) = unbounded();
     (
-        claim_as(name, patience, with_answer(), asks, elsewhere),
+        claim_as(name, patience, vec![answer_url()], asks, elsewhere),
         asked,
     )
 }
@@ -241,7 +233,7 @@ fn find_any(names: &Names) -> HWND {
 /// Sends the browser's answer as the plugin does, naming a window it is said to
 /// be from. Whether it was taken.
 fn send_as(from: HWND, to: HWND) -> bool {
-    let said = with_answer().message(true);
+    let said = format!("folder|program|{}\0", answer_url());
     let data = COPYDATASTRUCT {
         dwData: ARGUMENTS,
         cbData: said.len() as u32,
@@ -329,7 +321,7 @@ fn tauri_client(name: &str, quit: &AtomicBool) {
 
 fn native_client(name: &str, quit: &AtomicBool) {
     let (asks, mut asked) = unbounded();
-    let claim = claim_as(name, PATIENCE, Start::own(), asks, nowhere());
+    let claim = claim_as(name, PATIENCE, answers::own(), asks, nowhere());
     say(&format!("{claim:?}"));
     while claim == Claim::Ours && !quit.load(Ordering::Acquire) {
         if let Ok(ask) = asked.try_recv() {
@@ -340,7 +332,7 @@ fn native_client(name: &str, quit: &AtomicBool) {
     std::process::exit(if claim == Claim::Ours { STAYED } else { 0 });
 }
 
-/// Takes whatever it is told, and says that it was told something.
+/// Takes whatever it is told, and says how often the browser's answer is in it.
 unsafe extern "system" fn listen(
     window: HWND,
     message: u32,
@@ -348,7 +340,14 @@ unsafe extern "system" fn listen(
     second: LPARAM,
 ) -> LRESULT {
     if message == WM_COPYDATA {
-        say("heard");
+        // SAFETY: with this message the system passes a structure and bytes that
+        // it copied for the receiver and keeps until this returns.
+        let said = unsafe {
+            let data = &*(second as *const COPYDATASTRUCT);
+            std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize)
+        };
+        let heard = String::from_utf8_lossy(said).matches(&answer_url()).count();
+        say(&format!("heard {heard} answers"));
         return 1;
     }
     // SAFETY: the arguments are the system's own, passed on unchanged.
@@ -458,7 +457,7 @@ fn a_foreign_window_is_told_nothing_and_keeps_nobody_out() {
     assert_eq!(claim_here(&name_here, SHORT).0, Claim::Unknown);
     // It would have said so: what is told to it all the same is heard.
     assert!(send_as(null_mut(), find_any(&Names::of(&name_here))));
-    assert_eq!(other.says().as_deref(), Some("heard"));
+    assert_eq!(other.says().as_deref(), Some("heard 1 answers"));
     other.quit_silently();
 
     // With the window alone it does not keep this client from starting either.
@@ -471,8 +470,8 @@ fn a_foreign_window_is_told_nothing_and_keeps_nobody_out() {
     let mut second = koushi.start("native", &name_here);
     assert_eq!(second.says().as_deref(), Some("Running"));
     assert_eq!(second.ended(), 0);
-    assert_eq!(first.says().as_deref(), Some("asked Return(Address(..))"));
     assert_eq!(first.says().as_deref(), Some("asked Show"));
+    assert_eq!(first.says().as_deref(), Some("asked Return(Address(..))"));
     drop(second);
     other.quit_silently();
     first.quit_silently();
@@ -496,20 +495,70 @@ fn only_the_same_program_can_bring_the_browsers_answer() {
     // The last one shows that the others fail for what they are, not for how
     // they try.
     for (program, believed) in [(&foreign, false), (&namesake, false), (&koushi, true)] {
-        let mut sender = program.start("sender", &name);
-        for _ in 0..4 {
-            assert_eq!(sender.says().as_deref(), Some("taken: true"));
-            assert_eq!(client.says().as_deref(), Some("asked Show"));
-        }
-        if believed {
-            assert_eq!(client.says().as_deref(), Some("asked Return(Address(..))"));
-        }
-        let heard = format!("heard: {believed}");
-        assert_eq!(sender.says(), Some(heard));
-        assert_eq!(sender.ended(), STAYED);
+        try_to_bring(program, &client, &name, believed);
     }
     client.quit_silently();
     another.quit_silently();
+}
+
+fn try_to_bring(program: &Program, client: &Other, name: &str, believed: bool) {
+    let mut sender = program.start("sender", name);
+    for _ in 0..4 {
+        assert_eq!(sender.says().as_deref(), Some("taken: true"));
+        assert_eq!(client.says().as_deref(), Some("asked Show"));
+    }
+    if believed {
+        assert_eq!(client.says().as_deref(), Some("asked Return(Address(..))"));
+    }
+    assert_eq!(sender.says(), Some(format!("heard: {believed}")));
+    assert_eq!(sender.ended(), STAYED);
+}
+
+/// Finding 2 of the fourth review of #2760. Where the system cannot make such a
+/// folder there is nothing to try.
+#[test]
+fn a_file_whose_name_differs_in_case_is_another_program() {
+    let folder = std::env::temp_dir().join(format!("case-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let made = Command::new("fsutil.exe")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(&folder)
+        .arg("enable")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !made {
+        let _ = std::fs::remove_dir_all(&folder);
+        eprintln!("not tried: no folder that tells upper from lower case");
+        return;
+    }
+    let file_name = format!("koushi-case-{}.exe", std::process::id());
+    let koushi = Program::at("case", &file_name);
+    let twin = Program::at("case", &file_name.to_uppercase());
+    let name = name("case");
+    let client = koushi.start("native", &name);
+    assert_eq!(client.says().as_deref(), Some("Ours"));
+    let another = koushi.start("native", &bystander(&name));
+    assert_eq!(another.says().as_deref(), Some("Ours"));
+    try_to_bring(&twin, &client, &name, false);
+    try_to_bring(&koushi, &client, &name, true);
+    client.quit_silently();
+    another.quit_silently();
+}
+
+/// Finding 1 of the fourth review of #2760: the window of a program that looks
+/// like Koushi is asked to show itself, and is not told the browser's answer.
+#[test]
+fn a_client_without_a_pipe_of_its_own_is_only_asked_to_show_itself() {
+    let koushi = Program::named("koushi-asks");
+    let namesake = Program::at("namesake-asked", koushi.file_name());
+    let name = name("asked");
+    let other = namesake.start("foreign mark", &name);
+    assert_eq!(other.says().as_deref(), Some("running"));
+    let mut second = koushi.start("native", &name);
+    assert_eq!(second.says().as_deref(), Some("Running"));
+    assert_eq!(second.ended(), 0);
+    assert_eq!(other.says().as_deref(), Some("heard 0 answers"));
+    other.quit_silently();
 }
 
 /// A program that was there first and has the name of a client's pipe.
@@ -670,14 +719,16 @@ fn a_tauri_client_started_later_leaves_and_only_shows_this_one() {
     }
 }
 
+/// Nothing proves that it is the Tauri client, so it does not get the browser's
+/// answer.
 #[test]
-fn a_running_tauri_client_gets_the_browsers_answer_and_is_shown_instead() {
+fn a_running_tauri_client_is_only_shown_instead() {
     let name = name("tauri-first");
     let tauri = Other::tauri(&name);
     assert_eq!(tauri.says().as_deref(), Some("running"));
     for _ in 0..2 {
         assert_eq!(claim_here(&name, PATIENCE).0, Claim::Running);
-        assert_eq!(tauri.says().as_deref(), Some("shown with 1 answers"));
+        assert_eq!(tauri.says().as_deref(), Some("shown with 0 answers"));
     }
 }
 
@@ -689,8 +740,8 @@ fn a_second_native_client_hands_over_to_the_first() {
     let mut second = Other::native(&name);
     assert_eq!(second.says().as_deref(), Some("Running"));
     assert_eq!(second.ended(), 0);
-    assert_eq!(first.says().as_deref(), Some("asked Return(Address(..))"));
     assert_eq!(first.says().as_deref(), Some("asked Show"));
+    assert_eq!(first.says().as_deref(), Some("asked Return(Address(..))"));
 }
 
 /// The Tauri client's update: it ends, an installer runs, and starts it again.

@@ -16,8 +16,8 @@
 //! The names are no secret. Nothing is told to a window before the process
 //! behind it was looked at (`processes`). Who sent a message cannot be told, so
 //! one only shows this client, and what it carries is not read, also when a
-//! Tauri client sent the browser's answer. A second start of this client brings
-//! that through a pipe (`pipe`).
+//! Tauri client sent the browser's answer. Nor is a window sent that answer: a
+//! second start of this client brings it through a pipe (`pipe`).
 
 use std::{
     cell::RefCell,
@@ -47,7 +47,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{start::Start, *};
+use super::*;
 
 #[path = "windows_pipe.rs"]
 mod pipe;
@@ -58,6 +58,9 @@ mod processes;
 const IDENTIFIER: &str = "chat.koushi.desktop";
 /// `WMCOPYDATA_SINGLE_INSTANCE_DATA` of the plugin.
 const ARGUMENTS: usize = 1542;
+/// What the plugin takes for a start without arguments:
+/// `folder|program|argument|...`, ended by a zero.
+const SHOW: &[u8] = b"|koushi\0";
 /// For another client that is starting or ending.
 const PATIENCE: Duration = Duration::from_secs(5);
 const PAUSE: Duration = Duration::from_millis(50);
@@ -75,33 +78,29 @@ pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
         programs: vec![processes::TAURI.to_owned()],
         patience: PATIENCE,
     };
-    claim_as(IDENTIFIER, PATIENCE, Start::own(), asks, elsewhere)
+    claim_as(IDENTIFIER, PATIENCE, answers::own(), asks, elsewhere)
 }
 
 pub fn hand_over() -> bool {
     let names = Names::of(IDENTIFIER);
-    find(&names).is_some_and(|window| hand(&names, window, &Start::own(), PATIENCE))
+    find(&names).is_some_and(|window| hand(&names, window, &answers::own(), PATIENCE))
 }
 
 /// Has the client behind the window show itself, and gives it the browser's
-/// answers. `false` when it does not answer.
-fn hand(names: &Names, window: HWND, start: &Start, patience: Duration) -> bool {
+/// answers if it is this very program. `false` when it does not answer.
+fn hand(names: &Names, window: HWND, answers: &[String], patience: Duration) -> bool {
     let begin = Instant::now();
-    let left = || patience.saturating_sub(begin.elapsed());
     let Some(client) = processes::behind(window) else {
         return false;
     };
-    let answers = start.answers();
-    let deliver = || pipe::deliver(names, client.number, &answers, left());
-    let delivered = answers.is_empty() || deliver();
-    // Undelivered they go along, for a Tauri client, which reads them there.
-    if !tell(window, &start.message(!delivered), left()) {
+    if !tell(window, patience) {
         return false;
     }
-    // A native client that was still starting has its pipe now that it answers.
-    // It did not read the message.
-    if !delivered {
-        deliver();
+    // A native client that answers has its pipe. Whoever cannot be reached that
+    // way does not get them.
+    if !answers.is_empty() {
+        let left = patience.saturating_sub(begin.elapsed());
+        pipe::deliver(names, client.number, answers, left);
     }
     true
 }
@@ -151,7 +150,7 @@ thread_local! {
 pub(super) fn claim_as(
     identifier: &str,
     patience: Duration,
-    start: Start,
+    answers: Vec<String>,
     asks: UnboundedSender<Ask>,
     elsewhere: Elsewhere,
 ) -> Claim {
@@ -160,7 +159,7 @@ pub(super) fn claim_as(
     let thread = std::thread::Builder::new()
         .name("koushi-predecessor".into())
         .spawn(move || {
-            let mark = match take(&names, patience, &start) {
+            let mark = match take(&names, patience, &answers) {
                 Ok(mark) => mark,
                 Err(claim) => {
                     let _ = tell.send(claim);
@@ -196,7 +195,7 @@ pub(super) fn claim_as(
 }
 
 /// The mark, or why this process does not have it.
-fn take(names: &Names, patience: Duration, start: &Start) -> Result<Mark, Claim> {
+fn take(names: &Names, patience: Duration, answers: &[String]) -> Result<Mark, Claim> {
     if !register(names) {
         return Err(Claim::Unknown);
     }
@@ -205,7 +204,7 @@ fn take(names: &Names, patience: Duration, start: &Start) -> Result<Mark, Claim>
         let failure = match find(names) {
             Some(window) => {
                 let left = patience.saturating_sub(begin.elapsed());
-                if hand(names, window, start, left) {
+                if hand(names, window, answers, left) {
                     return Err(Claim::Running);
                 }
                 // It ended just now, or does not answer.
@@ -416,19 +415,17 @@ pub(super) fn find(names: &Names) -> Option<HWND> {
     None
 }
 
+/// Asks the client behind the window to show itself, and says nothing else.
 /// Whether the window took the message, as this one's and the plugin's do.
-pub(super) fn tell(window: HWND, said: &[u8], patience: Duration) -> bool {
-    let Ok(length) = u32::try_from(said.len()) else {
-        return false;
-    };
+fn tell(window: HWND, patience: Duration) -> bool {
     let data = COPYDATASTRUCT {
         dwData: ARGUMENTS,
-        cbData: length,
-        lpData: said.as_ptr().cast_mut().cast(),
+        cbData: SHOW.len() as u32,
+        lpData: SHOW.as_ptr().cast_mut().cast(),
     };
     let mut taken = 0;
-    // SAFETY: `data` and the bytes it points to live until the call returns, and
-    // the system copies them for the receiver, which may only read. A window
+    // SAFETY: `data` lives until the call returns, and so do the bytes it points
+    // to. The system copies them for the receiver, which may only read. A window
     // that is gone makes the call fail.
     let sent = unsafe {
         SendMessageTimeoutW(

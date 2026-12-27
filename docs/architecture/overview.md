@@ -599,22 +599,25 @@ data folder. A platform without this exclusion gets no official build.
 On Windows a second start asks the window of the first to show itself, with the
 message (`WM_COPYDATA`) of the Tauri client. Windows does not say who sent a
 message, so to a native client it means "show" whoever sent it: what it carries
-is never read. An address that the browser returned to takes another way, a
-named pipe that each native client keeps while it runs. Only this user may open
-it, and not from another computer. Before anything is read from it, the client
-asks the system which process is at the other end, and hangs up unless that one
-belongs to the same user and runs the very program file that the client runs. A
-second start looks at the pipe's owner in the same way before it says anything.
-The address then goes to the tab that waits for it, and is ignored when none
-does. The check keeps out other programs, not one of the same user that
-controls a Koushi process or starts Koushi with an address of its own, as the
-browser does; against that stands the `state` of the sign-in.
+is never read. Nor can the client behind a window be known for certain, so the
+native client sends nothing but that request. An address that the browser
+returned to takes another way, a named pipe that each native client keeps while
+it runs. Only this user may open it, and not from another computer. Before
+anything is read from it, the client asks the system which process is at the
+other end, and hangs up unless that one belongs to the same user and runs the
+very program file that the client runs: the paths that the system reports must
+be equal, also in upper and lower case. A second start looks at the pipe's owner
+in the same way before it says anything. The address then goes to the tab that
+waits for it, and is ignored when none does. The check keeps out other programs,
+not one of the same user that controls a Koushi process or starts Koushi with an
+address of its own, as the browser does; against that stands the `state` of the
+sign-in.
 
-The Tauri client knows only the message. A second native start sends its
-arguments that way to a running Tauri client, only when the process behind the
-window is a Koushi program of the same user. In the other direction the address
-is dropped: while the native client runs, one that the browser opened with the
-Tauri client, or with a native client in another folder, only shows it.
+The Tauri client knows only the message, and its Windows builds are not signed,
+so neither side can be told from a program that looks like it. An address does
+not pass between the two clients in either direction, nor between native clients
+in different folders: the running client is shown, and the sign-in has to be
+started again from there.
 
 Both clients are updated from the same feeds with the same key, so either can be
 followed by the other. The update lifecycle and the channel policy are

@@ -171,17 +171,15 @@ fn trusted(process: u32, programs: &[impl AsRef<str>]) -> Option<Owned> {
     is_one_of(&program(handle.0)?, programs).then_some(handle)
 }
 
-/// Such a process when it runs the same file as this one. The same file reached
-/// by another path does not count.
+/// Such a process when it runs the same file as this one, by the path that the
+/// system reports. The same file reached by another path does not count. Nor
+/// does one that differs in upper and lower case: in some folders that is
+/// another file.
 pub fn same_program(process: u32) -> Option<Owned> {
     let handle = of_this_user(process)?;
     // SAFETY: as in `koushi`.
     let own = path(unsafe { GetCurrentProcess() })?;
-    // Not lossy, which could make two paths look the same.
-    let text = |path: Vec<u16>| String::from_utf16(&path).ok();
-    text(path(handle.0)?)?
-        .eq_ignore_ascii_case(&text(own)?)
-        .then_some(handle)
+    (path(handle.0)? == own).then_some(handle)
 }
 
 /// `None` when there is no such window any more.

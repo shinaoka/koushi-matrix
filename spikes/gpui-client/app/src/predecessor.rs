@@ -50,8 +50,8 @@ pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
     platform::claim(asks)
 }
 
-/// Gives what this process was started with to the one that holds the mark, as
-/// a second Tauri client does. `false` when nobody took it, and on systems
+/// Has the one that holds the mark show its window, and gives it the browser's
+/// answer if it is this very program. `false` when nobody took it, and on systems
 /// where the browser does not return through a second start's arguments, or
 /// where these are not passed on yet (Linux).
 pub fn hand_over() -> bool {
@@ -61,56 +61,27 @@ pub fn hand_over() -> bool {
     false
 }
 
-/// What a second start says on Windows.
+/// The addresses that the browser returned to, which it starts a client with on
+/// Windows. Never printed: they sign an account in.
 #[cfg(any(windows, test))]
-mod start {
+mod answers {
     use koushi_gpui_bridge::sign_in::is_browser_return;
 
-    /// What a process was started with. Never printed: the browser's answer
-    /// signs an account in.
-    pub struct Start {
-        pub folder: String,
-        /// The program's name first.
-        pub arguments: Vec<String>,
+    /// Those that this process was started with.
+    #[cfg(windows)]
+    pub fn own() -> Vec<String> {
+        among(std::env::args_os().map(|argument| argument.to_string_lossy().into_owned()))
     }
 
-    impl Start {
-        #[cfg(windows)]
-        pub fn own() -> Self {
-            let folder = std::env::current_dir().unwrap_or_default();
-            Self {
-                folder: folder.to_string_lossy().into_owned(),
-                arguments: std::env::args_os()
-                    .map(|argument| argument.to_string_lossy().into_owned())
-                    .collect(),
-            }
-        }
-
-        /// The addresses among the arguments that the browser returned to.
-        pub fn answers(&self) -> Vec<String> {
-            let arguments = self.arguments.iter().skip(1);
-            arguments
-                .filter(|argument| is_browser_return(argument))
-                .cloned()
-                .collect()
-        }
-
-        /// As `tauri-plugin-single-instance` writes it:
-        /// `folder|program|argument|...`, ended by a zero.
-        pub fn message(&self, with_answers: bool) -> Vec<u8> {
-            let mut said = self.folder.clone();
-            for argument in &self.arguments {
-                if with_answers || !is_browser_return(argument) {
-                    said.push('|');
-                    said.push_str(argument);
-                }
-            }
-            said.push('\0');
-            said.into_bytes()
-        }
+    /// The first argument is the program's name.
+    pub fn among(arguments: impl Iterator<Item = String>) -> Vec<String> {
+        arguments
+            .skip(1)
+            .filter(|argument| is_browser_return(argument))
+            .collect()
     }
 
-    /// Answers for the pipe. No argument has a zero in it.
+    /// For the pipe. No argument has a zero in it.
     pub fn pack(answers: &[String]) -> Vec<u8> {
         answers.join("\0").into_bytes()
     }
@@ -477,46 +448,25 @@ mod probe_tests {
 }
 
 #[cfg(test)]
-mod start_tests {
+mod answers_tests {
     use koushi_gpui_bridge::sign_in::REDIRECT_URI;
 
-    use super::start::{Start, pack, unpack};
+    use super::answers::{among, pack, unpack};
 
     fn answer() -> String {
         format!("{REDIRECT_URI}?code=synthetic&state=synthetic")
     }
 
-    fn start(arguments: &[&str]) -> Start {
-        Start {
-            folder: "C:\\synthetic".to_owned(),
-            arguments: arguments.iter().map(|one| one.to_string()).collect(),
-        }
-    }
-
     #[test]
     fn only_the_browsers_answer_is_passed_on() {
+        let among = |arguments: &[&str]| among(arguments.iter().map(|one| one.to_string()));
         let answer = answer();
-        assert_eq!(start(&["koushi.exe", &answer]).answers(), [answer.as_str()]);
-        assert!(start(&["koushi.exe"]).answers().is_empty());
-        let folder = ["koushi.exe", "--data-dir", "D:\\synthetic"];
-        assert!(start(&folder).answers().is_empty());
-        let other = ["koushi.exe", "https://example.invalid/"];
-        assert!(start(&other).answers().is_empty());
+        assert_eq!(among(&["koushi.exe", &answer]), [answer.as_str()]);
+        assert!(among(&["koushi.exe"]).is_empty());
+        assert!(among(&["koushi.exe", "--data-dir", "D:\\synthetic"]).is_empty());
+        assert!(among(&["koushi.exe", "https://example.invalid/"]).is_empty());
         // The program's own name is not an argument.
-        assert!(start(&[&answer]).answers().is_empty());
-    }
-
-    #[test]
-    fn the_message_is_the_plugins_and_can_leave_the_answer_out() {
-        let answer = answer();
-        let start = start(&["koushi-desktop.exe", &answer, "other"]);
-        // As `tauri-plugin-single-instance` 2.4.2 writes it.
-        let plugins = format!("C:\\synthetic|koushi-desktop.exe|{answer}|other\0");
-        assert_eq!(start.message(true), plugins.as_bytes());
-        assert_eq!(
-            start.message(false),
-            b"C:\\synthetic|koushi-desktop.exe|other\0"
-        );
+        assert!(among(&[&answer]).is_empty());
     }
 
     #[test]
