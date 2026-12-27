@@ -24,6 +24,7 @@ mod toolbar;
 #[allow(unused_imports)] // for the composer's preview and the document viewer
 pub(crate) use text::message_text;
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -434,6 +435,7 @@ fn notice_row(
         let rest = body.strip_prefix(&name).map(str::to_owned).unwrap_or(body);
         (name, format!(" {rest}"))
     });
+    let rest = rest.trim_start().to_owned();
     let group = notice_group(item);
     // An opened group tells each event's own time.
     let time = group
@@ -486,9 +488,14 @@ fn notice_row(
                 }
             })
         })
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name.clone())
+                .test_text(name),
+        )
         .children(time)
-        .child(div().min_w_0().child(rest.trim_start().to_owned()))
+        .child(div().min_w_0().child(rest.clone()).test_text(rest))
         .children(toggle)
         .children(controls)
         .into_any_element()

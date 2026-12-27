@@ -574,11 +574,8 @@ fn message_projection_carries_msgtype_and_plain_spoiler_spans() {
 
 #[test]
 fn membership_change_projection_is_a_supported_notice() {
-    let projection = membership_change_projection(
-        None,
-        "Alice",
-        Some(MembershipChange::InvitationAccepted),
-    );
+    let projection =
+        membership_change_projection(None, "Alice", Some(MembershipChange::InvitationAccepted));
 
     assert_eq!(projection.message_kind, TimelineMessageKind::Notice);
     assert_eq!(projection.body.as_deref(), Some("Alice joined the room"));
@@ -594,6 +591,94 @@ fn membership_change_projection_is_a_supported_notice() {
             .unwrap_or_default()
             .contains("Unsupported event: m.room.member")
     );
+}
+
+#[test]
+fn every_membership_change_projects_a_localizable_sentence() {
+    use matrix_sdk_ui::timeline::MembershipChange as Change;
+    let cases = [
+        (Change::Joined, TimelineNoticeI18nKey::MemberJoined, None),
+        (Change::Left, TimelineNoticeI18nKey::MemberLeft, None),
+        (
+            Change::InvitationRejected,
+            TimelineNoticeI18nKey::MemberInvitationRejected,
+            None,
+        ),
+        (Change::Knocked, TimelineNoticeI18nKey::MemberKnocked, None),
+        (
+            Change::KnockRetracted,
+            TimelineNoticeI18nKey::MemberKnockRetracted,
+            None,
+        ),
+        (Change::None, TimelineNoticeI18nKey::MemberUpdated, None),
+        (Change::Error, TimelineNoticeI18nKey::MemberChanged, None),
+        (
+            Change::NotImplemented,
+            TimelineNoticeI18nKey::MemberChanged,
+            None,
+        ),
+        (
+            Change::Invited,
+            TimelineNoticeI18nKey::MemberInvited,
+            Some("Bob"),
+        ),
+        (
+            Change::InvitationRevoked,
+            TimelineNoticeI18nKey::MemberInvitationRevoked,
+            Some("Bob"),
+        ),
+        (
+            Change::KnockAccepted,
+            TimelineNoticeI18nKey::MemberKnockAccepted,
+            Some("Bob"),
+        ),
+        (
+            Change::KnockDenied,
+            TimelineNoticeI18nKey::MemberKnockDenied,
+            Some("Bob"),
+        ),
+        (
+            Change::Kicked,
+            TimelineNoticeI18nKey::MemberKicked,
+            Some("Bob"),
+        ),
+        (
+            Change::KickedAndBanned,
+            TimelineNoticeI18nKey::MemberKickedAndBanned,
+            Some("Bob"),
+        ),
+        (
+            Change::Banned,
+            TimelineNoticeI18nKey::MemberBanned,
+            Some("Bob"),
+        ),
+        (
+            Change::Unbanned,
+            TimelineNoticeI18nKey::MemberUnbanned,
+            Some("Bob"),
+        ),
+        (
+            Change::InvitationAccepted,
+            TimelineNoticeI18nKey::MemberJoined,
+            None,
+        ),
+    ];
+    for (change, key, target) in cases {
+        let target_name = target.unwrap_or("Alice");
+        let projection = membership_change_projection(Some("Alice"), target_name, Some(change));
+        let notice = projection.notice_i18n.expect("membership notice has a key");
+        assert_eq!(notice.key, key, "{change:?}");
+        assert_eq!(notice.value.as_deref(), target, "{change:?}");
+        let body = projection
+            .body
+            .expect("membership notice has fallback text");
+        assert!(body.starts_with("Alice"), "{change:?}: {body}");
+        if let Some(target) = target {
+            assert!(body.contains(target), "{change:?}: {body}");
+            assert!(body.find(target).unwrap() > body.find("Alice").unwrap());
+        }
+        assert!(!body.contains("was invited"), "{change:?}: {body}");
+    }
 }
 
 #[test]

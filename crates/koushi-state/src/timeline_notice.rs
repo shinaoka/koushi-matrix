@@ -152,10 +152,7 @@ fn lang(locale: CatalogLocale) -> Lang {
 }
 
 /// The template for `key` in `locale`.
-pub fn timeline_notice_template(
-    locale: CatalogLocale,
-    key: TimelineNoticeI18nKey,
-) -> &'static str {
+pub fn timeline_notice_template(locale: CatalogLocale, key: TimelineNoticeI18nKey) -> &'static str {
     use TimelineNoticeI18nKey as K;
     match key {
         K::RoomCreate => match lang(locale) {
@@ -484,10 +481,7 @@ pub fn timeline_notice_template(
 }
 
 /// The template for a stable catalog id, when it is a timeline notice id.
-pub fn timeline_notice_template_by_id(
-    locale: CatalogLocale,
-    id: &str,
-) -> Option<&'static str> {
+pub fn timeline_notice_template_by_id(locale: CatalogLocale, id: &str) -> Option<&'static str> {
     let key = TimelineNoticeI18nKey::from_catalog_id(id)?;
     Some(timeline_notice_template(locale, key))
 }
@@ -640,10 +634,13 @@ mod tests {
 
                 if uses_value(key) {
                     let actor = rendered.find("Alice").unwrap();
-                    let target = rendered.find("Bob").unwrap_or_else(|| {
-                        panic!("{id} {locale:?}: missing target: {rendered:?}")
-                    });
-                    assert!(target > actor, "{id} {locale:?}: target after actor: {rendered:?}");
+                    let target = rendered
+                        .find("Bob")
+                        .unwrap_or_else(|| panic!("{id} {locale:?}: missing target: {rendered:?}"));
+                    assert!(
+                        target > actor,
+                        "{id} {locale:?}: target after actor: {rendered:?}"
+                    );
                 } else if key != TimelineNoticeI18nKey::RoomNameSet
                     && key != TimelineNoticeI18nKey::RoomNameChanged
                 {
@@ -656,7 +653,10 @@ mod tests {
                 match key {
                     TimelineNoticeI18nKey::RoomNameSet => {
                         assert!(rendered.contains("Room B"), "{id} {locale:?}: {rendered:?}");
-                        assert!(!rendered.contains("Room A"), "{id} {locale:?}: {rendered:?}");
+                        assert!(
+                            !rendered.contains("Room A"),
+                            "{id} {locale:?}: {rendered:?}"
+                        );
                     }
                     TimelineNoticeI18nKey::RoomNameChanged => {
                         assert!(rendered.contains("Room A"), "{id} {locale:?}: {rendered:?}");
@@ -691,7 +691,10 @@ mod tests {
             assert!(key.is_membership());
             for locale in LOCALES {
                 let rendered = timeline_notice_text(locale, key, VALUES);
-                assert!(rendered.starts_with("Alice"), "{key:?} {locale:?}: {rendered:?}");
+                assert!(
+                    rendered.starts_with("Alice"),
+                    "{key:?} {locale:?}: {rendered:?}"
+                );
                 assert_eq!(
                     rendered.contains("Bob"),
                     names_target,
@@ -708,7 +711,11 @@ mod tests {
             "Aliceがルームを作成しました"
         );
         assert_eq!(
-            timeline_notice_text(CatalogLocale::Ja, TimelineNoticeI18nKey::RoomUpgraded, VALUES),
+            timeline_notice_text(
+                CatalogLocale::Ja,
+                TimelineNoticeI18nKey::RoomUpgraded,
+                VALUES
+            ),
             "Aliceがこのルームを新しいルームに置き換えました"
         );
         assert_eq!(
@@ -720,7 +727,11 @@ mod tests {
             "Aliceがルーム名を変更しました"
         );
         assert_eq!(
-            timeline_notice_text(CatalogLocale::Ja, TimelineNoticeI18nKey::MemberInvited, VALUES),
+            timeline_notice_text(
+                CatalogLocale::Ja,
+                TimelineNoticeI18nKey::MemberInvited,
+                VALUES
+            ),
             "AliceがBobを招待しました"
         );
         assert_eq!(

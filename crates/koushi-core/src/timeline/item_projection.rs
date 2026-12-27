@@ -3612,9 +3612,7 @@ fn membership_change_projection(
         Some(MembershipChange::InvitationRevoked) => {
             (TimelineNoticeI18nKey::MemberInvitationRevoked, true)
         }
-        Some(MembershipChange::KnockAccepted) => {
-            (TimelineNoticeI18nKey::MemberKnockAccepted, true)
-        }
+        Some(MembershipChange::KnockAccepted) => (TimelineNoticeI18nKey::MemberKnockAccepted, true),
         Some(MembershipChange::KnockDenied) => (TimelineNoticeI18nKey::MemberKnockDenied, true),
         Some(MembershipChange::Kicked) => (TimelineNoticeI18nKey::MemberKicked, true),
         Some(MembershipChange::KickedAndBanned) => {
