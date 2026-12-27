@@ -17,8 +17,12 @@ pub enum Claim {
     /// No Tauri client of this user runs now, but another user holds the
     /// shared mark, so a Tauri client started later cannot be kept out.
     WithoutMark,
-    /// The other client runs, and was asked to show its window.
+    /// The other client runs, and was asked to show its window. It has the
+    /// browser's answer, if there was one, unless it is the Tauri client on
+    /// Windows, which is only ever shown.
     Running,
+    /// The other client runs, but did not take the browser's answer.
+    Undelivered,
     /// The Tauri client of this user still runs, but cannot be asked for its
     /// window: on Windows, most likely in another login session.
     Elsewhere,
@@ -39,6 +43,7 @@ impl Claim {
                  quit it there first"
                     .into(),
             ),
+            Claim::Undelivered => Some(UNDELIVERED.into()),
             Claim::Unknown => Some("Another Koushi may be running".into()),
             Claim::Failed(error) => Some(format!(
                 "Another Koushi may be running (system error {error})"
@@ -47,20 +52,37 @@ impl Claim {
     }
 }
 
+/// Without the address, which signs an account in.
+pub const UNDELIVERED: &str =
+    "The Koushi that runs did not get the browser's answer; start the sign-in again there";
+
 pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
     platform::claim(asks)
 }
 
+/// What became of a second start's request to the client that runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handed {
+    /// It shows its window. It also said that it has the browser's answer, if
+    /// there was one. The Tauri client on Windows cannot be given that, and is
+    /// only shown.
+    Over,
+    /// It shows its window, but never said that it has the browser's answer.
+    Undelivered,
+    /// Nobody took anything, or the client is closing. Worth another try.
+    Nobody,
+}
+
 /// Has the client that holds the mark show its window, and gives it the
-/// browser's answer if it is this very program. `false` when nobody took it, or
-/// it is closing. Only on Windows: elsewhere a second start that finds the data
-/// folder in use reaches the first through that folder (`instance`), and on
-/// Linux one that finds the mark brings its arguments along (`claim`).
-pub fn hand_over() -> bool {
+/// browser's answer if it is this very program. Only on Windows: elsewhere a
+/// second start that finds the data folder in use reaches the first through
+/// that folder (`instance`), and on Linux one that finds the mark brings its
+/// arguments along (`claim`).
+pub fn hand_over() -> Handed {
     #[cfg(windows)]
     return platform::hand_over();
     #[cfg(not(windows))]
-    false
+    Handed::Nobody
 }
 
 /// The browser's answers among a second start's arguments.
@@ -293,16 +315,28 @@ mod platform {
 
     const NAME: &str = "chat.koushi.desktop.SingleInstance";
     const PATH: &str = "/chat/koushi/desktop/SingleInstance";
+    const INTERFACE: &str = "org.SingleInstance.DBus";
 
     struct Owner(UnboundedSender<Ask>);
 
     #[zbus::interface(name = "org.SingleInstance.DBus")]
     impl Owner {
-        fn execute_callback(&self, arguments: Vec<String>, _folder: String) {
-            for url in browser_returns(arguments) {
-                let _ = self.0.unbounded_send(Ask::Return(Address(url)));
+        /// An error when nobody hears of it any more, so that the caller does
+        /// not leave as if it had been taken.
+        fn execute_callback(
+            &self,
+            arguments: Vec<String>,
+            _folder: String,
+        ) -> zbus::fdo::Result<()> {
+            let returns = browser_returns(arguments)
+                .into_iter()
+                .map(|url| Ask::Return(Address(url)));
+            for ask in returns.chain([Ask::Show]) {
+                self.0
+                    .unbounded_send(ask)
+                    .map_err(|_| zbus::fdo::Error::Failed("closing".into()))?;
             }
-            let _ = self.0.unbounded_send(Ask::Show);
+            Ok(())
         }
     }
 
@@ -326,27 +360,40 @@ mod platform {
                 std::mem::forget(connection);
                 Claim::Ours
             }
-            Err(zbus::Error::NameTaken) => {
-                if let Ok(connection) = Connection::session() {
-                    let arguments = std::env::args().collect::<Vec<String>>();
-                    let folder = std::env::current_dir()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    let _ = connection.call_method(
-                        Some(NAME),
-                        PATH,
-                        Some("org.SingleInstance.DBus"),
-                        "ExecuteCallback",
-                        &(arguments, folder),
-                    );
-                }
-                Claim::Running
-            }
+            Err(zbus::Error::NameTaken) => bring(Connection::session(), std::env::args().collect()),
+            Err(_) => Claim::Unknown,
+        }
+    }
+
+    /// Brings this start's arguments to the client that has the name. It runs
+    /// and has them only if it answers without an error. The error itself is
+    /// not passed on.
+    pub(super) fn bring(session: zbus::Result<Connection>, arguments: Vec<String>) -> Claim {
+        let returns = !browser_returns(arguments.iter().cloned()).is_empty();
+        let folder = std::env::current_dir()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let answered = session.and_then(|connection| {
+            connection.call_method(
+                Some(NAME),
+                PATH,
+                Some(INTERFACE),
+                "ExecuteCallback",
+                &(arguments, folder),
+            )
+        });
+        match answered {
+            Ok(_) => Claim::Running,
+            Err(_) if returns => Claim::Undelivered,
             Err(_) => Claim::Unknown,
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "predecessor/linux_tests.rs"]
+mod linux_tests;
 
 #[cfg(windows)]
 #[path = "predecessor/windows.rs"]
@@ -399,6 +446,8 @@ mod refusal_tests {
         }
         let elsewhere = Claim::Elsewhere.refusal().unwrap();
         assert!(elsewhere.contains("another Windows session"));
+        let undelivered = Claim::Undelivered.refusal().unwrap();
+        assert!(undelivered.contains("start the sign-in again"));
         let unknown = Claim::Unknown.refusal().unwrap();
         let failed = Claim::Failed(5).refusal().unwrap();
         assert!(failed.contains("system error 5") && !unknown.contains("system error"));

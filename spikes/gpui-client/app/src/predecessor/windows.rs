@@ -81,31 +81,46 @@ pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
     claim_as(IDENTIFIER, PATIENCE, answers::own(), asks, elsewhere)
 }
 
-pub fn hand_over() -> bool {
+pub fn hand_over() -> Handed {
     let names = Names::of(IDENTIFIER);
-    find(&names).is_some_and(|window| hand(&names, window, &answers::own(), PATIENCE))
+    find(&names).map_or(Handed::Nobody, |window| {
+        hand(&names, window, &answers::own(), PATIENCE)
+    })
 }
 
 /// Has the client behind the window show itself, and gives it the browser's
-/// answers if it is this very program. `false` when it does not answer, or is
-/// closing: then nobody took anything, and the caller may try again.
-fn hand(names: &Names, window: HWND, answers: &[String], patience: Duration) -> bool {
+/// answers if it is this very program. That it shows itself does not say that it
+/// has them: only its word through the pipe does.
+fn hand(names: &Names, window: HWND, answers: &[String], patience: Duration) -> Handed {
     let begin = Instant::now();
     let Some(client) = processes::behind(window) else {
-        return false;
+        return Handed::Nobody;
     };
     if !tell(window, patience) {
-        return false;
+        return Handed::Nobody;
     }
-    // A native client that answers has its pipe. Whoever cannot be reached that
-    // way does not get them.
-    if answers.is_empty() || processes::same_program(client.number).is_none() {
-        return true;
+    if answers.is_empty() {
+        return Handed::Over;
+    }
+    if processes::same_program(client.number).is_none() {
+        // Not told them in any case. The file's name does not tell the Tauri
+        // client from a native one in another folder, but only a native one has
+        // a pipe, and has it before its window takes anything.
+        return if pipe::is_there(names, client.number) {
+            Handed::Undelivered
+        } else {
+            Handed::Over
+        };
     }
     let left = || patience.saturating_sub(begin.elapsed());
-    // One that did not take them may have begun to close since it was asked, and
-    // says so when it is asked again.
-    pipe::deliver(names, client.number, answers, left()) || tell(window, left())
+    if pipe::deliver(names, client.number, answers, left()) {
+        Handed::Over
+    } else if tell(window, left()) {
+        Handed::Undelivered
+    } else {
+        // It has begun to close since it was asked first.
+        Handed::Nobody
+    }
 }
 
 pub(super) struct Names {
@@ -180,7 +195,8 @@ pub(super) fn claim_as(
                 return;
             }
             // Before the window takes anything: a second start that was answered
-            // finds the pipe. Without one this client is only shown.
+            // finds the pipe. Without one this client is only shown, and a second
+            // start with an address says that it could not bring it.
             if let Some(pipe) = pipe::Listener::new(&names, std::process::id()) {
                 let asks = asks.clone();
                 let _ = std::thread::Builder::new()
@@ -207,11 +223,12 @@ fn take(names: &Names, patience: Duration, answers: &[String]) -> Result<Mark, C
         let failure = match find(names) {
             Some(window) => {
                 let left = patience.saturating_sub(begin.elapsed());
-                if hand(names, window, answers, left) {
-                    return Err(Claim::Running);
+                match hand(names, window, answers, left) {
+                    Handed::Over => return Err(Claim::Running),
+                    Handed::Undelivered => return Err(Claim::Undelivered),
+                    // It ended just now, or does not answer.
+                    Handed::Nobody => None,
                 }
-                // It ended just now, or does not answer.
-                None
             }
             // That none was found proves nothing; whether the mutex is there
             // decides.

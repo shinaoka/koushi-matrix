@@ -627,6 +627,13 @@ not pass between the two clients in either direction, nor between native clients
 in different folders: the running client is shown, and the sign-in has to be
 started again from there.
 
+A second start with an address leaves as if all went well only when the running
+client said that it has the address: through the pipe on Windows, by answering
+the call on the session bus without an error on Linux. That a window was shown
+is not enough. Otherwise the second start says that the address did not arrive
+and ends with an error, also when another program has the name of the pipe. The
+one exception is the Tauri client on Windows, which is shown and nothing more.
+
 Both clients are updated from the same feeds with the same key, so either can be
 followed by the other. The update lifecycle and the channel policy are
 `crates/koushi-updates`; its `native` feature reads the feeds, checks the

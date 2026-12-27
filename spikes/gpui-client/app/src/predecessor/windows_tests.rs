@@ -144,6 +144,8 @@ impl Other {
         Self { process, lines }
     }
 
+    /// It runs the file of these tests. Where a native client is to find it, it
+    /// needs one of its own (`Program::tauri`), as the real one has.
     fn tauri(name: &str) -> Self {
         Self::start("tauri", name)
     }
@@ -200,6 +202,11 @@ impl Program {
     fn named(name: &str) -> Self {
         // The number makes it a name that no other test run has.
         Self::at(name, &format!("{name}-{}.exe", std::process::id()))
+    }
+
+    /// With the file name of the real one, in a folder of its own.
+    fn tauri(folder: &str) -> Self {
+        Self::at(folder, processes::TAURI)
     }
 
     fn at(folder: &str, file_name: &str) -> Self {
@@ -578,6 +585,22 @@ fn a_file_whose_name_differs_in_case_is_another_program() {
     another.quit_silently();
 }
 
+/// Another copy of the native client is not this very program, so it does not
+/// get the address, and the second start does not leave as if it had.
+#[test]
+fn a_native_client_in_another_folder_is_shown_and_the_address_called_undelivered() {
+    let koushi = Program::named("koushi-copy");
+    let copy = Program::at("koushi-copy-elsewhere", koushi.file_name());
+    let name = name("copy");
+    let first = koushi.start("native", &name);
+    assert_eq!(first.says().as_deref(), Some("Ours"));
+    let mut second = copy.start("native", &name);
+    assert_eq!(second.says().as_deref(), Some("Undelivered"));
+    assert_eq!(second.ended(), 0);
+    assert_eq!(first.says().as_deref(), Some("asked Show"));
+    first.quit_silently();
+}
+
 /// Finding 1 of the fourth review of #2760: the window of a program that looks
 /// like Koushi is asked to show itself, and is not told the browser's answer.
 #[test]
@@ -757,7 +780,8 @@ fn a_tauri_client_started_later_leaves_and_only_shows_this_one() {
 #[test]
 fn a_running_tauri_client_is_only_shown_instead() {
     let name = name("tauri-first");
-    let tauri = Other::tauri(&name);
+    let program = Program::tauri("tauri-first");
+    let tauri = program.start("tauri", &name);
     assert_eq!(tauri.says().as_deref(), Some("running"));
     for _ in 0..2 {
         assert_eq!(claim_here(&name, PATIENCE).0, Claim::Running);
@@ -778,9 +802,11 @@ fn a_second_native_client_hands_over_to_the_first() {
 }
 
 /// As a second start does that finds the data folder in use.
-fn hand_here(name: &str, answers: &[String], patience: Duration) -> bool {
+fn hand_here(name: &str, answers: &[String], patience: Duration) -> Handed {
     let names = Names::of(name);
-    find(&names).is_some_and(|window| hand(&names, window, answers, patience))
+    find(&names).map_or(Handed::Nobody, |window| {
+        hand(&names, window, answers, patience)
+    })
 }
 
 #[test]
@@ -790,12 +816,12 @@ fn a_second_start_with_an_address_brings_it_to_a_client_that_is_busy() {
     assert_eq!(claim, Claim::Ours);
     // The app hears nothing meanwhile, and another start is just being heard.
     let _silent = Caller::new(&Names::of(&name), std::process::id(), LONG).unwrap();
-    assert!(hand_here(&name, &[answer_url()], LONG));
+    assert_eq!(hand_here(&name, &[answer_url()], LONG), Handed::Over);
     let mut second = Other::native(&name);
     assert_eq!(second.says().as_deref(), Some("Running"));
     assert_eq!(second.ended(), 0);
     // One without an address says nothing about one.
-    assert!(hand_here(&name, &[], LONG));
+    assert_eq!(hand_here(&name, &[], LONG), Handed::Over);
     // All of it waits for the app, in its order.
     for ask in [Ask::Show, returned(), Ask::Show, returned(), Ask::Show] {
         assert_eq!(next(&mut asked), ask);
@@ -810,7 +836,7 @@ fn a_second_start_does_not_leave_to_a_client_that_is_closing() {
     let closing = Other::start("closing", &name);
     assert_eq!(closing.says().as_deref(), Some("Ours"));
     for answers in [&[][..], &[answer_url()]] {
-        assert!(!hand_here(&name, answers, SHORT));
+        assert_eq!(hand_here(&name, answers, SHORT), Handed::Nobody);
     }
     // It stays when that one has ended.
     let second = Other::native(&name);
@@ -836,11 +862,33 @@ fn an_address_that_a_client_did_not_take_any_more_is_not_called_handed_over() {
     drop(asked);
     // Hangs up without saying that it was taken.
     assert_eq!(pipe.overhear(), answer_url().into_bytes());
-    assert!(!second.join().unwrap());
+    assert_eq!(second.join().unwrap(), Handed::Nobody);
+}
+
+/// The client stays, but hangs up without saying that it has the address.
+#[test]
+fn an_address_without_an_answer_from_the_pipe_is_called_undelivered() {
+    let name = name("unanswered");
+    // In place of the client's own, which it then does without.
+    let pipe = Listener::new(&Names::of(&name), std::process::id()).unwrap();
+    let (claim, mut asked) = claim_here(&name, SHORT);
+    assert_eq!(claim, Claim::Ours);
+    let second = std::thread::spawn({
+        let name = name.clone();
+        move || hand_here(&name, &[answer_url()], LONG)
+    });
+    assert_eq!(pipe.overhear(), answer_url().into_bytes());
+    assert_eq!(second.join().unwrap(), Handed::Undelivered);
+    // Asked twice, as it might have been closing.
+    for _ in 0..2 {
+        assert_eq!(next(&mut asked), Ask::Show);
+    }
+    assert!(asked.try_recv().is_err());
 }
 
 /// A foreign program was there first and has the name of this client's pipe:
-/// the client runs without one, and a second start tells that program nothing.
+/// the client runs without one, a second start tells that program nothing, and
+/// does not leave as if the client had the address.
 #[test]
 fn a_foreign_process_at_the_pipe_is_not_told_the_address() {
     let foreign = Program::named("foreign-pipe");
@@ -852,7 +900,20 @@ fn a_foreign_process_at_the_pipe_is_not_told_the_address() {
 
     // The client is only shown. It is asked twice, as it did not take the
     // address and might have been closing.
-    assert!(hand_here(&name, &[answer_url()], LONG));
+    let handed = hand_here(&name, &[answer_url()], LONG);
+    assert_eq!(handed, Handed::Undelivered);
+    assert_eq!(other.says().as_deref(), Some("overheard 0 answers"));
+    for _ in 0..2 {
+        assert_eq!(next(&mut asked), Ask::Show);
+    }
+    assert!(asked.try_recv().is_err());
+    // Without an address nothing is missing.
+    assert_eq!(hand_here(&name, &[], LONG), Handed::Over);
+    assert_eq!(next(&mut asked), Ask::Show);
+    // The same for a start that finds the data folder free.
+    let mut second = Other::native(&name);
+    assert_eq!(second.says().as_deref(), Some("Undelivered"));
+    assert_eq!(second.ended(), 0);
     assert_eq!(other.says().as_deref(), Some("overheard 0 answers"));
     for _ in 0..2 {
         assert_eq!(next(&mut asked), Ask::Show);
@@ -869,7 +930,8 @@ fn a_foreign_process_at_the_pipe_is_not_told_the_address() {
 #[test]
 fn a_native_client_started_during_an_update_stays_and_the_restarted_one_leaves() {
     let name = name("update");
-    let old = Other::tauri(&name);
+    let program = Program::tauri("update");
+    let old = program.start("tauri", &name);
     assert_eq!(old.says().as_deref(), Some("running"));
     // While it stops Core, before the installer.
     let mut early = Other::native(&name);
@@ -902,14 +964,15 @@ fn a_client_that_was_ended_from_outside_leaves_no_mark() {
 
 #[test]
 fn of_two_clients_started_at_once_exactly_one_stays() {
+    let program = Program::tauri("race");
     for round in 0..12 {
         let name = name(&format!("race-{round}"));
         let (tauri, native) = if round % 2 == 0 {
-            let tauri = Other::tauri(&name);
+            let tauri = program.start("tauri", &name);
             (tauri, Other::native(&name))
         } else {
             let native = Other::native(&name);
-            (Other::tauri(&name), native)
+            (program.start("tauri", &name), native)
         };
         let claim = native.says().expect("a claim");
         let stays = tauri.says().as_deref() == Some("running");

@@ -22,7 +22,9 @@ use koushi_gpui_client::{
     Login, OFFICIAL,
     accounts::AccountTabs,
     assistants::AssistantCenter,
-    data_dir, instance, predecessor, resident,
+    data_dir, instance,
+    predecessor::{self, Handed},
+    resident,
     updates::{self, UpdateCenter},
 };
 
@@ -126,10 +128,15 @@ fn claim_or_reach<T>(
 }
 
 /// Has the client that uses the data folder show its window, and gives it the
-/// browser's answers. `false` when it did not take all of that.
+/// browser's answers. `false` when it did not take all of that. Ends this
+/// process when it runs and will not take them.
 fn reach(folder: Option<PathBuf>, returns: &[String]) -> bool {
-    if OFFICIAL && predecessor::hand_over() {
-        return true;
+    if OFFICIAL {
+        match predecessor::hand_over() {
+            Handed::Over => return true,
+            Handed::Undelivered => fail(predecessor::UNDELIVERED),
+            Handed::Nobody => {}
+        }
     }
     let Some(folder) = folder else { return false };
     // The answers go through the pipe of `hand_over` or not at all. Who has
@@ -193,7 +200,7 @@ fn main() {
     let predecessor = OFFICIAL.then(|| predecessor::claim(asks.0.clone()));
     if let Some(claim) = predecessor {
         if claim == predecessor::Claim::Running {
-            // It shows its window now.
+            // It shows its window now, and took what it can be given.
             std::process::exit(0)
         }
         if let Some(reason) = claim.refusal() {

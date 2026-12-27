@@ -65,8 +65,10 @@ pub fn listen(folder: &Path, asks: UnboundedSender<Ask>) -> io::Result<Instance>
                 if !knows(&mut caller, &word).unwrap_or(false) {
                     continue;
                 }
-                // Prove that this listener knows the word before the caller
-                // sends an address, which may carry a sign-in code.
+                // Say that the word was right. The caller sends an address,
+                // which may carry a sign-in code, only after this. It is no
+                // proof of who listens: the caller has just sent the word, and
+                // the answer is always the same.
                 if caller.write_all(b"1").is_err() {
                     continue;
                 }
@@ -138,8 +140,8 @@ fn receives(caller: &mut TcpStream) -> io::Result<Request> {
     Ok(Request::Returns(returns))
 }
 
-/// Connects to the listener in `folder` and waits for it to prove that it
-/// knows the word before anything else is sent.
+/// Connects to the listener in `folder` and waits for it to accept the word
+/// before anything else is sent. Whoever listens at that port could say so.
 fn connect(folder: &Path) -> io::Result<TcpStream> {
     let text = fs::read_to_string(folder.join(FILE))?;
     let (port, word) = text.split_once(' ').ok_or(io::ErrorKind::InvalidData)?;
@@ -149,9 +151,9 @@ fn connect(folder: &Path) -> io::Result<TcpStream> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     stream.write_all(word.as_bytes())?;
-    let mut proof = [0; 1];
-    stream.read_exact(&mut proof)?;
-    if proof[0] != b'1' {
+    let mut accepted = [0; 1];
+    stream.read_exact(&mut accepted)?;
+    if accepted[0] != b'1' {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(stream)
@@ -261,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn the_caller_sends_the_address_only_after_the_listener_proves_itself() {
+    fn the_caller_sends_the_address_only_after_the_listener_accepts_the_word() {
         use std::net::TcpListener as StdTcpListener;
 
         let folder =

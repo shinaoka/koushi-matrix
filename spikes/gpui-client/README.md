@@ -35,9 +35,10 @@ There are three builds:
   file, as the system tells it (`predecessor/windows_pipe.rs`). So it does not
   pass between the Tauri client and the native one, in either direction, nor
   between copies of the native one in different folders: the running client is
-  shown, but a sign-in that waits for that address does not get it. A client
-  that is closing takes neither: the second start waits up to five seconds for
-  it to end and then starts by itself. On Linux and macOS a second start brings
+  shown, but a sign-in that waits for that address does not get it. A second
+  start whose address a native client did not acknowledge says so and ends with
+  an error. A client that is closing takes neither: the second start waits up to
+  five seconds for it to end and then starts by itself. On Linux and macOS a second start brings
   the address over a connection within this computer that only a reader of the
   data folder can use (`instance.rs`), and on Linux also with the arguments of
   the Tauri client's session-bus call. On Windows neither carries one.
