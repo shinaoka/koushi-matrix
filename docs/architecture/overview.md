@@ -577,8 +577,8 @@ the maintainer's explicit approval before it is published.
 | System | Tauri-client exclusion | Native beta build | Updates |
 | --- | --- | --- | --- |
 | macOS arm64 | shared socket | signed and notarized app and updater archive when `macos` is on (default) | in-app, from `latest-beta.json` |
-| Linux x64 | session-bus name | AppImage, deb and pacman packages when `linux` is on | `unsupported`; install a new beta by hand |
-| Windows x64 | not yet: the official build is refused until the Tauri client is kept out | official client, assistant executables and signed updater installer when `windows` is on | `unsupported` |
+| Linux x64 | session-bus name | AppImage, deb and pacman packages when `linux` is on | notification-only; install a new beta by hand |
+| Windows x64 | not yet: the official build is refused until the Tauri client is kept out | official client, assistant executables and signed updater installer when `windows` is on | notification-only; install a new beta by hand |
 
 The two clients must never run at once: two processes on one crypto store
 corrupt encryption sessions. Released Tauri versions know nothing of the native
@@ -597,7 +597,8 @@ followed by the other. The update lifecycle and the channel policy are
 signatures and exchanges the application bundle without Tauri. A bundle is
 installed only when its archive is signed and the bundle inside names the same
 application and the announced version. The native client installs updates on
-macOS arm64 and reports `unsupported` elsewhere.
+macOS arm64 and offers notification-only updates elsewhere, where installing a
+new beta stays manual.
 
 `latest-beta.json` holds one entry for every system that has a native beta, all
 at the same version; a run keeps same-version entries it did not build and
