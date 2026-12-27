@@ -8,12 +8,12 @@ use koushi_sdk::MatrixUserProfile;
 use koushi_search::{AttachmentDocument, SensitiveString};
 use koushi_state::UserProfile;
 use koushi_state::{
-    AppAction, AttachmentKind, AvatarImage, AvatarThumbnailState, CatalogLocale, ComposerDocument,
+    AppAction, AttachmentKind, AvatarImage, AvatarThumbnailState, ComposerDocument,
     ComposerFormattingOptions, ComposerInline, LiveEventReceiptSummaryUpdate, LiveEventReceipts,
     LiveReadReceipt, MentionIntent, MentionTarget, PollKind, PollOptionSpec,
     ProfileResolutionInput, ReceiptScope, ReplyQuote, ReplyQuoteCodeBlock, ReplyQuoteFormattedBody,
-    ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState, TimelineNoticeValues, TimelinePoll,
-    project_poll_from_votes, resolve_people_label, timeline_notice_text,
+    ReplyQuoteMedia, ReplyQuoteMediaKind, ReplyQuoteState, TimelinePoll, project_poll_from_votes,
+    resolve_people_label,
 };
 
 use matrix_sdk::attachment::{
@@ -1343,7 +1343,8 @@ pub(super) fn has_user_visible_content(item: &TimelineItem) -> bool {
         item.body.as_deref(),
         item.media.as_ref(),
         item.formatted.as_ref(),
-    ) || item.poll.is_some()
+    ) || item.notice_i18n.is_some()
+        || item.poll.is_some()
 }
 
 pub(super) fn timeline_content_is_renderable(
@@ -2460,10 +2461,7 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
             let timestamp_ms = Some(event_item.timestamp().0.into());
 
             let content = event_item.content();
-            let message_projection = Some(message_projection_from_timeline_content(
-                content,
-                sender_label.as_deref().or(sender.as_deref()),
-            ));
+            let message_projection = Some(message_projection_from_timeline_content(content));
             let body = message_projection
                 .as_ref()
                 .and_then(|projection| projection.body.clone());
@@ -2501,6 +2499,7 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
             });
             let has_renderable_content =
                 timeline_content_is_renderable(body.as_deref(), media.as_ref(), formatted.as_ref())
+                    || notice_i18n.is_some()
                     || poll.is_some();
             let can_hold_reactions = content.as_msglike().is_some();
             let can_react = timeline_item_can_react(
@@ -3198,17 +3197,13 @@ fn membership_notice_category(change: Option<MembershipChange>) -> Option<Timeli
     }
 }
 
-fn message_projection_from_timeline_content(
-    content: &TimelineItemContent,
-    sender_label: Option<&str>,
-) -> MessageProjection {
+fn message_projection_from_timeline_content(content: &TimelineItemContent) -> MessageProjection {
     if let Some(message) = content.as_message() {
         return message_projection_from_msgtype(message.msgtype(), message.body());
     }
 
     match content {
         TimelineItemContent::MembershipChange(change) => membership_change_projection(
-            sender_label,
             &change
                 .display_name()
                 .unwrap_or_else(|| change.user_id().to_string()),
@@ -3588,7 +3583,6 @@ fn room_name_notice_projection(
 }
 
 fn membership_change_projection(
-    actor_name: Option<&str>,
     display_name: &str,
     change: Option<MembershipChange>,
 ) -> MessageProjection {
@@ -3604,9 +3598,9 @@ fn membership_change_projection(
         Some(MembershipChange::KnockRetracted) => {
             (TimelineNoticeI18nKey::MemberKnockRetracted, false)
         }
-        Some(MembershipChange::None) => (TimelineNoticeI18nKey::MemberUpdated, false),
+        Some(MembershipChange::None) => (TimelineNoticeI18nKey::MemberUpdated, true),
         Some(MembershipChange::Error) | Some(MembershipChange::NotImplemented) | None => {
-            (TimelineNoticeI18nKey::MemberChanged, false)
+            (TimelineNoticeI18nKey::MemberChanged, true)
         }
         Some(MembershipChange::Invited) => (TimelineNoticeI18nKey::MemberInvited, true),
         Some(MembershipChange::InvitationRevoked) => {
@@ -3621,25 +3615,21 @@ fn membership_change_projection(
         Some(MembershipChange::Banned) => (TimelineNoticeI18nKey::MemberBanned, true),
         Some(MembershipChange::Unbanned) => (TimelineNoticeI18nKey::MemberUnbanned, true),
     };
-    let body = timeline_notice_text(
-        CatalogLocale::En,
-        key,
-        TimelineNoticeValues {
-            sender: actor_name.unwrap_or(display_name),
-            value: display_name,
-            old_name: "",
-            new_name: "",
-        },
-    );
-    let mut projection = non_user_content_projection(&body);
-    projection.notice_i18n = Some(TimelineNoticeI18n {
-        key,
-        value: names_target.then(|| display_name.to_owned()),
-        old_name: None,
-        new_name: None,
-        replacement_room_id: None,
-    });
-    projection
+    MessageProjection {
+        body: None,
+        notice_i18n: Some(TimelineNoticeI18n {
+            key,
+            value: names_target.then(|| display_name.to_owned()),
+            old_name: None,
+            new_name: None,
+            replacement_room_id: None,
+        }),
+        body_is_user_content: false,
+        message_kind: TimelineMessageKind::Notice,
+        spoiler_spans: Vec::new(),
+        media: None,
+        formatted: None,
+    }
 }
 
 fn profile_change_projection(

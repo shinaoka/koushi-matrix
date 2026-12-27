@@ -189,17 +189,18 @@ fn japanese_membership_lines_render_as_full_sentences(cx: &mut TestAppContext) {
         .into_iter()
         .enumerate()
         .map(|(index, key)| {
-            let value = matches!(
-                key,
-                TimelineNoticeI18nKey::MemberInvited
-                    | TimelineNoticeI18nKey::MemberInvitationRevoked
-                    | TimelineNoticeI18nKey::MemberKnockAccepted
-                    | TimelineNoticeI18nKey::MemberKnockDenied
-                    | TimelineNoticeI18nKey::MemberKicked
-                    | TimelineNoticeI18nKey::MemberKickedAndBanned
-                    | TimelineNoticeI18nKey::MemberBanned
-                    | TimelineNoticeI18nKey::MemberUnbanned
-            )
+            let value = (key.subject_is_value()
+                || matches!(
+                    key,
+                    TimelineNoticeI18nKey::MemberInvited
+                        | TimelineNoticeI18nKey::MemberInvitationRevoked
+                        | TimelineNoticeI18nKey::MemberKnockAccepted
+                        | TimelineNoticeI18nKey::MemberKnockDenied
+                        | TimelineNoticeI18nKey::MemberKicked
+                        | TimelineNoticeI18nKey::MemberKickedAndBanned
+                        | TimelineNoticeI18nKey::MemberBanned
+                        | TimelineNoticeI18nKey::MemberUnbanned
+                ))
             .then_some("Bob");
             notice_item(index, key, value, None, None)
         })
@@ -213,9 +214,14 @@ fn japanese_membership_lines_render_as_full_sentences(cx: &mut TestAppContext) {
         .into_iter()
         .flat_map(|key| {
             let full = timeline_notice_text(CatalogLocale::Ja, key, VALUES);
-            assert!(full.starts_with("Alice"), "{full}");
-            let rest = full.strip_prefix("Alice").unwrap().trim_start();
-            ["Alice".to_owned(), rest.to_owned()]
+            let subject = if key.subject_is_value() {
+                "Bob"
+            } else {
+                "Alice"
+            };
+            assert!(full.starts_with(subject), "{full}");
+            let rest = full.strip_prefix(subject).unwrap().trim_start();
+            [subject.to_owned(), rest.to_owned()]
         })
         .collect::<Vec<_>>();
     assert_eq!(shown, expected);
@@ -302,5 +308,30 @@ fn japanese_room_and_profile_lines_read_as_sentences(cx: &mut TestAppContext) {
         })
         .collect::<Vec<_>>();
     assert_eq!(shown, expected);
+    let _ = i18n::set_locale(&LocaleSettings::default());
+}
+
+#[gpui_kit::test]
+fn pseudo_locale_does_not_repeat_the_actor_name(cx: &mut TestAppContext) {
+    let _guard = LOCALE_LOCK.lock().unwrap();
+    let _ = i18n::set_locale(&LocaleSettings {
+        language_tag: Some("en-XA".into()),
+        ..Default::default()
+    });
+    let items = vec![notice_item(
+        0,
+        TimelineNoticeI18nKey::MemberInvited,
+        Some("Bob"),
+        None,
+        None,
+    )];
+    let (vcx, _dir) = open(cx, items);
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let shown = painted_texts(vcx);
+    assert_eq!(shown.len(), 2, "{shown:#?}");
+    assert_eq!(shown[0], "Alice");
+    assert!(!shown[1].contains("Alice"), "{shown:#?}");
     let _ = i18n::set_locale(&LocaleSettings::default());
 }

@@ -157,7 +157,7 @@ async fn sdk_wire_state_inventory_has_deliberate_projection() {
         let content = TimelineItemContent::from_event(&room, TimelineEvent::from_plaintext(raw))
             .await
             .expect(ty);
-        let projection = message_projection_from_timeline_content(&content, None);
+        let projection = message_projection_from_timeline_content(&content);
         assert_eq!(
             projection.notice_i18n.as_ref().map(|n| n.key),
             expected,
@@ -260,7 +260,7 @@ fn malformed_calls_and_decryption_have_distinct_localized_notices() {
         ),
     ] {
         assert_eq!(
-            message_projection_from_timeline_content(&content, None)
+            message_projection_from_timeline_content(&content)
                 .notice_i18n
                 .unwrap()
                 .key,
@@ -268,10 +268,9 @@ fn malformed_calls_and_decryption_have_distinct_localized_notices() {
         );
     }
     assert!(
-        message_projection_from_timeline_content(
-            &TimelineItemContent::MsgLike(MsgLikeContent::redacted()),
-            None,
-        )
+        message_projection_from_timeline_content(&TimelineItemContent::MsgLike(
+            MsgLikeContent::redacted()
+        ))
         .body
         .is_none()
     );
@@ -330,7 +329,7 @@ async fn sdk_message_filter_and_partial_content_policy_are_preserved() {
         let content = TimelineItemContent::from_event(&room, TimelineEvent::from_plaintext(raw))
             .await
             .unwrap();
-        let projection = message_projection_from_timeline_content(&content, None);
+        let projection = message_projection_from_timeline_content(&content);
         let display = projection.body.as_deref().or_else(|| {
             projection
                 .media
@@ -363,8 +362,7 @@ async fn sdk_message_filter_and_partial_content_policy_are_preserved() {
     let other = MsgLikeContent::redacted().with_kind(MsgLikeKind::Other(
         OtherMessageLike::from_event_type("org.example.unknown".into()),
     ));
-    let projection =
-        message_projection_from_timeline_content(&TimelineItemContent::MsgLike(other), None);
+    let projection = message_projection_from_timeline_content(&TimelineItemContent::MsgLike(other));
     assert_eq!(
         projection.notice_i18n.unwrap().key,
         TimelineNoticeI18nKey::UnsupportedMessage
@@ -540,7 +538,7 @@ async fn poll_and_live_location_interim_notices_use_typed_sdk_content() {
         TimelineItemContent::from_event(&room, TimelineEvent::from_plaintext(poll_raw))
             .await
             .expect("org.matrix.msc3381.poll.start");
-    let poll_projection = message_projection_from_timeline_content(&poll_content, None);
+    let poll_projection = message_projection_from_timeline_content(&poll_content);
     assert!(poll_projection.notice_i18n.is_none());
     assert_eq!(poll_projection.body.as_deref(), Some("Synthetic question"));
     let poll_state = poll_content.as_poll().expect("typed SDK PollState");
@@ -586,7 +584,7 @@ async fn poll_and_live_location_interim_notices_use_typed_sdk_content() {
             .await
             .expect(ty);
         assert_eq!(
-            message_projection_from_timeline_content(&content, None)
+            message_projection_from_timeline_content(&content)
                 .notice_i18n
                 .unwrap()
                 .key,

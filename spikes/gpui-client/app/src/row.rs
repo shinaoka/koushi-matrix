@@ -385,23 +385,42 @@ fn notice_parts(item: &TimelineItem) -> Option<(String, String)> {
     let value = notice.value.clone().unwrap_or_default();
     let old_name = notice.old_name.clone().unwrap_or_default();
     let new_name = notice.new_name.clone().unwrap_or_default();
-    let sentence = crate::i18n::tf(
-        &id,
-        &[
-            ("sender", &sender),
-            ("value", &value),
-            ("oldName", &old_name),
-            ("newName", &new_name),
-        ],
-    )
-    .to_string();
-    if crate::i18n::starts_with_sender(&id) {
-        let rest = sentence
-            .strip_prefix(&sender)
-            .map(str::to_owned)
-            .unwrap_or(sentence);
-        Some((sender, rest))
+    let subject_is_value = notice.key.subject_is_value();
+    if subject_is_value || crate::i18n::starts_with_sender(&id) {
+        let subject = if subject_is_value {
+            value.clone()
+        } else {
+            sender.clone()
+        };
+        let sentence = crate::i18n::tf(
+            &id,
+            &[
+                (
+                    "sender",
+                    if subject_is_value {
+                        sender.as_str()
+                    } else {
+                        ""
+                    },
+                ),
+                ("value", if subject_is_value { "" } else { value.as_str() }),
+                ("oldName", &old_name),
+                ("newName", &new_name),
+            ],
+        )
+        .to_string();
+        Some((subject, sentence))
     } else {
+        let sentence = crate::i18n::tf(
+            &id,
+            &[
+                ("sender", &sender),
+                ("value", &value),
+                ("oldName", &old_name),
+                ("newName", &new_name),
+            ],
+        )
+        .to_string();
         Some((sender, format!(" {sentence}")))
     }
 }

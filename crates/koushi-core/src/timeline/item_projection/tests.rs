@@ -575,22 +575,18 @@ fn message_projection_carries_msgtype_and_plain_spoiler_spans() {
 #[test]
 fn membership_change_projection_is_a_supported_notice() {
     let projection =
-        membership_change_projection(None, "Alice", Some(MembershipChange::InvitationAccepted));
+        membership_change_projection("Alice", Some(MembershipChange::InvitationAccepted));
 
     assert_eq!(projection.message_kind, TimelineMessageKind::Notice);
-    assert_eq!(projection.body.as_deref(), Some("Alice joined the room"));
+    assert!(
+        projection.body.is_none(),
+        "membership wording comes from the catalog"
+    );
     assert_eq!(
         projection.notice_i18n.as_ref().map(|notice| notice.key),
         Some(TimelineNoticeI18nKey::MemberJoined)
     );
     assert!(!projection.body_is_user_content);
-    assert!(
-        !projection
-            .body
-            .as_deref()
-            .unwrap_or_default()
-            .contains("Unsupported event: m.room.member")
-    );
 }
 
 #[test]
@@ -610,12 +606,20 @@ fn every_membership_change_projects_a_localizable_sentence() {
             TimelineNoticeI18nKey::MemberKnockRetracted,
             None,
         ),
-        (Change::None, TimelineNoticeI18nKey::MemberUpdated, None),
-        (Change::Error, TimelineNoticeI18nKey::MemberChanged, None),
+        (
+            Change::None,
+            TimelineNoticeI18nKey::MemberUpdated,
+            Some("Bob"),
+        ),
+        (
+            Change::Error,
+            TimelineNoticeI18nKey::MemberChanged,
+            Some("Bob"),
+        ),
         (
             Change::NotImplemented,
             TimelineNoticeI18nKey::MemberChanged,
-            None,
+            Some("Bob"),
         ),
         (
             Change::Invited,
@@ -665,19 +669,11 @@ fn every_membership_change_projects_a_localizable_sentence() {
     ];
     for (change, key, target) in cases {
         let target_name = target.unwrap_or("Alice");
-        let projection = membership_change_projection(Some("Alice"), target_name, Some(change));
+        let projection = membership_change_projection(target_name, Some(change));
         let notice = projection.notice_i18n.expect("membership notice has a key");
         assert_eq!(notice.key, key, "{change:?}");
         assert_eq!(notice.value.as_deref(), target, "{change:?}");
-        let body = projection
-            .body
-            .expect("membership notice has fallback text");
-        assert!(body.starts_with("Alice"), "{change:?}: {body}");
-        if let Some(target) = target {
-            assert!(body.contains(target), "{change:?}: {body}");
-            assert!(body.find(target).unwrap() > body.find("Alice").unwrap());
-        }
-        assert!(!body.contains("was invited"), "{change:?}: {body}");
+        assert!(projection.body.is_none(), "{change:?}");
     }
 }
 
@@ -2288,7 +2284,7 @@ fn malformed_encryption_is_not_a_success_notice() {
         state_key: String::new(),
         error: std::sync::Arc::new(serde_json::from_str::<serde_json::Value>("{").unwrap_err()),
     };
-    let projection = super::message_projection_from_timeline_content(&content, None);
+    let projection = super::message_projection_from_timeline_content(&content);
     assert_ne!(projection.body.as_deref(), Some("enabled room encryption"));
     assert!(projection.notice_i18n.is_some());
 }
