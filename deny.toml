@@ -26,6 +26,17 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    # RUSTSEC-2026-0724: zbus stops reading a D-Bus connection when a message
+    # header carries an unknown field code (a denial of service; fixed in
+    # zbus >= 6.9.0). The product workspace still needs zbus 5 through
+    # tauri-plugin-opener 2.5.4, tauri-plugin-single-instance 2.4.2,
+    # tauri-plugin-notification 2.3.3, tray-icon 0.27.0 -> ksni 0.3.x, and
+    # koushi-desktop's direct zbus = "5" for its StatusNotifierItem tray.
+    # The latest 2.x Tauri plugins still require zbus 5, and tray-icon 0.29.0
+    # still uses ksni 0.3.x (zbus 5). ksni 0.4.0 and notify-rust 4.19.1 use
+    # zbus 6, but bumping them alone leaves the other zbus 5 users in place.
+    # Revisit by 2027-01-10, when the Tauri/tray stack can move to zbus 6.
+    "RUSTSEC-2026-0724",
     # RUSTSEC-2026-0543: chrono is unmaintained, and every version is affected.
     # This is a maintenance-ended notice, not a vulnerability: it reports no
     # patched version and no exploit, so there is no "upgrade" to take.
