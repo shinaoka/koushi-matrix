@@ -1253,14 +1253,14 @@ impl AppActor {
             .await;
     }
 
-    pub(super) async fn load_navigation_for_current_session(&mut self) {
+    pub(super) async fn load_navigation_for_current_session(&mut self) -> bool {
         let Some(key_id) = navigation_session_key(&self.state) else {
             self.navigation_loaded_for = None;
             self.navigation_persistence_status = NavigationPersistenceStatus::Unloaded;
-            return;
+            return false;
         };
         if self.navigation_loaded_for.as_ref() == Some(&key_id) {
-            return;
+            return false;
         }
 
         let store = self.composer_draft_store_actor.clone();
@@ -1304,6 +1304,7 @@ impl AppActor {
             self.admit_navigation_enrichment(None);
         }
         self.handle_ui_event_effects(&effects).await;
+        true
     }
 
     /// Queue a navigation write behind the debounce window. Any pending write for

@@ -421,7 +421,9 @@ impl ThreadRootProjectionState {
             activity_timestamp_ms,
         };
         let changed = self.entries.get(&(room_id.clone(), root_event_id.clone())) != Some(&next);
-        self.entries.insert((room_id, root_event_id), next);
+        if changed {
+            self.entries.insert((room_id, root_event_id), next);
+        }
         changed
     }
 
@@ -439,7 +441,9 @@ impl ThreadRootProjectionState {
             failure_kind,
         };
         let changed = self.entries.get(&(room_id.clone(), root_event_id.clone())) != Some(&next);
-        self.entries.insert((room_id, root_event_id), next);
+        if changed {
+            self.entries.insert((room_id, root_event_id), next);
+        }
         changed
     }
 

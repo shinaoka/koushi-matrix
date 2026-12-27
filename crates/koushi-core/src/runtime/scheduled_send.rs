@@ -25,13 +25,13 @@ pub(super) fn scheduled_send_id() -> String {
 }
 
 impl super::AppActor {
-    pub(super) async fn load_scheduled_sends_for_current_session(&mut self) {
+    pub(super) async fn load_scheduled_sends_for_current_session(&mut self) -> bool {
         let Some(key_id) = scheduled_send_session_key(&self.state) else {
             self.scheduled_sends_loaded_for = None;
-            return;
+            return false;
         };
         if self.scheduled_sends_loaded_for.as_ref() == Some(&key_id) {
-            return;
+            return false;
         }
 
         let store = self.composer_draft_store_actor.clone();
@@ -47,6 +47,7 @@ impl super::AppActor {
         );
         self.scheduled_sends_loaded_for = Some(key_id);
         self.handle_ui_event_effects(&effects).await;
+        true
     }
 
     pub(super) async fn persist_scheduled_sends(

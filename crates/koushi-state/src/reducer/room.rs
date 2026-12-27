@@ -978,14 +978,15 @@ pub(crate) fn handle_room_tags_updated(
         return Vec::new();
     }
 
+    let Some(current) = state.rooms.iter().find(|room| room.room_id == room_id) else {
+        return Vec::new();
+    };
+    if current.tags == tags {
+        return Vec::new();
+    }
     let Some(room) = state.room_mut(&room_id) else {
         return Vec::new();
     };
-
-    if room.tags == tags {
-        return Vec::new();
-    }
-
     room.tags = tags;
     vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
 }
@@ -1000,16 +1001,17 @@ pub(crate) fn handle_room_tag_set(
         return Vec::new();
     }
 
+    let Some(current) = state.rooms.iter().find(|room| room.room_id == room_id) else {
+        return Vec::new();
+    };
+    let mut tags = current.tags.clone();
+    tags.set(tag, info);
+    if current.tags == tags {
+        return Vec::new();
+    }
     let Some(room) = state.room_mut(&room_id) else {
         return Vec::new();
     };
-
-    let mut tags = room.tags.clone();
-    tags.set(tag, info);
-    if room.tags == tags {
-        return Vec::new();
-    }
-
     room.tags = tags;
     vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
 }
@@ -1023,16 +1025,17 @@ pub(crate) fn handle_room_tag_removed(
         return Vec::new();
     }
 
+    let Some(current) = state.rooms.iter().find(|room| room.room_id == room_id) else {
+        return Vec::new();
+    };
+    let mut tags = current.tags.clone();
+    tags.remove(tag);
+    if current.tags == tags {
+        return Vec::new();
+    }
     let Some(room) = state.room_mut(&room_id) else {
         return Vec::new();
     };
-
-    let mut tags = room.tags.clone();
-    tags.remove(tag);
-    if room.tags == tags {
-        return Vec::new();
-    }
-
     room.tags = tags;
     vec![AppEffect::EmitUiEvent(UiEvent::RoomListChanged)]
 }
@@ -1337,7 +1340,7 @@ pub(crate) fn settle_room_list_read_boundary(
         return false;
     }
 
-    let Some(room) = state.room_mut(room_id) else {
+    let Some(room) = state.rooms.iter().find(|room| room.room_id == room_id) else {
         return false;
     };
     let list_shows_boundary = room
@@ -1355,14 +1358,12 @@ pub(crate) fn settle_room_list_read_boundary(
         return false;
     }
     let cleared = room.unread_count > 0 || room.notification_count > 0 || room.highlight_count > 0;
-    room.unread_count = 0;
     // Room-level counters can include thread replies this device has not observed
     // yet, and a thread highlight cannot be restored once dropped; keep them for
     // the echo, which knows the thread's own read state.
-    if room.thread_unread_count == 0 {
-        room.notification_count = 0;
-        room.highlight_count = 0;
-    }
+    let clear_thread_counters = room.thread_unread_count == 0;
+    let needs_update = room.unread_count > 0
+        || (clear_thread_counters && (room.notification_count > 0 || room.highlight_count > 0));
     // Record the covered activity even when there was nothing left to clear: the
     // echo may have settled these counts already, and a later snapshot that still
     // shows this activity is stale either way.
@@ -1370,6 +1371,13 @@ pub(crate) fn settle_room_list_read_boundary(
     state
         .locally_read_activity
         .insert(room_id.to_owned(), activity);
+    if needs_update && let Some(room) = state.room_mut(room_id) {
+        room.unread_count = 0;
+        if clear_thread_counters {
+            room.notification_count = 0;
+            room.highlight_count = 0;
+        }
+    }
     if !cleared {
         return false;
     }

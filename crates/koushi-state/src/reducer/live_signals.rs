@@ -177,6 +177,14 @@ pub(crate) fn handle_fully_read_marker_updated(
         return Vec::new();
     }
 
+    let current = state
+        .live_signals
+        .rooms
+        .get(&room_id)
+        .and_then(|room| room.fully_read_event_id.as_ref());
+    if current == event_id.as_ref() {
+        return Vec::new();
+    }
     state
         .live_signals
         .rooms
@@ -204,10 +212,18 @@ pub(crate) fn handle_confirmed_read_boundary_settled(
     // The marker path owns this field; a settlement only fills it in when nothing
     // has published one yet, so a stale settlement cannot move the read divider
     // back. The stale-snapshot suppression only needs it to be present.
-    let signals = state.live_signals.rooms.get_or_insert_default(&room_id);
     let mut effects = Vec::new();
-    if signals.fully_read_event_id.is_none() {
-        signals.fully_read_event_id = Some(event_id.clone());
+    let has_marker = state
+        .live_signals
+        .rooms
+        .get(&room_id)
+        .is_some_and(|signals| signals.fully_read_event_id.is_some());
+    if !has_marker {
+        state
+            .live_signals
+            .rooms
+            .get_or_insert_default(&room_id)
+            .fully_read_event_id = Some(event_id.clone());
         effects.push(AppEffect::EmitUiEvent(UiEvent::LiveSignalsChanged));
     }
     // A room the projection does not hold yet has no counts to settle; the next
@@ -248,6 +264,13 @@ pub(crate) fn handle_typing_users_updated(
         typing_user_ids: user_ids,
     }
     .into_room_signals_with_profiles(&state.profile, &room_id, own_user_id.as_deref());
+    let unchanged = state.live_signals.rooms.get(&room_id).is_some_and(|room| {
+        room.typing_user_ids == normalized.typing_user_ids
+            && room.typing_users == normalized.typing_users
+    });
+    if unchanged {
+        return Vec::new();
+    }
     let room = state.live_signals.rooms.get_or_insert_default(&room_id);
     room.typing_user_ids = normalized.typing_user_ids;
     room.typing_users = normalized.typing_users;

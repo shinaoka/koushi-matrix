@@ -201,12 +201,9 @@ fn intent_outcome_token(outcome: &IntentOutcome) -> &'static str {
 }
 
 /// Diagnostic-only, private-data-free record of slow AppActor loop iterations.
-/// A loop iteration that takes hundreds of ms (e.g. a full `self.state.clone()`
-/// of a 100+ room account) starves the
-/// command arm, which is why `select_room` can time out under large-account
-/// sync. Logs the arm, items handled, explicit pre-state clone time, and total
-/// time. Command turns do not clone state for measurement; their zero clone
-/// field does not exclude publication copies from the total duration.
+/// A loop iteration that takes hundreds of ms (e.g. a large state publication)
+/// starves the command arm, which is why `select_room` can time out under
+/// large-account sync. Logs the arm, items handled, and total time.
 fn app_loop_trace(arm: &'static str, count: u32, total: std::time::Duration) {
     let total_ms = total.as_millis();
     if total_ms < 100 {
@@ -2588,16 +2585,19 @@ impl AppActor {
         // Apply every captured persistence effect before loading the
         // final session's views. In particular, an old-account draft
         // save must not be overtaken by the new-account load.
-        self.load_account_settings_for_current_session().await;
-        self.load_room_preferences_for_current_session().await;
-        self.load_room_activity_for_current_session().await;
+        let mut loaded_state_changed = false;
+        loaded_state_changed |= self.load_account_settings_for_current_session().await;
+        loaded_state_changed |= self.load_room_preferences_for_current_session().await;
+        loaded_state_changed |= self.load_room_activity_for_current_session().await;
         // A queued old-account navigation write must not be
         // overtaken by the new account's load (#971).
         self.flush_pending_navigation().await;
-        self.load_navigation_for_current_session().await;
-        self.load_composer_drafts_for_current_session().await;
-        self.load_scheduled_sends_for_current_session().await;
-        self.publish_state_change();
+        loaded_state_changed |= self.load_navigation_for_current_session().await;
+        loaded_state_changed |= self.load_composer_drafts_for_current_session().await;
+        loaded_state_changed |= self.load_scheduled_sends_for_current_session().await;
+        if loaded_state_changed {
+            self.publish_state_change();
+        }
         // #1061: live room-list and resolution updates can leave
         // open Activity with unattempted room-unread candidates.
         if self
@@ -2647,13 +2647,13 @@ impl AppActor {
         completions
     }
 
-    async fn load_room_preferences_for_current_session(&mut self) {
+    async fn load_room_preferences_for_current_session(&mut self) -> bool {
         let Some(key_id) = room_preferences_session_key(&self.state) else {
             self.room_preferences_loaded_for = None;
-            return;
+            return false;
         };
         if self.room_preferences_loaded_for.as_ref() == Some(&key_id) {
-            return;
+            return false;
         }
 
         let store = self.composer_draft_store_actor.clone();
@@ -2671,9 +2671,10 @@ impl AppActor {
         );
         self.room_preferences_loaded_for = Some(key_id);
         self.handle_ui_event_effects(&effects).await;
+        true
     }
 
-    async fn load_account_settings_for_current_session(&mut self) {
+    async fn load_account_settings_for_current_session(&mut self) -> bool {
         let Some(key_id) = account_settings_session_key(&self.state) else {
             if self.account_settings_loaded_for.take().is_some() {
                 let effects = self
@@ -2682,11 +2683,12 @@ impl AppActor {
                     })
                     .await;
                 self.handle_ui_event_effects(&effects).await;
+                return true;
             }
-            return;
+            return false;
         };
         if self.account_settings_loaded_for.as_ref() == Some(&key_id) {
-            return;
+            return false;
         }
         self.account_settings_loaded_for = None;
         self.notification_delivery_sends.clear();
@@ -2730,6 +2732,7 @@ impl AppActor {
             .reduce_app_action(AppAction::AccountSettingsLoaded { values })
             .await;
         self.handle_ui_event_effects(&effects).await;
+        true
     }
 
     async fn persist_room_preferences(&mut self, preferences: &koushi_state::RoomPreferencesState) {

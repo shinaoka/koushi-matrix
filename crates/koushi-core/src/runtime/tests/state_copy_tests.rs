@@ -505,7 +505,10 @@ async fn profile_and_avatar_updates_do_not_materialize_live_signal_rooms() {
     .await;
     assert_eq!(deltas.len(), 1);
     assert!(deltas[0].changed.live_signals_rooms.is_none());
-    assert_eq!(actor.state.live_signals.rooms, before_profile.live_signals.rooms);
+    assert_eq!(
+        actor.state.live_signals.rooms,
+        before_profile.live_signals.rooms
+    );
     assert_eq!(
         deep_clones(),
         0,

@@ -211,7 +211,13 @@ impl<T: Clone> SharedVec<T> {
     }
 
     pub fn to_vec(&self) -> Vec<T> {
-        self.iter().cloned().collect()
+        self.iter()
+            .map(|value| {
+                #[cfg(any(test, feature = "test-hooks"))]
+                record_deep_clone();
+                value.clone()
+            })
+            .collect()
     }
 
     pub fn push(&mut self, value: T) {
@@ -662,9 +668,7 @@ impl<K: Ord, V: PartialEq> PartialEq for SharedMap<K, V> {
             let mut keys = BTreeSet::new();
             keys.extend(self.edits.keys());
             keys.extend(other.edits.keys());
-            return keys
-                .into_iter()
-                .all(|key| self.get(key) == other.get(key));
+            return keys.into_iter().all(|key| self.get(key) == other.get(key));
         }
         self.len() == other.len()
             && self.iter().zip(other.iter()).all(
@@ -894,14 +898,8 @@ mod tests {
         left.insert("a", 10);
         right.insert("a", 20);
         assert_ne!(left, right);
-        assert_eq!(
-            left.changed_keys(&right),
-            Some(BTreeSet::from(["a"]))
-        );
-        assert_eq!(
-            right.changed_keys(&left),
-            Some(BTreeSet::from(["a"]))
-        );
+        assert_eq!(left.changed_keys(&right), Some(BTreeSet::from(["a"])));
+        assert_eq!(right.changed_keys(&left), Some(BTreeSet::from(["a"])));
 
         let mut touched = base.clone();
         *touched.get_mut("b").unwrap() = 2;
@@ -912,18 +910,12 @@ mod tests {
         let mut inserted_same = base.clone();
         assert_eq!(inserted_same.insert("c", 3), Some(3));
         assert_eq!(inserted_same, base);
-        assert_eq!(
-            inserted_same.changed_keys(&base),
-            Some(BTreeSet::new())
-        );
+        assert_eq!(inserted_same.changed_keys(&base), Some(BTreeSet::new()));
 
         let mut reverted = base.clone();
         reverted.insert("b", 99);
         assert_ne!(reverted, base);
-        assert_eq!(
-            reverted.changed_keys(&base),
-            Some(BTreeSet::from(["b"]))
-        );
+        assert_eq!(reverted.changed_keys(&base), Some(BTreeSet::from(["b"])));
         reverted.insert("b", 2);
         assert_eq!(reverted, base);
         assert_eq!(reverted.changed_keys(&base), Some(BTreeSet::new()));

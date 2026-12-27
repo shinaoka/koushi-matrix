@@ -181,7 +181,14 @@ pub fn build_state_delta(
             changed.spaces = Some(next.spaces.clone());
         }
     }
-    if let Some(changed_indices) = next.rooms.changed_indices(&previous.rooms) {
+    let changed_indices = next.rooms.changed_indices(&previous.rooms);
+    let same_room_ids = changed_indices.as_ref().is_some_and(|indices| {
+        indices.iter().all(|&index| {
+            next.rooms.get(index).map(|room| &room.room_id)
+                == previous.rooms.get(index).map(|room| &room.room_id)
+        })
+    });
+    if let Some(changed_indices) = changed_indices.filter(|_| same_room_ids) {
         if !changed_indices.is_empty() {
             let mut room_changes = BTreeMap::new();
             for index in changed_indices {

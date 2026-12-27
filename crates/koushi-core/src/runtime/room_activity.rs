@@ -11,13 +11,13 @@ use crate::executor;
 use koushi_state::{AppAction, RoomActivityState, reduce};
 
 impl AppActor {
-    pub(super) async fn load_room_activity_for_current_session(&mut self) {
+    pub(super) async fn load_room_activity_for_current_session(&mut self) -> bool {
         let Some(key_id) = room_preferences_session_key(&self.state) else {
             self.room_activity_loaded_for = None;
-            return;
+            return false;
         };
         if self.room_activity_loaded_for.as_ref() == Some(&key_id) {
-            return;
+            return false;
         }
 
         let store = self.composer_draft_store_actor.clone();
@@ -30,6 +30,7 @@ impl AppActor {
         let effects = reduce(&mut self.state, AppAction::RoomActivityLoaded { activity });
         self.room_activity_loaded_for = Some(key_id);
         self.handle_ui_event_effects(&effects).await;
+        true
     }
 
     pub(super) async fn persist_room_activity(
