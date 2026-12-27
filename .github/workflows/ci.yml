@@ -318,7 +318,7 @@ jobs:
             build-essential pkg-config libssl-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
-            libdbus-1-dev dbus-daemon
+            libdbus-1-dev dbus-daemon nsis
       - name: Submodule sync guard
         run: node scripts/check-sdk-submodule.mjs
       - name: SDK upstream and advisory checker tests
@@ -327,6 +327,21 @@ jobs:
         run: node --test scripts/native-release.test.mjs
       - name: Native Windows installer scheme and updater arguments
         run: node --test scripts/windows-installer.test.mjs
+      - name: Compile the native Windows installer script
+        run: |
+          work="$(mktemp -d)"
+          mkdir -p "$work/helpers"
+          printf 'placeholder' > "$work/koushi-desktop.exe"
+          printf 'placeholder' > "$work/helpers/koushi-mcp.exe"
+          printf 'placeholder' > "$work/helpers/koushi.exe"
+          makensis \
+            -DVERSION=0.43.0-beta.5 \
+            -DVERSION_NUMERIC=0.43.0.5 \
+            -DBINARY="$work/koushi-desktop.exe" \
+            -DHELPERS="$work/helpers" \
+            -DICON="$PWD/apps/desktop/src-tauri/icons/icon.ico" \
+            -DOUTFILE="$work/koushi-setup.exe" \
+            spikes/gpui-client/scripts/windows-installer.nsi
       - name: SDK SQLite history lookup budget
         working-directory: vendor/matrix-rust-sdk
         env:

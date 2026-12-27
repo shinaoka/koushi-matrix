@@ -14,6 +14,7 @@ Unicode true
 !include "FileFunc.nsh"
 !include "StrFunc.nsh"
 ${StrStr}
+${UnStrStr}
 
 !ifndef VERSION
   !error "VERSION is required"
@@ -41,7 +42,6 @@ Name "${PRODUCT_NAME}"
 OutFile "${OUTFILE}"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Koushi"
-InstallDirRegKey HKCU "Software\Koushi\Koushi" "InstallDir"
 BrandingText "Koushi"
 ShowInstDetails show
 ShowUninstDetails show
@@ -71,12 +71,37 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "Copyright 2026 Koushi co
 Var RestartApp
 Var AppArgs
 Var IsUpdate
+Var IsSilent
 Var SwitchLine
+Var KoushiStopFailed
+
+; Finds the folder of an existing installation from the uninstall entry, as
+; Tauri's installer does. Tauri writes the uninstall key, not our old
+; `Software\Koushi\Koushi\InstallDir` value.
+Function ReadExistingInstallDir
+  StrCpy $R0 ""
+  ReadRegStr $R0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  StrCmp $R0 "" read_uninstall_string done
+  read_uninstall_string:
+    ReadRegStr $R1 HKCU "${UNINSTALL_KEY}" "UninstallString"
+    StrCmp $R1 "" done
+    ; The value is a quoted path to uninstall.exe.
+    StrCpy $R2 $R1 1
+    StrCmp $R2 '"' 0 unquoted
+      StrCpy $R1 $R1 "" 1
+      StrCpy $R2 $R1 1 -1
+      StrCmp $R2 '"' 0 unquoted
+        StrCpy $R1 $R1 -1
+    unquoted:
+    ${GetParent} $R1 $R0
+  done:
+FunctionEnd
 
 Function .onInit
   StrCpy $RestartApp "0"
   StrCpy $AppArgs ""
   StrCpy $IsUpdate "0"
+  StrCpy $IsSilent "0"
 
   ; Strip the installer's own path, then pad so that the switches below match
   ; whole whitespace-delimited tokens only.
@@ -121,16 +146,35 @@ Function .onInit
   ; An update never asks questions. The Tauri updater's default mode is
   ; passive (/P); both /S and /P install without wizard pages here.
   StrCmp $IsUpdate "1" 0 check_silent
+    StrCpy $IsSilent "1"
     SetSilent silent
   check_silent:
   ${StrStr} $R0 $SwitchLine " /S "
   StrCmp $R0 "" check_passive
+    StrCpy $IsSilent "1"
     SetSilent silent
   check_passive:
   ${StrStr} $R0 $SwitchLine " /P "
-  StrCmp $R0 "" done_init
+  StrCmp $R0 "" dir
+    StrCpy $IsSilent "1"
     SetSilent silent
-  done_init:
+  dir:
+
+  ; NSIS reads /D= from anywhere on the command line, even from /ARGS. For
+  ; /UPDATE, and when an existing installation is known, take the folder from
+  ; its uninstall entry instead of the command line.
+  Call ReadExistingInstallDir
+  StrCmp $IsUpdate "1" 0 check_existing_dir
+    StrCmp $R0 "" 0 set_existing_dir
+      StrCpy $INSTDIR "$LOCALAPPDATA\Koushi"
+      Goto dir_done
+    set_existing_dir:
+      StrCpy $INSTDIR $R0
+      Goto dir_done
+  check_existing_dir:
+    StrCmp $R0 "" dir_done
+      StrCpy $INSTDIR $R0
+  dir_done:
 FunctionEnd
 
 Function RegisterSchemes
@@ -150,14 +194,130 @@ Function un.RemoveSchemes
   DeleteRegKey HKCU "Software\Classes\${SCHEME_DESKTOP}"
 FunctionEnd
 
+; Whether one image is running: $R0 is the image name, $R1 becomes "1" or "0".
+!macro DefineKoushiProcessFunctions prefix
+Function ${prefix}ProcessRunning
+  StrCpy $R1 "0"
+  nsExec::ExecToStack '$SYSDIR\tasklist.exe /FI "IMAGENAME eq $R0" /FO CSV /NH'
+  Pop $R2
+  Pop $R3
+!if "${prefix}" == ""
+  ${StrStr} $R2 $R3 '"$R0"'
+!else
+  ${UnStrStr} $R2 $R3 '"$R0"'
+!endif
+  StrCmp $R2 "" process_not_running
+    StrCpy $R1 "1"
+  process_not_running:
+FunctionEnd
+
+; Whether any of the installed programs is running, in $R1.
+Function ${prefix}AnyKoushiRunning
+  StrCpy $R1 "0"
+  StrCpy $R0 "koushi-desktop.exe"
+  Call ${prefix}ProcessRunning
+  StrCmp $R1 "1" any_running
+  StrCpy $R0 "koushi-mcp.exe"
+  Call ${prefix}ProcessRunning
+  StrCmp $R1 "1" any_running
+  StrCpy $R0 "koushi.exe"
+  Call ${prefix}ProcessRunning
+  any_running:
+FunctionEnd
+
+; Asks the running programs to close cleanly before anything is replaced.
+Function ${prefix}AskKoushiToQuit
+  ; A current native client answers --quit and closes its stores.
+  IfFileExists "$INSTDIR\koushi-desktop.exe" 0 ask_close
+    ExecWait '"$INSTDIR\koushi-desktop.exe" --quit'
+  ask_close:
+  ; Older clients get the ordinary close request (WM_CLOSE), never /F yet.
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /IM koushi-desktop.exe'
+  Pop $R0
+  Pop $R1
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /IM koushi-mcp.exe'
+  Pop $R0
+  Pop $R1
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /IM koushi.exe'
+  Pop $R0
+  Pop $R1
+FunctionEnd
+
+; Stops Koushi before the first File or Delete. Ends it only as a last resort:
+; the stores are encrypted and should close themselves.
+Function ${prefix}StopRunningKoushi
+  StrCpy $KoushiStopFailed "0"
+  Call ${prefix}AnyKoushiRunning
+  StrCmp $R1 "0" stopped
+
+  Call ${prefix}AskKoushiToQuit
+
+  ; Wait up to about 10 seconds for a clean exit.
+  StrCpy $R4 "0"
+  wait_clean:
+    Call ${prefix}AnyKoushiRunning
+    StrCmp $R1 "0" stopped
+    IntOp $R4 $R4 + 1
+    StrCmp $R4 20 force
+    Sleep 500
+    Goto wait_clean
+
+  force:
+  ; Last resort: terminate the processes that did not close.
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /F /T /IM koushi-desktop.exe'
+  Pop $R0
+  Pop $R1
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /F /T /IM koushi-mcp.exe'
+  Pop $R0
+  Pop $R1
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /F /T /IM koushi.exe'
+  Pop $R0
+  Pop $R1
+  StrCpy $R4 "0"
+  wait_forced:
+    Call ${prefix}AnyKoushiRunning
+    StrCmp $R1 "0" stopped
+    IntOp $R4 $R4 + 1
+    StrCmp $R4 10 force_failed
+    Sleep 500
+    Goto wait_forced
+
+  force_failed:
+    StrCpy $KoushiStopFailed "1"
+  stopped:
+FunctionEnd
+!macroend
+
+!insertmacro DefineKoushiProcessFunctions ""
+!insertmacro DefineKoushiProcessFunctions "un."
+
 Section "Koushi" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
   SetOverwrite on
-  File /oname=koushi-desktop.exe "${BINARY}"
-  File /oname=koushi-mcp.exe "${HELPERS}\koushi-mcp.exe"
-  File /oname=koushi.exe "${HELPERS}\koushi.exe"
 
+  Call StopRunningKoushi
+  StrCmp $KoushiStopFailed "1" 0 processes_stopped
+    SetErrorLevel 1
+    Abort
+  processes_stopped:
+
+  ClearErrors
+  File /oname=koushi-desktop.exe "${BINARY}"
+  IfErrors install_failed
+  ClearErrors
+  File /oname=koushi-mcp.exe "${HELPERS}\koushi-mcp.exe"
+  IfErrors install_failed
+  ClearErrors
+  File /oname=koushi.exe "${HELPERS}\koushi.exe"
+  IfErrors install_failed
+  Goto installed
+
+  install_failed:
+    SetErrorLevel 1
+    Abort
+
+  installed:
   WriteRegStr HKCU "Software\Koushi\Koushi" "InstallDir" "$INSTDIR"
   Call RegisterSchemes
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -178,17 +338,26 @@ Section "Koushi" SecMain
 SectionEnd
 
 Function .onInstSuccess
-  ; Tauri's updater passes /R with /ARGS. Interactive first installs use the
-  ; finish page's Run checkbox instead.
+  ; Tauri's updater passes /R with /ARGS in silent mode. Interactive installs
+  ; use the finish page's Run checkbox instead, so /R does not launch twice.
+  StrCmp $IsSilent "1" 0 done
   StrCmp $RestartApp "1" 0 done
     Exec '"$INSTDIR\koushi-desktop.exe" $AppArgs'
   done:
 FunctionEnd
 
 Section "Uninstall"
+  Call un.StopRunningKoushi
+  StrCmp $KoushiStopFailed "1" 0 processes_stopped
+    SetErrorLevel 1
+    Abort
+  processes_stopped:
+
+  ClearErrors
   Delete "$INSTDIR\koushi-desktop.exe"
   Delete "$INSTDIR\koushi-mcp.exe"
   Delete "$INSTDIR\koushi.exe"
+  IfErrors uninstall_failed
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Koushi.lnk"
@@ -197,4 +366,11 @@ Section "Uninstall"
   Call un.RemoveSchemes
   DeleteRegKey HKCU "Software\Koushi\Koushi"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  Goto uninstalled
+
+  uninstall_failed:
+    SetErrorLevel 1
+    Abort
+
+  uninstalled:
 SectionEnd

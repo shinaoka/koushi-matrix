@@ -24,9 +24,9 @@ use koushi_gpui_client::{
 mod oauth_fixture;
 
 const USAGE: &str = if LOCAL_QA {
-    "usage: koushi-gpui-client [--data-dir DIR] [--login FILE]"
+    "usage: koushi-gpui-client [--data-dir DIR] [--login FILE] [--quit]"
 } else {
-    "usage: koushi-gpui-client [--data-dir DIR]"
+    "usage: koushi-gpui-client [--data-dir DIR] [--quit]"
 };
 
 /// Built for checks against a disposable server on this computer. Only then
@@ -45,12 +45,27 @@ struct Arguments {
     data_dir: Option<PathBuf>,
     login: Option<PathBuf>,
     returns: Vec<String>,
+    quit: bool,
 }
 
 fn parse_args(
     args: impl IntoIterator<Item = String>,
     official: bool,
 ) -> Result<Arguments, &'static str> {
+    let args: Vec<String> = args.into_iter().collect();
+    // A browser return is the whole request. Options next to it are ignored,
+    // so that a protocol launch cannot change the data folder or login file.
+    let returns: Vec<String> = args
+        .iter()
+        .filter(|arg| koushi_gpui_bridge::sign_in::is_browser_return(arg))
+        .cloned()
+        .collect();
+    if !returns.is_empty() {
+        return Ok(Arguments {
+            returns,
+            ..Default::default()
+        });
+    }
     let mut args = args.into_iter();
     let mut parsed = Arguments::default();
     while let Some(arg) = args.next() {
@@ -63,8 +78,7 @@ fn parse_args(
                 Some(file) => parsed.login = Some(PathBuf::from(file)),
                 None => return Err(USAGE),
             },
-            // What the browser returned to, on Windows and Linux.
-            _ if koushi_gpui_bridge::sign_in::is_browser_return(&arg) => parsed.returns.push(arg),
+            "--quit" => parsed.quit = true,
             // What the Tauri client was started with is passed on by its updater.
             _ if official => {}
             _ => return Err(USAGE),
@@ -92,7 +106,15 @@ fn main() {
         data_dir,
         login,
         returns,
+        quit,
     } = parse_args(std::env::args().skip(1), OFFICIAL).unwrap_or_else(|message| fail(message));
+    if quit {
+        // The installer asks the running client to close its stores and end.
+        let Some(folder) = data_dir::folder(data_dir) else {
+            fail("no folder for application data; pass --data-dir DIR")
+        };
+        std::process::exit(if instance::quit(&folder) { 0 } else { 1 });
+    }
     // Held until the process ends.
     let data = data_dir::claim(data_dir.clone()).unwrap_or_else(|refusal| {
         // The window of the running one may have been put away, or it may wait
@@ -117,7 +139,8 @@ fn main() {
         }
     }
     // Without it a second start only says that the app is running.
-    let _ = instance::listen(&data.path, asks.0.clone());
+    let _instance = instance::listen(&data.path, asks.0.clone())
+        .unwrap_or_else(|_| fail("could not listen for another start"));
     // The browser started this process; handle the answer once the app runs.
     queue_returns(&asks.0, returns);
     let login: Option<Login> = login.map(|path| {
@@ -282,6 +305,42 @@ mod tests {
             .is_some_and(|info| info.user_id == OAUTH_USER_ID)
     }
 
+    #[test]
+    fn a_browser_return_ignores_other_options_and_quit_is_its_own_mode() {
+        let answer = format!("{REDIRECT_URI}?code=synthetic&state=synthetic");
+        let parsed = parse_args(
+            [
+                "--data-dir".to_owned(),
+                "/tmp/other".to_owned(),
+                "--login".to_owned(),
+                "/tmp/login".to_owned(),
+                answer.clone(),
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(parsed.returns, vec![answer]);
+        assert_eq!(parsed.data_dir, None);
+        assert_eq!(parsed.login, None);
+        assert!(!parsed.quit);
+
+        let parsed = parse_args(["--quit".to_owned()], true).unwrap();
+        assert!(parsed.quit);
+        assert!(parsed.returns.is_empty());
+
+        let parsed = parse_args(
+            [
+                "--data-dir".to_owned(),
+                "/tmp/other".to_owned(),
+                "--quit".to_owned(),
+            ],
+            false,
+        )
+        .unwrap();
+        assert!(parsed.quit);
+        assert_eq!(parsed.data_dir, Some(std::path::PathBuf::from("/tmp/other")));
+    }
+
     #[gpui::test]
     fn a_new_process_takes_the_browsers_answer_from_its_arguments(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -333,7 +392,7 @@ mod tests {
         let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
 
         let (asks, asked) = mpsc::unbounded();
-        instance::listen(&folder, asks.clone()).unwrap();
+        let _instance = instance::listen(&folder, asks.clone()).unwrap();
         cx.update(|cx| resident::start(tabs.clone(), None, (asks, asked), cx));
         cx.run_until_parked();
 

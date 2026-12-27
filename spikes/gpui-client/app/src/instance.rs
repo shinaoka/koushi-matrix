@@ -7,7 +7,7 @@ use std::{
     hash::{BuildHasher as _, RandomState},
     io::{self, Read as _, Write as _},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -22,9 +22,22 @@ const WORD: usize = 32;
 /// More than a browser return needs, and never a reason to read on.
 const LONGEST: usize = 64 * 1024;
 const MOST: usize = 16;
+/// A request with this count asks the running process to quit.
+const QUIT: u32 = u32::MAX;
+
+/// Keeps the address file while the process runs and removes it on exit.
+pub struct Instance {
+    path: PathBuf,
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
 
 /// Listens until the process ends.
-pub fn listen(folder: &Path, asks: UnboundedSender<Ask>) -> io::Result<()> {
+pub fn listen(folder: &Path, asks: UnboundedSender<Ask>) -> io::Result<Instance> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let random = || RandomState::new().hash_one(std::process::id());
     let word = format!("{:016x}{:016x}", random(), random());
@@ -40,6 +53,7 @@ pub fn listen(folder: &Path, asks: UnboundedSender<Ask>) -> io::Result<()> {
         "{} {word}",
         listener.local_addr()?.port()
     )?;
+    let instance = Instance { path };
     std::thread::Builder::new()
         .name("koushi-second-start".into())
         .spawn(move || {
@@ -47,25 +61,37 @@ pub fn listen(folder: &Path, asks: UnboundedSender<Ask>) -> io::Result<()> {
                 if !knows(&mut caller, &word).unwrap_or(false) {
                     continue;
                 }
-                let Ok(returns) = receives(&mut caller) else {
+                // Prove that this listener knows the word before the caller
+                // sends an address, which may carry a sign-in code.
+                if caller.write_all(b"1").is_err() {
                     continue;
-                };
-                for url in returns {
-                    if !is_browser_return(&url) {
-                        continue;
-                    }
-                    if asks.unbounded_send(Ask::Return(Address(url))).is_err() {
-                        return;
-                    }
                 }
-                if asks.unbounded_send(Ask::Show).is_err() {
-                    return;
+                match receives(&mut caller) {
+                    Ok(Request::Quit) => {
+                        if asks.unbounded_send(Ask::Quit).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(Request::Returns(returns)) => {
+                        for url in returns {
+                            if !is_browser_return(&url) {
+                                continue;
+                            }
+                            if asks.unbounded_send(Ask::Return(Address(url))).is_err() {
+                                return;
+                            }
+                        }
+                        if asks.unbounded_send(Ask::Show).is_err() {
+                            return;
+                        }
+                    }
+                    Err(_) => continue,
                 }
-                // The answer promises that the window was asked for.
+                // The answer promises that the request was handled.
                 let _ = caller.write_all(b"1");
             }
         })?;
-    Ok(())
+    Ok(instance)
 }
 
 fn knows(caller: &mut TcpStream, word: &str) -> io::Result<bool> {
@@ -75,12 +101,21 @@ fn knows(caller: &mut TcpStream, word: &str) -> io::Result<bool> {
     Ok(said == word.as_bytes())
 }
 
+enum Request {
+    Quit,
+    Returns(Vec<String>),
+}
+
 /// Reads the addresses the browser returned to, which are never written to a
 /// file. A length prefix keeps the channel free of framing of its own.
-fn receives(caller: &mut TcpStream) -> io::Result<Vec<String>> {
+fn receives(caller: &mut TcpStream) -> io::Result<Request> {
     let mut count = [0; 4];
     caller.read_exact(&mut count)?;
-    let count = u32::from_be_bytes(count) as usize;
+    let count = u32::from_be_bytes(count);
+    if count == QUIT {
+        return Ok(Request::Quit);
+    }
+    let count = count as usize;
     if count > MOST {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -96,20 +131,42 @@ fn receives(caller: &mut TcpStream) -> io::Result<Vec<String>> {
         caller.read_exact(&mut bytes)?;
         returns.push(String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?);
     }
-    Ok(returns)
+    Ok(Request::Returns(returns))
+}
+
+/// Connects to the listener in `folder` and waits for it to prove that it
+/// knows the word before anything else is sent.
+fn connect(folder: &Path) -> io::Result<TcpStream> {
+    let text = fs::read_to_string(folder.join(FILE))?;
+    let (port, word) = text.split_once(' ').ok_or(io::ErrorKind::InvalidData)?;
+    let port: u16 = port.parse().map_err(|_| io::ErrorKind::InvalidData)?;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, PATIENCE)?;
+    stream.set_read_timeout(Some(PATIENCE))?;
+    stream.set_write_timeout(Some(PATIENCE))?;
+    stream.write_all(word.as_bytes())?;
+    let mut proof = [0; 1];
+    stream.read_exact(&mut proof)?;
+    if proof[0] != b'1' {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(stream)
+}
+
+fn acknowledge(mut stream: TcpStream) -> io::Result<()> {
+    let mut ack = [0; 1];
+    stream.read_exact(&mut ack)?;
+    if ack[0] != b'1' {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
 }
 
 /// Tells the process that uses `folder` to show its window and handle the
 /// browser returns, if any.
 pub fn call(folder: &Path, returns: &[String]) -> bool {
     let ask = || -> io::Result<()> {
-        let text = fs::read_to_string(folder.join(FILE))?;
-        let (port, word) = text.split_once(' ').ok_or(io::ErrorKind::InvalidData)?;
-        let port: u16 = port.parse().map_err(|_| io::ErrorKind::InvalidData)?;
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let mut stream = TcpStream::connect_timeout(&address, PATIENCE)?;
-        stream.set_read_timeout(Some(PATIENCE))?;
-        stream.write_all(word.as_bytes())?;
+        let mut stream = connect(folder)?;
         let count = u32::try_from(returns.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
         stream.write_all(&count.to_be_bytes())?;
         for url in returns {
@@ -117,7 +174,17 @@ pub fn call(folder: &Path, returns: &[String]) -> bool {
             stream.write_all(&length.to_be_bytes())?;
             stream.write_all(url.as_bytes())?;
         }
-        stream.read_exact(&mut [0; 1])
+        acknowledge(stream)
+    };
+    ask().is_ok()
+}
+
+/// Tells the process that uses `folder` to quit cleanly.
+pub fn quit(folder: &Path) -> bool {
+    let ask = || -> io::Result<()> {
+        let mut stream = connect(folder)?;
+        stream.write_all(&QUIT.to_be_bytes())?;
+        acknowledge(stream)
     };
     ask().is_ok()
 }
@@ -134,7 +201,7 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         assert!(!call(&folder, &[]));
         let (asks, mut asked) = futures::channel::mpsc::unbounded();
-        listen(&folder, asks).unwrap();
+        let listener = listen(&folder, asks).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -161,11 +228,58 @@ mod tests {
         assert!(!format!("{asked:?}").contains(&answer));
         assert!(asked.try_recv().is_err());
 
+        // The listener can also be asked to quit cleanly.
+        assert!(quit(&folder));
+        assert_eq!(asked.try_recv().ok(), Some(Ask::Quit));
+        assert!(asked.try_recv().is_err());
+
         let text = fs::read_to_string(folder.join(FILE)).unwrap();
         let (port, _) = text.split_once(' ').unwrap();
         fs::write(folder.join(FILE), format!("{port} {}", "0".repeat(WORD))).unwrap();
         assert!(!call(&folder, &[answer]));
         assert!(asked.try_recv().is_err());
+
+        drop(listener);
+        assert!(!folder.join(FILE).exists());
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_caller_sends_the_address_only_after_the_listener_proves_itself() {
+        use std::net::TcpListener as StdTcpListener;
+
+        let folder = std::env::temp_dir().join(format!(
+            "koushi-instance-proof-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&folder).unwrap();
+        let listener = StdTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let word = "a".repeat(WORD);
+        fs::write(folder.join(FILE), format!("{port} {word}")).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut said = [0; WORD];
+            stream.read_exact(&mut said).unwrap();
+            // Nothing follows the word until this listener answers it.
+            stream
+                .set_read_timeout(Some(Duration::from_millis(200)))
+                .unwrap();
+            let mut extra = [0; 1];
+            let result = stream.read(&mut extra);
+            assert!(matches!(
+                result,
+                Err(error) if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                )
+            ));
+        });
+        assert!(!call(
+            &folder,
+            &[format!("{}?code=secret&state=secret", koushi_gpui_bridge::sign_in::REDIRECT_URI)]
+        ));
+        server.join().unwrap();
         let _ = fs::remove_dir_all(&folder);
     }
 }

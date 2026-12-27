@@ -118,6 +118,64 @@ test("the native Windows installer matches switches as whole tokens after the ex
   });
 });
 
+
+test("the native Windows installer reads an existing folder from the uninstall entry", () => {
+  assert.doesNotMatch(template, /InstallDirRegKey/);
+  assert.match(template, /ReadRegStr \$R0 HKCU "\$\{UNINSTALL_KEY\}" "InstallLocation"/);
+  assert.match(template, /ReadRegStr \$R1 HKCU "\$\{UNINSTALL_KEY\}" "UninstallString"/);
+  assert.match(template, /\$\{GetParent\} \$R1 \$R0/);
+  // /UPDATE overrides /D=, which NSIS reads even after /ARGS.
+  assert.match(
+    template,
+    /StrCmp \$IsUpdate "1" 0 check_existing_dir[\s\S]*?StrCpy \$INSTDIR \$R0/
+  );
+});
+
+test("the native Windows installer stops Koushi cleanly before replacing or deleting files", () => {
+  const firstFile = template.indexOf("File /oname=koushi-desktop.exe");
+  const stopCall = template.indexOf("Call StopRunningKoushi");
+  assert.ok(stopCall !== -1 && stopCall < firstFile, "stop before first File");
+  for (const image of ["koushi-desktop.exe", "koushi-mcp.exe", "koushi.exe"]) {
+    assert.ok(template.includes(`"${image}"`), `missing process check for ${image}`);
+  }
+  assert.match(template, /"\$INSTDIR\\koushi-desktop\.exe" --quit/);
+  const graceful = template.indexOf("taskkill.exe /IM koushi-desktop.exe");
+  const forced = template.indexOf("taskkill.exe /F /T /IM koushi-desktop.exe");
+  assert.ok(graceful !== -1 && forced !== -1 && graceful < forced, "graceful before force");
+
+  for (const file of ["koushi-desktop.exe", "koushi-mcp.exe", "koushi.exe"]) {
+    assert.match(
+      template,
+      new RegExp(`ClearErrors\\s+File /oname=${file.replace(".", "\\.")}[\\s\\S]*?IfErrors install_failed`)
+    );
+  }
+  const installFailed = template.indexOf("install_failed:");
+  const firstRegistryWrite = template.indexOf(
+    'WriteRegStr HKCU "Software\\Koushi\\Koushi" "InstallDir"'
+  );
+  assert.ok(installFailed !== -1 && installFailed < firstRegistryWrite);
+  assert.match(template, /SetErrorLevel 1\s+Abort/);
+
+  const unStop = template.indexOf("Call un.StopRunningKoushi");
+  const unDelete = template.indexOf('Delete "$INSTDIR\\koushi-desktop.exe"');
+  assert.ok(unStop !== -1 && unStop < unDelete, "stop before uninstall Delete");
+  assert.match(template, /Delete "\$INSTDIR\\koushi-desktop\.exe"[\s\S]*?IfErrors uninstall_failed/);
+  const uninstallJump = template.indexOf("IfErrors uninstall_failed");
+  const removeSchemes = template.indexOf("Call un.RemoveSchemes");
+  assert.ok(uninstallJump !== -1 && uninstallJump < removeSchemes);
+  assert.ok(template.includes("uninstall_failed:"));
+});
+
+test("the native Windows installer does not launch twice after an interactive /R", () => {
+  const welcome = template.indexOf("!insertmacro MUI_PAGE_WELCOME");
+  assert.ok(template.indexOf("!define MUI_ICON") < welcome);
+  assert.ok(template.indexOf("!define MUI_UNICON") < welcome);
+  assert.match(
+    template,
+    /Function \.onInstSuccess[\s\S]*StrCmp \$IsSilent "1" 0 done[\s\S]*StrCmp \$RestartApp "1" 0 done/
+  );
+});
+
 test("the installer version is numeric for VIProductVersion", () => {
   assert.equal(numericVersion("0.43.0-beta.5"), "0.43.0.5");
   assert.equal(numericVersion("0.43.0"), "0.43.0.0");
