@@ -139,3 +139,40 @@ test("Windows is always the last platform entry and a single-system run keeps th
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("the beta feed never rolls back to an older version", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-manifest-rollback-"));
+  try {
+    const signature = join(directory, "artifact.sig");
+    const existing = join(directory, "existing.json");
+    const output = join(directory, "latest-beta.json");
+    writeFileSync(signature, "signature");
+    writeFileSync(
+      existing,
+      JSON.stringify({
+        version: "1.2.3-beta.10",
+        platforms: {
+          "darwin-aarch64": { url: "https://example.invalid/mac", signature: "mac" },
+          "windows-x86_64": { url: "https://example.invalid/windows.exe", signature: "windows" }
+        }
+      })
+    );
+    const run = (nextVersion) => spawnSync(process.execPath, [
+      "scripts/desktop-updater-manifest.mjs", "--version", nextVersion,
+      "--target", "darwin-aarch64", "--url", "https://example.invalid/mac",
+      "--signature-file", signature,
+      "--target", "windows-x86_64", "--url", "https://example.invalid/windows.exe",
+      "--signature-file", signature,
+      "--existing", existing, "--output", output
+    ], { encoding: "utf8" });
+
+    const older = run("1.2.3-beta.9");
+    assert.notEqual(older.status, 0);
+    assert.match(older.stderr, /newer version 1\.2\.3-beta\.10/);
+    assert.equal(run("1.2.3-beta.10").status, 0);
+    assert.equal(run("1.2.3-beta.11").status, 0);
+    assert.equal(run("1.2.3").status, 0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -59,7 +59,11 @@ if (values.has("--existing")) {
     fail("existing feed has no version or platforms");
   }
   const preserved = Object.keys(existingPlatforms).filter((target) => !Object.hasOwn(platforms, target));
-  if (existing.version !== version) {
+  const order = compareVersions(version, existing.version);
+  if (order < 0) {
+    fail(`existing feed has newer version ${existing.version}; refusing to publish older ${version}`);
+  }
+  if (order > 0) {
     if (preserved.length) {
       fail(
         `existing feed ${existing.version} has ${preserved.join(", ")} but this run builds only ` +
@@ -95,6 +99,40 @@ writeFileSync(
   }, null, 2)}\n`,
   "utf8"
 );
+
+function parseVersion(value) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value);
+  if (!match) fail(`invalid SemVer: ${value}`);
+  return {
+    core: match.slice(1, 4).map(Number),
+    prerelease: match[4] ? match[4].split(".") : []
+  };
+}
+
+function compareVersions(left, right) {
+  const a = parseVersion(left);
+  const b = parseVersion(right);
+  for (let index = 0; index < 3; index += 1) {
+    if (a.core[index] !== b.core[index]) return a.core[index] - b.core[index];
+  }
+  if (!a.prerelease.length && !b.prerelease.length) return 0;
+  if (!a.prerelease.length) return 1;
+  if (!b.prerelease.length) return -1;
+  for (let index = 0; index < Math.min(a.prerelease.length, b.prerelease.length); index += 1) {
+    const x = a.prerelease[index];
+    const y = b.prerelease[index];
+    const xNumeric = /^\d+$/.test(x);
+    const yNumeric = /^\d+$/.test(y);
+    if (xNumeric && yNumeric) {
+      if (Number(x) !== Number(y)) return Number(x) - Number(y);
+    } else if (xNumeric !== yNumeric) {
+      return xNumeric ? -1 : 1;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return a.prerelease.length - b.prerelease.length;
+}
 
 function required(name) {
   const value = values.get(name);

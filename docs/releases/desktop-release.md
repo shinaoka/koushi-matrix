@@ -331,9 +331,10 @@ only some systems, the manifest step keeps an existing entry for another system
 only when it has the same version, and refuses to publish a new version that
 would drop an existing system. Thus a macOS-only run never drops or overwrites
 an existing `windows-x86_64` entry, and to raise the version of the feed every
-system already in it must be selected. A Windows entry moves every Windows
-installation that includes pre-releases to the native client by itself, so it
-always goes in last.
+system already in it must be selected, and the manifest refuses a version older
+than the current feed. A Windows entry moves every Windows installation that
+includes pre-releases to the native client by itself, so it always goes in
+last.
 
 How to read `latest-beta.json`:
 
@@ -381,9 +382,10 @@ Windows, and then miss stable releases as well.
 
 It signs, notarizes and checks macOS the same way as above, builds the selected
 systems, publishes the pre-release with their assets, and then puts
-`latest-beta.json` on the `latest-beta` Release. From then on every Mac that
-includes pre-releases is offered the native client. A later release of the Tauri
-client leaves that feed alone; its clients still read `latest.json`.
+`latest-beta.json` on the `latest-beta` Release. When the feed includes
+`darwin-aarch64`, every Mac that includes pre-releases is offered the native
+client. A later release of the Tauri client leaves that feed alone; its clients
+still read `latest.json`.
 
 `spikes/gpui-client/scripts/release-macos.sh --dry-run` rehearses the packaging
 with a throwaway updater key and without Apple. Do not open its result on a
