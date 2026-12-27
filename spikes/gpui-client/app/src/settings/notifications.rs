@@ -171,7 +171,7 @@ impl Render for NotificationsPage {
                 cx,
             )
         };
-        let supported = cfg!(any(target_os = "macos", target_os = "linux"));
+        let supported = cfg!(any(target_os = "macos", target_os = "linux", windows));
         let os = ui::section(t("settings.notificationsOs"), cx)
             .child(crate::ui::muted(
                 t("settings.notificationsOsDescription"),

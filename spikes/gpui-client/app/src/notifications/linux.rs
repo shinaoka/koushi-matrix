@@ -76,7 +76,7 @@ fn avatar(source: &str) -> Option<Value<'static>> {
 // assign their own id even when given a nonzero replacement key.
 pub(super) type Slot = Arc<Mutex<Option<Id>>>;
 
-pub(super) async fn post(
+async fn post(
     slot: &Slot,
     room: u32,
     payload: super::NativeNotificationPayload,
@@ -109,6 +109,35 @@ pub(super) async fn post(
     }
     *current = next.as_ref().map(Banner::id);
     next
+}
+
+impl super::Banner for Banner {
+    type Id = Id;
+
+    async fn post(title: String, body: String) -> Option<Self> {
+        // 0 asks the server for a banner that replaces none.
+        Self::post(0, title, body, None).await
+    }
+
+    async fn post_at(
+        place: &super::Place,
+        payload: super::NativeNotificationPayload,
+        withdrawn: &mut futures::channel::oneshot::Receiver<super::Withdrawal>,
+    ) -> Option<Self> {
+        post(&place.slot, place.room, payload, withdrawn).await
+    }
+
+    fn id(&self) -> Id {
+        self.id()
+    }
+
+    async fn clicked(self) -> bool {
+        self.clicked().await
+    }
+
+    async fn remove(id: &Id) {
+        remove(id).await;
+    }
 }
 
 impl Banner {

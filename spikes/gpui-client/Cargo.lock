@@ -5603,6 +5603,7 @@ dependencies = [
  "async-process",
  "block2 0.6.2",
  "dirs 6.0.0",
+ "embed-resource",
  "emojis",
  "fontdb 0.24.0",
  "futures",
@@ -5641,6 +5642,7 @@ dependencies = [
  "tokio",
  "tray-icon",
  "unicode-segmentation",
+ "windows 0.62.2",
  "zbus 5.19.0",
 ]
 

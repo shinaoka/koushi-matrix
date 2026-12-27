@@ -244,6 +244,11 @@ impl Shell {
             cx.observe_window_activation(window, |this, window, cx| {
                 let focused = window.is_window_active();
                 this.tabs.read(cx).accounts().set_focused(focused);
+                #[cfg(windows)]
+                if focused {
+                    this.tabs
+                        .update(cx, |tabs, cx| tabs.refresh_permission(false, cx));
+                }
             }),
         ];
         if let Some(updates) = updates::center(cx) {
