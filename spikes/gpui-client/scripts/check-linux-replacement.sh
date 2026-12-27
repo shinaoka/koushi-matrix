@@ -33,15 +33,19 @@ if [[ -n $stable_rpm ]]; then
   [[ $(rpm -qp --qf '%{NAME}' "$beta_rpm") == koushi ]]
   beta_version=$(rpm -qp --qf '%{VERSION}' "$beta_rpm")
   [[ $(rpm --eval "%{lua: print(rpm.vercmp('${beta_version}', '0.42.6'))}") == 1 ]]
-  mkdir "$tmp/rpm-root"
-  rpm --root="$tmp/rpm-root" --initdb
+  # rpm --root chroots, which fakeroot cannot emulate; relocate the install instead.
+  rpm_root="$tmp/rpm-root"
+  rpm_db="$rpm_root/var/lib/rpm"
+  mkdir -p "$rpm_db"
+  rpm --dbpath="$rpm_db" --initdb
   for package in "$stable_rpm" "$beta_rpm" "$stable_rpm"; do
-    rpm --root="$tmp/rpm-root" --nodeps --noscripts --oldpackage -U "$package" >/dev/null
-    installed=$(rpm --root="$tmp/rpm-root" -q --qf '%{VERSION}-%{RELEASE}' koushi)
+    rpm --dbpath="$rpm_db" --relocate "/=$rpm_root" --badreloc \
+      --nodeps --noscripts --oldpackage -U "$package" >/dev/null
+    installed=$(rpm --dbpath="$rpm_db" -q --qf '%{VERSION}-%{RELEASE}' koushi)
     [[ $installed == "$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$package")" ]]
     expected=$(rpm -qp --qf '[%{FILEMODES:perms} %{FILENAMES}\n]' "$package" |
       awk '$1 !~ /^d/ { sub(/^\//, "", $2); print $2 }' | LC_ALL=C sort)
-    actual=$(cd "$tmp/rpm-root" && find usr \( -type f -o -type l \) | LC_ALL=C sort)
+    actual=$(cd "$rpm_root" && find usr \( -type f -o -type l \) | LC_ALL=C sort)
     [[ $actual == "$expected" ]]
   done
 fi
