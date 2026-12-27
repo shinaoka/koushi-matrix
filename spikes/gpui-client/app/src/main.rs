@@ -338,7 +338,10 @@ mod tests {
         )
         .unwrap();
         assert!(parsed.quit);
-        assert_eq!(parsed.data_dir, Some(std::path::PathBuf::from("/tmp/other")));
+        assert_eq!(
+            parsed.data_dir,
+            Some(std::path::PathBuf::from("/tmp/other"))
+        );
     }
 
     #[gpui::test]

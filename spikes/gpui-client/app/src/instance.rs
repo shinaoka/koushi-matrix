@@ -248,10 +248,8 @@ mod tests {
     fn the_caller_sends_the_address_only_after_the_listener_proves_itself() {
         use std::net::TcpListener as StdTcpListener;
 
-        let folder = std::env::temp_dir().join(format!(
-            "koushi-instance-proof-{}",
-            std::process::id()
-        ));
+        let folder =
+            std::env::temp_dir().join(format!("koushi-instance-proof-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let listener = StdTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -277,7 +275,10 @@ mod tests {
         });
         assert!(!call(
             &folder,
-            &[format!("{}?code=secret&state=secret", koushi_gpui_bridge::sign_in::REDIRECT_URI)]
+            &[format!(
+                "{}?code=secret&state=secret",
+                koushi_gpui_bridge::sign_in::REDIRECT_URI
+            )]
         ));
         server.join().unwrap();
         let _ = fs::remove_dir_all(&folder);
