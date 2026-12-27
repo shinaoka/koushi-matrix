@@ -121,9 +121,15 @@ test("the native Windows installer matches switches as whole tokens after the ex
 
 test("the native Windows installer reads an existing folder from the uninstall entry", () => {
   assert.doesNotMatch(template, /InstallDirRegKey/);
-  assert.match(template, /ReadRegStr \$R0 HKCU "\$\{UNINSTALL_KEY\}" "InstallLocation"/);
-  assert.match(template, /ReadRegStr \$R1 HKCU "\$\{UNINSTALL_KEY\}" "UninstallString"/);
-  assert.match(template, /\$\{GetParent\} \$R1 \$R0/);
+  assert.match(template, /Function StripQuotes[\s\S]*?StrCpy \$R2 \$R0 1\s+StrCmp \$R2 '"'/);
+  assert.match(
+    template,
+    /ReadRegStr \$R0 HKCU "\$\{UNINSTALL_KEY\}" "InstallLocation"\s+StrCmp \$R0 "" read_uninstall_string\s+Call StripQuotes/
+  );
+  assert.match(
+    template,
+    /ReadRegStr \$R1 HKCU "\$\{UNINSTALL_KEY\}" "UninstallString"[\s\S]*?StrCpy \$R0 \$R1\s+Call StripQuotes\s+\$\{GetParent\} \$R0 \$R0/
+  );
   // /UPDATE overrides /D=, which NSIS reads even after /ARGS.
   assert.match(
     template,
@@ -138,10 +144,29 @@ test("the native Windows installer stops Koushi cleanly before replacing or dele
   for (const image of ["koushi-desktop.exe", "koushi-mcp.exe", "koushi.exe"]) {
     assert.ok(template.includes(`"${image}"`), `missing process check for ${image}`);
   }
-  assert.match(template, /"\$INSTDIR\\koushi-desktop\.exe" --quit/);
+  assert.match(template, /Exec '"\$INSTDIR\\koushi-desktop\.exe" --quit'/);
+  assert.doesNotMatch(template, /ExecWait[^\n]*--quit/);
+  const askQuit = template.slice(
+    template.indexOf("Function ${prefix}AskKoushiToQuit"),
+    template.indexOf("Function ${prefix}StopRunningKoushi")
+  );
+  assert.match(
+    askQuit,
+    /StrCpy \$R0 "koushi-desktop\.exe"\s+Call \$\{prefix\}ProcessRunning\s+StrCmp \$R1 "1" 0 ask_close[\s\S]*?Exec '"\$INSTDIR\\koushi-desktop\.exe" --quit'/
+  );
+  assert.match(askQuit, /StrCpy \$R4 "0"\s+wait_quit:/);
   const graceful = template.indexOf("taskkill.exe /IM koushi-desktop.exe");
-  const forced = template.indexOf("taskkill.exe /F /T /IM koushi-desktop.exe");
+  const forced = template.indexOf("taskkill.exe /F /IM koushi-desktop.exe");
   assert.ok(graceful !== -1 && forced !== -1 && graceful < forced, "graceful before force");
+  assert.doesNotMatch(template, /taskkill\.exe[^\n]* \/T\b/, "never kill Koushi's children");
+  assert.match(
+    template,
+    /ReadEnvStr \$R5 USERNAME\s+nsExec::ExecToStack '\$SYSDIR\\tasklist\.exe \/FI "IMAGENAME eq \$R0" \/FI "USERNAME eq \$R5" \/FO CSV \/NH'/
+  );
+  assert.match(
+    template,
+    /taskkill\.exe \/F \/IM koushi-desktop\.exe \/FI "USERNAME eq \$R5"/
+  );
 
   for (const file of ["koushi-desktop.exe", "koushi-mcp.exe", "koushi.exe"]) {
     assert.match(

@@ -75,26 +75,39 @@ Var IsSilent
 Var SwitchLine
 Var KoushiStopFailed
 
+; Strips surrounding quote marks from $R0, in place. Tauri writes some
+; registry paths with quote marks inside the value.
+Function StripQuotes
+  StrCpy $R2 $R0 1
+  StrCmp $R2 '"' 0 strip_quotes_end
+    StrCpy $R0 $R0 "" 1
+  strip_quotes_end:
+  StrLen $R2 $R0
+  StrCmp $R2 0 strip_quotes_done
+    IntOp $R2 $R2 - 1
+    StrCpy $R3 $R0 1 $R2
+    StrCmp $R3 '"' 0 strip_quotes_done
+      StrCpy $R0 $R0 -1
+  strip_quotes_done:
+FunctionEnd
+
 ; Finds the folder of an existing installation from the uninstall entry, as
 ; Tauri's installer does. Tauri writes the uninstall key, not our old
 ; `Software\Koushi\Koushi\InstallDir` value.
 Function ReadExistingInstallDir
   StrCpy $R0 ""
   ReadRegStr $R0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
-  StrCmp $R0 "" read_uninstall_string done
+  StrCmp $R0 "" read_uninstall_string
+    Call StripQuotes
+    StrCmp $R0 "" read_uninstall_string
+    Goto install_dir_done
   read_uninstall_string:
     ReadRegStr $R1 HKCU "${UNINSTALL_KEY}" "UninstallString"
-    StrCmp $R1 "" done
-    ; The value is a quoted path to uninstall.exe.
-    StrCpy $R2 $R1 1
-    StrCmp $R2 '"' 0 unquoted
-      StrCpy $R1 $R1 "" 1
-      StrCpy $R2 $R1 1 -1
-      StrCmp $R2 '"' 0 unquoted
-        StrCpy $R1 $R1 -1
-    unquoted:
-    ${GetParent} $R1 $R0
-  done:
+    StrCmp $R1 "" install_dir_done
+    StrCpy $R0 $R1
+    Call StripQuotes
+    ${GetParent} $R0 $R0
+  install_dir_done:
 FunctionEnd
 
 Function .onInit
@@ -198,7 +211,8 @@ FunctionEnd
 !macro DefineKoushiProcessFunctions prefix
 Function ${prefix}ProcessRunning
   StrCpy $R1 "0"
-  nsExec::ExecToStack '$SYSDIR\tasklist.exe /FI "IMAGENAME eq $R0" /FO CSV /NH'
+  ReadEnvStr $R5 USERNAME
+  nsExec::ExecToStack '$SYSDIR\tasklist.exe /FI "IMAGENAME eq $R0" /FI "USERNAME eq $R5" /FO CSV /NH'
   Pop $R2
   Pop $R3
 !if "${prefix}" == ""
@@ -227,18 +241,34 @@ FunctionEnd
 
 ; Asks the running programs to close cleanly before anything is replaced.
 Function ${prefix}AskKoushiToQuit
-  ; A current native client answers --quit and closes its stores.
-  IfFileExists "$INSTDIR\koushi-desktop.exe" 0 ask_close
-    ExecWait '"$INSTDIR\koushi-desktop.exe" --quit'
+  ; A current native client answers --quit and closes its stores. Only send
+  ; it when the desktop client is running: an older client that does not
+  ; know --quit would start normally and stay.
+  StrCpy $R0 "koushi-desktop.exe"
+  Call ${prefix}ProcessRunning
+  StrCmp $R1 "1" 0 ask_close
+    IfFileExists "$INSTDIR\koushi-desktop.exe" 0 ask_close
+      Exec '"$INSTDIR\koushi-desktop.exe" --quit'
+      ; Wait at most about 5 seconds for it to close its stores.
+      StrCpy $R4 "0"
+      wait_quit:
+        StrCpy $R0 "koushi-desktop.exe"
+        Call ${prefix}ProcessRunning
+        StrCmp $R1 "0" ask_close
+        IntOp $R4 $R4 + 1
+        StrCmp $R4 10 ask_close
+        Sleep 500
+        Goto wait_quit
   ask_close:
   ; Older clients get the ordinary close request (WM_CLOSE), never /F yet.
-  nsExec::ExecToStack '$SYSDIR\taskkill.exe /IM koushi-desktop.exe'
+  ReadEnvStr $R5 USERNAME
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /IM koushi-desktop.exe /FI "USERNAME eq $R5"'
   Pop $R0
   Pop $R1
-  nsExec::ExecToStack '$SYSDIR\taskkill.exe /IM koushi-mcp.exe'
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /IM koushi-mcp.exe /FI "USERNAME eq $R5"'
   Pop $R0
   Pop $R1
-  nsExec::ExecToStack '$SYSDIR\taskkill.exe /IM koushi.exe'
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /IM koushi.exe /FI "USERNAME eq $R5"'
   Pop $R0
   Pop $R1
 FunctionEnd
@@ -263,14 +293,16 @@ Function ${prefix}StopRunningKoushi
     Goto wait_clean
 
   force:
-  ; Last resort: terminate the processes that did not close.
-  nsExec::ExecToStack '$SYSDIR\taskkill.exe /F /T /IM koushi-desktop.exe'
+  ; Last resort: terminate the processes that did not close. No /T: Koushi
+  ; may have started the user's browser, which must stay.
+  ReadEnvStr $R5 USERNAME
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /F /IM koushi-desktop.exe /FI "USERNAME eq $R5"'
   Pop $R0
   Pop $R1
-  nsExec::ExecToStack '$SYSDIR\taskkill.exe /F /T /IM koushi-mcp.exe'
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /F /IM koushi-mcp.exe /FI "USERNAME eq $R5"'
   Pop $R0
   Pop $R1
-  nsExec::ExecToStack '$SYSDIR\taskkill.exe /F /T /IM koushi.exe'
+  nsExec::ExecToStack '$SYSDIR\taskkill.exe /F /IM koushi.exe /FI "USERNAME eq $R5"'
   Pop $R0
   Pop $R1
   StrCpy $R4 "0"
