@@ -2961,7 +2961,7 @@ async fn benchmark_history_commit_batching_single_room_and_multi_room() {
 
         let mut room_search_ms = Vec::new();
         for q in 0..20 {
-            let needle = format!("needle{:04}", (q * 17) % 1000);
+            let needle = format!("b{:04}", (q * 17) % 1000);
             let t0 = std::time::Instant::now();
             let _ = koushi_sdk::search_message_candidates_scoped(
                 &session,
@@ -3305,46 +3305,53 @@ async fn benchmark_crawler_membership_populated_index() {
         let mut prev_chunk: Option<ChunkIdentifier> = None;
         let mut chunk_seq = 0u64;
         let mut idx = 0usize;
+        let mut pending_updates = Vec::new();
         while idx < total {
-            let mut updates = Vec::new();
-            for _ in 0..100 {
-                if idx >= total {
-                    break;
-                }
-                let end = (idx + 100).min(total);
-                let mut items = Vec::with_capacity(end - idx);
-                for n in idx..end {
-                    let raw: Raw<AnySyncTimelineEvent> = serde_json::from_value(serde_json::json!({
-                        "type": "m.room.message",
-                        "event_id": format!("$bench{n}:example.invalid"),
-                        "sender": "@bench:example.invalid",
-                        "origin_server_ts": (n + 1) as u64 * 1000,
-                        "content": {
-                            "msgtype": "m.text",
-                            "body": format!("crawlmemb{n} needle{:04}", n % 1000)
-                        }
-                    }))
-                    .unwrap();
-                    items.push(TimelineEvent::from_plaintext(raw));
-                }
-                let chunk_id = ChunkIdentifier::new(chunk_seq);
-                updates.push(Update::NewItemsChunk {
-                    previous: prev_chunk,
-                    new: chunk_id,
-                    next: None,
-                });
-                updates.push(Update::PushItems {
-                    at: Position::new(chunk_id, 0),
-                    items,
-                });
-                prev_chunk = Some(chunk_id);
-                chunk_seq += 1;
-                idx = end;
-            }
-            guard
-                .handle_linked_chunk_updates(LinkedChunkId::Room(room_id), updates)
-                .await
+            // Keep the newest 1,000 events in 100-event chunks so the replay
+            // crawl has ten batches; group older history in 10k chunks.
+            let chunk_size = if idx >= total.saturating_sub(1000) {
+                100
+            } else {
+                10_000.min(total.saturating_sub(1000) - idx)
+            };
+            let end = (idx + chunk_size).min(total);
+            let mut items = Vec::with_capacity(end - idx);
+            for n in idx..end {
+                let raw: Raw<AnySyncTimelineEvent> = serde_json::from_value(serde_json::json!({
+                    "type": "m.room.message",
+                    "event_id": format!("$bench{n}:example.invalid"),
+                    "sender": "@bench:example.invalid",
+                    "origin_server_ts": (n + 1) as u64 * 1000,
+                    "content": {
+                        "msgtype": "m.text",
+                        "body": format!("b{:04}", n % 1000)
+                    }
+                }))
                 .unwrap();
+                items.push(TimelineEvent::from_plaintext(raw));
+            }
+            let chunk_id = ChunkIdentifier::new(chunk_seq);
+            pending_updates.push(Update::NewItemsChunk {
+                previous: prev_chunk,
+                new: chunk_id,
+                next: None,
+            });
+            pending_updates.push(Update::PushItems {
+                at: Position::new(chunk_id, 0),
+                items,
+            });
+            prev_chunk = Some(chunk_id);
+            chunk_seq += 1;
+            idx = end;
+            if pending_updates.len() >= 20 || idx >= total {
+                guard
+                    .handle_linked_chunk_updates(
+                        LinkedChunkId::Room(room_id),
+                        std::mem::take(&mut pending_updates),
+                    )
+                    .await
+                    .unwrap();
+            }
         }
     }
     let seed_s = seed_started.elapsed().as_secs_f64();
@@ -3357,7 +3364,7 @@ async fn benchmark_crawler_membership_populated_index() {
     let mut indexed = 0usize;
     while indexed < total {
         let page =
-            koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), cursor, 10_000)
+            koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), cursor, 20_000)
                 .await
                 .unwrap();
         let count = page.events.len();
@@ -3465,7 +3472,7 @@ async fn benchmark_crawler_membership_populated_index() {
 
     let mut search_ms = Vec::new();
     for q in 0..20 {
-        let needle = format!("needle{:04}", (q * 17) % 1000);
+        let needle = format!("b{:04}", (q * 17) % 1000);
         let started = std::time::Instant::now();
         let hits = count_search_hits(&session, room_id, &needle).await;
         search_ms.push(started.elapsed().as_secs_f64() * 1000.0);
