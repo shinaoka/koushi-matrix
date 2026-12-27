@@ -1,6 +1,8 @@
 //! The session bus carries only the display payload and opaque platform ids.
 use std::{
     collections::HashMap,
+    env,
+    ffi::OsStr,
     hash::{BuildHasher, RandomState},
     process::Stdio,
     sync::{Arc, LazyLock},
@@ -117,7 +119,17 @@ impl Banner {
         source: Option<String>,
     ) -> Option<Self> {
         let connection = session().await.ok()?;
-        let proxy = Proxy::new(&connection, SERVICE, PATH, SERVICE).await.ok()?;
+        let proxy = zbus::proxy::Builder::<Proxy>::new(&connection)
+            .destination(SERVICE)
+            .ok()?
+            .path(PATH)
+            .ok()?
+            .interface(SERVICE)
+            .ok()?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .ok()?;
         // Subscribe before Notify. A fast response can beat the method reply.
         let signals = proxy.receive_all_signals().await.ok()?;
         let mut hints = HashMap::from([
@@ -231,34 +243,57 @@ pub async fn set_badge(count: u64) {
 }
 
 pub async fn play_sound() -> Outcome {
-    const SOUND: &str = "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga";
-    play(&[
-        (
-            "/usr/bin/canberra-gtk-play",
-            &["--id=message-new-instant"][..],
-        ),
-        ("/usr/bin/pw-play", &[SOUND][..]),
-        ("/usr/bin/paplay", &[SOUND][..]),
-    ])
-    .await
+    let data_dirs = env::var_os("XDG_DATA_DIRS")
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let sound = dirs::data_dir()
+        .into_iter()
+        .chain(env::split_paths(&data_dirs))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("sounds/freedesktop/stereo/message-new-instant.oga"))
+        .find(|file| file.is_file());
+
+    let event = (
+        "canberra-gtk-play",
+        &[OsStr::new("--id=message-new-instant")][..],
+    );
+    let Some(sound) = sound else {
+        return play(&[event]).await;
+    };
+    let file = &[sound.as_os_str()][..];
+    play(&[event, ("pw-play", file), ("paplay", file)]).await
 }
 
-pub(super) async fn play(players: &[(&str, &[&str])]) -> Outcome {
+pub(super) async fn play(players: &[(&str, &[&OsStr])]) -> Outcome {
+    // Never look for a player in the working directory.
+    let path = env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+    let Ok(path) = env::join_paths(env::split_paths(&path).filter(|dir| dir.is_absolute())) else {
+        return Outcome::Unsupported;
+    };
+    if path.is_empty() {
+        return Outcome::Unsupported;
+    }
+
+    let mut outcome = Outcome::Unsupported;
+    let mut deadline = Timer::after(TIMEOUT);
     for &(player, args) in players {
-        let mut command = async_process::Command::new(player);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        match select(Box::pin(command.status()), Timer::after(TIMEOUT)).await {
-            Either::Left((Ok(status), _)) if status.success() => return Outcome::Played,
-            Either::Left((Err(error), _)) if error.kind() == std::io::ErrorKind::NotFound => {
-                continue;
-            }
-            _ => return Outcome::Failed,
+        let attempt = async {
+            async_process::Command::new(player)
+                .env("PATH", &path)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .status()
+                .await
+        };
+        match select(&mut deadline, Box::pin(attempt)).await {
+            Either::Left(_) => return Outcome::Failed,
+            Either::Right((Ok(status), _)) if status.success() => return Outcome::Played,
+            Either::Right((Err(error), _)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => outcome = Outcome::Failed,
         }
     }
-    Outcome::Unsupported
+    outcome
 }

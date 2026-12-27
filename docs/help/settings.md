@@ -221,8 +221,9 @@ counts from the accounts whose Badges switch is on.
 On Linux, the native beta client uses your desktop notification service.
 If the service supports actions, click a banner to open its conversation.
 Launchers that support Unity badges can display the unread count. For sound,
-install `canberra-gtk-play` or the freedesktop sound theme with `pw-play`
-or `paplay`.
+Koushi tries `canberra-gtk-play` first. If it is missing or fails, Koushi
+tries `pw-play` and then `paplay` with the freedesktop sound theme. Make sure
+the player is on your desktop session’s `PATH`.
 
 A **Desktop notifications** switch that is ON is your saved preference. macOS
 decides separately whether Koushi may show banners, so when it has not allowed

@@ -95,8 +95,10 @@ macOS shows notification banners only for an application bundle:
   blocks an enabled item. Settings shows which items macOS blocks.
   Linux uses the freedesktop notification service for banners and their
   default click action, and Unity LauncherEntry for badges on compatible
-  desktops. Sound uses `canberra-gtk-play` or, if absent, `pw-play` or
-  `paplay` with the freedesktop sound theme.
+  desktops. For sound, Koushi looks for `canberra-gtk-play`, `pw-play` and
+  `paplay` on `PATH`, in that order. If a player is missing or exits with an
+  error, the next one can try within the same three-second limit. The latter
+  two use the freedesktop sound theme in the XDG data directories.
 - AI assistants on this computer through `koushi-mcp`: a dialog for each
   permission, and their settings. In a trial bundle that program is missing.
 - Pictures of rooms, spaces and the own account; diagnostics report.

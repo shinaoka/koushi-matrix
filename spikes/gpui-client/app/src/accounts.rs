@@ -245,13 +245,23 @@ impl AccountTabs {
                 .detach();
             }
             AccountsMsg::Sound(done) => {
-                cx.spawn(async move |_, _| {
+                cx.spawn(async move |_, _cx| {
                     let permission = notifications::permission().await;
                     if !done.is_canceled() {
                         let outcome = if permission.blocked(1) {
                             koushi_gpui_bridge::state::NativeAttentionSoundOutcome::Skipped
                         } else {
-                            notifications::play_sound().await
+                            // Linux resolves theme files and starts external players.
+                            #[cfg(target_os = "linux")]
+                            {
+                                _cx.background_executor()
+                                    .spawn(notifications::play_sound())
+                                    .await
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            {
+                                notifications::play_sound().await
+                            }
                         };
                         let _ = done.send(outcome);
                     }

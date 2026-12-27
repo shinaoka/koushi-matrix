@@ -180,11 +180,11 @@ fn player_outcomes_reflect_the_child_exit_status() {
     futures::executor::block_on(async {
         let absent = ("/nonexistent/koushi-synthetic-player", &[][..]);
         assert_eq!(platform::play(&[absent]).await, Unsupported);
-        assert_eq!(
-            platform::play(&[absent, ("/usr/bin/true", &[])]).await,
-            Played
-        );
-        assert_eq!(platform::play(&[("/usr/bin/false", &[])]).await, Failed);
+        let fails = ("false", &[][..]);
+        let succeeds = ("true", &[][..]);
+        assert_eq!(platform::play(&[absent, succeeds]).await, Played);
+        assert_eq!(platform::play(&[fails, absent]).await, Failed);
+        assert_eq!(platform::play(&[fails, succeeds]).await, Played);
     });
 }
 
