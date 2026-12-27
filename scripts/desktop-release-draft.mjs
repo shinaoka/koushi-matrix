@@ -8,9 +8,12 @@
 //
 //   no release for tag      -> gh release create --draft ... <assets>
 //   existing draft release  -> gh release upload --clobber <assets>
-//   existing published      -> fail (a published release is never rewritten)
+//   existing published      -> fail unless --allow-published-add, which only
+//                              adds assets that are not already on the release
+//                              (a published release is never rewritten)
 //   existing draft other SHA -> fail (never publish a draft built from another commit)
 
+import { appendFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
 function fail(message) {
@@ -24,6 +27,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--prerelease") {
       options.prerelease = true;
+    } else if (arg === "--allow-published-add") {
+      options.allowPublishedAdd = true;
     } else if (arg === "--forbid-macos-assets") {
       options.forbidMacosAssets = true;
     } else if (arg === "--forbid-linux-assets") {
@@ -70,12 +75,25 @@ function findRelease(repo, tag) {
 const options = parseArgs(process.argv.slice(2));
 const existing = findRelease(options.repo, options.tag);
 
+const assetName = (path) => path.split(/[\\/]/).pop();
+
 if (existing && !existing.draft) {
-  fail(`release ${options.tag} is already published; refusing to rewrite it`);
+  if (!options.allowPublishedAdd) {
+    fail(`release ${options.tag} is already published; refusing to rewrite it`);
+  }
+  const conflicts = options.assets
+    .map(assetName)
+    .filter((name) => existing.assets.includes(name));
+  if (conflicts.length) {
+    fail(
+      `release ${options.tag} is already published and already has ${conflicts.join(", ")}; ` +
+        "refusing to replace published assets"
+    );
+  }
 }
 if (existing && existing.targetCommitish !== options.target) {
   fail(
-    `draft release ${options.tag} targets ${existing.targetCommitish}, not ${options.target}; refusing to mix assets from another commit`
+    `${existing.draft ? "draft " : ""}release ${options.tag} targets ${existing.targetCommitish}, not ${options.target}; refusing to mix assets from another commit`
   );
 }
 
@@ -83,18 +101,40 @@ function isLinuxAsset(name) {
   return name.startsWith("Koushi-linux-") || name.startsWith("koushi-matrix-bin-");
 }
 
-if (options.forbidMacosAssets && existing?.assets.some((name) => name.startsWith("Koushi-macos-"))) {
-  fail(`release ${options.tag} already has macOS files, but macos is off`);
+// Drafts may be resumed only with the systems that created them. A published
+// release already has the earlier systems' assets; this run adds only its own.
+if (existing?.draft) {
+  if (options.forbidMacosAssets && existing.assets.some((name) => name.startsWith("Koushi-macos-"))) {
+    fail(`release ${options.tag} already has macOS files, but macos is off`);
+  }
+  if (options.forbidLinuxAssets && existing.assets.some(isLinuxAsset)) {
+    fail(`release ${options.tag} already has Linux files, but linux is off`);
+  }
+  if (options.forbidWindowsAssets && existing.assets.some((name) => name.startsWith("Koushi-windows-"))) {
+    fail(`release ${options.tag} already has Windows files, but windows is off`);
+  }
 }
-if (options.forbidLinuxAssets && existing?.assets.some(isLinuxAsset)) {
-  fail(`release ${options.tag} already has Linux files, but linux is off`);
-}
-if (options.forbidWindowsAssets && existing?.assets.some((name) => name.startsWith("Koushi-windows-"))) {
-  fail(`release ${options.tag} already has Windows files, but windows is off`);
+
+if (process.env.GITHUB_OUTPUT) {
+  appendFileSync(
+    process.env.GITHUB_OUTPUT,
+    `already_published=${existing && !existing.draft}\n`,
+    "utf8"
+  );
 }
 
 let result;
-if (existing) {
+if (existing && !existing.draft) {
+  console.log(`release ${options.tag} is already published; adding new assets only`);
+  result = gh([
+    "release",
+    "upload",
+    options.tag,
+    "--repo",
+    options.repo,
+    ...options.assets
+  ]);
+} else if (existing) {
   console.log(`draft release ${options.tag} already exists; uploading assets only`);
   result = gh([
     "release",

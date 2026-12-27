@@ -1,5 +1,6 @@
-**This is a beta of the new Koushi for Mac**, for Macs with Apple silicon and
-macOS 12 or later. Its window is drawn natively instead of in a web view.
+**This is a beta of the new Koushi**, for macOS 12 or later on Apple silicon
+and, when included in this release, Linux x64 and Windows x64. Its window is
+drawn natively instead of in a web view.
 
 - It takes the place of the Koushi you have. Your accounts, messages and
   settings stay as they are, and you do not sign in again.
@@ -8,7 +9,8 @@ macOS 12 or later. Its window is drawn natively instead of in a web view.
 - To go back, install the
   [latest stable release](https://github.com/shinaoka/koushi-matrix/releases/latest)
   over it, and turn off "include pre-releases" there.
-- There is no beta for Windows and Linux yet. Stay on the stable release.
+- Stay on the stable release for any system that is not included in this
+  release.
 
 The release workflow builds the systems chosen for a run: macOS arm64 (signed
 and notarized, on by default), and Linux x64 (AppImage, deb and pacman) and

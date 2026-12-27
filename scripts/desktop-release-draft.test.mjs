@@ -15,7 +15,7 @@ import { test } from "node:test";
 const script = resolve(dirname(fileURLToPath(import.meta.url)), "desktop-release-draft.mjs");
 const assets = ["release-assets/a.dmg", "release-assets/latest.json"];
 
-function runWithFakeGh(apiOutput, { forbidMacos = false, forbidLinux = false, forbidWindows = false, apiStatus = 0 } = {}) {
+function runWithFakeGh(apiOutput, { forbidMacos = false, forbidLinux = false, forbidWindows = false, allowPublishedAdd = false, assets: assetList = assets, apiStatus = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "koushi-release-draft-"));
   const log = join(root, "gh.log");
   const gh = join(root, "gh");
@@ -46,10 +46,11 @@ exit 0
       "--notes-file",
       "release-notes.md",
       "--prerelease",
+      ...(allowPublishedAdd ? ["--allow-published-add"] : []),
       ...(forbidMacos ? ["--forbid-macos-assets"] : []),
       ...(forbidLinux ? ["--forbid-linux-assets"] : []),
       ...(forbidWindows ? ["--forbid-windows-assets"] : []),
-      ...assets.flatMap((asset) => ["--asset", asset])
+      ...assetList.flatMap((asset) => ["--asset", asset])
     ],
     { encoding: "utf8", env: { ...process.env, PATH: `${root}:${process.env.PATH}` } }
   );
@@ -124,6 +125,35 @@ test("a run without macOS refuses to resume a draft that contains macOS assets",
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /already has macOS files/);
   assert.equal(calls.length, 1);
+});
+
+test("a published same-version release accepts only assets it does not already have", () => {
+  const published = JSON.stringify({
+    draft: false,
+    targetCommitish: "abc123",
+    assets: ["Koushi-macos-arm64.dmg"]
+  });
+  const linuxAsset = ["release-assets/Koushi-linux-x64.AppImage"];
+  const added = runWithFakeGh(published, { allowPublishedAdd: true, assets: linuxAsset });
+  assert.equal(added.result.status, 0, added.result.stderr);
+  assert.equal(added.calls.length, 2);
+  assert.equal(
+    added.calls[1],
+    `release upload v1.2.3 --repo shinaoka/koushi-matrix ${linuxAsset[0]}`
+  );
+
+  const collision = runWithFakeGh(published, {
+    allowPublishedAdd: true,
+    assets: ["release-assets/Koushi-macos-arm64.dmg"]
+  });
+  assert.notEqual(collision.result.status, 0);
+  assert.match(collision.result.stderr, /refusing to replace published assets/);
+  assert.equal(collision.calls.length, 1);
+
+  const refused = runWithFakeGh(published, { assets: linuxAsset });
+  assert.notEqual(refused.result.status, 0);
+  assert.match(refused.result.stderr, /already published; refusing to rewrite it/);
+  assert.equal(refused.calls.length, 1);
 });
 
 test("a failed lookup stops the Mac-only run before any release mutation", () => {

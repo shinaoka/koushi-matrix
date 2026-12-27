@@ -315,6 +315,14 @@ Linux and Windows jobs are gated by `release-windows`; the macOS job is gated by
 of each environment the run uses before it is published. A run with no system
 selected fails in `prepare` before anything is built.
 
+A system can be added to an already published same-version pre-release from the
+same commit: start the workflow again on that commit with only the missing
+system selected. `prepare` accepts an existing tag only when it points at that
+commit, and `publish-release` adds only assets the release does not already have
+(never replacing published assets). It refuses a different commit or an asset
+that is already published. Raising the version requires selecting every system
+already in the feed.
+
 `latest-beta.json` is one feed, not one feed per system. It holds one entry for
 every system that has a native beta, all at the same version. When a run builds
 only some systems, the manifest step keeps an existing entry for another system
@@ -376,9 +384,11 @@ computer whose Koushi data is in use.
 ### Linux x64 (off by default)
 
 The workflow input `linux` is `false` unless you set it. The Linux job is then
-skipped, and neither the release nor `latest-beta.json` has anything for Linux.
-A Linux-only dispatch uses `-f macos=false -f linux=true`; it keeps same-version
-entries for macOS and Windows. Do not switch it on before the notifications that
+skipped and this run publishes no Linux assets; an existing same-version
+`linux-x86_64` entry in `latest-beta.json` is preserved. A Linux-only dispatch
+uses `-f macos=false -f linux=true`; on an existing release it adds the Linux
+assets for the same commit and version. Do not switch it on before the
+notifications that
 [#2660](https://github.com/shinaoka/koushi-matrix/issues/2660) requires for the
 first Linux beta are in, so that a Mac beta never waits for them.
 

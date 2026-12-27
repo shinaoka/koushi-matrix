@@ -601,11 +601,13 @@ macOS arm64 and reports `unsupported` elsewhere.
 
 `latest-beta.json` holds one entry for every system that has a native beta, all
 at the same version; a run keeps same-version entries it did not build and
-refuses to drop an entry at a new version. Each platform entry carries the
-asset URL on the tagged release (the release tag's target is the commit) and its
-updater signature; the adjacent `.sha256` asset records the SHA-256. A Windows
-entry in `latest-beta.json` moves every Windows installation that includes
-pre-releases to the native client by itself, so it always goes in last.
+refuses to drop an entry at a new version. A missing system can be added to an
+already published same-version pre-release from the same commit without
+replacing its assets. Each platform entry carries the asset URL on the tagged
+release (the release tag's target is the commit) and its updater signature; the
+adjacent `.sha256` asset records the SHA-256. A Windows entry in
+`latest-beta.json` moves every Windows installation that includes pre-releases
+to the native client by itself, so it always goes in last.
 
 ## Runtime Model
 
