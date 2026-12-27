@@ -65,7 +65,10 @@ impl Server {
         assert_eq!(timeout, -1);
         assert_eq!(actions[0], "default");
         assert!(!actions[1].is_empty());
+        // KDE bug 511472: never ask the notification daemon to play audio.
         assert!(bool::try_from(&hints["suppress-sound"]).unwrap());
+        assert!(!hints.contains_key("sound-name"));
+        assert!(!hints.contains_key("sound-file"));
         assert_eq!(<&str>::try_from(&hints["desktop-entry"]).unwrap(), "Koushi");
         self.sent.unbounded_send(replace).unwrap();
         42

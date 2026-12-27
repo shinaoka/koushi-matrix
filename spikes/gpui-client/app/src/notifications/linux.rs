@@ -136,6 +136,8 @@ impl Banner {
             ("desktop-entry", Value::from("Koushi")),
             ("category", Value::from("im.received")),
             // Core admits sound separately, even when banners are disabled.
+            // Keep sound-name and sound-file out of Notify. On affected Plasma
+            // versions, synchronous playback can freeze the shell (KDE bug 511472).
             ("suppress-sound", Value::from(true)),
         ]);
         if let Some(image) = source.as_deref().and_then(avatar) {
