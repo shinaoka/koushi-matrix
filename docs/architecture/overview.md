@@ -597,8 +597,8 @@ a Tauri client started later in another session is not kept out, nor is one seen
 there that runs as administrator. A window gets the arguments, and a message is
 believed, only when the process behind it is a Koushi program of the same user;
 a sender that names no window, as the Tauri client is, only has to coincide with
-another running Koushi. Two native clients are kept apart by a lock in the data folder. A platform
-without this exclusion gets no official build.
+another running Koushi. Two native clients are kept apart by a lock in the data
+folder. A platform without this exclusion gets no official build.
 
 Both clients are updated from the same feeds with the same key, so either can be
 followed by the other. The update lifecycle and the channel policy are
