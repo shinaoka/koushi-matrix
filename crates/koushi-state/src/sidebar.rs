@@ -3,12 +3,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
-    AppState, AvatarImage, InvitePreview, RestrictedConditions, RoomAccessCondition, RoomJoinRule,
-    RoomListSort, RoomNotificationMode, RoomNotificationSettings, RoomSummary, RoomTags,
-    SidebarScopeSettings, SidebarSectionKind, SidebarSectionReveal, SpaceChildMembership,
-    SpaceChildSummary, SpaceChildrenState, SpaceLocalPresentations, SpaceSummary,
-    compare_conversation_activity, room_activity_unread_count, room_attention_projection,
-    sidebar_scope_key,
+    AppState, AvatarImage, InvitePreview, RestrictedConditions, RoomAccessCondition,
+    RoomCollection, RoomJoinRule, RoomListSort, RoomNotificationMode, RoomNotificationSettings,
+    RoomSummary, RoomTags, SidebarScopeSettings, SidebarSectionKind, SidebarSectionReveal,
+    SpaceChildMembership, SpaceChildSummary, SpaceChildrenState, SpaceLocalPresentations,
+    SpaceSummary, compare_conversation_activity, room_activity_unread_count,
+    room_attention_projection, sidebar_scope_key,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -305,7 +305,7 @@ pub struct RoomListItem {
 pub fn compose_sidebar(
     active_space_id: Option<&str>,
     spaces: &[SpaceSummary],
-    rooms: &[RoomSummary],
+    rooms: &(impl RoomCollection + ?Sized),
 ) -> SidebarModel {
     compose_sidebar_with_account_facts(active_space_id, spaces, rooms, &HashMap::new(), 0)
 }
@@ -313,7 +313,7 @@ pub fn compose_sidebar(
 pub fn compose_sidebar_with_account_facts(
     active_space_id: Option<&str>,
     spaces: &[SpaceSummary],
-    rooms: &[RoomSummary],
+    rooms: &(impl RoomCollection + ?Sized),
     room_notification_settings: &HashMap<String, RoomNotificationSettings>,
     pending_invite_count: u64,
 ) -> SidebarModel {
@@ -371,7 +371,7 @@ pub fn compose_sidebar_for_state(state: &AppState) -> SidebarModel {
 fn compose_sidebar_with_preferences(
     active_space_id: Option<&str>,
     spaces: &[SpaceSummary],
-    rooms: &[RoomSummary],
+    rooms: &(impl RoomCollection + ?Sized),
     room_notification_settings: &HashMap<String, RoomNotificationSettings>,
     pending_invite_count: u64,
     rooms_sort: RoomListSort,
@@ -385,13 +385,13 @@ fn compose_sidebar_with_preferences(
     visibility: SidebarSectionVisibility<'_>,
 ) -> SidebarModel {
     let rooms_by_id: HashMap<&str, &RoomSummary> = rooms
-        .iter()
+        .room_iter()
         .map(|room| (room.room_id.as_str(), room))
         .collect();
     // #1166: restricted-rule entries are resolved to the labels this projection
     // already carries; an id without a label here is omitted, never guessed at.
     let access_names_by_room: HashMap<&str, &str> = rooms
-        .iter()
+        .room_iter()
         .map(|room| (room.room_id.as_str(), room.display_label.as_str()))
         .chain(
             spaces
@@ -461,7 +461,7 @@ fn compose_sidebar_with_preferences(
         })
         .unwrap_or_else(|| {
             rooms
-                .iter()
+                .room_iter()
                 .filter(|room| !room.is_dm && room_listed_at_home(room, spaces))
                 .collect()
         });
@@ -531,7 +531,7 @@ fn compose_sidebar_with_preferences(
         .collect();
 
     let mut global_dm_summaries: Vec<&RoomSummary> = rooms
-        .iter()
+        .room_iter()
         .filter(|room| {
             room.is_dm
                 && (active_space_id.is_none()
@@ -940,7 +940,7 @@ pub struct AccountAttentionSummary {
 }
 
 pub fn account_attention_summary(
-    rooms: &[RoomSummary],
+    rooms: &(impl RoomCollection + ?Sized),
     room_notification_settings: &HashMap<String, RoomNotificationSettings>,
     pending_invite_count: u64,
 ) -> AccountAttentionSummary {
@@ -948,7 +948,7 @@ pub fn account_attention_summary(
         invite_count: pending_invite_count,
         ..AccountAttentionSummary::default()
     };
-    for room in rooms {
+    for room in rooms.room_iter() {
         if !contributes_attention(room, room_notification_settings) {
             continue;
         }

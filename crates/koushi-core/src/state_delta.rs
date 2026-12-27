@@ -181,35 +181,47 @@ pub fn build_state_delta(
             changed.spaces = Some(next.spaces.clone());
         }
     }
-    if previous.rooms != next.rooms {
+    if let Some(changed_indices) = next.rooms.changed_indices(&previous.rooms) {
+        if !changed_indices.is_empty() {
+            let mut room_changes = BTreeMap::new();
+            for index in changed_indices {
+                let Some(room) = next.rooms.get(index) else {
+                    continue;
+                };
+                room_changes.insert(room.room_id.clone(), Some(room.clone()));
+            }
+            changed.rooms_by_id = (!room_changes.is_empty()).then_some(room_changes);
+        }
+    } else if previous.rooms != next.rooms {
+        let previous_by_id: BTreeMap<&str, &koushi_state::RoomSummary> = previous
+            .rooms
+            .iter()
+            .map(|room| (room.room_id.as_str(), room))
+            .collect();
         let order_is_stable = ordered_ids_are_subsequence(
             previous.rooms.iter().map(|room| &room.room_id),
             next.rooms.iter().map(|room| &room.room_id),
         );
         if order_is_stable {
             let mut room_changes = BTreeMap::new();
-            for room in &next.rooms {
-                if previous
-                    .rooms
-                    .iter()
-                    .find(|old| old.room_id == room.room_id)
-                    != Some(room)
-                {
+            for room in next.rooms.iter() {
+                if previous_by_id.get(room.room_id.as_str()).copied() != Some(room) {
                     room_changes.insert(room.room_id.clone(), Some(room.clone()));
                 }
             }
-            for room in &previous.rooms {
-                if !next
-                    .rooms
-                    .iter()
-                    .any(|current| current.room_id == room.room_id)
-                {
+            let next_ids: BTreeSet<&str> = next
+                .rooms
+                .iter()
+                .map(|room| room.room_id.as_str())
+                .collect();
+            for room in previous.rooms.iter() {
+                if !next_ids.contains(room.room_id.as_str()) {
                     room_changes.insert(room.room_id.clone(), None);
                 }
             }
             changed.rooms_by_id = (!room_changes.is_empty()).then_some(room_changes);
         } else {
-            changed.rooms = Some(next.rooms.clone());
+            changed.rooms = Some(next.rooms.to_vec());
         }
     }
     if previous.invites != next.invites {
@@ -331,7 +343,22 @@ pub fn build_state_delta(
     changed_slice!(history_export);
     changed_slice!(basic_operation);
     changed_slice!(room_address_availability);
-    if previous.live_signals.presence != next.live_signals.presence {
+    if let Some(user_ids) = next
+        .live_signals
+        .presence
+        .changed_keys(&previous.live_signals.presence)
+    {
+        if !user_ids.is_empty() {
+            let mut changes = BTreeMap::new();
+            for user_id in user_ids {
+                changes.insert(
+                    user_id.clone(),
+                    next.live_signals.presence.get(&user_id).copied(),
+                );
+            }
+            changed.live_signals_presence_by_user = Some(changes);
+        }
+    } else if previous.live_signals.presence != next.live_signals.presence {
         let user_ids = previous
             .live_signals
             .presence
@@ -352,14 +379,22 @@ pub fn build_state_delta(
         }
         changed.live_signals_presence_by_user = (!changes.is_empty()).then_some(changes);
     }
-    if previous.live_signals.rooms != next.live_signals.rooms {
-        let room_ids = previous
-            .live_signals
-            .rooms
-            .keys()
-            .chain(next.live_signals.rooms.keys())
-            .cloned()
-            .collect::<BTreeSet<_>>();
+    let live_rooms_changed = next
+        .live_signals
+        .rooms
+        .changed_keys(&previous.live_signals.rooms)
+        .or_else(|| {
+            (previous.live_signals.rooms != next.live_signals.rooms).then(|| {
+                previous
+                    .live_signals
+                    .rooms
+                    .keys()
+                    .chain(next.live_signals.rooms.keys())
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+            })
+        });
+    if let Some(room_ids) = live_rooms_changed {
         let mut room_changes = BTreeMap::new();
         let mut receipt_changes = BTreeMap::new();
         let mut focused_receipt_changes = BTreeMap::new();

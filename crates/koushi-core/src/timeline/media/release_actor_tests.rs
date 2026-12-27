@@ -1798,7 +1798,8 @@ async fn gallery_preview_for_off_window_media_resolves_browser_source_and_publis
                 "parent_space_ids": [],
             }))
             .expect("room summary"),
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     state.timeline.room_id = Some(room_id.to_string());

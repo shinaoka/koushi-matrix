@@ -299,7 +299,8 @@ fn leave_space_admission_keeps_only_joined_children_of_that_space() {
         rooms: vec![
             synthetic_room("!child:example.invalid"),
             synthetic_room("!outside:example.invalid"),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     };
     let id = request(7);

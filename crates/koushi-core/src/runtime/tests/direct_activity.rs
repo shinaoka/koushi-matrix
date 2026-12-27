@@ -105,7 +105,7 @@ async fn recent_read_works_with_activity_closed_and_preserves_gui_state() {
         session: SessionState::Ready(session),
         ..Default::default()
     };
-    state.rooms = vec![unread_diagnostic_room("!room:example.invalid")];
+    state.rooms = (vec![unread_diagnostic_room("!room:example.invalid")]).into();
     let (mut actor, _, _, _, mut events, ..) =
         app_actor_event_navigation_fixture(data.path(), state);
     actor

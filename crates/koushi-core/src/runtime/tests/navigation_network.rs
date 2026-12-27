@@ -58,7 +58,8 @@ fn navigation_state() -> AppState {
             unread_diagnostic_room(ROOM_C),
             dm_room(DM),
             space_room,
-        ],
+        ]
+        .into(),
         spaces: vec![
             koushi_state::SpaceSummary {
                 space_id: SPACE.to_owned(),
@@ -763,7 +764,7 @@ impl BlockedMailbox {
     /// Apply a live room-list update that adds notified unread DMs without a
     /// resolvable latest event, and wait until its rooms are published.
     async fn live_unresolved_dms(&mut self, room_ids: &[&str]) {
-        let mut rooms = self.initial.rooms.clone();
+        let mut rooms = self.initial.rooms.to_vec();
         rooms.extend(
             room_ids
                 .iter()

@@ -46,7 +46,7 @@ fn room(room_id: &str) -> RoomSummary {
 fn ready_state() -> AppState {
     AppState {
         session: SessionState::Ready(session_info()),
-        rooms: vec![room("room-a"), room("room-b")],
+        rooms: vec![room("room-a"), room("room-b")].into(),
         ..AppState::default()
     }
 }
@@ -2484,7 +2484,7 @@ fn timeline_and_thread_actions_are_ignored_without_ready_session() {
             active_room_id: Some("room-a".to_owned()),
             ..Default::default()
         },
-        rooms: vec![room("room-a")],
+        rooms: vec![room("room-a")].into(),
         timeline: TimelinePaneState {
             room_id: Some("room-a".to_owned()),
             is_subscribed: false,
@@ -2737,7 +2737,7 @@ fn thread_item(root_event_id: &str, root_ts: u64, latest_ts: Option<u64>) -> Thr
 fn threads_list_display_order_follows_setting() {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
-        rooms: vec![room("room-a")],
+        rooms: vec![room("room-a")].into(),
         ..AppState::default()
     };
     reduce(

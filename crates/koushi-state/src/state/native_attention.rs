@@ -10,7 +10,6 @@ use crate::notification_text::{
     NotificationText, notification_counts, notification_label_separator, notification_text,
 };
 
-use super::AppState;
 use super::errors::OperationFailureKind;
 use super::notification_delivery::{
     BoundedNotificationDeliveryText, bounded_notification_delivery_message_source,
@@ -25,6 +24,7 @@ use super::room::{
     RoomAttentionKind, RoomSummary, room_activity_unread_count, room_attention_summary,
 };
 use super::settings::RoomNotificationMode;
+use super::{AppState, RoomCollection};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeAttentionContext {
@@ -266,10 +266,10 @@ pub enum NativeAttentionObservationKind {
     SelfEvent,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct NativeAttentionProjectionInput<'a> {
+#[derive(Debug)]
+pub struct NativeAttentionProjectionInput<'a, R: RoomCollection + ?Sized = [RoomSummary]> {
     /// Joined, non-space rooms only; spaces and invites are separate state.
-    pub rooms: &'a [RoomSummary],
+    pub rooms: &'a R,
     pub active_room_id: Option<&'a str>,
     pub muted_room_ids: &'a [String],
     pub room_notification_modes: &'a HashMap<String, RoomNotificationMode>,
@@ -284,6 +284,14 @@ pub struct NativeAttentionProjectionInput<'a> {
     /// The catalog locale the banner text is written in, resolved from the
     /// current settings when the projection runs (#1476).
     pub locale: CatalogLocale,
+}
+
+impl<R: RoomCollection + ?Sized> Copy for NativeAttentionProjectionInput<'_, R> {}
+
+impl<R: RoomCollection + ?Sized> Clone for NativeAttentionProjectionInput<'_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -304,14 +312,14 @@ struct NativeAttentionCandidateEntry<'a> {
     candidate: NativeAttentionCandidate,
 }
 
-pub fn native_attention_state_from_rooms(
-    input: NativeAttentionProjectionInput<'_>,
+pub fn native_attention_state_from_rooms<R: RoomCollection + ?Sized>(
+    input: NativeAttentionProjectionInput<'_, R>,
 ) -> NativeAttentionState {
     native_attention_projection_from_rooms(input).state
 }
 
-pub fn native_attention_projection_from_rooms(
-    input: NativeAttentionProjectionInput<'_>,
+pub fn native_attention_projection_from_rooms<R: RoomCollection + ?Sized>(
+    input: NativeAttentionProjectionInput<'_, R>,
 ) -> NativeAttentionProjection {
     native_attention_projection_from_rooms_with_live_room(input, None, None, false, None)
 }
@@ -322,8 +330,8 @@ pub fn native_attention_projection_from_rooms(
 /// `preview_room_id` is that room again when the reducer also saw its latest event
 /// change to one another user sent; only then may the event's text stand for the
 /// alert (#994). Otherwise the alert carries the count body.
-pub(crate) fn native_attention_projection_from_rooms_with_live_room(
-    input: NativeAttentionProjectionInput<'_>,
+pub(crate) fn native_attention_projection_from_rooms_with_live_room<R: RoomCollection + ?Sized>(
+    input: NativeAttentionProjectionInput<'_, R>,
     live_room_id: Option<&str>,
     preview_room_id: Option<&str>,
     require_live_room: bool,
@@ -338,7 +346,7 @@ pub(crate) fn native_attention_projection_from_rooms_with_live_room(
     let mut seen_room_ids = BTreeSet::new();
     let mut candidates = Vec::new();
 
-    for room in input.rooms {
+    for room in input.rooms.room_iter() {
         if !seen_room_ids.insert(room.room_id.as_str()) {
             badge_excluded_room_count += 1;
             continue;
@@ -593,13 +601,13 @@ impl fmt::Debug for RoomAttentionCandidate {
 /// and the same display label. Two things the transient alert needs are deliberately not
 /// required here, because a digest is not a banner: a room does not have to be the live
 /// room, and it does not have to carry a usable latest event.
-pub fn attention_room_candidates(
-    input: NativeAttentionProjectionInput<'_>,
+pub fn attention_room_candidates<R: RoomCollection + ?Sized>(
+    input: NativeAttentionProjectionInput<'_, R>,
 ) -> Vec<RoomAttentionCandidate> {
     let mut seen_room_ids = BTreeSet::new();
     let mut candidates = Vec::new();
 
-    for room in input.rooms {
+    for room in input.rooms.room_iter() {
         if !seen_room_ids.insert(room.room_id.as_str()) {
             continue;
         }
@@ -961,8 +969,8 @@ fn attention_kind_priority(kind: RoomAttentionKind) -> u8 {
     }
 }
 
-fn native_attention_suppression_reason(
-    input: NativeAttentionProjectionInput<'_>,
+fn native_attention_suppression_reason<R: RoomCollection + ?Sized>(
+    input: NativeAttentionProjectionInput<'_, R>,
     entry: &NativeAttentionCandidateEntry<'_>,
 ) -> Option<NativeAttentionSuppressionReason> {
     match input.observation {

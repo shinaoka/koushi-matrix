@@ -37,7 +37,8 @@ fn ready_selected_room_state() -> AppState {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 0,
-        }],
+        }]
+        .into(),
         timeline: TimelinePaneState {
             room_id: Some("!room:example.invalid".to_owned()),
             is_subscribed: true,

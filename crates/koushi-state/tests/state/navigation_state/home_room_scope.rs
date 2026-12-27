@@ -93,12 +93,13 @@ fn home_lists_a_space_child_only_under_its_space() {
 fn selecting_a_room_opens_a_joined_space_that_lists_it() {
     let mut state = ready_state();
     state.spaces = vec![space("space-a", &["!child:example.invalid"])];
-    state.rooms = vec![room(
+    state.rooms = (vec![room(
         "!child:example.invalid",
         false,
         &["!unjoined:example.invalid", "space-a"],
         0,
-    )];
+    )])
+    .into();
 
     reduce(
         &mut state,
@@ -117,12 +118,13 @@ fn selecting_a_room_opens_a_joined_space_that_lists_it() {
 #[test]
 fn selecting_a_room_in_no_joined_space_opens_home() {
     let mut state = ready_state();
-    state.rooms = vec![room(
+    state.rooms = (vec![room(
         "!loose:example.invalid",
         false,
         &["!unjoined:example.invalid"],
         0,
-    )];
+    )])
+    .into();
 
     reduce(
         &mut state,

@@ -67,7 +67,8 @@ fn state() -> AppState {
             room(DOMAINLESS, "Parent only", false, &[SPACE]),
             room("!other:example.invalid", "another room", false, &[]),
             room("!dm:example.invalid", "Member 1", true, &[]),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     };
     state.navigation.active_space_id = Some(SPACE.to_owned());

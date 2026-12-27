@@ -204,7 +204,8 @@ fn activity_projection_ignores_plain_unread_count_for_activity_unread() {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 2,
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
 
@@ -314,7 +315,7 @@ fn releasing_room_history_drops_the_activity_window_but_keeps_redaction_evidence
         is_redacted: false,
     });
     let state = AppState {
-        rooms: vec![room],
+        rooms: vec![room].into(),
         ..Default::default()
     };
     let row = ActivityRow::event(
@@ -462,7 +463,7 @@ fn activity_projection_bounds_recent_history_to_newest_observed_rows() {
     room.notification_count = 0;
     room.highlight_count = 0;
     room.marked_unread = false;
-    state.rooms = vec![room];
+    state.rooms = (vec![room]).into();
 
     let mut projection = ActivityProjection::default();
     projection.ingest(
@@ -508,7 +509,7 @@ fn activity_projection_bounds_recent_history_to_newest_observed_rows() {
 #[test]
 fn activity_projection_does_not_label_cached_rows_unread_without_a_boundary() {
     let state = AppState {
-        rooms: vec![unread_diagnostic_room("!room:example.invalid")],
+        rooms: vec![unread_diagnostic_room("!room:example.invalid")].into(),
         ..Default::default()
     };
 
@@ -572,7 +573,8 @@ fn activity_projection_ignores_plain_unread_count_for_ingested_event_rows() {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 2,
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
 
@@ -642,7 +644,8 @@ fn activity_projection_skips_recent_rows_for_mentions_mode_without_highlight() {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 2,
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     state.room_notification_settings.insert(
@@ -726,7 +729,8 @@ fn activity_projection_context_label_uses_space_and_room_names() {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 2,
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
 
@@ -762,7 +766,7 @@ fn activity_projection_ignores_latest_profile_event_after_message() {
         timestamp_ms: 99,
         is_redacted: false,
     });
-    state.rooms = vec![room];
+    state.rooms = (vec![room]).into();
 
     let mut projection = ActivityProjection::default();
     let (recent, unread, _excluded_room_ids) = projection.snapshot(&state);
@@ -796,7 +800,7 @@ fn activity_projection_reconciles_replacement_latest_with_original_timeline_row(
             }),
         },
     );
-    state.rooms = vec![RoomSummary {
+    state.rooms = (vec![RoomSummary {
         display_name_placeholder: None,
         display_label_placeholder: None,
         room_id: room_id.to_owned(),
@@ -833,7 +837,8 @@ fn activity_projection_reconciles_replacement_latest_with_original_timeline_row(
         dm_space_ids: Vec::new(),
         is_encrypted: false,
         joined_members: 2,
-    }];
+    }])
+    .into();
     state.rooms[0].unread_count = 1;
     state.rooms[0].notification_count = 1;
 
@@ -907,7 +912,7 @@ fn room_unread_placeholder_guards_latest_identity_and_timestamp() {
             source: ConversationActivitySource::Message,
         });
         room.latest_event = Some(latest(relation_type, is_redacted));
-        state.rooms = vec![room];
+        state.rooms = (vec![room]).into();
 
         let mut projection = ActivityProjection::default();
         let (_recent, unread, _excluded) = projection.snapshot(&state);
@@ -965,7 +970,8 @@ fn activity_projection_does_not_append_annotation_latest_event() {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 2,
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
 
@@ -988,7 +994,7 @@ fn stale_unread_dm_state(latest: Option<RoomLatestEventSummary>) -> AppState {
     });
     room.latest_event = latest;
     AppState {
-        rooms: vec![room],
+        rooms: vec![room].into(),
         ..Default::default()
     }
 }
@@ -1143,7 +1149,7 @@ fn activity_sender_avatar_falls_back_to_the_own_profile_for_both_row_paths() {
         timestamp_ms: 41,
         is_redacted: false,
     });
-    state.rooms = vec![canonical_room, latest_room];
+    state.rooms = (vec![canonical_room, latest_room]).into();
 
     let mut projection = ActivityProjection::default();
     projection.ingest(vec![ActivityRow::event(
@@ -1207,7 +1213,7 @@ fn activity_sender_without_display_name_is_named_by_account_name_on_both_row_pat
         is_redacted: false,
     });
     let state = AppState {
-        rooms: vec![canonical_room, latest_room],
+        rooms: vec![canonical_room, latest_room].into(),
         ..Default::default()
     };
 

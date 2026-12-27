@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel};
-use koushi_state::{RoomNotificationMode, RoomSummary, room_attention_projection};
+use koushi_state::{RoomCollection, RoomNotificationMode, RoomSummary, room_attention_projection};
 
 fn unread_stage_token(value: &str) -> &'static str {
     match value {
@@ -146,9 +146,9 @@ pub(crate) fn trace_room_list_snapshot(ledger: &mut UnreadTraceLedger, rooms: &[
 pub(crate) fn trace_room_list_applied(
     ledger: &mut UnreadTraceLedger,
     input: &RoomListAppliedTraceInput,
-    applied_rooms: &[RoomSummary],
+    applied_rooms: &(impl RoomCollection + ?Sized),
 ) {
-    for room in applied_rooms {
+    for room in applied_rooms.room_iter() {
         if input.raw_unread_room_ids.contains(room.room_id.as_str())
             || room_has_unread_metrics(room)
         {

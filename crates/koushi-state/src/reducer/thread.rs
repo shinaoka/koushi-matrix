@@ -8,7 +8,6 @@ use crate::{
         sort_threads_list_items,
     },
 };
-use std::collections::BTreeMap;
 
 use super::is_session_ready;
 
@@ -969,7 +968,7 @@ pub(crate) fn refresh_room_thread_badge_totals(state: &mut AppState, room_id: &s
         unread += u64::from(attention.unread);
         highlight += u64::from(attention.highlight);
     }
-    if let Some(room) = state.rooms.iter_mut().find(|room| room.room_id == room_id) {
+    if let Some(room) = state.room_mut(room_id) {
         room.thread_unread_count = unread;
         room.thread_highlight_count = highlight;
     }
@@ -979,7 +978,7 @@ pub(crate) fn refresh_room_thread_badge_totals(state: &mut AppState, room_id: &s
 /// A room-list snapshot never carries these fields, so they are re-derived rather
 /// than dropped; rooms that left the list simply stop carrying a total.
 pub(crate) fn apply_thread_badge_totals(
-    thread_unread: &BTreeMap<(String, String), ThreadRootAttention>,
+    thread_unread: &crate::state::SharedMap<(String, String), ThreadRootAttention>,
     rooms: &mut [RoomSummary],
 ) {
     for room in rooms.iter_mut() {

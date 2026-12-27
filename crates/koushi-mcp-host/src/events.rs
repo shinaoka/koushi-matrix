@@ -15,6 +15,7 @@
 //! records is rejected with `resync_required` instead of silently restarting at
 //! the head, so an empty result always means "no change was sampled".
 
+use koushi_state::RoomCollection;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -228,13 +229,13 @@ impl EventLog {
     }
 
     /// Records room activity that changed since the previous observation.
-    pub(crate) fn observe(&self, account_id: &str, rooms: &[koushi_state::RoomSummary]) {
+    pub(crate) fn observe(&self, account_id: &str, rooms: &(impl RoomCollection + ?Sized)) {
         let mut seen = match self.seen.lock() {
             Ok(seen) => seen,
             Err(_) => return,
         };
         let mut appended = false;
-        for room in rooms {
+        for room in rooms.room_iter() {
             let event_id = room
                 .latest_event
                 .as_ref()

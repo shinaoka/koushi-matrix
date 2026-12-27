@@ -15,7 +15,7 @@ fn session_info() -> SessionInfo {
 fn ready_state() -> AppState {
     AppState {
         session: SessionState::Ready(session_info()),
-        rooms: vec![room("!room:example.invalid", RoomTags::default())],
+        rooms: vec![room("!room:example.invalid", RoomTags::default())].into(),
         ..AppState::default()
     }
 }
@@ -76,7 +76,7 @@ fn room_tag_snapshot_updates_are_rust_owned_and_require_ready_session() {
     );
 
     let mut signed_out = AppState {
-        rooms: vec![room("!room:example.invalid", RoomTags::default())],
+        rooms: vec![room("!room:example.invalid", RoomTags::default())].into(),
         ..AppState::default()
     };
     let effects = reduce(

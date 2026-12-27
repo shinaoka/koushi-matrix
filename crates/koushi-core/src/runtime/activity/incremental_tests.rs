@@ -52,7 +52,7 @@ pub(super) fn open_activity_state(rooms: Vec<RoomSummary>) -> AppState {
             device_id: "SYNTHETIC".to_owned(),
             authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
         }),
-        rooms,
+        rooms: rooms.into(),
         activity: ActivityState::Open {
             active_tab: ActivityTab::Recent,
             recent: ActivityStream::default(),
@@ -229,7 +229,7 @@ fn repeated_identical_room_list_updates_do_not_rebuild_open_activity() {
 
     let repeated = detail_cursor();
     for round in 0..10 {
-        let rooms = state.rooms.clone();
+        let rooms = state.rooms.to_vec();
         koushi_state::reduce(
             &mut state,
             AppAction::RoomListUpdated {
@@ -268,7 +268,7 @@ fn a_room_list_update_that_changes_no_activity_input_rebuilds_nothing() {
     let rebuilds_after_initial = projection.stream_rebuilds();
 
     state.rooms[2].joined_members += 1;
-    let updated = state.rooms.clone();
+    let updated = state.rooms.to_vec();
     let cursor = detail_cursor();
     koushi_state::reduce(
         &mut state,
@@ -356,7 +356,7 @@ fn every_activity_input_change_emits_exactly_once() {
     );
 
     // A room that leaves the list loses its row.
-    let mut rooms = state.rooms.clone();
+    let mut rooms = state.rooms.to_vec();
     let removed = rooms.remove(1);
     koushi_state::reduce(
         &mut state,
@@ -399,7 +399,7 @@ fn a_space_rename_relabels_its_unread_rows_once() {
 
     let mut renamed = state.spaces[0].clone();
     renamed.display_name = "Renamed Workspace".to_owned();
-    let rooms = state.rooms.clone();
+    let rooms = state.rooms.to_vec();
     koushi_state::reduce(
         &mut state,
         AppAction::RoomListUpdated {
@@ -454,7 +454,7 @@ fn a_new_message_on_a_read_room_adds_its_recent_row_once() {
         timestamp_ms: 1_000,
         is_redacted: false,
     });
-    let mut rooms = state.rooms.clone();
+    let mut rooms = state.rooms.to_vec();
     rooms[0] = room;
     koushi_state::reduce(
         &mut state,

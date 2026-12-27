@@ -96,11 +96,43 @@ impl RoomActivityState {
         }
     }
 
-    /// Merge into every installed room. Returns `true` when any room changed.
+    /// Merge into a freshly built room list. Returns `true` when any room changed.
     pub fn merge_into_rooms(&self, rooms: &mut [RoomSummary]) -> bool {
         let mut changed = false;
         for room in rooms.iter_mut() {
             changed |= self.merge_into(room);
+        }
+        changed
+    }
+
+    /// Merge into the shared live room slice, touching only remembered rooms.
+    pub fn merge_into_shared_rooms(
+        &self,
+        rooms: &mut crate::state::SharedVec<RoomSummary>,
+    ) -> bool {
+        let mut changed = false;
+        let index_by_id: std::collections::HashMap<String, usize> = rooms
+            .iter()
+            .enumerate()
+            .map(|(index, room)| (room.room_id.clone(), index))
+            .collect();
+        for (room_id, remembered) in &self.rooms {
+            let Some(index) = index_by_id.get(room_id.as_str()).copied() else {
+                continue;
+            };
+            let needs_merge = rooms.get(index).is_some_and(|room| {
+                !matches!(
+                    room.conversation_activity,
+                    Some(live) if live.timestamp_ms >= remembered.timestamp_ms
+                )
+            });
+            if !needs_merge {
+                continue;
+            }
+            if let Some(room) = rooms.get_mut(index) {
+                room.conversation_activity = Some(remembered.activity());
+                changed = true;
+            }
         }
         changed
     }

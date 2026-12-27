@@ -35,7 +35,8 @@ fn ready_state() -> AppState {
             dm_space_ids: vec![],
             is_encrypted: false,
             joined_members: 0,
-        }],
+        }]
+        .into(),
         timeline: TimelinePaneState {
             room_id: Some("!room:localhost".to_owned()),
             is_subscribed: true,

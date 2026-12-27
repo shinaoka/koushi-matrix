@@ -242,7 +242,7 @@ async fn waiting_returns_immediately_when_records_exist() {
 async fn invitations_do_not_enter_the_sampled_room_change_feed() {
     let log = EventLog::new();
     let mut snapshot = koushi_state::AppState {
-        rooms: vec![room("!joined:example.invalid", "$seed")],
+        rooms: vec![room("!joined:example.invalid", "$seed")].into(),
         ..Default::default()
     };
     log.observe_snapshot(A, &snapshot);
@@ -262,7 +262,7 @@ async fn invitations_do_not_enter_the_sampled_room_change_feed() {
         poll(&log, A, Some(&cursor)).await.unwrap()["events"],
         json!([])
     );
-    snapshot.rooms = vec![room("!joined:example.invalid", "$next")];
+    snapshot.rooms = (vec![room("!joined:example.invalid", "$next")]).into();
     log.observe_snapshot(A, &snapshot);
     let result = poll(&log, A, Some(&cursor)).await.unwrap();
     assert_eq!(result["events"].as_array().unwrap().len(), 1);

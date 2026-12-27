@@ -247,7 +247,6 @@ impl AppActor {
         };
         self.pending_event_navigation.take();
         stop_event_navigation_task(&mut self.event_navigation_deadline_task).await;
-        let before_state = self.snapshot_tx.borrow().state.clone();
         let effects = reduce(
             &mut self.state,
             AppAction::EventNavigationInPlace {
@@ -257,7 +256,7 @@ impl AppActor {
         );
         self.handle_ui_event_effects(&effects).await;
         let published_generation = self
-            .publish_state_delta(&before_state)
+            .publish_state_delta_from_published()
             .unwrap_or(self.state_generation);
         record(DiagnosticEvent::new(
             DiagnosticLevel::Debug,
@@ -302,7 +301,6 @@ impl AppActor {
         self.pending_event_navigation.take();
         stop_event_navigation_task(&mut self.event_navigation_task).await;
         stop_event_navigation_task(&mut self.event_navigation_deadline_task).await;
-        let before_state = self.snapshot_tx.borrow().state.clone();
         let mut effects = Vec::new();
         if focused.as_ref().is_some_and(|focused| {
             self.current_focused_context_timeline_key().as_ref() == Some(&focused.key)
@@ -315,7 +313,7 @@ impl AppActor {
         ));
         self.handle_ui_event_effects(&effects).await;
         let published_generation = self
-            .publish_state_delta(&before_state)
+            .publish_state_delta_from_published()
             .unwrap_or(self.state_generation);
         self.emit(CoreEvent::IntentLifecycle {
             request_id: pending.request_id,
@@ -369,7 +367,6 @@ impl AppActor {
                 IntentOutcome::FailedNoOp(IntentNoOpReason::RoomNotInState)
             }
         };
-        let before_state = self.snapshot_tx.borrow().state.clone();
         let mut effects = Vec::new();
         if focused.as_ref().is_some_and(|focused| {
             self.current_focused_context_timeline_key().as_ref() == Some(&focused.key)
@@ -382,7 +379,7 @@ impl AppActor {
         ));
         self.handle_ui_event_effects(&effects).await;
         let published_generation = self
-            .publish_state_delta(&before_state)
+            .publish_state_delta_from_published()
             .unwrap_or(self.state_generation);
         self.emit(CoreEvent::IntentLifecycle {
             request_id: pending.request_id,
@@ -501,10 +498,9 @@ impl AppActor {
             koushi_state::EventNavigationState::Idle
         );
         let published_generation = if should_clear {
-            let before_state = self.snapshot_tx.borrow().state.clone();
             let effects = reduce(&mut self.state, AppAction::EventNavigationCleared);
             self.handle_ui_event_effects(&effects).await;
-            self.publish_state_delta(&before_state)
+            self.publish_state_delta_from_published()
                 .unwrap_or(self.state_generation)
         } else {
             self.state_generation
@@ -602,11 +598,10 @@ impl AppActor {
         if focused.is_some() {
             self.pending_focused_navigation.take();
         }
-        let before_state = self.snapshot_tx.borrow().state.clone();
         let effects = reduce(&mut self.state, AppAction::EventNavigationCleared);
         self.handle_ui_event_effects(&effects).await;
         let published_generation = self
-            .publish_state_delta(&before_state)
+            .publish_state_delta_from_published()
             .unwrap_or(self.state_generation);
         self.emit(CoreEvent::IntentLifecycle {
             request_id: pending.request_id,
@@ -683,7 +678,6 @@ impl AppActor {
                 last_room_by_space_id: self.state.navigation.last_room_by_space_id.clone(),
             },
         };
-        let before_state = self.snapshot_tx.borrow().state.clone();
         let effects = reduce(
             &mut self.state,
             AppAction::EventNavigationStarted { source },
@@ -691,7 +685,7 @@ impl AppActor {
         self.handle_ui_event_effects(&effects).await;
         let generation = self.state.navigation.event_navigation.generation();
         let published_generation = self
-            .publish_state_delta(&before_state)
+            .publish_state_delta_from_published()
             .unwrap_or(self.state_generation);
         if let Some(previous) = superseded {
             self.emit(CoreEvent::IntentLifecycle {
@@ -760,10 +754,7 @@ impl AppActor {
     pub(super) async fn commit_local_navigation_batch(&mut self, actions: Vec<AppAction>) {
         // Earlier commands in this coalesced turn may have changed state
         // without publishing it yet; keep their deltas ahead of this commit.
-        let published = self.snapshot_tx.borrow().state.clone();
-        if self.state != published {
-            self.publish_state_change(&published);
-        }
+        self.publish_state_change();
         Box::pin(self.commit_action_batch(actions, super::ActionBatchOrigin::LocalNavigation))
             .await;
     }
@@ -1019,7 +1010,6 @@ impl AppActor {
             ),
             generation: Some(TimelineGeneration(prepared.generation)),
         });
-        let before_state = self.snapshot_tx.borrow().state.clone();
         let (effects, deferred) = self.reduce_app_action_state(AppAction::OpenFocusedContext {
             room_id: prepared.room_id,
             event_id: prepared.event_id,
@@ -1034,7 +1024,7 @@ impl AppActor {
             .await;
             return;
         }
-        self.publish_state_delta(&before_state);
+        self.publish_state_delta_from_published();
         self.apply_deferred_reducer_side_effects(deferred).await;
         if let Some(old_key) = old_key {
             self.send_timeline_command_or_fail(
@@ -1062,7 +1052,6 @@ impl AppActor {
         event_id: String,
         root_event_id: String,
     ) {
-        let before_state = self.snapshot_tx.borrow().state.clone();
         let replaced_thread_key =
             self.unsubscribe_replaced_thread_timeline(&room_id, &root_event_id);
         let (mut effects, deferred) = self.reduce_app_action_state(AppAction::OpenThread {
@@ -1085,7 +1074,7 @@ impl AppActor {
         // room timeline and the navigation has nothing left to anchor.
         effects.extend(reduce(&mut self.state, AppAction::EventNavigationCleared));
         let published_generation = self
-            .publish_state_delta(&before_state)
+            .publish_state_delta_from_published()
             .unwrap_or(self.state_generation);
         self.emit(CoreEvent::IntentLifecycle {
             request_id,
@@ -1146,11 +1135,10 @@ impl AppActor {
             commit.thread_root_event_id.clone(),
         ) {
             self.pending_focused_navigation.take();
-            let before_state = self.snapshot_tx.borrow().state.clone();
             if self.current_focused_context_timeline_key().as_ref() == Some(&navigation.key) {
                 let effects = reduce(&mut self.state, AppAction::CloseFocusedContext);
                 self.handle_ui_event_effects(&effects).await;
-                self.publish_state_delta(&before_state);
+                self.publish_state_delta_from_published();
             }
             self.release_focused_foreground(&navigation.key);
             self.send_timeline_command_or_fail(
@@ -1235,13 +1223,12 @@ impl AppActor {
         let focused_key = (!target_found)
             .then(|| self.current_focused_context_timeline_key())
             .flatten();
-        let before_state = self.snapshot_tx.borrow().state.clone();
         let (mut effects, deferred_reducer_side_effects) = self.reduce_app_action_state(action);
         if let Some(event_navigation_action) = event_navigation_action {
             effects.extend(reduce(&mut self.state, event_navigation_action));
         }
         let published_generation = self
-            .publish_state_delta(&before_state)
+            .publish_state_delta_from_published()
             .unwrap_or(self.state_generation);
         let lifecycle_outcome =
             focused_navigation_outcome_after_reduce(&self.state, &navigation, target_found);
@@ -1592,10 +1579,9 @@ impl AppActor {
             .take_if(|pending| pending.room_id == room_id)
         {
             if self.current_focused_context_timeline_key().as_ref() == Some(&pending.key) {
-                let before_state = self.snapshot_tx.borrow().state.clone();
                 let (effects, deferred) =
                     self.reduce_app_action_state(AppAction::CloseFocusedContext);
-                self.publish_state_delta(&before_state);
+                self.publish_state_delta_from_published();
                 // The focused-context transition releases `pending.key`.
                 self.apply_deferred_reducer_side_effects(deferred).await;
                 self.handle_ui_event_effects(&effects).await;

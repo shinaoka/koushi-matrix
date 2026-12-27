@@ -80,7 +80,8 @@ fn state() -> AppState {
             room("!shared:example.invalid", "Shared", false),
             room("!dm:example.invalid", "Member 1", true),
             room("!outside:example.invalid", "Outside", false),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     }
 }

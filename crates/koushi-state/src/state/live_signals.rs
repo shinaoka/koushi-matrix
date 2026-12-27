@@ -2,14 +2,15 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
+use super::SharedMap;
 use super::profile::{
     AvatarImage, AvatarThumbnailState, ProfileState, UserProfile, matrix_account_name,
 };
 
 #[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LiveSignalsState {
-    pub rooms: BTreeMap<String, RoomLiveSignals>,
-    pub presence: BTreeMap<String, PresenceKind>,
+    pub rooms: SharedMap<String, RoomLiveSignals>,
+    pub presence: SharedMap<String, PresenceKind>,
 }
 
 impl fmt::Debug for LiveSignalsState {

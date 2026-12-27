@@ -1290,7 +1290,8 @@ fn ready_session_ignores_recovery_availability_as_an_admission_signal() {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 0,
-        }],
+        }]
+        .into(),
         timeline: TimelinePaneState {
             room_id: Some("room-a".to_owned()),
             is_subscribed: true,

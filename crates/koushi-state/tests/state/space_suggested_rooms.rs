@@ -434,7 +434,7 @@ fn suggested_toggle_is_admitted_for_admins_one_at_a_time() {
 #[test]
 fn a_suggested_room_already_joined_is_not_offered() {
     let mut state = ready_state();
-    state.rooms = vec![joined_room(SUGGESTED, "Zulu")];
+    state.rooms = (vec![joined_room(SUGGESTED, "Zulu")]).into();
     reduce(
         &mut state,
         AppAction::RoomJoinedLocally {

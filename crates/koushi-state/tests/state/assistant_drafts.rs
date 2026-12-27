@@ -50,7 +50,7 @@ fn ready_state() -> AppState {
             device_id: "DEVICE".to_owned(),
             authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
         }),
-        rooms: vec![room(ROOM), room(OTHER)],
+        rooms: vec![room(ROOM), room(OTHER)].into(),
         ..AppState::default()
     }
 }
@@ -232,7 +232,7 @@ fn staging_outside_ready_or_for_unknown_rooms_is_dropped() {
     assert!(state.composer_drafts.is_empty());
 
     let mut signed_out = AppState {
-        rooms: vec![room(ROOM)],
+        rooms: vec![room(ROOM)].into(),
         ..AppState::default()
     };
     assert!(stage(&mut signed_out, main_target(ROOM)).is_empty());

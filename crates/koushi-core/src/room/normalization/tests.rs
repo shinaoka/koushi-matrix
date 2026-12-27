@@ -289,7 +289,7 @@ fn parent_only_rooms_stay_addable_while_the_display_union_lists_them() {
 
     let mut state = koushi_state::AppState {
         spaces,
-        rooms: normalize_rooms(&snapshot),
+        rooms: normalize_rooms(&snapshot).into(),
         ..koushi_state::AppState::default()
     };
     state.navigation.active_space_id = Some(space_id.to_owned());

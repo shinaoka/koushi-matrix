@@ -542,7 +542,7 @@ fn account_management_auth_submitted_transitions_awaiting_uia_to_working() {
 fn ready_state_with_rooms(rooms: Vec<RoomSummary>) -> AppState {
     AppState {
         session: SessionState::Ready(session_info()),
-        rooms,
+        rooms: rooms.into(),
         ..AppState::default()
     }
 }

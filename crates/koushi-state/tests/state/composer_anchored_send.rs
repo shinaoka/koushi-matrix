@@ -55,7 +55,7 @@ fn room(room_id: &str) -> RoomSummary {
 fn selected_room_state() -> AppState {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
-        rooms: vec![room(ROOM), room(OTHER_ROOM)],
+        rooms: vec![room(ROOM), room(OTHER_ROOM)].into(),
         ..AppState::default()
     };
     reduce(

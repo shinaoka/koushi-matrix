@@ -1708,8 +1708,10 @@ export function checkCoreRuntimeCoalescerBaseline() {
   const rule = "core.runtime.coalescer_baseline";
   const source = coreSource("runtime.rs");
   const command = sourceSection(source, "command = self.command_rx.recv()", "focused_projection = self.focused_projection_rx.recv()");
+  const publish = rustItemBody(source, "fn publish_state_change(&mut self)");
   const failures = [];
-  if (!command?.includes("self.snapshot_tx.borrow().state.clone()")) failures.push(sourceContractFailure(rule, "coalescer path does not publish the latest unpublished baseline"));
+  if (!command?.includes("self.publish_state_change()")) failures.push(sourceContractFailure(rule, "coalescer path does not publish from the latest published snapshot"));
+  if (!publish?.includes("self.snapshot_tx.borrow()")) failures.push(sourceContractFailure(rule, "publish_state_change does not diff from the latest published snapshot"));
   return failures;
 }
 

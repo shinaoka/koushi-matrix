@@ -31,7 +31,7 @@ fn selected_room_state() -> AppState {
             device_id: "SYNTHETIC".to_owned(),
             authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
         }),
-        rooms: vec![unread_diagnostic_room(ROOM)],
+        rooms: vec![unread_diagnostic_room(ROOM)].into(),
         ..AppState::default()
     };
     reduce(

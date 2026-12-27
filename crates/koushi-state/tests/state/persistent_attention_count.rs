@@ -74,7 +74,7 @@ fn dock_count(state: &AppState) -> u64 {
         .map(|(id, settings)| (id.clone(), settings.mode))
         .collect();
     native_attention_state_from_rooms(NativeAttentionProjectionInput {
-        rooms: &state.rooms,
+        rooms: &state.rooms.to_vec(),
         active_room_id: None,
         muted_room_ids: &[],
         room_notification_modes: &modes,
@@ -110,7 +110,7 @@ fn dock_and_sidebar_share_observed_message_counts_only() {
             highlight,
         );
         room.marked_unread = marked;
-        state.rooms = vec![room];
+        state.rooms = (vec![room]).into();
         state.spaces = vec![space(
             "!space:example.invalid",
             vec!["!room:example.invalid".into()],
@@ -170,7 +170,7 @@ fn persistent_badges_share_mute_exclusions_and_keep_mentions_only_unread() {
         (RoomNotificationMode::Mentions, 1),
     ] {
         let mut state = AppState {
-            rooms: vec![room("!room:example.invalid", "Room", false, 1, 1, 0)],
+            rooms: vec![room("!room:example.invalid", "Room", false, 1, 1, 0)].into(),
             ..AppState::default()
         };
         state.room_notification_settings.insert(

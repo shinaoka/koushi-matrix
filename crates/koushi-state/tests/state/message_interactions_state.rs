@@ -36,7 +36,8 @@ fn ready_state() -> AppState {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 0,
-        }],
+        }]
+        .into(),
         ..AppState::default()
     }
 }

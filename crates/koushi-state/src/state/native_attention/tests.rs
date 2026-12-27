@@ -233,7 +233,7 @@ fn a_one_to_one_direct_message_carries_its_partner_and_the_local_alias() {
     assert!(candidate_of(&unread_room()).direct_partner.is_none());
 
     let mut state = AppState {
-        rooms: vec![dm],
+        rooms: vec![dm].into(),
         ..AppState::default()
     };
     state.profile.local_aliases.insert(

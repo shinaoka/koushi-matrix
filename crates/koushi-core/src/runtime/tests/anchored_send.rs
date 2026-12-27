@@ -39,7 +39,8 @@ fn selected_room_state() -> AppState {
         rooms: vec![
             unread_diagnostic_room(ROOM),
             unread_diagnostic_room(OTHER_ROOM),
-        ],
+        ]
+        .into(),
         ..AppState::default()
     };
     reduce(

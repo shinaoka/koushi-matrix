@@ -59,7 +59,8 @@ fn account_switch_request_enters_switching_state_and_clears_views() {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 0,
-        }],
+        }]
+        .into(),
         timeline: TimelinePaneState {
             room_id: Some("room-a".to_owned()),
             is_subscribed: true,
@@ -200,7 +201,8 @@ fn logout_clears_session_views_and_notifies_ui() {
             dm_space_ids: Vec::new(),
             is_encrypted: false,
             joined_members: 0,
-        }],
+        }]
+        .into(),
         timeline: TimelinePaneState {
             room_id: Some("room-a".to_owned()),
             is_subscribed: true,

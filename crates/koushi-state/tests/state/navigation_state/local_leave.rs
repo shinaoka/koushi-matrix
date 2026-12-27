@@ -47,10 +47,11 @@ fn space_local_leave_survives_stale_authoritative_room_list() {
         .room_list
         .locally_left_room_ids
         .extend(["space-a".to_owned(), "room-a".to_owned()]);
-    state.rooms = rooms()
+    state.rooms = (rooms()
         .into_iter()
         .filter(|room| room.room_id != "room-a")
-        .collect();
+        .collect::<Vec<_>>())
+    .into();
 
     reduce(
         &mut state,

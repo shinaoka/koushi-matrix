@@ -182,7 +182,7 @@ fn scheduled_send_acceptance_fences_delayed_draft_persistence() {
 fn selected_room_state(room_id: &str) -> AppState {
     let mut state = AppState {
         session: SessionState::Ready(session_info()),
-        rooms: vec![room("room-a"), room("room-b")],
+        rooms: vec![room("room-a"), room("room-b")].into(),
         ..AppState::default()
     };
 

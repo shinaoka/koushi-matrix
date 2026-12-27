@@ -64,7 +64,7 @@ fn space_summary() -> SpaceSummary {
 fn ready_state() -> AppState {
     AppState {
         session: SessionState::Ready(session_info()),
-        rooms: vec![room_summary(ROOM)],
+        rooms: vec![room_summary(ROOM)].into(),
         spaces: vec![space_summary()],
         ..AppState::default()
     }
@@ -163,7 +163,7 @@ fn running_space(state: &mut AppState) {
 #[test]
 fn request_requires_ready_session_known_target_and_valid_range() {
     let mut signed_out = AppState {
-        rooms: vec![room_summary(ROOM)],
+        rooms: vec![room_summary(ROOM)].into(),
         ..AppState::default()
     };
     assert!(request(&mut signed_out, 1, room_scope()).is_empty());

@@ -207,7 +207,7 @@ fn intent_outcome_token(outcome: &IntentOutcome) -> &'static str {
 /// sync. Logs the arm, items handled, explicit pre-state clone time, and total
 /// time. Command turns do not clone state for measurement; their zero clone
 /// field does not exclude publication copies from the total duration.
-fn app_loop_trace(arm: &'static str, count: u32, clone_ms: u128, total: std::time::Duration) {
+fn app_loop_trace(arm: &'static str, count: u32, total: std::time::Duration) {
     let total_ms = total.as_millis();
     if total_ms < 100 {
         return;
@@ -216,7 +216,6 @@ fn app_loop_trace(arm: &'static str, count: u32, clone_ms: u128, total: std::tim
         DiagnosticEvent::new(DiagnosticLevel::Debug, "core.runtime", "app_loop")
             .field(DiagnosticField::token("arm", arm))
             .field(DiagnosticField::count("count", count as u64))
-            .field(DiagnosticField::milliseconds("clone", clone_ms))
             .field(DiagnosticField::milliseconds("duration", total_ms)),
     );
 }
@@ -1900,8 +1899,7 @@ impl AppActor {
             // marks already show. It publishes its own projection when it moves, which is once per
             // credential read and once per send outcome.
             if self.observe_notification_delivery().await {
-                let published_state = self.snapshot_tx.borrow().state.clone();
-                self.publish_state_change(&published_state);
+                self.publish_state_change();
             }
             let composer_draft_persist_delay = self.composer_draft_persist_delay();
             let navigation_persist_delay = self.navigation_persist_delay();
@@ -1936,9 +1934,8 @@ impl AppActor {
                         None => future::pending::<()>().await,
                     }
                 } => {
-                    let before_state = self.state.clone();
                     if self.dispatch_due_scheduled_send().await {
-                        self.publish_state_change(&before_state);
+                        self.publish_state_change();
                     }
                 }
                 // #1427: one sleep for the whole delivery channel, on the core executor's
@@ -1952,17 +1949,15 @@ impl AppActor {
                     }
                 } => {}
                 delivery_result = self.notification_delivery_outcome_rx.recv() => {
-                    if let Some(delivery_result) = delivery_result {
-                        let before_state = self.snapshot_tx.borrow().state.clone();
-                        if self.record_notification_delivery_outcome(delivery_result).await {
-                            self.publish_state_change(&before_state);
-                        }
+                    if let Some(delivery_result) = delivery_result
+                        && self.record_notification_delivery_outcome(delivery_result).await
+                    {
+                        self.publish_state_change();
                     }
                 }
                 Some(gif_outcome) = self.gif_picker_outcome_rx.recv() => {
-                    let before_state = self.snapshot_tx.borrow().state.clone();
                     if Box::pin(self.handle_gif_picker_async_outcome(gif_outcome)).await {
-                        self.publish_state_change(&before_state);
+                        self.publish_state_change();
                     }
                 }
                 settings_changed = receive_app_settings_update(&mut self.settings_updates) => {
@@ -1973,7 +1968,6 @@ impl AppActor {
                         // #2614: a reduction evicts now; an increase loads nothing.
                         crate::timeline::RoomHistoryBudget::global()
                             .set_capacity(values.room_history.inactive_room_capacity);
-                        let before_state = self.state.clone();
                         let effects = self
                             .reduce_app_action(AppAction::AppSettingsSynchronized { values })
                             .await;
@@ -1984,21 +1978,18 @@ impl AppActor {
                                 self.spawn_gif_provider_key_hydration();
                             }
                         }
-                        if self.state != before_state {
-                            self.publish_state_change(&before_state);
-                        }
+                        self.publish_state_change();
                     }
                 }
                 lease_change = self.composer_draft_lease_changes.changed() => {
                     if lease_change.is_err() {
                         break;
                     }
-                    let before_state = self.state.clone();
                     if self
                         .reconcile_composer_draft_lifecycle_after_permit_change()
                         .await
                     {
-                        self.publish_state_change(&before_state);
+                        self.publish_state_change();
                     }
                 }
                 rejected_request_id = self.composer_draft_rejected_rx.recv() => {
@@ -2040,11 +2031,10 @@ impl AppActor {
                         // A command arm may have published an intent commit point
                         // already. Diff only from the latest published watch value so
                         // coalescing cannot duplicate that delta or skip later commands.
-                        let published_state = self.snapshot_tx.borrow().state.clone();
-                        self.publish_state_change(&published_state);
+                        self.publish_state_change();
                     }
                     self.settle_command_admissions();
-                    app_loop_trace("command", handled, 0, loop_started.elapsed());
+                    app_loop_trace("command", handled, loop_started.elapsed());
                     if shutdown {
                         break;
                     }
@@ -2134,8 +2124,6 @@ impl AppActor {
     ) {
         let loop_started = std::time::Instant::now();
         let action_batch = actions.len() as u32;
-        let before_state = self.state.clone();
-        let clone_ms = loop_started.elapsed().as_millis();
         let mut state_changed = false;
         let mut pending_select_settlements = Vec::new();
         let mut post_projection_work: Vec<PostProjectionWork> = Vec::new();
@@ -2511,7 +2499,7 @@ impl AppActor {
             state_changed = true;
         }
         let published_generation = if state_changed {
-            self.publish_state_change(&before_state)
+            self.publish_state_change()
         } else {
             self.state_generation
         };
@@ -2576,7 +2564,9 @@ impl AppActor {
             composer_acceptance,
         ) in post_projection_work
         {
-            let before_post_projection = self.state.clone();
+            let may_change_state = !effects.is_empty()
+                || !deferred_reducer_side_effects.is_empty()
+                || composer_acceptance.is_some();
             self.handle_post_projection_effects(
                 &effects,
                 navigation_projection_generation,
@@ -2591,14 +2581,13 @@ impl AppActor {
                     .retain(|_, pending| pending.identity != identity);
             }
             self.handle_ui_event_effects(&effects).await;
-            if self.state != before_post_projection {
-                self.publish_state_change(&before_post_projection);
+            if may_change_state {
+                self.publish_state_change();
             }
         }
         // Apply every captured persistence effect before loading the
         // final session's views. In particular, an old-account draft
         // save must not be overtaken by the new-account load.
-        let before_post_commit_loads = self.state.clone();
         self.load_account_settings_for_current_session().await;
         self.load_room_preferences_for_current_session().await;
         self.load_room_activity_for_current_session().await;
@@ -2608,25 +2597,19 @@ impl AppActor {
         self.load_navigation_for_current_session().await;
         self.load_composer_drafts_for_current_session().await;
         self.load_scheduled_sends_for_current_session().await;
-        if self.state != before_post_commit_loads {
-            self.publish_state_change(&before_post_commit_loads);
-        }
+        self.publish_state_change();
         // #1061: live room-list and resolution updates can leave
         // open Activity with unattempted room-unread candidates.
         if self
             .activity_projection
             .has_unattempted_resolution_candidate(&self.state)
         {
-            let before_activity_resolution = self.state.clone();
             self.start_activity_resolution().await;
-            if self.state != before_activity_resolution {
-                self.publish_state_change(&before_activity_resolution);
-            }
+            self.publish_state_change();
         }
         app_loop_trace(
             batch_origin.trace_stage(),
             action_batch,
-            clone_ms,
             loop_started.elapsed(),
         );
     }
@@ -2644,21 +2627,19 @@ impl AppActor {
                 continue;
             }
             self.flush_pending_composer_drafts().await;
-            let before_state = self.state.clone();
             let effects = self
                 .reduce_app_action(AppAction::ComposerDraftsLoaded {
                     drafts: mutation.drafts,
                 })
                 .await;
             self.handle_ui_event_effects(&effects).await;
-            self.publish_state_delta(&before_state);
+            self.publish_state_delta_from_published();
             self.flush_pending_composer_drafts().await;
-            let before_reconcile = self.state.clone();
             if self
                 .reconcile_composer_draft_lifecycle_after_permit_change()
                 .await
             {
-                self.publish_state_delta(&before_reconcile);
+                self.publish_state_delta_from_published();
             }
             self.flush_pending_composer_drafts().await;
             completions.push(mutation.completion);
@@ -3031,10 +3012,7 @@ impl AppActor {
         acknowledged: oneshot::Sender<()>,
     ) -> bool {
         {
-            let published_state = self.snapshot_tx.borrow().state.clone();
-            if self.state != published_state {
-                self.publish_state_change(&published_state);
-            }
+            self.publish_state_change();
         }
         while let Ok(actions) = self.action_rx.try_recv() {
             let composer_draft_test_completions =
@@ -3433,8 +3411,7 @@ impl AppActor {
                         ))
                         .await;
                         if opened {
-                            let published_state = self.snapshot_tx.borrow().state.clone();
-                            self.publish_state_change(&published_state);
+                            self.publish_state_change();
                             Pane::Opened
                         } else if self.state.timeline.room_id.as_deref() == Some(room_id.as_str()) {
                             // The reducer refused the open with the room still
@@ -6104,10 +6081,9 @@ impl AppActor {
 
     async fn settle_invite_workflow_action(&mut self, request_id: RequestId, action: AppAction) {
         // Include earlier commands coalesced in this actor turn in the delta.
-        let before = self.snapshot_tx.borrow().state.clone();
         let effects = self.reduce_app_action(action).await;
         let admitted = effects.contains(&AppEffect::EmitUiEvent(UiEvent::InviteWorkflowChanged));
-        let published_generation = self.publish_state_change(&before);
+        let published_generation = self.publish_state_change();
         self.handle_app_effects(request_id, effects).await;
         self.emit(CoreEvent::IntentLifecycle {
             request_id,
@@ -7202,11 +7178,15 @@ impl AppActor {
         }
     }
 
-    fn publish_state_change(&mut self, before_state: &AppState) -> u64 {
-        if let Some(generation) = self.publish_state_delta(before_state) {
+    fn publish_state_change(&mut self) -> u64 {
+        if let Some(generation) = self.publish_state_delta_from_published() {
             return generation;
         }
-        if &self.state != before_state {
+        let internal_changed = {
+            let published = self.snapshot_tx.borrow();
+            self.state != published.state
+        };
+        if internal_changed {
             self.publish_snapshot_refresh_without_delta();
         }
         self.state_generation
@@ -7222,8 +7202,12 @@ impl AppActor {
         });
     }
 
-    fn publish_state_delta(&mut self, before_state: &AppState) -> Option<u64> {
-        let delta = build_state_delta(self.state_generation + 1, before_state, &self.state)?;
+    fn publish_state_delta_from_published(&mut self) -> Option<u64> {
+        let delta = {
+            let published = self.snapshot_tx.borrow();
+            build_state_delta(self.state_generation + 1, &published.state, &self.state)
+        };
+        let delta = delta?;
         self.state_generation = delta.generation;
         let _ = self.snapshot_tx.send(VersionedAppStateSnapshot {
             generation: self.state_generation,
