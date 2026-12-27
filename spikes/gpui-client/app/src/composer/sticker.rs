@@ -20,7 +20,10 @@ use koushi_gpui_bridge::{
     protocol::{AccountCommand, CoreCommand, ImagePacksRequest, TimelineCommand, TimelineKey},
     state::{ImagePackImageInfo, ImagePacksLoadState},
 };
-use koushi_state::{AvatarThumbnailState, ResolvedImagePackEntry, resolve_image_packs_view};
+use koushi_state::{
+    AvatarThumbnailState, ResolvedImagePackEntry, normalize_cjk_search_text,
+    resolve_image_packs_view,
+};
 
 use crate::{
     i18n::{t, tf},
@@ -49,7 +52,7 @@ pub fn stickers(
         .get(room_id)
         .cloned()
         .unwrap_or_else(|| view.default.clone());
-    let query = query.trim().to_lowercase();
+    let query = normalize_cjk_search_text(query.trim());
     packs
         .sticker_sections
         .iter()
@@ -59,8 +62,8 @@ pub fn stickers(
                 .iter()
                 .filter(|item: &&ResolvedImagePackEntry| {
                     query.is_empty()
-                        || item.shortcode.to_lowercase().contains(&query)
-                        || item.body.to_lowercase().contains(&query)
+                        || normalize_cjk_search_text(&item.shortcode).contains(&query)
+                        || normalize_cjk_search_text(&item.body).contains(&query)
                 })
                 .map(|item| Sticker {
                     body: item.body.clone(),
@@ -285,5 +288,54 @@ impl Render for StickerDialog {
                     .children(sections)
                     .children(empty),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use koushi_state::{
+        AppState, ImagePack, ImagePackImage, ImagePackInfo, ImagePackScope, ImagePackUsage,
+    };
+
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn sticker_search_matches_either_width() {
+        let image = |url: &str, body: &str| ImagePackImage {
+            url: url.into(),
+            body: Some(body.into()),
+            info: None,
+            usage: Vec::new(),
+        };
+        let mut state = AppState::default();
+        state.image_packs.account_pack = Some(ImagePack {
+            scope: ImagePackScope::Account,
+            pack: ImagePackInfo {
+                display_name: Some("Pack".into()),
+                usage: vec![ImagePackUsage::Sticker],
+                ..Default::default()
+            },
+            images: BTreeMap::from([
+                (
+                    "full".into(),
+                    image("mxc://example.invalid/full", "ＡＢＣ スタンプ"),
+                ),
+                (
+                    "half".into(),
+                    image("mxc://example.invalid/half", "ABC スタンプ"),
+                ),
+            ]),
+        });
+        let bodies = |query: &str| -> Vec<String> {
+            stickers(&state, "!room:example.invalid", query)
+                .into_iter()
+                .flat_map(|(_, items)| items)
+                .map(|sticker| sticker.body)
+                .collect()
+        };
+        assert_eq!(bodies("abc"), ["ＡＢＣ スタンプ", "ABC スタンプ"]);
+        assert_eq!(bodies("ａｂｃ"), ["ＡＢＣ スタンプ", "ABC スタンプ"]);
     }
 }

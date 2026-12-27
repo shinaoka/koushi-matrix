@@ -21,8 +21,8 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{CoreCommand, RoomCommand},
     state::{
-        RoomNamePlaceholder, SpaceAddRoomStatus, SpaceLeaveCandidate, SpaceRailItem,
-        SuggestedRoomsOffer, compose_sidebar_for_state,
+        RoomNamePlaceholder, SpaceAddRoomCandidate, SpaceAddRoomStatus, SpaceLeaveCandidate,
+        SpaceRailItem, SuggestedRoomsOffer, compose_sidebar_for_state, normalize_cjk_search_text,
     },
 };
 
@@ -128,18 +128,29 @@ impl AddExisting {
     }
 
     /// The candidates of this space matching the search.
-    fn rows(&self, cx: &App) -> Vec<koushi_gpui_bridge::state::SpaceAddRoomCandidate> {
-        let needle = self.search.read(cx).value().trim().to_lowercase();
+    fn rows(&self, cx: &App) -> Vec<SpaceAddRoomCandidate> {
         let model = crate::sidebar::space_add_rooms(&self.store, cx);
         match model {
-            Some(model) if model.space_id == self.space_id => model
-                .candidates
-                .into_iter()
-                .filter(|c| needle.is_empty() || c.display_name.to_lowercase().contains(&needle))
-                .collect(),
+            Some(model) if model.space_id == self.space_id => {
+                matching_candidates(model.candidates, &self.search.read(cx).value())
+            }
             _ => Vec::new(),
         }
     }
+}
+
+fn matching_candidates(
+    candidates: Vec<SpaceAddRoomCandidate>,
+    query: &str,
+) -> Vec<SpaceAddRoomCandidate> {
+    let needle = normalize_cjk_search_text(query.trim());
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            needle.is_empty()
+                || normalize_cjk_search_text(&candidate.display_name).contains(&needle)
+        })
+        .collect()
 }
 
 impl Render for AddExisting {
@@ -762,6 +773,34 @@ fn join_offer(store: &Entity<Store>, space_id: String, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[core::prelude::v1::test]
+    fn add_existing_rooms_matches_either_width() {
+        let candidate = |id: &str, name: &str| SpaceAddRoomCandidate {
+            room_id: id.into(),
+            display_name: name.into(),
+            avatar: None,
+            status: SpaceAddRoomStatus::Available,
+        };
+        let candidates = vec![
+            candidate("!full:example.invalid", "ＡＢＣ研究室"),
+            candidate("!half:example.invalid", "ABC研究室"),
+        ];
+        let ids = |query: &str| -> Vec<String> {
+            matching_candidates(candidates.clone(), query)
+                .into_iter()
+                .map(|candidate| candidate.room_id)
+                .collect()
+        };
+        assert_eq!(
+            ids("abc"),
+            ["!full:example.invalid", "!half:example.invalid"]
+        );
+        assert_eq!(
+            ids("ａｂｃ"),
+            ["!full:example.invalid", "!half:example.invalid"]
+        );
+    }
 
     #[core::prelude::v1::test]
     fn moving_swaps_neighbours_and_stops_at_the_ends() {

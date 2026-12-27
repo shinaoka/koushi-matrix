@@ -20,7 +20,7 @@ use koushi_gpui_bridge::{
     state::{
         AppState, InviteOperationState, InviteScopeSelection, InviteTargetCandidateStatus,
         OperationFailureKind, RoomMemberRole, SpaceMemberEntry, SpaceMemberRoleOption,
-        SpaceMembersOperationState, SpaceMembersState,
+        SpaceMembersOperationState, SpaceMembersState, normalize_cjk_search_text,
     },
 };
 
@@ -63,17 +63,17 @@ fn role_text(role: RoomMemberRole) -> SharedString {
 
 /// Entries of `entries` that match the search: label, original label or id.
 pub fn matching<'a>(entries: &'a [SpaceMemberEntry], query: &str) -> Vec<&'a SpaceMemberEntry> {
-    let needle = query.trim().to_lowercase();
+    let needle = normalize_cjk_search_text(query.trim());
     entries
         .iter()
         .filter(|e| {
             needle.is_empty()
-                || e.display_label.to_lowercase().contains(&needle)
-                || e.original_display_label.to_lowercase().contains(&needle)
+                || normalize_cjk_search_text(&e.display_label).contains(&needle)
+                || normalize_cjk_search_text(&e.original_display_label).contains(&needle)
                 || e.display_name
                     .as_deref()
-                    .is_some_and(|n| n.to_lowercase().contains(&needle))
-                || e.user_id.to_lowercase().contains(&needle)
+                    .is_some_and(|n| normalize_cjk_search_text(n).contains(&needle))
+                || normalize_cjk_search_text(&e.user_id).contains(&needle)
         })
         .collect()
 }

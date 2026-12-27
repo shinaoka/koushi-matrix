@@ -17,8 +17,8 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, SearchCommand, SearchScope},
     state::{
-        SearchCrawlerRoomState, SearchCrawlerState, SearchResult, SearchRoomFilter, SearchState,
-        TextRange, search_query_too_short,
+        RoomSummary, SearchCrawlerRoomState, SearchCrawlerState, SearchResult, SearchRoomFilter,
+        SearchState, TextRange, normalize_cjk_search_text, search_query_too_short,
     },
 };
 
@@ -41,6 +41,16 @@ pub enum SearchEvent {
 enum Hit {
     Room(String),
     Message(SearchResult),
+}
+
+fn matching_rooms<'a>(
+    rooms: &'a [RoomSummary],
+    query: &str,
+) -> impl Iterator<Item = &'a RoomSummary> + 'a {
+    let needle = normalize_cjk_search_text(query);
+    rooms.iter().filter(move |room| {
+        needle.is_empty() || normalize_cjk_search_text(&room.display_label).contains(&needle)
+    })
 }
 
 pub struct SearchDialog {
@@ -210,11 +220,7 @@ impl SearchDialog {
     fn hits(&self, cx: &App) -> Vec<Hit> {
         let state = self.store.read(cx).state();
         let query = self.query(cx);
-        let needle = query.to_lowercase();
-        let rooms = state
-            .rooms
-            .iter()
-            .filter(|room| needle.is_empty() || room.display_label.to_lowercase().contains(&needle))
+        let rooms = matching_rooms(&state.rooms, &query)
             .take(QUICK_SWITCH_ROWS)
             .map(|room| Hit::Room(room.room_id.clone()));
         let messages = match &state.search {
@@ -696,6 +702,40 @@ mod tests {
             scope: StateScope::AllRooms,
             results,
         }
+    }
+
+    #[test]
+    fn search_box_rooms_match_either_width() {
+        let room = |id: &str, label: &str| -> RoomSummary {
+            serde_json::from_value(serde_json::json!({
+                "room_id": id,
+                "display_name": label,
+                "display_label": label,
+                "is_dm": false,
+                "unread_count": 0,
+                "notification_count": 0,
+                "highlight_count": 0,
+                "parent_space_ids": [],
+            }))
+            .unwrap()
+        };
+        let rooms = [
+            room("!full:example.invalid", "ＡＢＣ研究室"),
+            room("!half:example.invalid", "ABC研究室"),
+        ];
+        let ids = |query: &str| -> Vec<&str> {
+            matching_rooms(&rooms, query)
+                .map(|room| room.room_id.as_str())
+                .collect()
+        };
+        assert_eq!(
+            ids("abc"),
+            ["!full:example.invalid", "!half:example.invalid"]
+        );
+        assert_eq!(
+            ids("ａｂｃ"),
+            ["!full:example.invalid", "!half:example.invalid"]
+        );
     }
 
     #[test]

@@ -3,7 +3,9 @@
 
 use std::collections::HashSet;
 
-use koushi_gpui_bridge::state::{RoomListItem, SidebarModel, SidebarSectionBound};
+use koushi_gpui_bridge::state::{
+    RoomListItem, SidebarModel, SidebarSectionBound, normalize_cjk_search_text,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
@@ -102,8 +104,8 @@ pub fn is_collapsed(model: &SidebarModel, local: &HashSet<Section>, section: Sec
 
 /// Whether `room` matches the text typed into the filter.
 pub fn matches_filter(room: &RoomListItem, filter: &str) -> bool {
-    let needle = filter.trim().to_lowercase();
-    needle.is_empty() || room.display_name.to_lowercase().contains(&needle)
+    let needle = normalize_cjk_search_text(filter.trim());
+    needle.is_empty() || normalize_cjk_search_text(&room.display_name).contains(&needle)
 }
 
 /// Indices into `items(model, section)` of the rows to draw: Core's bound,
@@ -250,6 +252,27 @@ mod tests {
 
     fn key(room: &str) -> Option<Key> {
         Some(Key::Room(room.to_owned()))
+    }
+
+    fn room(name: &str) -> RoomListItem {
+        serde_json::from_value(serde_json::json!({
+            "room_id": "!room:example.invalid",
+            "display_name": name,
+            "avatar": null,
+            "tags": {},
+            "unread_count": 0,
+            "highlight_count": 0,
+        }))
+        .unwrap()
+    }
+
+    #[core::prelude::v1::test]
+    fn filter_conversations_matches_either_width() {
+        let full_width = room("ＡＢＣ研究室");
+        let half_width = room("ABC研究室");
+        assert!(matches_filter(&full_width, "abc"));
+        assert!(matches_filter(&half_width, "ａｂｃ"));
+        assert!(matches_filter(&room("セミナー"), "ｾﾐﾅｰ"));
     }
 
     #[core::prelude::v1::test]

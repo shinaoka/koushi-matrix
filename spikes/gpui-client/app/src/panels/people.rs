@@ -21,7 +21,7 @@ use koushi_gpui_bridge::{
         AppState, InviteHistoryReadiness, InviteOperationState, InviteScopeSelection,
         InviteTargetCandidate, InviteTargetCandidateStatus, InviteWorkflowState,
         RoomHistoryVisibility, RoomMemberMembership, RoomMemberRole, RoomMemberSummary,
-        RoomModerationAction, SessionState,
+        RoomModerationAction, SessionState, normalize_cjk_search_text,
     },
 };
 
@@ -71,16 +71,16 @@ pub fn own_user_id(state: &AppState) -> Option<&str> {
 /// Indices of the members that match `query` (name, original name or id),
 /// in Core's order. Join requests are listed separately.
 pub fn matching(members: &[RoomMemberSummary], query: &str) -> Vec<usize> {
-    let needle = query.trim().to_lowercase();
+    let needle = normalize_cjk_search_text(query.trim());
     members
         .iter()
         .enumerate()
         .filter(|(_, m)| m.membership != RoomMemberMembership::Knocked)
         .filter(|(_, m)| {
             needle.is_empty()
-                || m.display_label.to_lowercase().contains(&needle)
-                || m.original_display_label.to_lowercase().contains(&needle)
-                || m.user_id.to_lowercase().contains(&needle)
+                || normalize_cjk_search_text(&m.display_label).contains(&needle)
+                || normalize_cjk_search_text(&m.original_display_label).contains(&needle)
+                || normalize_cjk_search_text(&m.user_id).contains(&needle)
         })
         .map(|(index, _)| index)
         .collect()
@@ -791,6 +791,23 @@ mod tests {
             role_options: Vec::new(),
             user_trust: None,
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn search_room_members_matches_either_width() {
+        let full = [member(
+            "@full:x",
+            "ＡＢＣ ナカムラ",
+            RoomMemberMembership::Joined,
+        )];
+        let half = [member(
+            "@half:x",
+            "ABC ナカムラ",
+            RoomMemberMembership::Joined,
+        )];
+        assert_eq!(matching(&full, "abc"), vec![0]);
+        assert_eq!(matching(&half, "ａｂｃ"), vec![0]);
+        assert_eq!(matching(&full, "ﾅｶﾑﾗ"), vec![0]);
     }
 
     #[core::prelude::v1::test]

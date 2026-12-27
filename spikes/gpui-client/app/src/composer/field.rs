@@ -27,7 +27,7 @@ use koushi_gpui_bridge::{
     },
     state::{
         ComposerDocument, ComposerSettings, ImagePacksLoadState, MentionSurface, MentionTarget,
-        RoomMentionPermission, SettingsPatch, SettingsPatchScope,
+        RoomMentionPermission, SettingsPatch, SettingsPatchScope, normalize_cjk_search_text,
     },
 };
 
@@ -456,7 +456,7 @@ impl MessageField {
         };
         let mut out = Vec::new();
         if target.room_mention_allowed == RoomMentionPermission::Allowed
-            && "room".starts_with(&mention.query.to_lowercase())
+            && room_mention_matches(&mention.query)
         {
             out.push(Suggestion {
                 kind: SuggestionKind::Mention(MentionTarget::RoomMention {
@@ -1206,6 +1206,10 @@ fn tool_chip(
         .hover(move |d| d.border_color(on_colour))
 }
 
+fn room_mention_matches(query: &str) -> bool {
+    "room".starts_with(&normalize_cjk_search_text(query))
+}
+
 /// The edits of one formatting command.
 fn apply_format(input: &Entity<TextareaState>, format: Format, window: &mut Window, cx: &mut App) {
     let (range, text) = {
@@ -1342,5 +1346,18 @@ fn apply_format(input: &Entity<TextareaState>, format: Format, window: &mut Wind
             }
             select(input, start + added.min(prefix.len())..end + added, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn room_mention_suggestion_matches_either_width() {
+        assert!(room_mention_matches("room"));
+        assert!(room_mention_matches("ｒｏｏｍ"));
+        assert!(room_mention_matches("ｒｏ"));
+        assert!(!room_mention_matches("person"));
     }
 }

@@ -58,6 +58,16 @@ fn cjk_search_normalization_folds_width_case_and_kana_variants() {
 }
 
 #[test]
+fn cjk_search_normalization_matches_half_width_kana_and_full_width_latin() {
+    assert_eq!(
+        normalize_cjk_search_text("ﾅｶﾑﾗ"),
+        normalize_cjk_search_text("ナカムラ")
+    );
+    assert_eq!(normalize_cjk_search_text("ＡＢＣ"), "abc");
+    assert_eq!(normalize_cjk_search_text("ＡＢＣ研究室"), "abc研究室");
+}
+
+#[test]
 fn cjk_room_and_people_sort_keys_are_deterministic_for_mixed_scripts() {
     assert_eq!(
         cjk_display_sort_key("Alpha"),
