@@ -366,6 +366,20 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
     } else {
         message_row(&props, &env, &id, unread.is_some(), window, cx)
     };
+    #[cfg(feature = "official-driver")]
+    let row = {
+        let label = if item.unable_to_decrypt.is_some() {
+            "unable-to-decrypt".to_owned()
+        } else {
+            item.body.clone().unwrap_or_default()
+        };
+        div()
+            .id(SharedString::from(format!("{id}:test-row")))
+            .test_support()
+            .aria_label(SharedString::from(label))
+            .child(row)
+            .into_any_element()
+    };
     match unread {
         Some(unread) => v_flex()
             .w_full()

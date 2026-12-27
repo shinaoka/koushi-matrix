@@ -52,6 +52,11 @@ KOUSHI_GPUI_SANDBOX=$PWD/../../artifacts/gpui-sandbox cargo test -p koushi-gpui-
 
 The second one needs `sandbox.mjs serve`; every test makes its own accounts.
 
+On Linux, `scripts/linux-tauri-interop.mjs` checks the exclusion and the data
+takeover against the released Tauri client. It uses the official build and a
+test build with `--features official-driver` (the official build plus GPUI
+Kit's driver), under Xvfb with a session bus and Secret Service.
+
 To operate the real window, build with `--features driver` and use
 `scripts/drive.sh`. Switches for that:
 
@@ -93,6 +98,12 @@ macOS shows notification banners only for an application bundle:
 - Notifications, sounds and the Dock badge, all counted by Core with the same
   rules as the shipping client. On macOS, the main window warns when the system
   blocks an enabled item. Settings shows which items macOS blocks.
+  Linux uses the freedesktop notification service for banners and their
+  default click action, and Unity LauncherEntry for badges on compatible
+  desktops. For sound, Koushi looks for `canberra-gtk-play`, `pw-play` and
+  `paplay` on `PATH`, in that order. If a player is missing or exits with an
+  error, the next one can try within the same three-second limit. The latter
+  two use the freedesktop sound theme in the XDG data directories.
 - AI assistants on this computer through `koushi-mcp`: a dialog for each
   permission, and their settings. In a trial bundle that program is missing.
 - Pictures of rooms, spaces and the own account; diagnostics report.
@@ -115,7 +126,8 @@ macOS shows notification banners only for an application bundle:
   to be tried by a person.
 - No calls, voice messages or spell checking. Only the official
   build updates itself, and only on Macs with Apple silicon.
-- Only tried on macOS. Linux and Windows builds have not been attempted.
+- Linux desktop integration depends on the notification service and launcher.
+- Only tried on a real desktop on macOS. Linux builds are exercised headlessly on CI (exclusion, data takeover, package launch and the headless tests); drawing, fonts, input methods, scaling and the tray on Linux have not been tried on a real computer. Windows builds have not been attempted.
 
 ## Lessons about GPUI's `list`
 

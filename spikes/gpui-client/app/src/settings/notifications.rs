@@ -171,6 +171,7 @@ impl Render for NotificationsPage {
                 cx,
             )
         };
+        let supported = cfg!(any(target_os = "macos", target_os = "linux", windows));
         let os = ui::section(t("settings.notificationsOs"), cx)
             .child(crate::ui::muted(
                 t("settings.notificationsOsDescription"),
@@ -184,7 +185,7 @@ impl Render for NotificationsPage {
             })
             .children(Self::permission_action(permission).map(|button| button.self_start()))
             // No catalogue id exists for this notice (reported).
-            .when(!cfg!(target_os = "macos"), |this| {
+            .when(!supported, |this| {
                 this.child(crate::ui::muted(
                     SharedString::from(
                         "Banners, sounds and the badge are not available on this platform yet.",

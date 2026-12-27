@@ -12,12 +12,18 @@ drawn natively instead of in a web view.
   hand.
 - To go back, install the
   [latest stable release](https://github.com/shinaoka/koushi-matrix/releases/latest)
-  over it, and turn off "include pre-releases" there.
+  over it, and turn off "include pre-releases" there. On Linux, install the
+  older package with its dependencies: `sudo apt install --allow-downgrades
+  ./<older>.deb` or `sudo dnf downgrade ./<older>.rpm`. The 0.42.6 release
+  ships only the pacman archive, `PKGBUILD` and `SRCINFO`, not a built
+  package; build the older package with `makepkg` from that release, then
+  install it with `sudo pacman -U <older.pkg.tar.zst>`. The AppImage is a
+  single file, so replace it with the older one.
 - Stay on the stable release for any system that is not included in this
   release.
 
 The release workflow builds the systems chosen for a run: macOS arm64 (signed
-and notarized, on by default), and Linux x64 (AppImage, deb and pacman) and
+and notarized, on by default), and Linux x64 (AppImage, deb, RPM and pacman) and
 Windows x64 (official client, assistant programs and installer) when enabled.
 It publishes only when every system selected for it succeeded.
 `latest-beta.json` has one entry per system at the same version, with the

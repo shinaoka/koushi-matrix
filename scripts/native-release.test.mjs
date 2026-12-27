@@ -21,11 +21,12 @@ test("a Tauri release leaves the beta feed alone once it offers the native clien
   assert.equal(mayPublishBeta("0.42.6", feed("0.43.0-beta.1")), false);
 });
 
-test("a Linux beta requires all three packages, metadata, checksums and updater signature", () => {
+test("a Linux beta requires all four packages, metadata, checksums and updater signature", () => {
   const version = "0.43.0-beta.3";
   const files = [
     "Koushi-linux-x64.AppImage",
     "Koushi-linux-x64.deb",
+    "Koushi-linux-x64.rpm",
     "Koushi-linux-x64-pacman.tar.gz",
     "Koushi-linux-x64.PKGBUILD",
     "Koushi-linux-x64.SRCINFO",

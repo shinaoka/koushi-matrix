@@ -37,6 +37,8 @@ unicode-segmentation = "1"
 
 [build-dependencies]
 serde_json = "1"
+# Windows icon and version resource in the executable.
+embed-resource = "3"
 
 [features]
 # Drive the real windows from a script; see scripts/README.
@@ -47,6 +49,9 @@ local-qa = ["koushi-gpui-bridge/local-qa"]
 # The build that replaces the Tauri client: it uses that client's accounts, and
 # the two never run at once.
 official = ["koushi-gpui-bridge/official"]
+# The official build with GPUI Kit's test driver, for checks that open a real
+# Tauri profile and credential store. Never part of a build for users.
+official-driver = ["gpui-kit/driver", "official"]
 
 [dev-dependencies]
 koushi-gpui-bridge = { path = "../bridge", features = ["local-qa"] }
@@ -77,9 +82,24 @@ objc2-core-video = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
 zbus = "5"
+async-io = "2"
+async-process = "2"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.27", default-features = false }
+# Toasts, the taskbar overlay badge and the Windows settings page.
+windows = { version = "0.62", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [lints.clippy]
 # Boxed handlers, and state built field by field in tests.
