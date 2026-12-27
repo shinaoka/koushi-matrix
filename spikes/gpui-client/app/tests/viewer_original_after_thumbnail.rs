@@ -127,6 +127,14 @@ fn settle(vcx: &mut VisualTestContext) {
     }
 }
 
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[gpui_kit::test]
 fn the_viewer_consumes_the_original_after_a_thumbnail_is_warm(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -138,6 +146,7 @@ fn the_viewer_consumes_the_original_after_a_thumbnail_is_warm(cx: &mut TestAppCo
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = TempDir(dir.clone());
 
     // Two clearly different synthetic images: a tiny red thumbnail and a
     // larger blue original.
@@ -198,6 +207,26 @@ fn the_viewer_consumes_the_original_after_a_thumbnail_is_warm(cx: &mut TestAppCo
     let media: Entity<MediaCache> = media_out.unwrap();
     settle(vcx);
 
+    let shown: Option<PathBuf> = vcx.read(|cx| viewer.read(cx).showing().1.map(Path::to_path_buf));
+    assert_eq!(
+        shown, None,
+        "the viewer must not fall back to the warm thumbnail while the original is loading"
+    );
+
+    // Wait for the signed-out fetch the viewer started for the original to
+    // finish, so its failure cannot land after the answer below and clobber
+    // it. Seeing the retry control proves both that the task exited and that
+    // the viewer asked for Variant::Original.
+    let start = std::time::Instant::now();
+    while vcx.debug_bounds("viewer-retry").is_none() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "the signed-out fetch of the original never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        settle(vcx);
+    }
+
     // Core answers the original variant for the same event while the
     // thumbnail entry stays warm.
     vcx.update(|_, cx| {
@@ -221,6 +250,8 @@ fn the_viewer_consumes_the_original_after_a_thumbnail_is_warm(cx: &mut TestAppCo
     let consumed = std::fs::read(shown.unwrap()).unwrap();
     assert_eq!(consumed, original_bytes);
     assert_ne!(consumed, thumb_bytes);
-
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        vcx.debug_bounds("viewer-image").is_some(),
+        "the viewer must draw the original image once it is ready"
+    );
 }
