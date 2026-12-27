@@ -4,14 +4,15 @@ set -euo pipefail
 
 mode=full
 case ${1:-} in
-  --deb-only|--appimage-only) mode=$1; shift ;;
-  -*) echo "usage: $0 [--deb-only|--appimage-only] RELEASE-ASSETS" >&2; exit 2 ;;
+  --deb-only|--appimage-only|--rpm-only) mode=$1; shift ;;
+  -*) echo "usage: $0 [--deb-only|--appimage-only|--rpm-only] RELEASE-ASSETS" >&2; exit 2 ;;
 esac
-assets=$(realpath "${1:?usage: $0 [--deb-only|--appimage-only] RELEASE-ASSETS}")
+assets=$(realpath "${1:?usage: $0 [--deb-only|--appimage-only|--rpm-only] RELEASE-ASSETS}")
 root=$(realpath "$(dirname "$0")/../../..")
 deb="$assets/Koushi-linux-x64.deb"
+rpm="$assets/Koushi-linux-x64.rpm"
 image="$assets/Koushi-linux-x64.AppImage"
-if [[ $mode != --appimage-only ]]; then
+if [[ $mode == --deb-only || $mode == full ]]; then
   package=$(dpkg-deb --field "$deb" Package)
   if dpkg-query -W "$package" >/dev/null 2>&1; then
     echo "$package already exists; use a clean runner" >&2
@@ -51,7 +52,7 @@ check_abi() {
   done <<< "$versions"
 }
 
-if [[ $mode != --deb-only ]]; then
+if [[ $mode == --appimage-only || $mode == full ]]; then
   cp -- "$image" "$work/Koushi.AppImage"
   chmod +x "$work/Koushi.AppImage"
   (cd "$work" && ./Koushi.AppImage --appimage-extract >/dev/null)
@@ -60,12 +61,20 @@ if [[ $mode != --deb-only ]]; then
     check_abi "AppImage/$program" "$work/squashfs-root/usr/bin/$program"
   done
 fi
-if [[ $mode != --appimage-only ]]; then
+if [[ $mode == --deb-only || $mode == full ]]; then
   dpkg-deb --extract "$deb" "$work/deb"
   for program in koushi-desktop koushi-mcp koushi; do
     check_abi "deb/$program" "$work/deb/usr/bin/$program"
   done
 fi
+if [[ $mode == --rpm-only || $mode == full ]]; then
+  mkdir "$work/rpm"
+  (cd "$work/rpm" && rpm2cpio "$rpm" | cpio -idm --quiet)
+  for program in koushi-desktop koushi-mcp koushi; do
+    check_abi "rpm/$program" "$work/rpm/usr/bin/$program"
+  done
+fi
+if [[ $mode == --rpm-only ]]; then exit 0; fi
 
 launch() {
   local label=$1 executable=$2 profile="$work/$1"
@@ -115,7 +124,7 @@ launch() {
 }
 
 # In a full run, launch the AppImage before APT changes the host for the deb.
-if [[ $mode != --deb-only ]]; then
+if [[ $mode == --appimage-only || $mode == full ]]; then
   launch AppImage "$work/Koushi.AppImage"
   rm -f -- "$work/Koushi.AppImage" || echo "warning: could not remove the AppImage copy (ignored)" >&2
   if ! rm -rf -- "$work/AppImage" "$work/squashfs-root"; then

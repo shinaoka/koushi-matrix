@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       linux:
-        description: Also build and publish Linux x64 (AppImage, deb and pacman)
+        description: Also build and publish Linux x64 (AppImage, deb, RPM and pacman)
         type: boolean
         default: false
       windows:
@@ -158,7 +158,7 @@ jobs:
             "$RUNNER_TEMP/koushi-notarization-key.p8"
 
   build-linux:
-    name: Linux x64 AppImage, deb and pacman
+    name: Linux x64 AppImage, deb, RPM and pacman
     needs: prepare
     if: inputs.linux
     environment: release-windows
@@ -188,7 +188,8 @@ jobs:
         run: |
           scripts/ci-apt-install.sh libasound2-dev libdbus-1-dev libfontconfig-dev \
             libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
-            libzstd-dev pkg-config desktop-file-utils dpkg-dev fakeroot squashfs-tools
+            libzstd-dev pkg-config desktop-file-utils dpkg-dev fakeroot squashfs-tools \
+            cpio rpm
           # Jammy does not package the minisign CLI. Pin the upstream static binary.
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/minisign.tar.gz" \
             https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
