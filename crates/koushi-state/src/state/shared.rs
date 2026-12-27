@@ -211,13 +211,13 @@ impl<T: Clone> SharedVec<T> {
     }
 
     pub fn to_vec(&self) -> Vec<T> {
-        self.iter()
-            .map(|value| {
-                #[cfg(any(test, feature = "test-hooks"))]
-                record_deep_clone();
-                value.clone()
-            })
-            .collect()
+        let mut values = Vec::with_capacity(self.len());
+        for value in self.iter() {
+            #[cfg(any(test, feature = "test-hooks"))]
+            record_deep_clone();
+            values.push(value.clone());
+        }
+        values
     }
 
     pub fn push(&mut self, value: T) {
