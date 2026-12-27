@@ -18,8 +18,32 @@ pub enum Claim {
     WithoutMark,
     /// The other client runs, and was asked to show its window.
     Running,
+    /// The Tauri client of this user still runs, but cannot be asked for its
+    /// window: on Windows, most likely in another login session.
+    Elsewhere,
     /// It cannot be told whether the other client runs.
     Unknown,
+    /// Nor can the mark be made: the system's error.
+    Failed(u32),
+}
+
+impl Claim {
+    /// Why this process must not start, when it must not and no other one shows
+    /// its window instead.
+    pub fn refusal(self) -> Option<String> {
+        match self {
+            Claim::Ours | Claim::WithoutMark | Claim::Running => None,
+            Claim::Elsewhere => Some(
+                "the older Koushi is still running, perhaps in another Windows session of yours; \
+                 quit it there first"
+                    .into(),
+            ),
+            Claim::Unknown => Some("another Koushi may be running".into()),
+            Claim::Failed(error) => Some(format!(
+                "another Koushi may be running (system error {error})"
+            )),
+        }
+    }
 }
 
 pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
@@ -35,6 +59,12 @@ pub fn hand_over() -> bool {
     return platform::hand_over();
     #[cfg(not(windows))]
     false
+}
+
+/// Shows why this process does not start.
+#[cfg(windows)]
+pub fn show_refusal(title: &str, reason: &str) {
+    platform::show_refusal(title, reason);
 }
 
 /// What a second start says on Windows: `folder|program|argument|...`, ended
@@ -314,6 +344,23 @@ mod platform {
 
     pub fn claim(_: UnboundedSender<Ask>) -> Claim {
         Claim::Unknown
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::Claim;
+
+    #[test]
+    fn only_a_claim_that_leaves_doubt_is_refused_and_says_why() {
+        for claim in [Claim::Ours, Claim::WithoutMark, Claim::Running] {
+            assert_eq!(claim.refusal(), None);
+        }
+        let elsewhere = Claim::Elsewhere.refusal().unwrap();
+        assert!(elsewhere.contains("another Windows session"));
+        let unknown = Claim::Unknown.refusal().unwrap();
+        let failed = Claim::Failed(5).refusal().unwrap();
+        assert!(failed.contains("system error 5") && !unknown.contains("system error"));
     }
 }
 

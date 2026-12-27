@@ -9,6 +9,9 @@ macOS 12 or later. Its window is drawn natively instead of in a web view.
   [latest stable release](https://github.com/shinaoka/koushi-matrix/releases/latest)
   over it, and turn off "include pre-releases" there.
 - There is no beta for Windows and Linux yet. Stay on the stable release.
+- When there is one for Windows: it does not start while the older Koushi runs,
+  also in another Windows session of yours, but it cannot stop an older Koushi
+  that you start later in another session. Do not use the two that way.
 
 The release workflow builds macOS arm64 (signed and notarized), and can also
 build Linux x64 (AppImage and deb) and Windows x64 (official client and

@@ -74,11 +74,12 @@ fn main() {
     let asks = futures::channel::mpsc::unbounded();
     let predecessor = OFFICIAL.then(|| predecessor::claim(asks.0.clone()));
     if let Some(claim) = predecessor {
-        match claim {
-            predecessor::Claim::Ours | predecessor::Claim::WithoutMark => {}
+        if claim == predecessor::Claim::Running {
             // It shows its window now.
-            predecessor::Claim::Running => std::process::exit(0),
-            predecessor::Claim::Unknown => fail("another Koushi may be running"),
+            std::process::exit(0)
+        }
+        if let Some(reason) = claim.refusal() {
+            fail(&reason)
         }
     }
     // Without it a second start only says that the app is running.
@@ -143,5 +144,9 @@ fn fail(message: &str) -> ! {
     eprintln!("{message}");
     #[cfg(target_os = "linux")]
     startup_dialog::show(koushi_gpui_client::NAME, message);
+    #[cfg(windows)]
+    if OFFICIAL {
+        predecessor::show_refusal(koushi_gpui_client::NAME, message);
+    }
     std::process::exit(2)
 }

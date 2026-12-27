@@ -25,7 +25,10 @@ There are three builds:
 - **The official one** (`--features official`, for releases): replaces the Tauri
   client. It opens that client's folder and keychain entries, both named
   `koushi-desktop`, so nobody signs in again. The two never run at once:
-  whichever starts second shows the first and leaves (`predecessor.rs`).
+  whichever starts second shows the first and leaves (`predecessor.rs`). On
+  Windows that holds within one login session: the native client also refuses to
+  start while the Tauri client runs in another session of the same user, but a
+  Tauri client started later in another session is not kept out.
   `scripts/release-macos.sh` packages it, and
   [the runbook](../../docs/releases/desktop-release.md) says how it is released.
 

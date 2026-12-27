@@ -7,9 +7,12 @@
 //! that made the mutex anew is then alone, because every Tauri client keeps its
 //! handle until it leaves, also one that started unmarked.
 //!
-//! Both names belong to one login session: a Tauri client that the same person
-//! runs in another session at the same time is not seen, as it does not see
-//! others of its own kind there.
+//! Both names belong to one login session. A Tauri client that the same person
+//! runs in another session is looked for among the processes, once, at the
+//! start. One that is started there later sees no mark and is not kept out.
+//!
+//! The names are no secret. Nothing is told to a window, and no message is
+//! believed, before the process behind it was looked at (`processes`).
 
 use std::{
     cell::RefCell,
@@ -36,9 +39,10 @@ use windows_sys::{
         },
         UI::WindowsAndMessaging::{
             ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-            DispatchMessageW, FindWindowW, GetMessageW, MSG, MSGFLT_ALLOW, RegisterClassExW,
-            SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE, WM_COPYDATA, WNDCLASSEXW,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            DispatchMessageW, FindWindowExW, GetDesktopWindow, GetMessageW, MB_ICONERROR, MB_OK,
+            MB_SETFOREGROUND, MSG, MSGFLT_ALLOW, MessageBoxW, RegisterClassExW, SMTO_ABORTIFHUNG,
+            SendMessageTimeoutW, WM_CLOSE, WM_COPYDATA, WNDCLASSEXW, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
     w,
@@ -46,6 +50,9 @@ use windows_sys::{
 
 use super::*;
 use crate::resident::Address;
+
+#[path = "windows_processes.rs"]
+mod processes;
 
 /// `identifier` in `apps/desktop/src-tauri/tauri.conf.json`.
 const IDENTIFIER: &str = "chat.koushi.desktop";
@@ -56,6 +63,9 @@ const LONGEST: usize = 1 << 20;
 /// For another client that is starting or ending.
 const PATIENCE: Duration = Duration::from_secs(5);
 const PAUSE: Duration = Duration::from_millis(50);
+/// Windows of the right name that are looked at. There is one, unless another
+/// program makes some.
+const WINDOWS: usize = 64;
 
 /// Who may use the mutex: its owner, administrators, the system, and whoever is
 /// logged in here. Without the last, a Tauri client could not open the mutex of
@@ -64,7 +74,30 @@ const ACCESS: *const u16 =
     w!("D:(A;;0x1F0001;;;OW)(A;;0x1F0001;;;BA)(A;;0x1F0001;;;SY)(A;;0x1F0001;;;IU)");
 
 pub fn claim(asks: UnboundedSender<Ask>) -> Claim {
-    claim_as(IDENTIFIER, PATIENCE, own_message(), asks)
+    let claim = claim_as(IDENTIFIER, PATIENCE, own_message(), asks);
+    // The mark says that no Tauri client runs in this session. One that is just
+    // ending, or that starts now and finds the mark, is gone soon.
+    if claim == Claim::Ours && !processes::gone(&[processes::TAURI], PATIENCE) {
+        return Claim::Elsewhere;
+    }
+    claim
+}
+
+/// Shows why this process does not start, and waits until that was read. It has
+/// no other window, and one started from the desktop has no console to read.
+pub fn show_refusal(title: &str, reason: &str) {
+    let wide = |text: &str| format!("{text}\0").encode_utf16().collect::<Vec<u16>>();
+    let (title, reason) = (wide(title), wide(reason));
+    // SAFETY: both texts end with a zero and live until the call returns, and
+    // null means that the message belongs to no window.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            reason.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        )
+    };
 }
 
 pub fn hand_over() -> bool {
@@ -132,22 +165,30 @@ fn take(names: &Names, patience: Duration, said: &[u8]) -> Claim {
     }
     let start = Instant::now();
     loop {
-        match find(names) {
+        let failure = match find(names) {
             Some(window) => {
                 let left = patience.saturating_sub(start.elapsed());
                 if tell(window, said, left) {
                     return Claim::Running;
                 }
-                // It ended just now, does not answer, or may not be spoken to
-                // because it runs as administrator.
+                // It ended just now, or does not answer.
+                None
             }
-            None if place(names) => return Claim::Ours,
-            // A client is between making the one and the other, or between
-            // removing them, or runs unmarked.
-            None => {}
-        }
+            // That none was found proves nothing; whether the mutex is there
+            // decides.
+            None => match place(names) {
+                Placed::Ours => return Claim::Ours,
+                // A client is between making the one and the other, or between
+                // removing them, or runs unmarked, or its window cannot be
+                // trusted.
+                Placed::Taken => None,
+                // Tried again all the same: access to the mutex of a client
+                // that runs as administrator is denied until that one ends.
+                Placed::Failed(error) => Some(error),
+            },
+        };
         if start.elapsed() >= patience {
-            return Claim::Unknown;
+            return failure.map_or(Claim::Unknown, Claim::Failed);
         }
         std::thread::sleep(PAUSE);
     }
@@ -175,9 +216,17 @@ pub(super) fn register(names: &Names) -> bool {
     unsafe { RegisterClassExW(&class) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS }
 }
 
-/// Makes the window and then the mutex. `false`, with neither left, when the
-/// mutex was there already or one of them cannot be made.
-pub(super) fn place(names: &Names) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Placed {
+    Ours,
+    /// The mutex was there already.
+    Taken,
+    /// The window or the mutex cannot be made: the system's error.
+    Failed(u32),
+}
+
+/// Makes the window and then the mutex, or leaves neither.
+pub(super) fn place(names: &Names) -> Placed {
     // Found by its name although it is never shown. One for messages only
     // (`HWND_MESSAGE`) would not be.
     // SAFETY: the class is registered by this process, both names end with a
@@ -199,24 +248,25 @@ pub(super) fn place(names: &Names) -> bool {
         )
     };
     if window.is_null() {
-        return false;
+        // SAFETY: takes nothing. Nothing was called since.
+        return Placed::Failed(unsafe { GetLastError() });
     }
     // From a client with fewer rights than this one. When this fails, that one
     // leaves all the same, but is not heard.
     // SAFETY: `window` was made above, by this thread, and null asks for no
     // report.
     unsafe { ChangeWindowMessageFilterEx(window, WM_COPYDATA, MSGFLT_ALLOW, null_mut()) };
-    if make_mutex(names) {
-        return true;
+    let placed = make_mutex(names);
+    if placed != Placed::Ours {
+        // SAFETY: as above; there is no handle to the mutex by now.
+        unsafe { DestroyWindow(window) };
     }
-    // SAFETY: as above; the handle to the mutex is closed by now.
-    unsafe { DestroyWindow(window) };
-    false
+    placed
 }
 
-/// `true` when it was not there before. It is then this process's until that
-/// ends, and its handle is never closed.
-fn make_mutex(names: &Names) -> bool {
+/// When it was not there before, it is this process's until that ends, and its
+/// handle is never closed.
+fn make_mutex(names: &Names) -> Placed {
     let mut descriptor: *mut c_void = null_mut();
     // SAFETY: `ACCESS` ends with a zero, `descriptor` receives a pointer that is
     // freed below, and its length is not asked for.
@@ -229,7 +279,8 @@ fn make_mutex(names: &Names) -> bool {
         )
     };
     if described == 0 {
-        return false;
+        // SAFETY: takes nothing. Nothing was called since.
+        return Placed::Failed(unsafe { GetLastError() });
     }
     let access = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -246,21 +297,43 @@ fn make_mutex(names: &Names) -> bool {
     // SAFETY: allocated by the conversion above and used no more.
     unsafe { LocalFree(descriptor) };
     if mutex.is_null() {
-        return false;
+        // Not the same as a mutex that is there: access to that one may be
+        // denied, or the name is another kind of object's.
+        return Placed::Failed(error);
     }
     if error == ERROR_ALREADY_EXISTS {
         // Kept open it would outlive its owner, and count as a mark.
         // SAFETY: a handle of this function's own, used no more.
         unsafe { CloseHandle(mutex) };
-        return false;
+        return Placed::Taken;
     }
-    true
+    Placed::Ours
 }
 
+/// The window of a Koushi of this user. Windows of the same name that belong to
+/// anyone else are passed over. `None` is no proof that no client runs: its
+/// window may not be there yet, or may not be known to be its own.
 pub(super) fn find(names: &Names) -> Option<HWND> {
-    // SAFETY: both names end with a zero.
-    let window = unsafe { FindWindowW(names.class.as_ptr(), names.window.as_ptr()) };
-    (!window.is_null()).then_some(window)
+    let mut window = null_mut();
+    for _ in 0..WINDOWS {
+        // SAFETY: both names end with a zero. A `window` that is gone by now
+        // makes the call fail.
+        window = unsafe {
+            FindWindowExW(
+                GetDesktopWindow(),
+                window,
+                names.class.as_ptr(),
+                names.window.as_ptr(),
+            )
+        };
+        if window.is_null() {
+            return None;
+        }
+        if processes::owns(window) {
+            return Some(window);
+        }
+    }
+    None
 }
 
 /// Whether the window took the message, as this one's and the plugin's do.
@@ -319,6 +392,9 @@ unsafe extern "system" fn answer(
             // SAFETY: with this message the system passes a structure and bytes
             // that it copied for the receiver and keeps until this returns.
             if let Some(returns) = unsafe { received(second as *const COPYDATASTRUCT) } {
+                if !processes::may_have_sent(first as HWND) {
+                    return 0;
+                }
                 ASKS.with_borrow(|asks| {
                     let Some(asks) = asks else { return };
                     for url in returns {

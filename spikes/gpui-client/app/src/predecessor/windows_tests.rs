@@ -4,6 +4,7 @@
 
 use std::{
     io::{BufRead as _, BufReader, Read as _},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         Arc,
@@ -14,8 +15,9 @@ use std::{
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use koushi_gpui_bridge::sign_in::REDIRECT_URI;
 use windows_sys::Win32::{
-    Foundation::HANDLE,
-    UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW},
+    Foundation::{ERROR_INVALID_HANDLE, HANDLE},
+    System::Threading::CreateEventW,
+    UI::WindowsAndMessaging::{FindWindowW, PM_REMOVE, PeekMessageW},
 };
 
 use super::*;
@@ -82,9 +84,13 @@ struct Other {
 
 impl Other {
     fn start(role: &str, name: &str) -> Self {
+        Self::start_as(&std::env::current_exe().unwrap(), role, name)
+    }
+
+    fn start_as(program: &Path, role: &str, name: &str) -> Self {
         let test = format!("{}::another_process", module_path!());
         let (_, test) = test.split_once("::").unwrap();
-        let mut process = Command::new(std::env::current_exe().unwrap())
+        let mut process = Command::new(program)
             // The last one is what the browser would start a client with. To
             // the harness it is the name of one more test, which there is not.
             .args(["--exact", test, "--ignored", "--nocapture", &answer_url()])
@@ -134,6 +140,13 @@ impl Other {
         }
     }
 
+    /// Ends it, after it said nothing more.
+    fn quit_silently(mut self) {
+        drop(self.process.stdin.take());
+        assert_eq!(self.says(), None);
+        assert_eq!(self.ended(), STAYED);
+    }
+
     /// Ends it in an orderly way.
     fn quit(mut self) {
         drop(self.process.stdin.take());
@@ -146,6 +159,68 @@ impl Drop for Other {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+/// These tests under another file name, which is what a program is known by.
+struct Program(PathBuf);
+
+impl Program {
+    fn named(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // The number makes it a name that no other test run has.
+        let program = folder.join(format!("{name}-{}.exe", std::process::id()));
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        Self(program)
+    }
+
+    fn file_name(&self) -> &str {
+        self.0.file_name().unwrap().to_str().unwrap()
+    }
+
+    fn start(&self, role: &str, name: &str) -> Other {
+        Other::start_as(&self.0, role, name)
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
+/// The first window of that name, whoever made it.
+fn find_any(names: &Names) -> HWND {
+    // SAFETY: both names end with a zero.
+    let window = unsafe { FindWindowW(names.class.as_ptr(), names.window.as_ptr()) };
+    assert!(!window.is_null());
+    window
+}
+
+/// Sends the arguments as `tell` does, naming a window they are said to be
+/// from. Whether they were taken.
+fn send_as(from: HWND, to: HWND) -> bool {
+    let said = own_message();
+    let data = COPYDATASTRUCT {
+        dwData: ARGUMENTS,
+        cbData: said.len() as u32,
+        lpData: said.as_ptr().cast_mut().cast(),
+    };
+    let mut taken = 0;
+    // SAFETY: `data` and the bytes it points to live until the call returns.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            to,
+            WM_COPYDATA,
+            from as WPARAM,
+            &raw const data as LPARAM,
+            SMTO_ABORTIFHUNG,
+            LONG.as_millis() as u32,
+            &mut taken,
+        )
+    };
+    assert_ne!(sent, 0);
+    taken == 1
 }
 
 fn say(what: &str) {
@@ -174,6 +249,9 @@ fn another_process() {
     match role.as_str() {
         "tauri" => tauri_client(&name, &quit),
         "native" => native_client(&name, &quit),
+        "foreign window" => foreign_window(&name, &quit, false),
+        "foreign mark" => foreign_window(&name, &quit, true),
+        "foreign sender" => foreign_sender(&name),
         other => panic!("no such role: {other}"),
     }
 }
@@ -219,6 +297,169 @@ fn native_client(name: &str, quit: &AtomicBool) {
         std::thread::sleep(Duration::from_millis(1));
     }
     std::process::exit(if claim == Claim::Ours { STAYED } else { 0 });
+}
+
+/// Takes whatever it is told, and says that it was told something.
+unsafe extern "system" fn listen(
+    window: HWND,
+    message: u32,
+    first: WPARAM,
+    second: LPARAM,
+) -> LRESULT {
+    if message == WM_COPYDATA {
+        say("heard");
+        return 1;
+    }
+    // SAFETY: the arguments are the system's own, passed on unchanged.
+    unsafe { DefWindowProcW(window, message, first, second) }
+}
+
+/// A program that is not Koushi, with a window of the mark's name.
+fn foreign_window(name: &str, quit: &AtomicBool, with_mutex: bool) {
+    let names = Names::of(name);
+    let _mutex = with_mutex.then(|| Mutex::new(name));
+    // SAFETY: the names end with a zero and live long enough, `listen` has the
+    // signature of a window procedure, and the other pointers may be null.
+    let window = unsafe {
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(listen),
+            hInstance: GetModuleHandleW(null()),
+            lpszClassName: names.class.as_ptr(),
+            ..Default::default()
+        };
+        assert_ne!(RegisterClassExW(&class), 0);
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            names.class.as_ptr(),
+            names.window.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        )
+    };
+    assert!(!window.is_null());
+    say("running");
+    let mut message = MSG::default();
+    while !quit.load(Ordering::Acquire) {
+        // SAFETY: as in `tauri_client`.
+        unsafe {
+            while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&message);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::process::exit(STAYED);
+}
+
+/// A program that is not Koushi and tells the client it is one, in each way a
+/// sender can be named.
+fn foreign_sender(name: &str) {
+    let names = Names::of(name);
+    let client = find_any(&names);
+    // A window of its own, of a class every process has.
+    // SAFETY: the names end with a zero, and the other pointers may be null.
+    let own = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        )
+    };
+    assert!(!own.is_null());
+    for from in [null_mut(), own, client] {
+        say(&format!("taken: {}", send_as(from, client)));
+    }
+    std::process::exit(STAYED);
+}
+
+/// Finding 2 of the review of #2760: names and an answer are not enough.
+#[test]
+fn a_foreign_window_is_trusted_neither_as_receiver_nor_as_sender() {
+    let foreign = Program::named("foreign");
+    let koushi = Program::named("koushi");
+
+    // As receiver: with the whole mark it is told nothing, and as the mutex is
+    // there, this client does not start.
+    let name_here = name("foreign-mark");
+    let other = foreign.start("foreign mark", &name_here);
+    assert_eq!(other.says().as_deref(), Some("running"));
+    assert!(find(&Names::of(&name_here)).is_none());
+    assert_eq!(claim_here(&name_here, SHORT).0, Claim::Unknown);
+    // It would have said so: what is told to it all the same is heard.
+    assert!(send_as(null_mut(), find_any(&Names::of(&name_here))));
+    assert_eq!(other.says().as_deref(), Some("heard"));
+    other.quit_silently();
+
+    // With the window alone it does not keep this client from starting either.
+    let name_here = name("foreign-window");
+    let other = foreign.start("foreign window", &name_here);
+    assert_eq!(other.says().as_deref(), Some("running"));
+    let first = koushi.start("native", &name_here);
+    assert_eq!(first.says().as_deref(), Some("Ours"));
+    // A second one finds the first behind the foreign window.
+    let mut second = koushi.start("native", &name_here);
+    assert_eq!(second.says().as_deref(), Some("Running"));
+    assert_eq!(second.ended(), 0);
+    assert_eq!(first.says().as_deref(), Some("asked Return(Address(..))"));
+    assert_eq!(first.says().as_deref(), Some("asked Show"));
+    drop(second);
+    other.quit_silently();
+
+    // As sender. No other process has the client's file name, so that a sender
+    // that names no window cannot be taken for one.
+    let mut sender = foreign.start("foreign sender", &name_here);
+    for _ in 0..3 {
+        assert_eq!(sender.says().as_deref(), Some("taken: false"));
+    }
+    assert_eq!(sender.ended(), STAYED);
+    first.quit_silently();
+}
+
+/// What the look at the start of an official build does, with a file name of
+/// its own. That the other one is in another login session is not tried.
+#[test]
+fn a_client_of_the_same_user_is_seen_among_the_processes_until_it_ends() {
+    let koushi = Program::named("listed");
+    let programs = [koushi.file_name()];
+    assert_eq!(processes::another_runs(&programs), Some(false));
+    assert!(processes::gone(&programs, Duration::ZERO));
+    let native = koushi.start("native", &name("listed"));
+    assert_eq!(native.says().as_deref(), Some("Ours"));
+    assert_eq!(processes::another_runs(&programs), Some(true));
+    assert!(!processes::gone(&programs, SHORT));
+    drop(native);
+    assert!(processes::gone(&programs, LONG));
+}
+
+/// Another kind of object has the mutex's name, so that it cannot be made.
+#[test]
+fn a_mutex_that_cannot_be_made_is_told_from_one_that_is_there() {
+    let name = name("collision");
+    let names = Names::of(&name);
+    // SAFETY: the name ends with a zero, and null means the usual access.
+    let event = unsafe { CreateEventW(null(), 0, 0, names.mutex.as_ptr()) };
+    assert!(!event.is_null());
+    let claim = claim_here(&name, SHORT).0;
+    // SAFETY: made above and closed once.
+    unsafe { CloseHandle(event) };
+    assert_eq!(claim, Claim::Failed(ERROR_INVALID_HANDLE));
 }
 
 #[test]
@@ -353,7 +594,8 @@ fn a_client_that_does_not_answer_is_not_joined() {
     let hung = name.clone();
     std::thread::spawn(move || {
         let names = Names::of(&hung);
-        tell.send(register(&names) && place(&names)).unwrap();
+        tell.send(register(&names) && place(&names) == Placed::Ours)
+            .unwrap();
         let _ = sleep.recv();
     });
     assert!(told.recv().unwrap());
@@ -392,7 +634,10 @@ fn the_mark_stays_when_someone_closes_the_window_or_says_something_else() {
     send(WM_COPYDATA, &other);
     assert_eq!(find(&Names::of(&name)), Some(window));
     assert!(asked.try_recv().is_err());
-    // A start without anything to say.
+    // A start without anything to say. Its sender names no window, so another
+    // client has to run.
+    let another = Other::native(&format!("{name}-another"));
+    assert_eq!(another.says().as_deref(), Some("Ours"));
     let empty = COPYDATASTRUCT {
         dwData: ARGUMENTS,
         ..other

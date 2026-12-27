@@ -400,7 +400,9 @@ The workflow input `windows` is `false` unless you set it. The job is gated by
 with SHA-256 files. It does not yet build an installer and adds no
 `windows-x86_64` entry to `latest-beta.json`. The client keeps the Tauri client
 out, but do not switch `windows` on until the installer and the update takeover
-are in as well (#2660 item 3). A failed Windows build stops the whole
+are in as well (#2660 item 3). Across Windows login sessions it only looks once,
+when it starts: a Tauri client that the same user starts later in another
+session is not kept out. A failed Windows build stops the whole
 publication, as a failed Linux build does.
 
 Do not add a Windows entry to `latest-beta.json` before all of that is done and
