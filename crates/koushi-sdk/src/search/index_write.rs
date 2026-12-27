@@ -33,7 +33,7 @@ use matrix_sdk::{
         EventId, OwnedEventId,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent,
-            room::message::{Relation, SyncRoomMessageEvent},
+            room::message::{MessageType, Relation, SyncRoomMessageEvent},
         },
         room_version_rules::RedactionRules,
     },
@@ -41,7 +41,13 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
 
-use super::{MatrixSearchError, matrix_search_error_from_index};
+use super::{
+    MatrixSearchError,
+    membership::{
+        self, COUNTER_EFFECTIVE_WRITES, COUNTER_FALLBACK_LOOKUPS, COUNTER_READER_BUILDS,
+    },
+    matrix_search_error_from_index,
+};
 use crate::MatrixClientSession;
 
 /// Index a room's events in the persistent ngram index now, awaiting the commit.
@@ -59,11 +65,12 @@ pub async fn index_room_events_now(
     room_id: &str,
     events: Vec<TimelineEvent>,
 ) -> Result<(), MatrixSearchError> {
-    index_events_with(session, room_id, events, held_documents).await
+    index_events_with_membership(session, room_id, events, held_documents, true).await
 }
 
 /// [`index_room_events_now`] with the lookup of the committed documents as a
 /// parameter, so a test can let another writer in at a chosen point.
+#[cfg_attr(not(test), allow(dead_code))]
 async fn index_events_with(
     session: &MatrixClientSession,
     room_id: &str,
@@ -72,6 +79,19 @@ async fn index_events_with(
         &matrix_sdk::Room,
         &str,
     ) -> Result<HashSet<OwnedEventId>, MatrixSearchError>,
+) -> Result<(), MatrixSearchError> {
+    index_events_with_membership(session, room_id, events, held_documents, false).await
+}
+
+async fn index_events_with_membership(
+    session: &MatrixClientSession,
+    room_id: &str,
+    events: Vec<TimelineEvent>,
+    held_documents: impl AsyncFn(
+        &matrix_sdk::Room,
+        &str,
+    ) -> Result<HashSet<OwnedEventId>, MatrixSearchError>,
+    use_membership: bool,
 ) -> Result<(), MatrixSearchError> {
     if events.is_empty() {
         return Ok(());
@@ -129,40 +149,123 @@ async fn index_events_with(
     // After the redactions, so each root is rewritten in the same commit.
     events.extend(roots);
 
-    let record: Option<PathBuf> = session
+    let room_dir: Option<PathBuf> = session
         .search_index_directory()
-        .map(|directory| directory.join(room_id.as_str()).join("meta.json"));
-    let query = document_query(&redaction_rules, &events);
+        .map(|directory| directory.join(room_id.as_str()));
+    let record: Option<PathBuf> = room_dir.as_ref().map(|directory| directory.join("meta.json"));
+    let roots: HashSet<OwnedEventId> = events
+        .iter()
+        .filter_map(|event| document_root(&redaction_rules, &event.raw().deserialize().ok()?))
+        .collect();
+    let query = document_query_for_roots(&roots);
+    let counters = &session.diagnostic_counters;
+    let record_present = record
+        .as_deref()
+        .and_then(|record| read_record(record).ok().flatten())
+        .is_some();
     let optimistic = async || {
-        let held = match &query {
-            Some(query) => held_documents(&room, query).await?,
-            None => HashSet::new(),
+        let Some(query) = query.as_ref() else {
+            return unindexed_events(&room, &room_cache, &redaction_rules, &events, &HashSet::new())
+                .await;
         };
+        if use_membership
+            && let (Some(room_dir), Some(record)) = (room_dir.as_deref(), record.as_deref())
+        {
+            let record_bytes = read_record(record).ok().flatten();
+            if let Some(record_bytes) = record_bytes.as_deref() {
+                if let Some(held) = membership::lookup(room_dir, record_bytes, &roots, counters) {
+                    let outcome =
+                        unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
+                            .await?;
+                    if outcome.fast_eligible {
+                        return Ok(outcome);
+                    }
+                } else if let Ok(Some(state)) = membership::rebuild(
+                    &room,
+                    room_dir,
+                    record,
+                    record_bytes,
+                    counters,
+                )
+                .await
+                {
+                    let held = membership::lookup_shared(&state, &roots);
+                    let outcome =
+                        unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
+                            .await?;
+                    if outcome.fast_eligible {
+                        return Ok(outcome);
+                    }
+                }
+            }
+        }
+        counters.increment(COUNTER_FALLBACK_LOOKUPS);
+        if record_present {
+            counters.increment(COUNTER_READER_BUILDS);
+        }
+        let held = held_documents(&room, query).await?;
         unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await
     };
     let index = client.search_index();
     let (mut guard, missing) =
         lookup_then_lock(record.as_deref(), optimistic, || index.lock()).await?;
-    let events = match (missing, &query) {
+    let outcome = match (missing, &query) {
         (Some(missing), _) => missing,
         // Nothing in the batch names a document that could be held already.
-        (None, None) => events,
+        (None, None) => UnindexedOutcome {
+            events: events.clone(),
+            ordinary_ids: None,
+            fast_eligible: false,
+        },
         (None, Some(query)) => {
             let held;
-            (guard, held) = search_then_lock(index, guard, record.as_deref(), || {
-                held_documents(&room, query)
+            let committed_record = record
+                .as_deref()
+                .and_then(|record| read_record(record).ok().flatten())
+                .is_some();
+            (guard, held) = search_then_lock(index, guard, record.as_deref(), || async {
+                counters.increment(COUNTER_FALLBACK_LOOKUPS);
+                if committed_record {
+                    counters.increment(COUNTER_READER_BUILDS);
+                }
+                held_documents(&room, query).await
             })
             .await?;
             unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await?
         }
     };
+    let events = outcome.events;
     if events.is_empty() {
         return Ok(());
     }
+    let before_record = record
+        .as_deref()
+        .and_then(|record| read_record(record).ok().flatten());
+    let added_ids = outcome.ordinary_ids;
     guard
-        .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
+        .bulk_handle_timeline_event(
+            events.iter().cloned(),
+            &room_cache,
+            &room_id,
+            &redaction_rules,
+        )
         .await
-        .map_err(|error| matrix_search_error_from_index(&error))
+        .map_err(|error| matrix_search_error_from_index(&error))?;
+    if use_membership
+        && let (Some(room_dir), Some(record)) = (room_dir.as_deref(), record.as_deref())
+    {
+        let committed = membership::record_commit(
+            room_dir,
+            record,
+            before_record.as_deref(),
+            added_ids.as_deref(),
+            counters,
+        );
+        if committed {
+            counters.add(COUNTER_EFFECTIVE_WRITES, events.len() as u64);
+        }
+    }
+    Ok(())
 }
 
 /// The cached messages whose document a redaction in `events` can leave stale.
@@ -345,7 +448,7 @@ where
 }
 
 /// The room's commit record, `None` while the room has no index.
-fn read_record(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(super) fn read_record(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -376,11 +479,7 @@ fn document_root(rules: &RedactionRules, event: &AnySyncTimelineEvent) -> Option
 
 /// One query for every document the batch can change: each query opens (and
 /// decrypts) the whole index.
-fn document_query(rules: &RedactionRules, events: &[TimelineEvent]) -> Option<String> {
-    let roots: HashSet<OwnedEventId> = events
-        .iter()
-        .filter_map(|event| document_root(rules, &event.raw().deserialize().ok()?))
-        .collect();
+fn document_query_for_roots(roots: &HashSet<OwnedEventId>) -> Option<String> {
     let terms: Vec<String> = roots
         .iter()
         .map(|root| format!("event_id:\"{root}\" OR original_event_id:\"{root}\""))
@@ -412,9 +511,23 @@ enum IndexCheck {
     UnlessHolds {
         current: OwnedEventId,
         ids: Vec<OwnedEventId>,
+        /// Set when the current document is keyed by this exact primary id, so
+        /// primary-id membership alone answers the lookup.
+        primary_root: Option<OwnedEventId>,
     },
     /// A redaction: skip it when the index holds nothing of its target.
     Redaction(OwnedEventId),
+}
+
+/// The batch's unindexed events and the ordinary message ids it can add.
+struct UnindexedOutcome {
+    events: Vec<TimelineEvent>,
+    /// Present only when every included event is a plain, non-edit room message
+    /// whose document is keyed by its own event id.
+    ordinary_ids: Option<Vec<OwnedEventId>>,
+    /// Whether primary-id membership alone can answer every lookup this batch
+    /// needed.
+    fast_eligible: bool,
 }
 
 /// The events of `events` whose effect the committed index, holding `held` for
@@ -425,11 +538,18 @@ async fn unindexed_events(
     redaction_rules: &RedactionRules,
     events: &[TimelineEvent],
     held: &HashSet<OwnedEventId>,
-) -> Result<Vec<TimelineEvent>, MatrixSearchError> {
+) -> Result<UnindexedOutcome, MatrixSearchError> {
     let mut checks = Vec::with_capacity(events.len());
     for event in events {
         checks.push(index_check(room, room_cache, redaction_rules, event).await?);
     }
+    let fast_eligible = !checks
+        .iter()
+        .any(|check| matches!(check, IndexCheck::Redaction(_)))
+        && checks.iter().all(|check| match check {
+            IndexCheck::UnlessHolds { primary_root, .. } => primary_root.is_some(),
+            _ => true,
+        });
 
     // The messages whose documents a redaction would touch: every hit and the
     // message it replaces, and whatever this batch is about to write.
@@ -452,7 +572,7 @@ async fn unindexed_events(
     }
     for check in &checks {
         match check {
-            IndexCheck::UnlessHolds { current, ids } if !held.contains(current) => {
+            IndexCheck::UnlessHolds { current, ids, .. } if !held.contains(current) => {
                 touched.extend(ids.iter().cloned());
             }
             IndexCheck::Write { ids } => touched.extend(ids.iter().cloned()),
@@ -460,16 +580,71 @@ async fn unindexed_events(
         }
     }
 
-    Ok(events
-        .iter()
-        .zip(&checks)
-        .filter(|(_, check)| match check {
+    let mut selected = Vec::new();
+    let mut ordinary_ids = Some(Vec::new());
+    for (event, check) in events.iter().zip(&checks) {
+        let include = match check {
             IndexCheck::Write { .. } => true,
             IndexCheck::UnlessHolds { current, .. } => !held.contains(current),
             IndexCheck::Redaction(target) => unexplained || touched.contains(target),
-        })
-        .map(|(event, _)| event.clone())
-        .collect())
+        };
+        if !include {
+            continue;
+        }
+        if let (
+            IndexCheck::UnlessHolds {
+                primary_root: Some(primary),
+                ..
+            },
+            Some(event_id),
+        ) = (check, event.event_id())
+            && primary == event_id
+            && is_plain_indexable_room_message(event)
+        {
+            if let Some(ids) = ordinary_ids.as_mut() {
+                ids.push(event_id.to_owned());
+            }
+        } else {
+            ordinary_ids = None;
+        }
+        selected.push(event.clone());
+    }
+    Ok(UnindexedOutcome {
+        events: selected,
+        ordinary_ids,
+        fast_eligible,
+    })
+}
+
+/// Whether the SDK indexes this event as a plain room message keyed by its own
+/// id, without consulting edits or a root bundle.
+fn is_plain_indexable_room_message(event: &TimelineEvent) -> bool {
+    if event.kind.is_utd() {
+        return false;
+    }
+    let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message))) =
+        event.raw().deserialize()
+    else {
+        return false;
+    };
+    let Some(original) = message.as_original() else {
+        return false;
+    };
+    if original.content.relates_to.is_some() {
+        return false;
+    }
+    matches!(
+        &original.content.msgtype,
+        MessageType::Text(_)
+            | MessageType::Emote(_)
+            | MessageType::Notice(_)
+            | MessageType::ServerNotice(_)
+            | MessageType::Location(_)
+            | MessageType::Image(_)
+            | MessageType::Video(_)
+            | MessageType::Audio(_)
+            | MessageType::File(_)
+    )
 }
 
 /// The message `event_id` belongs to: the one it replaces, or itself. `None`
@@ -555,10 +730,11 @@ async fn index_check(
         | AnySyncMessageLikeEvent::PollStart(_)
         | AnySyncMessageLikeEvent::UnstablePollStart(_) => IndexCheck::UnlessHolds {
             current: event_id.clone(),
-            ids: vec![event_id],
+            ids: vec![event_id.clone()],
+            primary_root: Some(event_id),
         },
         AnySyncMessageLikeEvent::RoomMessage(_) => {
-            let ids = vec![event_id, root.clone()];
+            let ids = vec![event_id.clone(), root.clone()];
             let Some(resolved) = room
                 .resolve_cached_message(&root)
                 .await
@@ -573,7 +749,12 @@ async fn index_check(
                 // A root-keyed document may still hold the redacted content.
                 return Ok(IndexCheck::Write { ids });
             }
-            IndexCheck::UnlessHolds { current, ids }
+            let primary_root = (current == root && root == event_id).then(|| event_id.clone());
+            IndexCheck::UnlessHolds {
+                current,
+                ids,
+                primary_root,
+            }
         }
         _ => write(),
     })
@@ -644,6 +825,9 @@ async fn bundled_replacement_is_redacted(
 
 #[cfg(test)]
 mod race_tests;
+
+#[cfg(test)]
+mod membership_tests;
 
 #[cfg(test)]
 mod tests {

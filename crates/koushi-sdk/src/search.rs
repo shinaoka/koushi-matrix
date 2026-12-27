@@ -1161,14 +1161,69 @@ pub async fn merge_room_index(
     room_id: &str,
 ) -> Result<(), MatrixSearchError> {
     let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    let room_dir = session
+        .search_index_directory()
+        .map(|directory| directory.join(room_id.as_str()));
+    let record = room_dir.as_ref().map(|directory| directory.join("meta.json"));
     let client = session.client();
     let mut guard = client.search_index().lock().await;
+    let before_record = record
+        .as_deref()
+        .and_then(|record| index_write::read_record(record).ok().flatten());
     guard
         .merge_segments(&room_id)
-        .map_err(|error| matrix_search_error_from_index(&error))
+        .map_err(|error| matrix_search_error_from_index(&error))?;
+    if let (Some(room_dir), Some(record)) = (room_dir.as_deref(), record.as_deref()) {
+        membership::record_commit(
+            room_dir,
+            record,
+            before_record.as_deref(),
+            Some(&[]),
+            &session.diagnostic_counters,
+        );
+    }
+    Ok(())
+}
+
+/// Bounded aggregate counters for the crawler's committed-membership lookup.
+///
+/// Reader builds count full-text lookups and metadata rebuilds; component bytes
+/// come from the SDK's index accounting; effective writes count events handed
+/// to a committing write.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MatrixSearchMembershipDiagnostics {
+    pub fast_lookups: u64,
+    pub fallback_lookups: u64,
+    pub reader_builds: u64,
+    pub rebuilds: u64,
+    pub effective_writes: u64,
+    pub metadata_bytes_read: u64,
+    pub metadata_bytes_written: u64,
+    pub component_files_opened: u64,
+    pub component_bytes_opened: u64,
+}
+
+/// Snapshot the crawler membership lookup's aggregate counters.
+pub async fn search_membership_diagnostics(
+    session: &MatrixClientSession,
+) -> MatrixSearchMembershipDiagnostics {
+    let counters = &session.diagnostic_counters;
+    let search = session.client().search_index().diagnostics().await;
+    MatrixSearchMembershipDiagnostics {
+        fast_lookups: counters.value(membership::COUNTER_FAST_LOOKUPS),
+        fallback_lookups: counters.value(membership::COUNTER_FALLBACK_LOOKUPS),
+        reader_builds: counters.value(membership::COUNTER_READER_BUILDS),
+        rebuilds: counters.value(membership::COUNTER_REBUILDS),
+        effective_writes: counters.value(membership::COUNTER_EFFECTIVE_WRITES),
+        metadata_bytes_read: counters.value(membership::COUNTER_METADATA_BYTES_READ),
+        metadata_bytes_written: counters.value(membership::COUNTER_METADATA_BYTES_WRITTEN),
+        component_files_opened: search.opened_files_total,
+        component_bytes_opened: search.decrypted_bytes_total,
+    }
 }
 
 mod index_write;
+mod membership;
 pub use index_write::index_room_events_now;
 
 #[cfg(test)]

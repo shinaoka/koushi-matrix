@@ -329,9 +329,20 @@ impl DiagnosticCounterContext {
     }
 
     pub fn increment(&self, name: &'static str) {
+        self.add(name, 1);
+    }
+
+    pub fn add(&self, name: &'static str, amount: u64) {
+        if amount == 0 {
+            return;
+        }
         let mut counters = lock_best_effort(&self.counters);
         let counter = counters.entry(name).or_default();
-        *counter = counter.saturating_add(1);
+        *counter = counter.saturating_add(amount);
+    }
+
+    pub fn value(&self, name: &'static str) -> u64 {
+        lock_best_effort(&self.counters).get(name).copied().unwrap_or(0)
     }
 
     pub fn reset(&self, name: &'static str) {

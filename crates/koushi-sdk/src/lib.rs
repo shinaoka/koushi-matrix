@@ -218,12 +218,12 @@ pub use search::{
     MatrixLiteralCandidate, MatrixLiteralSearchPager, MatrixPersistedEventCursor,
     MatrixPersistedEventPage, MatrixPersistedEventPageOutcome, MatrixPersistedGapPosition,
     MatrixResolvedMessage, MatrixSearchCandidate, MatrixSearchCursor, MatrixSearchError,
-    MatrixSearchIndexKey, MatrixSearchIndexStoreConfig, MatrixSearchScope,
-    cached_invalid_replacement_ids, cached_redacted_event_ids, index_room_events_now,
-    live_search_batch_delay, merge_room_index, persisted_room_event_page,
-    persisted_room_event_page_validated, resolve_cached_message, search_message_candidates,
-    search_message_candidates_blocking, search_message_candidates_scoped,
-    validate_persisted_room_cursor,
+    MatrixSearchIndexKey, MatrixSearchIndexStoreConfig, MatrixSearchMembershipDiagnostics,
+    MatrixSearchScope, cached_invalid_replacement_ids, cached_redacted_event_ids,
+    index_room_events_now, live_search_batch_delay, merge_room_index, persisted_room_event_page,
+    persisted_room_event_page_validated, resolve_cached_message, search_membership_diagnostics,
+    search_message_candidates, search_message_candidates_blocking,
+    search_message_candidates_scoped, validate_persisted_room_cursor,
 };
 
 pub use sync::{

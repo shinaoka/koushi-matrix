@@ -3195,6 +3195,453 @@ async fn benchmark_history_commit_batching_100k_single_room() {
     }
 }
 
+/// #2770 workstream B benchmark: replay the same 1,000-event catch-up crawl
+/// (10 batches of 100) against already populated 100k- and 1M-event encrypted
+/// indexes. Run with `KOUSHI_BENCH_SCALE=100000` or `1000000` in release mode:
+/// `KOUSHI_BENCH_SCALE=100000 cargo test --release -p koushi-core --lib \
+///   benchmark_crawler_membership_populated_index -- --ignored --nocapture --test-threads=1`
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit #2770 populated-index membership benchmark"]
+async fn benchmark_crawler_membership_populated_index() {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
+    use matrix_sdk::ruma::{events::AnySyncTimelineEvent, serde::Raw};
+
+    #[cfg(target_os = "linux")]
+    fn proc_io() -> (u64, u64, u64, u64) {
+        let mut values = (0, 0, 0, 0);
+        let text = std::fs::read_to_string("/proc/self/io").unwrap_or_default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            let Ok(value) = value.trim().parse::<u64>() else {
+                continue;
+            };
+            match key {
+                "rchar" => values.0 = value,
+                "wchar" => values.1 = value,
+                "read_bytes" => values.2 = value,
+                "write_bytes" => values.3 = value,
+                _ => {}
+            }
+        }
+        values
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn proc_io() -> (u64, u64, u64, u64) {
+        (0, 0, 0, 0)
+    }
+
+    fn counter(snapshot: &koushi_diagnostics::DiagnosticSnapshot, name: &'static str) -> u64 {
+        snapshot
+            .records
+            .iter()
+            .find(|record| {
+                record.event.fields.iter().any(|field| {
+                    field.key == "name"
+                        && field.value == koushi_diagnostics::DiagnosticValue::Token(name)
+                })
+            })
+            .and_then(|record| {
+                record.event.fields.iter().find_map(|field| {
+                    if field.key == "count"
+                        && let koushi_diagnostics::DiagnosticValue::Count(count) = field.value
+                    {
+                        Some(count)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or(0)
+    }
+
+    let total: usize = std::env::var("KOUSHI_BENCH_SCALE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(100_000);
+    let room_id = room_id!("!membbench:example.invalid");
+    let index_dir = tempfile::tempdir().unwrap();
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let server = MatrixMockServer::new().await;
+    let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        index_dir.path().to_owned(),
+        "synthetic-membership-bench-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder
+                .sqlite_store_with_cache_path(
+                    sdk_dir.path(),
+                    cache_dir.path(),
+                    Some("synthetic-sdk-key"),
+                )
+                .search_index_store(store)
+        })
+        .build()
+        .await;
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(JoinedRoomBuilder::new(room_id));
+        })
+        .await;
+
+    let seed_started = std::time::Instant::now();
+    {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        guard
+            .handle_linked_chunk_updates(LinkedChunkId::Room(room_id), vec![Update::Clear])
+            .await
+            .unwrap();
+        let mut prev_chunk: Option<ChunkIdentifier> = None;
+        let mut chunk_seq = 0u64;
+        let mut idx = 0usize;
+        while idx < total {
+            let mut updates = Vec::new();
+            for _ in 0..100 {
+                if idx >= total {
+                    break;
+                }
+                let end = (idx + 100).min(total);
+                let mut items = Vec::with_capacity(end - idx);
+                for n in idx..end {
+                    let raw: Raw<AnySyncTimelineEvent> = serde_json::from_value(serde_json::json!({
+                        "type": "m.room.message",
+                        "event_id": format!("$bench{n}:example.invalid"),
+                        "sender": "@bench:example.invalid",
+                        "origin_server_ts": (n + 1) as u64 * 1000,
+                        "content": {
+                            "msgtype": "m.text",
+                            "body": format!("crawlmemb{n} needle{:04}", n % 1000)
+                        }
+                    }))
+                    .unwrap();
+                    items.push(TimelineEvent::from_plaintext(raw));
+                }
+                let chunk_id = ChunkIdentifier::new(chunk_seq);
+                updates.push(Update::NewItemsChunk {
+                    previous: prev_chunk,
+                    new: chunk_id,
+                    next: None,
+                });
+                updates.push(Update::PushItems {
+                    at: Position::new(chunk_id, 0),
+                    items,
+                });
+                prev_chunk = Some(chunk_id);
+                chunk_seq += 1;
+                idx = end;
+            }
+            guard
+                .handle_linked_chunk_updates(LinkedChunkId::Room(room_id), updates)
+                .await
+                .unwrap();
+        }
+    }
+    let seed_s = seed_started.elapsed().as_secs_f64();
+    let session = indexed_session_for(&client, &server, index_dir.path());
+
+    let setup_started = std::time::Instant::now();
+    let setup_cpu = process_cpu_seconds();
+    let setup_counters_before = session.diagnostic_counter_snapshot();
+    let mut cursor = None;
+    let mut indexed = 0usize;
+    while indexed < total {
+        let page =
+            koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), cursor, 10_000)
+                .await
+                .unwrap();
+        let count = page.events.len();
+        if count == 0 {
+            break;
+        }
+        {
+            let mut guard = client.search_index().lock().await;
+            let rules = client
+                .get_room(room_id)
+                .unwrap()
+                .clone_info()
+                .room_version_rules_or_default()
+                .redaction;
+            let (cache, _handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+            guard
+                .bulk_handle_timeline_event(
+                    page.events.into_iter(),
+                    &cache,
+                    room_id,
+                    &rules,
+                )
+                .await
+                .unwrap();
+        }
+        indexed += count;
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(indexed, total, "setup indexed every synthetic event");
+    let setup_wall_s = setup_started.elapsed().as_secs_f64();
+    let setup_cpu_s = process_cpu_seconds() - setup_cpu;
+    let setup_counters_after = session.diagnostic_counter_snapshot();
+    let setup_diag = client.search_index().diagnostics().await;
+    let index_bytes = dir_size_bytes(index_dir.path());
+
+    // Warm/rebuild step: one replay batch on the pre-existing index. This is
+    // the one-time metadata rebuild after the fix and one full lookup on the
+    // baseline; report it separately from the steady crawl.
+    let warm_events = koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), None, 100)
+        .await
+        .unwrap()
+        .events;
+    let warm_diag_before = client.search_index().diagnostics().await;
+    let warm_counters_before = session.diagnostic_counter_snapshot();
+    let warm_cpu_before = process_cpu_seconds();
+    let warm_started = std::time::Instant::now();
+    koushi_sdk::index_room_events_now(&session, room_id.as_str(), warm_events)
+        .await
+        .unwrap();
+    let warm_wall_s = warm_started.elapsed().as_secs_f64();
+    let warm_cpu_s = process_cpu_seconds() - warm_cpu_before;
+    let warm_diag_after = client.search_index().diagnostics().await;
+    let warm_counters_after = session.diagnostic_counter_snapshot();
+
+    // Measured crawl: the same catch-up of the newest 1,000 events in ten
+    // batches of 100, to the same committed checkpoint.
+    let boundary = format!("$bench{}:example.invalid", total - 1000);
+    let mut checkpoint = HistoryCrawlCheckpoint::catch_up(
+        room_id.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        boundary,
+        0,
+        0,
+    );
+    checkpoint.commit_limits.max_events = 100;
+    checkpoint.commit_limits.max_bytes = usize::MAX;
+    checkpoint.commit_limits.max_pages = 1;
+    let diag_before = client.search_index().diagnostics().await;
+    let counters_before = session.diagnostic_counter_snapshot();
+    let io_before = proc_io();
+    let cpu_before = process_cpu_seconds();
+    let wall_started = std::time::Instant::now();
+    let mut turns = 0usize;
+    loop {
+        let HistoryCrawlPageResult::Success {
+            checkpoint: next,
+            completed,
+            ..
+        } = run_history_crawl_page(
+            session.clone(),
+            AccountWorkScheduler::default(),
+            checkpoint,
+        )
+        .await
+        else {
+            panic!("membership benchmark crawl failed");
+        };
+        turns += 1;
+        checkpoint = next;
+        if completed {
+            break;
+        }
+        assert!(turns < 50, "catch-up crawl did not finish");
+    }
+    let indexed_events = checkpoint.indexed;
+    let wall_s = wall_started.elapsed().as_secs_f64();
+    let cpu_s = process_cpu_seconds() - cpu_before;
+    let io_after = proc_io();
+    let diag_after = client.search_index().diagnostics().await;
+    let counters_after = session.diagnostic_counter_snapshot();
+
+    let mut search_ms = Vec::new();
+    for q in 0..20 {
+        let needle = format!("needle{:04}", (q * 17) % 1000);
+        let started = std::time::Instant::now();
+        let hits = count_search_hits(&session, room_id, &needle).await;
+        search_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+        assert!(!hits.is_empty(), "search returned results for {needle}");
+    }
+
+    let counter_delta = |name: &'static str,
+                         before: &koushi_diagnostics::DiagnosticSnapshot,
+                         after: &koushi_diagnostics::DiagnosticSnapshot| {
+        counter(after, name).saturating_sub(counter(before, name))
+    };
+    let setup_reader_builds = counter_delta(
+        "search_membership_reader_builds",
+        &setup_counters_before,
+        &setup_counters_after,
+    );
+    let warm_reader_builds = counter_delta(
+        "search_membership_reader_builds",
+        &warm_counters_before,
+        &warm_counters_after,
+    );
+    let warm_rebuilds = counter_delta(
+        "search_membership_rebuilds",
+        &warm_counters_before,
+        &warm_counters_after,
+    );
+    let warm_metadata_read = counter_delta(
+        "search_membership_metadata_bytes_read",
+        &warm_counters_before,
+        &warm_counters_after,
+    );
+    let warm_metadata_written = counter_delta(
+        "search_membership_metadata_bytes_written",
+        &warm_counters_before,
+        &warm_counters_after,
+    );
+    let warm_component_files =
+        warm_diag_after.opened_files_total - warm_diag_before.opened_files_total;
+    let warm_component_bytes =
+        warm_diag_after.decrypted_bytes_total - warm_diag_before.decrypted_bytes_total;
+    let replay_fast = counter_delta(
+        "search_membership_fast_lookups",
+        &counters_before,
+        &counters_after,
+    );
+    let replay_fallback = counter_delta(
+        "search_membership_fallback_lookups",
+        &counters_before,
+        &counters_after,
+    );
+    let replay_readers = counter_delta(
+        "search_membership_reader_builds",
+        &counters_before,
+        &counters_after,
+    );
+    let replay_rebuilds = counter_delta(
+        "search_membership_rebuilds",
+        &counters_before,
+        &counters_after,
+    );
+    let replay_writes = counter_delta(
+        "search_membership_effective_writes",
+        &counters_before,
+        &counters_after,
+    );
+    let replay_metadata_read = counter_delta(
+        "search_membership_metadata_bytes_read",
+        &counters_before,
+        &counters_after,
+    );
+    let replay_metadata_written = counter_delta(
+        "search_membership_metadata_bytes_written",
+        &counters_before,
+        &counters_after,
+    );
+    let replay_component_files =
+        diag_after.opened_files_total - diag_before.opened_files_total;
+    let replay_component_bytes =
+        diag_after.decrypted_bytes_total - diag_before.decrypted_bytes_total;
+    println!(
+        "BENCH_B membership scale={total} turns={turns} indexed_events={indexed_events} \
+         seed_s={seed_s:.3} index_disk_bytes={index_bytes} \
+         setup_wall_s={setup_wall_s:.3} setup_cpu_s={setup_cpu_s:.3} \
+         setup_reader_builds={setup_reader_builds} setup_component_files={} setup_component_bytes={} \
+         warm_wall_s={warm_wall_s:.3} warm_cpu_s={warm_cpu_s:.3} \
+         warm_reader_builds={warm_reader_builds} warm_rebuilds={warm_rebuilds} \
+         warm_component_files={warm_component_files} warm_component_bytes={warm_component_bytes} \
+         warm_metadata_bytes_read={warm_metadata_read} warm_metadata_bytes_written={warm_metadata_written} \
+         replay_wall_s={wall_s:.3} replay_cpu_s={cpu_s:.3} \
+         replay_fast_lookups={replay_fast} replay_fallback_lookups={replay_fallback} \
+         replay_reader_builds={replay_readers} replay_rebuilds={replay_rebuilds} \
+         replay_effective_writes={replay_writes} \
+         replay_metadata_bytes_read={replay_metadata_read} replay_metadata_bytes_written={replay_metadata_written} \
+         replay_component_files={replay_component_files} replay_component_bytes={replay_component_bytes} \
+         replay_logical_rchar={} replay_logical_wchar={} \
+         replay_physical_read_bytes={} replay_physical_write_bytes={} \
+         peak_rss_kib={} search_p95_ms={:.2}",
+        setup_diag.opened_files_total,
+        setup_diag.decrypted_bytes_total,
+        io_after.0.saturating_sub(io_before.0),
+        io_after.1.saturating_sub(io_before.1),
+        io_after.2.saturating_sub(io_before.2),
+        io_after.3.saturating_sub(io_before.3),
+        process_peak_rss_kib(),
+        p95_ms(&mut search_ms),
+    );
+}
+
+/// #2770: an ordinary crawler sequence across several committed generations
+/// answers its membership checks from metadata instead of opening a full
+/// reader, and a replay of the whole room commits nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_crawler_membership_checks_avoid_full_readers() {
+    let room_id = room_id!("!membership-crawler:example.invalid");
+    let (_server, _client, session, index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 40, "crawlmemb").await;
+    let crawl = async |session: &Arc<MatrixClientSession>| {
+        let mut checkpoint = HistoryCrawlCheckpoint::new(
+            room_id.to_string(),
+            SearchCrawlerSettings::default(),
+            1,
+            true,
+        );
+        checkpoint.commit_limits.max_events = 10;
+        checkpoint.commit_limits.max_bytes = usize::MAX;
+        checkpoint.commit_limits.max_pages = 1;
+        for _ in 0..20 {
+            let HistoryCrawlPageResult::Success {
+                checkpoint: next,
+                completed,
+                ..
+            } = run_history_crawl_page(
+                session.clone(),
+                AccountWorkScheduler::default(),
+                checkpoint,
+            )
+            .await
+            else {
+                panic!("ordinary membership crawl should succeed");
+            };
+            checkpoint = next;
+            if completed {
+                return;
+            }
+        }
+        panic!("crawl did not complete");
+    };
+
+    crawl(&session).await;
+    let first = koushi_sdk::search_membership_diagnostics(&session).await;
+    assert_eq!(first.effective_writes, 40);
+    assert_eq!(first.fallback_lookups, 1, "only the empty index lookup falls back");
+    assert_eq!(first.rebuilds, 0);
+    assert_eq!(first.reader_builds, 0);
+    assert!(first.fast_lookups >= 3, "later batches use committed metadata");
+    assert!(first.metadata_bytes_written > 0);
+    let committed = commit_record(index_dir.path(), room_id);
+    assert_eq!(
+        count_search_hits(&session, room_id, "crawlmemb").await.len(),
+        40
+    );
+
+    crawl(&session).await;
+    let replay = koushi_sdk::search_membership_diagnostics(&session).await;
+    assert_eq!(replay.effective_writes, 40, "a replay writes nothing");
+    assert_eq!(replay.fallback_lookups, 1);
+    assert_eq!(replay.rebuilds, 0);
+    assert_eq!(replay.reader_builds, 0);
+    assert!(replay.fast_lookups > first.fast_lookups);
+    assert_eq!(commit_record(index_dir.path(), room_id), committed);
+    assert_eq!(
+        count_search_hits(&session, room_id, "crawlmemb").await.len(),
+        40
+    );
+}
+
 /// #2688: timeline pagination can repair the gap and load the older chunks
 /// before the crawler's repair turn runs. The room-wide paginator then reports
 /// the start of the room without returning those resident events, so the crawl
