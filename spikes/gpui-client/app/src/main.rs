@@ -19,6 +19,10 @@ use koushi_gpui_client::{
     updates::{self, UpdateCenter},
 };
 
+#[cfg(test)]
+#[path = "../../../../crates/koushi-core-testkit/tests/support/oauth_fixture.rs"]
+mod oauth_fixture;
+
 const USAGE: &str = if LOCAL_QA {
     "usage: koushi-gpui-client [--data-dir DIR] [--login FILE]"
 } else {
@@ -36,32 +40,59 @@ fn credentials() -> Credentials {
     Credentials::System(std::sync::Arc::new(koushi_gpui_client::keychain::Keychain))
 }
 
+#[derive(Default)]
+struct Arguments {
+    data_dir: Option<PathBuf>,
+    login: Option<PathBuf>,
+    returns: Vec<String>,
+}
+
+fn parse_args(
+    args: impl IntoIterator<Item = String>,
+    official: bool,
+) -> Result<Arguments, &'static str> {
+    let mut args = args.into_iter();
+    let mut parsed = Arguments::default();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--data-dir" => match args.next() {
+                Some(dir) => parsed.data_dir = Some(PathBuf::from(dir)),
+                None => return Err(USAGE),
+            },
+            "--login" if LOCAL_QA => match args.next() {
+                Some(file) => parsed.login = Some(PathBuf::from(file)),
+                None => return Err(USAGE),
+            },
+            // What the browser returned to, on Windows and Linux.
+            _ if koushi_gpui_bridge::sign_in::is_browser_return(&arg) => parsed.returns.push(arg),
+            // What the Tauri client was started with is passed on by its updater.
+            _ if official => {}
+            _ => return Err(USAGE),
+        }
+    }
+    Ok(parsed)
+}
+
+fn queue_returns(
+    asks: &futures::channel::mpsc::UnboundedSender<resident::Ask>,
+    returns: impl IntoIterator<Item = String>,
+) {
+    for url in returns {
+        let _ = asks.unbounded_send(resident::Ask::Return(resident::Address(url)));
+    }
+}
+
 fn main() {
     // The Tauri client, updated to this one, waits to be followed by it.
     #[cfg(target_os = "macos")]
     if let Some(code) = koushi_gpui_bridge::updates::relaunch_for_predecessor() {
         std::process::exit(code)
     }
-    let mut args = std::env::args().skip(1);
-    let (mut data_dir, mut login) = (None, None);
-    let mut returns = Vec::new();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--data-dir" => match args.next() {
-                Some(dir) => data_dir = Some(PathBuf::from(dir)),
-                None => fail(USAGE),
-            },
-            "--login" if LOCAL_QA => match args.next() {
-                Some(file) => login = Some(PathBuf::from(file)),
-                None => fail(USAGE),
-            },
-            // What the browser returned to, on Windows and Linux.
-            _ if koushi_gpui_bridge::sign_in::is_browser_return(&arg) => returns.push(arg),
-            // What the Tauri client was started with is passed on by its updater.
-            _ if OFFICIAL => {}
-            _ => fail(USAGE),
-        }
-    }
+    let Arguments {
+        data_dir,
+        login,
+        returns,
+    } = parse_args(std::env::args().skip(1), OFFICIAL).unwrap_or_else(|message| fail(message));
     // Held until the process ends.
     let data = data_dir::claim(data_dir.clone()).unwrap_or_else(|refusal| {
         // The window of the running one may have been put away, or it may wait
@@ -88,11 +119,7 @@ fn main() {
     // Without it a second start only says that the app is running.
     let _ = instance::listen(&data.path, asks.0.clone());
     // The browser started this process; handle the answer once the app runs.
-    for url in returns {
-        let _ = asks
-            .0
-            .unbounded_send(resident::Ask::Return(resident::Address(url)));
-    }
+    queue_returns(&asks.0, returns);
     let login: Option<Login> = login.map(|path| {
         std::fs::read(path)
             .ok()
@@ -154,4 +181,190 @@ fn fail(message: &str) -> ! {
     #[cfg(target_os = "linux")]
     startup_dialog::show(koushi_gpui_client::NAME, message);
     std::process::exit(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use futures::channel::mpsc;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use koushi_gpui_bridge::{
+        Bridge, BridgeMsg,
+        accounts::{Accounts, Credentials},
+        protocol::{AccountEvent, CoreEvent},
+        sign_in::REDIRECT_URI,
+        state::DelegatedAuthMethod,
+    };
+    use koushi_gpui_client::{accounts::AccountTabs, instance, resident};
+
+    use crate::oauth_fixture::{OAUTH_USER_ID, OauthFixture, with_state};
+
+    use super::{parse_args, queue_returns};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "koushi-gpui-browser-return-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn wait_for(cx: &mut TestAppContext, what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        loop {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+            if done() {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn pending_answer(
+        fixture: &OauthFixture,
+        bridge: &Bridge,
+        rx: &mut mpsc::UnboundedReceiver<BridgeMsg>,
+    ) -> String {
+        let request_id = bridge
+            .start_browser_sign_in(
+                fixture.homeserver.clone(),
+                DelegatedAuthMethod::OAuth,
+                false,
+                None,
+            )
+            .expect("browser sign-in is allowed");
+        let start = Instant::now();
+        let (authorization_url, state) = loop {
+            let mut found = None;
+            while let Ok(message) = rx.try_recv() {
+                if let BridgeMsg::Event(CoreEvent::Account(
+                    AccountEvent::OidcAuthorizationCreated {
+                        request_id: id,
+                        authorization_url,
+                        state,
+                    },
+                )) = message
+                    && id == request_id
+                {
+                    found = Some((authorization_url, state));
+                }
+            }
+            if let Some(found) = found {
+                break found;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "timed out waiting for the browser authorization"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        bridge
+            .expect_browser(&authorization_url, state)
+            .expect("the fixture's authorization URL is accepted");
+        fixture
+            .authorize(&authorization_url)
+            .expect("the fixture returns an answer")
+    }
+
+    fn signed_in(bridge: &Bridge) -> bool {
+        bridge
+            .snapshot()
+            .session
+            .account_info()
+            .is_some_and(|info| info.user_id == OAUTH_USER_ID)
+    }
+
+    #[gpui::test]
+    fn a_new_process_takes_the_browsers_answer_from_its_arguments(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let fixture = OauthFixture::start();
+        let dir = temp_dir("new");
+        let (accounts, events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+        let (bridge, mut bridge_rx) = accounts.open();
+        let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
+        let answer = pending_answer(&fixture, &bridge, &mut bridge_rx);
+
+        // Both the official build and the check build accept the address.
+        for official in [false, true] {
+            let parsed =
+                parse_args([answer.clone()], official).expect("a browser return is not USAGE");
+            assert_eq!(parsed.returns, vec![answer.clone()]);
+        }
+
+        let debug = format!(
+            "{:?}",
+            resident::Ask::Return(resident::Address(answer.clone()))
+        );
+        assert_eq!(debug, "Return(Address(..))");
+        assert!(!debug.contains(&answer));
+
+        let parsed = parse_args([answer.clone()], false).expect("a browser return is not USAGE");
+        let (asks, asked) = mpsc::unbounded();
+        queue_returns(&asks, parsed.returns);
+        cx.update(|cx| resident::start(tabs.clone(), None, (asks, asked), cx));
+        wait_for(cx, "the new process to finish the sign-in", || {
+            signed_in(&bridge)
+        });
+
+        tabs.update(cx, |tabs, _| tabs.shutdown());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn the_running_process_takes_the_browsers_answer_from_the_asks_channel(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let fixture = OauthFixture::start();
+        let dir = temp_dir("running");
+        let folder = temp_dir("running-folder");
+        let (accounts, events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+        let (bridge, mut bridge_rx) = accounts.open();
+        let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
+
+        let (asks, asked) = mpsc::unbounded();
+        instance::listen(&folder, asks.clone()).unwrap();
+        cx.update(|cx| resident::start(tabs.clone(), None, (asks, asked), cx));
+        cx.run_until_parked();
+
+        // An unsolicited callback and one that repeats a wrong state are ignored.
+        let unsolicited = format!("{REDIRECT_URI}?code=synthetic&state=unsolicited");
+        assert!(instance::call(&folder, &[unsolicited]));
+        std::thread::sleep(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!signed_in(&bridge));
+
+        let answer = pending_answer(&fixture, &bridge, &mut bridge_rx);
+        assert!(instance::call(&folder, &[with_state(&answer, "forged")]));
+        std::thread::sleep(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!signed_in(&bridge));
+
+        // The answer the waiting tab expects completes its sign-in.
+        assert!(instance::call(&folder, std::slice::from_ref(&answer)));
+        wait_for(cx, "the running process to finish the sign-in", || {
+            signed_in(&bridge)
+        });
+        assert_eq!(fixture.observations().token_request_count(), 1);
+
+        // An answer that was already used is ignored too.
+        assert!(instance::call(&folder, &[answer]));
+        std::thread::sleep(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert_eq!(fixture.observations().token_request_count(), 1);
+
+        tabs.update(cx, |tabs, _| tabs.shutdown());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

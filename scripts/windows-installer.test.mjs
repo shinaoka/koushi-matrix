@@ -38,10 +38,84 @@ test("the native Windows installer registers the Tauri client's URL schemes per 
 
 test("the native Windows installer takes the arguments the Tauri updater passes", () => {
   for (const option of ["/S", "/P", "/UPDATE", "/R", "/ARGS"]) {
-    assert.ok(template.includes(`"${option}"`), `missing ${option}`);
+    assert.ok(template.includes(`" ${option} "`), `missing ${option}`);
   }
   assert.match(template, /SetSilent silent/);
   assert.match(template, /Exec '"\$INSTDIR\\koushi-desktop\.exe" \$AppArgs'/);
+});
+
+test("the native Windows installer matches switches as whole tokens after the executable path", () => {
+  assert.match(template, /!include "FileFunc\.nsh"/);
+  assert.match(template, /\$\{GetParameters\}/);
+  assert.doesNotMatch(template, /\$\{StrStr\}[^\n]*\$CMDLINE/);
+  assert.match(template, /StrCpy \$SwitchLine " \$R\d+ "/);
+  for (const option of ["/ARGS", "/UPDATE", "/R", "/S", "/P"]) {
+    assert.ok(
+      template.includes(`" ${option} "`),
+      `missing whole-token match for ${option}`
+    );
+  }
+  assert.match(template, /!define MUI_ICON "\$\{ICON\}"/);
+  assert.match(template, /!define MUI_UNICON "\$\{ICON\}"/);
+  assert.match(template, /VIAddVersionKey \/LANG=\$\{LANG_ENGLISH\} "ProductName"/);
+
+  // Model of .onInit: GetParameters strips argv[0], padding matches whole
+  // whitespace-delimited tokens, and /ARGS is removed before switches are read.
+  const parse = (commandLine) => {
+    const firstSpace = commandLine.indexOf(" ");
+    const parameters = firstSpace === -1 ? "" : commandLine.slice(firstSpace + 1);
+    const padded = ` ${parameters} `;
+    let switches = padded;
+    let appArgs = "";
+    const argsAt = padded.toLowerCase().indexOf(" /args ");
+    if (argsAt !== -1) {
+      appArgs = padded.slice(argsAt + " /args ".length);
+      if (appArgs.endsWith(" ")) appArgs = appArgs.slice(0, -1);
+      appArgs = appArgs.replace(/^ +/, "");
+      switches = `${padded.slice(0, argsAt)} `;
+    }
+    const has = (token) => switches.toLowerCase().includes(` ${token.toLowerCase()} `);
+    return {
+      update: has("/UPDATE"),
+      restart: has("/R"),
+      silent: has("/S") || has("/P"),
+      appArgs,
+    };
+  };
+
+  // A path containing /r, /s or /p is not read as installer switches.
+  assert.deepEqual(parse("C:/r/s/p/runner/koushi-setup.exe"), {
+    update: false,
+    restart: false,
+    silent: false,
+    appArgs: "",
+  });
+  assert.deepEqual(parse("C:/r/s/p/runner/koushi-setup.exe /S"), {
+    update: false,
+    restart: false,
+    silent: true,
+    appArgs: "",
+  });
+
+  const answer = "com.github.shinaoka.koushi-matrix:/auth/callback?code=synthetic&state=/R";
+  assert.deepEqual(
+    parse(`C:/runner/koushi-setup.exe /UPDATE /R /ARGS "${answer}"`),
+    { update: true, restart: true, silent: false, appArgs: `"${answer}"` }
+  );
+
+  // A trailing /ARGS with no app arguments still leaves the switches before it.
+  assert.deepEqual(parse("C:/Koushi/koushi-setup.exe /R /ARGS"), {
+    update: false,
+    restart: true,
+    silent: false,
+    appArgs: "",
+  });
+  assert.deepEqual(parse("C:/Koushi/koushi-setup.exe /ARGS"), {
+    update: false,
+    restart: false,
+    silent: false,
+    appArgs: "",
+  });
 });
 
 test("the installer version is numeric for VIProductVersion", () => {

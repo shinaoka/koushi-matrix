@@ -11,6 +11,7 @@
 
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 !include "StrFunc.nsh"
 ${StrStr}
 
@@ -48,6 +49,10 @@ ShowUninstDetails show
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\koushi-desktop.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch Koushi"
+!ifdef ICON
+  !define MUI_ICON "${ICON}"
+  !define MUI_UNICON "${ICON}"
+!endif
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -55,18 +60,13 @@ ShowUninstDetails show
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-!ifdef ICON
-  Icon "${ICON}"
-  UninstallIcon "${ICON}"
-!endif
-
 VIProductVersion "${VERSION_NUMERIC}"
-VIAddVersionKey "ProductName" "${PRODUCT_NAME}"
-VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "CompanyName" "Koushi contributors"
-VIAddVersionKey "FileDescription" "Koushi installer"
-VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "Copyright 2026 Koushi contributors"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductName" "${PRODUCT_NAME}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "CompanyName" "Koushi contributors"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "Koushi installer"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "Copyright 2026 Koushi contributors"
 
 Var RestartApp
 Var AppArgs
@@ -77,35 +77,43 @@ Function .onInit
   StrCpy $RestartApp "0"
   StrCpy $AppArgs ""
   StrCpy $IsUpdate "0"
-  StrCpy $SwitchLine $CMDLINE
+
+  ; Strip the installer's own path, then pad so that the switches below match
+  ; whole whitespace-delimited tokens only.
+  ${GetParameters} $R1
+  StrCpy $SwitchLine " $R1 "
 
   ; The arguments after /ARGS go to the client. Take them out of the
   ; command line that is searched for installer switches below, so that an
   ; address containing /R or /P cannot be read as one.
-  ${StrStr} $R0 $CMDLINE "/ARGS"
-  StrCmp $R0 "" no_args
-    StrCpy $AppArgs $R0 "" 5
+  ${StrStr} $R0 $SwitchLine " /ARGS "
+  StrCmp $R0 "" switches
+    StrCpy $AppArgs $R0 "" 7
+    ; Drop the trailing padding space, then spaces before the arguments.
+    StrLen $R1 $AppArgs
+    StrCmp $R1 0 trim_args
+      IntOp $R1 $R1 - 1
+      StrCpy $AppArgs $AppArgs $R1
     trim_args:
       StrCpy $R1 $AppArgs 1
-      StrCmp $R1 " " 0 no_args
+      StrCmp $R1 " " 0 args_done
       StrCpy $AppArgs $AppArgs "" 1
       Goto trim_args
-  no_args:
-  StrCmp $R0 "" switches
-    StrLen $R1 $CMDLINE
+    args_done:
+    ; What comes before /ARGS is what installer switches are read from.
+    StrLen $R1 $SwitchLine
     StrLen $R2 $R0
     IntOp $R1 $R1 - $R2
-    StrCpy $SwitchLine ""
-    StrCmp $R1 0 switches
-    StrCpy $SwitchLine $CMDLINE $R1
+    StrCpy $SwitchLine $SwitchLine $R1
+    StrCpy $SwitchLine "$SwitchLine "
   switches:
 
-  ${StrStr} $R0 $SwitchLine "/UPDATE"
+  ${StrStr} $R0 $SwitchLine " /UPDATE "
   StrCmp $R0 "" no_update
     StrCpy $IsUpdate "1"
   no_update:
 
-  ${StrStr} $R0 $SwitchLine "/R"
+  ${StrStr} $R0 $SwitchLine " /R "
   StrCmp $R0 "" no_restart
     StrCpy $RestartApp "1"
   no_restart:
@@ -115,11 +123,11 @@ Function .onInit
   StrCmp $IsUpdate "1" 0 check_silent
     SetSilent silent
   check_silent:
-  ${StrStr} $R0 $SwitchLine "/S"
+  ${StrStr} $R0 $SwitchLine " /S "
   StrCmp $R0 "" check_passive
     SetSilent silent
   check_passive:
-  ${StrStr} $R0 $SwitchLine "/P"
+  ${StrStr} $R0 $SwitchLine " /P "
   StrCmp $R0 "" done_init
     SetSilent silent
   done_init:
