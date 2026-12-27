@@ -155,7 +155,7 @@ fn an_answer_passed_on_by_a_second_start_goes_to_the_tab_that_waits(cx: &mut Tes
     let dir = std::env::temp_dir().join(format!("koushi-gpui-second-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let (mut accounts, mut events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+    let (accounts, mut events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
     accounts.restore();
     futures::executor::block_on(async {
         while !matches!(events.next().await, Some(AccountsMsg::Show(_))) {}
