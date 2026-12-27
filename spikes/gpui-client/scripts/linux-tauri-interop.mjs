@@ -659,7 +659,12 @@ async function signInTauri(wd, server, user) {
     () =>
       wd.exec(() => {
         if (document.querySelector('input[aria-label="Backup passphrase"]')) return "bootstrap";
-        if (document.querySelector('[data-testid="room-item"]')) return "main";
+        if (
+          !document.querySelector('[data-testid="auth-screen"]') &&
+          document.querySelector('[data-testid="room-item"]')
+        ) {
+          return "main";
+        }
         return false;
       }),
     60000
@@ -680,7 +685,12 @@ async function signInTauri(wd, server, user) {
     await wd.clickText("I saved the recovery key");
     await wd.waitFor(
       "the Tauri main window after bootstrap",
-      () => wd.exec(() => Boolean(document.querySelector('[data-testid="room-item"]'))),
+      () =>
+        wd.exec(
+          () =>
+            !document.querySelector('[data-testid="auth-screen"]') &&
+            Boolean(document.querySelector('[data-testid="room-item"]'))
+        ),
       60000
     );
   }
@@ -979,11 +989,11 @@ async function testTakeover() {
       reopenedDriver = await startWebDriver(env);
       reopened = await openTauriSession(reopenedDriver);
       await reopened.waitFor("the Tauri client to restore every account", () =>
-        reopened.exec(() => {
+        reopened.exec((expected) => {
           const tabs = document.querySelectorAll(".account-tab").length;
           const auth = Boolean(document.querySelector('[data-testid="auth-screen"]'));
-          return tabs === 3 && !auth;
-        })
+          return tabs === expected && !auth;
+        }, [users.length])
       );
       await reopened.waitFor("the dark theme from the shared settings", () =>
         reopened.exec(() => document.documentElement.dataset.theme === "dark")
