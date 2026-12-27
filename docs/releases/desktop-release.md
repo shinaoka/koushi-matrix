@@ -316,12 +316,14 @@ of each environment the run uses before it is published. A run with no system
 selected fails in `prepare` before anything is built.
 
 A system can be added to an already published same-version pre-release from the
-same commit: start the workflow again on that commit with only the missing
-system selected. `prepare` accepts an existing tag only when it points at that
-commit, and `publish-release` adds only assets the release does not already have
-(never replacing published assets). It refuses a different commit or an asset
-that is already published. Raising the version requires selecting every system
-already in the feed.
+same commit: start the workflow again from that release tag (or from `main` if
+it still points at the same commit) with only the missing system selected.
+`prepare` accepts an existing tag only when it points at that commit, and
+`publish-release` adds only assets the release does not already have (never
+replacing published assets); an asset that is already there must be identical
+so a rerun can finish a partial upload. It refuses a different commit or a
+different asset with the same name. Raising the version requires selecting every
+system already in the feed.
 
 `latest-beta.json` is one feed, not one feed per system. It holds one entry for
 every system that has a native beta, all at the same version. When a run builds
@@ -369,7 +371,13 @@ Windows, and then miss stable releases as well.
 
    # Linux only, keeping the other systems' entries at the same version
    gh workflow run release-native.yml --ref main -f macos=false -f linux=true
+
+   # Add Linux to an already published same-version pre-release
+   gh workflow run release-native.yml --ref v0.43.0-beta.5 -f macos=false -f linux=true
    ```
+
+   Dispatching from a tag is accepted only when the tag is the version's own
+   release tag; a new release starts from `main`.
 
 It signs, notarizes and checks macOS the same way as above, builds the selected
 systems, publishes the pre-release with their assets, and then puts

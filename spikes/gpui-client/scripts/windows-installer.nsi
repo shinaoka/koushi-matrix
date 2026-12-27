@@ -17,9 +17,6 @@ ${StrStr}
 !ifndef VERSION
   !error "VERSION is required"
 !endif
-!ifndef VERSION_NUMERIC
-  !define VERSION_NUMERIC "0.0.0.0"
-!endif
 !ifndef BINARY
   !error "BINARY is required"
 !endif

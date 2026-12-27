@@ -9,11 +9,13 @@
 //   no release for tag      -> gh release create --draft ... <assets>
 //   existing draft release  -> gh release upload --clobber <assets>
 //   existing published      -> fail unless --allow-published-add, which only
-//                              adds assets that are not already on the release
+//                              adds assets that are not already on the release;
+//                              an existing asset must match byte for byte
 //                              (a published release is never rewritten)
 //   existing draft other SHA -> fail (never publish a draft built from another commit)
 
-import { appendFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
 function fail(message) {
@@ -65,7 +67,7 @@ function gh(args) {
 
 function findRelease(repo, tag) {
   // Keep only the matching release in the child process stdout buffer.
-  const filter = `.[] | select(.tag_name == ${JSON.stringify(tag)}) | {draft, targetCommitish: .target_commitish, assets: [.assets[].name]}`;
+  const filter = `.[] | select(.tag_name == ${JSON.stringify(tag)}) | {draft, targetCommitish: .target_commitish, assets: [.assets[] | {name, size, digest}]}`;
   const result = gh(["api", "--paginate", `repos/${repo}/releases`, "--jq", filter]);
   if (result.status !== 0) fail(result.stderr || `gh api failed for ${repo}/releases`);
   const release = result.stdout.trim();
@@ -76,19 +78,29 @@ const options = parseArgs(process.argv.slice(2));
 const existing = findRelease(options.repo, options.tag);
 
 const assetName = (path) => path.split(/[\\/]/).pop();
+const existingNames = existing ? existing.assets.map((asset) => asset.name) : [];
+let missingPublishedAssets = [];
 
 if (existing && !existing.draft) {
   if (!options.allowPublishedAdd) {
     fail(`release ${options.tag} is already published; refusing to rewrite it`);
   }
-  const conflicts = options.assets
-    .map(assetName)
-    .filter((name) => existing.assets.includes(name));
-  if (conflicts.length) {
-    fail(
-      `release ${options.tag} is already published and already has ${conflicts.join(", ")}; ` +
-        "refusing to replace published assets"
-    );
+  const published = new Map(existing.assets.map((asset) => [asset.name, asset]));
+  for (const path of options.assets) {
+    const name = assetName(path);
+    const remote = published.get(name);
+    if (!remote) {
+      missingPublishedAssets.push(path);
+      continue;
+    }
+    const bytes = readFileSync(path);
+    const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+    if (remote.size !== bytes.length || remote.digest !== digest) {
+      fail(
+        `release ${options.tag} already has ${name} with different content; ` +
+          "refusing to replace published assets"
+      );
+    }
   }
 }
 if (existing && existing.targetCommitish !== options.target) {
@@ -104,13 +116,13 @@ function isLinuxAsset(name) {
 // Drafts may be resumed only with the systems that created them. A published
 // release already has the earlier systems' assets; this run adds only its own.
 if (existing?.draft) {
-  if (options.forbidMacosAssets && existing.assets.some((name) => name.startsWith("Koushi-macos-"))) {
+  if (options.forbidMacosAssets && existingNames.some((name) => name.startsWith("Koushi-macos-"))) {
     fail(`release ${options.tag} already has macOS files, but macos is off`);
   }
-  if (options.forbidLinuxAssets && existing.assets.some(isLinuxAsset)) {
+  if (options.forbidLinuxAssets && existingNames.some(isLinuxAsset)) {
     fail(`release ${options.tag} already has Linux files, but linux is off`);
   }
-  if (options.forbidWindowsAssets && existing.assets.some((name) => name.startsWith("Koushi-windows-"))) {
+  if (options.forbidWindowsAssets && existingNames.some((name) => name.startsWith("Koushi-windows-"))) {
     fail(`release ${options.tag} already has Windows files, but windows is off`);
   }
 }
@@ -123,17 +135,21 @@ if (process.env.GITHUB_OUTPUT) {
   );
 }
 
-let result;
+let result = { status: 0 };
 if (existing && !existing.draft) {
-  console.log(`release ${options.tag} is already published; adding new assets only`);
-  result = gh([
-    "release",
-    "upload",
-    options.tag,
-    "--repo",
-    options.repo,
-    ...options.assets
-  ]);
+  if (missingPublishedAssets.length === 0) {
+    console.log(`release ${options.tag} is already published; every selected asset is unchanged`);
+  } else {
+    console.log(`release ${options.tag} is already published; adding missing assets only`);
+    result = gh([
+      "release",
+      "upload",
+      options.tag,
+      "--repo",
+      options.repo,
+      ...missingPublishedAssets
+    ]);
+  }
 } else if (existing) {
   console.log(`draft release ${options.tag} already exists; uploading assets only`);
   result = gh([
