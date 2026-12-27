@@ -187,6 +187,12 @@ impl AccountTabs {
         self.accounts.shutdown();
     }
 
+    /// Applies the unread count to a window that has just appeared.
+    #[cfg(windows)]
+    pub fn refresh_badge(&self) {
+        self.set_badge(self.tabs.badge_count);
+    }
+
     fn set_badge(&self, count: u64) {
         notifications::set_badge(if self.permission.blocked(2) { 0 } else { count });
     }
