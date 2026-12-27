@@ -19,6 +19,7 @@ mod space_leave;
 mod space_order;
 mod state;
 mod submission;
+mod timeline_notice;
 mod typography_profile;
 
 pub use action::{
@@ -229,6 +230,10 @@ pub use state::{
     sort_activity_rows, sort_threads_list_items, staged_upload_item_with_completed_output,
     staged_upload_send_consumes_composer_draft, staged_uploads_are_sendable,
     unverified_own_sessions_alert, validate_poll_start, validate_poll_vote,
+};
+pub use timeline_notice::{
+    TimelineNoticeI18nKey, TimelineNoticeValues, timeline_notice_template,
+    timeline_notice_template_by_id, timeline_notice_text,
 };
 
 pub fn encrypted_messaging_is_admitted(state: &AppState) -> bool {

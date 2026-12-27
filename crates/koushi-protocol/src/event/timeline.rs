@@ -1,5 +1,6 @@
 use std::fmt;
 
+pub use koushi_state::TimelineNoticeI18nKey;
 use koushi_state::{
     AvatarImage, AvatarThumbnailState, ComposerDocument, JapaneseCatalogProfile,
     MediaTransferProgress, OperationFailureKind, ReplyQuote, SubmissionId, ThreadsListItem,
@@ -1003,73 +1004,6 @@ impl fmt::Debug for ComposerPreview {
             Self::NotPreviewable => formatter.write_str("NotPreviewable"),
         }
     }
-}
-/// Timeline item DTO. Phase 5 concretizes content kinds from the SDK
-/// projection; the identity contract is stable from Phase 1.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum TimelineNoticeI18nKey {
-    #[serde(rename = "timeline.notice.roomCreate")]
-    RoomCreate,
-    #[serde(rename = "timeline.notice.roomPowerLevels")]
-    RoomPowerLevels,
-    #[serde(rename = "timeline.notice.roomGuestAccess")]
-    RoomGuestAccess,
-    #[serde(rename = "timeline.notice.roomEncryption")]
-    RoomEncryption,
-    #[serde(rename = "timeline.notice.spaceParent")]
-    SpaceParent,
-    #[serde(rename = "timeline.notice.roomJoinRules")]
-    RoomJoinRules,
-    #[serde(rename = "timeline.notice.roomHistoryVisibility")]
-    RoomHistoryVisibility,
-    #[serde(rename = "timeline.notice.roomPinnedEvents")]
-    RoomPinnedEvents,
-    #[serde(rename = "timeline.notice.roomPinnedEventPinned")]
-    RoomPinnedEventPinned,
-    #[serde(rename = "timeline.notice.roomPinnedEventUnpinned")]
-    RoomPinnedEventUnpinned,
-    #[serde(rename = "timeline.notice.profileDisplayNameChanged")]
-    ProfileDisplayNameChanged,
-    #[serde(rename = "timeline.notice.profileAvatarChanged")]
-    ProfileAvatarChanged,
-    #[serde(rename = "timeline.notice.profileDisplayNameAndAvatarChanged")]
-    ProfileDisplayNameAndAvatarChanged,
-    #[serde(rename = "timeline.notice.profileUpdated")]
-    ProfileUpdated,
-    #[serde(rename = "timeline.notice.roomNameSet")]
-    RoomNameSet,
-    #[serde(rename = "timeline.notice.roomNameChanged")]
-    RoomNameChanged,
-    #[serde(rename = "timeline.notice.roomNameRemoved")]
-    RoomNameRemoved,
-    #[serde(rename = "timeline.notice.roomNameChangedGeneric")]
-    RoomNameChangedGeneric,
-    #[serde(rename = "timeline.notice.roomTopicSet")]
-    RoomTopicSet,
-    #[serde(rename = "timeline.notice.roomTopicChanged")]
-    RoomTopicChanged,
-    #[serde(rename = "timeline.notice.roomTopicRemoved")]
-    RoomTopicRemoved,
-    #[serde(rename = "timeline.notice.roomAvatarChanged")]
-    RoomAvatarChanged,
-    #[serde(rename = "timeline.notice.roomAvatarRemoved")]
-    RoomAvatarRemoved,
-    #[serde(rename = "timeline.notice.roomThirdPartyInvite")]
-    RoomThirdPartyInvite,
-    #[serde(rename = "timeline.notice.roomUpgraded")]
-    RoomUpgraded,
-    #[serde(rename = "timeline.notice.malformedEvent")]
-    MalformedEvent,
-    #[serde(rename = "timeline.notice.unsupportedMessage")]
-    UnsupportedMessage,
-    #[serde(rename = "timeline.notice.unableToDecrypt")]
-    UnableToDecrypt,
-    #[serde(rename = "timeline.notice.poll")]
-    Poll,
-    #[serde(rename = "timeline.notice.liveLocation")]
-    LiveLocation,
-    #[serde(rename = "timeline.notice.call")]
-    Call,
 }
 /// The classes of state-change notice the reader can hide (#2041).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

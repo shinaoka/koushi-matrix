@@ -13,7 +13,9 @@ use std::{
 };
 
 use gpui_kit::SharedString;
-use koushi_state::{CatalogLocale, LocaleSettings, resolve_catalog_locale};
+use koushi_state::{
+    CatalogLocale, LocaleSettings, resolve_catalog_locale, timeline_notice_template_by_id,
+};
 
 type Catalog = HashMap<String, SharedString>;
 
@@ -92,7 +94,46 @@ pub fn language_tag() -> &'static str {
     LANGUAGES[ACTIVE.load(Ordering::Relaxed)].tag
 }
 
+fn catalog_locale_for_tag(tag: &str) -> Option<CatalogLocale> {
+    match tag {
+        "en" => Some(CatalogLocale::En),
+        "ja" => Some(CatalogLocale::Ja),
+        "ko" => Some(CatalogLocale::Ko),
+        "zh-Hans" => Some(CatalogLocale::ZhHans),
+        "zh-Hant" => Some(CatalogLocale::ZhHant),
+        _ => None,
+    }
+}
+
+fn active_catalog_locale() -> CatalogLocale {
+    if PSEUDO.load(Ordering::Relaxed) {
+        return CatalogLocale::En;
+    }
+    catalog_locale_for_tag(LANGUAGES[ACTIVE.load(Ordering::Relaxed)].tag)
+        .unwrap_or(CatalogLocale::En)
+}
+
+/// Whether `id`'s sentence starts with `{sender}`, so the row's bold name is
+/// the sentence's subject rather than a prefix before a separate sentence.
+pub fn starts_with_sender(id: &str) -> bool {
+    if let Some(template) = timeline_notice_template_by_id(CatalogLocale::En, id) {
+        return template.starts_with("{sender}");
+    }
+    let own = &LANGUAGES[ACTIVE.load(Ordering::Relaxed)];
+    own.texts()
+        .get(id)
+        .or_else(|| LANGUAGES[0].texts().get(id))
+        .is_some_and(|text| text.starts_with("{sender}"))
+}
+
 fn lookup(id: &str) -> Option<SharedString> {
+    if let Some(template) = timeline_notice_template_by_id(active_catalog_locale(), id) {
+        return Some(if PSEUDO.load(Ordering::Relaxed) {
+            stretched(template).into()
+        } else {
+            template.into()
+        });
+    }
     let own = &LANGUAGES[ACTIVE.load(Ordering::Relaxed)];
     let text = own
         .texts()
@@ -156,11 +197,11 @@ pub fn tf_in(tag: &str, id: &str, values: &[(&str, &str)]) -> SharedString {
         .iter()
         .find(|l| l.tag == tag)
         .unwrap_or(&LANGUAGES[0]);
-    let template = language
-        .texts()
-        .get(id)
-        .or_else(|| LANGUAGES[0].texts().get(id))
-        .cloned()
+    let template = catalog_locale_for_tag(tag)
+        .and_then(|locale| timeline_notice_template_by_id(locale, id))
+        .map(SharedString::from)
+        .or_else(|| language.texts().get(id).cloned())
+        .or_else(|| LANGUAGES[0].texts().get(id).cloned())
         .unwrap_or_else(|| id.to_owned().into());
     fill(&template, values)
 }
@@ -280,7 +321,9 @@ mod tests {
                         else {
                             continue;
                         };
-                        if !LANGUAGES[0].texts().contains_key(id) {
+                        if !LANGUAGES[0].texts().contains_key(id)
+                            && timeline_notice_template_by_id(CatalogLocale::En, id).is_none()
+                        {
                             unknown.push(format!("{}: {id}", path.display()));
                         }
                     }
