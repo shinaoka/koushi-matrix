@@ -47,5 +47,6 @@ if [[ -n $stable_rpm ]]; then
       awk '$1 !~ /^d/ { sub(/^\//, "", $2); print $2 }' | LC_ALL=C sort)
     actual=$(cd "$rpm_root" && find usr \( -type f -o -type l \) | LC_ALL=C sort)
     [[ $actual == "$expected" ]]
+    rpm --dbpath="$rpm_db" -V --nodeps koushi
   done
 fi

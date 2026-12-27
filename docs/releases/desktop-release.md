@@ -454,9 +454,12 @@ spikes/gpui-client/scripts/release-linux.sh --pacman-only "${CARGO_TARGET_DIR:-t
 
 The job extracts all four packages and checks their contents. In a disposable
 dpkg root it unpacks the released 0.42.6 deb, replaces it with the native deb,
-then restores 0.42.6, comparing the installed files at each step; an RPM root
-does the same with the released 0.42.6 RPM. This checks file replacement only. It does not configure dependencies or start either
-client. Never run the official build against a profile in use.
+then restores 0.42.6, comparing the installed files with the package contents
+at each step; an RPM root does the same with the released 0.42.6 RPM,
+comparing the installed file list and checking the installed files' contents
+and metadata with `rpm -V --nodeps`. This checks file replacement only. It does
+not configure dependencies or start either client. Never run the official
+build against a profile in use.
 
 Before publishing, follow [#2660](https://github.com/shinaoka/koushi-matrix/issues/2660)
 for client exclusion, synthetic account takeover and rollback, installation

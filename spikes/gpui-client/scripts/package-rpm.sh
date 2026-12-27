@@ -38,7 +38,7 @@ URL: https://github.com/shinaoka/koushi-matrix
 BuildArch: x86_64
 AutoReqProv: yes
 Requires: xdg-utils
-# Loaded through the desktop integration rather than DT_NEEDED.
+# Loaded at run time by the client, not through DT_NEEDED.
 Requires: libvulkan.so.1()(64bit)
 Requires: libwayland-client.so.0()(64bit)
 Requires: libX11-xcb.so.1()(64bit)

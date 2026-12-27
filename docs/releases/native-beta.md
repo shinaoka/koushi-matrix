@@ -7,8 +7,11 @@ macOS 12 or later. Its window is drawn natively instead of in a web view.
 - Installed copies that include pre-releases are updated to it by themselves.
 - To go back, install the
   [latest stable release](https://github.com/shinaoka/koushi-matrix/releases/latest)
-  over it, and turn off "include pre-releases" there.
-- There is no beta for Windows and Linux yet. Stay on the stable release.
+  over it, and turn off "include pre-releases" there. On Linux, install the
+  older package: `sudo rpm -U --oldpackage <older.rpm>`,
+  `sudo dpkg -i <older.deb>`, or `sudo pacman -U <older.pkg.tar.zst>`; the
+  AppImage is a single file, so replace it with the older one.
+- There is no beta for Windows yet. Stay on the stable release.
 
 The release workflow builds macOS arm64 (signed and notarized), and can also
 build Linux x64 (AppImage, deb, RPM and pacman) and Windows x64 (official client and
