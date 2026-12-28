@@ -3,8 +3,9 @@ use std::{
     fmt,
 };
 
-use super::shared::SharedMap;
 use serde::{Deserialize, Serialize};
+
+use super::shared::SharedMap;
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AvatarImage {
