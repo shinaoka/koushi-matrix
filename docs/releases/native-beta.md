@@ -9,8 +9,10 @@ natively instead of in a web view.
   to it by themselves. On Windows, a Tauri client that includes pre-releases
   moves to the native client through `latest-beta.json`; once a Windows entry is
   in the feed, later Windows updates are installed by the client through the
-  signed NSIS installer after an orderly shutdown (the installer stays
-  Authenticode-unsigned, the updater signature is checked).
+  NSIS installer after an orderly shutdown. Koushi checks the installer's
+  update signature before it runs it. The installer has no Windows code
+  signature, so Windows may show a warning (More info, then Run anyway) at the
+  first installation.
   On Linux, the AppImage, deb, RPM and pacman packages are installed and updated
   by hand; the client can show a notice with a link to the release page, but
   installs nothing itself. All Linux updates are installed by hand.
@@ -52,8 +54,10 @@ staging and arguments are covered by headless tests; installing an update from
 the client and relaunching has not been run on a real Windows computer yet.
 Drawing, fonts, input methods, scaling and the tray on Windows have not been
 tried on a real computer. The Windows updater signature must name the announced
-version; a version-less signature is refused on Windows. The Windows installer
-stays Authenticode-unsigned.
+version; a version-less signature is refused on Windows. Koushi checks the
+installer's update signature before it runs it. The installer has no Windows
+code signature, so Windows may show a warning (More info, then Run anyway) at
+the first installation.
 
 Tell us what you miss, compared with the stable release, in the
 [issues](https://github.com/shinaoka/koushi-matrix/issues).
