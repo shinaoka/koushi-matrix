@@ -128,7 +128,8 @@ mod tests {
                         ..RoomPreference::default()
                     },
                 ),
-            ]),
+            ])
+            .into(),
         };
 
         let json = serde_json::to_vec(&preferences).expect("serialize new room preferences");
