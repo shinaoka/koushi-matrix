@@ -185,7 +185,7 @@ impl Case {
                 } = &event
                     && *request_id == request(sequence)
                 {
-                    return failure.clone();
+                    return *failure;
                 }
             }
         })

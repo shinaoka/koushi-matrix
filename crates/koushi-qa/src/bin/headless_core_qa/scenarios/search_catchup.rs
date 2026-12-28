@@ -403,40 +403,31 @@ pub(super) async fn wait_until_searchable(
     }
 }
 
-/// Count how many expected events the query returned. The actor answers a
-/// query with a local result and may follow with an SDK-supplemented one for
-/// the same request id; keep the best of the answers seen in a short window.
+/// Count how many expected events the query returned. A query settles once, so
+/// its first answer is the answer. Verifying the candidates of an unoptimized
+/// build on a busy machine takes seconds, so a slow answer is not a missing one.
 pub(super) async fn latest_result_count(
     conn: &mut CoreConnection,
     request_id: koushi_protocol::ids::RequestId,
     expected_event_ids: &[String],
     label: &str,
 ) -> Result<usize, String> {
-    let mut best = None::<usize>;
-    let window = tokio::time::Instant::now() + Duration::from_secs(3);
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     loop {
-        let remaining = window.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return best.ok_or_else(|| format!("{label}: no search results event"));
-        }
-        let event = match tokio::time::timeout(remaining, conn.recv_event()).await {
+        let event = match tokio::time::timeout_at(deadline, conn.recv_event()).await {
             Ok(Ok(event)) => event,
             Ok(Err(_)) => continue,
-            Err(_) => return best.ok_or_else(|| format!("{label}: no search results event")),
+            Err(_) => return Err(format!("{label}: no search results event")),
         };
         match event {
             CoreEvent::Search(SearchEvent::Results {
                 request_id: event_request_id,
                 results,
             }) if event_request_id == request_id => {
-                let found = expected_event_ids
+                return Ok(expected_event_ids
                     .iter()
                     .filter(|expected| results.iter().any(|result| &result.event_id == *expected))
-                    .count();
-                best = Some(best.map_or(found, |previous| previous.max(found)));
-                if found == expected_event_ids.len() {
-                    return Ok(found);
-                }
+                    .count());
             }
             CoreEvent::OperationFailed {
                 request_id: event_request_id,
