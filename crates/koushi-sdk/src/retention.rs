@@ -1,8 +1,10 @@
 //! Content-free, on-demand retention diagnostics for the #1344 memory audit.
 //!
-//! Reads the SDK's owner-side counters (`SearchIndex::diagnostics` and the
-//! event cache's in-memory memory snapshot) at the moment they are requested.
-//! Observation only: nothing here evicts, reloads, shrinks, or bounds anything.
+//! Reads the SDK's owner-side counters (`SearchIndex::diagnostics`, the event
+//! cache's in-memory memory snapshot, and the event cache store's aggregate
+//! persisted body-read counters under the store lock) at the moment they are
+//! requested. Observation only: nothing here evicts, reloads, shrinks, or
+//! bounds anything.
 
 use crate::MatrixClientSession;
 
@@ -59,6 +61,18 @@ pub struct MatrixEventCacheDiagnostics {
     pub history_unloads: u64,
     /// #2614: lifetime count of rehydrations from the store after an unload.
     pub history_rehydrations: u64,
+    /// Persisted event-chunk body opens (full or bounded).
+    pub chunk_body_opens: u64,
+    /// Persisted event-chunk body opens bounded to positions older than an anchor.
+    pub bounded_chunk_body_opens: u64,
+    /// Persisted event bodies decoded.
+    pub body_rows_decoded: u64,
+    /// Persisted event bodies decoded by bounded opens.
+    pub bounded_body_rows_decoded: u64,
+    /// Encoded event-body bytes read from storage before decoding.
+    pub body_bytes_decoded: u64,
+    /// CPU nanoseconds spent in persisted body reads (Linux worker threads).
+    pub body_read_cpu_nanos: u64,
 }
 
 /// Combined retention snapshot for one client.
@@ -81,6 +95,9 @@ pub async fn retention_diagnostics(session: &MatrixClientSession) -> MatrixReten
         .expect("Koushi clients enable the event cache")
         .memory_diagnostics()
         .await;
+    let persisted_reads = crate::persisted_event_read_diagnostics(session)
+        .await
+        .unwrap_or_default();
     MatrixRetentionDiagnostics {
         search: MatrixSearchIndexDiagnostics {
             rooms_total: search.rooms_total,
@@ -105,6 +122,12 @@ pub async fn retention_diagnostics(session: &MatrixClientSession) -> MatrixReten
             pinned_events: event_cache.pinned_events,
             history_unloads: event_cache.history_unloads,
             history_rehydrations: event_cache.history_rehydrations,
+            chunk_body_opens: persisted_reads.chunk_body_opens,
+            bounded_chunk_body_opens: persisted_reads.bounded_chunk_body_opens,
+            body_rows_decoded: persisted_reads.body_rows_decoded,
+            bounded_body_rows_decoded: persisted_reads.bounded_body_rows_decoded,
+            body_bytes_decoded: persisted_reads.body_bytes_decoded,
+            body_read_cpu_nanos: persisted_reads.body_read_cpu_nanos,
         },
     }
 }

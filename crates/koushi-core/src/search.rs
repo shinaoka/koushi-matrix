@@ -567,6 +567,12 @@ pub struct EventCacheRetentionCounters {
     pub unretained_events: u64,
     pub history_unloads: u64,
     pub history_rehydrations: u64,
+    pub chunk_body_opens: u64,
+    pub bounded_chunk_body_opens: u64,
+    pub body_rows_decoded: u64,
+    pub bounded_body_rows_decoded: u64,
+    pub body_bytes_decoded: u64,
+    pub body_read_cpu_nanos: u64,
 }
 
 /// Per-account retention snapshot sampled at diagnostic export time.
@@ -1302,6 +1308,12 @@ impl SearchActor {
                 unretained_events: sdk.event_cache.unretained_events,
                 history_unloads: sdk.event_cache.history_unloads,
                 history_rehydrations: sdk.event_cache.history_rehydrations,
+                chunk_body_opens: sdk.event_cache.chunk_body_opens,
+                bounded_chunk_body_opens: sdk.event_cache.bounded_chunk_body_opens,
+                body_rows_decoded: sdk.event_cache.body_rows_decoded,
+                bounded_body_rows_decoded: sdk.event_cache.bounded_body_rows_decoded,
+                body_bytes_decoded: sdk.event_cache.body_bytes_decoded,
+                body_read_cpu_nanos: sdk.event_cache.body_read_cpu_nanos,
             },
         }
     }
