@@ -5,7 +5,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        scroll::ScrollableElement as _,
+        v_flex,
     },
     *,
 };
@@ -166,9 +168,9 @@ impl Render for InvitesView {
                     .into_any_element()
             } else {
                 v_flex()
-                    .id("invites-list")
                     .flex_1()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id("invites-list")
                     .children(cards)
                     .into_any_element()
             })

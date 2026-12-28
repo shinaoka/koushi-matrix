@@ -11,6 +11,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         radio::RadioGroup,
+        scroll::ScrollableElement as _,
         v_flex,
     },
     *,
@@ -306,31 +307,50 @@ impl Render for PeoplePanel {
                                 .text_color(muted)
                                 .child(t("people.knockRequests")),
                         )
-                        .children(knocks.into_iter().map(|(user_id, label)| {
-                            let (accept, decline) = (user_id.clone(), user_id.clone());
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(div().flex_1().min_w_0().truncate().text_sm().child(label))
-                                .child(
-                                    Button::new(SharedString::from(format!("accept-{user_id}")))
-                                        .small()
-                                        .label(t("people.knockAccept"))
-                                        .disabled(!can_accept)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.resolve_knock(accept.clone(), true, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!("decline-{user_id}")))
-                                        .small()
-                                        .label(t("people.knockDecline"))
-                                        .disabled(!can_decline)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.resolve_knock(decline.clone(), false, cx)
-                                        })),
-                                )
-                        })),
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .max_h(rems(12.))
+                                .overflow_y_scrollbar()
+                                .id("people-knocks")
+                                .gap_1()
+                                .children(knocks.into_iter().map(|(user_id, label)| {
+                                    let (accept, decline) = (user_id.clone(), user_id.clone());
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_sm()
+                                                .child(label),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "accept-{user_id}"
+                                            )))
+                                            .small()
+                                            .label(t("people.knockAccept"))
+                                            .disabled(!can_accept)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.resolve_knock(accept.clone(), true, cx)
+                                            })),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "decline-{user_id}"
+                                            )))
+                                            .small()
+                                            .label(t("people.knockDecline"))
+                                            .disabled(!can_decline)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.resolve_knock(decline.clone(), false, cx)
+                                            })),
+                                        )
+                                })),
+                        ),
                 )
             })
             .child(if loading {
@@ -338,17 +358,24 @@ impl Render for PeoplePanel {
             } else if total == 0 {
                 note(t("people.noSearchResults"), cx).into_any_element()
             } else {
-                uniform_list(
-                    "member-list",
-                    total,
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|ix| this.row(ix, cx)).collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.scroll)
-                .flex_1()
-                .min_h_0()
-                .into_any_element()
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        uniform_list(
+                            "member-list",
+                            total,
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                range.map(|ix| this.row(ix, cx)).collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.scroll)
+                        .size_full(),
+                    )
+                    .vertical_scrollbar(&self.scroll)
+                    .into_any_element()
             })
     }
 }
@@ -584,9 +611,9 @@ impl Render for InviteDialog {
             })
             .child(
                 v_flex()
-                    .id("invite-candidates")
                     .max_h(rems(14.))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id("invite-candidates")
                     .children(candidates.iter().map(|c| {
                         let selectable = c.status == InviteTargetCandidateStatus::Selectable;
                         let user_id = c.user_id.clone();
@@ -776,6 +803,8 @@ impl Render for InviteDialog {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
+
     use super::*;
 
     fn member(id: &str, label: &str, membership: RoomMemberMembership) -> RoomMemberSummary {
@@ -829,5 +858,203 @@ mod tests {
         assert!(!valid_user_id("a:b"));
         assert!(!valid_user_id("@a:"));
         assert!(!valid_user_id("@a b:c"));
+    }
+
+    struct Pane(Entity<PeoplePanel>);
+
+    impl Render for Pane {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(400.)).h(px(600.)).child(self.0.clone())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_member_list_has_a_scrollbar_that_drags(cx: &mut gpui_kit::TestAppContext) {
+        use crate::store::Store;
+        use gpui_kit::component::{
+            Root, Theme,
+            scroll::{ScrollbarHandle as _, ScrollbarMode},
+        };
+        use gpui_kit::{AppContext as _, MouseButton, point, px};
+        use koushi_gpui_bridge::{Bridge, BridgeMsg, state::AppState};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("koushi-people-scroll-{}", std::process::id()));
+        let (bridge, _) = Bridge::start(dir).unwrap();
+        let members: Vec<_> = (0..40)
+            .map(|index| {
+                serde_json::json!({
+                    "membership": "joined",
+                    "user_id": format!("@member{index}:example.invalid"),
+                    "display_name": null,
+                    "display_label": format!("Member {index}"),
+                    "original_display_label": format!("Member {index}"),
+                    "avatar_url": null,
+                    "power_level": 0,
+                    "role": "user",
+                    "role_options": [],
+                })
+            })
+            .collect();
+        let mut state = AppState::default();
+        state.room_management.selected_room_id = Some("!room:example.invalid".into());
+        state.room_management.settings = Some(
+            serde_json::from_value(serde_json::json!({
+                "room_id": "!room:example.invalid",
+                "name": "Room",
+                "topic": null,
+                "avatar_url": null,
+                "join_rule": "invite",
+                "history_visibility": "shared",
+                "permissions": {
+                    "can_edit_settings": true,
+                    "can_change_join_rule": true,
+                    "can_change_topic": true,
+                    "can_edit_roles": false,
+                    "can_invite": true,
+                    "can_kick": false,
+                    "can_ban": false,
+                    "can_unban": false,
+                },
+                "members": members,
+            }))
+            .unwrap(),
+        );
+        let store = cx.new(|cx| {
+            Store::new(
+                bridge,
+                futures::stream::iter([BridgeMsg::State(Arc::new(state))]),
+                cx,
+            )
+        });
+        let mut view: Option<Entity<PeoplePanel>> = None;
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+            let panel = cx.new(|cx| {
+                PeoplePanel::new(store.clone(), "!room:example.invalid".into(), window, cx)
+            });
+            view = Some(panel.clone());
+            let pane = cx.new(|_| Pane(panel));
+            Root::new(pane, window, cx)
+        });
+        let view = view.unwrap();
+        let redraw = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+        };
+        vcx.run_until_parked();
+        redraw(vcx);
+        let overlay = vcx
+            .debug_bounds("scrollbar-overlay")
+            .expect("member list scrollbar overlay");
+        let start = point(overlay.right() - px(5.), overlay.top() + px(10.));
+        let end = point(start.x, overlay.center().y);
+        let before = vcx.read(|cx| view.read(cx).scroll.offset().y);
+        let left = MouseButton::Left;
+        vcx.simulate_mouse_move(start, None, Modifiers::default());
+        redraw(vcx);
+        vcx.simulate_mouse_down(start, left, Modifiers::default());
+        vcx.simulate_mouse_move(end, left, Modifiers::default());
+        vcx.simulate_mouse_up(end, left, Modifiers::default());
+        redraw(vcx);
+        assert!(vcx.read(|cx| view.read(cx).scroll.offset().y) < before);
+    }
+
+    #[gpui_kit::test]
+    fn many_join_requests_scroll_with_a_scrollbar(cx: &mut gpui_kit::TestAppContext) {
+        use crate::store::Store;
+        use gpui_kit::component::{Root, Theme, scroll::ScrollbarMode};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, MouseButton, point, px};
+        use koushi_gpui_bridge::{Bridge, BridgeMsg, state::AppState};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("koushi-people-knocks-{}", std::process::id()));
+        let (bridge, _) = Bridge::start(dir).unwrap();
+        let members: Vec<_> = (0..20)
+            .map(|index| {
+                serde_json::json!({
+                    "membership": "knocked",
+                    "user_id": format!("@knock{index}:example.invalid"),
+                    "display_name": null,
+                    "display_label": format!("Knock {index}"),
+                    "original_display_label": format!("Knock {index}"),
+                    "avatar_url": null,
+                    "power_level": 0,
+                    "role": "user",
+                    "role_options": [],
+                })
+            })
+            .collect();
+        let mut state = AppState::default();
+        state.room_management.selected_room_id = Some("!room:example.invalid".into());
+        state.room_management.settings = Some(
+            serde_json::from_value(serde_json::json!({
+                "room_id": "!room:example.invalid",
+                "name": "Room",
+                "topic": null,
+                "avatar_url": null,
+                "join_rule": "invite",
+                "history_visibility": "shared",
+                "permissions": {
+                    "can_edit_settings": true,
+                    "can_change_join_rule": true,
+                    "can_change_topic": true,
+                    "can_edit_roles": false,
+                    "can_invite": true,
+                    "can_kick": true,
+                    "can_ban": false,
+                    "can_unban": false,
+                },
+                "members": members,
+            }))
+            .unwrap(),
+        );
+        let store = cx.new(|cx| {
+            Store::new(
+                bridge,
+                futures::stream::iter([BridgeMsg::State(Arc::new(state))]),
+                cx,
+            )
+        });
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+            let panel = cx.new(|cx| {
+                PeoplePanel::new(store.clone(), "!room:example.invalid".into(), window, cx)
+            });
+            let pane = cx.new(|_| Pane(panel));
+            Root::new(pane, window, cx)
+        });
+        let redraw = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+        };
+        vcx.run_until_parked();
+        redraw(vcx);
+        let overlay = vcx
+            .debug_bounds("scrollbar-overlay")
+            .expect("join requests scrollbar overlay");
+        let first = "accept-@knock0:example.invalid";
+        let before = vcx.update(|window, _| window.find(first).bounds());
+        let start = point(overlay.right() - px(5.), overlay.top() + px(10.));
+        let end = point(start.x, overlay.center().y);
+        let left = MouseButton::Left;
+        vcx.simulate_mouse_move(start, None, Modifiers::default());
+        redraw(vcx);
+        vcx.simulate_mouse_down(start, left, Modifiers::default());
+        vcx.simulate_mouse_move(end, left, Modifiers::default());
+        vcx.simulate_mouse_up(end, left, Modifiers::default());
+        redraw(vcx);
+        let after = vcx.update(|window, _| window.try_find(first).map(|button| button.bounds()));
+        assert!(
+            after.is_none_or(|after| after.top() < before.top()),
+            "dragging the scrollbar did not move the join requests"
+        );
     }
 }

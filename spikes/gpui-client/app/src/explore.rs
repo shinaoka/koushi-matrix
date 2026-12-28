@@ -538,6 +538,7 @@ impl Render for Explore {
         let rows = state;
         v_flex()
             .id("explore")
+            .debug_selector(|| "explore".to_owned())
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -553,11 +554,12 @@ impl Render for Explore {
             ))
             .child(
                 v_flex()
-                    .id("explore-forms")
                     .flex_none()
                     // The results take the rest of the height once there are any.
+                    .h_auto()
                     .max_h(relative(if querying || has_rooms { 0.6 } else { 1. }))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id("explore-forms")
                     .child(
                         v_flex()
                             .border_b_1()
@@ -636,6 +638,7 @@ impl Render for Explore {
             .when_some(failure, |this, kind| {
                 this.child(
                     div()
+                        .debug_selector(|| "directory-failure".to_owned())
                         .px(px(20.))
                         .py(px(8.))
                         .text_sm()
@@ -649,6 +652,7 @@ impl Render for Explore {
             .child(
                 v_flex()
                     .id("directory-results")
+                    .debug_selector(|| "directory-results".to_owned())
                     .flex_1()
                     .min_h_0()
                     .px(px(20.))
@@ -926,6 +930,8 @@ impl Render for PreviewDialog {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
+
     use super::*;
 
     fn room(id: &str, via: &[&str]) -> Target {
@@ -933,6 +939,118 @@ mod tests {
             id_or_alias: id.to_owned(),
             via: via.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    struct Pane(Entity<Explore>);
+
+    impl Render for Pane {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).h(px(480.)).child(self.0.clone())
+        }
+    }
+
+    fn with_explore(
+        cx: &mut gpui_kit::TestAppContext,
+        state: AppState,
+        tag: &str,
+        check: impl FnOnce(&mut gpui_kit::VisualTestContext),
+    ) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::component::Root;
+        use koushi_gpui_bridge::{Bridge, BridgeMsg};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("koushi-explore-{tag}-{}", std::process::id()));
+        let (bridge, _) = Bridge::start(dir).unwrap();
+        let store = cx.new(|cx| {
+            Store::new(
+                bridge,
+                futures::stream::iter([BridgeMsg::State(std::sync::Arc::new(state))]),
+                cx,
+            )
+        });
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            let explore = cx.new(|cx| Explore::new(store, false, window, cx));
+            let pane = cx.new(|_| Pane(explore));
+            Root::new(pane, window, cx)
+        });
+        let redraw = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+        };
+        vcx.run_until_parked();
+        redraw(vcx);
+        check(vcx);
+    }
+
+    #[gpui_kit::test]
+    fn a_directory_failure_and_its_results_area_stay_inside_explore(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = AppState::default();
+        state.directory.query = DirectoryQueryState::Failed {
+            request_id: 1,
+            query: DirectoryQuery::default(),
+            kind: OperationFailureKind::Network,
+        };
+        with_explore(cx, state, "failure", |vcx| {
+            let explore = vcx.debug_bounds("explore").expect("explore bounds");
+            let failure = vcx
+                .debug_bounds("directory-failure")
+                .expect("failure banner");
+            let results = vcx.debug_bounds("directory-results").expect("results area");
+            assert!(
+                failure.top() >= explore.top() && failure.bottom() <= explore.bottom(),
+                "failure {failure:?} is outside explore {explore:?}"
+            );
+            assert!(
+                results.top() >= explore.top() && results.bottom() <= explore.bottom(),
+                "results {results:?} are outside explore {explore:?}"
+            );
+            assert!(
+                failure.top() < results.top(),
+                "failure {failure:?} should sit above results {results:?}"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn directory_results_with_rooms_stay_inside_explore(cx: &mut gpui_kit::TestAppContext) {
+        let rooms: Vec<DirectoryRoomSummary> = (0..5)
+            .map(|index| DirectoryRoomSummary {
+                room_id: format!("!room{index}:example.invalid"),
+                canonical_alias: Some(format!("#room{index}:example.invalid")),
+                room_type: None,
+                name: format!("Room {index}"),
+                topic: None,
+                avatar_url: None,
+                joined_members: 1,
+                world_readable: true,
+                guest_can_join: false,
+            })
+            .collect();
+        let mut state = AppState::default();
+        state.directory.query = DirectoryQueryState::Results {
+            request_id: 1,
+            query: DirectoryQuery::default(),
+            rooms,
+            next_batch: None,
+        };
+        with_explore(cx, state, "rooms", |vcx| {
+            let explore = vcx.debug_bounds("explore").expect("explore bounds");
+            let results = vcx.debug_bounds("directory-results").expect("results area");
+            assert!(
+                results.top() >= explore.top() && results.bottom() <= explore.bottom(),
+                "results {results:?} are outside explore {explore:?}"
+            );
+            assert!(
+                results.size.height > px(0.),
+                "results should have room left below the forms: {results:?}"
+            );
+        });
     }
 
     #[core::prelude::v1::test]

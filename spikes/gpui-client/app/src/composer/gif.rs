@@ -11,6 +11,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
         v_flex,
     },
     prelude::FluentBuilder as _,
@@ -683,7 +684,7 @@ impl GifDialog {
             ),
             Some(false) => None,
         };
-        v_flex()
+        let grid = v_flex()
             .id("gif-grid")
             .test_support()
             .track_scroll(&self.scroll)
@@ -702,7 +703,12 @@ impl GifDialog {
                 )
             })
             .children(rows)
-            .children(tail)
+            .children(tail);
+        div()
+            .relative()
+            .w_full()
+            .child(grid)
+            .vertical_scrollbar(&self.scroll)
             .into_any_element()
     }
 }

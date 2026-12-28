@@ -5,7 +5,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        scroll::ScrollableElement as _,
+        v_flex,
     },
     *,
 };
@@ -252,11 +254,11 @@ impl Render for SavedView {
             });
         }
         let mut list = v_flex()
-            .id("saved-list")
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll();
+            .overflow_y_scrollbar()
+            .id("saved-list");
         for item in &saved.items {
             let label = state
                 .rooms

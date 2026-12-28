@@ -16,6 +16,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputContentType, InputEvent, InputState},
+        scroll::ScrollableElement as _,
         spinner::Spinner,
         v_flex,
     },
@@ -1129,9 +1130,9 @@ impl Render for SessionView {
             .text_color(cx.theme().foreground)
             .child(
                 div()
-                    .id("session-scroll")
                     .size_full()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id("session-scroll")
                     .child(
                         v_flex()
                             .min_h_full()

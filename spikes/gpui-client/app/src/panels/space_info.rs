@@ -31,7 +31,7 @@ use koushi_gpui_bridge::{
     },
 };
 
-use super::{Panel, ui::body};
+use super::{Panel, ui::body_scrolled};
 use crate::{
     i18n::{t, tf},
     panels,
@@ -1243,7 +1243,9 @@ impl Render for SpaceInfoPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state(cx);
         let Some(space) = space_of(&state, &self.space_id).cloned() else {
-            return body("space-info").child(ui::note(t("space.allRooms"), cx));
+            return body_scrolled("space-info", &self.scroll, |body| {
+                body.child(ui::note(t("space.allRooms"), cx))
+            });
         };
         let local_name = Self::confirmed(&state, &space.space_id, Property::Name);
         let title = if local_name.trim().is_empty() {
@@ -1415,16 +1417,16 @@ impl Render for SpaceInfoPanel {
                     )
                 })
             });
-        body("space-info")
-            .track_scroll(&self.scroll)
-            .child(header)
-            .child(tiles)
-            .child(names)
-            .child(description)
-            .child(access)
-            .child(rooms)
-            .child(preferences)
-            .child(export)
-            .child(entries)
+        body_scrolled("space-info", &self.scroll, |body| {
+            body.child(header)
+                .child(tiles)
+                .child(names)
+                .child(description)
+                .child(access)
+                .child(rooms)
+                .child(preferences)
+                .child(export)
+                .child(entries)
+        })
     }
 }

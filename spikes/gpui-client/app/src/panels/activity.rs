@@ -3,7 +3,9 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    component::{ActiveTheme as _, Icon, button::Button, h_flex, v_flex},
+    component::{
+        ActiveTheme as _, Icon, button::Button, h_flex, scroll::ScrollableElement as _, v_flex,
+    },
     *,
 };
 use koushi_gpui_bridge::{
@@ -221,11 +223,11 @@ impl Render for ActivityView {
         let danger = cx.theme().danger;
         let handle = cx.entity();
         let mut scroll = v_flex()
-            .id("activity-scroll")
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll();
+            .overflow_y_scrollbar()
+            .id("activity-scroll");
         let mut footer = None;
         match content {
             None => scroll = scroll.child(note(t("activity.loading"), cx).py(px(60.))),

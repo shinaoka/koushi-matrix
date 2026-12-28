@@ -11,6 +11,7 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _,
         button::Button,
         h_flex,
+        scroll::ScrollableElement as _,
         text::{TextView, TextViewState},
         v_flex,
     },
@@ -335,6 +336,7 @@ impl Render for DocumentPanel {
         // button before its click; the reply is taken on the press, ahead of it.
         let root = v_flex()
             .id("document-panel")
+            .debug_selector(|| "document-panel".to_owned())
             .size_full()
             .min_w_0()
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -354,45 +356,52 @@ impl Render for DocumentPanel {
         let can_reply = cx.has_global::<QuoteHandler>()
             && selected_block(&loaded.blocks, &loaded.text.read(cx).selected_text()).is_some();
         let toc = (!loaded.toc.is_empty()).then(|| {
-            v_flex()
-                .id("document-toc")
+            div()
                 .flex_none()
-                .max_h(rems(10.))
-                .overflow_y_scroll()
-                .px_3()
-                .py_2()
+                .w_full()
+                .debug_selector(|| "document-toc-frame".to_owned())
                 .border_b_1()
                 .border_color(border)
                 .child(
-                    div()
-                        .pb_1()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(muted)
-                        .child(t("timeline.mediaDocumentContents")),
-                )
-                .children(loaded.toc.iter().enumerate().map(|(index, heading)| {
-                    let range = heading.source.clone();
-                    div()
-                        .id(SharedString::from(format!("document-toc-{index}")))
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(heading.text.clone())
+                    v_flex()
+                        .h_auto()
                         .w_full()
-                        .min_w_0()
-                        .py(px(2.))
-                        .pl(px(12. * f32::from(heading.level - 1)))
-                        .text_sm()
-                        .truncate()
-                        .cursor_pointer()
-                        .when(range.is_none(), |this| this.text_color(muted))
-                        .child(heading.text.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(range) = range.clone() {
-                                this.go_to(range, cx);
-                            }
-                        }))
-                }))
+                        .max_h(rems(10.))
+                        .overflow_y_scrollbar()
+                        .id("document-toc")
+                        .px_3()
+                        .py_2()
+                        .child(
+                            div()
+                                .pb_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted)
+                                .child(t("timeline.mediaDocumentContents")),
+                        )
+                        .children(loaded.toc.iter().enumerate().map(|(index, heading)| {
+                            let range = heading.source.clone();
+                            div()
+                                .id(SharedString::from(format!("document-toc-{index}")))
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(heading.text.clone())
+                                .w_full()
+                                .min_w_0()
+                                .py(px(2.))
+                                .pl(px(12. * f32::from(heading.level - 1)))
+                                .text_sm()
+                                .truncate()
+                                .cursor_pointer()
+                                .when(range.is_none(), |this| this.text_color(muted))
+                                .child(heading.text.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(range) = range.clone() {
+                                        this.go_to(range, cx);
+                                    }
+                                }))
+                        })),
+                )
         });
         root.relative()
             .children(toc)
@@ -505,11 +514,11 @@ impl Render for DocumentDiffPanel {
                 ],
             )));
         let mut body = v_flex()
-            .id("document-diff-body")
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll();
+            .overflow_y_scrollbar()
+            .id("document-diff-body");
         match &self.load {
             DiffLoad::Loading => {
                 body = body.child(note(t("timeline.mediaDocumentDiffLoading"), cx));
@@ -621,6 +630,104 @@ impl Render for DocumentDiffPanel {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
+
+    struct Pane(Entity<DocumentPanel>);
+
+    impl Render for Pane {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(420.)).h(px(480.)).child(self.0.clone())
+        }
+    }
+
+    fn with_document(
+        cx: &mut gpui_kit::TestAppContext,
+        toc: Vec<Heading>,
+        check: impl FnOnce(&mut gpui_kit::VisualTestContext),
+    ) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::component::Root;
+
+        cx.update(gpui_kit::init);
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            let panel = cx.new(|cx| {
+                let text = cx.new(|cx| TextViewState::markdown("# Title\n\nBody", cx));
+                let observe = cx.observe(&text, |_, _, cx| cx.notify());
+                DocumentPanel {
+                    room_id: "!room:example.invalid".into(),
+                    event_id: "$event".into(),
+                    filename: "plan.md".into(),
+                    thread_root_event_id: None,
+                    load: Load::Ready(Loaded {
+                        text,
+                        toc,
+                        blocks: Vec::new(),
+                        _observe: observe,
+                    }),
+                    reply_hover: false,
+                }
+            });
+            let pane = cx.new(|_| Pane(panel));
+            Root::new(pane, window, cx)
+        });
+        let redraw = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+        };
+        redraw(vcx);
+        check(vcx);
+    }
+
+    #[gpui_kit::test]
+    fn a_short_toc_keeps_its_natural_height(cx: &mut gpui_kit::TestAppContext) {
+        let heading = Heading {
+            level: 1,
+            text: "Title".into(),
+            source: None,
+        };
+        with_document(cx, vec![heading], |vcx| {
+            let panel = vcx.debug_bounds("document-panel").expect("panel bounds");
+            let frame = vcx
+                .debug_bounds("document-toc-frame")
+                .expect("toc frame bounds");
+            assert!(
+                frame.size.height <= px(80.),
+                "a one-heading TOC should not stretch to 10rem: {frame:?}"
+            );
+            assert!(
+                frame.top() >= panel.top() && frame.bottom() <= panel.bottom(),
+                "toc frame {frame:?} is outside panel {panel:?}"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_long_toc_is_capped_inside_its_frame(cx: &mut gpui_kit::TestAppContext) {
+        let toc: Vec<Heading> = (0..40)
+            .map(|index| Heading {
+                level: 1,
+                text: format!("Heading {index}"),
+                source: None,
+            })
+            .collect();
+        with_document(cx, toc, |vcx| {
+            let panel = vcx.debug_bounds("document-panel").expect("panel bounds");
+            let frame = vcx
+                .debug_bounds("document-toc-frame")
+                .expect("toc frame bounds");
+            assert!(
+                frame.size.height <= px(162.),
+                "long TOC frame should be capped at 10rem: {frame:?}"
+            );
+            assert!(
+                frame.top() >= panel.top() && frame.bottom() <= panel.bottom(),
+                "toc frame {frame:?} is outside panel {panel:?}"
+            );
+        });
+    }
+
     #[core::prelude::v1::test]
     fn plain_text_is_fenced_beyond_its_own_backticks() {
         assert_eq!(super::fenced("a\nb\n"), "```\na\nb\n```");

@@ -13,6 +13,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         menu::PopupMenuItem,
         radio::RadioGroup,
+        scroll::ScrollableElement as _,
         v_flex, v_virtual_list,
     },
     prelude::FluentBuilder as _,
@@ -203,6 +204,7 @@ impl Render for AddExisting {
                 let store = self.store.clone();
                 let space_id = self.space_id.clone();
                 div()
+                    .relative()
                     .h(rems(16.0))
                     .w_full()
                     .child(
@@ -285,6 +287,7 @@ impl Render for AddExisting {
                         )
                         .track_scroll(&self.scroll),
                     )
+                    .vertical_scrollbar(&self.scroll)
                     .into_any_element()
             })
     }
@@ -430,9 +433,9 @@ impl Render for LeaveSpace {
             .when(self.choice != LeaveChoice::SpaceOnly, |this| {
                 this.child(
                     v_flex()
-                        .id("leave-space-list")
                         .max_h(rems(16.))
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
+                        .id("leave-space-list")
                         .gap_1()
                         .children(self.candidates.iter().enumerate().map(|(i, candidate)| {
                             let room_id = candidate.room_id.clone();
@@ -681,10 +684,10 @@ impl Render for SuggestedOffer {
             ),
         };
         let list = v_flex()
-            .id("suggested-offer-list")
             .gap_1()
             .max_h(rems(14.))
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
+            .id("suggested-offer-list")
             .children(
                 entries
                     .into_iter()

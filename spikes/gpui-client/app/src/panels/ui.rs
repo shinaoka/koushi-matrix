@@ -4,7 +4,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        scroll::{Scrollable, ScrollableElement as _},
+        v_flex,
     },
     *,
 };
@@ -120,14 +122,28 @@ pub fn tab_strip(label: SharedString, cx: &App) -> Stateful<Div> {
 }
 
 /// The scrolling body of a panel.
-pub fn body(id: impl Into<ElementId>) -> Stateful<Div> {
-    v_flex()
-        .id(id)
+pub fn body(id: impl Into<ElementId>) -> Scrollable<Stateful<Div>> {
+    let id = id.into();
+    body_frame(id.clone()).overflow_y_scrollbar().id(id)
+}
+
+/// The scrolling body of a panel, tracked by a handle its caller keeps.
+pub fn body_scrolled(
+    id: impl Into<ElementId>,
+    scroll: &ScrollHandle,
+    build: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+) -> Div {
+    let body = build(body_frame(id).overflow_y_scroll().track_scroll(scroll));
+    div()
+        .relative()
         .size_full()
         .min_w_0()
-        .overflow_y_scroll()
-        .p_3()
-        .gap_4()
+        .child(body)
+        .vertical_scrollbar(scroll)
+}
+
+fn body_frame(id: impl Into<ElementId>) -> Stateful<Div> {
+    v_flex().id(id).size_full().min_w_0().p_3().gap_4()
 }
 
 /// What Core expects for a jump from `source`; anything else is refused.
@@ -174,7 +190,120 @@ pub fn narrow(window: &Window) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
+
     use super::*;
+    use gpui_kit::component::{Root, Theme, scroll::ScrollbarMode};
+    use gpui_kit::{Context, IntoElement, MouseButton, Render, TestAppContext, Window, point, px};
+
+    struct LongBody {
+        scroll: ScrollHandle,
+    }
+
+    impl Render for LongBody {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            body_scrolled("test-body", &self.scroll, |body| {
+                body.children((0..40).map(|index| {
+                    div()
+                        .flex_none()
+                        .h(px(40.))
+                        .debug_selector(move || format!("body-row-{index}"))
+                }))
+            })
+        }
+    }
+
+    struct PlainBody;
+
+    impl Render for PlainBody {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            body("plain-body").children((0..40).map(|index| {
+                div()
+                    .flex_none()
+                    .h(px(40.))
+                    .debug_selector(move || format!("plain-row-{index}"))
+            }))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_plain_panel_body_has_a_scrollbar_that_drags(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+            let body = cx.new(|_| PlainBody);
+            Root::new(body, window, cx)
+        });
+        let redraw = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+        };
+        vcx.run_until_parked();
+        redraw(vcx);
+        let overlay = vcx
+            .debug_bounds("scrollbar-overlay")
+            .expect("plain panel body scrollbar overlay");
+        let before = vcx.debug_bounds("plain-row-0").expect("first row");
+        let start = point(overlay.right() - px(5.), overlay.top() + px(10.));
+        let end = point(start.x, overlay.center().y);
+        let left = MouseButton::Left;
+        vcx.simulate_mouse_move(start, None, Modifiers::default());
+        redraw(vcx);
+        vcx.simulate_mouse_down(start, left, Modifiers::default());
+        vcx.simulate_mouse_move(end, left, Modifiers::default());
+        vcx.simulate_mouse_up(end, left, Modifiers::default());
+        redraw(vcx);
+        assert!(
+            vcx.debug_bounds("plain-row-0")
+                .is_none_or(|after| after.top() < before.top()),
+            "dragging the scrollbar did not move the body"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_panel_body_scrolls_by_its_scrollbar(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+            let body = cx.new(|_| LongBody {
+                scroll: ScrollHandle::new(),
+            });
+            view = Some(body.clone());
+            Root::new(body, window, cx)
+        });
+        let view = view.unwrap();
+        let redraw = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+        };
+        vcx.run_until_parked();
+        redraw(vcx);
+        let overlay = vcx
+            .debug_bounds("scrollbar-overlay")
+            .expect("panel body scrollbar overlay");
+        let before_row = vcx.debug_bounds("body-row-0").expect("first body row");
+        let before = vcx.read(|cx| view.read(cx).scroll.offset().y);
+        let start = point(overlay.right() - px(5.), overlay.top() + px(10.));
+        let end = point(start.x, overlay.center().y);
+        let left = MouseButton::Left;
+        vcx.simulate_mouse_move(start, None, Modifiers::default());
+        redraw(vcx);
+        vcx.simulate_mouse_down(start, left, Modifiers::default());
+        vcx.simulate_mouse_move(end, left, Modifiers::default());
+        vcx.simulate_mouse_up(end, left, Modifiers::default());
+        redraw(vcx);
+        assert!(vcx.read(|cx| view.read(cx).scroll.offset().y) < before);
+        assert!(
+            vcx.debug_bounds("body-row-0")
+                .is_none_or(|after| after.top() < before_row.top()),
+            "dragging the scrollbar did not move the body content"
+        );
+    }
 
     #[core::prelude::v1::test]
     fn pinned_jumps_fail_on_a_missing_target_and_search_falls_back() {

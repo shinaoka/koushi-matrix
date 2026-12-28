@@ -5,7 +5,10 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    component::{ActiveTheme as _, h_flex, hover_card::HoverCard, tooltip::Tooltip, v_flex},
+    component::{
+        ActiveTheme as _, h_flex, hover_card::HoverCard, scroll::ScrollableElement as _,
+        tooltip::Tooltip, v_flex,
+    },
     prelude::FluentBuilder as _,
     *,
 };
@@ -326,10 +329,10 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
                     .content(move |_, _, cx| {
                         let muted = cx.theme().muted_foreground;
                         v_flex()
-                            .id("readers")
                             .w(px(260.))
                             .max_h(px(280.))
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
+                            .id("readers")
                             .p_2()
                             .gap_1()
                             .child(

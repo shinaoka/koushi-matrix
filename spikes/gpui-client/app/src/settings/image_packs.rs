@@ -11,6 +11,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{InputState, TextareaState},
+        scroll::ScrollableElement as _,
         select::{Select, SelectEvent, SelectItem, SelectState},
         v_flex,
     },
@@ -794,10 +795,10 @@ impl Render for ImagePacksSection {
                     crate::ui::section(t("imagePacks.exportedTitle"), cx)
                         .child(
                             div()
-                                .id("image-pack-exported")
                                 .w_full()
                                 .max_h(px(160.))
-                                .overflow_y_scroll()
+                                .overflow_y_scrollbar()
+                                .id("image-pack-exported")
                                 .text_xs()
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .child(json),

@@ -8,7 +8,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        scroll::ScrollableElement as _,
+        v_flex,
     },
     *,
 };
@@ -153,20 +155,26 @@ impl Render for Diagnostics {
             )
             .child(div().flex_1().min_w_0().child(t("diagnostics.privacyNote")));
         let lines = self.report.clone().map(|report| {
-            uniform_list(
-                "diagnostics-lines",
-                report.lines.len(),
-                move |range, _, _| {
-                    range
-                        .map(|ix| {
-                            let line = &report.text[report.lines[ix].clone()];
-                            div().whitespace_nowrap().child(line.to_owned())
-                        })
-                        .collect::<Vec<_>>()
-                },
-            )
-            .track_scroll(&self.scroll)
-            .size_full()
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    uniform_list(
+                        "diagnostics-lines",
+                        report.lines.len(),
+                        move |range, _, _| {
+                            range
+                                .map(|ix| {
+                                    let line = &report.text[report.lines[ix].clone()];
+                                    div().whitespace_nowrap().child(line.to_owned())
+                                })
+                                .collect::<Vec<_>>()
+                        },
+                    )
+                    .track_scroll(&self.scroll)
+                    .size_full(),
+                )
+                .vertical_scrollbar(&self.scroll)
         });
         v_flex()
             .gap_3()

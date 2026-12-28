@@ -7,7 +7,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        scroll::ScrollableElement as _,
+        v_flex,
     },
     *,
 };
@@ -135,6 +137,21 @@ fn merge(people: &mut Vec<Person>, start: usize, window: Vec<Person>) {
     people.extend(window);
 }
 
+fn wants_more(
+    offset_y: Pixels,
+    max_offset_y: Pixels,
+    has_reader: bool,
+    asked: bool,
+    loaded: usize,
+    total: u64,
+) -> bool {
+    has_reader
+        && !asked
+        && (loaded as u64) < total
+        && offset_y < px(0.)
+        && max_offset_y + offset_y < px(64.)
+}
+
 pub(crate) struct People {
     store: Entity<Store>,
     room_id: String,
@@ -250,16 +267,31 @@ impl People {
         cx.notify();
     }
 
-    /// Asks for the rows after the loaded ones when the end is near.
-    fn near_end(&mut self, cx: &mut Context<Self>) {
-        let Some(reader) = &self.reader else { return };
+    fn wants_more(&self) -> bool {
+        wants_more(
+            self.scroll.offset().y,
+            self.scroll.max_offset().y,
+            self.reader.is_some(),
+            self.asked,
+            self.people.len(),
+            self.total,
+        )
+    }
+
+    fn ask_more(&mut self) {
         if self.asked || self.people.len() as u64 >= self.total {
             return;
         }
-        let left = self.scroll.max_offset().y + self.scroll.offset().y;
-        if left < px(64.) {
+        if let Some(reader) = &self.reader {
             self.asked = true;
             reader.load_from(self.people.len() as u64);
+        }
+    }
+
+    /// Asks for the rows after the loaded ones when the end is near.
+    fn near_end(&mut self, cx: &mut Context<Self>) {
+        if self.wants_more() {
+            self.ask_more();
             cx.notify();
         }
     }
@@ -290,6 +322,10 @@ impl People {
 
 impl Render for People {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A scrollbar drag changes the offset without a scroll event.
+        if self.wants_more() {
+            self.ask_more();
+        }
         let missing = self.total.saturating_sub(self.people.len() as u64);
         let rows: Vec<AnyElement> = self
             .people
@@ -314,14 +350,20 @@ impl Render for People {
             .min_w_0()
             .gap_2()
             .child(
-                v_flex()
-                    .id("people-list")
+                div()
+                    .relative()
                     .w_full()
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .on_scroll(cx.listener(|this, _, _, cx| this.near_end(cx)))
-                    .children(rows),
+                    .child(
+                        v_flex()
+                            .id("people-list")
+                            .w_full()
+                            .max_h(px(320.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .on_scroll(cx.listener(|this, _, _, cx| this.near_end(cx)))
+                            .children(rows),
+                    )
+                    .vertical_scrollbar(&self.scroll),
             )
             .children(status.map(|text| crate::ui::note(text, cx)))
             .children(leftover.map(|text| crate::ui::muted(text, cx)))
@@ -354,6 +396,16 @@ mod tests {
 
     fn names(list: &[Person]) -> Vec<&str> {
         list.iter().map(|p| p.name.as_str()).collect()
+    }
+
+    #[test]
+    fn more_people_are_asked_only_after_scrolling_toward_the_end() {
+        assert!(!wants_more(px(0.), px(100.), true, false, 10, 100));
+        assert!(!wants_more(px(-10.), px(100.), true, false, 10, 100));
+        assert!(wants_more(px(-50.), px(100.), true, false, 10, 100));
+        assert!(!wants_more(px(-50.), px(100.), true, true, 10, 100));
+        assert!(!wants_more(px(-50.), px(100.), false, false, 10, 100));
+        assert!(!wants_more(px(-50.), px(100.), true, false, 100, 100));
     }
 
     #[test]

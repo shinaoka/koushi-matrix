@@ -12,7 +12,9 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::DialogId,
-        h_flex, v_flex,
+        h_flex,
+        scroll::ScrollableElement as _,
+        v_flex,
     },
     prelude::FluentBuilder as _,
     *,
@@ -322,13 +324,20 @@ fn explain(asked: &PendingApproval, account: &str, cx: &App) -> Div {
                 .child(div().font_weight(FontWeight::MEDIUM).child(heading))
                 .child(
                     div()
-                        .id("assistant-preview")
-                        .max_h(rems(10.))
-                        .overflow_y_scroll()
-                        .p_2()
+                        .w_full()
                         .rounded(px(6.))
                         .bg(cx.theme().muted)
-                        .child(text),
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w_full()
+                                .h_auto()
+                                .max_h(rems(10.))
+                                .overflow_y_scrollbar()
+                                .id("assistant-preview")
+                                .p_2()
+                                .child(text),
+                        ),
                 ),
         )
     };

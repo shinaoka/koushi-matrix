@@ -18,6 +18,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Sizable as _, h_flex,
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
         tooltip::Tooltip,
         v_flex,
     },
@@ -715,16 +716,24 @@ impl Render for EmojiPickerState {
                     .child(t("emoji.noResults"))
                     .into_any_element()
             } else {
-                uniform_list(
-                    "emoji-grid",
-                    self.rows.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|ix| this.draw_row(ix, cx)).collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.scroll)
-                .flex_1()
-                .into_any_element()
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        uniform_list(
+                            "emoji-grid",
+                            self.rows.len(),
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                range.map(|ix| this.draw_row(ix, cx)).collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.scroll)
+                        .size_full(),
+                    )
+                    .vertical_scrollbar(&self.scroll)
+                    .into_any_element()
             })
     }
 }
@@ -808,6 +817,8 @@ impl EmojiPickerState {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
+
     use super::*;
 
     fn cells(n: usize) -> Vec<Cell> {
@@ -896,5 +907,60 @@ mod tests {
                 .flat_map(|(_, l)| l)
                 .all(|e| e.skin_tone().is_none_or(|t| t == emojis::SkinTone::Default))
         );
+    }
+
+    #[gpui_kit::test]
+    fn the_emoji_grid_has_a_scrollbar_that_drags(cx: &mut gpui_kit::TestAppContext) {
+        use crate::store::Store;
+        use gpui_kit::component::{
+            Root, Theme,
+            scroll::{ScrollbarHandle as _, ScrollbarMode},
+        };
+        use gpui_kit::{AppContext as _, MouseButton, point, px};
+        use koushi_gpui_bridge::{Bridge, BridgeMsg, state::AppState};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("koushi-emoji-scroll-{}", std::process::id()));
+        let (bridge, _) = Bridge::start(dir).unwrap();
+        let state = AppState::default();
+        let store = cx.new(|cx| {
+            Store::new(
+                bridge,
+                futures::stream::iter([BridgeMsg::State(state.into())]),
+                cx,
+            )
+        });
+        let mut view = None;
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+            let picker = cx.new(|cx| EmojiPickerState::new(store.clone(), window, cx));
+            view = Some(picker.clone());
+            Root::new(picker, window, cx)
+        });
+        let view = view.unwrap();
+        let redraw = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+        };
+        vcx.run_until_parked();
+        redraw(vcx);
+        let overlay = vcx
+            .debug_bounds("scrollbar-overlay")
+            .expect("emoji grid scrollbar overlay");
+        assert!(overlay.size.height > px(100.), "not the grid: {overlay:?}");
+        let start = point(overlay.right() - px(5.), overlay.top() + px(10.));
+        let end = point(start.x, overlay.center().y);
+        let before = vcx.read(|cx| view.read(cx).scroll.offset().y);
+        let left = MouseButton::Left;
+        vcx.simulate_mouse_move(start, None, Modifiers::default());
+        redraw(vcx);
+        vcx.simulate_mouse_down(start, left, Modifiers::default());
+        vcx.simulate_mouse_move(end, left, Modifiers::default());
+        vcx.simulate_mouse_up(end, left, Modifiers::default());
+        redraw(vcx);
+        assert!(vcx.read(|cx| view.read(cx).scroll.offset().y) < before);
     }
 }
