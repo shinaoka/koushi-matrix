@@ -3140,22 +3140,17 @@ impl AccountActor {
                     // A hold stays: before the first room list, the rooms that
                     // inherit an exclusion from a Space are not in this set. The
                     // notification that follows the commit releases it.
-                    if let Some(session) = &self.session {
-                        session.apply_search_indexing_policy(
-                            &disabled_room_ids,
-                            self.search_indexing_hold_all,
-                        );
-                    }
                     if let Some(notification) = self.pending_crawler_notification.as_mut() {
                         notification.replace_policy(disabled_room_ids.clone());
                     }
-                    if let Some(handle) = &self.search_actor {
-                        handle.set_indexing_policy(disabled_room_ids).await;
-                    }
                     if let Some(session) = &self.session {
-                        // Fence commits that started before the policy update;
-                        // all later writers re-check under this same lock.
-                        session.fence_search_index_writes().await;
+                        crate::search::fence_indexing_policy(
+                            session,
+                            self.search_actor.as_ref(),
+                            disabled_room_ids,
+                            self.search_indexing_hold_all,
+                        )
+                        .await;
                     }
                     let _ = response.send(());
                 }

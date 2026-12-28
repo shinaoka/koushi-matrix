@@ -138,6 +138,19 @@ impl RunningActor {
             .await;
     }
 
+    async fn start_manual_crawl(&mut self, room_id: &RoomId) {
+        self.actor
+            .handle_actor_message_for_test(SearchActorMessage::StartHistoryCrawl {
+                request_id: RequestId {
+                    connection_id: RuntimeConnectionId(1),
+                    sequence: 1,
+                },
+                room_id: room_id.to_string(),
+                settings: SearchCrawlerSettings::default(),
+            })
+            .await;
+    }
+
     fn stopped_rows(&mut self) -> usize {
         std::iter::from_fn(|| self.action_rx.try_recv().ok())
             .flatten()
@@ -527,6 +540,107 @@ async fn a_live_batch_due_after_the_disable_is_dropped_and_caught_up_after_resta
     assert_eq!(live.install.hits(live.room_id, "originalneedle").await, 1);
 }
 
+/// A page leaves messages of the durable live queue to that queue and still moves
+/// the resume checkpoint past them. Disabling the room then drops them, so an
+/// unfinished crawl may not resume below them: no newer event would reveal it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deferred_messages_an_unfinished_crawl_passed_are_read_after_the_enable() {
+    const LAST: &str = "$passed299:example.invalid";
+    let mut live = LiveRoom::start(
+        room_id!("!policy-passed:example.invalid"),
+        Duration::from_secs(4),
+    )
+    .await;
+    // The same room without a crawl record, so its crawl starts over.
+    live.install = Installation::new(live.install.session.clone());
+    let mut messages = JoinedRoomBuilder::new(live.room_id);
+    for n in 0..300 {
+        let id = matrix_sdk::ruma::EventId::parse(format!("$passed{n:03}:example.invalid"));
+        messages = messages.add_timeline_event(
+            live.factory
+                .text_msg(format!("passedneedle{n:03}"))
+                .event_id(&id.unwrap()),
+        );
+    }
+    live.server.sync_room(&live.client, messages).await;
+    live.wait("the messages are queued", async || {
+        live.pending().await == 1
+    })
+    .await;
+
+    let mut running = live.install.start();
+    running.notify(live.room_id, LAST, &[]).await;
+    let mut checkpoint = running.actor.pop_crawl_checkpoint_for_test().unwrap();
+    checkpoint.commit_limits.max_events = 100;
+    let result = live.install.run_page(checkpoint).await;
+    assert!(matches!(
+        result,
+        HistoryCrawlPageResult::Success {
+            completed: false,
+            ..
+        }
+    ));
+    running.actor.handle_crawl_result_for_test(result).await;
+    let passed = live.install.record(live.room_id);
+    assert!(!passed.backfill_complete && !passed.needs_reread);
+    let resume = passed.resume_checkpoint.expect("an unfinished crawl");
+    assert_eq!(resume.store_tail_event_id.as_deref(), Some(LAST));
+    assert_eq!(live.pending().await, 1, "the page left them to the queue");
+    drop(running);
+
+    live.install.set_policy(&[live.room_id]);
+    live.wait("the queue is dropped", async || live.pending().await == 0)
+        .await;
+    let finds = async |n: usize| {
+        count_search_hits(
+            &live.install.session,
+            live.room_id,
+            &format!("passedneedle{n:03}"),
+        )
+        .await
+        .contains(&format!("$passed{n:03}:example.invalid"))
+    };
+    assert!(!finds(299).await, "nothing had indexed them");
+
+    live.restart_enabled(LAST).await;
+    for n in [0, 150, 250, 299] {
+        assert!(finds(n).await, "message {n} is searchable again");
+    }
+}
+
+/// A manual backfill keeps no durable position. Its page is rejected like any
+/// other, and the room is read once it is enabled in the next session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_backfill_disabled_in_flight_is_rejected_and_caught_up_after_restart() {
+    let room_id = room_id!("!policy-manual:example.invalid");
+    let (_server, _client, session, _index, _sdk, _cache) =
+        setup_persisted_room(room_id, 20, "manualcrawl").await;
+    let install = Installation::new(session);
+    let mut running = install.start();
+    running.notify(room_id, NEWEST, &[]).await;
+    // A manual start runs its page at once; take the page here instead.
+    let mut checkpoint = running.actor.pop_crawl_checkpoint_for_test().unwrap();
+    checkpoint.manual = true;
+    install.set_policy(&[room_id]);
+    let result = install.run_page(checkpoint).await;
+    assert!(matches!(result, HistoryCrawlPageResult::Rejected { .. }));
+    running.actor.handle_crawl_result_for_test(result).await;
+    running.notify(room_id, NEWEST, &[room_id]).await;
+    running.start_manual_crawl(room_id).await;
+    assert!(
+        running.actor.pop_crawl_checkpoint_for_test().is_none(),
+        "a manual start does not override the exclusion"
+    );
+    assert!(!install.finds(room_id, 0).await);
+    drop(running);
+
+    let mut restarted = install.start();
+    install.set_policy(&[]);
+    restarted.notify(room_id, NEWEST, &[]).await;
+    install.crawl_all(&mut restarted).await;
+    assert!(install.finds(room_id, 0).await);
+}
+
 /// An edit received while the room is disabled removes the obsolete text at once
 /// and indexes the replacement only after the room is enabled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -635,16 +749,6 @@ async fn an_active_page_is_stopped_before_the_policy_is_acknowledged() {
     assert!(running.stopped_rows() >= 1);
     assert!(running.actor.pop_crawl_checkpoint_for_test().is_none());
 
-    running
-        .actor
-        .handle_actor_message_for_test(SearchActorMessage::StartHistoryCrawl {
-            request_id: RequestId {
-                connection_id: RuntimeConnectionId(1),
-                sequence: 1,
-            },
-            room_id: room_id.to_string(),
-            settings: SearchCrawlerSettings::default(),
-        })
-        .await;
+    running.start_manual_crawl(room_id).await;
     assert!(running.actor.pop_crawl_checkpoint_for_test().is_none());
 }

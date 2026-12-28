@@ -869,6 +869,28 @@ impl SearchActorHandle {
     }
 }
 
+/// Enforce a policy that disables rooms, and return once no index writer still
+/// works under the previous one (#2780).
+///
+/// The search actor goes first: it saves that the newly disabled rooms owe a
+/// reread. The SDK worker drops their deferred live messages as soon as its
+/// policy names them, and a crawl may already have walked past those, so a crash
+/// between the two steps would otherwise lose them.
+pub(crate) async fn fence_indexing_policy(
+    session: &MatrixClientSession,
+    search_actor: Option<&SearchActorHandle>,
+    disabled_room_ids: std::collections::BTreeSet<String>,
+    hold_all: bool,
+) {
+    if let Some(handle) = search_actor {
+        handle.set_indexing_policy(disabled_room_ids.clone()).await;
+    }
+    session.apply_search_indexing_policy(&disabled_room_ids, hold_all);
+    // Commits that started before the policy update end here; all later writers
+    // re-check it under this same lock.
+    session.fence_search_index_writes().await;
+}
+
 impl Drop for SearchActorHandle {
     fn drop(&mut self) {
         if let Some(task) = &self.task {
@@ -2528,9 +2550,9 @@ impl SearchActor {
                     self.crawl_queue.push_back(checkpoint);
                     return;
                 }
-                // The SDK policy is updated before this actor is notified. The
-                // notification on its way either names the room as disabled or
-                // enables it again; the room is queued from it (#2780).
+                // A room-list notification updates the SDK policy before this
+                // actor hears of it. The one on its way either names the room as
+                // disabled or enables it again; the room is queued from it (#2780).
                 self.policy_rejected_rooms
                     .insert(checkpoint.room_id.clone());
                 self.emit_history_crawl_stopped(checkpoint.room_id).await;

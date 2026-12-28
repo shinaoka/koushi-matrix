@@ -1875,3 +1875,43 @@ fn threads_list_command_debug_counts_room_ids_and_redacts_its_scope() {
     assert!(debug.contains("RoomId(..)"), "{debug}");
     assert!(!debug.contains("!private-room-a:test"), "{debug}");
 }
+
+/// #2780: the SDK worker drops a disabled room's deferred messages, so the search
+/// actor must have saved the reread they owe before the SDK policy names it.
+#[tokio::test]
+async fn a_fence_saves_the_owed_reread_before_the_sdk_drops_work() {
+    let room_id = matrix_sdk::ruma::room_id!("!fence-order:example.invalid");
+    let event = matrix_sdk::ruma::event_id!("$fence-order:example.invalid");
+    let (fixture, _server) = stored_attachment_fixture(room_id, event).await;
+    let session = fixture.session.clone();
+    let (tx, mut rx) = mpsc::channel(1);
+    let (index_tx, _index_rx) = mpsc::channel(1);
+    let observed = session.clone();
+    let task = executor::spawn(async move {
+        let Some(SearchActorMessage::SetIndexingPolicy {
+            disabled_room_ids,
+            response: Some(response),
+        }) = rx.recv().await
+        else {
+            panic!("the fence asks the search actor first");
+        };
+        assert!(disabled_room_ids.contains(room_id.as_str()));
+        // Give a wrong order the time to show itself.
+        executor::sleep(Duration::from_millis(50)).await;
+        assert!(
+            observed.search_indexing_allows_room(room_id.as_str()),
+            "the SDK policy changed before the reread was saved"
+        );
+        response.send(()).expect("the fence waits for the answer");
+    });
+    let handle = SearchActorHandle {
+        tx,
+        index_tx,
+        task: None,
+        report_task: None,
+    };
+
+    fence_indexing_policy(&session, Some(&handle), [room_id.to_string()].into(), false).await;
+    task.await.expect("the policy reached the actor in order");
+    assert!(!session.search_indexing_allows_room(room_id.as_str()));
+}

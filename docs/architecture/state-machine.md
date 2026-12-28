@@ -7729,9 +7729,10 @@ stateDiagram-v2
   and after each waiting command
   (`koushi_state::disabled_indexing_rooms_while_pending`). A room is therefore
   excluded no later, and included no earlier, than the published state says.
-- The fence applies the disabled set to the SDK policy, then to the
-  SearchActor, and then takes the search-index writer lock once so that commits
-  that started before have ended. `SearchActor::apply_indexing_policy_work`
+- The fence applies the disabled set to the SearchActor, which saves the rereads
+  it owes, then to the SDK policy, whose worker then drops deferred live roots,
+  and then takes the search-index writer lock once so that commits that started
+  before have ended. A crash inside the fence therefore loses no dropped root. `SearchActor::apply_indexing_policy_work`
   removes disabled rooms from the crawl queue and body-free queues, aborts and
   awaits an active page for a newly disabled room, and settles the room row with
   `HistoryCrawlStopped`. Manual `StartHistoryCrawl` for a disabled room is
