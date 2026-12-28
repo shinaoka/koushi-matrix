@@ -613,6 +613,34 @@ fn populate_keyed_collections(state: &mut AppState, population: usize) {
     }
 }
 
+/// Installs the populated collections as a settled account: labels and search
+/// terms derived by the reducer, overlays folded and the snapshot published.
+async fn settle_keyed_collections(
+    actor: &mut AppActor,
+    events: &mut broadcast::Receiver<CoreEvent>,
+    population: usize,
+) {
+    populate_keyed_collections(&mut actor.state, population);
+    let _ = commit(
+        actor,
+        events,
+        vec![AppAction::UserProfilesUpdated {
+            profiles: vec![synthetic_profile(0)],
+        }],
+    )
+    .await;
+    let state = &mut actor.state;
+    state.room_activity.rooms.compact();
+    state.profile.users.compact();
+    state.profile.room_users.compact();
+    state.search_crawler.rooms.compact();
+    state.room_interactions.compact();
+    state.room_preferences.rooms.compact();
+    // Folding changes no value, so nothing would publish the new storage.
+    actor.publish_snapshot_refresh_without_delta();
+    let _ = drain_deltas(events);
+}
+
 /// Names the keyed collections whose entry for `index` has different storage in
 /// the two states, which means the collection was deep-copied between them.
 fn copied_keyed_collections(left: &AppState, right: &AppState, index: usize) -> Vec<&'static str> {
@@ -650,9 +678,7 @@ async fn small_batches_share_every_room_and_user_keyed_collection() {
         app_actor_event_navigation_fixture(data_dir.path(), fixture_state());
     // The first commit runs the account loads, which replace some collections.
     let _ = commit(&mut actor, &mut events, Vec::new()).await;
-    populate_keyed_collections(&mut actor.state, ROOM_COUNT);
-    actor.publish_state_change();
-    let _ = drain_deltas(&mut events);
+    settle_keyed_collections(&mut actor, &mut events, ROOM_COUNT).await;
 
     let untouched = 90;
     assert_eq!(
@@ -811,10 +837,12 @@ async fn state_copy_benchmark() {
         let (mut actor, _command_tx, _action_tx, _account_rx, mut events, _snapshot_rx, ..) =
             app_actor_event_navigation_fixture(data_dir.path(), state);
         let _ = commit(&mut actor, &mut events, Vec::new()).await;
+        settle_keyed_collections(&mut actor, &mut events, population).await;
         reset_state_copy_counters();
         let cpu_start = process_cpu_seconds();
         let started = Instant::now();
         const BATCHES: usize = 60;
+        let mut kind_ms = [0.0_f64; 3];
         for batch in 0..BATCHES {
             let actions = match batch % 3 {
                 0 => (0..8)
@@ -851,13 +879,18 @@ async fn state_copy_benchmark() {
                     }]
                 }
             };
+            let batch_started = Instant::now();
             let _ = commit(&mut actor, &mut events, actions).await;
+            kind_ms[batch % 3] += batch_started.elapsed().as_secs_f64() * 1_000.0;
         }
         let wall_ms = started.elapsed().as_secs_f64() * 1_000.0;
         let cpu_ms = (process_cpu_seconds() - cpu_start) * 1_000.0;
         eprintln!(
-            "state_copy_benchmark population={population} batches={BATCHES} wall_ms={wall_ms:.2} cpu_ms={cpu_ms:.2} per_batch_ms={:.3} deep_clones={} delta_entries_visited={}",
+            "state_copy_benchmark population={population} batches={BATCHES} wall_ms={wall_ms:.2} cpu_ms={cpu_ms:.2} per_batch_ms={:.3} noop_ms={:.3} room_ms={:.3} thread_ms={:.3} deep_clones={} delta_entries_visited={}",
             wall_ms / BATCHES as f64,
+            kind_ms[0] / 20.0,
+            kind_ms[1] / 20.0,
+            kind_ms[2] / 20.0,
             deep_clones(),
             delta_entries_visited()
         );
