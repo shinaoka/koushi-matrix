@@ -54,6 +54,7 @@ official = ["koushi-gpui-bridge/official"]
 official-driver = ["gpui-kit/driver", "official"]
 
 [dev-dependencies]
+tempfile = "3"
 koushi-gpui-bridge = { path = "../bridge", features = ["local-qa"] }
 koushi-gpui-client = { path = ".", features = ["local-qa"] }
 # An in-memory stand-in for the system's credential store.

@@ -6174,6 +6174,7 @@ dependencies = [
  "smallvec",
  "tauri",
  "tauri-plugin-single-instance",
+ "tempfile",
  "tokio",
  "tray-icon",
  "unicode-segmentation",
