@@ -29,6 +29,15 @@ reader list, **Pinned messages**, **Room info → Files**, **Activity**, a Space
 member list, and the @-mention suggestions: accepting a suggestion for such a
 person inserts and sends `@builder-bot`, never `@Unknown user`.
 
+## See who has read a message
+
+Hover over the small avatars below a message to see who has read up to it
+and when, if a time is available. A badge such as **+2** counts the extra
+readers in the list. Move the pointer into the list to scroll through it.
+
+In the native client, click the avatars or the badge to keep the list open.
+Select a reader to open their profile, or choose **Done** to close the list.
+
 ## Format a message
 
 Select text in a composer and use one of the formatting buttons under it —

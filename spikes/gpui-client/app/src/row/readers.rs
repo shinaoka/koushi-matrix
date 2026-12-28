@@ -1,9 +1,10 @@
-//! A dialog listing people: everyone who has read up to a message (the whole
+//! Lists of people: everyone who has read up to a message (the whole
 //! list Core keeps, loaded as it is scrolled) or who reacted with one emoji.
-//! Choosing a person opens their profile.
+//! Choosing a person in the pinned dialog opens their profile.
 
 use futures::StreamExt as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -16,6 +17,7 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::view::{ReaderRow, ReceiptSourceRef},
     receipts::{ReaderHandle, ReaderUpdate},
+    state::{AvatarImage, AvatarThumbnailState, LiveReadReceipt},
 };
 
 use crate::{
@@ -24,11 +26,20 @@ use crate::{
     store::Store,
 };
 
-/// One person in the list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Receipt rows already carry their own avatar data. Only reactions need a
+/// lookup in the profile cache.
+#[derive(Clone)]
+pub(crate) enum Picture {
+    Profile,
+    Compact(Option<AvatarImage>),
+    Reader(Option<String>),
+}
+
+#[derive(Clone)]
 pub(crate) struct Person {
     pub user_id: String,
     pub name: String,
+    pub picture: Picture,
     pub meta: Option<String>,
 }
 
@@ -41,7 +52,7 @@ fn person_line(
     size: f32,
     cx: &mut App,
 ) -> Div {
-    let picture = avatar::user_avatar(store.read(cx).state(), &person.user_id);
+    let label = SharedString::from(person.name.clone());
     let muted = cx.theme().muted_foreground;
     h_flex()
         .debug_selector({
@@ -52,15 +63,8 @@ fn person_line(
         .min_w_0()
         .gap_2()
         .items_center()
-        .child(avatar::avatar(
-            store,
-            picture.as_ref(),
-            &person.name,
-            &person.user_id,
-            size,
-            cx,
-        ))
-        .child(crate::ui::label(person.name.clone()).text_sm())
+        .child(person.avatar(store, size, cx))
+        .child(crate::ui::label(label.clone()).text_sm().test_text(label))
         .children(
             person
                 .meta
@@ -69,7 +73,7 @@ fn person_line(
         )
 }
 
-/// How many people the hovered list names; it cannot be scrolled.
+/// The reaction tooltip cannot be scrolled.
 const HOVERED: usize = 10;
 
 /// Who reacted with one emoji, while the pointer is on it. The rest of a long
@@ -109,10 +113,39 @@ pub(crate) fn hovered_reactors(
 }
 
 impl Person {
-    fn from_row(row: &ReaderRow) -> Self {
+    pub fn avatar(&self, store: &Entity<Store>, size: f32, cx: &mut App) -> Div {
+        let (name, id) = (&self.name, &self.user_id);
+        match &self.picture {
+            Picture::Profile => {
+                let image = avatar::user_avatar(store.read(cx).state(), id);
+                avatar::avatar(store, image.as_ref(), name, id, size, cx)
+            }
+            Picture::Compact(image) => avatar::avatar(store, image.as_ref(), name, id, size, cx),
+            Picture::Reader(source) => avatar::known(source.as_deref(), name, id, size, cx),
+        }
+    }
+
+    pub fn from_receipt(row: &LiveReadReceipt) -> Self {
         Self {
             user_id: row.user_id.clone(),
-            name: row.display_label.clone(),
+            name: row
+                .display_name
+                .clone()
+                .unwrap_or_else(|| row.user_id.clone()),
+            picture: Picture::Compact(row.avatar.clone()),
+            meta: row.timestamp_ms.map(crate::format::moment),
+        }
+    }
+
+    fn from_row(row: ReaderRow) -> Self {
+        let source = match row.avatar {
+            Some(AvatarThumbnailState::Ready { source_ref, .. }) => Some(source_ref),
+            _ => None,
+        };
+        Self {
+            user_id: row.user_id,
+            name: row.display_label,
+            picture: Picture::Reader(source),
             meta: row
                 .timestamp
                 .map(|t| crate::format::moment(t.unix_ms.get())),
@@ -192,36 +225,72 @@ pub(crate) fn open_readers(
     cx: &mut App,
 ) {
     let title = tf("timeline.readBy", &[("count", &total.to_string())]);
-    let view = cx.new(|cx| {
-        let opened = source.and_then(|source| store.read(cx).bridge().open_receipt_reader(source));
-        let mut this = People {
-            store,
-            room_id,
-            people: shown,
-            total,
-            more_text: "timeline.readReceiptOverflow",
-            list: "reader",
-            load: Load::Ready,
-            reader: None,
-            asked: false,
-            scroll: ScrollHandle::new(),
-            _task: None,
-        };
-        if let Some((handle, mut updates)) = opened {
-            this.load = Load::Loading;
-            this.people.clear();
-            this.reader = Some(handle);
-            this._task = Some(cx.spawn(async move |view: WeakEntity<People>, cx| {
-                while let Some(update) = updates.next().await {
-                    if view.update(cx, |this, cx| this.apply(update, cx)).is_err() {
-                        return;
-                    }
-                }
-            }));
-        }
-        this
-    });
+    let view = cx.new(|cx| People::readers(store, room_id, source, shown, total, cx));
     show(view, title, window, cx);
+}
+
+/// A card owns its subscription only for consecutive frames in which it is
+/// open on the same timeline projection. A short list is already complete.
+pub(crate) fn hovered_readers(
+    store: &Entity<Store>,
+    source: Option<ReceiptSourceRef>,
+    shown: &[Person],
+    total: u64,
+    overflow: u64,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let card = |total: u64, cx: &App| {
+        v_flex().w(px(260.)).p_2().gap_1().child(
+            crate::ui::muted(tf("timeline.readBy", &[("count", &total.to_string())]), cx)
+                .font_weight(FontWeight::BOLD),
+        )
+    };
+    let status = if let Some(source) = source {
+        let projection = source.timeline.projection_request_id;
+        let id = SharedString::from(format!(
+            "{}:reader-window:{}:{}:{}",
+            source.event_id,
+            projection.connection_id.0,
+            projection.sequence,
+            source.timeline.generation.0
+        ));
+        let view = window.use_keyed_state(id, cx, |_, cx| {
+            let room = source.timeline.key.room_id().to_owned();
+            People::readers(store.clone(), room, Some(source), Vec::new(), total, cx)
+        });
+        let people = view.read(cx);
+        if people.reader.is_some() && people.load == Load::Ready {
+            return view.update(cx, |people, cx| {
+                let rows = people
+                    .people
+                    .iter()
+                    .map(|p| person_line(store, p, "reader", 20., cx).flex_none());
+                let list = v_flex().gap_1().max_h(px(240.)).children(rows);
+                card(people.total, cx).child(people.scroll_list(list, cx))
+            });
+        }
+        Some(t(if people.load == Load::Loading {
+            "timeline.loading"
+        } else {
+            "timeline.readReceiptFailed"
+        }))
+    } else {
+        (overflow > 0).then(|| {
+            tf(
+                "timeline.readReceiptOverflow",
+                &[("count", &overflow.to_string())],
+            )
+        })
+    };
+    // Keep the compact preview visible while waiting or if the source retired.
+    card(total, cx)
+        .children(
+            shown
+                .iter()
+                .map(|p| person_line(store, p, "reader", 20., cx)),
+        )
+        .children(status.map(|text| crate::ui::muted(text, cx)))
 }
 
 /// Who reacted with one emoji, as far as Core names them.
@@ -252,11 +321,48 @@ pub(crate) fn open_reactors(
 }
 
 impl People {
+    fn readers(
+        store: Entity<Store>,
+        room_id: String,
+        source: Option<ReceiptSourceRef>,
+        shown: Vec<Person>,
+        total: u64,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let opened = source.and_then(|source| store.read(cx).bridge().open_receipt_reader(source));
+        let mut this = People {
+            store,
+            room_id,
+            people: shown,
+            total,
+            more_text: "timeline.readReceiptOverflow",
+            list: "reader",
+            load: Load::Ready,
+            reader: None,
+            asked: false,
+            scroll: ScrollHandle::new(),
+            _task: None,
+        };
+        if let Some((handle, mut updates)) = opened {
+            this.load = Load::Loading;
+            this.people.clear();
+            this.reader = Some(handle);
+            this._task = Some(cx.spawn(async move |view: WeakEntity<People>, cx| {
+                while let Some(update) = updates.next().await {
+                    if view.update(cx, |this, cx| this.apply(update, cx)).is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
+        this
+    }
+
     fn apply(&mut self, update: ReaderUpdate, cx: &mut Context<Self>) {
         match update {
             ReaderUpdate::Loading => self.load = Load::Loading,
             ReaderUpdate::Ready { start, total, rows } => {
-                let window = rows.iter().map(Person::from_row).collect();
+                let window = rows.into_iter().map(Person::from_row).collect();
                 merge(&mut self.people, start as usize, window);
                 self.total = total;
                 self.asked = false;
@@ -296,6 +402,24 @@ impl People {
         }
     }
 
+    fn scroll_list(&mut self, list: Div, cx: &mut Context<Self>) -> Div {
+        // A scrollbar drag changes the offset without a scroll event.
+        if self.wants_more() {
+            self.ask_more();
+        }
+        div()
+            .relative()
+            .w_full()
+            .child(
+                list.id("people-list")
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_scroll(cx.listener(|this, _, _, cx| this.near_end(cx))),
+            )
+            .vertical_scrollbar(&self.scroll)
+    }
+
     fn row(&self, at: usize, person: &Person, cx: &mut Context<Self>) -> AnyElement {
         let (user_id, room_id) = (person.user_id.clone(), self.room_id.clone());
         let hover = cx.theme().accent;
@@ -322,14 +446,9 @@ impl People {
 
 impl Render for People {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A scrollbar drag changes the offset without a scroll event.
-        if self.wants_more() {
-            self.ask_more();
-        }
         let missing = self.total.saturating_sub(self.people.len() as u64);
         let rows: Vec<AnyElement> = self
             .people
-            .clone()
             .iter()
             .enumerate()
             .map(|(at, person)| self.row(at, person, cx))
@@ -349,22 +468,7 @@ impl Render for People {
             .w_full()
             .min_w_0()
             .gap_2()
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .child(
-                        v_flex()
-                            .id("people-list")
-                            .w_full()
-                            .max_h(px(320.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .on_scroll(cx.listener(|this, _, _, cx| this.near_end(cx)))
-                            .children(rows),
-                    )
-                    .vertical_scrollbar(&self.scroll),
-            )
+            .child(self.scroll_list(v_flex().max_h(px(320.)).children(rows), cx))
             .children(status.map(|text| crate::ui::note(text, cx)))
             .children(leftover.map(|text| crate::ui::muted(text, cx)))
             .child(
@@ -379,6 +483,9 @@ impl Render for People {
 }
 
 #[cfg(test)]
+mod hover_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
@@ -389,6 +496,7 @@ mod tests {
             .map(|n| Person {
                 user_id: format!("@{n}:example.invalid"),
                 name: (*n).into(),
+                picture: Picture::Profile,
                 meta: None,
             })
             .collect()

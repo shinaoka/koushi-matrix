@@ -2,13 +2,11 @@
 //! receipts, sized as `.thread-summary-chip`, `.reaction-pill` and
 //! `.message-receipts` are in the shipped stylesheet.
 
-use std::{sync::Arc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    component::{
-        ActiveTheme as _, h_flex, hover_card::HoverCard, scroll::ScrollableElement as _,
-        tooltip::Tooltip, v_flex,
-    },
+    base::TestTextExt as _,
+    component::{ActiveTheme as _, h_flex, hover_card::HoverCard, tooltip::Tooltip, v_flex},
     prelude::FluentBuilder as _,
     *,
 };
@@ -16,7 +14,7 @@ use koushi_gpui_bridge::protocol::{ReactionGroup, TimelineItem, TimelineItemId};
 
 use super::{
     Env, RowEvent, actions,
-    readers::{Person, hovered_reactors, open_reactors, open_readers},
+    readers::{Person, Picture, hovered_reactors, hovered_readers, open_reactors, open_readers},
 };
 use crate::{
     avatar,
@@ -40,6 +38,7 @@ fn reactors(env: &Env, group: &ReactionGroup, cx: &App) -> Vec<Person> {
         .iter()
         .map(|s| Person {
             user_id: s.user_id.clone(),
+            picture: Picture::Profile,
             name: s.display_label.clone().unwrap_or_else(|| s.user_id.clone()),
             meta: (Some(s.user_id.as_str()) == me).then(|| t("people.you").to_string()),
         })
@@ -202,19 +201,12 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
         return None;
     }
     let theme = cx.theme().clone();
-    let mut lines = vec![
-        tf(
-            "timeline.readBy",
-            &[("count", &summary.total_count.to_string())],
-        )
-        .to_string(),
-    ];
-    lines.extend(summary.readers.iter().map(|r| {
-        let name = r.display_name.clone().unwrap_or_else(|| r.user_id.clone());
-        match r.timestamp_ms {
-            Some(ms) => format!("{name} {}", crate::format::moment(ms)),
-            None => name,
-        }
+    let total = summary.total_count;
+    let shown: Rc<[Person]> = summary.readers.iter().map(Person::from_receipt).collect();
+    let mut lines = vec![tf("timeline.readBy", &[("count", &total.to_string())]).to_string()];
+    lines.extend(shown.iter().map(|person| match &person.meta {
+        Some(time) => format!("{} {time}", person.name),
+        None => person.name.clone(),
     }));
     if summary.overflow_count > 0 {
         lines.push(
@@ -226,29 +218,17 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
         );
     }
     let tip = SharedString::from(lines.join("\n"));
-    let faces: Vec<AnyElement> = summary
-        .readers
+    let faces: Vec<AnyElement> = shown
         .iter()
         .enumerate()
-        .map(|(ix, reader)| {
-            let name = reader
-                .display_name
-                .clone()
-                .unwrap_or_else(|| reader.user_id.clone());
+        .map(|(ix, person)| {
             div()
                 .flex_none()
                 .when(ix > 0, |this| this.ml(px(-5.)))
                 .rounded_full()
                 .border_2()
                 .border_color(theme.background)
-                .child(avatar::avatar(
-                    &env.store,
-                    reader.avatar.as_ref(),
-                    &name,
-                    &reader.user_id,
-                    14.,
-                    cx,
-                ))
+                .child(person.avatar(&env.store, 14., cx))
                 .into_any_element()
         })
         .collect();
@@ -263,16 +243,7 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
         .cursor_pointer()
         .on_click({
             let (env, event_id) = (env.clone(), event_id.clone());
-            let shown: Vec<Person> = summary
-                .readers
-                .iter()
-                .map(|r| Person {
-                    user_id: r.user_id.clone(),
-                    name: r.display_name.clone().unwrap_or_else(|| r.user_id.clone()),
-                    meta: r.timestamp_ms.map(crate::format::moment),
-                })
-                .collect();
-            let total = summary.total_count;
+            let shown = shown.clone();
             move |_, window, cx| {
                 // Read now, not while the row is drawn: the list is being updated then.
                 let source = env.view.read(cx).receipt_source(&event_id);
@@ -280,7 +251,7 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
                     env.store.clone(),
                     env.room_id(),
                     source,
-                    shown.clone(),
+                    shown.to_vec(),
                     total,
                     window,
                     cx,
@@ -289,6 +260,7 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
         })
         .children(faces)
         .when(summary.overflow_count > 0, |this| {
+            let badge = SharedString::from(format!("+{}", summary.overflow_count));
             this.child(
                 div()
                     .flex_none()
@@ -306,16 +278,12 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
                     .text_color(theme.foreground)
                     .text_size(px(9.))
                     .font_weight(FontWeight::BOLD)
-                    .child(format!("+{}", summary.overflow_count)),
+                    .child(badge.clone())
+                    .test_text(badge),
             )
         });
-    // The shipped popover: who read it, each with when, then how many more.
-    let readers = summary.readers.clone();
-    let (overflow, total, store) = (
-        summary.overflow_count,
-        summary.total_count,
-        env.store.clone(),
-    );
+    let (view, store, event_id) = (env.view.clone(), env.store.clone(), event_id.clone());
+    let overflow = summary.overflow_count;
     Some(
         div()
             .flex_none()
@@ -326,55 +294,14 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
                     .open_delay(Duration::from_millis(150))
                     .close_delay(Duration::from_millis(100))
                     .trigger(stack)
-                    .content(move |_, _, cx| {
-                        let muted = cx.theme().muted_foreground;
-                        v_flex()
-                            .w(px(260.))
-                            .max_h(px(280.))
-                            .overflow_y_scrollbar()
-                            .id("readers")
-                            .p_2()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(muted)
-                                    .child(tf("timeline.readBy", &[("count", &total.to_string())])),
-                            )
-                            .children(readers.iter().map(|reader| {
-                                let name = reader
-                                    .display_name
-                                    .clone()
-                                    .unwrap_or_else(|| reader.user_id.clone());
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(avatar::avatar(
-                                        &store,
-                                        reader.avatar.as_ref(),
-                                        &name,
-                                        &reader.user_id,
-                                        20.,
-                                        cx,
-                                    ))
-                                    .child(
-                                        div().flex_1().min_w_0().truncate().text_sm().child(name),
-                                    )
-                                    .children(reader.timestamp_ms.map(|ms| {
-                                        div()
-                                            .flex_none()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(crate::format::moment(ms))
-                                    }))
-                            }))
-                            .when(overflow > 0, |this| {
-                                this.child(div().text_xs().text_color(muted).child(tf(
-                                    "timeline.readReceiptOverflow",
-                                    &[("count", &overflow.to_string())],
-                                )))
-                            })
+                    .content(move |_, window, cx| {
+                        // Only a visible card with missing rows needs a reader window.
+                        let source = if overflow > 0 {
+                            view.read(cx).receipt_source(&event_id)
+                        } else {
+                            None
+                        };
+                        hovered_readers(&store, source, &shown, total, overflow, window, cx)
                     }),
             )
             .into_any_element(),
