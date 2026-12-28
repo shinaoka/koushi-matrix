@@ -86,8 +86,70 @@ fn decrypt_room_preferences_payload(
 mod tests {
     use super::super::test_support::{file_store_actor, make_key_id};
     use super::*;
-    use koushi_state::{RoomPreference, RoomPreferencesState};
+    use koushi_state::{RoomNotificationMode, RoomPreference, RoomPreferencesState};
     use tempfile::tempdir;
+
+    /// Shape of the released beta.6 / 0.42.6 `RoomPreference`: only the two
+    /// pre-#2780 fields and no `deny_unknown_fields`, so unknown fields are
+    /// ignored.
+    #[derive(Debug, serde::Deserialize)]
+    struct Beta6RoomPreferences {
+        #[serde(default)]
+        rooms: std::collections::BTreeMap<String, Beta6RoomPreference>,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct Beta6RoomPreference {
+        #[serde(default)]
+        url_previews_enabled_override: Option<bool>,
+        #[serde(default)]
+        notification_mode: Option<RoomNotificationMode>,
+    }
+
+    #[test]
+    fn beta6_reads_new_preferences_ignoring_local_indexing_and_keeping_other_fields() {
+        let indexed_room = "!indexed:test.example.com";
+        let plain_room = "!plain:test.example.com";
+        let preferences = RoomPreferencesState {
+            rooms: std::collections::BTreeMap::from([
+                (
+                    indexed_room.to_owned(),
+                    RoomPreference {
+                        local_indexing: Some(koushi_state::LocalIndexingOverride::Disable),
+                        url_previews_enabled_override: Some(false),
+                        notification_mode: Some(RoomNotificationMode::Mentions),
+                    },
+                ),
+                (
+                    plain_room.to_owned(),
+                    RoomPreference {
+                        url_previews_enabled_override: Some(true),
+                        notification_mode: Some(RoomNotificationMode::Mute),
+                        ..RoomPreference::default()
+                    },
+                ),
+            ]),
+        };
+
+        let json = serde_json::to_vec(&preferences).expect("serialize new room preferences");
+        let value: serde_json::Value = serde_json::from_slice(&json).expect("valid JSON");
+        assert_eq!(
+            value["rooms"][indexed_room]["local_indexing"],
+            serde_json::json!("disable")
+        );
+
+        let beta6: Beta6RoomPreferences =
+            serde_json::from_slice(&json).expect("beta.6 reads preferences with local_indexing");
+        let indexed = beta6.rooms.get(indexed_room).expect("indexed room kept");
+        assert_eq!(indexed.url_previews_enabled_override, Some(false));
+        assert_eq!(
+            indexed.notification_mode,
+            Some(RoomNotificationMode::Mentions)
+        );
+        let plain = beta6.rooms.get(plain_room).expect("plain room kept");
+        assert_eq!(plain.url_previews_enabled_override, Some(true));
+        assert_eq!(plain.notification_mode, Some(RoomNotificationMode::Mute));
+    }
 
     #[test]
     fn room_preferences_are_encrypted_and_reject_corruption() {
