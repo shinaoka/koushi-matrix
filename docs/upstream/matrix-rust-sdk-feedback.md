@@ -2211,3 +2211,22 @@ Upstreaming intent: propose a durable, opt-in indexing schedule for clients
 using persisted event caches, with intervals and room selection owned by
 the embedding client. The queue and commit acknowledgement are candidates
 for a store contract shared by persistent backends.
+
+## 2026-12-28: Position-bounded persisted chunk reads (#2783)
+
+Resuming a history crawl inside a persisted chunk used to load and decode the
+whole chunk and truncate afterward. The fork adds an additive store read,
+`EventCacheStore::load_chunk_events_before_position`, which returns one chunk
+with only items whose persisted position is strictly less than an exclusive
+anchor position. SQLite seeks the `(linked_chunk_id, chunk_id, position)`
+primary key before decoding event bodies; gap chunks are returned unchanged and
+a missing chunk returns `None`. MemoryStore and IndexedDB filter by their stored
+positions with the same semantics; every store implementation provides the
+method, so there is no dense-index fallback. A companion
+`chunk_has_events_after_position` check keeps tail-advancement detection correct
+for sparse stored positions without assuming the chunk item count equals its
+maximum position. Aggregate persisted body-read counters are exposed for
+diagnostics and tests without room, chunk, event or content identities.
+Upstreaming intent: propose these as generic bounded persisted-chunk helpers
+for caches that need to resume paging inside a chunk; remove the fork accessors
+when equivalent upstream APIs are available.

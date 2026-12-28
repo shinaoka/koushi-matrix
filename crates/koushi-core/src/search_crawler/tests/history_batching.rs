@@ -421,6 +421,14 @@ async fn setup_persisted_room_in(
     (server, client, session, index_dir, sdk_dir, cache_dir)
 }
 
+async fn persisted_reads(
+    session: &MatrixClientSession,
+) -> koushi_sdk::MatrixPersistedEventReadDiagnostics {
+    koushi_sdk::persisted_event_read_diagnostics(session)
+        .await
+        .unwrap()
+}
+
 async fn count_search_hits(
     session: &MatrixClientSession,
     room_id: &matrix_sdk::ruma::RoomId,
@@ -729,6 +737,10 @@ async fn commit_count_and_two_mib_byte_caps_bound_committed_entries_not_scanned(
 
     let mut per_batch_counts = Vec::new();
     let mut all_upserted = Vec::new();
+    let mut decoded_rows_per_batch = Vec::new();
+    let mut bounded_opens_per_batch = Vec::new();
+    let mut bounded_rows_per_batch = Vec::new();
+    let mut reads = persisted_reads(&session).await;
     loop {
         let HistoryCrawlPageResult::Success {
             checkpoint: next,
@@ -739,6 +751,13 @@ async fn commit_count_and_two_mib_byte_caps_bound_committed_entries_not_scanned(
         else {
             panic!("exact count-capped crawl should succeed");
         };
+        let after_reads = persisted_reads(&session).await;
+        decoded_rows_per_batch.push(after_reads.body_rows_decoded - reads.body_rows_decoded);
+        bounded_opens_per_batch
+            .push(after_reads.bounded_chunk_body_opens - reads.bounded_chunk_body_opens);
+        bounded_rows_per_batch
+            .push(after_reads.bounded_body_rows_decoded - reads.bounded_body_rows_decoded);
+        reads = after_reads;
         per_batch_counts.push(messages.len());
         all_upserted.extend(upserted_ids(&messages).into_iter().map(str::to_owned));
         if per_batch_counts.len() == 1 {
@@ -769,6 +788,21 @@ async fn commit_count_and_two_mib_byte_caps_bound_committed_entries_not_scanned(
         per_batch_counts,
         vec![30, 30, 30, 10],
         "100-event chunk with max_events=30 must commit strictly 30, 30, 30, 10"
+    );
+    assert_eq!(
+        decoded_rows_per_batch,
+        vec![100, 70, 40, 10],
+        "resuming inside a 100-event chunk must decode only positions older than the anchor"
+    );
+    assert_eq!(
+        bounded_opens_per_batch,
+        vec![0, 1, 1, 1],
+        "each mid-chunk resume uses one position-bounded chunk open"
+    );
+    assert_eq!(
+        bounded_rows_per_batch,
+        vec![0, 70, 40, 10],
+        "bounded opens decode exactly the older rows"
     );
     assert_eq!(cp.processed, 100);
     assert_eq!(cp.indexed, 100);
@@ -899,6 +933,465 @@ async fn commit_count_and_two_mib_byte_caps_bound_committed_entries_not_scanned(
             "message {needle} must be searchable after 2 MiB batched commits"
         );
     }
+}
+
+/// #2783: a sparse chunk keeps stored positions with holes; resuming inside it
+/// must use the actual persisted position rather than a dense item count, and
+/// an empty older range must continue to the previous chunk without repeating
+/// newer events.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_inside_sparse_chunk_reads_older_positions_and_handles_empty_range() {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
+
+    let server = MatrixMockServer::new().await;
+    let index_dir = tempfile::tempdir().unwrap();
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let store_kind = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        index_dir.path().to_owned(),
+        "synthetic-sparse-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder
+                .sqlite_store_with_cache_path(
+                    sdk_dir.path(),
+                    cache_dir.path(),
+                    Some("synthetic-sdk-key"),
+                )
+                .search_index_store(store_kind)
+        })
+        .build()
+        .await;
+
+    let sparse_room = room_id!("!sparse-resume:example.invalid");
+    server.sync_joined_room(&client, sparse_room).await;
+    let f = EventFactory::new()
+        .room(sparse_room)
+        .sender(user_id!("@writer:example.invalid"));
+    let event = |id: String, body: String| {
+        let id = matrix_sdk::ruma::OwnedEventId::try_from(id).unwrap();
+        TimelineEvent::from_plaintext(f.text_msg(body).event_id(&id).into_raw())
+    };
+    let older = (0..3)
+        .map(|n| {
+            event(
+                format!("$sparse-old{n:02}:example.invalid"),
+                format!("sparseold{n:02}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    // Stored positions 5..=14: five holes before the first row.
+    let newer = (5..15)
+        .map(|n| {
+            event(
+                format!("$sparse-pos{n:02}:example.invalid"),
+                format!("sparsepos{n:02}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        let old_chunk = ChunkIdentifier::new(0);
+        let new_chunk = ChunkIdentifier::new(1);
+        guard
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(sparse_room),
+                vec![
+                    Update::Clear,
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: old_chunk,
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(old_chunk, 0),
+                        items: older,
+                    },
+                    Update::NewItemsChunk {
+                        previous: Some(old_chunk),
+                        new: new_chunk,
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(new_chunk, 5),
+                        items: newer,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+    }
+    let session = indexed_session_for(&client, &server, index_dir.path());
+    let mut cp = HistoryCrawlCheckpoint::new(
+        sparse_room.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    cp.commit_limits = HistoryCommitLimits {
+        max_events: 7,
+        max_bytes: usize::MAX,
+        max_elapsed: Duration::from_secs(3600),
+        ..HistoryCommitLimits::default()
+    };
+    let before = persisted_reads(&session).await;
+    let HistoryCrawlPageResult::Success {
+        checkpoint: cp1,
+        messages: messages1,
+        completed: completed1,
+        ..
+    } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp).await
+    else {
+        panic!("first sparse-chunk page should succeed");
+    };
+    assert!(!completed1);
+    let after1 = persisted_reads(&session).await;
+    assert_eq!(
+        after1.body_rows_decoded - before.body_rows_decoded,
+        13,
+        "the first page loads both full chunks newest-first"
+    );
+    assert_eq!(upserted_ids(&messages1).len(), 7);
+    assert_eq!(
+        cp1.persisted_cursor_anchor_event_id.as_deref(),
+        Some("$sparse-pos08:example.invalid"),
+        "the stop anchor is the event at stored position 8"
+    );
+
+    let HistoryCrawlPageResult::Success {
+        checkpoint: cp2,
+        messages: messages2,
+        completed: completed2,
+        ..
+    } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp1).await
+    else {
+        panic!("sparse-chunk resume should succeed");
+    };
+    assert!(completed2);
+    let after2 = persisted_reads(&session).await;
+    assert_eq!(
+        after2.bounded_chunk_body_opens - after1.bounded_chunk_body_opens,
+        1,
+        "resume must use a bounded chunk open"
+    );
+    assert_eq!(
+        after2.bounded_body_rows_decoded - after1.bounded_body_rows_decoded,
+        3,
+        "only stored positions 5, 6 and 7 are older than anchor position 8"
+    );
+    assert_eq!(
+        after2.body_rows_decoded - after1.body_rows_decoded,
+        6,
+        "the three older sparse rows plus the older chunk"
+    );
+    assert_eq!(
+        upserted_ids(&messages2),
+        vec![
+            "$sparse-pos07:example.invalid",
+            "$sparse-pos06:example.invalid",
+            "$sparse-pos05:example.invalid",
+            "$sparse-old02:example.invalid",
+            "$sparse-old01:example.invalid",
+            "$sparse-old00:example.invalid",
+        ],
+        "resume must not repeat any event at or newer than the anchor"
+    );
+    assert_eq!(cp2.processed, 13);
+
+    // Empty older range: stop after the oldest row of the sparse chunk (stored
+    // position 5) so the next resume has no rows below position 5 in that chunk.
+    let empty_room = room_id!("!empty-range-resume:example.invalid");
+    server.sync_joined_room(&client, empty_room).await;
+    let fe = EventFactory::new()
+        .room(empty_room)
+        .sender(user_id!("@writer:example.invalid"));
+    let event_e = |id: String, body: String| {
+        let id = matrix_sdk::ruma::OwnedEventId::try_from(id).unwrap();
+        TimelineEvent::from_plaintext(fe.text_msg(body).event_id(&id).into_raw())
+    };
+    let empty_older = (0..3)
+        .map(|n| {
+            event_e(
+                format!("$empty-old{n:02}:example.invalid"),
+                format!("emptyold{n:02}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let empty_newer = (5..10)
+        .map(|n| {
+            event_e(
+                format!("$empty-pos{n:02}:example.invalid"),
+                format!("emptypos{n:02}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        let old_chunk = ChunkIdentifier::new(0);
+        let new_chunk = ChunkIdentifier::new(1);
+        guard
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(empty_room),
+                vec![
+                    Update::Clear,
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: old_chunk,
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(old_chunk, 0),
+                        items: empty_older,
+                    },
+                    Update::NewItemsChunk {
+                        previous: Some(old_chunk),
+                        new: new_chunk,
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(new_chunk, 5),
+                        items: empty_newer,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+    }
+    let mut cp = HistoryCrawlCheckpoint::new(
+        empty_room.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    cp.commit_limits = HistoryCommitLimits {
+        max_events: 5,
+        max_bytes: usize::MAX,
+        max_elapsed: Duration::from_secs(3600),
+        ..HistoryCommitLimits::default()
+    };
+    let HistoryCrawlPageResult::Success {
+        checkpoint: cp1,
+        messages: messages1,
+        completed: completed1,
+        ..
+    } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp).await
+    else {
+        panic!("first empty-range page should succeed");
+    };
+    assert!(!completed1);
+    assert_eq!(upserted_ids(&messages1).len(), 5);
+    assert_eq!(
+        cp1.persisted_cursor_anchor_event_id.as_deref(),
+        Some("$empty-pos05:example.invalid")
+    );
+    let before_empty_resume = persisted_reads(&session).await;
+    let HistoryCrawlPageResult::Success {
+        checkpoint: cp2,
+        messages: messages2,
+        completed: completed2,
+        ..
+    } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp1).await
+    else {
+        panic!("empty-range resume should succeed");
+    };
+    assert!(completed2);
+    let after_empty_resume = persisted_reads(&session).await;
+    assert_eq!(
+        after_empty_resume.bounded_chunk_body_opens - before_empty_resume.bounded_chunk_body_opens,
+        1,
+        "an empty older range still performs one bounded open"
+    );
+    assert_eq!(
+        after_empty_resume.bounded_body_rows_decoded
+            - before_empty_resume.bounded_body_rows_decoded,
+        0,
+        "no row exists below the oldest sparse position"
+    );
+    assert_eq!(
+        after_empty_resume.body_rows_decoded - before_empty_resume.body_rows_decoded,
+        3,
+        "only the older chunk's rows are decoded"
+    );
+    assert_eq!(
+        upserted_ids(&messages2),
+        vec![
+            "$empty-old02:example.invalid",
+            "$empty-old01:example.invalid",
+            "$empty-old00:example.invalid",
+        ]
+    );
+    assert_eq!(cp2.processed, 8);
+}
+
+/// #2783: a new event appended to a sparse tail chunk must still be detected
+/// as tail advancement on resume, even though the chunk's item count is not
+/// its maximum stored position.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sparse_chunk_tail_advancement_is_detected_on_resume() {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
+
+    let server = MatrixMockServer::new().await;
+    let index_dir = tempfile::tempdir().unwrap();
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let store_kind = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        index_dir.path().to_owned(),
+        "synthetic-sparse-tail-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder
+                .sqlite_store_with_cache_path(
+                    sdk_dir.path(),
+                    cache_dir.path(),
+                    Some("synthetic-sdk-key"),
+                )
+                .search_index_store(store_kind)
+        })
+        .build()
+        .await;
+    let room_id = room_id!("!sparse-tail-resume:example.invalid");
+    server.sync_joined_room(&client, room_id).await;
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let event = |n: u64| {
+        let id =
+            matrix_sdk::ruma::OwnedEventId::try_from(format!("$sparse-tail{n:02}:example.invalid"))
+                .unwrap();
+        TimelineEvent::from_plaintext(
+            f.text_msg(format!("sparse tail {n}"))
+                .event_id(&id)
+                .into_raw(),
+        )
+    };
+    let initial = (5..10).map(event).collect::<Vec<_>>();
+    {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        let chunk = ChunkIdentifier::new(0);
+        guard
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(room_id),
+                vec![
+                    Update::Clear,
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: chunk,
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(chunk, 5),
+                        items: initial,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+    }
+    let session = indexed_session_for(&client, &server, index_dir.path());
+    let mut cp = HistoryCrawlCheckpoint::new(
+        room_id.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    cp.commit_limits = HistoryCommitLimits {
+        max_events: 2,
+        max_bytes: usize::MAX,
+        max_elapsed: Duration::from_secs(3600),
+        ..HistoryCommitLimits::default()
+    };
+    let HistoryCrawlPageResult::Success {
+        checkpoint: cp1,
+        messages: messages1,
+        completed: completed1,
+        ..
+    } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp).await
+    else {
+        panic!("first sparse-tail page should succeed");
+    };
+    assert!(!completed1);
+    assert_eq!(
+        upserted_ids(&messages1),
+        vec![
+            "$sparse-tail09:example.invalid",
+            "$sparse-tail08:example.invalid"
+        ]
+    );
+    assert_eq!(
+        cp1.store_tail_event_id.as_deref(),
+        Some("$sparse-tail09:example.invalid")
+    );
+    let mut seen = upserted_ids(&messages1)
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+
+    // Append a new event to the same sparse chunk at the next stored position.
+    {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        let chunk = ChunkIdentifier::new(0);
+        guard
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(room_id),
+                vec![Update::PushItems {
+                    at: Position::new(chunk, 10),
+                    items: vec![event(10)],
+                }],
+            )
+            .await
+            .unwrap();
+    }
+
+    let mut current = cp1;
+    let mut completed = false;
+    for _ in 0..10 {
+        let HistoryCrawlPageResult::Success {
+            checkpoint,
+            messages,
+            completed: done,
+            ..
+        } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), current).await
+        else {
+            panic!("resumed sparse-tail crawl should succeed");
+        };
+        seen.extend(upserted_ids(&messages).into_iter().map(str::to_owned));
+        current = checkpoint;
+        if done {
+            completed = true;
+            break;
+        }
+    }
+    assert!(completed, "resumed sparse-tail crawl should complete");
+    assert_eq!(current.processed, 6);
+    assert_eq!(
+        seen,
+        (5..=10)
+            .map(|n| format!("$sparse-tail{n:02}:example.invalid"))
+            .collect::<BTreeSet<_>>(),
+        "the appended event and every older sparse row must be indexed once"
+    );
+    assert!(
+        !count_search_hits(&session, room_id, "sparse tail 10")
+            .await
+            .is_empty(),
+        "the appended event must be searchable after tail catch-up"
+    );
 }
 
 /// #2688: pages holding only non-indexable events (such as state events) must
@@ -2736,6 +3229,222 @@ fn p95_ms(samples: &mut [f64]) -> f64 {
     samples.sort_by(|a, b| a.total_cmp(b));
     let idx = ((samples.len() as f64 * 0.95).ceil() as usize).saturating_sub(1);
     samples[idx.min(samples.len() - 1)]
+}
+
+/// #2783 acceptance harness: one 1,600-message encrypted SQLite fixture.
+///
+/// Prints aggregate counters only (no room/chunk/event identities) for the
+/// ordinary search crawl, a resident timeline revisit, and timeline walks
+/// before/after forced history eviction. Run explicitly:
+/// `cargo test -p koushi-core --lib search_crawler::tests::history_batching::benchmark_persisted_history_resume_1600 -- --ignored --nocapture --test-threads=1`
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit #2783 1600-message acceptance harness"]
+async fn benchmark_persisted_history_resume_1600() {
+    use matrix_sdk::linked_chunk::LinkedChunkId;
+
+    const TOTAL_EVENTS: usize = 1_600;
+    let room_id = room_id!("!measure-2783:example.invalid");
+    let (_server, client, session, _index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, TOTAL_EVENTS, "history payload").await;
+
+    let (event_chunks, total_items) = {
+        let store = client.event_cache_store().lock().await.unwrap();
+        let guard = store.as_clean().unwrap();
+        let metadata = guard
+            .load_all_chunks_metadata(LinkedChunkId::Room(room_id))
+            .await
+            .unwrap();
+        let event_chunks = metadata.iter().filter(|chunk| chunk.num_items > 0).count();
+        let total_items = metadata.iter().map(|chunk| chunk.num_items).sum::<usize>();
+        (event_chunks, total_items)
+    };
+    assert_eq!(total_items, TOTAL_EVENTS);
+
+    // Ordinary search crawl over the stored fixture.
+    let mut checkpoint = HistoryCrawlCheckpoint::new(
+        room_id.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    let crawl_reads_before = persisted_reads(&session).await;
+    let crawl_cpu_before = process_cpu_seconds();
+    let crawl_wall_before = std::time::Instant::now();
+    let mut turns = 0usize;
+    let mut processed_before = 0u64;
+    let mut consumed_total = 0u64;
+    loop {
+        turns += 1;
+        assert!(turns <= 10, "crawl did not finish");
+        let reads_before_turn = persisted_reads(&session).await;
+        let HistoryCrawlPageResult::Success {
+            checkpoint: next,
+            completed,
+            ..
+        } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint)
+            .await
+        else {
+            panic!("acceptance crawl should succeed");
+        };
+        let reads_after_turn = persisted_reads(&session).await;
+        let decoded = reads_after_turn.body_rows_decoded - reads_before_turn.body_rows_decoded;
+        let consumed = next.processed - processed_before;
+        consumed_total += consumed;
+        processed_before = next.processed;
+        println!(
+            "ISSUE2783 turn={turns} decoded={decoded} consumed={consumed} opens={} bounded_opens={} bounded_rows={}",
+            reads_after_turn.chunk_body_opens - reads_before_turn.chunk_body_opens,
+            reads_after_turn.bounded_chunk_body_opens - reads_before_turn.bounded_chunk_body_opens,
+            reads_after_turn.bounded_body_rows_decoded
+                - reads_before_turn.bounded_body_rows_decoded,
+        );
+        checkpoint = next;
+        if completed {
+            break;
+        }
+    }
+    let crawl_reads_after = persisted_reads(&session).await;
+    let crawl_cpu_s = process_cpu_seconds() - crawl_cpu_before;
+    let crawl_wall_s = crawl_wall_before.elapsed().as_secs_f64();
+    let total_decoded = crawl_reads_after.body_rows_decoded - crawl_reads_before.body_rows_decoded;
+    let total_opens = crawl_reads_after.chunk_body_opens - crawl_reads_before.chunk_body_opens;
+    let bounded_opens =
+        crawl_reads_after.bounded_chunk_body_opens - crawl_reads_before.bounded_chunk_body_opens;
+    let bounded_rows =
+        crawl_reads_after.bounded_body_rows_decoded - crawl_reads_before.bounded_body_rows_decoded;
+    let body_bytes = crawl_reads_after.body_bytes_decoded - crawl_reads_before.body_bytes_decoded;
+    let sqlite_cpu_s = (crawl_reads_after.body_read_cpu_nanos
+        - crawl_reads_before.body_read_cpu_nanos) as f64
+        / 1_000_000_000.0;
+    let repeated_opens = total_opens.saturating_sub(event_chunks as u64);
+    let repeated_total = total_decoded.saturating_sub(TOTAL_EVENTS as u64);
+    // Every bounded read returns a subset of a chunk that was already fully
+    // decoded earlier, so its rows are repeated prefetched rows. Any other
+    // repeated row was already consumed before the anchor.
+    let repeated_prefetched = bounded_rows;
+    let repeated_consumed = repeated_total.saturating_sub(repeated_prefetched);
+    println!(
+        "ISSUE2783 crawl rows={total_decoded} consumed={consumed_total} opens={total_opens} unique_chunks={event_chunks} repeated_opens={repeated_opens} bounded_opens={bounded_opens} repeated_prefetched={repeated_prefetched} repeated_consumed={repeated_consumed} bytes={body_bytes} sqlite_cpu_s={sqlite_cpu_s:.6} process_cpu_s={crawl_cpu_s:.6} wall_s={crawl_wall_s:.6} turns={turns}"
+    );
+    assert_eq!(consumed_total, TOTAL_EVENTS as u64);
+    assert_eq!(
+        repeated_consumed, 0,
+        "no already-consumed row may be re-read"
+    );
+    assert!(
+        total_decoded < TOTAL_EVENTS as u64 + 128,
+        "ordinary crawl must decode fewer than the 1,728-row baseline: {total_decoded}"
+    );
+
+    async fn force_unload(client: &matrix_sdk::Client) {
+        let event_cache = client.event_cache().unwrap();
+        event_cache
+            .set_unload_unretained_room_history(true)
+            .await
+            .unwrap();
+        let _ = event_cache
+            .unload_unretained_room_histories()
+            .await
+            .unwrap();
+        for _ in 0..200 {
+            if event_cache.memory_diagnostics().await.events == 0 {
+                return;
+            }
+            let _ = event_cache
+                .unload_unretained_room_histories()
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("room history did not unload");
+    }
+
+    // Timeline control: restore the stored sequence once, keep the resident
+    // revisit read-free, then unload and restore it once more.
+    force_unload(&client).await;
+    let before_first_walk = persisted_reads(&session).await;
+    let first_wall = std::time::Instant::now();
+    let (room_cache, _handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+    let (_initial, subscriber) = room_cache.subscribe().await.unwrap();
+    let mut walk_batches = 0usize;
+    loop {
+        walk_batches += 1;
+        assert!(walk_batches <= 30, "timeline walk did not reach start");
+        if room_cache
+            .pagination()
+            .run_backwards_once(200)
+            .await
+            .unwrap()
+            .reached_start
+        {
+            break;
+        }
+    }
+    let resident_events = room_cache.events().await.unwrap().len();
+    let after_first_walk = persisted_reads(&session).await;
+    let first_walk_wall_s = first_wall.elapsed().as_secs_f64();
+    let first_walk_rows = after_first_walk.body_rows_decoded - before_first_walk.body_rows_decoded;
+    let first_walk_opens = after_first_walk.chunk_body_opens - before_first_walk.chunk_body_opens;
+    let first_walk_bounded =
+        after_first_walk.bounded_chunk_body_opens - before_first_walk.bounded_chunk_body_opens;
+    assert_eq!(resident_events, TOTAL_EVENTS);
+    assert_eq!(first_walk_rows, TOTAL_EVENTS as u64);
+    assert_eq!(first_walk_bounded, 0);
+    assert_eq!(first_walk_opens, event_chunks as u64);
+
+    let resident_before = persisted_reads(&session).await;
+    let _ = room_cache
+        .pagination()
+        .run_backwards_once(100)
+        .await
+        .unwrap();
+    let resident_after = persisted_reads(&session).await;
+    let resident_rows = resident_after.body_rows_decoded - resident_before.body_rows_decoded;
+    let resident_opens = resident_after.chunk_body_opens - resident_before.chunk_body_opens;
+    assert_eq!(
+        resident_rows, 0,
+        "resident timeline revisit must not read bodies"
+    );
+    assert_eq!(resident_opens, 0);
+
+    drop(subscriber);
+    force_unload(&client).await;
+    let before_second_walk = persisted_reads(&session).await;
+    let second_wall = std::time::Instant::now();
+    let (_initial, _subscriber) = room_cache.subscribe().await.unwrap();
+    let mut walk_batches = 0usize;
+    loop {
+        walk_batches += 1;
+        assert!(
+            walk_batches <= 30,
+            "evicted timeline walk did not reach start"
+        );
+        if room_cache
+            .pagination()
+            .run_backwards_once(200)
+            .await
+            .unwrap()
+            .reached_start
+        {
+            break;
+        }
+    }
+    let restored_events = room_cache.events().await.unwrap().len();
+    let after_second_walk = persisted_reads(&session).await;
+    let second_walk_wall_s = second_wall.elapsed().as_secs_f64();
+    let second_walk_rows =
+        after_second_walk.body_rows_decoded - before_second_walk.body_rows_decoded;
+    let second_walk_opens =
+        after_second_walk.chunk_body_opens - before_second_walk.chunk_body_opens;
+    let second_walk_bounded =
+        after_second_walk.bounded_chunk_body_opens - before_second_walk.bounded_chunk_body_opens;
+    assert_eq!(restored_events, TOTAL_EVENTS);
+    assert_eq!(second_walk_rows, TOTAL_EVENTS as u64);
+    assert_eq!(second_walk_bounded, 0);
+    assert_eq!(second_walk_opens, event_chunks as u64);
+    println!(
+        "ISSUE2783 timeline first_rows={first_walk_rows} first_opens={first_walk_opens} first_bounded={first_walk_bounded} first_wall_s={first_walk_wall_s:.4} resident_rows={resident_rows} resident_opens={resident_opens} restore_rows={second_walk_rows} restore_opens={second_walk_opens} restore_bounded={second_walk_bounded} restore_wall_s={second_walk_wall_s:.4}"
+    );
 }
 
 /// Repeatable synthetic benchmark comparing post-#2646 baseline (1 page = 100

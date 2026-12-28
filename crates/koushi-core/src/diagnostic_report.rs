@@ -117,6 +117,30 @@ pub fn record_search_retention_summaries(
                 .field(DiagnosticField::count(
                     "event_cache_history_rehydrations",
                     diagnostics.event_cache.history_rehydrations,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_chunk_body_opens",
+                    diagnostics.event_cache.chunk_body_opens,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_bounded_chunk_body_opens",
+                    diagnostics.event_cache.bounded_chunk_body_opens,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_body_rows_decoded",
+                    diagnostics.event_cache.body_rows_decoded,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_bounded_body_rows_decoded",
+                    diagnostics.event_cache.bounded_body_rows_decoded,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_body_bytes_decoded",
+                    diagnostics.event_cache.body_bytes_decoded,
+                ))
+                .field(DiagnosticField::count(
+                    "event_cache_body_read_cpu_nanos",
+                    diagnostics.event_cache.body_read_cpu_nanos,
                 )),
         );
     }

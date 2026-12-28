@@ -997,7 +997,15 @@ pub async fn persisted_room_event_page_validated(
                                     tail_advanced = true;
                                 }
                                 Some(tail_meta) => {
-                                    if tail_pos.index() + 1 < tail_meta.num_items {
+                                    let has_later_item = guard
+                                        .chunk_has_events_after_position(
+                                            linked_chunk_id,
+                                            tail_pos.chunk_identifier(),
+                                            u64::try_from(tail_pos.index()).unwrap_or(u64::MAX),
+                                        )
+                                        .await
+                                        .map_err(|_| MatrixSearchError::Internal)?;
+                                    if has_later_item {
                                         tail_advanced = true;
                                     } else {
                                         // Any non-empty chunk newer than
@@ -1046,34 +1054,28 @@ pub async fn persisted_room_event_page_validated(
             }
 
             if anchor_index > 0 {
-                // The previous batch stopped mid-chunk: load the remainder
-                // strictly older than `anchor_index` inside this chunk first.
+                // The previous batch stopped mid-chunk: load only rows with a
+                // persisted position strictly older than the validated anchor.
                 let cursor_meta = cursor_meta.expect("metadata loaded when anchor_index > 0");
-                let chunk = match cursor_meta.next {
-                    Some(next_id) => guard
-                        .load_previous_chunk(linked_chunk_id, next_id)
-                        .await
-                        .map_err(|_| MatrixSearchError::Internal)?,
-                    None => {
-                        guard
-                            .load_last_chunk(linked_chunk_id)
-                            .await
-                            .map_err(|_| MatrixSearchError::Internal)?
-                            .0
-                    }
-                };
+                let chunk = guard
+                    .load_chunk_events_before_position(
+                        linked_chunk_id,
+                        cursor.0,
+                        u64::try_from(anchor_index).unwrap_or(u64::MAX),
+                    )
+                    .await
+                    .map_err(|_| MatrixSearchError::Internal)?;
                 let Some(RawChunk {
-                    content: ChunkContent::Items(mut chunk_events),
+                    content: ChunkContent::Items(chunk_events),
                     identifier,
                     ..
                 }) = chunk
                 else {
                     return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
                 };
-                if identifier != cursor.0 || chunk_events.len() < anchor_index {
+                if identifier != cursor.0 {
                     return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
                 }
-                chunk_events.truncate(anchor_index);
                 let count = chunk_events.len();
                 events.extend(chunk_events.into_iter().rev());
                 event_cursors.extend(std::iter::repeat_n(cursor, count));
@@ -1115,6 +1117,43 @@ pub async fn persisted_room_event_page_validated(
     )
     .await?;
     Ok(MatrixPersistedEventPageOutcome::Page(page))
+}
+
+/// Content-free aggregate counters for persisted event-body reads.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MatrixPersistedEventReadDiagnostics {
+    pub chunk_body_opens: u64,
+    pub bounded_chunk_body_opens: u64,
+    pub body_rows_decoded: u64,
+    pub bounded_body_rows_decoded: u64,
+    pub body_bytes_decoded: u64,
+    pub body_read_cpu_nanos: u64,
+}
+
+/// Sample the event-cache store's aggregate persisted event-body read counters.
+pub async fn persisted_event_read_diagnostics(
+    session: &MatrixClientSession,
+) -> Result<MatrixPersistedEventReadDiagnostics, MatrixSearchError> {
+    use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+
+    let state = session
+        .client()
+        .event_cache_store()
+        .lock()
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let guard = match state {
+        EventCacheStoreLockState::Clean(guard) | EventCacheStoreLockState::Dirty(guard) => guard,
+    };
+    let counters = guard.persisted_event_read_diagnostics();
+    Ok(MatrixPersistedEventReadDiagnostics {
+        chunk_body_opens: counters.chunk_body_opens,
+        bounded_chunk_body_opens: counters.bounded_chunk_body_opens,
+        body_rows_decoded: counters.body_rows_decoded,
+        bounded_body_rows_decoded: counters.bounded_body_rows_decoded,
+        body_bytes_decoded: counters.body_bytes_decoded,
+        body_read_cpu_nanos: counters.body_read_cpu_nanos,
+    })
 }
 
 /// Validate a durable [`MatrixPersistedEventCursor`] before resuming a
