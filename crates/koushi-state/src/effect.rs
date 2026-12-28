@@ -178,6 +178,10 @@ pub enum AppEffect {
         /// actor re-queues a catch-up crawl for a completed room whose latest
         /// event changed since its crawl completed (#996).
         latest_event_ids: std::collections::BTreeMap<String, String>,
+        /// #2780: joined rooms whose effective local indexing policy is
+        /// disabled. Carried with the ordered crawler notification so the
+        /// SDK live worker, crawler, and manual jobs all see one policy.
+        disabled_room_ids: std::collections::BTreeSet<String>,
         settings: SearchCrawlerSettings,
     },
     /// Tell the `SearchActor` to drop all rooms from its `completed_rooms`

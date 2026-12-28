@@ -91,6 +91,30 @@ async fn index_room_events_fast(
         .room(room.room_id())
         .await
         .map_err(|_| MatrixSearchError::Internal)?;
+    // #2780: a disabled room accepts no new searchable content. Corrections
+    // (redactions; edits reduced to removals) still settle under the writer
+    // lock so obsolete results do not survive.
+    let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
+    if !session.search_indexing_allows_room(room_id.as_str()) {
+        let client = session.client();
+        let mut guard = client.search_index().lock().await;
+        if !session.search_indexing_allows_room(room_id.as_str()) {
+            let result = guard
+                .bulk_handle_timeline_event_with_policy(
+                    events.into_iter(),
+                    &room_cache,
+                    &room_id,
+                    &redaction_rules,
+                    false,
+                )
+                .await;
+            drop(guard);
+            session.record_rejected_crawl_page();
+            result.map_err(|error| matrix_search_error_from_index(&error))?;
+            return Ok(());
+        }
+        drop(guard);
+    }
     let mut events = events;
     // The durable live queue owns these roots until their due batch. A history
     // scan may certify its cursor because the pending IDs survive independently.
@@ -126,7 +150,6 @@ async fn index_room_events_fast(
     if events.is_empty() {
         return Ok(());
     }
-    let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
     let client = session.client();
     let roots_refresh = roots_to_refresh(&room, &room_cache, &redaction_rules, &events).await?;
     // After the redactions, so each root is rewritten in the same commit.
@@ -309,6 +332,21 @@ async fn index_room_events_fast(
     let meta_before_commit = record
         .as_deref()
         .and_then(|path| read_record(path).ok().flatten());
+    if !session.search_indexing_allows_room(room_id.as_str()) {
+        let result = guard
+            .bulk_handle_timeline_event_with_policy(
+                events.into_iter(),
+                &room_cache,
+                &room_id,
+                &redaction_rules,
+                false,
+            )
+            .await;
+        drop(guard);
+        session.record_rejected_crawl_page();
+        result.map_err(|error| matrix_search_error_from_index(&error))?;
+        return Ok(());
+    }
     let written_count = events.len() as u64;
     guard
         .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
@@ -476,6 +514,20 @@ async fn index_events_with(
         }
     };
     if events.is_empty() {
+        return Ok(());
+    }
+    let allow_new_content = session.search_indexing_allows_room(room_id.as_str());
+    if !allow_new_content {
+        guard
+            .bulk_handle_timeline_event_with_policy(
+                events.into_iter(),
+                &room_cache,
+                &room_id,
+                &redaction_rules,
+                false,
+            )
+            .await
+            .map_err(|error| matrix_search_error_from_index(&error))?;
         return Ok(());
     }
     let written_count = events.len() as u64;

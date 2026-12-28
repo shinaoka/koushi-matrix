@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use crate::composer_shortcuts::ComposerFormattingOptions;
 
 use super::gif_picker::GifPickerSettings;
+use super::indexing_policy::LocalIndexingOverride;
 use super::notification_delivery::{
     NotificationDeliverySettings, deserialize_notification_delivery,
 };
@@ -117,6 +118,11 @@ pub struct RoomPreferencesState {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoomPreference {
+    /// #2780: local message-indexing choice for this room, DM, or Space.
+    /// `None` inherits (a room from its joined Space ancestors; a Space has
+    /// no override).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_indexing: Option<LocalIndexingOverride>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url_previews_enabled_override: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,7 +131,9 @@ pub struct RoomPreference {
 
 impl RoomPreference {
     pub fn is_empty(&self) -> bool {
-        self.url_previews_enabled_override.is_none() && self.notification_mode.is_none()
+        self.url_previews_enabled_override.is_none()
+            && self.notification_mode.is_none()
+            && self.local_indexing.is_none()
     }
 }
 

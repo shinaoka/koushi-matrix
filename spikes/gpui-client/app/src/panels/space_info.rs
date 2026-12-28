@@ -23,10 +23,11 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, RequestId, RoomCommand},
     state::{
-        AppState, NavigationPreferenceUpdate, OperationFailureKind, RoomJoinRule,
-        RoomManagementOperationKind, RoomManagementOperationState, RoomSettingChange,
-        SpaceChildMembership, SpaceChildSuggestedEditState, SpaceChildSummary,
-        SpaceLocalPresentation, SpaceSummary, compose_sidebar_for_state,
+        AppState, LocalIndexingOverride, LocalIndexingSource, NavigationPreferenceUpdate,
+        OperationFailureKind, RoomJoinRule, RoomManagementOperationKind,
+        RoomManagementOperationState, RoomSettingChange, SpaceChildMembership,
+        SpaceChildSuggestedEditState, SpaceChildSummary, SpaceLocalPresentation, SpaceSummary,
+        compose_sidebar_for_state, effective_space_indexing_policy, indexing_override_for,
         room_activity_unread_count,
     },
 };
@@ -631,6 +632,64 @@ impl SpaceInfoPanel {
         });
         self.confirming = None;
         cx.notify();
+    }
+
+    /// #2780: set or clear this Space's local indexing override.
+    fn set_indexing_disabled(&self, disabled: bool, cx: &mut Context<Self>) {
+        let space_id = self.space_id.clone();
+        self.send(cx, |request_id| {
+            CoreCommand::App(AppCommand::SetRoomIndexingOverride {
+                request_id,
+                room_id: space_id,
+                preference: disabled.then_some(LocalIndexingOverride::Disable),
+            })
+        });
+        cx.notify();
+    }
+
+    fn indexing_section(
+        &self,
+        space: &SpaceSummary,
+        state: &AppState,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let own = indexing_override_for(state, &space.space_id);
+        let effective = effective_space_indexing_policy(state, &space.space_id);
+        let disabled = own == Some(LocalIndexingOverride::Disable);
+        let source = match &effective.source {
+            LocalIndexingSource::Space { space_id } if *space_id != space.space_id => {
+                let name = state
+                    .spaces
+                    .iter()
+                    .find(|candidate| candidate.space_id == *space_id)
+                    .map(|candidate| candidate.display_name.clone())
+                    .unwrap_or_else(|| space_id.clone());
+                Some(tf("indexing.spaceInheritedFromSpace", &[("space", &name)]))
+            }
+            _ if disabled => Some(t("indexing.spaceDisabledHint")),
+            _ => Some(t("indexing.spaceDefaultHint")),
+        };
+        let effective_text = t(if effective.enabled {
+            "indexing.effectiveEnabled"
+        } else {
+            "indexing.effectiveDisabled"
+        });
+        let this = cx.weak_entity();
+        ui::section(t("indexing.spaceSection"), cx)
+            .child(ui::fact(t("indexing.effectiveState"), effective_text, cx))
+            .child(crate::settings::ui::switch_card(
+                "space-indexing-disabled",
+                Some("icons/search.svg"),
+                t("indexing.spaceDisable"),
+                None,
+                disabled,
+                false,
+                move |checked, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.set_indexing_disabled(checked, cx));
+                },
+                cx,
+            ))
+            .when_some(source, |this, text| this.child(ui::muted(text, cx)))
     }
 
     /// Suggests (or stops suggesting) a child room to the members.
@@ -1313,6 +1372,7 @@ impl Render for SpaceInfoPanel {
         let names = self.names(&space, &state, cx);
         let description = self.description_card(&state, cx);
         let access = self.access_section(&space, &state, cx);
+        let indexing = self.indexing_section(&space, &state, cx);
         let rooms = self.rooms(&space, &state, cx);
         let preferences = ui::section(t("space.spacePreferences"), cx)
             .child(ui::fact(
@@ -1423,6 +1483,7 @@ impl Render for SpaceInfoPanel {
                 .child(names)
                 .child(description)
                 .child(access)
+                .child(indexing)
                 .child(rooms)
                 .child(preferences)
                 .child(export)

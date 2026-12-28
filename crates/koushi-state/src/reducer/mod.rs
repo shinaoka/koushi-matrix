@@ -846,6 +846,11 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
             room_id,
             enabled,
         } => settings::handle_room_url_preview_override_set(state, request_id, room_id, enabled),
+        AppAction::RoomIndexingOverrideSet {
+            request_id,
+            room_id,
+            preference,
+        } => settings::handle_room_indexing_override_set(state, request_id, room_id, preference),
         AppAction::RoomNotificationPolicySynced { generation } => {
             settings::handle_room_notification_policy_synced(state, generation)
         }

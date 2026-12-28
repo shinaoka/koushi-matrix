@@ -5106,6 +5106,43 @@ impl AppActor {
                             })
                             .await
                         }
+                        AppCommand::SetRoomIndexingOverride {
+                            request_id,
+                            room_id,
+                            preference,
+                        } => {
+                            Box::pin(async move {
+                                let effects = Box::pin(self.reduce_app_action(
+                                    AppAction::RoomIndexingOverrideSet {
+                                        request_id: request_id.sequence,
+                                        room_id,
+                                        preference,
+                                    },
+                                ))
+                                .await;
+                                if effects.is_empty() {
+                                    return false;
+                                }
+                                // #2780: fence the SDK live worker and the
+                                // crawler before this preference is published.
+                                let disabled_room_ids =
+                                    koushi_state::disabled_indexing_rooms(&self.state);
+                                let (response_tx, response_rx) = tokio::sync::oneshot::channel();
+                                let _ = self
+                                    .account_actor
+                                    .send(
+                                        crate::account::AccountMessage::SyncSearchIndexingPolicy {
+                                            disabled_room_ids,
+                                            response: Some(response_tx),
+                                        },
+                                    )
+                                    .await;
+                                let _ = response_rx.await;
+                                Box::pin(self.handle_app_effects(request_id, effects)).await;
+                                true
+                            })
+                            .await
+                        }
                         AppCommand::OpenActivity { request_id } => {
                             Box::pin(async move {
                                 let previous_tab = match self.state.activity {
@@ -6419,12 +6456,14 @@ impl AppActor {
                 AppEffect::NotifySearchCrawlerRoomsAvailable {
                     room_ids,
                     latest_event_ids,
+                    disabled_room_ids,
                     settings,
                 } => {
                     self.dispatch_crawler(deferred_dispatch::CrawlerDispatch::Notify(
                         deferred_dispatch::CrawlerRooms {
                             room_ids,
                             latest_event_ids,
+                            disabled_room_ids,
                             settings,
                         },
                     ));
@@ -6894,6 +6933,7 @@ impl AppActor {
             } else if let AppEffect::NotifySearchCrawlerRoomsAvailable {
                 room_ids,
                 latest_event_ids,
+                disabled_room_ids,
                 settings,
             } = effect
             {
@@ -6905,6 +6945,7 @@ impl AppActor {
                     deferred_dispatch::CrawlerRooms {
                         room_ids: room_ids.clone(),
                         latest_event_ids: latest_event_ids.clone(),
+                        disabled_room_ids: disabled_room_ids.clone(),
                         settings: settings.clone(),
                     },
                 ));

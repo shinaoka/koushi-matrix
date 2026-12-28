@@ -59,6 +59,7 @@ async fn authoritative_query_rebases_policy_buffered_by_mailbox_pressure() {
             .send(AccountMessage::NotifySearchCrawlerRoomsAvailable {
                 room_ids: vec!["!policy:example.invalid".into()],
                 latest_event_ids: Default::default(),
+                disabled_room_ids: Default::default(),
                 settings: permissive,
             })
             .await
@@ -395,6 +396,7 @@ async fn export_time_retention_sample_is_answered_or_settles_unavailable() {
             ..SearchRetentionCounters::default()
         },
         event_cache: EventCacheRetentionCounters::default(),
+        indexing_policy: Default::default(),
     };
     let (response_tx, response_rx) = oneshot::channel();
     assert!(

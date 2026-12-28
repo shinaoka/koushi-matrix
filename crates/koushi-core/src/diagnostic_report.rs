@@ -141,6 +141,22 @@ pub fn record_search_retention_summaries(
                 .field(DiagnosticField::count(
                     "event_cache_body_read_cpu_nanos",
                     diagnostics.event_cache.body_read_cpu_nanos,
+                ))
+                .field(DiagnosticField::count(
+                    "search_indexing_excluded_rooms",
+                    diagnostics.indexing_policy.excluded_rooms,
+                ))
+                .field(DiagnosticField::count(
+                    "search_indexing_rejected_crawl_pages",
+                    diagnostics.indexing_policy.rejected_crawl_pages,
+                ))
+                .field(DiagnosticField::count(
+                    "search_indexing_skipped_live_batches",
+                    diagnostics.indexing_policy.skipped_live_batches,
+                ))
+                .field(DiagnosticField::count(
+                    "search_indexing_skipped_live_events",
+                    diagnostics.indexing_policy.skipped_live_events,
                 )),
         );
     }

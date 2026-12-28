@@ -7655,6 +7655,68 @@ room timeline. It should avoid implying that search results are a complete
 chronological timeline unless the backend explicitly provides enough surrounding
 context and replacement/redaction state to render that context safely.
 
+## Local Message Indexing Policy (#2780)
+
+Local message indexing can be disabled per account for a room/DM or for a
+Space. Preferences live in `AppState.room_preferences.rooms[id].local_indexing`
+(`LocalIndexingOverride::Allow | Disable`, `None` inherits); the file is the
+existing per-account encrypted room-preferences store, so account switching
+and restart restore the same values. Existing installations have no field and
+inherit the enabled default.
+
+Rust resolves the effective policy from the joined Space graph
+(`AppState.spaces[].child_room_ids` / `parent_side_child_room_ids` and
+`RoomSummary.parent_space_ids`). Resolution is authoritative in
+`koushi_state::effective_room_indexing_policy`:
+
+- an explicit room/DM `Allow` or `Disable` wins over every Space rule;
+- otherwise any joined ancestor Space with `Disable` stops the room, even when
+  the room is also reachable through another Space (nested Spaces included);
+- traversal is cycle-safe and deduplicates overlapping paths; a Space clears
+  its override by removing the field (`None`);
+- a Space only accepts `Disable` or no override; `Allow` on a Space is refused;
+- `disabled_indexing_rooms(state)` is the authoritative disabled-room set
+  carried with the ordered crawler notification, and the same set is applied
+  to the SDK live worker. When the room list or Space graph changes, the
+  reducer recomputes the set and emits a fresh notification.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Inherited
+    Inherited --> ExplicitAllow : room Allow
+    Inherited --> ExplicitDisable : room Disable
+    ExplicitAllow --> Inherited : clear
+    ExplicitDisable --> Inherited : clear
+    Inherited --> SpaceDisabled : joined disabled ancestor Space
+    SpaceDisabled --> Inherited : Space override cleared / membership changed
+```
+
+### Fence and catch-up
+
+- Restoring preferences happens before the account's search actor and sync
+  indexing start. When any indexing override exists, the SDK live worker is
+  conservatively held until the first authoritative room-list notification
+  resolves the joined Space graph.
+- The settings command updates the reducer, then synchronously applies the new
+  disabled set to the SDK policy and fences in-flight index commits on the
+  search-index writer lock before the state preference is published.
+  `SearchActor::apply_indexing_policy` removes disabled rooms from the crawl
+  queue and body-free queues, aborts and awaits an active page for a newly
+  disabled room, and settles the room row with `HistoryCrawlStopped`. Manual
+  `StartHistoryCrawl` for a disabled room is rejected and settles the same
+  way.
+- Every index writer re-checks the policy under the writer lock. While a room
+  is disabled, new roots are dropped, edits are reduced to removals of their
+  target (so obsolete content is removed without adding the replacement), and
+  redactions still commit. The durable deferred-live queue acknowledges and
+  drops disabled rooms' pending roots so pending state stays bounded.
+- Completed markers and the durable crawl checkpoint are retained. A room that
+  becomes enabled again resumes from its last trustworthy durable checkpoint or
+  queues a bounded catch-up from its recorded boundary; writes are idempotent.
+- Aggregate content-free counters (`excluded_rooms`, `rejected_crawl_pages`,
+  `skipped_live_batches`, `skipped_live_events`) are exposed through the
+  retention diagnostics boundary and `core.search_retention` summary fields.
+
 ## Search History Crawler
 
 The crawler maintains a per-room state machine inside
@@ -7730,7 +7792,10 @@ stateDiagram-v2
   the account's content policy, whatever `speed` is and even when the room list is
   empty: the notification is also how the actor learns the content policy (which
   governs queries while crawling is paused) and how commitments for rooms that are
-  gone are pruned. Paused settings only mean the actor starts no crawls. The `SearchActor` owns an Element-style
+  gone are pruned. Rooms whose effective local indexing policy is disabled are
+  excluded from auto and manual crawls and their queued/active pages are
+  stopped; re-enabling catches up from the durable checkpoint. Paused settings
+  only mean the actor starts no crawls. The `SearchActor` owns an Element-style
   checkpoint queue: it skips rooms already queued, actively paging, or
   completed (unless a catch-up is due, above), fetches one bounded `/messages` page at a time, and pushes an
   unfinished checkpoint to the back of the queue. This round-robin shape avoids

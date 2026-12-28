@@ -541,6 +541,7 @@ fn room_list_update_replaces_state_and_emits_room_list_event() {
                     "global-room".to_owned(),
                 ],
                 latest_event_ids: Default::default(),
+                disabled_room_ids: Default::default(),
                 settings: search_crawler_settings_standard(),
             },
             AppEffect::SubscribeTimeline {
@@ -699,6 +700,7 @@ fn room_list_update_selects_first_room_when_no_room_is_active() {
                     "global-room".to_owned(),
                 ],
                 latest_event_ids: Default::default(),
+                disabled_room_ids: Default::default(),
                 settings: search_crawler_settings_standard(),
             },
             AppEffect::SubscribeTimeline {
@@ -793,6 +795,7 @@ fn room_list_update_clears_missing_active_space_and_room() {
             AppEffect::NotifySearchCrawlerRoomsAvailable {
                 room_ids: vec!["global-room".to_owned()],
                 latest_event_ids: Default::default(),
+                disabled_room_ids: Default::default(),
                 settings: search_crawler_settings_standard(),
             },
             AppEffect::EmitUiEvent(UiEvent::TimelineChanged {
@@ -986,6 +989,7 @@ fn room_list_update_moves_active_room_when_it_leaves_selected_space() {
             AppEffect::NotifySearchCrawlerRoomsAvailable {
                 room_ids: vec!["room-a".to_owned(), "room-b".to_owned()],
                 latest_event_ids: Default::default(),
+                disabled_room_ids: Default::default(),
                 settings: search_crawler_settings_standard(),
             },
             AppEffect::SubscribeTimeline {
@@ -1119,6 +1123,7 @@ fn room_list_update_moves_active_room_when_it_disappears_from_selected_space() {
             AppEffect::NotifySearchCrawlerRoomsAvailable {
                 room_ids: vec!["room-b".to_owned()],
                 latest_event_ids: Default::default(),
+                disabled_room_ids: Default::default(),
                 settings: search_crawler_settings_standard(),
             },
             AppEffect::EmitUiEvent(UiEvent::TimelineChanged {
@@ -1199,6 +1204,7 @@ fn room_list_update_keeps_active_dm_global_with_selected_space() {
                     "global-room".to_owned(),
                 ],
                 latest_event_ids: Default::default(),
+                disabled_room_ids: Default::default(),
                 settings: search_crawler_settings_standard(),
             },
         ]

@@ -184,3 +184,76 @@ async fn room_notification_mode_persists_when_runtime_restarts() {
         Some(RoomNotificationMode::Mute)
     );
 }
+
+#[tokio::test]
+async fn room_indexing_override_persists_and_resolves_after_restart() {
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let credential_dir = tempfile::tempdir().expect("credential dir");
+    {
+        let runtime = CoreRuntime::start_with_data_dir_and_file_credentials(
+            data_dir.path().to_path_buf(),
+            credential_dir.path().to_path_buf(),
+        );
+        let mut connection = runtime.attach();
+        runtime
+            .inject_actions(restore_ready_actions![AppAction::RoomListUpdated {
+                spaces: vec![],
+                rooms: vec![room_summary("!quiet:example.test")],
+            },])
+            .await;
+        wait_for_state(&mut connection, |state| {
+            matches!(state.session, SessionState::Ready(_))
+                && state
+                    .rooms
+                    .iter()
+                    .any(|room| room.room_id == "!quiet:example.test")
+        })
+        .await;
+
+        let request_id = connection.next_request_id();
+        connection
+            .command(CoreCommand::App(AppCommand::SetRoomIndexingOverride {
+                request_id,
+                room_id: "!quiet:example.test".to_owned(),
+                preference: Some(koushi_state::LocalIndexingOverride::Disable),
+            }))
+            .await
+            .expect("submit room indexing override");
+
+        wait_for_state(&mut connection, |state| {
+            koushi_state::disabled_indexing_rooms(state).contains("!quiet:example.test")
+        })
+        .await;
+        drop(connection);
+        runtime.shutdown_checked().await.expect("ordered shutdown");
+    }
+
+    let restarted = CoreRuntime::start_with_data_dir_and_file_credentials(
+        data_dir.path().to_path_buf(),
+        credential_dir.path().to_path_buf(),
+    );
+    let mut connection = restarted.attach();
+    restarted
+        .inject_actions(restore_ready_actions![AppAction::RoomListUpdated {
+            spaces: vec![],
+            rooms: vec![room_summary("!quiet:example.test")],
+        },])
+        .await;
+    let snapshot = wait_for_state_within(
+        &mut connection,
+        StateWaitWatchdog::restart_convergence(),
+        |state| koushi_state::disabled_indexing_rooms(state).contains("!quiet:example.test"),
+    )
+    .await;
+    assert_eq!(
+        snapshot
+            .room_preferences
+            .rooms
+            .get("!quiet:example.test")
+            .and_then(|preference| preference.local_indexing),
+        Some(koushi_state::LocalIndexingOverride::Disable)
+    );
+    assert!(
+        !koushi_state::effective_room_indexing_policy(&snapshot, "!quiet:example.test").enabled
+    );
+}

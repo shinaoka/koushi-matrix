@@ -427,3 +427,118 @@ async fn benchmark_live_search_batching() {
     io::stdout().flush().unwrap();
     io::stdin().read_line(&mut String::new()).unwrap();
 }
+
+/// #2780: a disabled room keeps existing results, still applies redactions,
+/// drops new live content, and leaves no unbounded deferred tail.
+#[tokio::test]
+async fn disabled_room_drops_new_live_content_but_applies_redactions() {
+    let root = tempfile::tempdir().unwrap();
+    let config = store(root.path());
+    let policy = LiveSearchBatching {
+        normal: Duration::from_millis(100),
+        low_priority: Duration::from_millis(100),
+    };
+    let server = MatrixMockServer::new().await;
+    let room_id = room_id!("!disabled-live:example.invalid");
+    let factory = timeline_factory(room_id);
+    let relay = client(&server, &config, Some(policy)).await;
+    let room = server
+        .sync_room(
+            &relay,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(factory.text_msg("keptneedle").event_id(event_id!("$kept"))),
+        )
+        .await;
+    wait_for_hits(&room, "keptneedle", 1).await;
+
+    let session = crate::MatrixClientSession::from_client_for_testing(
+        relay.clone(),
+        koushi_state::SessionInfo {
+            homeserver: server.server().uri(),
+            user_id: relay.user_id().unwrap().to_string(),
+            device_id: relay.device_id().unwrap().to_string(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    let disabled: std::collections::BTreeSet<String> = [room_id.to_string()].into_iter().collect();
+    session.apply_search_indexing_policy(&disabled, false);
+
+    server
+        .sync_room(
+            &relay,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .text_msg("blockedneedle")
+                    .event_id(event_id!("$blocked")),
+            ),
+        )
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pending_rooms(&relay).await != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("disabled room's deferred queue is acknowledged/dropped");
+    assert_eq!(
+        room.search("blockedneedle", 1, None)
+            .await
+            .unwrap()
+            .total_count,
+        0
+    );
+    assert_eq!(
+        room.search("keptneedle", 1, None)
+            .await
+            .unwrap()
+            .total_count,
+        1
+    );
+
+    // Replaying an unchanged root while disabled must not delete the retained
+    // document.
+    let (room_cache, _drop_handles) = relay.event_cache().unwrap().room(room_id).await.unwrap();
+    let replay = factory
+        .text_msg("keptneedle")
+        .event_id(event_id!("$kept"))
+        .into_event();
+    relay
+        .search_index()
+        .lock()
+        .await
+        .bulk_handle_timeline_event_with_policy(
+            std::iter::once(replay),
+            &room_cache,
+            room_id,
+            &room.clone_info().room_version_rules_or_default().redaction,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        room.search("keptneedle", 1, None)
+            .await
+            .unwrap()
+            .total_count,
+        1,
+        "an unchanged replay must retain the committed result while disabled"
+    );
+
+    server
+        .sync_room(
+            &relay,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .redaction(event_id!("$kept"))
+                    .event_id(event_id!("$redact")),
+            ),
+        )
+        .await;
+    wait_for_hits(&room, "keptneedle", 0).await;
+    assert!(
+        session
+            .search_indexing_policy_diagnostics()
+            .skipped_live_batches
+            >= 1
+    );
+}

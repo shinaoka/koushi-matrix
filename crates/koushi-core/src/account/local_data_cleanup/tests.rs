@@ -545,6 +545,7 @@ async fn reset_local_data_clears_current_account_persistence_and_signs_out_local
         account_hydration_generation: 0,
         composer_draft_leases: Arc::new(ComposerDraftLeaseRegistry::new()),
         next_incoming_verification_sequence: INCOMING_VERIFICATION_FLOW_ID_BASE,
+        search_indexing_hold_all: false,
         pending_crawler_notification: None,
         avatar_cache: HashMap::new(),
         timeline_shown_events_for_testing: None,

@@ -434,6 +434,13 @@ pub enum AppAction {
         room_id: String,
         enabled: bool,
     },
+    /// #2780: set or clear the local message-indexing override for a room,
+    /// DM, or Space (`None` clears/inherits).
+    RoomIndexingOverrideSet {
+        request_id: u64,
+        room_id: String,
+        preference: Option<crate::state::LocalIndexingOverride>,
+    },
     /// Cached server push rules for rooms in a generation-fenced projection.
     RoomNotificationModesObserved {
         generation: u64,
@@ -2297,6 +2304,16 @@ impl fmt::Debug for AppAction {
                 .field("request_id", request_id)
                 .field("room_id", &"RoomId(..)")
                 .field("enabled", enabled)
+                .finish(),
+            Self::RoomIndexingOverrideSet {
+                request_id,
+                preference,
+                ..
+            } => formatter
+                .debug_struct("RoomIndexingOverrideSet")
+                .field("request_id", request_id)
+                .field("room_id", &"RoomId(..)")
+                .field("preference", preference)
                 .finish(),
             Self::RoomTopicObserved { .. } => formatter
                 .debug_struct("RoomTopicObserved")

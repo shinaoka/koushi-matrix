@@ -71,6 +71,7 @@ pub(super) struct DeferredSpaceChildrenReload {
 pub(super) struct CrawlerRooms {
     pub(super) room_ids: Vec<String>,
     pub(super) latest_event_ids: std::collections::BTreeMap<String, String>,
+    pub(super) disabled_room_ids: std::collections::BTreeSet<String>,
     pub(super) settings: koushi_state::SearchCrawlerSettings,
 }
 
@@ -140,6 +141,7 @@ fn crawler_message_of_rooms(rooms: CrawlerRooms) -> AccountMessage {
     AccountMessage::NotifySearchCrawlerRoomsAvailable {
         room_ids: rooms.room_ids,
         latest_event_ids: rooms.latest_event_ids,
+        disabled_room_ids: rooms.disabled_room_ids,
         settings: rooms.settings,
     }
 }
@@ -151,10 +153,12 @@ fn crawler_dispatch_of_message(message: AccountMessage) -> CrawlerDispatch {
         AccountMessage::NotifySearchCrawlerRoomsAvailable {
             room_ids,
             latest_event_ids,
+            disabled_room_ids,
             settings,
         } => CrawlerDispatch::Notify(CrawlerRooms {
             room_ids,
             latest_event_ids,
+            disabled_room_ids,
             settings,
         }),
         _ => unreachable!("try_send returns the crawler-lane message it was given"),
@@ -249,6 +253,7 @@ impl DeferredAccountDispatch {
         lane.push(CrawlerDispatch::Notify(CrawlerRooms {
             room_ids: Vec::new(),
             latest_event_ids: Default::default(),
+            disabled_room_ids: Default::default(),
             settings,
         }));
         self.crawler = Some(lane);

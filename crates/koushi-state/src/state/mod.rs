@@ -23,9 +23,14 @@ mod gif_picker;
 mod history_export;
 mod history_keys;
 mod image_packs;
+mod indexing_policy;
 pub use history_keys::{
     HistoryKeyRecoveryFailure, HistoryKeyRecoveryState, HistoryKeyRecoveryStatus,
     history_key_request_targets_all,
+};
+pub use indexing_policy::{
+    EffectiveIndexingPolicy, LocalIndexingOverride, LocalIndexingSource, disabled_indexing_rooms,
+    effective_room_indexing_policy, effective_space_indexing_policy, indexing_override_for,
 };
 mod invite_workflow;
 mod live_signals;

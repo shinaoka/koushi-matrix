@@ -737,16 +737,21 @@ async fn verified_offline_warm_restore_reaches_ready_without_network_catch_up() 
     )
     .await
     .expect("offline verified restore must reach Ready without network catch-up");
-    let (account_epoch, blocked_request_id) = match action_rx.recv().await.as_deref() {
-        Some(
-            [
-                AppAction::SlidingSyncCapabilityRevalidationStarted {
-                    account_epoch,
-                    request_id,
-                },
-            ],
-        ) => (*account_epoch, *request_id),
-        other => panic!("expected revalidation start, got {other:?}"),
+    let (account_epoch, blocked_request_id) = loop {
+        match action_rx.recv().await.as_deref() {
+            // #2780: spawn_sync_actor publishes the restored indexing
+            // preferences before the sliding-sync revalidation starts.
+            Some([AppAction::RoomPreferencesLoaded { .. }]) => continue,
+            Some(
+                [
+                    AppAction::SlidingSyncCapabilityRevalidationStarted {
+                        account_epoch,
+                        request_id,
+                    },
+                ],
+            ) => break (*account_epoch, *request_id),
+            other => panic!("expected revalidation start, got {other:?}"),
+        }
     };
     let revalidation_result = loop {
         let actions = action_rx.recv().await.expect("revalidation action");

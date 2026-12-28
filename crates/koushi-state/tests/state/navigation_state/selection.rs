@@ -255,6 +255,7 @@ fn room_list_update_keeps_empty_selected_space_empty() {
                     "global-room".to_owned(),
                 ],
                 latest_event_ids: Default::default(),
+                disabled_room_ids: Default::default(),
                 settings: search_crawler_settings_standard(),
             },
         ]

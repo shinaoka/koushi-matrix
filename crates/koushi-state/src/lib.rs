@@ -106,12 +106,12 @@ pub use state::{
     DirectoryPreviewJoinability, DirectoryPreviewMembership, DirectoryPreviewState, DirectoryQuery,
     DirectoryQueryState, DirectoryRoomPreview, DirectoryRoomSummary, DirectoryState,
     DisplayDensity, DisplaySettings, E2eeKeyManagementState, E2eeRecoveryState, E2eeTrustState,
-    EmojiPreference, EventNavigationFailureKind, EventNavigationSource, EventNavigationState,
-    FilesViewScope, FilesViewState, FocusedContextState, FontPreference, GifContentRating,
-    GifPickerFailureKind, GifPickerKeyMutation, GifPickerSearchState, GifPickerSettings,
-    GifPickerState, GifProviderKind, GifQueryKind, GifRemoteMediaState, GifSearchResult,
-    HistoryKeyRecoveryFailure, HistoryKeyRecoveryState, HistoryKeyRecoveryStatus, HomeSelection,
-    INVITE_ALREADY_IN_SPACE_MESSAGE, IdentityResetAuthType, IdentityResetState,
+    EffectiveIndexingPolicy, EmojiPreference, EventNavigationFailureKind, EventNavigationSource,
+    EventNavigationState, FilesViewScope, FilesViewState, FocusedContextState, FontPreference,
+    GifContentRating, GifPickerFailureKind, GifPickerKeyMutation, GifPickerSearchState,
+    GifPickerSettings, GifPickerState, GifProviderKind, GifQueryKind, GifRemoteMediaState,
+    GifSearchResult, HistoryKeyRecoveryFailure, HistoryKeyRecoveryState, HistoryKeyRecoveryStatus,
+    HomeSelection, INVITE_ALREADY_IN_SPACE_MESSAGE, IdentityResetAuthType, IdentityResetState,
     IgnoredUserUpdateState, ImageUploadCompressionMode, ImageUploadCompressionPolicy,
     InviteDestination, InviteDestinationKind, InviteDestinationResult, InviteDestinationResultKind,
     InviteHistoryPolicy, InviteHistoryReadiness, InviteOperationState, InvitePreview,
@@ -121,9 +121,9 @@ pub use state::{
     KeyBackupStatus, KeyUploadHealth, KeyboardSettings, LinkPreviewSettingsState,
     LiveEventReceiptSummary, LiveEventReceiptSummaryUpdate, LiveEventReceipts, LiveReadReceipt,
     LiveRoomSignalUpdate, LiveSignalsState, LiveTypingUser, LocalEncryptionHealth,
-    LocalEncryptionState, LocalUserAliasUpdateState, LocaleSettings, LoginAttemptId, LoginFlow,
-    LoginFlowKind, MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES, MAX_GIF_SEARCH_PAGE_LIMIT,
-    MAX_MENTION_CANDIDATE_TARGETS, MAX_NOTIFICATION_DELIVERY_DWELL_SECS,
+    LocalEncryptionState, LocalIndexingOverride, LocalIndexingSource, LocalUserAliasUpdateState,
+    LocaleSettings, LoginAttemptId, LoginFlow, LoginFlowKind, MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES,
+    MAX_GIF_SEARCH_PAGE_LIMIT, MAX_MENTION_CANDIDATE_TARGETS, MAX_NOTIFICATION_DELIVERY_DWELL_SECS,
     MAX_NOTIFICATION_DELIVERY_MESSAGE_SOURCE_CHARS, MAX_NOTIFICATION_DELIVERY_MIN_INTERVAL_SECS,
     MAX_NOTIFICATION_DELIVERY_PREFIX_GRAPHEMES, MAX_NOTIFICATION_DELIVERY_SINKS,
     MAX_NOTIFICATION_EMAIL_LEN, MAX_NOTIFICATION_KEYWORD_CHARS, MAX_NOTIFICATION_KEYWORDS,
@@ -234,6 +234,10 @@ pub use state::{
     unverified_own_sessions_alert, validate_poll_start, validate_poll_vote,
 };
 pub use state::{RoomCollection, Shared, SharedMap, SharedVec};
+pub use state::{
+    disabled_indexing_rooms, effective_room_indexing_policy, effective_space_indexing_policy,
+    indexing_override_for,
+};
 pub use timeline_notice::{
     TimelineNoticeI18nKey, TimelineNoticeValues, timeline_notice_template,
     timeline_notice_template_by_id, timeline_notice_text,

@@ -319,6 +319,41 @@ impl AccountActor {
         // The exact session/manager binding is installed immediately before
         // SessionEstablished below. Room operations therefore cannot observe
         // the replacement gap with a mismatched manager.
+        // #2780: restore the account's local indexing preferences before the
+        // SDK live worker or crawler can index anything. A conservative hold
+        // covers inherited Space rules until the first authoritative room-list
+        // notification resolves the joined Space graph.
+        if let Some(key_id) = self.session_key_id.clone() {
+            let store = self.store.clone();
+            let load_key_id = key_id.clone();
+            let loaded =
+                executor::spawn_blocking(move || store.load_room_preferences(&load_key_id)).await;
+            match loaded {
+                Ok(Ok(preferences)) => {
+                    let has_overrides = preferences
+                        .rooms
+                        .values()
+                        .any(|preference| preference.local_indexing.is_some());
+                    self.search_indexing_hold_all = has_overrides;
+                    session.apply_search_indexing_policy(
+                        &std::collections::BTreeSet::new(),
+                        has_overrides,
+                    );
+                    let _ = self
+                        .action_tx
+                        .send(vec![koushi_state::AppAction::RoomPreferencesLoaded {
+                            preferences,
+                        }])
+                        .await;
+                }
+                Ok(Err(_)) | Err(_) => {
+                    // Fail closed: hold new indexing until the first
+                    // authoritative room list resolves the policy.
+                    self.search_indexing_hold_all = true;
+                    session.apply_search_indexing_policy(&std::collections::BTreeSet::new(), true);
+                }
+            }
+        }
         // Spawn SearchActor (Phase 6). The session already holds the search
         // index (configured in restore_into_store / the client builder). The
         // search actor gets an mpsc::Sender<SearchIndexMessage> which will be

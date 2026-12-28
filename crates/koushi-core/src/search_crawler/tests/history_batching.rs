@@ -1761,6 +1761,7 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
             )]
             .into_iter()
             .collect(),
+            disabled_room_ids: Default::default(),
             settings: settings.clone(),
         })
         .await;
@@ -1919,6 +1920,7 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
             )]
             .into_iter()
             .collect(),
+            disabled_room_ids: Default::default(),
             settings: settings.clone(),
         })
         .await;
@@ -2058,6 +2060,7 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
             )]
             .into_iter()
             .collect(),
+            disabled_room_ids: Default::default(),
             settings,
         })
         .await;
@@ -2219,6 +2222,7 @@ async fn reset_between_cursor_validation_and_page_read_rescans_without_completin
             )]
             .into_iter()
             .collect(),
+            disabled_room_ids: Default::default(),
             settings: settings.clone(),
         })
         .await;
@@ -2392,6 +2396,7 @@ async fn failed_checkpoint_write_holds_the_next_batch_until_it_is_saved() {
         )]
         .into_iter()
         .collect(),
+        disabled_room_ids: Default::default(),
         settings: SearchCrawlerSettings::default(),
     };
 
@@ -2581,6 +2586,7 @@ async fn resumed_crawl_applies_redactions_from_the_committed_prefix() {
         latest_event_ids: [(room_id.to_string(), "$newer98:example.invalid".to_owned())]
             .into_iter()
             .collect(),
+        disabled_room_ids: Default::default(),
         settings: SearchCrawlerSettings::default(),
     };
 
@@ -2808,6 +2814,7 @@ async fn resumed_crawl_applies_redaction_created_inside_sync_gap_while_stopped()
             )]
             .into_iter()
             .collect(),
+            disabled_room_ids: Default::default(),
             settings: SearchCrawlerSettings::default(),
         })
         .await;
@@ -2889,6 +2896,7 @@ async fn resumed_crawl_applies_redaction_created_inside_sync_gap_while_stopped()
             latest_event_ids: [(room_id.to_string(), "$after-gap:example.invalid".to_owned())]
                 .into_iter()
                 .collect(),
+            disabled_room_ids: Default::default(),
             settings: SearchCrawlerSettings::default(),
         })
         .await;
@@ -3111,6 +3119,7 @@ async fn batch_crawl_preserves_room_fairness_and_pause_resume() {
         .handle_rooms_available_for_test(CrawlerRoomsNotification {
             room_ids: vec![room_a.to_string(), room_b.to_string()],
             latest_event_ids: latest_map.clone(),
+            disabled_room_ids: Default::default(),
             settings: settings.clone(),
         })
         .await;
@@ -3141,6 +3150,7 @@ async fn batch_crawl_preserves_room_fairness_and_pause_resume() {
         .handle_rooms_available_for_test(CrawlerRoomsNotification {
             room_ids: vec![room_a.to_string(), room_b.to_string()],
             latest_event_ids: latest_map.clone(),
+            disabled_room_ids: Default::default(),
             settings: SearchCrawlerSettings {
                 speed: SearchCrawlerSpeed::Paused,
                 ..settings.clone()
@@ -3153,6 +3163,7 @@ async fn batch_crawl_preserves_room_fairness_and_pause_resume() {
         .handle_rooms_available_for_test(CrawlerRoomsNotification {
             room_ids: vec![room_a.to_string(), room_b.to_string()],
             latest_event_ids: latest_map,
+            disabled_room_ids: Default::default(),
             settings,
         })
         .await;
@@ -4230,6 +4241,7 @@ async fn cold_restart_at_network_handoff(save_progress: bool) {
         latest_event_ids: [(room_id.to_string(), "$cold-edit:example.invalid".to_owned())]
             .into_iter()
             .collect(),
+        disabled_room_ids: Default::default(),
         settings: SearchCrawlerSettings::default(),
     };
 
@@ -4504,5 +4516,108 @@ async fn crawler_pages_and_replay_avoid_full_reader_builds_on_encrypted_index() 
             .unwrap()
             .total_count,
         250
+    );
+}
+
+/// #2780: a disabled room is excluded from automatic and manual history
+/// crawling, and re-enabling catches up from the durable checkpoint.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabled_room_skips_crawl_and_re_enable_catches_up() {
+    use crate::search::{CrawlerRoomsNotification, SearchActor, SearchActorMessage};
+    use crate::store::test_support::{file_store_actor, make_key_id};
+    use koushi_protocol::ids::{RequestId, RuntimeConnectionId};
+
+    let room_id = room_id!("!disabled-crawl:example.invalid");
+    let (_server, _client, session, _index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 8, "policycrawl").await;
+    let data_dir = tempfile::tempdir().unwrap();
+    let cred_dir = tempfile::tempdir().unwrap();
+    let key_id = make_key_id();
+    let store = file_store_actor(&data_dir, &cred_dir);
+    let instance = store.search_index_instance(&key_id).unwrap();
+    let settings = SearchCrawlerSettings::default();
+    let disabled: BTreeSet<String> = [room_id.to_string()].into_iter().collect();
+
+    let (action_tx, mut action_rx) = tokio::sync::mpsc::channel(128);
+    let (event_tx, _event_rx) = tokio::sync::broadcast::channel(32);
+    let (_tx, msg_rx) = tokio::sync::mpsc::channel(32);
+    let mut actor = SearchActor::new_for_crawl_test(
+        session.clone(),
+        action_tx,
+        event_tx,
+        msg_rx,
+        AccountWorkScheduler::default(),
+        (store.clone(), key_id.clone(), instance.clone()),
+    );
+    actor
+        .handle_rooms_available_for_test(CrawlerRoomsNotification {
+            room_ids: vec![room_id.to_string()],
+            latest_event_ids: [(
+                room_id.to_string(),
+                "$hist-newest:example.invalid".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            disabled_room_ids: disabled.clone(),
+            settings: settings.clone(),
+        })
+        .await;
+    assert!(
+        actor.pop_crawl_checkpoint_for_test().is_none(),
+        "disabled room must not enter the crawl queue"
+    );
+    actor
+        .handle_actor_message_for_test(SearchActorMessage::StartHistoryCrawl {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 1,
+            },
+            room_id: room_id.to_string(),
+            settings: settings.clone(),
+        })
+        .await;
+    assert!(
+        actor.pop_crawl_checkpoint_for_test().is_none(),
+        "manual crawl must be rejected while disabled"
+    );
+    let actions: Vec<_> = std::iter::from_fn(|| action_rx.try_recv().ok())
+        .flatten()
+        .collect();
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, koushi_state::AppAction::HistoryCrawlStopped { .. })),
+        "rejected manual crawl settles the room row"
+    );
+    assert!(
+        count_search_hits(&session, room_id, "policycrawl")
+            .await
+            .is_empty()
+    );
+
+    actor
+        .handle_rooms_available_for_test(CrawlerRoomsNotification {
+            room_ids: vec![room_id.to_string()],
+            latest_event_ids: [(
+                room_id.to_string(),
+                "$hist-newest:example.invalid".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            disabled_room_ids: BTreeSet::new(),
+            settings,
+        })
+        .await;
+    let checkpoint = actor
+        .pop_crawl_checkpoint_for_test()
+        .expect("re-enabled room catches up");
+    let result =
+        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint).await;
+    assert!(matches!(result, HistoryCrawlPageResult::Success { .. }));
+    assert!(
+        !count_search_hits(&session, room_id, "policycrawl")
+            .await
+            .is_empty(),
+        "catch-up writes the missing documents after re-enable"
     );
 }
