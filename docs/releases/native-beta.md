@@ -64,7 +64,7 @@ Tell us what you miss, compared with the stable release, in the
 
 ## What's Changed
 
-- Windows updates are now installed in the client through the signed NSIS installer after an orderly shutdown; the installer stays Authenticode-unsigned, and the updater signature is checked ([#2793](https://github.com/shinaoka/koushi-matrix/pull/2793)).
+- Windows updates are now installed in the client after an orderly shutdown through the NSIS installer. Koushi checks the installer's update signature before it runs it. The installer has no Windows code signature, so Windows may show a warning (More info, then Run anyway) at the first installation ([#2793](https://github.com/shinaoka/koushi-matrix/pull/2793)).
 - The read-receipt hover card now shows all readers with their timestamps and scrolls when there are more; the read-receipts dialog on click is unchanged ([#2794](https://github.com/shinaoka/koushi-matrix/pull/2794)).
 - Local message indexing can now be turned off for one room or for a Space; messages indexed before it is turned off stay searchable, and a beta.6 client writing the same profile drops this setting ([#2785](https://github.com/shinaoka/koushi-matrix/pull/2785)).
 - Scrollbars now appear on the remaining lists and dialogs ([#2788](https://github.com/shinaoka/koushi-matrix/pull/2788)).
