@@ -46,7 +46,7 @@ Tell us what you miss, compared with the stable release, in the
 ## What's Changed
 
 - Koushi uses less CPU when idle ([#2773](https://github.com/shinaoka/koushi-matrix/pull/2773), [#2772](https://github.com/shinaoka/koushi-matrix/pull/2772), [#2775](https://github.com/shinaoka/koushi-matrix/pull/2775)).
-- Linux desktop notifications now work in the native client: click a notification to open its conversation, sounds play, cleared notifications are withdrawn, and compatible launchers show unread counts as taskbar badges ([#2762](https://github.com/shinaoka/koushi-matrix/pull/2762)).
+- Linux desktop notifications now work in the native client: click a notification to open its conversation, sounds play without going through the session bus, cleared notifications are withdrawn, and compatible launchers show unread counts as taskbar badges ([#2762](https://github.com/shinaoka/koushi-matrix/pull/2762)).
 - An RPM package is now available for Linux x64, with Ubuntu 22.04 as the baseline; rollback steps are documented ([#2765](https://github.com/shinaoka/koushi-matrix/pull/2765)).
 - Timeline notice lines are now translated and shown as full sentences in every supported language ([#2758](https://github.com/shinaoka/koushi-matrix/pull/2758)).
 - Search and filter boxes in the native client now fold CJK character width so matching behaves as expected for Japanese, Chinese and Korean text ([#2756](https://github.com/shinaoka/koushi-matrix/pull/2756)).
