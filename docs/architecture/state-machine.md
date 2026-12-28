@@ -7743,6 +7743,8 @@ stateDiagram-v2
 - The SearchActor's answer says whether the rereads are on disk. If the save
   failed, or no answer came, the SDK is held instead of getting the set: the
   excluded room still gets no new content, and no deferred root is dropped. The
+  SDK worker acknowledges deferred roots without indexing them only for a room
+  disabled by name, so a hold that starts while it drains a queue keeps them. The
   settings command commits, and every later resolved room list retries. A crash at
   any point therefore loses no dropped root. A crawl record that could not be read
   at session start is replaced by an empty one, since its positions would miss what

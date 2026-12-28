@@ -744,6 +744,40 @@ async fn a_failed_progress_save_keeps_the_deferred_messages_across_a_restart() {
     );
 }
 
+/// The queue is due, and the SDK worker is about to commit it, when the save
+/// fails. The hold then rejects that commit, which must not acknowledge the page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_progress_save_during_a_drain_keeps_the_deferred_messages() {
+    const DELAY: Duration = Duration::from_secs(2);
+    let room_id = room_id!("!policy-unsaved-drain:example.invalid");
+    let (live, mut running) = passed_by_an_unfinished_crawl(room_id, DELAY).await;
+    let record = BlockedRecord::new(&live.install);
+    let index = live.client.search_index();
+    // The worker reads its page and then waits here for the index.
+    let writer = index.lock().await;
+    tokio::time::sleep(DELAY * 2).await;
+    let session = live.install.session.clone();
+    let release = async move {
+        while session.search_indexing_allows_room(room_id.as_str()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(writer);
+    };
+    let excluded = [room_id];
+    let (held, ()) = tokio::join!(
+        PolicyPath::Fence.apply(&live, &mut running, &excluded),
+        release
+    );
+    assert!(held);
+    live.wait("the worker sees the hold", async || {
+        live.install.session.take_search_indexing_blocked_work()
+    })
+    .await;
+    tokio::time::sleep(DELAY).await;
+    assert_eq!(live.pending().await, 1, "the rejected page stays queued");
+    record.unblock();
+}
+
 /// The next room list retries the save. Once it succeeds, the exclusion applies
 /// to its room only, the queue is dropped and the reread is owed on disk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
