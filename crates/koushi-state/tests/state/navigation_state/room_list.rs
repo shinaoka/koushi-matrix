@@ -1295,7 +1295,11 @@ fn room_access_projection_follows_its_room_list_snapshot() {
     );
 
     // The same observations are not an event.
-    let unchanged = state.room_access_observed.clone();
+    let unchanged = state
+        .room_access_observed
+        .iter()
+        .map(|(room_id, observation)| (room_id.clone(), observation.clone()))
+        .collect();
     assert!(
         reduce(
             &mut state,

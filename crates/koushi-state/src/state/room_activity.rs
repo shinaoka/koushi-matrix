@@ -15,11 +15,10 @@
 //! or reaction events, it never outranks a live observation, and it is never
 //! sent to a homeserver.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use super::room::{ConversationActivity, ConversationActivitySource, RoomSummary};
+use super::shared::SharedMap;
 
 /// One remembered observation for a room.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -48,8 +47,8 @@ impl From<ConversationActivity> for RoomActivityRecord {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoomActivityState {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub rooms: BTreeMap<String, RoomActivityRecord>,
+    #[serde(default, skip_serializing_if = "SharedMap::is_empty")]
+    pub rooms: SharedMap<String, RoomActivityRecord>,
 }
 
 impl RoomActivityState {

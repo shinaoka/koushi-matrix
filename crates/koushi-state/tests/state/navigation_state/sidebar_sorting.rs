@@ -1428,7 +1428,8 @@ fn sidebar_room_rows_carry_the_projected_access_condition() {
                 ],
             },
         ),
-    ]);
+    ])
+    .into();
 
     let sidebar = koushi_state::compose_sidebar_for_state(&state);
     // #1589: room-a is Space A's child, so its row is projected under the Space.

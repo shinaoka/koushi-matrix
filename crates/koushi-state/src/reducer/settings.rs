@@ -80,7 +80,7 @@ pub(crate) fn handle_account_settings_loaded(
     let content_changed = previous_crawler.include_media_captions != crawler.include_media_captions
         || previous_crawler.include_filenames != crawler.include_filenames;
     if content_changed {
-        for room_state in state.search_crawler.rooms.values_mut() {
+        for (_, room_state) in state.search_crawler.rooms.iter_mut() {
             if matches!(
                 room_state,
                 crate::state::SearchCrawlerRoomState::Completed { .. }
@@ -247,7 +247,7 @@ pub(crate) fn handle_settings_update_requested(
     let content_changed = prev_crawler.include_media_captions != new_crawler.include_media_captions
         || prev_crawler.include_filenames != new_crawler.include_filenames;
     if content_changed {
-        for room_state in state.search_crawler.rooms.values_mut() {
+        for (_, room_state) in state.search_crawler.rooms.iter_mut() {
             if matches!(
                 room_state,
                 crate::state::SearchCrawlerRoomState::Completed { .. }
@@ -395,7 +395,7 @@ pub(crate) fn handle_room_preferences_loaded(
     state.link_preview_settings.room_overrides =
         room_url_preview_overrides_from_preferences(&state.room_preferences);
     state.room_notification_settings =
-        room_notification_settings_from_preferences(&state.room_preferences);
+        room_notification_settings_from_preferences(&state.room_preferences).into();
 
     let mut effects = Vec::new();
     if state.link_preview_settings.room_overrides != previous_link_preview_settings {

@@ -487,18 +487,28 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         Arc::make_mut(&mut self.edits)
     }
 
+    /// Fold the overlay into the base. A base no snapshot holds is edited in
+    /// place, so a bulk load does not copy the whole map at every threshold.
     pub fn compact(&mut self) {
-        let keys: Vec<K> = self.keys().cloned().collect();
-        let mut values = BTreeMap::new();
-        for key in keys {
-            if let Some(value) = self.get(&key) {
-                #[cfg(any(test, feature = "test-hooks"))]
+        self.edits_mut();
+        let edits = std::mem::take(&mut self.edits);
+        #[cfg(any(test, feature = "test-hooks"))]
+        if Arc::strong_count(&self.base) > 1 {
+            for _ in 0..self.base.len() {
                 record_deep_clone();
-                values.insert(key, value.clone());
             }
         }
-        self.base = Arc::new(values);
-        self.edits = Arc::new(BTreeMap::new());
+        let base = Arc::make_mut(&mut self.base);
+        for (key, value) in Arc::unwrap_or_clone(edits) {
+            match value {
+                Some(value) => {
+                    base.insert(key, value);
+                }
+                None => {
+                    base.remove(&key);
+                }
+            }
+        }
     }
 
     /// Mutable iterator over every logical entry. This materializes all
@@ -541,7 +551,11 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         previous
     }
 
-    pub fn remove(&mut self, key: &K) -> Option<V> {
+    pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
         let previous = self.get(key).cloned();
         #[cfg(any(test, feature = "test-hooks"))]
         if previous.is_some() {
@@ -551,10 +565,10 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         if self.edits.len() >= COMPACT_EDITS && !self.edits.contains_key(key) {
             self.compact();
         }
-        let base_has_key = self.base.contains_key(key);
+        let base_key = self.base.get_key_value(key).map(|(key, _)| key.clone());
         let edits = self.edits_mut();
-        if base_has_key {
-            edits.insert(key.clone(), None);
+        if let Some(base_key) = base_key {
+            edits.insert(base_key, None);
         } else {
             edits.remove(key);
         }
@@ -684,6 +698,26 @@ impl<K: Ord, V: Eq> Eq for SharedMap<K, V> {}
 impl<K: Ord + fmt::Debug, V: fmt::Debug> fmt::Debug for SharedMap<K, V> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl<K: Ord, V> std::iter::FromIterator<(K, V)> for SharedMap<K, V> {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
+        Self::new(iter.into_iter().collect())
+    }
+}
+
+impl<K: Ord + Clone, V: Clone> Extend<(K, V)> for SharedMap<K, V> {
+    fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+        for (key, value) in iter {
+            self.insert(key, value);
+        }
+    }
+}
+
+impl<K: Ord, V, const N: usize> From<[(K, V); N]> for SharedMap<K, V> {
+    fn from(values: [(K, V); N]) -> Self {
+        Self::new(BTreeMap::from(values))
     }
 }
 
@@ -827,6 +861,50 @@ where
     }
 }
 
+/// A value that state clones share until one of them is mutated. Unlike
+/// [`SharedMap`] the first mutation after a publication copies the whole value,
+/// so it is for collections that rarely change.
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct Shared<T: Eq>(Arc<T>);
+
+impl<T: Eq> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Self(Arc::new(value))
+    }
+}
+
+impl<T: Eq> std::ops::Deref for Shared<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Eq + Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<T: Eq + fmt::Debug> fmt::Debug for Shared<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl<T: Eq + Serialize> Serialize for Shared<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(serializer)
+    }
+}
+
+impl<'de, T: Eq + Deserialize<'de>> Deserialize<'de> for Shared<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(Self::from)
+    }
+}
+
 /// Iteration over a room collection that can be either a plain slice (tests
 /// and projections) or a shared `SharedVec` (live `AppState`).
 pub trait RoomCollection {
@@ -933,6 +1011,33 @@ mod tests {
             removed_then_restored.changed_keys(&base),
             Some(BTreeSet::new())
         );
+    }
+
+    #[test]
+    fn shared_map_bulk_inserts_do_not_copy_an_unshared_base() {
+        super::counters::reset();
+        let mut map = SharedMap::default();
+        for key in 0..2_000 {
+            map.insert(key, key);
+        }
+        assert_eq!(map.len(), 2_000);
+        assert_eq!(super::counters::deep_clones(), 0);
+
+        // A snapshot keeps its values when the live map compacts past it.
+        let snapshot = map.clone();
+        for key in 0..100 {
+            map.insert(key, key + 1);
+        }
+        for key in 1_990..2_000 {
+            assert_eq!(map.remove(&key), Some(key));
+        }
+        assert!(snapshot.iter().all(|(key, value)| key == value));
+        assert_eq!(snapshot.len(), 2_000);
+        assert_eq!(map.len(), 1_990);
+        assert_eq!(map.get(&0), Some(&1));
+        assert_ne!(map, snapshot);
+        // The shared base is copied once, not once per threshold.
+        assert!(super::counters::deep_clones() < 2 * 2_000);
     }
 
     #[test]

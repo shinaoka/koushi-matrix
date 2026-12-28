@@ -562,6 +562,207 @@ async fn profile_and_avatar_updates_do_not_materialize_live_signal_rooms() {
     );
 }
 
+fn synthetic_profile(index: usize) -> koushi_state::UserProfile {
+    koushi_state::UserProfile {
+        user_id: format!("@user-{index}:example.invalid"),
+        display_name: Some(format!("Synthetic user {index}")),
+        display_label: format!("Synthetic user {index}"),
+        original_display_label: format!("Synthetic user {index}"),
+        mention_search_terms: Vec::new(),
+        avatar: None,
+    }
+}
+
+/// The collections keyed by room or user that sit outside the room list
+/// itself. A populated account holds one entry per joined room in most of them.
+fn populate_keyed_collections(state: &mut AppState, population: usize) {
+    for index in 0..population {
+        let room_id = format!("!room-{index}:example.invalid");
+        let profile = synthetic_profile(index);
+        state.room_activity.rooms.insert(
+            room_id.clone(),
+            koushi_state::RoomActivityRecord {
+                timestamp_ms: index as u64,
+                source: koushi_state::ConversationActivitySource::Message,
+            },
+        );
+        state
+            .profile
+            .users
+            .insert(profile.user_id.clone(), profile.clone());
+        state
+            .profile
+            .room_users
+            .entry(room_id.clone())
+            .or_default()
+            .insert(profile.user_id.clone(), profile);
+        state.search_crawler.rooms.insert(
+            room_id.clone(),
+            koushi_state::SearchCrawlerRoomState::Completed { indexed: 1 },
+        );
+        state
+            .room_interactions
+            .insert(room_id.clone(), Default::default());
+        state
+            .room_preferences
+            .rooms
+            .insert(room_id.clone(), Default::default());
+        state
+            .room_notification_settings
+            .insert(room_id, Default::default());
+    }
+}
+
+/// Installs the populated collections as a settled account: labels and search
+/// terms derived by the reducer, overlays folded and the snapshot published.
+async fn settle_keyed_collections(
+    actor: &mut AppActor,
+    events: &mut broadcast::Receiver<CoreEvent>,
+    population: usize,
+) {
+    populate_keyed_collections(&mut actor.state, population);
+    let _ = commit(
+        actor,
+        events,
+        vec![AppAction::UserProfilesUpdated {
+            profiles: vec![synthetic_profile(0)],
+        }],
+    )
+    .await;
+    let state = &mut actor.state;
+    state.room_activity.rooms.compact();
+    state.profile.users.compact();
+    state.profile.room_users.compact();
+    state.search_crawler.rooms.compact();
+    state.room_interactions.compact();
+    state.room_preferences.rooms.compact();
+    // Folding changes no value, so nothing would publish the new storage.
+    actor.publish_snapshot_refresh_without_delta();
+    let _ = drain_deltas(events);
+}
+
+/// Names the keyed collections whose entry for `index` has different storage in
+/// the two states, which means the collection was deep-copied between them.
+fn copied_keyed_collections(left: &AppState, right: &AppState, index: usize) -> Vec<&'static str> {
+    let room = format!("!room-{index}:example.invalid");
+    let user = format!("@user-{index}:example.invalid");
+    let mut copied = Vec::new();
+    macro_rules! check {
+        ($name:literal, $state:ident => $entry:expr) => {{
+            let entry = |$state: &AppState| -> *const () {
+                std::ptr::from_ref($entry.expect("populated entry")).cast()
+            };
+            if entry(left) != entry(right) {
+                copied.push($name);
+            }
+        }};
+    }
+    check!("room_activity", state => state.room_activity.rooms.get(&room));
+    check!("profile.users", state => state.profile.users.get(&user));
+    check!("profile.room_users", state => state
+        .profile
+        .room_users
+        .get(&room)
+        .and_then(|users| users.get(&user)));
+    check!("search_crawler", state => state.search_crawler.rooms.get(&room));
+    check!("room_interactions", state => state.room_interactions.get(&room));
+    check!("room_preferences", state => state.room_preferences.rooms.get(&room));
+    check!("room_notification_settings", state => state.room_notification_settings.get(&room));
+    copied
+}
+
+#[tokio::test]
+async fn small_batches_share_every_room_and_user_keyed_collection() {
+    let data_dir = tempfile::tempdir().expect("runtime data directory");
+    let (mut actor, _command_tx, _action_tx, _account_rx, mut events, _snapshot_rx, ..) =
+        app_actor_event_navigation_fixture(data_dir.path(), fixture_state());
+    // The first commit runs the account loads, which replace some collections.
+    let _ = commit(&mut actor, &mut events, Vec::new()).await;
+    settle_keyed_collections(&mut actor, &mut events, ROOM_COUNT).await;
+
+    let untouched = 90;
+    assert_eq!(
+        copied_keyed_collections(&actor.state, &actor.snapshot_tx.borrow().state, untouched),
+        Vec::<&str>::new(),
+        "publishing a snapshot must share the unchanged collections"
+    );
+
+    // A no-op batch keeps the published storage.
+    let generation = actor.state_generation;
+    let before = actor.state.clone();
+    let deltas = commit(
+        &mut actor,
+        &mut events,
+        vec![AppAction::ThreadUnreadObserved {
+            room_id: "!room-1:example.invalid".to_owned(),
+            root_event_id: root_id(1),
+            unread: thread_attention(1).unread,
+            highlight: thread_attention(1).highlight,
+        }],
+    )
+    .await;
+    assert!(deltas.is_empty());
+    assert_eq!(actor.state_generation, generation);
+    assert_eq!(
+        copied_keyed_collections(&before, &actor.state, untouched),
+        Vec::<&str>::new()
+    );
+
+    // One crawler progress update publishes that room alone.
+    let crawled = "!room-7:example.invalid";
+    let deltas = commit(
+        &mut actor,
+        &mut events,
+        vec![AppAction::HistoryCrawlProgress {
+            room_id: crawled.to_owned(),
+            processed: 4,
+            indexed: 3,
+            timestamp_ms: 1,
+        }],
+    )
+    .await;
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].generation, generation + 1);
+    let crawler_rooms = deltas[0]
+        .changed
+        .search_crawler_rooms_by_id
+        .as_ref()
+        .expect("crawler replacement");
+    assert_eq!(crawler_rooms.keys().collect::<Vec<_>>(), [crawled]);
+    assert!(deltas[0].changed.profile_users_by_id.is_none());
+    assert!(deltas[0].changed.room_interactions_by_id.is_none());
+    assert_eq!(
+        copied_keyed_collections(&before, &actor.snapshot_tx.borrow().state, untouched),
+        Vec::<&str>::new(),
+        "one crawler update must not copy other rooms or users"
+    );
+
+    // One renamed user publishes that user alone.
+    let mut renamed = synthetic_profile(11);
+    renamed.display_name = Some("Renamed".to_owned());
+    let deltas = commit(
+        &mut actor,
+        &mut events,
+        vec![AppAction::UserProfilesUpdated {
+            profiles: vec![renamed.clone()],
+        }],
+    )
+    .await;
+    assert_eq!(deltas.len(), 1);
+    let users = deltas[0]
+        .changed
+        .profile_users_by_id
+        .as_ref()
+        .expect("user replacement");
+    assert_eq!(users.keys().collect::<Vec<_>>(), [&renamed.user_id]);
+    assert!(deltas[0].changed.profile_room_users_by_room.is_none());
+    assert_eq!(
+        copied_keyed_collections(&before, &actor.snapshot_tx.borrow().state, untouched),
+        Vec::<&str>::new(),
+        "one profile update must not copy other rooms or users"
+    );
+}
+
 fn process_cpu_seconds() -> f64 {
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
     let Some(rest) = stat.rsplit_once(')').map(|(_, rest)| rest) else {
@@ -636,10 +837,12 @@ async fn state_copy_benchmark() {
         let (mut actor, _command_tx, _action_tx, _account_rx, mut events, _snapshot_rx, ..) =
             app_actor_event_navigation_fixture(data_dir.path(), state);
         let _ = commit(&mut actor, &mut events, Vec::new()).await;
+        settle_keyed_collections(&mut actor, &mut events, population).await;
         reset_state_copy_counters();
         let cpu_start = process_cpu_seconds();
         let started = Instant::now();
         const BATCHES: usize = 60;
+        let mut kind_ms = [0.0_f64; 3];
         for batch in 0..BATCHES {
             let actions = match batch % 3 {
                 0 => (0..8)
@@ -676,13 +879,18 @@ async fn state_copy_benchmark() {
                     }]
                 }
             };
+            let batch_started = Instant::now();
             let _ = commit(&mut actor, &mut events, actions).await;
+            kind_ms[batch % 3] += batch_started.elapsed().as_secs_f64() * 1_000.0;
         }
         let wall_ms = started.elapsed().as_secs_f64() * 1_000.0;
         let cpu_ms = (process_cpu_seconds() - cpu_start) * 1_000.0;
         eprintln!(
-            "state_copy_benchmark population={population} batches={BATCHES} wall_ms={wall_ms:.2} cpu_ms={cpu_ms:.2} per_batch_ms={:.3} deep_clones={} delta_entries_visited={}",
+            "state_copy_benchmark population={population} batches={BATCHES} wall_ms={wall_ms:.2} cpu_ms={cpu_ms:.2} per_batch_ms={:.3} noop_ms={:.3} room_ms={:.3} thread_ms={:.3} deep_clones={} delta_entries_visited={}",
             wall_ms / BATCHES as f64,
+            kind_ms[0] / 20.0,
+            kind_ms[1] / 20.0,
+            kind_ms[2] / 20.0,
             deep_clones(),
             delta_entries_visited()
         );

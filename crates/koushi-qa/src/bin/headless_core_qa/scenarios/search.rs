@@ -13,7 +13,7 @@ use super::{
 /// Per-state crawler counts for the timeout diagnostic (#1198/#1199):
 /// `[idle, queued, running, completed, failed]`. No room identifiers.
 fn crawler_state_counts(
-    rooms: &std::collections::BTreeMap<String, SearchCrawlerRoomState>,
+    rooms: &koushi_state::SharedMap<String, SearchCrawlerRoomState>,
 ) -> [u64; 5] {
     let mut counts = [0u64; 5];
     for state in rooms.values() {

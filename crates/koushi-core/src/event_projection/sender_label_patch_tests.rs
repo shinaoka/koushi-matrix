@@ -10,7 +10,7 @@ use koushi_protocol::event::{
 use koushi_protocol::ids::{AccountKey, TimelineGeneration, TimelineKey};
 use koushi_protocol::state_update::VersionedAppStateSnapshot;
 use koushi_state::{ReplyQuote, ReplyQuoteState, SessionInfo, SessionState, UserProfile};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const PEER: &str = "@peer:example.invalid";
 const ROOM_A: &str = "!room-a:example.invalid";
@@ -258,7 +258,10 @@ async fn profile_patch_uses_the_room_member_name_like_the_initial_projection() {
     assert_eq!(labels[0].display_label, "stranger");
 }
 
-fn room_member(room_id: &str, display_name: &str) -> (String, BTreeMap<String, UserProfile>) {
+fn room_member(
+    room_id: &str,
+    display_name: &str,
+) -> (String, koushi_state::SharedMap<String, UserProfile>) {
     (
         room_id.to_owned(),
         [(

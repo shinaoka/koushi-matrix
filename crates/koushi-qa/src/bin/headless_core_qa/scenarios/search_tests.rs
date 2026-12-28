@@ -1,6 +1,5 @@
 use super::{CRAWL_BUDGET_SECS, CRAWL_TIMEOUT_SECS, crawler_state_counts};
 use crate::{SearchCrawlerFailureKind, SearchCrawlerRoomState};
-use std::collections::BTreeMap;
 
 /// Smallest per-room crawl budget the stage must leave the crawler after the
 /// product's automatic-crawl startup hold. A focused stage that reaches the
@@ -28,7 +27,7 @@ fn crawl_backfill_deadline_covers_product_hold_and_minimum_budget() {
 
 #[test]
 fn crawler_state_counts_bucket_every_room_state() {
-    let mut rooms = BTreeMap::new();
+    let mut rooms = koushi_state::SharedMap::default();
     rooms.insert("a".to_owned(), SearchCrawlerRoomState::Idle);
     rooms.insert("b".to_owned(), SearchCrawlerRoomState::Queued);
     rooms.insert(
@@ -50,7 +49,10 @@ fn crawler_state_counts_bucket_every_room_state() {
     );
 
     assert_eq!(crawler_state_counts(&rooms), [1, 1, 1, 1, 1]);
-    assert_eq!(crawler_state_counts(&BTreeMap::new()), [0, 0, 0, 0, 0]);
+    assert_eq!(
+        crawler_state_counts(&koushi_state::SharedMap::default()),
+        [0, 0, 0, 0, 0]
+    );
 }
 
 /// The `crawl_backfill_timeout` token reads the crawler's own token-only backlog
