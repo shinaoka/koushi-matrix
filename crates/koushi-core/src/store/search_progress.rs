@@ -17,7 +17,7 @@
 //! covered by a bounded catch-up crawl. Only committed pages ever advance this
 //! checkpoint.
 
-use super::{CoreFailure, StoreActor};
+use super::{CoreFailure, StoreActor, mention_log::sync_directory};
 use koushi_protocol::SessionKeyId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -246,15 +246,28 @@ impl StoreActor {
     ///
     /// An empty record removes the file, so an account with nothing committed
     /// leaves no stale commitment behind.
+    ///
+    /// Success means that the change survives a crash: the caller lets the SDK
+    /// drop deferred messages because of it. The replacement or removal alone is
+    /// not enough, since a crash can bring the previous record back until the
+    /// directory is synced, so a failed sync fails the save.
     pub(crate) fn save_search_progress(
         &self,
         key_id: &SessionKeyId,
         progress: &SearchProgress,
     ) -> Result<(), CoreFailure> {
         let path = self.account_search_progress_path(key_id);
+        let directory = path.parent().ok_or(CoreFailure::StoreUnavailable)?;
         if progress.is_empty() {
-            return match std::fs::remove_file(&path) {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                // An earlier call may have removed the file and failed to sync.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(CoreFailure::StoreUnavailable),
+            }
+            return match sync_directory(directory) {
                 Ok(()) => Ok(()),
+                // Without the directory there never was a record.
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(_) => Err(CoreFailure::StoreUnavailable),
             };
@@ -263,6 +276,7 @@ impl StoreActor {
         let payload =
             encrypt_search_progress_payload(&self.load_or_create_unlock_secret(key_id)?, progress)?;
         koushi_store::atomic_replace_file(&path, &payload, false)
+            .and_then(|()| sync_directory(directory))
             .map_err(|_| CoreFailure::StoreUnavailable)
     }
 

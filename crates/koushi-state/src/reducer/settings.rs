@@ -95,6 +95,7 @@ pub(crate) fn handle_account_settings_loaded(
             effects.push(AppEffect::NotifySearchCrawlerRoomsAvailable {
                 room_ids,
                 latest_event_ids,
+                disabled_room_ids: crate::state::disabled_indexing_rooms(state),
                 settings: crawler.clone(),
             });
         }
@@ -138,6 +139,7 @@ pub(crate) fn handle_app_settings_synchronized(
             effects.push(AppEffect::NotifySearchCrawlerRoomsAvailable {
                 room_ids,
                 latest_event_ids,
+                disabled_room_ids: crate::state::disabled_indexing_rooms(state),
                 settings: new_crawler,
             });
         }
@@ -267,6 +269,7 @@ pub(crate) fn handle_settings_update_requested(
             effects.push(AppEffect::NotifySearchCrawlerRoomsAvailable {
                 room_ids,
                 latest_event_ids,
+                disabled_room_ids: crate::state::disabled_indexing_rooms(state),
                 settings: new_crawler.clone(),
             });
         }
@@ -283,6 +286,7 @@ pub(crate) fn handle_settings_update_requested(
             effects.push(AppEffect::NotifySearchCrawlerRoomsAvailable {
                 room_ids,
                 latest_event_ids,
+                disabled_room_ids: crate::state::disabled_indexing_rooms(state),
                 settings: new_crawler.clone(),
             });
         }
@@ -294,6 +298,7 @@ pub(crate) fn handle_settings_update_requested(
         effects.push(AppEffect::NotifySearchCrawlerRoomsAvailable {
             room_ids,
             latest_event_ids,
+            disabled_room_ids: crate::state::disabled_indexing_rooms(state),
             settings: new_crawler.clone(),
         });
     }
@@ -384,14 +389,80 @@ pub(crate) fn handle_room_url_preview_override_set(
     ]
 }
 
+/// #2780: store or clear a room/DM/Space local indexing override.
+pub(crate) fn handle_room_indexing_override_set(
+    state: &mut AppState,
+    request_id: u64,
+    room_id: String,
+    preference: Option<crate::state::LocalIndexingOverride>,
+) -> Vec<AppEffect> {
+    if !is_session_ready(state) {
+        return Vec::new();
+    }
+    let is_space = state.spaces.iter().any(|space| space.space_id == room_id);
+    let known_room = state.rooms.iter().any(|room| room.room_id == room_id);
+    if !is_space && !known_room {
+        return Vec::new();
+    }
+    // A Space only has a disable override or no override. Reject an explicit
+    // "allow" for a Space rather than storing a meaningless choice.
+    if is_space && preference == Some(crate::state::LocalIndexingOverride::Allow) {
+        return Vec::new();
+    }
+    let previous = state.room_preferences.clone();
+    match preference {
+        Some(choice) => {
+            let entry = state.room_preferences.rooms.entry(room_id).or_default();
+            entry.local_indexing = Some(choice);
+        }
+        None => clear_room_preference_field(state, &room_id, |preference| {
+            preference.local_indexing = None;
+        }),
+    }
+    if state.room_preferences == previous {
+        return Vec::new();
+    }
+    let mut effects = vec![
+        AppEffect::PersistRoomPreferences {
+            request_id,
+            preferences: state.room_preferences.clone(),
+        },
+        AppEffect::EmitUiEvent(UiEvent::RoomManagementChanged),
+    ];
+    // Policy changes must reach the ordered crawler/SDK lane even when the
+    // current room list is empty, so a later sync cannot index under the old
+    // policy. The actor/SDK fence is applied synchronously by the runtime
+    // command path before this state is published.
+    let (room_ids, latest_event_ids) = super::search::search_crawler_rooms(state);
+    effects.push(AppEffect::NotifySearchCrawlerRoomsAvailable {
+        room_ids,
+        latest_event_ids,
+        disabled_room_ids: crate::state::disabled_indexing_rooms(state),
+        settings: state.settings.values.search_crawler.clone(),
+    });
+    effects
+}
+
 pub(crate) fn handle_room_preferences_loaded(
     state: &mut AppState,
     preferences: RoomPreferencesState,
 ) -> Vec<AppEffect> {
     let previous_link_preview_settings = state.link_preview_settings.room_overrides.clone();
     let previous_room_notification_settings = state.room_notification_settings.clone();
+    let previous_indexing = state
+        .room_preferences
+        .rooms
+        .iter()
+        .filter_map(|(id, preference)| preference.local_indexing.map(|choice| (id.clone(), choice)))
+        .collect::<std::collections::BTreeMap<_, _>>();
 
     state.room_preferences = preferences;
+    let indexing = state
+        .room_preferences
+        .rooms
+        .iter()
+        .filter_map(|(id, preference)| preference.local_indexing.map(|choice| (id.clone(), choice)))
+        .collect::<std::collections::BTreeMap<_, _>>();
     state.link_preview_settings.room_overrides =
         room_url_preview_overrides_from_preferences(&state.room_preferences);
     state.room_notification_settings =
@@ -407,6 +478,16 @@ pub(crate) fn handle_room_preferences_loaded(
             UiEvent::RoomNotificationSettingsChanged,
         ));
         effects.push(AppEffect::EmitUiEvent(UiEvent::RoomListChanged));
+    }
+    if indexing != previous_indexing {
+        let (room_ids, latest_event_ids) = super::search::search_crawler_rooms(state);
+        effects.push(AppEffect::NotifySearchCrawlerRoomsAvailable {
+            room_ids,
+            latest_event_ids,
+            disabled_room_ids: crate::state::disabled_indexing_rooms(state),
+            settings: state.settings.values.search_crawler.clone(),
+        });
+        effects.push(AppEffect::EmitUiEvent(UiEvent::RoomManagementChanged));
     }
     let (changed, diagnostic) = super::native_attention::recompute_native_attention_from_rooms(
         state,

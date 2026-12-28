@@ -296,6 +296,12 @@ pub enum AppCommand {
         room_id: String,
         enabled: bool,
     },
+    /// #2780: set or clear a room/DM/Space local message-indexing override.
+    SetRoomIndexingOverride {
+        request_id: RequestId,
+        room_id: String,
+        preference: Option<koushi_state::LocalIndexingOverride>,
+    },
     OpenActivity {
         request_id: RequestId,
     },
@@ -739,6 +745,16 @@ impl fmt::Debug for AppCommand {
                 .field("request_id", request_id)
                 .field("room_id", &"RoomId(..)")
                 .field("enabled", enabled)
+                .finish(),
+            Self::SetRoomIndexingOverride {
+                request_id,
+                preference,
+                ..
+            } => formatter
+                .debug_struct("SetRoomIndexingOverride")
+                .field("request_id", request_id)
+                .field("room_id", &"RoomId(..)")
+                .field("preference", preference)
                 .finish(),
             Self::OpenActivity { request_id } => formatter
                 .debug_struct("OpenActivity")

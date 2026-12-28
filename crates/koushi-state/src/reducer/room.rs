@@ -310,6 +310,16 @@ pub(crate) fn handle_room_left_locally(state: &mut AppState, room_id: String) ->
         false,
         false,
     ));
+    // #2780: leaving a room or Space changes the known Space graph, so
+    // re-project the effective indexing policy even before the room-list
+    // service catches up.
+    let (room_ids, latest_event_ids) = super::search::search_crawler_rooms(state);
+    effects.push(AppEffect::NotifySearchCrawlerRoomsAvailable {
+        room_ids,
+        latest_event_ids,
+        disabled_room_ids: crate::state::disabled_indexing_rooms(state),
+        settings: state.settings.values.search_crawler.clone(),
+    });
     // After the room-list update, so a Space deselected by this leave asks for
     // nothing.
     effects.extend(super::space_children::handle_room_left(
@@ -483,6 +493,7 @@ fn handle_room_list_updated_with_crawler(
         effects.push(AppEffect::NotifySearchCrawlerRoomsAvailable {
             room_ids,
             latest_event_ids,
+            disabled_room_ids: crate::state::disabled_indexing_rooms(state),
             settings: crawler_settings.clone(),
         });
     }

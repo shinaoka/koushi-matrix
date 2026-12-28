@@ -68,6 +68,9 @@ fn notification(
             .iter()
             .map(|(room, event)| ((*room).to_owned(), (*event).to_owned()))
             .collect(),
+        disabled_room_ids: Default::default(),
+        reopened_room_ids: Default::default(),
+        indexing_held: false,
         settings: settings.clone(),
     }
 }

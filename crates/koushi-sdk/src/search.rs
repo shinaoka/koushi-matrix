@@ -182,6 +182,10 @@ pub enum MatrixSearchError {
     Query,
     #[error("Matrix search internal failure")]
     Internal,
+    /// The local indexing policy refused the room (#2780). Nothing new was
+    /// committed, so a caller must not treat the events as indexed.
+    #[error("Matrix search indexing is disabled for this room")]
+    IndexingDisabled,
 }
 
 pub fn search_message_candidates_blocking(

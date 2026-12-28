@@ -119,6 +119,9 @@ impl SearchActor {
             .collect();
         for mut message in messages {
             message.drop_text();
+            if message_room_is_disabled(&message, &self.disabled_indexing_rooms) {
+                continue;
+            }
             if self.attachment_message_is_relevant(&message)
                 || message
                     .attachment_target()
@@ -153,6 +156,9 @@ impl SearchActor {
 
     pub(super) async fn handle_index(&mut self, mut message: SearchIndexMessage) {
         message.drop_text();
+        if message_room_is_disabled(&message, &self.disabled_indexing_rooms) {
+            return;
+        }
         if !self.attachment_message_is_relevant(&message) {
             return;
         }

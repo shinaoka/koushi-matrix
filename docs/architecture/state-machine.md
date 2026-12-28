@@ -7655,6 +7655,139 @@ room timeline. It should avoid implying that search results are a complete
 chronological timeline unless the backend explicitly provides enough surrounding
 context and replacement/redaction state to render that context safely.
 
+## Local Message Indexing Policy (#2780)
+
+Local message indexing can be disabled per account for a room/DM or for a
+Space. Preferences live in `AppState.room_preferences.rooms[id].local_indexing`
+(`LocalIndexingOverride::Allow | Disable`, `None` inherits); the file is the
+existing per-account encrypted room-preferences store, so account switching
+and restart restore the same values. Existing installations have no field and
+inherit the enabled default.
+
+Rust resolves the effective policy from the joined Space graph
+(`AppState.spaces[].child_room_ids` / `parent_side_child_room_ids` and
+`RoomSummary.parent_space_ids`). Resolution is authoritative in
+`koushi_state::effective_room_indexing_policy`:
+
+- an explicit room/DM `Allow` or `Disable` wins over every Space rule;
+- otherwise any joined ancestor Space with `Disable` stops the room, even when
+  the room is also reachable through another Space (nested Spaces included);
+- traversal is cycle-safe and deduplicates overlapping paths; a Space clears
+  its override by removing the field (`None`);
+- a Space only accepts `Disable` or no override; `Allow` on a Space is refused;
+- `disabled_indexing_rooms(state)` is the authoritative disabled-room set
+  carried with the ordered crawler notification, and the same set is applied
+  to the SDK live worker. When the room list or Space graph changes, the
+  reducer recomputes the set and emits a fresh notification.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Inherited
+    Inherited --> ExplicitAllow : room Allow
+    Inherited --> ExplicitDisable : room Disable
+    ExplicitAllow --> Inherited : clear
+    ExplicitDisable --> Inherited : clear
+    Inherited --> SpaceDisabled : joined disabled ancestor Space
+    SpaceDisabled --> Inherited : Space override cleared / membership changed
+```
+
+### Load and hold
+
+- The policy is known only when the account's room preferences have loaded. A
+  failed load is not an empty policy: the AppActor marks every crawler
+  notification unresolved, and the AccountActor then holds all index writers and
+  hands the SearchActor the settings only, so nothing is crawled. A later
+  room-list update or settings command retries the load. Until it succeeds, the
+  settings command fails with `StoreUnavailable`, and no room preference is
+  written over the file that could not be read.
+- A client over an existing account store starts held when a preference may
+  exclude a room or the preferences cannot be read. Restore, re-login on a saved
+  device and soft-logout reauthentication share that store configuration. The
+  hold ends with the first resolved, non-empty room list, which carries the
+  joined Space graph; a settings fence does not end it. The hold belongs to the
+  session and is reset when its search actor stops.
+- The hold returns while the reread owed by a new exclusion cannot be saved (see
+  the next section). A held SDK worker indexes nothing in any room and keeps its
+  durable deferred queue.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Held : override stored / load failed
+    [*] --> Resolved : no override stored
+    Held --> Resolved : preferences loaded and non-empty room list
+    Resolved --> Held : preferences of the current session unavailable
+    Resolved --> Held : owed reread not saved
+    Held --> Resolved : later room list, owed reread saved
+```
+
+### Fence and catch-up
+
+- `AppCommand::SetRoomIndexingOverride` needs a Ready session. The AppActor
+  never waits for its fence inside the command, because it is the only consumer
+  of the queue the other actors send their actions to. It keeps the command
+  waiting, sends the policy through the ordered crawler lane, and commits the
+  command (reduce, publish, persist) when the answer arrives as a branch of its
+  run loop. Waiting commands commit in order, one fence each. A lost fence fails
+  its command and changes nothing. Shutdown commits the waiting commands without
+  their fence, since every index writer stops with the runtime.
+- While commands wait, every policy sent is the union of the rooms disabled now
+  and after each waiting command
+  (`koushi_state::disabled_indexing_rooms_while_pending`). A room is therefore
+  excluded no later, and included no earlier, than the published state says.
+- The fence applies the disabled set to the SearchActor, which saves the rereads
+  it owes, then to the SDK policy, whose worker then drops deferred live roots,
+  and then takes the search-index writer lock once so that commits that started
+  before have ended. A room list that newly excludes a room, such as one inside a
+  newly disabled Space, applies its set in the same order; it waits a bounded time
+  for the SearchActor, and one that excludes no further room does not wait.
+- The SearchActor's answer says whether the rereads are on disk. If the save
+  failed, or no answer came, the SDK is held instead of getting the set: the
+  excluded room still gets no new content, and no deferred root is dropped. The
+  settings command commits, and every later resolved room list retries. A crawl
+  record that could not be read at session start is replaced by an empty one, since
+  its positions would miss what this session drops.
+- A save counts only when the replaced or removed record and then its directory
+  have been synced; a retry syncs the directory again even when the file is already
+  gone. On macOS and Linux a crash therefore cannot bring back a record older than
+  the drop it allowed. Windows offers no directory sync, so there the order rests on
+  the NTFS journal and is not confirmed. A file system that refuses to sync a
+  directory keeps the SDK held.
+- The SDK policy is one state: the hold and the disabled rooms change together, and
+  a room is held, excluded or allowed in one read. The worker removes deferred roots
+  only while the policy is pinned: it classifies the room a last time, and every
+  policy change waits until the removal has ended. It never removes them for a held
+  room, nor for a re-enabled room unless it committed them to the index. Once a hold
+  is in effect every queue is therefore kept; a drop that ended before the hold is
+  covered by the reread saved for that exclusion.
+- `SearchActor::apply_indexing_policy_work`
+  removes disabled rooms from the crawl queue and body-free queues, aborts and
+  awaits an active page for a newly disabled room, and settles the room row with
+  `HistoryCrawlStopped`. Manual `StartHistoryCrawl` for a disabled room is
+  rejected and settles the same way.
+- A crawl page checks the policy before it pins, reads the store or requests
+  `/messages`, and again before each further page. A page the policy rejects, at
+  a check or at the index write, returns `HistoryCrawlPageResult::Rejected` with
+  the last committed checkpoint; it never counts as progress. The room is queued
+  again at once when the policy allows it already, and otherwise when a
+  notification enables it.
+- Every index writer re-checks the policy under the writer lock. While a room
+  is disabled, new roots are dropped, edits are reduced to removals of their
+  target (so obsolete content is removed without adding the replacement), and
+  redactions still commit. The durable deferred-live queue acknowledges and
+  drops disabled rooms' pending roots so pending state stays bounded.
+- Dropped live work may lie on either side of an unfinished crawl's position, so
+  no recorded position is trusted across a disable: a newly disabled room with a
+  durable record owes a durable reread (`needs_reread`), whether its crawl had
+  completed or not. Enabling it, also after a restart, reads the room again from
+  its newest event; writes are idempotent. When a disable and the following
+  enable collapse into one undelivered notification, `reopened_room_ids` keeps
+  the obligation. A late decryption while disabled only records it.
+- A Files query reads no persisted history for a disabled room, and such a room
+  has no pending on-demand rebuild; its rows come back with the reread.
+- Aggregate content-free counters (`excluded_rooms`, `rejected_crawl_pages`,
+  `skipped_live_batches`, `skipped_live_events`) are exposed through the
+  retention diagnostics boundary and `core.search_retention` summary fields.
+
 ## Search History Crawler
 
 The crawler maintains a per-room state machine inside
@@ -7730,7 +7863,10 @@ stateDiagram-v2
   the account's content policy, whatever `speed` is and even when the room list is
   empty: the notification is also how the actor learns the content policy (which
   governs queries while crawling is paused) and how commitments for rooms that are
-  gone are pruned. Paused settings only mean the actor starts no crawls. The `SearchActor` owns an Element-style
+  gone are pruned. Rooms whose effective local indexing policy is disabled are
+  excluded from auto and manual crawls and their queued/active pages are
+  stopped; re-enabling catches up from the durable checkpoint. Paused settings
+  only mean the actor starts no crawls. The `SearchActor` owns an Element-style
   checkpoint queue: it skips rooms already queued, actively paging, or
   completed (unless a catch-up is due, above), fetches one bounded `/messages` page at a time, and pushes an
   unfinished checkpoint to the back of the queue. This round-robin shape avoids

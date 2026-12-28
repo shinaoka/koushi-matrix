@@ -1164,6 +1164,9 @@ fn rooms_available(
             .iter()
             .map(|(room_id, event_id)| ((*room_id).to_owned(), (*event_id).to_owned()))
             .collect(),
+        disabled_room_ids: Default::default(),
+        reopened_room_ids: Default::default(),
+        indexing_held: false,
         settings: settings.clone(),
     }
 }
@@ -1405,17 +1408,16 @@ async fn a_late_decryption_report_reopens_a_settled_room() {
     );
 }
 
-/// A room the restart skips has no attachment rows, so a Files query rebuilds
-/// them from persisted store — without replaying the room's whole history.
-#[tokio::test]
-async fn files_query_rebuilds_rows_for_a_room_the_restart_skipped() {
-    use matrix_sdk::ruma::{mxc_uri, room_id, user_id};
+/// An actor over a room whose one stored event is an attachment.
+async fn stored_attachment_fixture(
+    room_id: &matrix_sdk::ruma::RoomId,
+    attachment_event_id: &matrix_sdk::ruma::EventId,
+) -> (SearchActor, matrix_sdk::test_utils::mocks::MatrixMockServer) {
+    use matrix_sdk::ruma::{mxc_uri, user_id};
     use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 
     let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    let room_id = room_id!("!files-rebuild:example.invalid");
-    let attachment_event_id = matrix_sdk::ruma::event_id!("$files-rebuild:example.invalid");
     let f = EventFactory::new()
         .room(room_id)
         .sender(user_id!("@crawler:test.invalid"));
@@ -1446,13 +1448,110 @@ async fn files_query_rebuilds_rows_for_a_room_the_restart_skipped() {
     let (action_tx, _) = mpsc::channel(32);
     let (event_tx, _) = broadcast::channel(32);
     let (_, msg_rx) = mpsc::channel(32);
-    let mut actor = SearchActor::new(
+    let actor = SearchActor::new(
         Arc::new(session),
         action_tx,
         event_tx,
         msg_rx,
         AccountWorkScheduler::default(),
     );
+    (actor, server)
+}
+
+/// #2780: a Files query reads no stored history for a room whose indexing is
+/// disabled, and the room does not stay owed a rebuild that can never run. The
+/// enable reads it through the crawler instead.
+#[tokio::test]
+async fn a_files_query_does_not_read_a_disabled_room() {
+    use matrix_sdk::ruma::{event_id, room_id};
+
+    let room_id = room_id!("!files-disabled:example.invalid");
+    let event = event_id!("$files-disabled:example.invalid");
+    let settings = SearchCrawlerSettings::default();
+    for disabled_at_start in [true, false] {
+        for settled in [true, false] {
+            let (mut actor, _server) = stored_attachment_fixture(room_id, event).await;
+            let mut progress = progress_record("instance", &settings);
+            let room = progress.room_mut(room_id.as_str());
+            room.backfill_complete = settled;
+            room.latest_event_id = settled.then(|| event.to_string());
+            actor.search_progress = Some(progress);
+            actor.search_progress_index_instance = "instance".to_owned();
+            let enabled = || {
+                rooms_available(
+                    &[room_id.as_str()],
+                    &[(room_id.as_str(), event.as_str())],
+                    &settings,
+                )
+            };
+            let disabled = || CrawlerRoomsNotification {
+                disabled_room_ids: [room_id.to_string()].into(),
+                ..enabled()
+            };
+            if !disabled_at_start {
+                actor.handle_rooms_available(enabled()).await;
+                assert_eq!(
+                    actor.files_rebuild_pending.contains_key(room_id.as_str()),
+                    settled
+                );
+            }
+            actor.handle_rooms_available(disabled()).await;
+            assert!(
+                !actor.files_rebuild_pending.contains_key(room_id.as_str()),
+                "a disabled room must not keep a pending rebuild"
+            );
+            // Even an entry that got there by another path is not read.
+            actor
+                .files_rebuild_pending
+                .insert(room_id.to_string(), None);
+            let reads = || async {
+                koushi_sdk::persisted_event_read_diagnostics(&actor.session)
+                    .await
+                    .expect("read counters")
+                    .body_rows_decoded
+            };
+            let before = reads().await;
+            let scopes = [
+                AttachmentScope::Room {
+                    room_id: room_id.to_string(),
+                },
+                AttachmentScope::Account,
+            ];
+            for scope in &scopes {
+                assert!(actor.files_rebuild_rooms_for_scope(scope).is_empty());
+            }
+            assert_eq!(reads().await, before);
+            for scope in scopes {
+                actor.rebuild_files_rows(&scope).await;
+            }
+            assert!(
+                actor
+                    .document_store
+                    .attachments(
+                        &AttachmentScope::Account,
+                        &AttachmentFilter::default(),
+                        AttachmentSort::NewestFirst
+                    )
+                    .is_empty()
+            );
+            actor.files_rebuild_pending.clear();
+
+            actor.handle_rooms_available(enabled()).await;
+            assert!(
+                actor.queued_crawl_rooms.contains(room_id.as_str()),
+                "the enabled room is read again by the crawler"
+            );
+        }
+    }
+}
+
+/// A room the restart skips has no attachment rows, so a Files query rebuilds
+/// them from persisted store — without replaying the room's whole history.
+#[tokio::test]
+async fn files_query_rebuilds_rows_for_a_room_the_restart_skipped() {
+    let room_id = matrix_sdk::ruma::room_id!("!files-rebuild:example.invalid");
+    let attachment_event_id = matrix_sdk::ruma::event_id!("$files-rebuild:example.invalid");
+    let (mut actor, _server) = stored_attachment_fixture(room_id, attachment_event_id).await;
     let settings = SearchCrawlerSettings::default();
     let mut progress = progress_record("instance", &settings);
     let settled = progress.room_mut(room_id.as_str());
@@ -1775,4 +1874,46 @@ fn threads_list_command_debug_counts_room_ids_and_redacts_its_scope() {
     let debug = format!("{paginate:?}");
     assert!(debug.contains("RoomId(..)"), "{debug}");
     assert!(!debug.contains("!private-room-a:test"), "{debug}");
+}
+
+/// #2780: the SDK worker drops a disabled room's deferred messages, so the search
+/// actor must have saved the reread they owe before the SDK policy names it.
+#[tokio::test]
+async fn a_fence_saves_the_owed_reread_before_the_sdk_drops_work() {
+    let room_id = matrix_sdk::ruma::room_id!("!fence-order:example.invalid");
+    let event = matrix_sdk::ruma::event_id!("$fence-order:example.invalid");
+    let (fixture, _server) = stored_attachment_fixture(room_id, event).await;
+    let session = fixture.session.clone();
+    let (tx, mut rx) = mpsc::channel(1);
+    let (index_tx, _index_rx) = mpsc::channel(1);
+    let observed = session.clone();
+    let task = executor::spawn(async move {
+        let Some(SearchActorMessage::SetIndexingPolicy {
+            disabled_room_ids,
+            response: Some(response),
+        }) = rx.recv().await
+        else {
+            panic!("the fence asks the search actor first");
+        };
+        assert!(disabled_room_ids.contains(room_id.as_str()));
+        // Give a wrong order the time to show itself.
+        executor::sleep(Duration::from_millis(50)).await;
+        assert!(
+            observed.search_indexing_allows_room(room_id.as_str()),
+            "the SDK policy changed before the reread was saved"
+        );
+        response.send(true).expect("the fence waits for the answer");
+    });
+    let handle = SearchActorHandle {
+        tx,
+        index_tx,
+        task: None,
+        report_task: None,
+    };
+
+    let held =
+        fence_indexing_policy(&session, Some(&handle), [room_id.to_string()].into(), false).await;
+    assert!(!held, "a saved reread needs no hold");
+    task.await.expect("the policy reached the actor in order");
+    assert!(!session.search_indexing_allows_room(room_id.as_str()));
 }

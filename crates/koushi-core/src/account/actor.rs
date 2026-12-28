@@ -495,7 +495,19 @@ pub(crate) enum AccountMessage {
     NotifySearchCrawlerRoomsAvailable {
         room_ids: Vec<String>,
         latest_event_ids: std::collections::BTreeMap<String, String>,
+        disabled_room_ids: std::collections::BTreeSet<String>,
+        /// #2780: false while the account's preferences are not loaded, so the
+        /// disabled set is unknown and all new indexing stays held.
+        policy_resolved: bool,
         settings: koushi_state::SearchCrawlerSettings,
+    },
+    /// #2780: apply and fence the effective local indexing policy before the
+    /// preference change is committed. The AppActor must never await `response`
+    /// inside its loop: the actors settling the fence may be waiting for it to
+    /// drain their actions.
+    SyncSearchIndexingPolicy {
+        disabled_room_ids: std::collections::BTreeSet<String>,
+        response: tokio::sync::oneshot::Sender<()>,
     },
     CurrentDeviceTrustChanged {
         generation: u64,
@@ -1690,6 +1702,11 @@ pub struct AccountActor {
     /// it is created so rooms that were already known to the reducer at
     /// session-restore time are not missed by the auto-start logic.
     pub(super) pending_crawler_notification: Option<crate::search::CrawlerRoomsNotification>,
+    /// #2780: conservative hold until the effective indexing policy is known. It
+    /// ends with the first room list whose policy comes from loaded preferences,
+    /// so a failed preference load keeps it. It returns while the reread a new
+    /// exclusion owes cannot be saved, until a later room list saves it.
+    pub(super) search_indexing_hold_all: bool,
     /// Actor-owned avatar thumbnail cache: mxc_uri -> last resolved state.
     /// Mutated only from the actor loop; no shared lock needed.
     pub(super) avatar_cache: HashMap<String, AvatarThumbnailState>,
@@ -2000,6 +2017,7 @@ impl AccountActor {
             account_hydration_generation: 0,
             next_incoming_verification_sequence: INCOMING_VERIFICATION_FLOW_ID_BASE,
             pending_crawler_notification: None,
+            search_indexing_hold_all: false,
             avatar_cache: HashMap::new(),
             #[cfg(test)]
             timeline_shown_events_for_testing: None,
@@ -3072,20 +3090,82 @@ impl AccountActor {
                 AccountMessage::NotifySearchCrawlerRoomsAvailable {
                     room_ids,
                     latest_event_ids,
+                    disabled_room_ids,
+                    policy_resolved,
                     settings,
                 } => {
+                    // #2780: apply the policy to the SDK live indexing worker
+                    // before the crawler notification is flushed. Rooms it newly
+                    // excludes are first given to the search actor, as in the
+                    // settings fence: the SDK drops their queued messages.
+                    let mut reopen_all = false;
+                    if !policy_resolved {
+                        self.search_indexing_hold_all = true;
+                    }
+                    if let Some(session) = &self.session {
+                        if !policy_resolved
+                            || (self.search_indexing_hold_all && room_ids.is_empty())
+                        {
+                            session
+                                .apply_search_indexing_policy(&disabled_room_ids, true)
+                                .await;
+                        } else {
+                            let was_holding = self.search_indexing_hold_all;
+                            self.search_indexing_hold_all =
+                                Box::pin(crate::search::apply_room_list_indexing_policy(
+                                    session,
+                                    self.search_actor.as_ref(),
+                                    &disabled_room_ids,
+                                    was_holding,
+                                ))
+                                .await;
+                            reopen_all = was_holding
+                                && !self.search_indexing_hold_all
+                                && session.take_search_indexing_blocked_work();
+                        }
+                    }
                     // Background lane: crawler room availability is
                     // latest-wins/coalesced/recoverable state. Store it first,
                     // then try a non-blocking flush so AccountActor never stalls
                     // user-intent or foreground room/timeline commands behind
                     // crawler mailbox pressure.
-                    let notification = crate::search::CrawlerRoomsNotification {
+                    let mut notification = crate::search::CrawlerRoomsNotification {
                         room_ids,
                         latest_event_ids,
+                        disabled_room_ids,
+                        reopened_room_ids: Default::default(),
+                        indexing_held: !policy_resolved,
                         settings,
                     };
+                    if let Some(undelivered) = self.pending_crawler_notification.take() {
+                        notification.supersede(undelivered);
+                    }
                     self.pending_crawler_notification = Some(notification);
                     self.flush_pending_crawler_notification();
+                    if reopen_all && let Some(handle) = &self.search_actor {
+                        handle.reopen_all_rooms_for_indexing_policy().await;
+                    }
+                }
+                AccountMessage::SyncSearchIndexingPolicy {
+                    disabled_room_ids,
+                    response,
+                } => {
+                    // A hold stays: before the first room list, the rooms that
+                    // inherit an exclusion from a Space are not in this set. The
+                    // notification that follows the commit releases it.
+                    if let Some(notification) = self.pending_crawler_notification.as_mut() {
+                        notification.replace_policy(disabled_room_ids.clone());
+                    }
+                    if let Some(session) = &self.session {
+                        self.search_indexing_hold_all = crate::search::fence_indexing_policy(
+                            session,
+                            self.search_actor.as_ref(),
+                            disabled_room_ids,
+                            self.search_indexing_hold_all,
+                        )
+                        .await;
+                    }
+                    let _ = response.send(());
                 }
                 AccountMessage::CurrentDeviceTrustChanged { generation, trust } => {
                     Box::pin(self.handle_observed_current_device_trust(generation, trust)).await;

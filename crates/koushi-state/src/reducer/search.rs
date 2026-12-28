@@ -217,6 +217,7 @@ pub(crate) fn handle_search_index_rebuild_requested(state: &mut AppState) -> Vec
             effects.push(AppEffect::NotifySearchCrawlerRoomsAvailable {
                 room_ids,
                 latest_event_ids,
+                disabled_room_ids: crate::state::disabled_indexing_rooms(state),
                 settings,
             });
         }

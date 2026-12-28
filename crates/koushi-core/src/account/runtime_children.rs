@@ -175,6 +175,8 @@ impl AccountActor {
         // Clear any buffered notification so it is not replayed for the next
         // session after logout or account switch.
         self.pending_crawler_notification = None;
+        // #2780: the hold belongs to the session being stopped.
+        self.search_indexing_hold_all = false;
         if let Some(handle) = self.search_actor.take() {
             handle.shutdown().await;
         }
@@ -319,6 +321,45 @@ impl AccountActor {
         // The exact session/manager binding is installed immediately before
         // SessionEstablished below. Room operations therefore cannot observe
         // the replacement gap with a mismatched manager.
+        // #2780: restore the account's local indexing preferences before the
+        // SDK live worker or crawler can index anything. A conservative hold
+        // covers inherited Space rules until the first authoritative room-list
+        // notification resolves the joined Space graph.
+        if let Some(key_id) = self.session_key_id.clone() {
+            let store = self.store.clone();
+            let load_key_id = key_id.clone();
+            let loaded =
+                executor::spawn_blocking(move || store.load_room_preferences(&load_key_id)).await;
+            match loaded {
+                Ok(Ok(preferences)) => {
+                    let has_overrides = preferences
+                        .rooms
+                        .values()
+                        .any(|preference| preference.local_indexing.is_some());
+                    self.search_indexing_hold_all = has_overrides;
+                    session
+                        .apply_search_indexing_policy(
+                            &std::collections::BTreeSet::new(),
+                            has_overrides,
+                        )
+                        .await;
+                    let _ = self
+                        .action_tx
+                        .send(vec![koushi_state::AppAction::RoomPreferencesLoaded {
+                            preferences,
+                        }])
+                        .await;
+                }
+                Ok(Err(_)) | Err(_) => {
+                    // Fail closed: no room list resolves the policy until the
+                    // AppActor has loaded the preferences itself.
+                    self.search_indexing_hold_all = true;
+                    session
+                        .apply_search_indexing_policy(&std::collections::BTreeSet::new(), true)
+                        .await;
+                }
+            }
+        }
         // Spawn SearchActor (Phase 6). The session already holds the search
         // index (configured in restore_into_store / the client builder). The
         // search actor gets an mpsc::Sender<SearchIndexMessage> which will be
@@ -333,8 +374,8 @@ impl AccountActor {
 
         // Load the account's durable crawl progress before the first room
         // notification, so rooms whose backfill is already committed are not
-        // crawled again. A record that cannot be read crawls again rather than
-        // failing the session.
+        // crawled again. A record that cannot be read is replaced and crawls
+        // again rather than failing the session.
         if let Some(key_id) = self.session_key_id.clone() {
             let store = self.store.clone();
             let load_key_id = key_id.clone();
@@ -344,13 +385,16 @@ impl AccountActor {
                 Ok::<_, koushi_protocol::failure::CoreFailure>((progress, instance))
             })
             .await;
+            let writer = Some((self.store.clone(), key_id));
+            let (progress, instance) = match &loaded {
+                Ok(Ok((progress, instance))) => (Ok(progress.clone()), instance.clone()),
+                Ok(Err(_)) | Err(_) => (Err(()), String::new()),
+            };
+            search_handle
+                .adopt_crawl_progress(progress, instance, writer)
+                .await;
             match loaded {
-                Ok(Ok((progress, instance))) => {
-                    let writer = Some((self.store.clone(), key_id));
-                    search_handle
-                        .adopt_crawl_progress(progress, instance, writer)
-                        .await;
-                }
+                Ok(Ok(_)) => {}
                 Ok(Err(_failure)) => record(
                     DiagnosticEvent::new(
                         DiagnosticLevel::Debug,

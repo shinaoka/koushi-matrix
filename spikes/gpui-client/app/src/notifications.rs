@@ -699,9 +699,7 @@ mod platform {
                 move |_, args| {
                     // A toast that times out leaves the screen but stays in the
                     // Action Center; keep its click waiter alive for that copy.
-                    let timed_out = args
-                        .as_ref()
-                        .and_then(|args| args.Reason().ok())
+                    let timed_out = args.as_ref().and_then(|args| args.Reason().ok())
                         == Some(ToastDismissalReason::TimedOut);
                     if !timed_out {
                         let _ = dismissed.unbounded_send(false);
@@ -838,7 +836,9 @@ mod platform {
             let cleared =
                 unsafe { taskbar.SetOverlayIcon(hwnd, HICON::default(), PCWSTR::null()) }.is_ok();
             if cleared && let Some(old) = current.take() {
-                unsafe { let _ = DestroyIcon(HICON(old as *mut c_void)); };
+                unsafe {
+                    let _ = DestroyIcon(HICON(old as *mut c_void));
+                };
             }
             return cleared;
         }
@@ -850,16 +850,19 @@ mod platform {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
-        let result = unsafe {
-            taskbar.SetOverlayIcon(hwnd, icon, PCWSTR::from_raw(description.as_ptr()))
-        };
+        let result =
+            unsafe { taskbar.SetOverlayIcon(hwnd, icon, PCWSTR::from_raw(description.as_ptr())) };
         if result.is_ok() {
             if let Some(old) = current.replace(icon.0 as usize) {
-                unsafe { let _ = DestroyIcon(HICON(old as *mut c_void)); };
+                unsafe {
+                    let _ = DestroyIcon(HICON(old as *mut c_void));
+                };
             }
             true
         } else {
-            unsafe { let _ = DestroyIcon(icon); };
+            unsafe {
+                let _ = DestroyIcon(icon);
+            };
             false
         }
     }
@@ -925,7 +928,9 @@ mod platform {
         let color =
             unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
         if bits.is_null() {
-            unsafe { let _ = DeleteObject(color.into()); };
+            unsafe {
+                let _ = DeleteObject(color.into());
+            };
             return None;
         }
         let pixels = unsafe { std::slice::from_raw_parts_mut(bits as *mut u32, SIZE * SIZE) };
@@ -985,7 +990,9 @@ mod platform {
             )
         };
         if mask.0.is_null() {
-            unsafe { let _ = DeleteObject(color.into()); };
+            unsafe {
+                let _ = DeleteObject(color.into());
+            };
             return None;
         }
         let info = ICONINFO {

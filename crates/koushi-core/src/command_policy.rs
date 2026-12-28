@@ -332,6 +332,7 @@ impl CoreCommandPolicy for CoreCommand {
                         | AppCommand::ClearUploadStaging { .. }
                         | AppCommand::RebuildSearchIndex { .. }
                         | AppCommand::SetRoomUrlPreviewOverride { .. }
+                        | AppCommand::SetRoomIndexingOverride { .. }
                         | AppCommand::OpenFilesView { .. }
                         | AppCommand::OpenThreadsList { .. }
                         | AppCommand::CloseThreadsList { .. }

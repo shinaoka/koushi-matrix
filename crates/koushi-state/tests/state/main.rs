@@ -29,6 +29,7 @@ mod gif_picker_state;
 mod history_export_state;
 mod history_key_recovery_state;
 mod image_packs_state;
+mod indexing_policy;
 mod invite_state;
 mod invite_workflow_state;
 mod issue_1105_login_resolution_audit;

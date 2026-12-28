@@ -101,6 +101,9 @@ const SEND_RETENTION_DIAGNOSTICS_TIMEOUT_MS: u64 = 1_000;
 /// Reply bound for the #1344 export-time retention sampling: a stalled SDK
 /// read settles as unavailable instead of holding the actor mailbox.
 const REPLY_RETENTION_DIAGNOSTICS_TIMEOUT_MS: u64 = 2_000;
+/// How long a room list waits for the search actor to save the rereads its new
+/// exclusions owe before the SDK worker is held instead (#2780).
+const ROOM_LIST_POLICY_SAVE_TIMEOUT: Duration = Duration::from_secs(5);
 const SEARCH_ACTOR_SHUTDOWN_SEND_TIMEOUT: Duration = Duration::from_secs(1);
 const SEARCH_ACTOR_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -326,7 +329,35 @@ pub struct CrawlerRoomsNotification {
     /// Room id to the room's latest event id, for rooms that have one. A
     /// completed room whose latest event changed gets a catch-up crawl (#996).
     pub latest_event_ids: std::collections::BTreeMap<String, String>,
+    /// #2780: joined rooms whose effective local indexing policy is disabled.
+    pub disabled_room_ids: std::collections::BTreeSet<String>,
+    /// #2780: rooms a superseded, undelivered notification had disabled and this
+    /// one enables again. The SDK worker already dropped work for them, so they
+    /// are caught up as if both notifications had arrived.
+    pub reopened_room_ids: std::collections::BTreeSet<String>,
+    /// #2780: whether indexing is held because the effective policy is not
+    /// known. A held notification carries settings only and starts no crawl.
+    pub indexing_held: bool,
     pub settings: SearchCrawlerSettings,
+}
+
+impl CrawlerRoomsNotification {
+    /// Replace an undelivered notification without losing the rooms it had
+    /// disabled: their work was already dropped by the SDK worker (#2780).
+    pub(crate) fn supersede(&mut self, undelivered: Self) {
+        self.reopened_room_ids.extend(undelivered.disabled_room_ids);
+        self.reopened_room_ids.extend(undelivered.reopened_room_ids);
+        self.reopened_room_ids
+            .retain(|room_id| !self.disabled_room_ids.contains(room_id));
+    }
+
+    /// Apply a newer resolved policy to an undelivered notification (#2780).
+    pub(crate) fn replace_policy(&mut self, disabled_room_ids: std::collections::BTreeSet<String>) {
+        let superseded = std::mem::replace(&mut self.disabled_room_ids, disabled_room_ids);
+        self.reopened_room_ids.extend(superseded);
+        self.reopened_room_ids
+            .retain(|room_id| !self.disabled_room_ids.contains(room_id));
+    }
 }
 
 impl std::fmt::Debug for CrawlerRoomsNotification {
@@ -334,6 +365,7 @@ impl std::fmt::Debug for CrawlerRoomsNotification {
         f.debug_struct("CrawlerRoomsNotification")
             .field("room_count", &self.room_ids.len())
             .field("latest_count", &self.latest_event_ids.len())
+            .field("disabled_count", &self.disabled_room_ids.len())
             .field("settings", &self.settings)
             .finish()
     }
@@ -375,6 +407,14 @@ pub(crate) enum SearchActorMessage {
     /// room when `settings.speed != Paused` and the room is not already
     /// `Running` or `Completed`.
     RoomsAvailable(CrawlerRoomsNotification),
+    /// #2780: apply the effective local indexing policy. Disabled rooms stop
+    /// their queued/active history crawl and manual work before the optional
+    /// acknowledgement is sent. It says whether the rereads those rooms owe are
+    /// on disk.
+    SetIndexingPolicy {
+        disabled_room_ids: std::collections::BTreeSet<String>,
+        response: Option<oneshot::Sender<bool>>,
+    },
     /// Content-indexing settings changed (include_media_captions or
     /// include_filenames toggled). The actor must drop all rooms from
     /// `completed_rooms` so the next `RoomsAvailable` notification re-crawls
@@ -399,6 +439,9 @@ pub(crate) enum SearchActorMessage {
     /// The redecryptor's room-key stream lagged, so any room may have missed a
     /// resolution.
     LateDecryptionLagging,
+    /// #2780: work was skipped during the conservative startup hold, so every
+    /// available room must be re-read to catch up.
+    ReopenAllRooms,
     /// Attach the account's durable crawl progress to this session.
     ///
     /// Sent once, before the first room-availability notification, so the actor
@@ -406,7 +449,8 @@ pub(crate) enum SearchActorMessage {
     /// them. The record is content-free: room ids, event ids, cursors and
     /// counters only.
     AdoptCrawlProgress {
-        progress: Option<SearchProgress>,
+        /// `Err` when a record may exist but could not be read.
+        progress: Result<Option<SearchProgress>, ()>,
         index_instance: String,
         writer: Option<(crate::store::StoreActor, koushi_protocol::SessionKeyId)>,
     },
@@ -505,6 +549,9 @@ impl std::fmt::Debug for SearchActorMessage {
                 .field("latest_count", &notification.latest_event_ids.len())
                 .field("settings", &notification.settings)
                 .finish(),
+            Self::SetIndexingPolicy { .. } => {
+                write!(f, "SearchActorMessage::SetIndexingPolicy")
+            }
             Self::InvalidateCrawlerCache => {
                 write!(f, "SearchActorMessage::InvalidateCrawlerCache")
             }
@@ -514,12 +561,13 @@ impl std::fmt::Debug for SearchActorMessage {
             }
             Self::AdoptCrawlProgress { progress, .. } => f
                 .debug_struct("SearchActorMessage::AdoptCrawlProgress")
-                .field("present", &progress.is_some())
+                .field("present", &matches!(progress, Ok(Some(_))))
                 .finish(),
             Self::LateDecryptionResolved { .. } => {
                 write!(f, "SearchActorMessage::LateDecryptionResolved")
             }
             Self::LateDecryptionLagging => write!(f, "SearchActorMessage::LateDecryptionLagging"),
+            Self::ReopenAllRooms => write!(f, "SearchActorMessage::ReopenAllRooms"),
             Self::Shutdown => write!(f, "SearchActorMessage::Shutdown"),
         }
     }
@@ -575,11 +623,21 @@ pub struct EventCacheRetentionCounters {
     pub body_read_cpu_nanos: u64,
 }
 
+/// #2780: aggregate local-indexing-policy counters.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SearchIndexingPolicyCounters {
+    pub excluded_rooms: u64,
+    pub rejected_crawl_pages: u64,
+    pub skipped_live_batches: u64,
+    pub skipped_live_events: u64,
+}
+
 /// Per-account retention snapshot sampled at diagnostic export time.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AccountRetentionDiagnostics {
     pub search: SearchRetentionCounters,
     pub event_cache: EventCacheRetentionCounters,
+    pub indexing_policy: SearchIndexingPolicyCounters,
 }
 
 /// Handle to the `SearchActor` background task.
@@ -727,7 +785,7 @@ impl SearchActorHandle {
     /// seed its completed set before it decides what to crawl.
     pub(crate) async fn adopt_crawl_progress(
         &self,
-        progress: Option<SearchProgress>,
+        progress: Result<Option<SearchProgress>, ()>,
         index_instance: String,
         writer: Option<(crate::store::StoreActor, koushi_protocol::SessionKeyId)>,
     ) {
@@ -769,6 +827,32 @@ impl SearchActorHandle {
         }
     }
 
+    /// Apply the effective local indexing policy and wait until in-flight
+    /// crawl work for newly disabled rooms has settled (#2780).
+    ///
+    /// Returns whether the rereads those rooms owe are on disk. Only then may
+    /// their deferred live messages be dropped.
+    pub async fn set_indexing_policy(
+        &self,
+        disabled_room_ids: std::collections::BTreeSet<String>,
+    ) -> bool {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(SearchActorMessage::SetIndexingPolicy {
+                disabled_room_ids,
+                response: Some(tx),
+            })
+            .await
+            .is_ok()
+            && rx.await.unwrap_or(false)
+    }
+
+    /// Re-read every available room after work was skipped during the startup
+    /// indexing hold (#2780).
+    pub async fn reopen_all_rooms_for_indexing_policy(&self) {
+        let _ = self.tx.send(SearchActorMessage::ReopenAllRooms).await;
+    }
+
     /// Invalidate the actor's completed-room cache because content-indexing
     /// settings changed.  The actor drops all rooms from `completed_rooms` so
     /// the next `RoomsAvailable` notification triggers re-crawls.
@@ -791,6 +875,81 @@ impl SearchActorHandle {
     pub fn index_sender(&self) -> mpsc::Sender<SearchIndexMessage> {
         self.index_tx.clone()
     }
+}
+
+/// Enforce a policy that disables rooms, and return once no index writer still
+/// works under the previous one (#2780).
+///
+/// The search actor goes first: it saves that the newly disabled rooms owe a
+/// reread. The SDK worker drops their deferred live messages as soon as its
+/// policy names them, and a crawl may already have walked past those, so a crash
+/// between the two steps would otherwise lose them. If the save fails, the SDK is
+/// held instead: it indexes nothing and keeps its queue.
+///
+/// Returns whether the SDK is held. The next resolved room list tries again.
+pub(crate) async fn fence_indexing_policy(
+    session: &MatrixClientSession,
+    search_actor: Option<&SearchActorHandle>,
+    disabled_room_ids: std::collections::BTreeSet<String>,
+    hold_all: bool,
+) -> bool {
+    let saved = match search_actor {
+        Some(handle) => handle.set_indexing_policy(disabled_room_ids.clone()).await,
+        None => false,
+    };
+    let hold_all = hold_all || (!saved && newly_excludes_a_room(session, &disabled_room_ids));
+    session
+        .apply_search_indexing_policy(&disabled_room_ids, hold_all)
+        .await;
+    // Commits that started before the policy update end here; all later writers
+    // re-check it under this same lock.
+    session.fence_search_index_writes().await;
+    hold_all
+}
+
+/// Enforce the policy of a resolved room list, whose exclusions may have changed
+/// with the Space graph (#2780). `held` says whether the SDK is held now.
+///
+/// The same order as [`fence_indexing_policy`], but a list that excludes no
+/// further room drops nothing and does not wait for the search actor. That wait is
+/// bounded because the caller also serves foreground commands; an answer that comes
+/// too late counts as a failed save. The SDK takes the policy once a queue it is
+/// just removing is gone, and never waits for an index commit.
+///
+/// Returns whether the SDK is held afterwards.
+pub(crate) async fn apply_room_list_indexing_policy(
+    session: &MatrixClientSession,
+    search_actor: Option<&SearchActorHandle>,
+    disabled_room_ids: &std::collections::BTreeSet<String>,
+    held: bool,
+) -> bool {
+    let may_drop_work = !disabled_room_ids.is_empty()
+        && (held || newly_excludes_a_room(session, disabled_room_ids));
+    let saved = match search_actor {
+        _ if !may_drop_work => true,
+        Some(handle) => executor::timeout(
+            ROOM_LIST_POLICY_SAVE_TIMEOUT,
+            handle.set_indexing_policy(disabled_room_ids.clone()),
+        )
+        .await
+        .unwrap_or(false),
+        None => false,
+    };
+    session
+        .apply_search_indexing_policy(disabled_room_ids, !saved)
+        .await;
+    !saved
+}
+
+/// Whether the SDK still indexes a room the new policy excludes, so that applying
+/// it makes the SDK drop that room's deferred messages. False while it is held.
+fn newly_excludes_a_room(
+    session: &MatrixClientSession,
+    disabled_room_ids: &std::collections::BTreeSet<String>,
+) -> bool {
+    disabled_room_ids
+        .iter()
+        .any(|room_id| session.search_indexing_allows_room(room_id))
 }
 
 impl Drop for SearchActorHandle {
@@ -905,6 +1064,11 @@ pub(crate) struct SearchActor {
     /// first `RoomsAvailable` notification, so an opted-out value can never be
     /// exposed in the window before that.
     crawler_settings: SearchCrawlerSettings,
+    /// #2780: joined rooms whose effective local indexing policy is disabled.
+    disabled_indexing_rooms: std::collections::BTreeSet<String>,
+    /// #2780: rooms whose page the SDK policy refused before this actor learned
+    /// of the change. The next policy that allows them queues them again.
+    policy_rejected_rooms: std::collections::BTreeSet<String>,
 }
 
 /// Outcome of verifying index candidates against the event cache.
@@ -982,6 +1146,8 @@ impl SearchActor {
             catch_up_timer: None,
             content_policy_generation: 0,
             crawler_settings: restricted_crawler_settings(),
+            disabled_indexing_rooms: std::collections::BTreeSet::new(),
+            policy_rejected_rooms: std::collections::BTreeSet::new(),
         }
     }
 
@@ -1209,6 +1375,23 @@ impl SearchActor {
                 self.handle_rooms_available(notification).await;
                 true
             }
+            SearchActorMessage::SetIndexingPolicy {
+                disabled_room_ids,
+                response,
+            } => {
+                let (stopped, newly_enabled) =
+                    self.apply_indexing_policy_work(disabled_room_ids).await;
+                // Settle the fence before emitting rows or enqueueing resumed
+                // crawls: the waiting command actor must be able to resume
+                // draining its action queue so these sends cannot deadlock on
+                // a full channel.
+                if let Some(response) = response {
+                    let _ = response.send(!self.search_progress_unsaved);
+                }
+                self.emit_history_crawl_stopped_many(stopped).await;
+                self.resume_enabled_rooms(newly_enabled).await;
+                true
+            }
             SearchActorMessage::InvalidateCrawlerCache => {
                 // Content-indexing settings changed — bump the generation and
                 // drop queued/in-flight checkpoints so the next `RoomsAvailable`
@@ -1225,8 +1408,9 @@ impl SearchActor {
                 self.mark_room_needs_reread(&room_id).await;
                 true
             }
-            SearchActorMessage::LateDecryptionLagging => {
-                // Any room may have missed a resolution; there is no way to know
+            SearchActorMessage::LateDecryptionLagging | SearchActorMessage::ReopenAllRooms => {
+                // Any room may have missed a resolution (or startup-held work);
+                // there is no way to know
                 // which, so every joined room is re-read from its persisted
                 // chunks rather than left with a stale index. The sweep coalesces
                 // into one obligation per room and one record write for all of
@@ -1240,7 +1424,9 @@ impl SearchActor {
                 let mut record_changed = false;
                 for room_id in rooms {
                     record_changed |= self.note_reread_needed(&room_id);
-                    self.enqueue_reread(room_id).await;
+                    if !self.disabled_indexing_rooms.contains(&room_id) {
+                        self.enqueue_reread(room_id).await;
+                    }
                 }
                 if record_changed {
                     self.persist_search_progress().await;
@@ -1255,9 +1441,18 @@ impl SearchActor {
                 index_instance,
                 writer,
             } => {
-                self.search_progress = progress;
                 self.search_progress_index_instance = index_instance;
                 self.search_progress_writer = writer;
+                self.search_progress = progress.unwrap_or_else(|()| {
+                    // This session crawls again, so the unread record must not
+                    // outlive it: a later session could resume from a position
+                    // that no longer covers what was dropped since (#2780). An
+                    // empty record that is still owed its write replaces it.
+                    self.search_progress_unsaved = true;
+                    Some(SearchProgress::new(
+                        self.crawl_progress_identity(&self.crawler_settings),
+                    ))
+                });
                 // The identity needs the content policy, which arrives with the
                 // room list; the first settings the actor sees resolves it.
                 self.search_progress_identity = None;
@@ -1289,6 +1484,12 @@ impl SearchActor {
                 decrypted_bytes_total: sdk.search.decrypted_bytes_total,
                 live_decrypted_len_bytes: sdk.search.live_decrypted_len_bytes,
                 live_decrypted_capacity_bytes: sdk.search.live_decrypted_capacity_bytes,
+            },
+            indexing_policy: SearchIndexingPolicyCounters {
+                excluded_rooms: sdk.search_indexing.excluded_rooms,
+                rejected_crawl_pages: sdk.search_indexing.rejected_crawl_pages,
+                skipped_live_batches: sdk.search_indexing.skipped_live_batches,
+                skipped_live_events: sdk.search_indexing.skipped_live_events,
             },
             event_cache: EventCacheRetentionCounters {
                 rooms: sdk.event_cache.rooms,
@@ -1536,6 +1737,8 @@ impl SearchActor {
         let mut rooms = self
             .files_rebuild_pending
             .keys()
+            // #2780: a disabled room's history is not read for search.
+            .filter(|room_id| !self.disabled_indexing_rooms.contains(*room_id))
             .filter(|room_id| match scope {
                 AttachmentScope::Room { room_id: scoped } => scoped == *room_id,
                 AttachmentScope::Space { child_room_ids, .. } => {
@@ -1691,7 +1894,9 @@ impl SearchActor {
                 canonical,
                 edit,
             } => {
-                if self.attachment_policy_excludes(&attachment, attachment_filename.as_deref()) {
+                if self.disabled_indexing_rooms.contains(&room_id)
+                    || self.attachment_policy_excludes(&attachment, attachment_filename.as_deref())
+                {
                     return None;
                 }
                 // Capture the visible-state identifiers before the payload is
@@ -1722,7 +1927,9 @@ impl SearchActor {
                 attachment,
                 canonical,
             } => {
-                if self.attachment_policy_excludes(&attachment, attachment_filename.as_deref()) {
+                if self.disabled_indexing_rooms.contains(&room_id)
+                    || self.attachment_policy_excludes(&attachment, attachment_filename.as_deref())
+                {
                     return None;
                 }
                 // The Edit payload only names the target event id; resolve its
@@ -1764,6 +1971,19 @@ impl SearchActor {
         // Files projection follow the account's policy, which arrives with a
         // query and with the room-list notification, so a caller-supplied crawl
         // policy cannot widen what a search may match.
+        if self.disabled_indexing_rooms.contains(&room_id) {
+            record(
+                DiagnosticEvent::new(DiagnosticLevel::Debug, "core.search", "indexing_skipped")
+                    .field(DiagnosticField::token("cause", "manual_disabled_room"))
+                    .field(DiagnosticField::ordinal_alias(
+                        "room_alias",
+                        "room",
+                        crawl_room_diagnostic_alias(&room_id),
+                    )),
+            );
+            self.emit_history_crawl_stopped(room_id).await;
+            return;
+        }
         self.remove_history_crawl_room(&room_id).await;
         self.completed_rooms.remove(&room_id);
         if settings.speed == SearchCrawlerSpeed::Paused {
@@ -1791,28 +2011,167 @@ impl SearchActor {
         self.emit_history_crawl_stopped(room_id).await;
     }
 
+    /// Apply the effective local indexing policy (#2780).
+    ///
+    /// Disabled rooms lose queued/active crawls and pending body-free work; an
+    /// active page is aborted and awaited before the policy is acknowledged.
+    /// Completed markers and durable progress stay so re-enabling catches up
+    /// from the last trustworthy checkpoint.
+    async fn apply_indexing_policy_work(
+        &mut self,
+        disabled_room_ids: std::collections::BTreeSet<String>,
+    ) -> (Vec<String>, Vec<String>) {
+        let previous =
+            std::mem::replace(&mut self.disabled_indexing_rooms, disabled_room_ids.clone());
+        let mut stopped_room_ids = std::collections::BTreeSet::new();
+        let mut record_changed = false;
+        for room_id in disabled_room_ids.difference(&previous) {
+            // While a room is disabled its deferred roots and edits are dropped,
+            // including roots an unfinished crawl already walked past and left
+            // to the live queue. No recorded position is trustworthy then, so
+            // every recorded room owes a durable reread, not only a settled one.
+            // This also hands its Files rows to that reread instead of the
+            // on-demand rebuild.
+            let was_settled = self.completed_rooms.contains_key(room_id)
+                || self.search_progress.as_ref().is_some_and(|progress| {
+                    progress
+                        .room(room_id)
+                        .is_some_and(|room| room.backfill_complete)
+                });
+            if was_settled {
+                stopped_room_ids.insert(room_id.clone());
+            }
+            record_changed |= self.note_reread_needed(room_id);
+        }
+        // A write that failed earlier is retried here even when this policy adds
+        // nothing: the caller drops deferred work only when it succeeded.
+        if record_changed || self.search_progress_unsaved {
+            self.persist_search_progress().await;
+        }
+
+        let before = self.crawl_queue.len();
+        self.crawl_queue.retain(|checkpoint| {
+            if disabled_room_ids.contains(&checkpoint.room_id) {
+                stopped_room_ids.insert(checkpoint.room_id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if self.crawl_queue.len() != before {
+            self.queued_crawl_rooms = self
+                .crawl_queue
+                .iter()
+                .map(|checkpoint| checkpoint.room_id.clone())
+                .collect();
+        }
+        self.pending_reread
+            .retain(|room_id| !disabled_room_ids.contains(room_id));
+        self.queued_crawl_index
+            .retain(|message| !message_room_is_disabled(message, &disabled_room_ids));
+        self.attachment_retries
+            .retain(|message| !message_room_is_disabled(message, &disabled_room_ids));
+
+        if let Some(checkpoint) = self.active_crawl_checkpoint.as_ref()
+            && disabled_room_ids.contains(&checkpoint.room_id)
+        {
+            let room_id = checkpoint.room_id.clone();
+            if let Some(handle) = self.active_crawl_page.take() {
+                abort_and_await_task(handle).await;
+            }
+            self.active_crawl_checkpoint = None;
+            stopped_room_ids.insert(room_id);
+        }
+
+        let rejected = std::mem::take(&mut self.policy_rejected_rooms);
+        let newly_enabled = previous
+            .union(&rejected)
+            .filter(|room_id| {
+                !disabled_room_ids.contains(*room_id)
+                    && self.available_crawl_rooms.contains(*room_id)
+            })
+            .cloned()
+            .collect();
+        (stopped_room_ids.into_iter().collect(), newly_enabled)
+    }
+
+    async fn emit_history_crawl_stopped_many(&self, room_ids: Vec<String>) {
+        for room_id in room_ids {
+            self.emit_history_crawl_stopped(room_id).await;
+        }
+    }
+
+    /// Enqueue catch-up work for rooms returning to enabled after the policy
+    /// fence has been acknowledged.
+    async fn resume_enabled_rooms(&mut self, newly_enabled: Vec<String>) {
+        let settings = self.crawler_settings.clone();
+        if settings.speed == SearchCrawlerSpeed::Paused {
+            return;
+        }
+        for room_id in newly_enabled {
+            if let Some(checkpoint) = self.catch_up_checkpoint(&room_id, &settings) {
+                self.enqueue_history_crawl(checkpoint, 0, CrawlEnqueueCause::CatchUp)
+                    .await;
+            } else if !self.history_crawl_room_is_known(&room_id) {
+                let (checkpoint, cause) = match self.resumable_crawl_checkpoint(&room_id, &settings)
+                {
+                    Some(checkpoint) => (checkpoint, CrawlEnqueueCause::Resume),
+                    None => (
+                        HistoryCrawlCheckpoint::new(
+                            room_id,
+                            settings.clone(),
+                            self.crawl_settings_generation,
+                            false,
+                        ),
+                        CrawlEnqueueCause::Initial,
+                    ),
+                };
+                self.enqueue_history_crawl(checkpoint, 0, cause).await;
+            }
+        }
+        self.start_next_history_crawl_page();
+    }
+
     /// Auto-start idempotent background crawls when the account observes a new
     /// set of joined rooms.
     ///
     /// This mirrors Element's Seshat crawler shape: maintain a checkpoint queue
     /// and process one `/messages` page at a time. If a page has a continuation
     /// token, push_back(next_checkpoint) so other rooms get a turn first.
+    ///
+    /// Automatic crawls are held while a record write is owed (#2688), so this
+    /// notification, through its policy, is where the write is retried.
     async fn handle_rooms_available(&mut self, notification: CrawlerRoomsNotification) {
         let CrawlerRoomsNotification {
             room_ids,
             latest_event_ids,
+            disabled_room_ids,
+            reopened_room_ids,
+            indexing_held,
             settings,
         } = notification;
+        if indexing_held {
+            // #2780: the effective policy is unknown, so nothing may be read or
+            // indexed yet. Queries still follow the account's content policy.
+            self.set_crawler_settings(settings);
+            return;
+        }
         self.available_crawl_rooms = room_ids.iter().cloned().collect();
         self.latest_event_ids = latest_event_ids;
         // The account's content policy applies to queries even while the
         // crawler is paused, so record it before the speed check.
         self.set_crawler_settings(settings.clone());
-        // Automatic crawls are held while a record write is owed (#2688), so
-        // this notification is where the write is retried.
-        if self.search_progress_unsaved {
-            self.persist_search_progress().await;
+        if !reopened_room_ids.is_empty() {
+            let passed_through = disabled_room_ids
+                .union(&reopened_room_ids)
+                .cloned()
+                .collect();
+            let (stopped, _) = self.apply_indexing_policy_work(passed_through).await;
+            self.emit_history_crawl_stopped_many(stopped).await;
         }
+        let (stopped, newly_enabled) = self.apply_indexing_policy_work(disabled_room_ids).await;
+        self.emit_history_crawl_stopped_many(stopped).await;
+        self.resume_enabled_rooms(newly_enabled).await;
 
         // Membership changes prune the crawl set (and its durable record) even
         // while the crawler is paused; otherwise a departed room stays
@@ -1831,6 +2190,9 @@ impl SearchActor {
         }
 
         for room_id in room_ids {
+            if self.disabled_indexing_rooms.contains(&room_id) {
+                continue;
+            }
             if let Some(checkpoint) = self.catch_up_checkpoint(&room_id, &settings) {
                 self.enqueue_history_crawl(checkpoint, 0, CrawlEnqueueCause::CatchUp)
                     .await;
@@ -1902,6 +2264,9 @@ impl SearchActor {
         room_id: &str,
         settings: &SearchCrawlerSettings,
     ) -> Option<HistoryCrawlCheckpoint> {
+        if self.disabled_indexing_rooms.contains(room_id) {
+            return None;
+        }
         let completed = self.completed_rooms.get(room_id)?;
         let latest = self.latest_event_ids.get(room_id)?;
         if completed.latest_event_id.as_deref() == Some(latest.as_str())
@@ -2076,6 +2441,11 @@ impl SearchActor {
         let Some(mut checkpoint) = self.crawl_queue.pop_front() else {
             return;
         };
+        if self.disabled_indexing_rooms.contains(&checkpoint.room_id) {
+            self.queued_crawl_rooms.remove(&checkpoint.room_id);
+            self.start_next_history_crawl_page();
+            return;
+        }
         if checkpoint.first_page {
             checkpoint.latest_event_id_at_start =
                 self.latest_event_ids.get(&checkpoint.room_id).cloned();
@@ -2102,6 +2472,9 @@ impl SearchActor {
                 completed,
                 work_permit,
             } => {
+                if self.disabled_indexing_rooms.contains(&checkpoint.room_id) {
+                    return;
+                }
                 if checkpoint.settings_generation != self.crawl_settings_generation {
                     return;
                 }
@@ -2189,6 +2562,9 @@ impl SearchActor {
                 }
             }
             HistoryCrawlPageResult::Failed { checkpoint, kind } => {
+                if self.disabled_indexing_rooms.contains(&checkpoint.room_id) {
+                    return;
+                }
                 if checkpoint.settings_generation != self.crawl_settings_generation {
                     return;
                 }
@@ -2208,6 +2584,9 @@ impl SearchActor {
                     .await;
             }
             HistoryCrawlPageResult::Preempted { checkpoint } => {
+                if self.disabled_indexing_rooms.contains(&checkpoint.room_id) {
+                    return;
+                }
                 if checkpoint.settings_generation != self.crawl_settings_generation {
                     return;
                 }
@@ -2220,6 +2599,33 @@ impl SearchActor {
                 // later page cannot settle the room before a fresh scan runs (#1781).
                 self.queued_crawl_rooms.insert(checkpoint.room_id.clone());
                 self.crawl_queue.push_front(checkpoint);
+            }
+            HistoryCrawlPageResult::Rejected { checkpoint } => {
+                if self.disabled_indexing_rooms.contains(&checkpoint.room_id) {
+                    return;
+                }
+                if checkpoint.settings_generation != self.crawl_settings_generation {
+                    return;
+                }
+                if !checkpoint.manual && !self.available_crawl_rooms.contains(&checkpoint.room_id) {
+                    return;
+                }
+                if self
+                    .session
+                    .search_indexing_allows_room(&checkpoint.room_id)
+                {
+                    // Allowed again already: no later notification is owed for
+                    // it, so continue from the last committed checkpoint.
+                    self.queued_crawl_rooms.insert(checkpoint.room_id.clone());
+                    self.crawl_queue.push_back(checkpoint);
+                    return;
+                }
+                // A room-list notification updates the SDK policy before this
+                // actor hears of it. The one on its way either names the room as
+                // disabled or enables it again; the room is queued from it (#2780).
+                self.policy_rejected_rooms
+                    .insert(checkpoint.room_id.clone());
+                self.emit_history_crawl_stopped(checkpoint.room_id).await;
             }
         }
     }
@@ -2235,7 +2641,9 @@ impl SearchActor {
     /// grow the durable record.
     async fn mark_room_needs_reread(&mut self, room_id: &str) {
         let record_changed = self.note_reread_needed(room_id);
-        if self.available_crawl_rooms.contains(room_id) {
+        if self.available_crawl_rooms.contains(room_id)
+            && !self.disabled_indexing_rooms.contains(room_id)
+        {
             self.enqueue_reread(room_id.to_owned()).await;
             if !self.crawler_is_paused() {
                 self.start_next_history_crawl_page();
@@ -2380,6 +2788,11 @@ impl SearchActor {
     }
 
     #[cfg(test)]
+    pub(crate) async fn handle_actor_message_for_test(&mut self, msg: SearchActorMessage) {
+        let _ = self.handle_actor_message(msg).await;
+    }
+
+    #[cfg(test)]
     pub(crate) async fn handle_rooms_available_for_test(
         &mut self,
         notification: CrawlerRoomsNotification,
@@ -2410,6 +2823,22 @@ impl SearchActor {
             self.crawl_queue.push_front(checkpoint);
         }
         true
+    }
+
+    /// Make the queued page active with `work` as its task (#2780).
+    #[cfg(test)]
+    pub(crate) fn hold_active_page_for_test(
+        &mut self,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let checkpoint = self
+            .pop_crawl_checkpoint_for_test()
+            .expect("a queued crawl page");
+        self.active_crawl_checkpoint = Some(checkpoint.clone());
+        self.active_crawl_page = Some(executor::spawn(async move {
+            work.await;
+            HistoryCrawlPageResult::Preempted { checkpoint }
+        }));
     }
 
     /// Project one event into the body-free document store, as live sync does.
@@ -2795,6 +3224,18 @@ impl Drop for SearchActor {
         if let Some(task) = &self.crawl_delay_timer {
             task.abort();
         }
+    }
+}
+
+fn message_room_is_disabled(
+    message: &SearchIndexMessage,
+    disabled: &std::collections::BTreeSet<String>,
+) -> bool {
+    match message {
+        SearchIndexMessage::Upsert { room_id, .. } | SearchIndexMessage::Edit { room_id, .. } => {
+            disabled.contains(room_id)
+        }
+        SearchIndexMessage::Redact { .. } => false,
     }
 }
 
@@ -3294,7 +3735,9 @@ fn classify_matrix_search_error(error: &koushi_sdk::MatrixSearchError) -> Search
     match error {
         koushi_sdk::MatrixSearchError::IndexUnavailable => SearchFailureKind::IndexUnavailable,
         koushi_sdk::MatrixSearchError::Query => SearchFailureKind::Query,
-        koushi_sdk::MatrixSearchError::Internal => SearchFailureKind::Internal,
+        // Only index writes are refused by the indexing policy, never a query.
+        koushi_sdk::MatrixSearchError::Internal
+        | koushi_sdk::MatrixSearchError::IndexingDisabled => SearchFailureKind::Internal,
     }
 }
 

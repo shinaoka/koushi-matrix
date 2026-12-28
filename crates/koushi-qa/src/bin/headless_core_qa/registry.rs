@@ -137,6 +137,7 @@ pub(super) enum QaScenario {
     RedactEditConvergence,
     SearchCrawler,
     SearchCrawlerCatchup,
+    SearchIndexingPolicy,
     RoomHistoryExport,
     ScheduledSend,
     SendQueue,
@@ -193,6 +194,7 @@ pub(super) enum QaStage {
     RedactEditConvergence,
     SearchCrawler,
     SearchCrawlerCatchup,
+    SearchIndexingPolicy,
     RoomHistoryExport,
     ScheduledSend,
     SendQueue,
@@ -253,6 +255,7 @@ impl QaStage {
             Self::RedactEditConvergence => "redact_edit_convergence",
             Self::SearchCrawler => "search_crawler",
             Self::SearchCrawlerCatchup => "search_crawler_catchup",
+            Self::SearchIndexingPolicy => "search_indexing_policy",
             Self::RoomHistoryExport => "room_history_export",
             Self::ScheduledSend => "scheduled_send",
             Self::SendQueue => "send_queue",
@@ -407,6 +410,7 @@ impl QaScenario {
             "redact_edit_convergence" => Ok(Self::RedactEditConvergence),
             "search_crawler" => Ok(Self::SearchCrawler),
             "search_crawler_catchup" => Ok(Self::SearchCrawlerCatchup),
+            "search_indexing_policy" => Ok(Self::SearchIndexingPolicy),
             "room_history_export" => Ok(Self::RoomHistoryExport),
             "scheduled_send" => Ok(Self::ScheduledSend),
             "send_queue" => Ok(Self::SendQueue),
@@ -431,7 +435,7 @@ impl QaScenario {
             "polls" => Ok(Self::Polls),
             "gif_picker" => Ok(Self::GifPicker),
             other => Err(format!(
-                "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, inactive_room_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions, saved_messages, image_packs, polls, gif_picker; got {other}"
+                "{ENV_QA_SCENARIO} must be one of all, safety, login_sync, session_status, credential_health, native_attention, e2ee_trust, e2ee_login_store, device_cleanup, invites_dm, room_space, directory, room_management, room_people_projection, timeline, timeline_reconnect, timeline_stress, activity, composer, reply, media, live_signals, thread, edit_redact_search, redact_edit_convergence, search_crawler, search_crawler_catchup, search_indexing_policy, room_history_export, scheduled_send, restore_cleanup, link_preview, read_state_convergence, hidden_state_acl, thread_late_joiner, thread_receipt_fresh_session, history_key_recovery_window, idle_sync_gap_inspection, scroll_back_cached_history, inactive_room_history, avatar_demand, account_notifications, user_verification, notification_delivery, mcp_message_actions, saved_messages, image_packs, polls, gif_picker; got {other}"
             )),
         }
     }
@@ -475,6 +479,7 @@ impl QaScenario {
             Self::RedactEditConvergence => QaCoverage::SdkSuiteRequiringCore,
             Self::SearchCrawler => QaCoverage::SdkSuite,
             Self::SearchCrawlerCatchup => QaCoverage::SdkSuiteRequiringCore,
+            Self::SearchIndexingPolicy => QaCoverage::CoreOnly,
             Self::RoomHistoryExport => QaCoverage::SdkSuite,
             Self::ScheduledSend => QaCoverage::SdkSuite,
             Self::SendQueue => QaCoverage::SdkSuite,
@@ -508,6 +513,7 @@ impl QaScenario {
                     | QaStage::ReadStateConvergence
                     | QaStage::HiddenStateAcl
                     | QaStage::SearchCrawlerCatchup
+                    | QaStage::SearchIndexingPolicy
                     | QaStage::ThreadLateJoiner
                     | QaStage::ThreadReceiptFreshSession
                     | QaStage::HistoryKeyRecoveryWindow
@@ -776,6 +782,9 @@ impl QaScenario {
             Self::SearchCrawlerCatchup => {
                 matches!(stage, QaStage::Safety | QaStage::SearchCrawlerCatchup)
             }
+            Self::SearchIndexingPolicy => {
+                matches!(stage, QaStage::Safety | QaStage::SearchIndexingPolicy)
+            }
         }
     }
 
@@ -990,6 +999,14 @@ pub(super) fn tokens_for_stage(stage: QaStage) -> &'static [&'static str] {
             "crawl_catchup_live=ok",
             "crawl_catchup_restart=ok",
             "search_crawler_catchup=ok",
+        ],
+        QaStage::SearchIndexingPolicy => &[
+            "indexing_policy_crawl=ok",
+            "indexing_policy_live=ok",
+            "indexing_policy_timeline=ok",
+            "indexing_policy_restart=ok",
+            "indexing_policy_reenable=ok",
+            "search_indexing_policy=ok",
         ],
         QaStage::RoomHistoryExport => &[
             "history_export_full=ok",
@@ -1541,6 +1558,7 @@ pub(super) fn stages_for_scenario(scenario: QaScenario) -> Vec<QaStage> {
         QaScenario::Polls => vec![QaStage::Safety, QaStage::Polls],
         QaScenario::GifPicker => vec![QaStage::Safety, QaStage::GifPicker],
         QaScenario::SearchCrawlerCatchup => vec![QaStage::Safety, QaStage::SearchCrawlerCatchup],
+        QaScenario::SearchIndexingPolicy => vec![QaStage::Safety, QaStage::SearchIndexingPolicy],
         QaScenario::All => vec![
             QaStage::Safety,
             QaStage::LoginSync,
@@ -1642,6 +1660,7 @@ pub(super) fn final_tokens_for_scenario(scenario: QaScenario) -> Vec<&'static st
         | QaScenario::ReadStateConvergence
         | QaScenario::HiddenStateAcl
         | QaScenario::SearchCrawlerCatchup
+        | QaScenario::SearchIndexingPolicy
         | QaScenario::ThreadLateJoiner
         | QaScenario::ThreadReceiptFreshSession
         | QaScenario::HistoryKeyRecoveryWindow

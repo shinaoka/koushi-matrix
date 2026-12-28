@@ -1707,7 +1707,7 @@ async fn committed_room_cleanup_bypasses_a_saturated_account_mailbox() {
         navigation_loaded_for: Some(session_key.clone()),
         navigation_persistence_status: NavigationPersistenceStatus::Loaded(session_key.clone()),
         scheduled_sends_loaded_for: Some(session_key.clone()),
-        room_preferences_loaded_for: Some(session_key),
+        indexing_policy: indexing_policy::IndexingPolicyOwner::loaded_for_test(session_key),
         room_activity_loaded_for: None,
         account_settings_loaded_for: None,
         state_generation: 0,
@@ -2152,7 +2152,7 @@ async fn same_batch_select_room_settles_only_final_selection() {
         navigation_loaded_for: Some(session_key.clone()),
         navigation_persistence_status: NavigationPersistenceStatus::Loaded(session_key.clone()),
         scheduled_sends_loaded_for: Some(session_key.clone()),
-        room_preferences_loaded_for: Some(session_key),
+        indexing_policy: indexing_policy::IndexingPolicyOwner::loaded_for_test(session_key),
         room_activity_loaded_for: None,
         account_settings_loaded_for: None,
         state_generation: 0,
@@ -4164,7 +4164,7 @@ fn app_actor_fixture_with_work(
         navigation_loaded_for: Some(session_key.clone()),
         navigation_persistence_status: NavigationPersistenceStatus::Loaded(session_key.clone()),
         scheduled_sends_loaded_for: Some(session_key.clone()),
-        room_preferences_loaded_for: Some(session_key),
+        indexing_policy: indexing_policy::IndexingPolicyOwner::loaded_for_test(session_key),
         room_activity_loaded_for: None,
         account_settings_loaded_for: None,
         state_generation: 0,
@@ -6211,6 +6211,7 @@ async fn scheduled_sends_open_command_emits_the_projection_through_the_runtime()
 
 mod activity_renderer_states;
 mod anchored_send;
+mod indexing_policy_fence;
 mod navigation_network;
 mod reply_quote_in_place;
 mod search_navigation_owner;

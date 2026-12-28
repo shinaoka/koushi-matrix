@@ -843,14 +843,12 @@ impl Render for Shell {
         } else {
             0.
         };
-        let frame_width =
-            (f32::from(window.viewport_size().width) - client_frame_horizontal_inset(window))
-                .max(0.);
-        let bar_width = (frame_width
-            - leading_inset
-            - fullscreen_inset
-            - window_controls_width(window, cx))
+        let frame_width = (f32::from(window.viewport_size().width)
+            - client_frame_horizontal_inset(window))
         .max(0.);
+        let bar_width =
+            (frame_width - leading_inset - fullscreen_inset - window_controls_width(window, cx))
+                .max(0.);
         let available_width = (bar_width - RIGHT_PADDING).max(0.);
         let layout = TitleBarLayout::compute(available_width, scale, self.visible_tab_count(cx));
         let tools = self

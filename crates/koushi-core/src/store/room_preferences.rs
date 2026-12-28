@@ -86,8 +86,71 @@ fn decrypt_room_preferences_payload(
 mod tests {
     use super::super::test_support::{file_store_actor, make_key_id};
     use super::*;
-    use koushi_state::{RoomPreference, RoomPreferencesState};
+    use koushi_state::{RoomNotificationMode, RoomPreference, RoomPreferencesState};
     use tempfile::tempdir;
+
+    /// Shape of the released beta.6 / 0.42.6 `RoomPreference`: only the two
+    /// pre-#2780 fields and no `deny_unknown_fields`, so unknown fields are
+    /// ignored.
+    #[derive(Debug, serde::Deserialize)]
+    struct Beta6RoomPreferences {
+        #[serde(default)]
+        rooms: std::collections::BTreeMap<String, Beta6RoomPreference>,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct Beta6RoomPreference {
+        #[serde(default)]
+        url_previews_enabled_override: Option<bool>,
+        #[serde(default)]
+        notification_mode: Option<RoomNotificationMode>,
+    }
+
+    #[test]
+    fn beta6_reads_new_preferences_ignoring_local_indexing_and_keeping_other_fields() {
+        let indexed_room = "!indexed:test.example.com";
+        let plain_room = "!plain:test.example.com";
+        let preferences = RoomPreferencesState {
+            rooms: std::collections::BTreeMap::from([
+                (
+                    indexed_room.to_owned(),
+                    RoomPreference {
+                        local_indexing: Some(koushi_state::LocalIndexingOverride::Disable),
+                        url_previews_enabled_override: Some(false),
+                        notification_mode: Some(RoomNotificationMode::Mentions),
+                    },
+                ),
+                (
+                    plain_room.to_owned(),
+                    RoomPreference {
+                        url_previews_enabled_override: Some(true),
+                        notification_mode: Some(RoomNotificationMode::Mute),
+                        ..RoomPreference::default()
+                    },
+                ),
+            ])
+            .into(),
+        };
+
+        let json = serde_json::to_vec(&preferences).expect("serialize new room preferences");
+        let value: serde_json::Value = serde_json::from_slice(&json).expect("valid JSON");
+        assert_eq!(
+            value["rooms"][indexed_room]["local_indexing"],
+            serde_json::json!("disable")
+        );
+
+        let beta6: Beta6RoomPreferences =
+            serde_json::from_slice(&json).expect("beta.6 reads preferences with local_indexing");
+        let indexed = beta6.rooms.get(indexed_room).expect("indexed room kept");
+        assert_eq!(indexed.url_previews_enabled_override, Some(false));
+        assert_eq!(
+            indexed.notification_mode,
+            Some(RoomNotificationMode::Mentions)
+        );
+        let plain = beta6.rooms.get(plain_room).expect("plain room kept");
+        assert_eq!(plain.url_previews_enabled_override, Some(true));
+        assert_eq!(plain.notification_mode, Some(RoomNotificationMode::Mute));
+    }
 
     #[test]
     fn room_preferences_are_encrypted_and_reject_corruption() {
@@ -134,5 +197,53 @@ mod tests {
             actor.load_room_preferences(&key_id),
             Err(CoreFailure::StoreUnavailable)
         ));
+    }
+
+    /// Restore, re-login on a saved device and soft-logout reauthentication all
+    /// build their client from this configuration. Its live worker runs before
+    /// any policy arrives, so it must start held whenever a room may be excluded
+    /// or that cannot be known (#2780).
+    #[test]
+    fn an_existing_store_starts_held_unless_no_room_can_be_excluded() {
+        let data_dir = tempdir().expect("tempdir");
+        let cred_dir = tempdir().expect("tempdir");
+        let key_id = make_key_id();
+        let actor = file_store_actor(&data_dir, &cred_dir);
+        let created = actor.account_store_config(&key_id).expect("account store");
+        // The crypto database is what makes the account an existing one.
+        let store_root = created.store_config.path();
+        std::fs::create_dir_all(store_root).expect("store root");
+        std::fs::write(store_root.join("matrix-sdk-crypto.sqlite3"), []).expect("crypto store");
+        let held = || {
+            actor
+                .existing_account_store_config(&key_id)
+                .expect("existing store")
+                .store_config
+                .holds_search_indexing()
+        };
+        assert!(!held(), "no stored choice");
+
+        let save = |local_indexing, url_previews_enabled_override| {
+            let preference = RoomPreference {
+                local_indexing,
+                url_previews_enabled_override,
+                ..RoomPreference::default()
+            };
+            let rooms = [("!room:test.example.com".to_owned(), preference)].into();
+            actor
+                .save_room_preferences(&key_id, &RoomPreferencesState { rooms })
+                .expect("save room preferences");
+        };
+        save(None, Some(false));
+        assert!(!held(), "an unrelated preference excludes nothing");
+        save(
+            Some(koushi_state::LocalIndexingOverride::Disable),
+            Some(false),
+        );
+        assert!(held());
+
+        let path = actor.account_room_preferences_file(&key_id);
+        std::fs::write(path, b"damaged").expect("damage the preferences");
+        assert!(held(), "unreadable preferences are not an empty policy");
     }
 }

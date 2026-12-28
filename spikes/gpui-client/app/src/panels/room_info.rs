@@ -3,6 +3,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon,
         button::{Button, ButtonVariants as _},
@@ -20,10 +21,12 @@ use koushi_gpui_bridge::{
         RoomEvent,
     },
     state::{
-        HistoryKeyRecoveryFailure, HistoryKeyRecoveryStatus, RestrictedConditions,
-        RoomAccessDraftScope, RoomAccessPolicy, RoomHistoryVisibility, RoomJoinRule,
-        RoomManagementOperationKind, RoomManagementOperationState, RoomNotificationMode,
-        RoomSettingChange, RoomSettingsSnapshot, confirmed_access_policy,
+        HistoryKeyRecoveryFailure, HistoryKeyRecoveryStatus, LocalIndexingOverride,
+        LocalIndexingSource, RestrictedConditions, RoomAccessDraftScope, RoomAccessPolicy,
+        RoomHistoryVisibility, RoomJoinRule, RoomManagementOperationKind,
+        RoomManagementOperationState, RoomNotificationMode, RoomSettingChange,
+        RoomSettingsSnapshot, confirmed_access_policy, effective_room_indexing_policy,
+        indexing_override_for,
     },
 };
 
@@ -131,6 +134,20 @@ pub fn access_save(
     busy: bool,
 ) -> Option<bool> {
     (policy != confirmed).then(|| policy.is_submittable() && !busy)
+}
+
+/// The command that sets this account's local indexing choice for a room or a
+/// Space, or clears it with `None` so that it inherits again (#2780).
+pub fn indexing_command(
+    request_id: RequestId,
+    room_id: String,
+    preference: Option<LocalIndexingOverride>,
+) -> CoreCommand {
+    CoreCommand::App(AppCommand::SetRoomIndexingOverride {
+        request_id,
+        room_id,
+        preference,
+    })
 }
 
 /// The allowed rooms and spaces that are none of the user's own spaces.
@@ -572,6 +589,17 @@ impl RoomInfoPanel {
         });
     }
 
+    /// #2780: set or clear this room's local search-indexing choice.
+    fn set_indexing(&self, preference: Option<LocalIndexingOverride>, cx: &mut App) {
+        let room_id = self.room_id.clone();
+        dispatch(
+            &self.store,
+            cx,
+            "change message search indexing",
+            |request_id| indexing_command(request_id, room_id, preference),
+        );
+    }
+
     /// Pulls a field to the homeserver value when it changed and the person
     /// has not typed something else over the previous one.
     fn follow(
@@ -920,6 +948,74 @@ impl Render for RoomInfoPanel {
             ),
         );
 
+        // #2780: local message-indexing policy, effective state and source.
+        let indexing_pref = indexing_override_for(&state, &self.room_id);
+        let indexing_effective = effective_room_indexing_policy(&state, &self.room_id);
+        let indexing_choices = [
+            None,
+            Some(LocalIndexingOverride::Allow),
+            Some(LocalIndexingOverride::Disable),
+        ];
+        let indexing_selected = indexing_choices
+            .iter()
+            .position(|choice| *choice == indexing_pref)
+            .unwrap_or(0);
+        let indexing_effective_text = t(if indexing_effective.enabled {
+            "indexing.effectiveEnabled"
+        } else {
+            "indexing.effectiveDisabled"
+        });
+        let indexing_source_text = match &indexing_effective.source {
+            LocalIndexingSource::Space { space_id } => {
+                let name = state
+                    .spaces
+                    .iter()
+                    .find(|space| space.space_id == *space_id)
+                    .map(|space| space.display_name.clone())
+                    .unwrap_or_else(|| space_id.clone());
+                tf("indexing.inheritedFromSpace", &[("space", &name)])
+            }
+            LocalIndexingSource::Room => t("indexing.explicitRoom"),
+            LocalIndexingSource::AccountDefault => t("indexing.accountDefault"),
+        };
+        let this = cx.weak_entity();
+        view = view.child(
+            section(t("indexing.roomSection"), cx)
+                .child(fact(
+                    t("indexing.effectiveState"),
+                    indexing_effective_text,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(indexing_source_text.clone())
+                        .test_text(indexing_source_text),
+                )
+                .child(
+                    RadioGroup::new("room-indexing")
+                        .children([
+                            t("indexing.inherit"),
+                            t("indexing.allow"),
+                            t("indexing.disable"),
+                        ])
+                        .selected_index(Some(indexing_selected))
+                        .on_change(move |index: &usize, _, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.set_indexing(indexing_choices[*index], cx)
+                            });
+                        }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t("indexing.roomHelp"))
+                        .test_text(t("indexing.roomHelp")),
+                ),
+        );
+
         if can_invite {
             view =
                 view.child(
@@ -1232,6 +1328,27 @@ mod tests {
         // Read for the first time, or while it is read again.
         assert!(!outdated(None, public.as_ref()));
         assert!(!outdated(invite.as_ref(), None));
+    }
+
+    #[core::prelude::v1::test]
+    fn an_indexing_choice_names_its_room_and_none_inherits() {
+        for preference in [
+            None,
+            Some(LocalIndexingOverride::Allow),
+            Some(LocalIndexingOverride::Disable),
+        ] {
+            let CoreCommand::App(AppCommand::SetRoomIndexingOverride {
+                request_id,
+                room_id,
+                preference: sent,
+            }) = indexing_command(id(4), "!room:example.invalid".into(), preference)
+            else {
+                panic!("another command");
+            };
+            assert_eq!(request_id, id(4));
+            assert_eq!(room_id, "!room:example.invalid");
+            assert_eq!(sent, preference);
+        }
     }
 
     #[core::prelude::v1::test]

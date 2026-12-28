@@ -291,6 +291,12 @@ fn diagnostic_snapshot_exports_the_search_retention_summary() {
             zero_subscriber_rooms_with_events: 2,
             ..Default::default()
         },
+        indexing_policy: koushi_core::search::SearchIndexingPolicyCounters {
+            excluded_rooms: 2,
+            rejected_crawl_pages: 1,
+            skipped_live_batches: 3,
+            skipped_live_events: 7,
+        },
     };
     let rows: &[(
         usize,
@@ -341,6 +347,26 @@ fn diagnostic_snapshot_exports_the_search_retention_summary() {
         account_row
             .message
             .contains("search_scope=decrypted_index_allocations")
+    );
+    assert!(
+        account_row
+            .message
+            .contains("search_indexing_excluded_rooms=2")
+    );
+    assert!(
+        account_row
+            .message
+            .contains("search_indexing_rejected_crawl_pages=1")
+    );
+    assert!(
+        account_row
+            .message
+            .contains("search_indexing_skipped_live_batches=3")
+    );
+    assert!(
+        account_row
+            .message
+            .contains("search_indexing_skipped_live_events=7")
     );
     let serialized = serde_json::to_string(&exported).unwrap();
     for forbidden in [

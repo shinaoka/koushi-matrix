@@ -74,6 +74,14 @@ export const HEADLESS_LOCAL_QA_SCENARIO_TOKENS = Object.freeze({
     "crawl_catchup_restart=ok",
     "search_crawler_catchup=ok"
   ]),
+  search_indexing_policy: Object.freeze([
+    "indexing_policy_crawl=ok",
+    "indexing_policy_live=ok",
+    "indexing_policy_timeline=ok",
+    "indexing_policy_restart=ok",
+    "indexing_policy_reenable=ok",
+    "search_indexing_policy=ok"
+  ]),
   user_verification: Object.freeze([
     "user_verification_offered=ok",
     "user_verification_a_observed_join=ok",

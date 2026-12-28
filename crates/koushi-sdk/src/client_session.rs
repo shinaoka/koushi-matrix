@@ -32,6 +32,9 @@ pub struct MatrixClientStoreConfig {
     key: MatrixClientStoreKey,
     search_index_store: Option<MatrixSearchIndexStoreConfig>,
     live_search_batching: Option<matrix_sdk::event_cache::LiveSearchBatching>,
+    /// #2780: hold live indexing until restored preferences and the joined
+    /// Space graph resolve the exact disabled-room set.
+    search_indexing_hold_all: bool,
     /// #1134: whether this process is the only owner of `path`.
     exclusive_store_root: bool,
 }
@@ -44,6 +47,7 @@ impl MatrixClientStoreConfig {
             key,
             search_index_store: None,
             live_search_batching: None,
+            search_indexing_hold_all: false,
             // The SDK's multi-process store coordination stays on by default:
             // every entry point that can be pointed at a shared store root keeps
             // its cross-process locks.
@@ -84,6 +88,18 @@ impl MatrixClientStoreConfig {
     ) -> Self {
         self.search_index_store = Some(search_index_store);
         self
+    }
+
+    /// Hold all new searchable content until the exact per-room policy is
+    /// installed (#2780).
+    pub fn with_search_indexing_hold_all(mut self, hold_all: bool) -> Self {
+        self.search_indexing_hold_all = hold_all;
+        self
+    }
+
+    /// Whether the client starts with all new searchable content held (#2780).
+    pub fn holds_search_indexing(&self) -> bool {
+        self.search_indexing_hold_all
     }
 
     /// Set the product's live search delays for ordinary and low-priority rooms.
@@ -151,7 +167,8 @@ impl MatrixClientStoreConfig {
         match &self.search_index_store {
             Some(search_index_store) => builder
                 .search_index_store(search_index_store.as_sdk_store_kind())
-                .with_live_search_batching(self.live_search_batching),
+                .with_live_search_batching(self.live_search_batching)
+                .with_search_indexing_block_all(self.search_indexing_hold_all),
             None => builder,
         }
     }
@@ -258,6 +275,95 @@ impl MatrixClientSession {
     pub(crate) fn diagnostic_counters(&self) -> &koushi_diagnostics::DiagnosticCounterContext {
         self.diagnostic_counters.as_ref()
     }
+    /// Apply the local per-room search-indexing policy (#2780).
+    ///
+    /// `block_all` is the conservative startup hold used while the joined
+    /// Space graph is not known yet; it clears on the first authoritative room
+    /// list notification.
+    ///
+    /// Waits while the SDK worker drops the queue of a room excluded so far, so
+    /// nothing is dropped under the previous policy once this returns.
+    pub async fn apply_search_indexing_policy(
+        &self,
+        disabled_room_ids: &std::collections::BTreeSet<String>,
+        block_all: bool,
+    ) {
+        let policy = self.client.search_indexing_policy();
+        if block_all {
+            policy.set_block_all(true).await;
+        } else {
+            let rooms = disabled_room_ids
+                .iter()
+                .filter_map(|room_id| {
+                    matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()).ok()
+                })
+                .collect::<Vec<_>>();
+            policy.set_disabled_rooms(rooms).await;
+        }
+        self.refresh_search_indexing_policy_counters();
+    }
+
+    /// Whether new searchable content may be indexed for `room_id`.
+    pub fn search_indexing_allows_room(&self, room_id: &str) -> bool {
+        let Ok(room_id) = matrix_sdk::ruma::RoomId::parse(room_id) else {
+            return true;
+        };
+        self.client.search_indexing_policy().allows_room(&room_id)
+    }
+
+    /// Take whether live/deferred work was skipped during the startup hold.
+    pub fn take_search_indexing_blocked_work(&self) -> bool {
+        self.client.search_indexing_policy().take_blocked_work()
+    }
+
+    /// Fence in-flight index commits: after this returns, every commit that
+    /// started before the policy update has settled, and every later writer
+    /// observes the updated policy under the same index lock (#2780).
+    pub async fn fence_search_index_writes(&self) {
+        let _guard = self.client.search_index().lock().await;
+    }
+
+    /// Record one crawl page rejected by the local indexing policy.
+    pub(crate) fn record_rejected_crawl_page(&self) {
+        self.client
+            .search_indexing_policy()
+            .record_rejected_crawl_page();
+        self.diagnostic_counters()
+            .increment("search_indexing_rejected_crawl_pages");
+    }
+
+    /// Snapshot the content-free local indexing policy counters (#2780).
+    pub fn search_indexing_policy_diagnostics(
+        &self,
+    ) -> crate::MatrixSearchIndexingPolicyDiagnostics {
+        let diagnostics = self.client.search_indexing_policy().diagnostics();
+        self.refresh_search_indexing_policy_counters();
+        crate::MatrixSearchIndexingPolicyDiagnostics {
+            excluded_rooms: diagnostics.excluded_rooms,
+            rejected_crawl_pages: diagnostics.rejected_crawl_pages,
+            skipped_live_batches: diagnostics.skipped_live_batches,
+            skipped_live_events: diagnostics.skipped_live_events,
+        }
+    }
+
+    fn refresh_search_indexing_policy_counters(&self) {
+        let diagnostics = self.client.search_indexing_policy().diagnostics();
+        let counters = self.diagnostic_counters();
+        counters.set("search_indexing_excluded_rooms", diagnostics.excluded_rooms);
+        counters.set(
+            "search_indexing_rejected_crawl_pages",
+            diagnostics.rejected_crawl_pages,
+        );
+        counters.set(
+            "search_indexing_skipped_live_batches",
+            diagnostics.skipped_live_batches,
+        );
+        counters.set(
+            "search_indexing_skipped_live_events",
+            diagnostics.skipped_live_events,
+        );
+    }
+
     pub fn search_membership_diagnostics(&self) -> crate::MatrixSearchMembershipDiagnostics {
         self.search_membership.snapshot()
     }

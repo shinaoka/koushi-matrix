@@ -24,11 +24,34 @@ rooms, decrypt history before it becomes searchable. Results can grow while
 history indexing is running. An empty result does not prove the message is
 absent from the server.
 
+Check that the room is not
+[left out of the search index](#leave-a-room-or-space-out-of-the-search-index).
 Check the scope, use a distinctive phrase from the message, and inspect
 **Account Settings → Search history** for that account's indexing status. Use
 **App Settings → Search history** to change the shared cross-account background
 budget. If the message cannot be decrypted, address
 [recovery](security-and-recovery.md#recover-missing-encrypted-history) first.
+
+## Leave a room or Space out of the search index
+
+In the native client you can keep the messages of a room, or of every room in a
+Space, out of the local search index. The choice applies to the current account
+on this computer.
+
+- **One room or DM:** open **Room info** and find **Message search indexing**.
+  Choose **Don't index** to leave the room out, **Index** to index it even when
+  its Space is left out, or **Inherit** to follow its Space.
+- **A Space:** open **Space info** and turn on **Don't index rooms in this
+  Space** under **Message search indexing**. This covers joined rooms in the
+  Space and in the Spaces inside it. A room that belongs to several Spaces is
+  left out when any of them is.
+
+**Effective state** shows whether the room is indexed now and where that comes
+from. While a room is left out, its new messages and its history are not added
+to the index and **Search history** does not crawl it. Messages indexed before
+you left it out can still be found. Reading, syncing and storing the room do not
+change. When you include it again, Koushi reads its history again and the
+messages you missed become searchable after a while.
 
 ## Manage history indexing
 

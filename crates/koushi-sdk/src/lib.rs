@@ -211,7 +211,7 @@ pub use room_projection::{
 
 pub use retention::{
     MatrixEventCacheDiagnostics, MatrixRetentionDiagnostics, MatrixSearchIndexDiagnostics,
-    retention_diagnostics,
+    MatrixSearchIndexingPolicyDiagnostics, retention_diagnostics,
 };
 
 pub use search::{

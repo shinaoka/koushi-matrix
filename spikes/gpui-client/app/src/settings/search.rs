@@ -398,7 +398,8 @@ impl Render for SearchPage {
                         .child(crate::ui::muted(
                             t("settings.searchHistoryActivityHint"),
                             cx,
-                        )),
+                        ))
+                        .child(crate::ui::muted(t("indexing.roomHelp"), cx)),
                 )
                 .child(
                     v_flex()

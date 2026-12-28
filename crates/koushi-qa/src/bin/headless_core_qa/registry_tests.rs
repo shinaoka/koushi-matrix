@@ -281,6 +281,33 @@ fn hidden_state_acl_is_registered_with_private_safe_final_token() {
 }
 
 #[test]
+fn search_indexing_policy_is_registered_with_private_safe_final_tokens() {
+    let scenario = QaScenario::from_env_value("search_indexing_policy").unwrap();
+    assert_eq!(scenario, QaScenario::SearchIndexingPolicy);
+    assert_eq!(
+        stages_for_scenario(scenario),
+        [QaStage::Safety, QaStage::SearchIndexingPolicy]
+    );
+    assert_eq!(
+        final_tokens_for_scenario(scenario),
+        [
+            "safety=ok",
+            "indexing_policy_crawl=ok",
+            "indexing_policy_live=ok",
+            "indexing_policy_timeline=ok",
+            "indexing_policy_restart=ok",
+            "indexing_policy_reenable=ok",
+            "search_indexing_policy=ok"
+        ]
+    );
+    assert!(!QaScenario::All.should_run_stage(QaStage::SearchIndexingPolicy));
+    let report = scenario_report("local", scenario);
+    assert!(!report.contains('@'));
+    assert!(!report.contains('!'));
+    assert!(!report.contains('$'));
+}
+
+#[test]
 fn search_crawler_catchup_is_registered_with_private_safe_final_tokens() {
     let scenario = QaScenario::from_env_value("search_crawler_catchup").unwrap();
     assert_eq!(scenario, QaScenario::SearchCrawlerCatchup);
@@ -1290,6 +1317,7 @@ fn coverage_pins_the_runner_sdk_skip_and_core_guards() {
         "image_packs",
         "polls",
         "gif_picker",
+        "search_indexing_policy",
     ];
     // Scenario names that require `--core` but still run the fixed SDK suite.
     let requiring_core = [

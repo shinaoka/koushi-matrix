@@ -656,6 +656,19 @@ async fn wait_for_search_result(
 /// per-process room alias so other rooms do not count. The alias hashes
 /// `room_id` alone, so it does not distinguish accounts in the same process.
 fn crawls_enqueued_since(since_ms: u64, room_id: &str, cause: &str) -> usize {
+    crawls_enqueued_matching(since_ms, room_id, |token| token == cause)
+}
+
+/// Crawls of `room_id` queued since `since_ms`, whatever caused them.
+pub(super) fn crawls_enqueued_for_room_since(since_ms: u64, room_id: &str) -> usize {
+    crawls_enqueued_matching(since_ms, room_id, |_| true)
+}
+
+fn crawls_enqueued_matching(
+    since_ms: u64,
+    room_id: &str,
+    cause_matches: impl Fn(&str) -> bool,
+) -> usize {
     let room_alias = koushi_core::search::crawl_room_diagnostic_alias(room_id);
     koushi_diagnostics::snapshot()
         .records
@@ -668,7 +681,7 @@ fn crawls_enqueued_since(since_ms: u64, room_id: &str, cause: &str) -> usize {
                     field.key == "cause"
                         && matches!(
                             field.value,
-                            koushi_diagnostics::DiagnosticValue::Token(value) if value == cause
+                            koushi_diagnostics::DiagnosticValue::Token(value) if cause_matches(value)
                         )
                 })
                 && record.event.fields.iter().any(|field| {
@@ -685,7 +698,7 @@ fn crawls_enqueued_since(since_ms: u64, room_id: &str, cause: &str) -> usize {
         .count()
 }
 
-fn epoch_millis_now() -> u64 {
+pub(super) fn epoch_millis_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {

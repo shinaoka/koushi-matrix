@@ -24,7 +24,7 @@ use super::fixtures::{accept_invite_for_qa, create_room_for_qa, invite_user_for_
 use super::participants::{
     QaParticipantLoginGate, login_synced_participant_for_qa, qa_data_dir, start_qa_runtime,
 };
-use super::registry::{EVENT_TIMEOUT, QaConfig};
+use super::registry::{EVENT_TIMEOUT, QaConfig, ROOM_LIST_EVENT_TIMEOUT};
 use super::{
     AccountCommand, AccountKey, CoreCommand, CoreConnection, CoreEvent, Duration, RoomCommand,
     SearchCommand, SearchCrawlerRoomState, SearchEvent, SearchScope, SyncCommand, TimelineCommand,
@@ -33,10 +33,10 @@ use super::{
 
 /// The crawler holds automatic work for a fixed startup delay (60 s) before
 /// its first page, so every wait that spans a runtime start budgets for it.
-const CRAWL_AFTER_START_TIMEOUT: Duration = Duration::from_secs(150);
+pub(super) const CRAWL_AFTER_START_TIMEOUT: Duration = Duration::from_secs(150);
 /// A message that reaches an already-completed room must become searchable
 /// well inside this window once the startup delay has passed.
-const LIVE_CATCHUP_TIMEOUT: Duration = Duration::from_secs(45);
+pub(super) const LIVE_CATCHUP_TIMEOUT: Duration = Duration::from_secs(45);
 
 const SEED_BODIES: [&str; 3] = [
     "catchupseed alpha synthetic",
@@ -236,7 +236,29 @@ async fn run_live_catchup_flow(
     Ok((room_id, sender_key))
 }
 
-async fn select_room(conn: &mut CoreConnection, room_id: &str) -> Result<(), String> {
+/// Wait until sync has listed the room. A command for a room that is not listed
+/// yet changes nothing and reports nothing.
+pub(super) async fn wait_for_listed_room(
+    conn: &mut CoreConnection,
+    room_id: &str,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + ROOM_LIST_EVENT_TIMEOUT;
+    while !conn
+        .snapshot()
+        .rooms
+        .iter()
+        .any(|room| room.room_id == room_id)
+    {
+        if tokio::time::Instant::now() >= deadline {
+            return Err("search catch-up: timed out waiting for a listed room".to_owned());
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(500), conn.recv_event()).await;
+    }
+    Ok(())
+}
+
+pub(super) async fn select_room(conn: &mut CoreConnection, room_id: &str) -> Result<(), String> {
+    wait_for_listed_room(conn, room_id).await?;
     let request_id = conn.next_request_id();
     conn.command(CoreCommand::Room(RoomCommand::SelectRoom {
         request_id,
@@ -325,7 +347,7 @@ async fn run_restart_catchup_flow(
     wait_for_crawler_completed(conn, room_id, CRAWL_AFTER_START_TIMEOUT).await
 }
 
-async fn wait_for_crawler_completed(
+pub(super) async fn wait_for_crawler_completed(
     conn: &mut CoreConnection,
     room_id: &str,
     timeout: Duration,
@@ -349,7 +371,7 @@ async fn wait_for_crawler_completed(
 }
 
 /// Poll an All-rooms search until every expected event id is returned.
-async fn wait_until_searchable(
+pub(super) async fn wait_until_searchable(
     conn: &mut CoreConnection,
     query: &str,
     expected_event_ids: &[String],
@@ -381,40 +403,31 @@ async fn wait_until_searchable(
     }
 }
 
-/// Count how many expected events the query returned. The actor answers a
-/// query with a local result and may follow with an SDK-supplemented one for
-/// the same request id; keep the best of the answers seen in a short window.
-async fn latest_result_count(
+/// Count how many expected events the query returned. A query settles once, so
+/// its first answer is the answer. Verifying the candidates of an unoptimized
+/// build on a busy machine takes seconds, so a slow answer is not a missing one.
+pub(super) async fn latest_result_count(
     conn: &mut CoreConnection,
     request_id: koushi_protocol::ids::RequestId,
     expected_event_ids: &[String],
     label: &str,
 ) -> Result<usize, String> {
-    let mut best = None::<usize>;
-    let window = tokio::time::Instant::now() + Duration::from_secs(3);
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     loop {
-        let remaining = window.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return best.ok_or_else(|| format!("{label}: no search results event"));
-        }
-        let event = match tokio::time::timeout(remaining, conn.recv_event()).await {
+        let event = match tokio::time::timeout_at(deadline, conn.recv_event()).await {
             Ok(Ok(event)) => event,
             Ok(Err(_)) => continue,
-            Err(_) => return best.ok_or_else(|| format!("{label}: no search results event")),
+            Err(_) => return Err(format!("{label}: no search results event")),
         };
         match event {
             CoreEvent::Search(SearchEvent::Results {
                 request_id: event_request_id,
                 results,
             }) if event_request_id == request_id => {
-                let found = expected_event_ids
+                return Ok(expected_event_ids
                     .iter()
                     .filter(|expected| results.iter().any(|result| &result.event_id == *expected))
-                    .count();
-                best = Some(best.map_or(found, |previous| previous.max(found)));
-                if found == expected_event_ids.len() {
-                    return Ok(found);
-                }
+                    .count());
             }
             CoreEvent::OperationFailed {
                 request_id: event_request_id,
@@ -427,7 +440,7 @@ async fn latest_result_count(
     }
 }
 
-async fn send_text_and_wait_event(
+pub(super) async fn send_text_and_wait_event(
     conn: &mut CoreConnection,
     key: &TimelineKey,
     transaction_id: &str,

@@ -126,12 +126,193 @@ pub fn starts_with_sender(id: &str) -> bool {
         .is_some_and(|text| text.starts_with("{sender}"))
 }
 
+/// Native-client texts introduced while `apps/desktop` is frozen (#2780).
+/// Kept here in every language so the shared catalogue is not edited.
+fn native_text(id: &str, tag: &str) -> Option<&'static str> {
+    let texts: [(&str, [&str; 5]); 16] = [
+        (
+            "indexing.roomSection",
+            [
+                "Message search indexing",
+                "メッセージ検索インデックス",
+                "메시지 검색 인덱싱",
+                "消息搜索索引",
+                "訊息搜尋索引",
+            ],
+        ),
+        (
+            "indexing.effectiveState",
+            [
+                "Effective state",
+                "有効な状態",
+                "유효 상태",
+                "有效状态",
+                "有效狀態",
+            ],
+        ),
+        (
+            "indexing.effectiveEnabled",
+            [
+                "Indexed locally",
+                "ローカルでインデックス済み",
+                "로컬 인덱싱됨",
+                "已在本地建立索引",
+                "已在本機建立索引",
+            ],
+        ),
+        (
+            "indexing.effectiveDisabled",
+            [
+                "Not indexed locally",
+                "ローカルでインデックスしない",
+                "로컬 인덱싱 안 함",
+                "不在本地建立索引",
+                "不在本機建立索引",
+            ],
+        ),
+        (
+            "indexing.inherit",
+            ["Inherit", "継承", "상속", "继承", "繼承"],
+        ),
+        (
+            "indexing.allow",
+            [
+                "Index",
+                "インデックスする",
+                "인덱싱",
+                "建立索引",
+                "建立索引",
+            ],
+        ),
+        (
+            "indexing.disable",
+            [
+                "Don't index",
+                "インデックスしない",
+                "인덱싱 안 함",
+                "不建立索引",
+                "不建立索引",
+            ],
+        ),
+        (
+            "indexing.inheritedFromSpace",
+            [
+                "Inherited from Space: {space}",
+                "Space から継承: {space}",
+                "Space에서 상속됨: {space}",
+                "继承自 Space：{space}",
+                "繼承自 Space：{space}",
+            ],
+        ),
+        (
+            "indexing.explicitRoom",
+            [
+                "Set for this room",
+                "このルームの設定",
+                "이 방 설정",
+                "此房间的设置",
+                "此房間的設定",
+            ],
+        ),
+        (
+            "indexing.accountDefault",
+            [
+                "Using the account default",
+                "アカウントの既定を使用",
+                "계정 기본값 사용",
+                "使用账户默认值",
+                "使用帳戶預設值",
+            ],
+        ),
+        (
+            "indexing.roomHelp",
+            [
+                "Only local search indexing changes. Sync, timeline loading and message storage stay unchanged.",
+                "変わるのはローカル検索のインデックスのみです。同期、タイムライン表示、メッセージ保存は変わりません。",
+                "로컬 검색 인덱싱만 바뀝니다. 동기화, 타임라인 로딩, 메시지 저장은 그대로입니다.",
+                "仅改变本地搜索索引；同步、时间线加载和消息存储保持不变。",
+                "僅改變本機搜尋索引；同步、時間軸載入和訊息儲存保持不變。",
+            ],
+        ),
+        (
+            "indexing.spaceSection",
+            [
+                "Message search indexing",
+                "メッセージ検索インデックス",
+                "메시지 검색 인덱싱",
+                "消息搜索索引",
+                "訊息搜尋索引",
+            ],
+        ),
+        (
+            "indexing.spaceDisable",
+            [
+                "Don't index rooms in this Space",
+                "この Space のルームをインデックスしない",
+                "이 Space의 방을 인덱싱 안 함",
+                "不索引此 Space 中的房间",
+                "不索引此 Space 中的房間",
+            ],
+        ),
+        (
+            "indexing.spaceDisabledHint",
+            [
+                "Joined rooms in this Space, including nested Spaces, are not indexed locally unless a room explicitly allows it.",
+                "この Space に参加しているルーム（入れ子の Space を含む）は、ルームが明示的に許可しない限りローカルでインデックスされません。",
+                "이 Space에 참여한 방(중첩 Space 포함)은 방이 명시적으로 허용하지 않는 한 로컬 인덱싱되지 않습니다.",
+                "此 Space 中已加入的房间（包括嵌套 Space）不会在本地建立索引，除非房间明确允许。",
+                "此 Space 中已加入的房間（包括巢狀 Space）不會在本機建立索引，除非房間明確允許。",
+            ],
+        ),
+        (
+            "indexing.spaceDefaultHint",
+            [
+                "Rooms in this Space use their own setting or the account default.",
+                "この Space のルームは各ルームの設定またはアカウントの既定を使用します。",
+                "이 Space의 방은 각 방 설정 또는 계정 기본값을 사용합니다.",
+                "此 Space 中的房间使用各自设置或账户默认值。",
+                "此 Space 中的房間使用各自設定或帳戶預設值。",
+            ],
+        ),
+        (
+            "indexing.spaceInheritedFromSpace",
+            [
+                "Inherited from Space: {space}",
+                "Space から継承: {space}",
+                "Space에서 상속됨: {space}",
+                "继承自 Space：{space}",
+                "繼承自 Space：{space}",
+            ],
+        ),
+    ];
+    let index = match tag {
+        "en" => 0,
+        "ja" => 1,
+        "ko" => 2,
+        "zh-Hans" => 3,
+        "zh-Hant" => 4,
+        _ => 0,
+    };
+    texts
+        .iter()
+        .find(|(key, _)| *key == id)
+        .map(|(_, values)| values[index])
+}
+
 fn lookup(id: &str) -> Option<SharedString> {
     if let Some(template) = timeline_notice_template_by_id(active_catalog_locale(), id) {
         return Some(if PSEUDO.load(Ordering::Relaxed) {
             stretched(template).into()
         } else {
             template.into()
+        });
+    }
+    let tag = LANGUAGES[ACTIVE.load(Ordering::Relaxed)].tag;
+    if let Some(text) = native_text(id, tag) {
+        return Some(if PSEUDO.load(Ordering::Relaxed) {
+            stretched(text).into()
+        } else {
+            text.into()
         });
     }
     let own = &LANGUAGES[ACTIVE.load(Ordering::Relaxed)];
@@ -246,7 +427,11 @@ pub fn tn(id: &str, count: u64) -> SharedString {
 #[cfg(test)]
 pub(crate) fn assert_in_every_catalogue(id: &str) {
     for language in &LANGUAGES {
-        assert!(language.texts().contains_key(id), "{}: {id}", language.tag);
+        assert!(
+            language.texts().contains_key(id) || native_text(id, language.tag).is_some(),
+            "{}: {id}",
+            language.tag
+        );
     }
 }
 
@@ -323,6 +508,7 @@ mod tests {
                         };
                         if !LANGUAGES[0].texts().contains_key(id)
                             && timeline_notice_template_by_id(CatalogLocale::En, id).is_none()
+                            && native_text(id, "en").is_none()
                         {
                             unknown.push(format!("{}: {id}", path.display()));
                         }

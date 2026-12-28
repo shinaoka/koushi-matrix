@@ -68,6 +68,7 @@ impl CoreCommand {
                 | AppCommand::UpdateNavigationPreference { request_id, .. }
                 | AppCommand::RebuildSearchIndex { request_id }
                 | AppCommand::SetRoomUrlPreviewOverride { request_id, .. }
+                | AppCommand::SetRoomIndexingOverride { request_id, .. }
                 | AppCommand::OpenActivity { request_id }
                 | AppCommand::CloseActivity { request_id }
                 | AppCommand::SetActivityTab { request_id, .. }

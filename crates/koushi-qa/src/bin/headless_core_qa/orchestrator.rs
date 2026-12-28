@@ -259,6 +259,12 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
         super::scenario_search_catchup::run_search_crawler_catchup_scenario(&config).await?;
         return Ok(scenario_report(&config.server_kind, scenario));
     }
+    if scenario == QaScenario::SearchIndexingPolicy {
+        println!("safety=ok");
+        super::scenario_search_indexing_policy::run_search_indexing_policy_scenario(&config)
+            .await?;
+        return Ok(scenario_report(&config.server_kind, scenario));
+    }
     if scenario == QaScenario::ThreadLateJoiner {
         println!("safety=ok");
         run_thread_late_joiner_scenario(&config).await?;

@@ -13,6 +13,7 @@ mod composer;
 mod connection;
 mod deferred_dispatch;
 mod gif_picker;
+mod indexing_policy;
 mod navigation;
 mod notification_delivery;
 mod profile_display_diagnostics;
@@ -1017,7 +1018,7 @@ impl CoreRuntime {
             navigation_loaded_for: None,
             navigation_persistence_status: NavigationPersistenceStatus::Unloaded,
             scheduled_sends_loaded_for: None,
-            room_preferences_loaded_for: None,
+            indexing_policy: Default::default(),
             room_activity_loaded_for: None,
             account_settings_loaded_for: None,
             state_generation: 0,
@@ -1582,7 +1583,9 @@ struct AppActor {
     navigation_loaded_for: Option<koushi_protocol::SessionKeyId>,
     navigation_persistence_status: NavigationPersistenceStatus,
     scheduled_sends_loaded_for: Option<koushi_protocol::SessionKeyId>,
-    room_preferences_loaded_for: Option<koushi_protocol::SessionKeyId>,
+    /// #2780: whether the room preferences are loaded, and the indexing commands
+    /// waiting for their fence.
+    indexing_policy: indexing_policy::IndexingPolicyOwner,
     room_activity_loaded_for: Option<koushi_protocol::SessionKeyId>,
     account_settings_loaded_for: Option<koushi_protocol::SessionKeyId>,
     state_generation: u64,
@@ -2046,6 +2049,16 @@ impl AppActor {
                 }, if self.deferred_account_dispatch.is_pending() => {
                     self.deliver_deferred_account_dispatch(permit).await;
                 }
+                // #2780: a settings command commits when its fence settles. The
+                // answer is awaited here, never inside the command, so the actors
+                // it passes through can always deliver their actions.
+                settled = indexing_policy::indexing_fence_settled(
+                    self.indexing_policy.fence_mut()
+                ) => {
+                    if Box::pin(self.settle_indexing_fence(settled)).await {
+                        self.publish_state_change();
+                    }
+                }
                 event_navigation_prepared = self.event_navigation_prepared_rx.recv() => {
                     if let Some(event_navigation_prepared) = event_navigation_prepared {
                         Box::pin(self.handle_event_navigation_prepared(event_navigation_prepared)).await;
@@ -2082,6 +2095,7 @@ impl AppActor {
                 }
             }
         }
+        self.commit_pending_indexing_overrides_for_shutdown().await;
         // Finish owned work before publishing completion, not merely enqueueing
         // AccountActor shutdown. Its acknowledgment follows child/store cleanup.
         let draft_flush_ok = self.flush_pending_composer_drafts().await;
@@ -2647,33 +2661,6 @@ impl AppActor {
         completions
     }
 
-    async fn load_room_preferences_for_current_session(&mut self) -> bool {
-        let Some(key_id) = room_preferences_session_key(&self.state) else {
-            self.room_preferences_loaded_for = None;
-            return false;
-        };
-        if self.room_preferences_loaded_for.as_ref() == Some(&key_id) {
-            return false;
-        }
-
-        let store = self.composer_draft_store_actor.clone();
-        let load_key_id = key_id.clone();
-        let preferences = executor::spawn_blocking(move || {
-            store
-                .load_room_preferences(&load_key_id)
-                .unwrap_or_default()
-        })
-        .await
-        .unwrap_or_default();
-        let effects = reduce(
-            &mut self.state,
-            AppAction::RoomPreferencesLoaded { preferences },
-        );
-        self.room_preferences_loaded_for = Some(key_id);
-        self.handle_ui_event_effects(&effects).await;
-        true
-    }
-
     async fn load_account_settings_for_current_session(&mut self) -> bool {
         let Some(key_id) = account_settings_session_key(&self.state) else {
             if self.account_settings_loaded_for.take().is_some() {
@@ -2739,6 +2726,14 @@ impl AppActor {
         let Some(key_id) = room_preferences_session_key(&self.state) else {
             return;
         };
+        if self.room_preferences_are_unreadable() {
+            record(DiagnosticEvent::new(
+                DiagnosticLevel::Warn,
+                "core.room_preferences",
+                "save_refused_unreadable",
+            ));
+            return;
+        }
         let store = self.composer_draft_store_actor.clone();
         let preferences = preferences.clone();
         let _ =
@@ -5106,6 +5101,18 @@ impl AppActor {
                             })
                             .await
                         }
+                        AppCommand::SetRoomIndexingOverride {
+                            request_id,
+                            room_id,
+                            preference,
+                        } => {
+                            Box::pin(
+                                self.request_room_indexing_override(
+                                    request_id, room_id, preference,
+                                ),
+                            )
+                            .await
+                        }
                         AppCommand::OpenActivity { request_id } => {
                             Box::pin(async move {
                                 let previous_tab = match self.state.activity {
@@ -6419,15 +6426,19 @@ impl AppActor {
                 AppEffect::NotifySearchCrawlerRoomsAvailable {
                     room_ids,
                     latest_event_ids,
+                    disabled_room_ids,
                     settings,
                 } => {
-                    self.dispatch_crawler(deferred_dispatch::CrawlerDispatch::Notify(
-                        deferred_dispatch::CrawlerRooms {
-                            room_ids,
-                            latest_event_ids,
-                            settings,
-                        },
-                    ));
+                    // #2780: a command can precede the first action batch, which
+                    // is what normally loads the preferences.
+                    Box::pin(self.load_room_preferences_for_current_session()).await;
+                    self.dispatch_crawler_rooms(deferred_dispatch::CrawlerRooms {
+                        room_ids,
+                        latest_event_ids,
+                        disabled_room_ids,
+                        policy_resolved: false,
+                        settings,
+                    });
                 }
                 AppEffect::InvalidateSearchCrawlerCache => {
                     self.dispatch_crawler(deferred_dispatch::CrawlerDispatch::Invalidate);
@@ -6894,6 +6905,7 @@ impl AppActor {
             } else if let AppEffect::NotifySearchCrawlerRoomsAvailable {
                 room_ids,
                 latest_event_ids,
+                disabled_room_ids,
                 settings,
             } = effect
             {
@@ -6901,13 +6913,13 @@ impl AppActor {
                 // AccountActor (fire-and-forget, idempotent). Every live
                 // room-list update emits this, so it joins the ordered crawler
                 // lane rather than awaiting a full mailbox (#1060).
-                self.dispatch_crawler(deferred_dispatch::CrawlerDispatch::Notify(
-                    deferred_dispatch::CrawlerRooms {
-                        room_ids: room_ids.clone(),
-                        latest_event_ids: latest_event_ids.clone(),
-                        settings: settings.clone(),
-                    },
-                ));
+                self.dispatch_crawler_rooms(deferred_dispatch::CrawlerRooms {
+                    room_ids: room_ids.clone(),
+                    latest_event_ids: latest_event_ids.clone(),
+                    disabled_room_ids: disabled_room_ids.clone(),
+                    policy_resolved: false,
+                    settings: settings.clone(),
+                });
             } else if let AppEffect::InvalidateSearchCrawlerCache = effect {
                 self.dispatch_crawler(deferred_dispatch::CrawlerDispatch::Invalidate);
             } else if let AppEffect::RebuildSearchIndex = effect {

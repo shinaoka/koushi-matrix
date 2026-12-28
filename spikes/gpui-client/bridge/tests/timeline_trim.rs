@@ -1,8 +1,8 @@
 //! #2713: Core unloads old history while the reader is at the live edge.
 
 use koushi_gpui_bridge::timeline::TimelineModel;
-use koushi_protocol::event::PaginationState;
 use koushi_protocol::TimelineEvent;
+use koushi_protocol::event::PaginationState;
 use serde_json::json;
 
 #[test]

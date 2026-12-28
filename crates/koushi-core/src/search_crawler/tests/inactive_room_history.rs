@@ -567,6 +567,7 @@ async fn network_crawl_drains_every_page_of_an_unretained_room_with_the_policy_o
                 panic!("crawl page {step} failed: {kind:?}")
             }
             HistoryCrawlPageResult::Preempted { .. } => panic!("crawl page {step} preempted"),
+            HistoryCrawlPageResult::Rejected { .. } => panic!("crawl page {step} rejected"),
         }
         // A sync update for the crawled room between pages: the sync path
         // unloads unretained rooms unless something holds them.

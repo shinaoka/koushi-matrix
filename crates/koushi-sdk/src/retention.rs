@@ -75,11 +75,21 @@ pub struct MatrixEventCacheDiagnostics {
     pub body_read_cpu_nanos: u64,
 }
 
+/// Aggregate counters for the local search-indexing policy (#2780).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MatrixSearchIndexingPolicyDiagnostics {
+    pub excluded_rooms: u64,
+    pub rejected_crawl_pages: u64,
+    pub skipped_live_batches: u64,
+    pub skipped_live_events: u64,
+}
+
 /// Combined retention snapshot for one client.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MatrixRetentionDiagnostics {
     pub search: MatrixSearchIndexDiagnostics,
     pub event_cache: MatrixEventCacheDiagnostics,
+    pub search_indexing: MatrixSearchIndexingPolicyDiagnostics,
 }
 
 /// Sample the client's retention counters now.
@@ -95,10 +105,12 @@ pub async fn retention_diagnostics(session: &MatrixClientSession) -> MatrixReten
         .expect("Koushi clients enable the event cache")
         .memory_diagnostics()
         .await;
+    let indexing = session.search_indexing_policy_diagnostics();
     let persisted_reads = crate::persisted_event_read_diagnostics(session)
         .await
         .unwrap_or_default();
     MatrixRetentionDiagnostics {
+        search_indexing: indexing,
         search: MatrixSearchIndexDiagnostics {
             rooms_total: search.rooms_total,
             opened_files_total: search.opened_files_total,

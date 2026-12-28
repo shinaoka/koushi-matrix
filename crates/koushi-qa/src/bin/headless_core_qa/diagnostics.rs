@@ -1153,6 +1153,9 @@ struct QaMessagesProxyControl {
     /// Every room `/messages` request the proxy forwarded to the homeserver,
     /// armed or not, so a scenario can prove history was served locally.
     forwarded_count: usize,
+    /// The same count by the room in the request path, as it is encoded there.
+    /// Kept in memory for comparisons only; never printed.
+    forwarded_by_room: std::collections::HashMap<String, usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1480,6 +1483,21 @@ impl QaTcpProxy {
             .map_err(|_| "timeline messages proxy state lock was poisoned".to_owned())
     }
 
+    /// The `/messages` requests forwarded for one room.
+    pub(super) fn room_messages_forwarded_for(&self, room_id: &str) -> Result<usize, String> {
+        self.messages_control
+            .lock()
+            .map(|control| {
+                control
+                    .forwarded_by_room
+                    .iter()
+                    .filter(|(encoded, _)| qa_path_names_room(encoded, room_id))
+                    .map(|(_, count)| count)
+                    .sum()
+            })
+            .map_err(|_| "timeline messages proxy state lock was poisoned".to_owned())
+    }
+
     pub(super) fn live_tail_messages_observation(
         &self,
     ) -> Result<QaMessagesProxyObservation, String> {
@@ -1728,6 +1746,9 @@ fn proxy_single_http_request(
         && let Ok(mut control) = messages_control.lock()
     {
         control.forwarded_count += 1;
+        if let Some(room) = qa_room_messages_path_room(&request_head) {
+            *control.forwarded_by_room.entry(room).or_default() += 1;
+        }
     }
     if count_forwarded_room_send {
         room_send_forwarded.fetch_add(1, Ordering::SeqCst);
@@ -1965,6 +1986,34 @@ fn qa_room_messages_request_metadata(
         direction_is_backward,
         from_token,
     }))
+}
+
+/// The room segment of a `/rooms/{roomId}/messages` request path.
+fn qa_room_messages_path_room(request: &[u8]) -> Option<String> {
+    let line_end = request.iter().position(|byte| *byte == b'\r')?;
+    let line = std::str::from_utf8(&request[..line_end]).ok()?;
+    let target = line.split_ascii_whitespace().nth(1)?;
+    let path = target.split('?').next()?;
+    let (_, room) = path.strip_suffix("/messages")?.split_once("/rooms/")?;
+    Some(room.to_owned())
+}
+
+/// Whether a path segment is `room_id`, percent-encoded or not.
+fn qa_path_names_room(encoded: &str, room_id: &str) -> bool {
+    let mut decoded = Vec::with_capacity(encoded.len());
+    let mut bytes = encoded.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            decoded.push(byte);
+            continue;
+        }
+        let digit = |byte: Option<u8>| char::from(byte?).to_digit(16);
+        let (Some(high), Some(low)) = (digit(bytes.next()), digit(bytes.next())) else {
+            return false;
+        };
+        decoded.push((high * 16 + low) as u8);
+    }
+    decoded == room_id.as_bytes()
 }
 
 fn write_qa_json_response(client: &mut TcpStream, body: &[u8]) -> io::Result<()> {

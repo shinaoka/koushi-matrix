@@ -54,11 +54,20 @@ pub(super) async fn prepare_anchored_gap_isolation(
 ) -> Result<AnchoredGapIsolationGuard, String> {
     close_activity_for_qa(conn, "anchored history: close activity").await?;
 
+    Ok(AnchoredGapIsolationGuard {
+        restore_search_crawler: pause_search_crawler_for_qa(conn, "anchored history").await?,
+    })
+}
+
+/// Pauses this runtime's search crawler and waits for the setting. Returns the
+/// settings it replaced, or `None` when the crawler was paused already.
+pub(super) async fn pause_search_crawler_for_qa(
+    conn: &mut CoreConnection,
+    label: &str,
+) -> Result<Option<SearchCrawlerSettings>, String> {
     let prior = conn.snapshot().settings.values.search_crawler.clone();
     if prior.speed == SearchCrawlerSpeed::Paused {
-        return Ok(AnchoredGapIsolationGuard {
-            restore_search_crawler: None,
-        });
+        return Ok(None);
     }
 
     let pause_id = conn.next_request_id();
@@ -73,18 +82,16 @@ pub(super) async fn prepare_anchored_gap_isolation(
         },
     }))
     .await
-    .map_err(|e| format!("anchored history: submit pause search crawler: {e}"))?;
+    .map_err(|e| format!("{label}: submit pause search crawler: {e}"))?;
     wait_for_isolation_snapshot(
         conn,
         pause_id,
-        "anchored history: pause search crawler",
+        &format!("{label}: pause search crawler"),
         |state| state.settings.values.search_crawler.speed == SearchCrawlerSpeed::Paused,
     )
     .await?;
 
-    Ok(AnchoredGapIsolationGuard {
-        restore_search_crawler: Some(prior),
-    })
+    Ok(Some(prior))
 }
 
 /// Fixed-vocabulary reason why an anchored gap-isolation restore failed (#1634).
