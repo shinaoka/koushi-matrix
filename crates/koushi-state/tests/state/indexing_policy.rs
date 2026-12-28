@@ -1,8 +1,8 @@
 use koushi_state::{
     AppAction, AppEffect, AppState, EffectiveIndexingPolicy, LocalIndexingOverride,
     LocalIndexingSource, RoomPreference, RoomPreferencesState, RoomSummary, RoomTags, SessionInfo,
-    SessionState, SpaceSummary, disabled_indexing_rooms, effective_room_indexing_policy,
-    effective_space_indexing_policy, indexing_override_for, reduce,
+    SessionState, SpaceSummary, disabled_indexing_rooms, disabled_indexing_rooms_while_pending,
+    effective_room_indexing_policy, effective_space_indexing_policy, indexing_override_for, reduce,
 };
 
 fn session_info() -> SessionInfo {
@@ -119,29 +119,97 @@ fn disabled_room_and_explicit_allow_override_space() {
     assert_eq!(effective.source, LocalIndexingSource::Room);
 }
 
+/// Only the outermost Space is disabled, so nothing but nesting can reach the
+/// room.
 #[test]
-fn disabled_nested_space_stops_descendant_and_multiple_parents_any_disabled_wins() {
-    let state = state_with(
-        vec![room("!r", &["!a", "!b"])],
+fn a_disabled_outer_space_reaches_rooms_of_a_nested_space() {
+    let mut state = state_with(
+        vec![room("!r", &["!inner"]), room("!sibling", &["!other"])],
         vec![
-            space("!outer", &["!inner"]),
+            space("!outer", &["!middle"]),
+            space("!middle", &["!inner"]),
             space("!inner", &["!r"]),
-            space("!a", &[]),
-            space("!b", &["!r"]),
+            space("!other", &["!sibling"]),
         ],
-        vec![
-            ("!outer", Some(LocalIndexingOverride::Disable)),
-            ("!b", Some(LocalIndexingOverride::Disable)),
-        ],
+        vec![("!outer", Some(LocalIndexingOverride::Disable))],
     );
     let effective = effective_room_indexing_policy(&state, "!r");
     assert!(!effective.enabled);
     assert!(effective.inherited_from_space);
-    assert!(matches!(
-        effective.source,
-        LocalIndexingSource::Space { .. }
-    ));
+    assert_eq!(effective.inherited_space_id(), Some("!outer"));
+    for nested in ["!middle", "!inner"] {
+        let effective = effective_space_indexing_policy(&state, nested);
+        assert!(!effective.enabled, "{nested} inherits from !outer");
+        assert_eq!(effective.inherited_space_id(), Some("!outer"));
+    }
+    assert!(effective_space_indexing_policy(&state, "!other").enabled);
     assert_eq!(disabled_indexing_rooms(&state), ["!r".to_owned()].into());
+
+    // Moving the nested Space out of the disabled one restores the room.
+    state.spaces[0].child_room_ids.clear();
+    state.spaces[0].parent_side_child_room_ids.clear();
+    assert!(effective_room_indexing_policy(&state, "!r").enabled);
+    assert!(disabled_indexing_rooms(&state).is_empty());
+}
+
+/// Two unrelated, unnested parents: one disabled parent is enough, whichever it
+/// is and whatever order the parents are listed in.
+#[test]
+fn any_disabled_parent_wins_over_the_other_parents() {
+    for parents in [["!a", "!b"], ["!b", "!a"]] {
+        for disabled in ["!a", "!b"] {
+            let state = state_with(
+                vec![room("!r", &parents)],
+                vec![space("!a", &["!r"]), space("!b", &["!r"])],
+                vec![(disabled, Some(LocalIndexingOverride::Disable))],
+            );
+            let effective = effective_room_indexing_policy(&state, "!r");
+            assert!(!effective.enabled);
+            assert!(effective.inherited_from_space);
+            assert_eq!(effective.inherited_space_id(), Some(disabled));
+            assert_eq!(disabled_indexing_rooms(&state), ["!r".to_owned()].into());
+        }
+    }
+    let state = state_with(
+        vec![room("!r", &["!a", "!b"])],
+        vec![space("!a", &["!r"]), space("!b", &["!r"])],
+        vec![],
+    );
+    assert!(effective_room_indexing_policy(&state, "!r").enabled);
+}
+
+/// While changes wait for their fence, a room stays disabled if it is disabled
+/// now or after any of them.
+#[test]
+fn waiting_changes_only_ever_widen_the_disabled_set() {
+    use LocalIndexingOverride::{Allow, Disable};
+    let set = |rooms: &[&str]| -> std::collections::BTreeSet<String> {
+        rooms.iter().map(|room| (*room).to_owned()).collect()
+    };
+    let state = state_with(
+        vec![room("!r", &["!s"]), room("!q", &["!s"]), room("!x", &[])],
+        vec![space("!s", &["!r", "!q"])],
+        vec![("!x", Some(Disable))],
+    );
+    assert_eq!(
+        disabled_indexing_rooms_while_pending(&state, []),
+        set(&["!x"])
+    );
+    // Enabling waits; disabling through a Space applies at once.
+    assert_eq!(
+        disabled_indexing_rooms_while_pending(&state, [("!x", None), ("!s", Some(Disable))]),
+        set(&["!q", "!r", "!x"])
+    );
+    // A disable that a later waiting change takes back still counts.
+    assert_eq!(
+        disabled_indexing_rooms_while_pending(&state, [("!r", Some(Disable)), ("!r", None)]),
+        set(&["!r", "!x"])
+    );
+    // An explicit allow that comes first keeps its room out of the Space's.
+    assert_eq!(
+        disabled_indexing_rooms_while_pending(&state, [("!r", Some(Allow)), ("!s", Some(Disable))]),
+        set(&["!q", "!x"])
+    );
 }
 
 #[test]

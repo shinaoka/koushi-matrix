@@ -55,6 +55,12 @@ fn ready_admission_policy_stays_in_core() {
             scope: koushi_state::ScheduledSendsScope::Home,
         }),
         CoreCommand::App(AppCommand::CloseScheduledSendsList { request_id: id }),
+        // The choice is stored per account, so it needs one (#2780).
+        CoreCommand::App(AppCommand::SetRoomIndexingOverride {
+            request_id: id,
+            room_id: "!room:example.invalid".to_owned(),
+            preference: Some(koushi_state::LocalIndexingOverride::Disable),
+        }),
     ] {
         assert!(command.requires_ready_session());
     }

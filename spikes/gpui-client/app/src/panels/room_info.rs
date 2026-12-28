@@ -135,6 +135,20 @@ pub fn access_save(
     (policy != confirmed).then(|| policy.is_submittable() && !busy)
 }
 
+/// The command that sets this account's local indexing choice for a room or a
+/// Space, or clears it with `None` so that it inherits again (#2780).
+pub fn indexing_command(
+    request_id: RequestId,
+    room_id: String,
+    preference: Option<LocalIndexingOverride>,
+) -> CoreCommand {
+    CoreCommand::App(AppCommand::SetRoomIndexingOverride {
+        request_id,
+        room_id,
+        preference,
+    })
+}
+
 /// The allowed rooms and spaces that are none of the user's own spaces.
 fn unnamed<'a>(
     targets: &'a [String],
@@ -581,13 +595,7 @@ impl RoomInfoPanel {
             &self.store,
             cx,
             "change message search indexing",
-            |request_id| {
-                CoreCommand::App(AppCommand::SetRoomIndexingOverride {
-                    request_id,
-                    room_id,
-                    preference,
-                })
-            },
+            |request_id| indexing_command(request_id, room_id, preference),
         );
     }
 
@@ -1317,6 +1325,25 @@ mod tests {
         // Read for the first time, or while it is read again.
         assert!(!outdated(None, public.as_ref()));
         assert!(!outdated(invite.as_ref(), None));
+    }
+
+    #[core::prelude::v1::test]
+    fn an_indexing_choice_names_its_room_and_none_inherits() {
+        for preference in [
+            None,
+            Some(LocalIndexingOverride::Allow),
+            Some(LocalIndexingOverride::Disable),
+        ] {
+            let command = indexing_command(id(4), "!room:example.invalid".into(), preference);
+            assert_eq!(
+                command,
+                CoreCommand::App(AppCommand::SetRoomIndexingOverride {
+                    request_id: id(4),
+                    room_id: "!room:example.invalid".into(),
+                    preference,
+                })
+            );
+        }
     }
 
     #[core::prelude::v1::test]

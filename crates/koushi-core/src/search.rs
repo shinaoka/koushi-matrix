@@ -354,7 +354,6 @@ impl CrawlerRoomsNotification {
         self.reopened_room_ids.extend(superseded);
         self.reopened_room_ids
             .retain(|room_id| !self.disabled_room_ids.contains(room_id));
-        self.indexing_held = false;
     }
 }
 
@@ -2732,6 +2731,22 @@ impl SearchActor {
             self.crawl_queue.push_front(checkpoint);
         }
         true
+    }
+
+    /// Make the queued page active with `work` as its task (#2780).
+    #[cfg(test)]
+    pub(crate) fn hold_active_page_for_test(
+        &mut self,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let checkpoint = self
+            .pop_crawl_checkpoint_for_test()
+            .expect("a queued crawl page");
+        self.active_crawl_checkpoint = Some(checkpoint.clone());
+        self.active_crawl_page = Some(executor::spawn(async move {
+            work.await;
+            HistoryCrawlPageResult::Preempted { checkpoint }
+        }));
     }
 
     /// Project one event into the body-free document store, as live sync does.

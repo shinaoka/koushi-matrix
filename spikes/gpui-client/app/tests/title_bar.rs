@@ -440,7 +440,12 @@ fn assert_control_fits_in_envelope(
         snap.visible(),
         "{label}: {id} is not visible at width {width}"
     );
-    assert_within_range(id, snap.bounds(), envelope.usable_left, envelope.usable_right);
+    assert_within_range(
+        id,
+        snap.bounds(),
+        envelope.usable_left,
+        envelope.usable_right,
+    );
     assert_contained_in(
         id,
         snap.bounds(),
@@ -835,7 +840,12 @@ fn title_bar_fits_and_clears_rendered_linux_csd_window_buttons(cx: &mut TestAppC
         },
     );
     draw(&mut cx);
-    assert_all_title_bar_controls_fit(&mut cx, 640., 12., "linux-csd-tiled-en-5-tabs-640-zoom-1.5x");
+    assert_all_title_bar_controls_fit(
+        &mut cx,
+        640.,
+        12.,
+        "linux-csd-tiled-en-5-tabs-640-zoom-1.5x",
+    );
     assert_csd_buttons_clear(&mut cx, 640., "linux-csd-tiled-en-5-tabs-640-zoom-1.5x");
 
     // Signed-out state at 640px under Linux CSD also stays inside the title row and clears buttons.
@@ -1022,7 +1032,12 @@ fn signed_in_compact_icon_search_mode_retains_operable_controls_and_names(cx: &m
     draw(&mut cx);
 
     for (tag, tabs, locale, room_name) in [
-        ("ja-3-tabs-640-zoom-1.5x", three_ja_tabs(), "ja", "定例会議ルーム"),
+        (
+            "ja-3-tabs-640-zoom-1.5x",
+            three_ja_tabs(),
+            "ja",
+            "定例会議ルーム",
+        ),
         (
             "en-5-tabs-640-zoom-1.5x",
             five_en_tabs(),

@@ -1,0 +1,650 @@
+//! #2780: disabling a room races the crawler. Every test drives the production
+//! page loop, index writer and durable record; only the moment the policy
+//! changes is injected.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use matrix_sdk::event_cache::LiveSearchBatching;
+use matrix_sdk::ruma::{RoomId, room_id};
+use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+use tokio::sync::{broadcast, mpsc};
+
+use super::history_batching::{count_search_hits, persisted_reads, setup_persisted_room};
+use super::*;
+use crate::search::{CrawlerRoomsNotification, SearchActor, SearchActorMessage};
+use crate::store::StoreActor;
+use crate::store::test_support::{file_store_actor, make_key_id};
+use koushi_protocol::event::CoreEvent;
+use koushi_protocol::ids::{RequestId, RuntimeConnectionId};
+use koushi_state::AppAction;
+
+const NEWEST: &str = "$hist-newest:example.invalid";
+
+/// The stores that outlive one actor, so a second actor is a restart.
+struct Installation {
+    session: Arc<MatrixClientSession>,
+    store: StoreActor,
+    key_id: koushi_protocol::SessionKeyId,
+    instance: String,
+    _dirs: (tempfile::TempDir, tempfile::TempDir),
+}
+
+struct RunningActor {
+    actor: SearchActor,
+    action_rx: mpsc::Receiver<Vec<AppAction>>,
+    _event_rx: broadcast::Receiver<CoreEvent>,
+    _msg_tx: mpsc::Sender<SearchActorMessage>,
+}
+
+impl Installation {
+    fn new(session: Arc<MatrixClientSession>) -> Self {
+        let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let key_id = make_key_id();
+        let store = file_store_actor(&dirs.0, &dirs.1);
+        let instance = store.search_index_instance(&key_id).unwrap();
+        Self {
+            session,
+            store,
+            key_id,
+            instance,
+            _dirs: dirs,
+        }
+    }
+
+    /// Start an actor from the durable record, as a launch does.
+    fn start(&self) -> RunningActor {
+        let (action_tx, action_rx) = mpsc::channel(512);
+        let (event_tx, event_rx) = broadcast::channel(32);
+        let (msg_tx, msg_rx) = mpsc::channel(32);
+        let mut actor = SearchActor::new_for_crawl_test(
+            self.session.clone(),
+            action_tx,
+            event_tx,
+            msg_rx,
+            AccountWorkScheduler::default(),
+            (
+                self.store.clone(),
+                self.key_id.clone(),
+                self.instance.clone(),
+            ),
+        );
+        if let Some(progress) = self.store.load_search_progress(&self.key_id).unwrap() {
+            actor.adopt_loaded_progress(progress, self.instance.clone());
+        }
+        RunningActor {
+            actor,
+            action_rx,
+            _event_rx: event_rx,
+            _msg_tx: msg_tx,
+        }
+    }
+
+    fn record(&self, room_id: &RoomId) -> crate::store::search_progress::RoomCrawlProgress {
+        self.store
+            .load_search_progress(&self.key_id)
+            .unwrap()
+            .expect("a durable crawl record")
+            .room(room_id.as_str())
+            .expect("a record for the room")
+            .clone()
+    }
+
+    fn set_policy(&self, disabled: &[&RoomId]) {
+        self.session
+            .apply_search_indexing_policy(&room_set(disabled), false);
+    }
+
+    async fn run_page(&self, checkpoint: HistoryCrawlCheckpoint) -> HistoryCrawlPageResult {
+        run_history_crawl_page(
+            self.session.clone(),
+            AccountWorkScheduler::default(),
+            checkpoint,
+        )
+        .await
+    }
+
+    /// Crawl until the actor has nothing queued.
+    async fn crawl_all(&self, running: &mut RunningActor) {
+        for _ in 0..60 {
+            let Some(checkpoint) = running.actor.pop_crawl_checkpoint_for_test() else {
+                return;
+            };
+            let result = self.run_page(checkpoint).await;
+            assert!(matches!(result, HistoryCrawlPageResult::Success { .. }));
+            running.actor.handle_crawl_result_for_test(result).await;
+        }
+        panic!("the crawl did not finish");
+    }
+
+    /// Whether message `n` of [`setup_persisted_room`] is indexed. A query also
+    /// returns candidates that share its n-grams, so the event id decides.
+    async fn finds(&self, room_id: &RoomId, n: usize) -> bool {
+        count_search_hits(&self.session, room_id, &format!("token{n:05}"))
+            .await
+            .contains(&format!("$hist{n:05}:example.invalid"))
+    }
+
+    async fn hits(&self, room_id: &RoomId, query: &str) -> usize {
+        count_search_hits(&self.session, room_id, query).await.len()
+    }
+}
+
+impl RunningActor {
+    async fn notify(&mut self, room_id: &RoomId, latest: &str, disabled: &[&RoomId]) {
+        self.actor
+            .handle_rooms_available_for_test(notification(room_id, latest, disabled))
+            .await;
+    }
+
+    fn stopped_rows(&mut self) -> usize {
+        std::iter::from_fn(|| self.action_rx.try_recv().ok())
+            .flatten()
+            .filter(|action| matches!(action, AppAction::HistoryCrawlStopped { .. }))
+            .count()
+    }
+}
+
+fn room_set(rooms: &[&RoomId]) -> BTreeSet<String> {
+    rooms.iter().map(|room_id| room_id.to_string()).collect()
+}
+
+fn notification(room_id: &RoomId, latest: &str, disabled: &[&RoomId]) -> CrawlerRoomsNotification {
+    CrawlerRoomsNotification {
+        room_ids: vec![room_id.to_string()],
+        latest_event_ids: [(room_id.to_string(), latest.to_owned())]
+            .into_iter()
+            .collect(),
+        disabled_room_ids: room_set(disabled),
+        reopened_room_ids: Default::default(),
+        indexing_held: false,
+        settings: SearchCrawlerSettings::default(),
+    }
+}
+
+/// Disables the room when the crawler reads the clock after its first page: the
+/// page has been read and is not committed.
+struct DisableAfterFirstPage {
+    session: Arc<MatrixClientSession>,
+    room_id: String,
+    calls: AtomicU64,
+    /// Whether the batch then ends (and writes) or goes on to the next page.
+    end_batch: bool,
+}
+
+impl CrawlClock for DisableAfterFirstPage {
+    fn now(&self) -> Duration {
+        match self.calls.fetch_add(1, Ordering::SeqCst) {
+            0 => Duration::ZERO,
+            _ => {
+                self.session
+                    .apply_search_indexing_policy(&[self.room_id.clone()].into(), false);
+                if self.end_batch {
+                    Duration::from_secs(24 * 60 * 60)
+                } else {
+                    Duration::ZERO
+                }
+            }
+        }
+    }
+}
+
+/// A page the SDK rejects, at either point of the race, must leave the durable
+/// checkpoint at the last commit. Before, the rejected write counted as success
+/// and the events of that page were never searchable again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_disabled_in_flight_never_advances_the_durable_checkpoint() {
+    for (end_batch, name) in [
+        (true, "!policy-race-write:example.invalid"),
+        (false, "!policy-race-next-page:example.invalid"),
+    ] {
+        let room_id = RoomId::parse(name).unwrap();
+        let (_server, _client, session, _index, _sdk, _cache) =
+            setup_persisted_room(&room_id, 400, "racecrawl").await;
+        let install = Installation::new(session.clone());
+        let mut first = install.start();
+        first.notify(&room_id, NEWEST, &[]).await;
+
+        let mut checkpoint = first.actor.pop_crawl_checkpoint_for_test().unwrap();
+        checkpoint.commit_limits.max_events = 100;
+        let result = install.run_page(checkpoint).await;
+        assert!(matches!(
+            result,
+            HistoryCrawlPageResult::Success {
+                completed: false,
+                ..
+            }
+        ));
+        first.actor.handle_crawl_result_for_test(result).await;
+        let committed = install.record(&room_id);
+        assert!(committed.resume_checkpoint.is_some());
+
+        let mut checkpoint = first.actor.pop_crawl_checkpoint_for_test().unwrap();
+        let cursor = checkpoint.persisted_cursor;
+        let anchor = checkpoint.persisted_cursor_anchor_event_id.clone();
+        checkpoint.commit_limits.max_events = 10_000;
+        checkpoint.clock = Some(Arc::new(DisableAfterFirstPage {
+            session: session.clone(),
+            room_id: room_id.to_string(),
+            calls: AtomicU64::new(0),
+            end_batch,
+        }));
+        let result = install.run_page(checkpoint).await;
+        let HistoryCrawlPageResult::Rejected { checkpoint } = &result else {
+            panic!("a disabled page must be rejected, not reported as indexed");
+        };
+        assert_eq!(checkpoint.persisted_cursor, cursor);
+        assert_eq!(checkpoint.persisted_cursor_anchor_event_id, anchor);
+
+        first.actor.handle_crawl_result_for_test(result).await;
+        assert_eq!(
+            install.record(&room_id),
+            committed,
+            "the rejected page must not change the durable record"
+        );
+        assert!(
+            first.actor.pop_crawl_checkpoint_for_test().is_none(),
+            "the rejected room waits for the policy instead of spinning"
+        );
+        assert!(first.stopped_rows() >= 1, "the room's crawl row settles");
+        assert!(!install.finds(&room_id, 0).await);
+
+        // The policy reaches the actor, the app restarts, the room is enabled.
+        first.notify(&room_id, NEWEST, &[&room_id]).await;
+        drop(first);
+        let mut second = install.start();
+        install.set_policy(&[]);
+        second.notify(&room_id, NEWEST, &[]).await;
+        install.crawl_all(&mut second).await;
+        for n in [0, 98, 150, 199, 250, 299, 398] {
+            assert!(
+                install.finds(&room_id, n).await,
+                "event {n} is searchable after the catch-up"
+            );
+        }
+        assert!(install.record(&room_id).backfill_complete);
+    }
+}
+
+/// The policy may be lifted before the actor hears that it was set. The rejected
+/// room is then queued again at once, because no notification will name it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rejected_page_retries_when_the_room_is_enabled_again_already() {
+    let room_id = room_id!("!policy-flap:example.invalid");
+    let (_server, _client, session, _index, _sdk, _cache) =
+        setup_persisted_room(room_id, 20, "flapcrawl").await;
+    let install = Installation::new(session);
+    let mut running = install.start();
+    running.notify(room_id, NEWEST, &[]).await;
+    let checkpoint = running.actor.pop_crawl_checkpoint_for_test().unwrap();
+    install.set_policy(&[room_id]);
+    let result = install.run_page(checkpoint).await;
+    assert!(matches!(result, HistoryCrawlPageResult::Rejected { .. }));
+    install.set_policy(&[]);
+    running.actor.handle_crawl_result_for_test(result).await;
+    install.crawl_all(&mut running).await;
+    assert!(install.finds(room_id, 0).await);
+}
+
+/// A page queued before the room was disabled reads nothing for search: no
+/// stored event body and no `/messages` request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_page_of_a_disabled_room_reads_neither_store_nor_network() {
+    let room_id = room_id!("!policy-queued:example.invalid");
+    let (server, _client, session, _index, _sdk, _cache) =
+        setup_persisted_room(room_id, 200, "queuedcrawl").await;
+    let install = Installation::new(session.clone());
+    let mut running = install.start();
+    running.notify(room_id, NEWEST, &[]).await;
+    let checkpoint = running.actor.pop_crawl_checkpoint_for_test().unwrap();
+    let mut network = checkpoint.clone();
+    network.history_source = CrawlHistorySource::Network;
+
+    install.set_policy(&[room_id]);
+    let reads = persisted_reads(&session).await.body_rows_decoded;
+    let requests = server.server().received_requests().await.unwrap().len();
+    for checkpoint in [checkpoint, network] {
+        let result = install.run_page(checkpoint).await;
+        let HistoryCrawlPageResult::Rejected { checkpoint } = result else {
+            panic!("a queued page of a disabled room must be rejected");
+        };
+        assert!(
+            checkpoint.network_pin.is_none(),
+            "a rejected gap repair must not pin the room's history"
+        );
+    }
+    assert_eq!(persisted_reads(&session).await.body_rows_decoded, reads);
+    assert_eq!(
+        server.server().received_requests().await.unwrap().len(),
+        requests
+    );
+
+    // Still queued in the actor: the notification removes it, and enabling the
+    // room after a restart reads the whole room.
+    let mut queued = install.start();
+    queued.notify(room_id, NEWEST, &[]).await;
+    queued.notify(room_id, NEWEST, &[room_id]).await;
+    assert!(queued.actor.pop_crawl_checkpoint_for_test().is_none());
+    assert!(queued.stopped_rows() >= 1);
+    drop(queued);
+    let mut restarted = install.start();
+    install.set_policy(&[]);
+    restarted.notify(room_id, NEWEST, &[]).await;
+    install.crawl_all(&mut restarted).await;
+    assert!(install.finds(room_id, 0).await);
+}
+
+/// Disable and enable can collapse into one undelivered notification. The SDK
+/// dropped the room's live work in between, so the settled room is read again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disable_lost_to_coalescing_still_owes_a_reread() {
+    let room_id = room_id!("!policy-coalesced:example.invalid");
+    let (_server, client, session, _index, _sdk, _cache) =
+        setup_persisted_room(room_id, 20, "coalesced").await;
+    let install = Installation::new(session);
+    let mut running = install.start();
+    running.notify(room_id, NEWEST, &[]).await;
+    install.crawl_all(&mut running).await;
+    assert!(install.record(room_id).backfill_complete);
+    // What the SDK worker dropped while the room was disabled.
+    client.search_index().clear().await.unwrap();
+
+    let mut latest = notification(room_id, NEWEST, &[]);
+    latest.supersede(notification(room_id, NEWEST, &[room_id]));
+    running.actor.handle_rooms_available_for_test(latest).await;
+    install.crawl_all(&mut running).await;
+    assert!(install.finds(room_id, 0).await);
+}
+
+/// While the policy is unknown nothing is crawled and nothing is forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_notification_starts_no_crawl() {
+    let room_id = room_id!("!policy-held:example.invalid");
+    let (_server, _client, session, _index, _sdk, _cache) =
+        setup_persisted_room(room_id, 20, "heldcrawl").await;
+    let install = Installation::new(session);
+    let mut running = install.start();
+    let mut held = notification(room_id, NEWEST, &[]);
+    held.indexing_held = true;
+    running.actor.handle_rooms_available_for_test(held).await;
+    assert!(running.actor.pop_crawl_checkpoint_for_test().is_none());
+    running.notify(room_id, NEWEST, &[]).await;
+    assert!(running.actor.pop_crawl_checkpoint_for_test().is_some());
+}
+
+/// A room whose live messages wait in the durable queue, with an index and a
+/// settled crawl record.
+struct LiveRoom {
+    server: MatrixMockServer,
+    client: matrix_sdk::Client,
+    install: Installation,
+    room_id: &'static RoomId,
+    factory: EventFactory,
+    _dirs: [tempfile::TempDir; 3],
+}
+
+impl LiveRoom {
+    async fn start(room_id: &'static RoomId, delay: Duration) -> Self {
+        let server = MatrixMockServer::new().await;
+        let dirs = [
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        ];
+        let index = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+            dirs[0].path().to_owned(),
+            "synthetic-policy-key".into(),
+            2,
+            4,
+        )
+        .unwrap();
+        let client = server
+            .client_builder()
+            .on_builder(|builder| {
+                builder
+                    .sqlite_store_with_cache_path(
+                        dirs[1].path(),
+                        dirs[2].path(),
+                        Some("synthetic-sdk-key"),
+                    )
+                    .search_index_store(index)
+                    .with_live_search_batching(Some(LiveSearchBatching {
+                        normal: delay,
+                        low_priority: delay,
+                    }))
+            })
+            .build()
+            .await;
+        let factory = EventFactory::new()
+            .room(room_id)
+            .sender(user_id!("@writer:example.invalid"));
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id).add_timeline_event(
+                    factory
+                        .text_msg("originalneedle")
+                        .event_id(event_id!("$original:example.invalid")),
+                ),
+            )
+            .await;
+        let session = indexed_session_for(&client, &server, dirs[0].path());
+        let live = Self {
+            server,
+            client,
+            install: Installation::new(session),
+            room_id,
+            factory,
+            _dirs: dirs,
+        };
+        live.wait("the first message is indexed", async || {
+            live.install.hits(room_id, "originalneedle").await == 1
+        })
+        .await;
+        let mut running = live.install.start();
+        running
+            .notify(room_id, "$original:example.invalid", &[])
+            .await;
+        live.install.crawl_all(&mut running).await;
+        assert!(live.install.record(room_id).backfill_complete);
+        live
+    }
+
+    async fn wait(&self, what: &str, mut done: impl AsyncFnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !done().await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"));
+    }
+
+    async fn receive(
+        &self,
+        event: impl Into<
+            matrix_sdk_base::ruma::serde::Raw<matrix_sdk_base::ruma::events::AnySyncTimelineEvent>,
+        >,
+    ) {
+        self.server
+            .sync_room(
+                &self.client,
+                JoinedRoomBuilder::new(self.room_id).add_timeline_event(event),
+            )
+            .await;
+    }
+
+    async fn pending(&self) -> usize {
+        let (EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store)) =
+            self.client.event_cache_store().lock().await.unwrap();
+        store.deferred_search_rooms().await.unwrap().len()
+    }
+
+    /// Tell a running actor about the disable, restart, enable, and catch up.
+    async fn restart_enabled(&self, latest: &str) {
+        let mut running = self.install.start();
+        running.notify(self.room_id, latest, &[self.room_id]).await;
+        assert!(
+            self.install.record(self.room_id).needs_reread,
+            "the dropped live work is owed durably"
+        );
+        drop(running);
+        let mut restarted = self.install.start();
+        self.install.set_policy(&[]);
+        restarted.notify(self.room_id, latest, &[]).await;
+        self.install.crawl_all(&mut restarted).await;
+    }
+}
+
+/// A live batch that becomes due after the disable is dropped, and the message
+/// is found again after the room is enabled in the next session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_batch_due_after_the_disable_is_dropped_and_caught_up_after_restart() {
+    let live = LiveRoom::start(
+        room_id!("!policy-live:example.invalid"),
+        Duration::from_millis(1500),
+    )
+    .await;
+    live.receive(
+        live.factory
+            .text_msg("dueneedle")
+            .event_id(event_id!("$due:example.invalid")),
+    )
+    .await;
+    live.wait("the message is queued", async || live.pending().await == 1)
+        .await;
+    live.install.set_policy(&[live.room_id]);
+    live.wait("the due batch is dropped", async || {
+        live.pending().await == 0
+    })
+    .await;
+    assert_eq!(live.install.hits(live.room_id, "dueneedle").await, 0);
+    assert_eq!(live.install.hits(live.room_id, "originalneedle").await, 1);
+
+    live.restart_enabled("$due:example.invalid").await;
+    assert_eq!(live.install.hits(live.room_id, "dueneedle").await, 1);
+    assert_eq!(live.install.hits(live.room_id, "originalneedle").await, 1);
+}
+
+/// An edit received while the room is disabled removes the obsolete text at once
+/// and indexes the replacement only after the room is enabled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_while_disabled_removes_the_old_text_and_is_caught_up_after_restart() {
+    let live = LiveRoom::start(
+        room_id!("!policy-edit:example.invalid"),
+        Duration::from_millis(100),
+    )
+    .await;
+    live.install.set_policy(&[live.room_id]);
+    live.receive(
+        live.factory
+            .text_msg("* replacementneedle")
+            .edit(
+                event_id!("$original:example.invalid"),
+                matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_plain(
+                    "replacementneedle",
+                )
+                .into(),
+            )
+            .event_id(event_id!("$edit:example.invalid")),
+    )
+    .await;
+    live.wait("the obsolete text is removed", async || {
+        live.install.hits(live.room_id, "originalneedle").await == 0
+    })
+    .await;
+    live.wait("the queue is settled", async || live.pending().await == 0)
+        .await;
+    assert_eq!(
+        live.install.hits(live.room_id, "replacementneedle").await,
+        0,
+        "the replacement is new content and stays out while disabled"
+    );
+
+    live.restart_enabled("$edit:example.invalid").await;
+    assert_eq!(
+        live.install.hits(live.room_id, "replacementneedle").await,
+        1
+    );
+    assert_eq!(live.install.hits(live.room_id, "originalneedle").await, 0);
+}
+
+/// A key that arrives while the room is disabled makes no index work, and the
+/// decrypted message is read once the room is enabled again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_decryption_while_disabled_waits_for_the_enable() {
+    let room_id = room_id!("!policy-late:example.invalid");
+    let (_server, client, session, _index, _sdk, _cache) =
+        setup_persisted_room(room_id, 20, "latecrawl").await;
+    let install = Installation::new(session.clone());
+    let mut running = install.start();
+    running.notify(room_id, NEWEST, &[]).await;
+    install.crawl_all(&mut running).await;
+    running.notify(room_id, NEWEST, &[room_id]).await;
+    install.set_policy(&[room_id]);
+    // The index lacks the message as long as it was undecryptable.
+    client.search_index().clear().await.unwrap();
+
+    let reads = persisted_reads(&session).await.body_rows_decoded;
+    running
+        .actor
+        .handle_actor_message_for_test(SearchActorMessage::LateDecryptionResolved {
+            room_id: room_id.to_string(),
+        })
+        .await;
+    assert!(!running.actor.pump_starts_page_for_test().await);
+    assert!(running.actor.pop_crawl_checkpoint_for_test().is_none());
+    assert!(install.record(room_id).needs_reread);
+    assert_eq!(persisted_reads(&session).await.body_rows_decoded, reads);
+    assert!(!install.finds(room_id, 0).await);
+    drop(running);
+
+    let mut restarted = install.start();
+    install.set_policy(&[]);
+    restarted.notify(room_id, NEWEST, &[]).await;
+    install.crawl_all(&mut restarted).await;
+    assert!(install.finds(room_id, 0).await);
+}
+
+/// The page task of a room that is being disabled has ended when the policy is
+/// acknowledged, so it cannot write afterwards.
+#[tokio::test]
+async fn an_active_page_is_stopped_before_the_policy_is_acknowledged() {
+    struct EndedOnDrop(Arc<AtomicBool>);
+    impl Drop for EndedOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let room_id = room_id!("!policy-active:example.invalid");
+    let (_server, _client, session, _index, _sdk, _cache) =
+        setup_persisted_room(room_id, 20, "activecrawl").await;
+    let install = Installation::new(session);
+    let mut running = install.start();
+    running.notify(room_id, NEWEST, &[]).await;
+    let ended = Arc::new(AtomicBool::new(false));
+    let guard = EndedOnDrop(ended.clone());
+    running.actor.hold_active_page_for_test(async move {
+        let _guard = guard;
+        std::future::pending::<()>().await;
+    });
+    tokio::task::yield_now().await;
+    running.notify(room_id, NEWEST, &[room_id]).await;
+    assert!(ended.load(Ordering::SeqCst), "the active page was awaited");
+    assert!(running.stopped_rows() >= 1);
+    assert!(running.actor.pop_crawl_checkpoint_for_test().is_none());
+
+    running
+        .actor
+        .handle_actor_message_for_test(SearchActorMessage::StartHistoryCrawl {
+            request_id: RequestId {
+                connection_id: RuntimeConnectionId(1),
+                sequence: 1,
+            },
+            room_id: room_id.to_string(),
+            settings: SearchCrawlerSettings::default(),
+        })
+        .await;
+    assert!(running.actor.pop_crawl_checkpoint_for_test().is_none());
+}

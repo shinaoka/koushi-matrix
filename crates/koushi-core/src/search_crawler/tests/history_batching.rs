@@ -286,7 +286,7 @@ impl CrawlClock for SteppingFakeClock {
     }
 }
 
-async fn setup_persisted_room(
+pub(super) async fn setup_persisted_room(
     room_id: &matrix_sdk::ruma::RoomId,
     total_events: usize,
     payload_prefix: &str,
@@ -421,7 +421,7 @@ async fn setup_persisted_room_in(
     (server, client, session, index_dir, sdk_dir, cache_dir)
 }
 
-async fn persisted_reads(
+pub(super) async fn persisted_reads(
     session: &MatrixClientSession,
 ) -> koushi_sdk::MatrixPersistedEventReadDiagnostics {
     koushi_sdk::persisted_event_read_diagnostics(session)
@@ -429,7 +429,7 @@ async fn persisted_reads(
         .unwrap()
 }
 
-async fn count_search_hits(
+pub(super) async fn count_search_hits(
     session: &MatrixClientSession,
     room_id: &matrix_sdk::ruma::RoomId,
     query: &str,

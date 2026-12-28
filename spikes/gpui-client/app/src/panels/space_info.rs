@@ -638,11 +638,11 @@ impl SpaceInfoPanel {
     fn set_indexing_disabled(&self, disabled: bool, cx: &mut Context<Self>) {
         let space_id = self.space_id.clone();
         self.send(cx, |request_id| {
-            CoreCommand::App(AppCommand::SetRoomIndexingOverride {
+            super::room_info::indexing_command(
                 request_id,
-                room_id: space_id,
-                preference: disabled.then_some(LocalIndexingOverride::Disable),
-            })
+                space_id,
+                disabled.then_some(LocalIndexingOverride::Disable),
+            )
         });
         cx.notify();
     }

@@ -10,22 +10,22 @@
 use super::*;
 use koushi_protocol::command::RoomCommand;
 
-const USER: &str = "@synthetic:example.invalid";
-const ROOM_A: &str = "!navigation-network-a:example.invalid";
-const ROOM_B: &str = "!navigation-network-b:example.invalid";
+pub(super) const USER: &str = "@synthetic:example.invalid";
+pub(super) const ROOM_A: &str = "!navigation-network-a:example.invalid";
+pub(super) const ROOM_B: &str = "!navigation-network-b:example.invalid";
 const ROOM_C: &str = "!navigation-network-c:example.invalid";
 const DM: &str = "!navigation-network-dm:example.invalid";
-const SPACE: &str = "!navigation-network-space:example.invalid";
-const SPACE_ROOM: &str = "!navigation-network-space-room:example.invalid";
+pub(super) const SPACE: &str = "!navigation-network-space:example.invalid";
+pub(super) const SPACE_ROOM: &str = "!navigation-network-space-room:example.invalid";
 const EMPTY_SPACE: &str = "!navigation-network-empty-space:example.invalid";
 const EVENT: &str = "$navigation-network-event:example.invalid";
 /// Liveness bound for every positive wait in this file. A blocked AppActor
 /// hangs indefinitely on the held mailbox, so a generous bound loses no
 /// detection power, while the former 250 ms budget failed on loaded 2-core CI
 /// runners whenever the scheduler starved the test runtime.
-const LIVENESS_DEADLINE: Duration = Duration::from_secs(10);
+pub(super) const LIVENESS_DEADLINE: Duration = Duration::from_secs(10);
 
-fn request(sequence: u64) -> RequestId {
+pub(super) fn request(sequence: u64) -> RequestId {
     RequestId {
         connection_id: RuntimeConnectionId(1060),
         sequence,
@@ -42,7 +42,7 @@ fn dm_room(room_id: &str) -> RoomSummary {
 
 /// Ready session on Home with an ordinary room selected, a DM, and one Space
 /// whose remembered room is `SPACE_ROOM`.
-fn navigation_state() -> AppState {
+pub(super) fn navigation_state() -> AppState {
     let mut space_room = unread_diagnostic_room(SPACE_ROOM);
     space_room.parent_space_ids = vec![SPACE.to_owned()];
     let mut state = AppState {
@@ -96,17 +96,17 @@ fn navigation_state() -> AppState {
     state
 }
 
-struct BlockedMailbox {
-    command_tx: mpsc::Sender<CoreCommandEnvelope>,
-    action_tx: mpsc::Sender<Vec<AppAction>>,
-    event_rx: broadcast::Receiver<CoreEvent>,
+pub(super) struct BlockedMailbox {
+    pub(super) command_tx: mpsc::Sender<CoreCommandEnvelope>,
+    pub(super) action_tx: mpsc::Sender<Vec<AppAction>>,
+    pub(super) event_rx: broadcast::Receiver<CoreEvent>,
     snapshot_rx: watch::Receiver<VersionedAppStateSnapshot>,
     navigation_projection_rx: watch::Receiver<crate::timeline::NavigationProjectionDemand>,
-    account_rx: mpsc::Receiver<AccountMessage>,
+    pub(super) account_rx: mpsc::Receiver<AccountMessage>,
     account_actor: AccountActorHandle,
     initial: AppState,
-    actor_task: executor::JoinHandle<()>,
-    _data_dir: tempfile::TempDir,
+    pub(super) actor_task: executor::JoinHandle<()>,
+    pub(super) _data_dir: tempfile::TempDir,
     _event_navigation_prepared_tx: mpsc::UnboundedSender<EventNavigationPrepared>,
     _focused_projection_tx: mpsc::UnboundedSender<FocusedProjectionCommitted>,
 }
@@ -114,13 +114,13 @@ struct BlockedMailbox {
 impl BlockedMailbox {
     /// Start an AppActor whose one-slot AccountActor mailbox is already full
     /// and is never drained by the test until [`Self::finish`].
-    async fn start(state: AppState) -> Self {
+    pub(super) async fn start(state: AppState) -> Self {
         Self::start_with(state, |_| {}).await
     }
 
     /// Like [`Self::start`], with white-box AppActor ownership installed
     /// before the actor runs (for an event navigation still in flight).
-    async fn start_with(state: AppState, prepare: impl FnOnce(&mut AppActor)) -> Self {
+    pub(super) async fn start_with(state: AppState, prepare: impl FnOnce(&mut AppActor)) -> Self {
         let data_dir = tempfile::tempdir().expect("runtime data directory");
         let (
             actor,
@@ -162,7 +162,10 @@ impl BlockedMailbox {
         }
     }
 
-    async fn submit(&self, command: CoreCommand) -> oneshot::Receiver<CoreCommandAdmission> {
+    pub(super) async fn submit(
+        &self,
+        command: CoreCommand,
+    ) -> oneshot::Receiver<CoreCommandAdmission> {
         let (admission, admitted) = oneshot::channel();
         executor::timeout(
             LIVENESS_DEADLINE,
@@ -178,7 +181,7 @@ impl BlockedMailbox {
         admitted
     }
 
-    async fn select_room(&self, request_id: RequestId, room_id: &str) {
+    pub(super) async fn select_room(&self, request_id: RequestId, room_id: &str) {
         let _admitted = self
             .submit(CoreCommand::Room(RoomCommand::SelectRoom {
                 request_id,
@@ -191,7 +194,10 @@ impl BlockedMailbox {
     /// exactly once and only after the state generation it names was
     /// published. The returned state is the navigation/timeline the WebView
     /// had received when that terminal arrived, rebuilt from ordered deltas.
-    async fn terminals(&mut self, requests: &[RequestId]) -> Vec<(IntentOutcome, AppState)> {
+    pub(super) async fn terminals(
+        &mut self,
+        requests: &[RequestId],
+    ) -> Vec<(IntentOutcome, AppState)> {
         let mut received = self.initial.clone();
         let mut received_generation = 0;
         let mut outcomes: HashMap<RequestId, (IntentOutcome, AppState)> = HashMap::new();
@@ -241,7 +247,10 @@ impl BlockedMailbox {
             .collect()
     }
 
-    async fn wait_for_snapshot(&mut self, predicate: impl Fn(&AppState) -> bool) -> AppState {
+    pub(super) async fn wait_for_snapshot(
+        &mut self,
+        predicate: impl Fn(&AppState) -> bool,
+    ) -> AppState {
         executor::timeout(LIVENESS_DEADLINE, async {
             loop {
                 let state = self.snapshot_rx.borrow_and_update().state.clone();
@@ -256,6 +265,11 @@ impl BlockedMailbox {
         })
         .await
         .expect("navigation must publish while the AccountActor mailbox is full")
+    }
+
+    /// The state published last.
+    pub(super) fn published(&self) -> AppState {
+        self.snapshot_rx.borrow().state.clone()
     }
 
     /// The retained post-commit enrichment demand, as (room, space).
@@ -286,7 +300,7 @@ impl BlockedMailbox {
     /// Wait until every previously sent action batch has been fully reduced:
     /// the one-slot action channel only accepts a second empty batch after the
     /// loop has taken the first, which follows the complete earlier batch.
-    async fn drain_action_batches(&self) {
+    pub(super) async fn drain_action_batches(&self) {
         for _ in 0..2 {
             executor::timeout(LIVENESS_DEADLINE, self.action_tx.send(Vec::new()))
                 .await

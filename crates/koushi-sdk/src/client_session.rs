@@ -97,6 +97,11 @@ impl MatrixClientStoreConfig {
         self
     }
 
+    /// Whether the client starts with all new searchable content held (#2780).
+    pub fn holds_search_indexing(&self) -> bool {
+        self.search_indexing_hold_all
+    }
+
     /// Set the product's live search delays for ordinary and low-priority rooms.
     pub fn with_live_search_batching(
         mut self,

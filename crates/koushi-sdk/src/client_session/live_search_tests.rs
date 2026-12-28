@@ -495,6 +495,14 @@ async fn disabled_room_drops_new_live_content_but_applies_redactions() {
         1
     );
 
+    assert_eq!(
+        session
+            .search_indexing_policy_diagnostics()
+            .skipped_live_events,
+        1,
+        "the dropped message is counted, whichever writer dropped it"
+    );
+
     // Replaying an unchanged root while disabled must not delete the retained
     // document.
     let (room_cache, _drop_handles) = relay.event_cache().unwrap().room(room_id).await.unwrap();

@@ -6211,6 +6211,7 @@ async fn scheduled_sends_open_command_emits_the_projection_through_the_runtime()
 
 mod activity_renderer_states;
 mod anchored_send;
+mod indexing_policy_fence;
 mod navigation_network;
 mod reply_quote_in_place;
 mod search_navigation_owner;

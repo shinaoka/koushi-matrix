@@ -1841,6 +1841,65 @@ async fn promoted_actor_with_session() -> (
     (handle, action_rx, session)
 }
 
+/// #2780: nothing is indexed while the policy is unknown, and a settings fence
+/// does not end that: until a room list arrives, a room that inherits its
+/// exclusion from a Space is not in the disabled set.
+#[tokio::test]
+async fn an_unresolved_indexing_policy_stays_held_until_a_resolved_room_list() {
+    const ROOM: &str = "!room:example.invalid";
+    const EXCLUDED: &str = "!excluded:example.invalid";
+    let (handle, _action_rx, session) = promoted_actor_with_session().await;
+    let notify = async |room_ids: &[&str], disabled: &[&str], policy_resolved: bool| {
+        assert!(
+            handle
+                .send(AccountMessage::NotifySearchCrawlerRoomsAvailable {
+                    room_ids: room_ids.iter().map(|id| (*id).to_owned()).collect(),
+                    latest_event_ids: Default::default(),
+                    disabled_room_ids: disabled.iter().map(|id| (*id).to_owned()).collect(),
+                    policy_resolved,
+                    settings: Default::default(),
+                })
+                .await
+        );
+        let _ = inspect_session_runtime(&handle).await;
+    };
+    let fence = async |disabled: &[&str]| {
+        let (response, settled) = oneshot::channel();
+        assert!(
+            handle
+                .send(AccountMessage::SyncSearchIndexingPolicy {
+                    disabled_room_ids: disabled.iter().map(|id| (*id).to_owned()).collect(),
+                    response,
+                })
+                .await
+        );
+        settled.await.expect("the fence is answered");
+    };
+
+    notify(&[ROOM, EXCLUDED], &[], true).await;
+    assert!(session.search_indexing_allows_room(ROOM));
+
+    notify(&[ROOM, EXCLUDED], &[], false).await;
+    assert!(!session.search_indexing_allows_room(ROOM));
+    notify(&[], &[], true).await;
+    assert!(
+        !session.search_indexing_allows_room(ROOM),
+        "no room list, no Space graph"
+    );
+    fence(&[ROOM]).await;
+    assert!(
+        !session.search_indexing_allows_room(EXCLUDED),
+        "a fence does not release rooms it knows nothing about"
+    );
+
+    notify(&[ROOM, EXCLUDED], &[EXCLUDED], true).await;
+    assert!(session.search_indexing_allows_room(ROOM));
+    assert!(!session.search_indexing_allows_room(EXCLUDED));
+    fence(&[ROOM, EXCLUDED]).await;
+    assert!(!session.search_indexing_allows_room(ROOM));
+    shutdown_and_ack(&handle).await;
+}
+
 /// Every authentication lock dispatched so far. The inspect round trip is an
 /// actor barrier: every message sent before it has been handled.
 async fn drain_authentication_locks(

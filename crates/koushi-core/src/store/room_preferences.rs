@@ -135,4 +135,48 @@ mod tests {
             Err(CoreFailure::StoreUnavailable)
         ));
     }
+
+    /// Restore, re-login on a saved device and soft-logout reauthentication all
+    /// build their client from this configuration. Its live worker runs before
+    /// any policy arrives, so it must start held whenever a room may be excluded
+    /// or that cannot be known (#2780).
+    #[test]
+    fn an_existing_store_starts_held_unless_no_room_can_be_excluded() {
+        let data_dir = tempdir().expect("tempdir");
+        let cred_dir = tempdir().expect("tempdir");
+        let key_id = make_key_id();
+        let actor = file_store_actor(&data_dir, &cred_dir);
+        actor.account_store_config(&key_id).expect("account store");
+        let held = || {
+            actor
+                .existing_account_store_config(&key_id)
+                .expect("existing store")
+                .store_config
+                .holds_search_indexing()
+        };
+        assert!(!held(), "no stored choice");
+
+        let save = |local_indexing, url_previews_enabled_override| {
+            let preference = RoomPreference {
+                local_indexing,
+                url_previews_enabled_override,
+                ..RoomPreference::default()
+            };
+            let rooms = [("!room:test.example.com".to_owned(), preference)].into();
+            actor
+                .save_room_preferences(&key_id, &RoomPreferencesState { rooms })
+                .expect("save room preferences");
+        };
+        save(None, Some(false));
+        assert!(!held(), "an unrelated preference excludes nothing");
+        save(
+            Some(koushi_state::LocalIndexingOverride::Disable),
+            Some(false),
+        );
+        assert!(held());
+
+        let path = actor.account_room_preferences_file(&key_id);
+        std::fs::write(path, b"damaged").expect("damage the preferences");
+        assert!(held(), "unreadable preferences are not an empty policy");
+    }
 }
