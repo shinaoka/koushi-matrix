@@ -111,7 +111,8 @@ mod tests {
                     timestamp_ms: 1_700_000_000_123,
                     source: ConversationActivitySource::Message,
                 },
-            )]),
+            )])
+            .into(),
         };
 
         actor

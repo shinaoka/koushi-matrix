@@ -112,7 +112,7 @@ pub type RoomUrlPreviews = std::collections::BTreeMap<String, bool>;
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoomPreferencesState {
     #[serde(default)]
-    pub rooms: std::collections::BTreeMap<String, RoomPreference>,
+    pub rooms: super::shared::SharedMap<String, RoomPreference>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

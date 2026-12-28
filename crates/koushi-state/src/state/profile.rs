@@ -3,6 +3,7 @@ use std::{
     fmt,
 };
 
+use super::shared::SharedMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -85,11 +86,11 @@ pub enum AvatarThumbnailFailureKind {
 #[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProfileState {
     pub own: OwnProfile,
-    pub users: BTreeMap<String, UserProfile>,
+    pub users: SharedMap<String, UserProfile>,
     /// Local-only member observations keyed by relevant room, used for
     /// people-facing receipt/Seen labels before the account-wide cache.
     #[serde(default)]
-    pub room_users: BTreeMap<String, BTreeMap<String, UserProfile>>,
+    pub room_users: SharedMap<String, SharedMap<String, UserProfile>>,
     #[serde(default)]
     pub local_aliases: BTreeMap<String, String>,
     #[serde(default)]
@@ -111,7 +112,7 @@ impl fmt::Debug for ProfileState {
             .field("room_profile_room_count", &self.room_users.len())
             .field(
                 "room_profile_observation_count",
-                &self.room_users.values().map(BTreeMap::len).sum::<usize>(),
+                &self.room_users.values().map(SharedMap::len).sum::<usize>(),
             )
             .field("local_alias_count", &self.local_aliases.len())
             .field("local_alias_update", &self.local_alias_update)
@@ -598,7 +599,8 @@ pub fn refresh_profile_user_display_projection(
 ) {
     let local_aliases = &profiles.local_aliases;
     let own_display_name = profiles.own.display_name.as_deref();
-    for (user_id, profile) in &mut profiles.users {
+    let mut refreshed = Vec::new();
+    for (user_id, profile) in &profiles.users {
         let original_display_label = original_user_display_name_from_parts(
             own_display_name,
             user_id,
@@ -612,13 +614,29 @@ pub fn refresh_profile_user_display_projection(
             profile.display_name.as_deref(),
             own_user_id,
         );
-        profile.mention_search_terms = user_mention_search_terms(
+        let mention_search_terms = user_mention_search_terms(
             display_label.clone(),
             original_display_label.clone(),
             user_id,
         );
-        profile.original_display_label = original_display_label;
-        profile.display_label = display_label;
+        if profile.mention_search_terms != mention_search_terms
+            || profile.original_display_label != original_display_label
+            || profile.display_label != display_label
+        {
+            refreshed.push((
+                user_id.clone(),
+                display_label,
+                original_display_label,
+                mention_search_terms,
+            ));
+        }
+    }
+    for (user_id, display_label, original_display_label, mention_search_terms) in refreshed {
+        if let Some(profile) = profiles.users.get_mut(&user_id) {
+            profile.display_label = display_label;
+            profile.original_display_label = original_display_label;
+            profile.mention_search_terms = mention_search_terms;
+        }
     }
 }
 

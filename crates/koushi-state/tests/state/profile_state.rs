@@ -175,7 +175,8 @@ fn avatar_thumbnail_update_refreshes_all_matching_receipt_copies() {
                 mention_search_terms: Vec::new(),
                 avatar: Some(avatar(target_mxc)),
             },
-        )]),
+        )])
+        .into(),
     );
 
     for (room_id, event_id) in [

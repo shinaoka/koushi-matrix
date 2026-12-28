@@ -192,7 +192,8 @@ fn typing_label_for_a_member_known_only_from_the_room_member_list() {
         std::collections::BTreeMap::from([(
             "@gina:localhost".to_owned(),
             room_member_profile("@gina:localhost", Some("Gina Walsh")),
-        )]),
+        )])
+        .into(),
     );
 
     assert_eq!(

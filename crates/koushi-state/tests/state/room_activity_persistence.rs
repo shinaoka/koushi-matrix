@@ -100,7 +100,8 @@ fn persisted_activity_restores_recent_order_after_a_restart() {
                         timestamp_ms: 1_000,
                         source: ConversationActivitySource::Message,
                     },
-                )]),
+                )])
+                .into(),
             },
         },
     );
@@ -169,7 +170,8 @@ fn the_cache_keeps_the_newer_of_the_remembered_and_live_values() {
                         timestamp_ms: 100,
                         source: ConversationActivitySource::Message,
                     },
-                )]),
+                )])
+                .into(),
             },
         },
     );
@@ -194,7 +196,8 @@ fn the_cache_keeps_the_newer_of_the_remembered_and_live_values() {
                         timestamp_ms: 900,
                         source: ConversationActivitySource::ThreadReply,
                     },
-                )]),
+                )])
+                .into(),
             },
         },
     );

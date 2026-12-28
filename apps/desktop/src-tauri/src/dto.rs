@@ -722,8 +722,9 @@ pub struct FrontendDomainState {
     pub rooms: Vec<RoomSummary>,
     pub invites: Vec<InvitePreview>,
     pub invite_workflow: InviteWorkflowState,
-    pub room_notification_settings: std::collections::HashMap<String, RoomNotificationSettings>,
-    pub room_interactions: BTreeMap<String, RoomInteractionState>,
+    pub room_notification_settings:
+        koushi_state::Shared<std::collections::HashMap<String, RoomNotificationSettings>>,
+    pub room_interactions: koushi_state::SharedMap<String, RoomInteractionState>,
     pub directory: DirectoryState,
     pub room_management: RoomManagementState,
     pub mention_candidates: MentionCandidatesState,

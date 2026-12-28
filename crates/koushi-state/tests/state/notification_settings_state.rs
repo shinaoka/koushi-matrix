@@ -228,7 +228,8 @@ fn room_preferences_loaded_restores_room_notification_modes() {
                 notification_mode: Some(RoomNotificationMode::Mute),
                 ..RoomPreference::default()
             },
-        )]),
+        )])
+        .into(),
     };
 
     let effects = reduce(
@@ -326,7 +327,8 @@ fn loaded_notification_preferences_recompute_activity_projection_with_effective_
                     ..RoomPreference::default()
                 },
             ),
-        ]),
+        ])
+        .into(),
     };
     let preference_effects = reduce(&mut state, AppAction::RoomPreferencesLoaded { preferences });
     assert!(preference_effects.contains(&AppEffect::EmitUiEvent(UiEvent::RoomListChanged)));

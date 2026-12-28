@@ -273,7 +273,7 @@ impl LiveEventReceiptSummaryUpdate {
     pub fn into_summary_with_profiles(
         self,
         profiles: &ProfileState,
-        relevant_room_profiles: Option<&BTreeMap<String, UserProfile>>,
+        relevant_room_profiles: Option<&SharedMap<String, UserProfile>>,
         own_user_id: Option<&str>,
     ) -> LiveEventReceiptSummary {
         let mut summary =
@@ -308,7 +308,7 @@ impl LiveRoomSignalUpdate {
         self,
         profiles: &ProfileState,
         room_id: &str,
-        relevant_room_profiles: Option<&BTreeMap<String, UserProfile>>,
+        relevant_room_profiles: Option<&SharedMap<String, UserProfile>>,
         own_user_id: Option<&str>,
     ) -> RoomLiveSignals {
         let receipts_by_event = self
@@ -350,7 +350,7 @@ impl LiveRoomSignalUpdate {
 pub fn resolve_live_receipt_profile(
     receipt: &LiveReadReceipt,
     profiles: &ProfileState,
-    relevant_room_profiles: Option<&BTreeMap<String, UserProfile>>,
+    relevant_room_profiles: Option<&SharedMap<String, UserProfile>>,
     own_user_id: Option<&str>,
 ) -> super::profile::ProfileResolution {
     let own_profile = own_user_id
@@ -497,7 +497,7 @@ const COMPACT_RECEIPT_READER_LIMIT: usize = 3;
 fn normalize_receipts(
     receipts: Vec<LiveReadReceipt>,
     profiles: &ProfileState,
-    relevant_room_profiles: Option<&BTreeMap<String, UserProfile>>,
+    relevant_room_profiles: Option<&SharedMap<String, UserProfile>>,
     own_user_id: Option<&str>,
 ) -> LiveEventReceiptSummary {
     let mut by_user = BTreeMap::new();
@@ -560,7 +560,7 @@ fn receipt_is_newer(candidate: &LiveReadReceipt, existing: &LiveReadReceipt) -> 
 pub fn enrich_live_receipt(
     mut receipt: LiveReadReceipt,
     profiles: &ProfileState,
-    relevant_room_profiles: Option<&BTreeMap<String, UserProfile>>,
+    relevant_room_profiles: Option<&SharedMap<String, UserProfile>>,
     own_user_id: Option<&str>,
 ) -> LiveReadReceipt {
     let own_profile = own_user_id

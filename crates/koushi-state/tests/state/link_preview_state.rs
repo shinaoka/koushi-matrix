@@ -176,7 +176,8 @@ fn room_preferences_loaded_restores_room_preview_overrides() {
                 url_previews_enabled_override: Some(false),
                 ..RoomPreference::default()
             },
-        )]),
+        )])
+        .into(),
     };
 
     let effects = reduce(

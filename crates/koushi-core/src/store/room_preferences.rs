@@ -103,7 +103,8 @@ mod tests {
                     url_previews_enabled_override: Some(false),
                     ..RoomPreference::default()
                 },
-            )]),
+            )])
+            .into(),
         };
 
         actor

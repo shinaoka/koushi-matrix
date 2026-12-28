@@ -1,8 +1,33 @@
 //! Incremental AppState slice deltas.
 
 use koushi_protocol::state_update::{StateDelta, StateDeltaChangedSlices};
-use koushi_state::{ActivityRow, ActivityState, AppState, compose_sidebar_for_state};
+use koushi_state::{ActivityRow, ActivityState, AppState, SharedMap, compose_sidebar_for_state};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The per-key replacements between two shared maps, `None` when nothing moved.
+/// Snapshots that still share a base cost only their edited keys.
+fn changed_entries<V: Clone + PartialEq, D>(
+    previous: &SharedMap<String, V>,
+    next: &SharedMap<String, V>,
+    replacement: impl Fn(&str, &V) -> D,
+) -> Option<BTreeMap<String, Option<D>>> {
+    let keys = next.changed_keys(previous).unwrap_or_else(|| {
+        previous
+            .keys()
+            .chain(next.keys())
+            .filter(|key| previous.get(*key) != next.get(*key))
+            .cloned()
+            .collect()
+    });
+    let changes: BTreeMap<_, _> = keys
+        .into_iter()
+        .map(|key| {
+            let value = next.get(&key).map(|value| replacement(&key, value));
+            (key, value)
+        })
+        .collect();
+    (!changes.is_empty()).then_some(changes)
+}
 
 pub fn build_state_delta(
     generation: u64,
@@ -53,48 +78,25 @@ pub fn build_state_delta(
         if previous.profile.own != next.profile.own {
             changed.profile_own = Some(next.profile.own.clone());
         }
-        if previous.profile.users != next.profile.users {
-            let mut user_changes = BTreeMap::new();
-            for (user_id, user) in &next.profile.users {
-                if previous.profile.users.get(user_id) != Some(user) {
-                    user_changes.insert(user_id.clone(), Some(user.clone()));
-                }
-            }
-            for user_id in previous.profile.users.keys() {
-                if !next.profile.users.contains_key(user_id) {
-                    user_changes.insert(user_id.clone(), None);
-                }
-            }
-            changed.profile_users_by_id = (!user_changes.is_empty()).then_some(user_changes);
-        }
-        if previous.profile.room_users != next.profile.room_users {
-            let mut room_changes = BTreeMap::new();
-            for (room_id, users) in &next.profile.room_users {
-                let previous_users = previous.profile.room_users.get(room_id);
-                let mut user_changes = BTreeMap::new();
-                for (user_id, user) in users {
-                    if previous_users.and_then(|users| users.get(user_id)) != Some(user) {
-                        user_changes.insert(user_id.clone(), Some(user.clone()));
-                    }
-                }
-                if let Some(previous_users) = previous_users {
-                    for user_id in previous_users.keys() {
-                        if !users.contains_key(user_id) {
-                            user_changes.insert(user_id.clone(), None);
-                        }
-                    }
-                }
-                if !user_changes.is_empty() {
-                    room_changes.insert(room_id.clone(), Some(user_changes));
-                }
-            }
-            for room_id in previous.profile.room_users.keys() {
-                if !next.profile.room_users.contains_key(room_id) {
-                    room_changes.insert(room_id.clone(), None);
-                }
-            }
-            changed.profile_room_users_by_room = (!room_changes.is_empty()).then_some(room_changes);
-        }
+        changed.profile_users_by_id =
+            changed_entries(&previous.profile.users, &next.profile.users, |_, user| {
+                user.clone()
+            });
+        changed.profile_room_users_by_room = changed_entries(
+            &previous.profile.room_users,
+            &next.profile.room_users,
+            |room_id, users| {
+                let empty = SharedMap::default();
+                let previous_users = previous.profile.room_users.get(room_id).unwrap_or(&empty);
+                changed_entries(previous_users, users, |_, user| user.clone()).unwrap_or_default()
+            },
+        )
+        .map(|mut rooms| {
+            // A room that appeared without any member carries no change.
+            rooms.retain(|_, users| users.as_ref().is_none_or(|users| !users.is_empty()));
+            rooms
+        })
+        .filter(|rooms| !rooms.is_empty());
         if previous.profile.local_aliases != next.profile.local_aliases {
             let user_ids = previous
                 .profile
@@ -284,24 +286,11 @@ pub fn build_state_delta(
         }
         changed.room_notification_settings_by_id = (!changes.is_empty()).then_some(changes);
     }
-    if previous.room_interactions != next.room_interactions {
-        let room_ids = previous
-            .room_interactions
-            .keys()
-            .chain(next.room_interactions.keys())
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut changes = BTreeMap::new();
-        for room_id in room_ids {
-            if previous.room_interactions.get(&room_id) != next.room_interactions.get(&room_id) {
-                changes.insert(
-                    room_id.clone(),
-                    next.room_interactions.get(&room_id).cloned(),
-                );
-            }
-        }
-        changed.room_interactions_by_id = (!changes.is_empty()).then_some(changes);
-    }
+    changed.room_interactions_by_id = changed_entries(
+        &previous.room_interactions,
+        &next.room_interactions,
+        |_, interaction| interaction.clone(),
+    );
     changed_slice!(directory);
     changed_slice!(room_management);
     changed_slice!(mention_candidates);
@@ -325,27 +314,11 @@ pub fn build_state_delta(
     if previous.search_crawler.last_active != next.search_crawler.last_active {
         changed.search_crawler_last_active = Some(next.search_crawler.last_active.clone());
     }
-    if previous.search_crawler.rooms != next.search_crawler.rooms {
-        let room_ids = previous
-            .search_crawler
-            .rooms
-            .keys()
-            .chain(next.search_crawler.rooms.keys())
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut changes = BTreeMap::new();
-        for room_id in room_ids {
-            if previous.search_crawler.rooms.get(&room_id)
-                != next.search_crawler.rooms.get(&room_id)
-            {
-                changes.insert(
-                    room_id.clone(),
-                    next.search_crawler.rooms.get(&room_id).cloned(),
-                );
-            }
-        }
-        changed.search_crawler_rooms_by_id = (!changes.is_empty()).then_some(changes);
-    }
+    changed.search_crawler_rooms_by_id = changed_entries(
+        &previous.search_crawler.rooms,
+        &next.search_crawler.rooms,
+        |_, room| room.clone(),
+    );
     changed_slice!(files_view);
     changed_slice!(history_export);
     changed_slice!(basic_operation);

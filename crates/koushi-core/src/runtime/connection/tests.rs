@@ -859,7 +859,7 @@ async fn timeline_sender_label_and_reaction_sender_preview_follow_people_facing_
             display_name: Some("Me Upstream".to_owned()),
             avatar: None,
         },
-        room_users: BTreeMap::new(),
+        room_users: BTreeMap::new().into(),
         ignored_user_ids: BTreeSet::new(),
         ignored_user_update: koushi_state::IgnoredUserUpdateState::Idle,
         users: BTreeMap::from([
@@ -896,7 +896,8 @@ async fn timeline_sender_label_and_reaction_sender_preview_follow_people_facing_
                     avatar: None,
                 },
             ),
-        ]),
+        ])
+        .into(),
         local_aliases: BTreeMap::from([
             (
                 "@alice:example.invalid".to_owned(),

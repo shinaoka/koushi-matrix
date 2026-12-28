@@ -55,7 +55,8 @@ pub(super) fn state_with_session_scoped_workflows() -> AppState {
                     processed: 4,
                     indexed: 3,
                 },
-            )]),
+            )])
+            .into(),
             last_active: Some(SearchCrawlerLastActive {
                 room_id: "room-a".to_owned(),
                 updated_at_ms: 1_000,

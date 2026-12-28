@@ -273,7 +273,8 @@ fn me_emote_preview_for_state_resolves_sender_label_with_timeline_precedence() {
                 mention_search_terms: Vec::new(),
                 avatar: None,
             },
-        )]),
+        )])
+        .into(),
     );
     let room_name = message(super::render_composer_preview_for_state(
         ComposerDocument::from_plain_text("/me waves"),

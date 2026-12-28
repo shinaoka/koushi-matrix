@@ -57,7 +57,7 @@ mod timeline;
 
 #[cfg(feature = "test-hooks")]
 pub use shared::counters as shared_counters;
-pub use shared::{RoomCollection, SharedMap, SharedVec};
+pub use shared::{RoomCollection, Shared, SharedMap, SharedVec};
 
 // ── Re-exports: media_download ──────────────────────────────────────────────
 pub use media_download::{MediaTransferProgress, TimelineMediaDownloadState};
@@ -462,7 +462,7 @@ pub struct AppState {
     /// #1683: per room, the activity the last successful local mark-read
     /// cleared. Decides which later unread snapshots are stale.
     #[serde(skip)]
-    pub locally_read_activity: BTreeMap<String, RoomReadActivity>,
+    pub locally_read_activity: SharedMap<String, RoomReadActivity>,
     #[serde(default)]
     pub device_cleanup: DeviceCleanupState,
     #[serde(default)]
@@ -536,23 +536,23 @@ pub struct AppState {
     #[serde(default)]
     pub room_list: RoomListProjection,
     #[serde(default)]
-    pub room_notification_settings: HashMap<String, RoomNotificationSettings>,
+    pub room_notification_settings: Shared<HashMap<String, RoomNotificationSettings>>,
     /// Local writes retain authority until the matching server policy is observed.
     #[serde(skip)]
     pub room_notification_awaiting_echo: HashMap<String, (u64, RoomNotificationMode)>,
-    pub room_interactions: BTreeMap<String, RoomInteractionState>,
+    pub room_interactions: SharedMap<String, RoomInteractionState>,
     /// Each joined room's authoritative access condition, from its own
     /// `m.room.join_rules` (#1166). Empty until a room-list update has projected
     /// it; an absent room is "not yet known", never a guessed rule. Never derived
     /// from encryption, DM status, the viewer's membership or `can_join`.
     #[serde(default)]
-    pub room_access: BTreeMap<String, RoomAccessCondition>,
+    pub room_access: SharedMap<String, RoomAccessCondition>,
     /// The last authoritative/provisional observation behind `room_access`,
     /// per room (#1177). Kept apart from the displayed value so a locally
     /// accepted access/history value that has not been observed is never
     /// mistaken for an unchanged old observation.
     #[serde(skip)]
-    pub room_access_observed: BTreeMap<String, RoomAccessObservation>,
+    pub room_access_observed: SharedMap<String, RoomAccessObservation>,
     /// The raw pre-send access condition of each room's last settings read
     /// (#1177), kept apart from the presentation-preserved `settings.access` so
     /// the reducer's admission check sees the facts the read actually found and
@@ -629,7 +629,7 @@ impl Default for AppState {
             sliding_sync_capability: SlidingSyncCapabilityState::Unknown,
             thread_delivery: ThreadDeliveryDiagnostic::default(),
             thread_unread: SharedMap::default(),
-            locally_read_activity: BTreeMap::new(),
+            locally_read_activity: SharedMap::default(),
             device_cleanup: DeviceCleanupState::Idle,
             current_session_status: CurrentSessionStatusState::Idle,
             current_session_status_schedule: SessionStatusSchedule::default(),
@@ -662,11 +662,11 @@ impl Default for AppState {
             invites: Vec::new(),
             invite_workflow: InviteWorkflowState::default(),
             room_list: RoomListProjection::default(),
-            room_notification_settings: HashMap::new(),
+            room_notification_settings: Shared::default(),
             room_notification_awaiting_echo: HashMap::new(),
-            room_interactions: BTreeMap::new(),
-            room_access: BTreeMap::new(),
-            room_access_observed: BTreeMap::new(),
+            room_interactions: SharedMap::default(),
+            room_access: SharedMap::default(),
+            room_access_observed: SharedMap::default(),
             room_access_pre_send: BTreeMap::new(),
             create_access_session_watermark: 0,
             composer_drafts: ComposerDraftStore::default(),

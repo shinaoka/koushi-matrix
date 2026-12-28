@@ -233,7 +233,7 @@ pub use state::{
     staged_upload_send_consumes_composer_draft, staged_uploads_are_sendable,
     unverified_own_sessions_alert, validate_poll_start, validate_poll_vote,
 };
-pub use state::{RoomCollection, SharedMap, SharedVec};
+pub use state::{RoomCollection, Shared, SharedMap, SharedVec};
 pub use timeline_notice::{
     TimelineNoticeI18nKey, TimelineNoticeValues, timeline_notice_template,
     timeline_notice_template_by_id, timeline_notice_text,

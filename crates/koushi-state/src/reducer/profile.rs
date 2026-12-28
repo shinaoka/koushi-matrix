@@ -443,6 +443,22 @@ pub(crate) fn handle_profile_update_failed(
     ]
 }
 
+/// Finding the entries first keeps the update from copying unaffected ones.
+fn users_with_avatar(
+    users: &crate::state::SharedMap<String, crate::state::UserProfile>,
+    mxc_uri: &str,
+) -> Vec<String> {
+    users
+        .iter()
+        .filter(|(_, user)| {
+            user.avatar
+                .as_ref()
+                .is_some_and(|avatar| avatar.mxc_uri == mxc_uri)
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
 pub(crate) fn handle_avatar_thumbnail_updated(
     state: &mut AppState,
     mxc_uri: String,
@@ -463,15 +479,30 @@ pub(crate) fn handle_avatar_thumbnail_updated(
             changed_user_ids.push(user_id.to_owned());
         }
     }
-    for user in state.profile.users.values_mut() {
-        if update_avatar_thumbnail(&mut user.avatar, &mxc_uri, thumbnail.clone()) {
+    for key in users_with_avatar(&state.profile.users, &mxc_uri) {
+        if let Some(user) = state.profile.users.get_mut(&key)
+            && update_avatar_thumbnail(&mut user.avatar, &mxc_uri, thumbnail.clone())
+        {
             profile_changed = true;
             changed_user_ids.push(user.user_id.clone());
         }
     }
-    for room_users in state.profile.room_users.values_mut() {
-        for user in room_users.values_mut() {
-            if update_avatar_thumbnail(&mut user.avatar, &mxc_uri, thumbnail.clone()) {
+    let affected_rooms: Vec<(String, Vec<String>)> = state
+        .profile
+        .room_users
+        .iter()
+        .map(|(room_id, users)| (room_id, users_with_avatar(users, &mxc_uri)))
+        .filter(|(_, keys)| !keys.is_empty())
+        .map(|(room_id, keys)| (room_id.clone(), keys))
+        .collect();
+    for (room_id, keys) in affected_rooms {
+        let Some(room_users) = state.profile.room_users.get_mut(&room_id) else {
+            continue;
+        };
+        for key in keys {
+            if let Some(user) = room_users.get_mut(&key)
+                && update_avatar_thumbnail(&mut user.avatar, &mxc_uri, thumbnail.clone())
+            {
                 profile_changed = true;
                 changed_user_ids.push(user.user_id.clone());
             }

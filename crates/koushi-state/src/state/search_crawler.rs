@@ -4,9 +4,9 @@
 //! units live in their own files, re-exported from the parent module for
 //! backward compatibility with existing callers.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
+
+use super::shared::SharedMap;
 
 /// Crawler state keyed by room id.
 ///
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 /// (REPOSITORY_RULES privacy: no room IDs in Debug output).
 #[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SearchCrawlerState {
-    pub rooms: BTreeMap<String, SearchCrawlerRoomState>,
+    pub rooms: SharedMap<String, SearchCrawlerRoomState>,
     pub last_active: Option<SearchCrawlerLastActive>,
 }
 

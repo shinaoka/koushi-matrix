@@ -1,14 +1,14 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
     AppState, AvatarImage, InvitePreview, RestrictedConditions, RoomAccessCondition,
     RoomCollection, RoomJoinRule, RoomListSort, RoomNotificationMode, RoomNotificationSettings,
-    RoomSummary, RoomTags, SidebarScopeSettings, SidebarSectionKind, SidebarSectionReveal,
-    SpaceChildMembership, SpaceChildSummary, SpaceChildrenState, SpaceLocalPresentations,
-    SpaceSummary, compare_conversation_activity, room_activity_unread_count,
-    room_attention_projection, sidebar_scope_key,
+    RoomSummary, RoomTags, SharedMap, SidebarScopeSettings, SidebarSectionKind,
+    SidebarSectionReveal, SpaceChildMembership, SpaceChildSummary, SpaceChildrenState,
+    SpaceLocalPresentations, SpaceSummary, compare_conversation_activity,
+    room_activity_unread_count, room_attention_projection, sidebar_scope_key,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -331,7 +331,7 @@ pub fn compose_sidebar_with_account_facts(
         &[],
         // No projected access conditions without room-list state (#1166), and no
         // open-room or selection-reveal facts without navigation state.
-        &BTreeMap::new(),
+        &SharedMap::default(),
         SidebarSectionVisibility::default(),
     )
 }
@@ -381,7 +381,7 @@ fn compose_sidebar_with_preferences(
     space_children: &SpaceChildrenState,
     invites: &[InvitePreview],
     // #1166: the projected per-room access conditions; empty means not yet known.
-    room_access: &BTreeMap<String, RoomAccessCondition>,
+    room_access: &SharedMap<String, RoomAccessCondition>,
     visibility: SidebarSectionVisibility<'_>,
 ) -> SidebarModel {
     let rooms_by_id: HashMap<&str, &RoomSummary> = rooms
@@ -807,7 +807,7 @@ fn space_child_is_visible(child: &SpaceChildSummary, invited_room_ids: &HashSet<
 fn room_list_item(
     room: &RoomSummary,
     room_notification_settings: &HashMap<String, RoomNotificationSettings>,
-    room_access: &BTreeMap<String, RoomAccessCondition>,
+    room_access: &SharedMap<String, RoomAccessCondition>,
     access_names_by_room: &HashMap<&str, &str>,
 ) -> RoomListItem {
     let mode = room_notification_settings
