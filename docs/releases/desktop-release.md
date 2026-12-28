@@ -140,9 +140,9 @@ compatibility for already-installed macOS and Windows clients.
   policy](../security/code-signing-policy.md#incident-response), never silently
   replace published artifacts, and execute an approved key-migration plan.
 - **Local no-key builds:** Normal local builds without signing material keep the
-  macOS update adapter in `unsupported` and keep Windows builds in
-  notification-only mode (public Release notifications without download/install
-  capability).
+  macOS update adapter in `unsupported` and keep the Tauri client's Windows
+  builds in notification-only mode (public Release notifications without
+  download/install capability).
 - **Distinct from Windows Authenticode (#1332):** Tauri updater signing
   (minisign) verifies update payloads and is separate from Windows Authenticode
   code signing. `Koushi-windows-x64-unsigned.exe` remains Authenticode-unsigned
@@ -489,7 +489,9 @@ untouched). Setting `-f windows=true -f windows_feed=true` writes the
 every Windows installation that includes pre-releases moves to the native
 client by itself, so do not enable `windows_feed` before the installer takeover
 and update tests required by
-[#2660](https://github.com/shinaoka/koushi-matrix/issues/2660) are in. Once
+[#2660](https://github.com/shinaoka/koushi-matrix/issues/2660) are in. Later
+native Windows updates are installed in the client from the same signed feed;
+the installer stays unsigned and the updater signature is required. Once
 `windows-x86_64` is in the feed, raising the version requires `windows=true`
 and `windows_feed=true` so the entry is never dropped. A failed Windows build
 stops the whole publication, as a failed Linux build does. Every release still

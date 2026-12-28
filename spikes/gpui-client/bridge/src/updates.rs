@@ -321,6 +321,53 @@ mod tests {
     const TEST_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRTc2MjBGMTg0MkI0RTgxRgpSV1FmNkxSQ0dBOWk1M21sWWVjTzRJelQ1MVRHUHB2V3VjTlNDaDFDQk0wUVRhTG43M1k3R0ZPMw==";
     const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkKUlVRZjZMUkNHQTlpNTU5cjNnN1YxcU55SkRBcEdpcDhNZnFjYWRJZ1Q5Q3VoVjNFTWhIb04xbUdUa1VpZEYvejdTcmxRZ1hkeThvZmpiN2JOSkp5bERPb2NyQ284S0x6WndvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNTU2MTkzMzM1CWZpbGU6dGVzdAp5L3JVdzJ5OC9oT1VZalpVNzFlSHAvV28xS1o0MGZHeTJWSkVEbDM0WE1KTStUWDQ4U3MvMTd1M0l2SWZiVlIxRmtaWlNOQ2lzUWJ1UVkrYkh3aEVCZz09";
 
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_backend_offers_the_windows_artifact_for_install() {
+        assert_eq!(TARGET, Some("windows-x86_64"));
+        let manifest = serde_json::json!({
+            "version": "2.0.0",
+            "pub_date": "2026-01-01T00:00:00Z",
+            "platforms": {
+                "windows-x86_64": {
+                    "signature": TEST_SIGNATURE,
+                    "url": "https://github.com/shinaoka/koushi-matrix/releases/download/v2.0.0/Koushi-windows-x64-unsigned.exe",
+                }
+            }
+        });
+        let (tx, _rx) = mpsc::unbounded();
+        let backend = Native::new(
+            TEST_PUBLIC_KEY,
+            "1.0.0",
+            tx,
+            Some(vec![serde_json::to_vec(&manifest).unwrap()]),
+        )
+        .expect("windows updater should be constructed");
+        let Completion::Check(Ok(Some(candidate))) = backend.start(Work::Check(false)).await else {
+            panic!("expected a newer Windows release candidate");
+        };
+        assert_eq!(candidate.version, "2.0.0");
+        assert!(!candidate.notification_only);
+        assert_eq!(candidate.release_url, None);
+
+        let notification = PendingUpdate {
+            version: candidate.version.clone(),
+            notification_only: true,
+            release_url: None,
+            update: candidate.update.clone(),
+            bytes: Some(b"installer".to_vec()),
+        };
+        assert_eq!(install_pending(notification), Err(()));
+        let missing_bytes = PendingUpdate {
+            version: candidate.version,
+            notification_only: false,
+            release_url: None,
+            update: candidate.update,
+            bytes: None,
+        };
+        assert_eq!(install_pending(missing_bytes), Err(()));
+    }
+
     #[cfg(not(target_os = "windows"))]
     #[tokio::test]
     async fn non_replaceable_backend_emits_notification_only_and_refuses_install() {

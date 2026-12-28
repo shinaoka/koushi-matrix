@@ -3,6 +3,7 @@
 extern crate gpui_kit as gpui;
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
+#[cfg(not(target_os = "windows"))]
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, component::Root};
@@ -12,12 +13,11 @@ use koushi_gpui_bridge::{
         DesktopUpdateFailureStage as Stage, DesktopUpdateState as State, UpdateMsg, Updates,
     },
 };
+use koushi_gpui_client::{accounts::AccountTabs, shell::Shell, updates::UpdateCenter};
+#[cfg(not(target_os = "windows"))]
 use koushi_gpui_client::{
-    accounts::AccountTabs,
     i18n::{t, tf},
     settings::HELP_REPOSITORY_URL,
-    shell::Shell,
-    updates::UpdateCenter,
 };
 
 const ACTIONS: [&str; 5] = [
@@ -103,7 +103,9 @@ fn a_new_version_is_offered_once_and_each_state_has_its_action(cx: &mut TestAppC
     assert_eq!(shown(State::Failed { stage }), ["update-check"]);
 }
 
+#[cfg(not(target_os = "windows"))]
 const TEST_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRTc2MjBGMTg0MkI0RTgxRgpSV1FmNkxSQ0dBOWk1M21sWWVjTzRJelQ1MVRHUHB2V3VjTlNDaDFDQk0wUVRhTG43M1k3R0ZPMw==";
+#[cfg(not(target_os = "windows"))]
 const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkKUlVRZjZMUkNHQTlpNTU5cjNnN1YxcU55SkRBcEdpcDhNZnFjYWRJZ1Q5Q3VoVjNFTWhIb04xbUdUa1VpZEYvejdTcmxRZ1hkeThvZmpiN2JOSkp5bERPb2NyQ284S0x6WndvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNTU2MTkzMzM1CWZpbGU6dGVzdAp5L3JVdzJ5OC9oT1VZalpVNzFlSHAvV28xS1o0MGZHeTJWSkVEbDM0WE1KTStUWDQ4U3MvMTd1M0l2SWZiVlIxRmtaWlNOQ2lzUWJ1UVkrYkh3aEVCZz09";
 
 #[cfg(not(target_os = "windows"))]
