@@ -249,6 +249,9 @@ pub(crate) struct ThreadRootProjectionService {
     /// The room-side summary identity the unread value was read against, so an
     /// unchanged summary never re-reads the thread cache.
     thread_unread_signatures: HashMap<(String, String), String>,
+    /// Latest sender identity the signature was read against, for the
+    /// receipt-race predicate without walking the retained window.
+    thread_unread_senders: HashMap<(String, String), Option<String>>,
 }
 
 /// #1259: every root the room window exposes with a live thread summary, as
@@ -290,25 +293,35 @@ impl ThreadRootProjectionService {
         room_id: &str,
         items: &[koushi_protocol::event::TimelineItem],
     ) -> Vec<(String, String, Option<String>)> {
-        let mut roots = window_thread_roots(items)
-            .into_iter()
-            .map(|(root_event_id, signature)| {
-                let latest_sender = items
-                    .iter()
-                    .find(|item| {
-                        item.thread_root.is_none()
-                            && matches!(&item.id, koushi_protocol::event::TimelineItemId::Event { event_id } if *event_id == root_event_id)
-                    })
-                    .and_then(|item| item.thread_summary.as_ref())
-                    .and_then(|summary| summary.latest_sender.clone());
-                (root_event_id, signature, latest_sender)
-            })
-            .collect::<Vec<_>>();
+        // One pass over the window; no per-root membership search over the
+        // history (the former O(N * R) scan on every committed batch).
+        let mut roots = Vec::new();
+        let mut seen = HashSet::new();
+        for item in items {
+            if item.thread_root.is_some() {
+                continue;
+            }
+            let koushi_protocol::event::TimelineItemId::Event { event_id } = &item.id else {
+                continue;
+            };
+            let Some(summary) = item.thread_summary.as_ref() else {
+                continue;
+            };
+            if !seen.insert(event_id.clone()) {
+                continue;
+            }
+            roots.push((
+                event_id.clone(),
+                format!(
+                    "{}:{}",
+                    summary.latest_event_id.as_deref().unwrap_or_default(),
+                    summary.reply_count
+                ),
+                summary.latest_sender.clone(),
+            ));
+        }
         for ((record_room, root_event_id), record) in &self.attempts {
-            if record_room != room_id
-                || record.retired
-                || roots.iter().any(|(known, _, _)| known == root_event_id)
-            {
+            if record_room != room_id || record.retired || !seen.insert(root_event_id.clone()) {
                 continue;
             }
             let aggregate = effective_aggregate(record);
@@ -338,6 +351,8 @@ impl ThreadRootProjectionService {
         self.thread_unread
             .retain(|(entry_room_id, _), _| entry_room_id != room_id);
         self.thread_unread_signatures
+            .retain(|(entry_room_id, _), _| entry_room_id != room_id);
+        self.thread_unread_senders
             .retain(|(entry_room_id, _), _| entry_room_id != room_id);
     }
 
@@ -375,6 +390,135 @@ impl ThreadRootProjectionService {
             })
     }
 
+    /// Outstanding roots a scheduled recheck may still settle: those with a
+    /// nonzero stored unread/highlight, plus roots whose stored zero may be a
+    /// raced receipt (latest reply from another user). Unchanged, settled window
+    /// roots are not read again.
+    pub(crate) fn roots_outstanding_unread_refresh(
+        &self,
+        room_id: &str,
+        items: &[koushi_protocol::event::TimelineItem],
+        own_user_id: Option<&str>,
+    ) -> Vec<(String, String)> {
+        self.roots_outstanding_unread_refresh_with_sender(room_id, items, own_user_id)
+            .into_iter()
+            .map(|(root_event_id, signature, _)| (root_event_id, signature))
+            .collect()
+    }
+
+    pub(crate) fn roots_outstanding_unread_refresh_with_sender(
+        &self,
+        room_id: &str,
+        items: &[koushi_protocol::event::TimelineItem],
+        own_user_id: Option<&str>,
+    ) -> Vec<(String, String, Option<String>)> {
+        let mut roots: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+        for (root_event_id, signature, sender) in self.unread_tracked_roots(room_id, items) {
+            let attention = self.thread_unread_for(room_id, &root_event_id);
+            let unread = attention.unread > 0 || attention.highlight > 0;
+            let awaiting = attention.unread == 0
+                && attention.highlight == 0
+                && sender.as_deref().is_some_and(|sender| Some(sender) != own_user_id);
+            if unread || awaiting {
+                roots.insert(root_event_id, (signature, sender));
+            }
+        }
+        for ((tracked_room, root_event_id), attention) in &self.thread_unread {
+            if tracked_room != room_id || (attention.unread == 0 && attention.highlight == 0) {
+                continue;
+            }
+            roots.entry(root_event_id.clone()).or_insert_with(|| {
+                (
+                    self.thread_unread_signatures
+                        .get(&(tracked_room.clone(), root_event_id.clone()))
+                        .cloned()
+                        .unwrap_or_default(),
+                    self.thread_unread_senders
+                        .get(&(tracked_room.clone(), root_event_id.clone()))
+                        .cloned()
+                        .flatten(),
+                )
+            });
+        }
+        roots
+            .into_iter()
+            .map(|(root_event_id, (signature, sender))| (root_event_id, signature, sender))
+            .collect()
+    }
+
+    /// A targeted refresh candidate for `root_event_id`, from the window item
+    /// if present or the tracked record/attention otherwise.
+    pub(crate) fn unread_refresh_candidate_for_root(
+        &self,
+        room_id: &str,
+        root_event_id: &str,
+        window_item: Option<&koushi_protocol::event::TimelineItem>,
+    ) -> Option<(String, String, Option<String>)> {
+        if let Some(item) = window_item
+            && item.thread_root.is_none()
+            && matches!(
+                &item.id,
+                koushi_protocol::event::TimelineItemId::Event { event_id } if event_id == root_event_id
+            )
+            && let Some(summary) = item.thread_summary.as_ref()
+        {
+            return Some((
+                root_event_id.to_owned(),
+                format!(
+                    "{}:{}",
+                    summary.latest_event_id.as_deref().unwrap_or_default(),
+                    summary.reply_count
+                ),
+                summary.latest_sender.clone(),
+            ));
+        }
+        if let Some(record) = self.attempts.get(&(room_id.to_owned(), root_event_id.to_owned()))
+            && !record.retired
+        {
+            let aggregate = effective_aggregate(record);
+            return Some((
+                root_event_id.to_owned(),
+                format!(
+                    "{}:{}",
+                    aggregate.latest_event_id.as_deref().unwrap_or_default(),
+                    aggregate.reply_count
+                ),
+                aggregate.latest_sender,
+            ));
+        }
+        self.thread_unread_signatures
+            .get(&(room_id.to_owned(), root_event_id.to_owned()))
+            .map(|signature| {
+                (
+                    root_event_id.to_owned(),
+                    signature.clone(),
+                    self.thread_unread_senders
+                        .get(&(room_id.to_owned(), root_event_id.to_owned()))
+                        .cloned()
+                        .flatten(),
+                )
+            })
+    }
+
+    /// The stored-attention receipt-race predicate, bounded by tracked roots
+    /// rather than the retained window.
+    pub(crate) fn has_stored_root_awaiting_thread_receipt(
+        &self,
+        room_id: &str,
+        own_user_id: Option<&str>,
+    ) -> bool {
+        self.thread_unread.iter().any(|((tracked_room, root), attention)| {
+            tracked_room == room_id
+                && attention.unread == 0
+                && attention.highlight == 0
+                && self
+                    .thread_unread_senders
+                    .get(&(tracked_room.clone(), root.clone()))
+                    .and_then(Option::as_deref)
+                    .is_some_and(|sender| Some(sender) != own_user_id)
+        })
+    }
+
     /// #1634/#1636: a window root whose latest reply is from another user but whose
     /// stored unread is still 0. The SDK learns thread receipts after the room
     /// summary shows the reply, so such a root must be re-read until it settles.
@@ -405,10 +549,20 @@ impl ThreadRootProjectionService {
         room_id: &str,
         items: &[koushi_protocol::event::TimelineItem],
     ) -> Vec<(String, String)> {
-        self.unread_tracked_roots(room_id, items)
+        self.roots_needing_unread_refresh_with_sender(room_id, items)
             .into_iter()
             .map(|(root_event_id, signature, _)| (root_event_id, signature))
-            .filter(|(root_event_id, signature)| {
+            .collect()
+    }
+
+    pub(crate) fn roots_needing_unread_refresh_with_sender(
+        &self,
+        room_id: &str,
+        items: &[koushi_protocol::event::TimelineItem],
+    ) -> Vec<(String, String, Option<String>)> {
+        self.unread_tracked_roots(room_id, items)
+            .into_iter()
+            .filter(|(root_event_id, signature, _)| {
                 self.thread_unread_signatures
                     .get(&(room_id.to_owned(), root_event_id.clone()))
                     .is_none_or(|known| known != signature)
@@ -431,8 +585,26 @@ impl ThreadRootProjectionService {
         signature: String,
         attention: ThreadRootAttention,
     ) {
+        self.apply_thread_unread_with_sender(
+            room_id,
+            root_event_id,
+            signature,
+            attention,
+            None,
+        );
+    }
+
+    pub(crate) fn apply_thread_unread_with_sender(
+        &mut self,
+        room_id: &str,
+        root_event_id: &str,
+        signature: String,
+        attention: ThreadRootAttention,
+        latest_sender: Option<String>,
+    ) {
         let key = (room_id.to_owned(), root_event_id.to_owned());
         self.thread_unread_signatures.insert(key.clone(), signature);
+        self.thread_unread_senders.insert(key.clone(), latest_sender);
         self.thread_unread.insert(key, attention);
     }
 
@@ -920,8 +1092,32 @@ impl ThreadRootProjectionService {
         room_id: &str,
         activities_by_root: &HashMap<String, ThreadRootProjectionActivity>,
     ) -> HashSet<String> {
-        let active_root_event_ids = activities_by_root.keys().cloned().collect::<HashSet<_>>();
-        self.reconcile_room_visibility(room_id, &active_root_event_ids);
+        self.reconcile_room_activities_incremental(room_id, activities_by_root, None)
+    }
+
+    pub(crate) fn reconcile_room_activities_incremental(
+        &mut self,
+        room_id: &str,
+        activities_by_root: &HashMap<String, ThreadRootProjectionActivity>,
+        affected_roots: Option<&HashSet<String>>,
+    ) -> HashSet<String> {
+        if let Some(affected_roots) = affected_roots {
+            let active_root_event_ids = self
+                .active_root_event_ids
+                .entry(room_id.to_owned())
+                .or_default();
+            for root_event_id in affected_roots {
+                if activities_by_root.contains_key(root_event_id) {
+                    active_root_event_ids.insert(root_event_id.clone());
+                } else {
+                    active_root_event_ids.remove(root_event_id);
+                }
+            }
+        } else {
+            let active_root_event_ids =
+                activities_by_root.keys().cloned().collect::<HashSet<_>>();
+            self.reconcile_room_visibility(room_id, &active_root_event_ids);
+        }
         let mut changed = HashSet::new();
         for (root_event_id, activity) in activities_by_root {
             if let Some(record) = self
@@ -965,6 +1161,27 @@ impl ThreadRootProjectionService {
     ) {
         self.canonical_root_event_ids
             .insert(room_id.to_owned(), root_event_ids.clone());
+    }
+
+    /// Targeted batch update: only the affected roots can change canonical
+    /// presence, so unrelated canonical roots stay untouched.
+    pub(crate) fn update_canonical_root_event_ids_for_roots(
+        &mut self,
+        room_id: &str,
+        affected_roots: &HashSet<String>,
+        present_roots: &HashSet<String>,
+    ) {
+        let canonical = self
+            .canonical_root_event_ids
+            .entry(room_id.to_owned())
+            .or_default();
+        for root_event_id in affected_roots {
+            if present_roots.contains(root_event_id) {
+                canonical.insert(root_event_id.clone());
+            } else {
+                canonical.remove(root_event_id);
+            }
+        }
     }
 
     pub(crate) fn canonical_root_active(&self, room_id: &str, root_event_id: &str) -> bool {

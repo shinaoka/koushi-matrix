@@ -256,8 +256,12 @@ impl TimelineActor {
         if published {
             if let Some(activity_permit) = activity_permit {
                 activity_permit.send(vec![
-                    canonical_activity_window_action(&self.key, &self.navigation_items)
-                        .expect("room visibility-change Activity action"),
+                    canonical_activity_window_action(
+                        &self.key,
+                        &self.navigation_items,
+                        &mut self.preview_cache,
+                    )
+                    .expect("room visibility-change Activity action"),
                 ]);
             }
             self.publish_sender_device_window();
@@ -1210,6 +1214,12 @@ fn reset_loading_link_previews_to_pending(item: &mut TimelineItem) -> bool {
 }
 
 pub(super) fn eligible_activity_preview(item: &TimelineItem) -> Option<String> {
+    activity_preview_text(item)
+}
+
+/// The exact preview text, without the derived formula ranges. Kept separate so
+/// the preview projection cache computes the expensive mention parse once.
+pub(super) fn activity_preview_text(item: &TimelineItem) -> Option<String> {
     if let Some(source) = item
         .formatted
         .as_ref()
@@ -1236,6 +1246,26 @@ pub(super) fn eligible_activity_preview(item: &TimelineItem) -> Option<String> {
         .or(item.body.as_deref())
         .or_else(|| item.media.as_ref().map(|media| media.filename.as_str()))?;
     collapsed_preview(source, REPLY_QUOTE_PREVIEW_MAX_CHARS)
+}
+
+/// Exact eligibility without constructing a preview or parsing formatted
+/// mentions for the common case. A non-whitespace plain body survives spoiler
+/// masking and mention marking, so only an empty/whitespace source needs the
+/// content work.
+fn activity_preview_has_content(item: &TimelineItem) -> bool {
+    let source = item
+        .formatted
+        .as_ref()
+        .map(|body| body.plain_text.as_str())
+        .or(item.body.as_deref());
+    if source.is_some_and(|source| source.chars().any(|ch| !ch.is_whitespace())) {
+        return true;
+    }
+    if item.spoiler_spans.is_empty() && item.mentioned_user_ids.is_empty() {
+        let candidate = source.or_else(|| item.media.as_ref().map(|media| media.filename.as_str()));
+        return candidate.is_some_and(|source| source.chars().any(|ch| !ch.is_whitespace()));
+    }
+    activity_preview_text(item).is_some()
 }
 
 /// Thread previews spell each `m.mentions` user pill as `@Label`, like the
@@ -1289,7 +1319,7 @@ pub(super) fn is_attention_eligible_event(item: &TimelineItem) -> bool {
     matches!(item.id, TimelineItemId::Event { .. })
         && !item.is_redacted
         && !item.is_hidden
-        && eligible_activity_preview(item).is_some()
+        && activity_preview_has_content(item)
 }
 
 /// The allocation-free part of [`is_attention_eligible_event`] restricted to the

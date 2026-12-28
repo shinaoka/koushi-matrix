@@ -864,6 +864,15 @@ impl TimelineActor {
             return;
         };
         drop(thread_summary_commit_lease);
+        let committed_added = BatchDelta::new(previous_len, &core_diffs);
+        self.thread_activity_index.apply_batch(
+            evicted_items.iter().chain(replaced_items.iter()),
+            committed_added.added(),
+        );
+        self.quote_dependency_index.apply_batch(
+            evicted_items.iter().chain(replaced_items.iter()),
+            committed_added.added(),
+        );
         self.follow_evicted_rows(&core_diffs, &evicted_items, &replaced_items, previous_len);
         // #2545 stage 5: a quote kept for a consumed interim registration
         // leaves with the last resident row quoting it.
@@ -961,8 +970,12 @@ impl TimelineActor {
 
         if let Some(activity_permit) = activity_permit {
             activity_permit.send(vec![
-                canonical_activity_window_action(&self.key, &self.navigation_items)
-                    .expect("room canonical Activity action"),
+                canonical_activity_window_action(
+                    &self.key,
+                    &self.navigation_items,
+                    &mut self.preview_cache,
+                )
+                .expect("room canonical Activity action"),
             ]);
         }
         drop(activity_commit_lease);
@@ -1431,11 +1444,20 @@ impl TimelineActor {
         }
         if let Some(activity_permit) = activity_permit {
             activity_permit.send(vec![
-                canonical_activity_window_action(&self.key, &self.navigation_items)
-                    .expect("room recovery Activity action"),
+                canonical_activity_window_action(
+                    &self.key,
+                    &self.navigation_items,
+                    &mut self.preview_cache,
+                )
+                .expect("room recovery Activity action"),
             ]);
         }
         drop(activity_commit_lease);
+        self.thread_activity_index =
+            super::thread_projection::RoomThreadActivityIndex::from_items(&self.navigation_items);
+        self.quote_dependency_index =
+            super::reply_quote_hydration::QuoteDependencyIndex::from_items(&self.navigation_items);
+        self.preview_cache.clear();
         self.sweep_reply_quotes_after_projection().await;
         self.publish_sender_device_window();
         if let Some(receipt_observation) = receipt_observation

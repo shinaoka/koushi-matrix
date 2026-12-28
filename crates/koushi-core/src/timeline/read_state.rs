@@ -1369,15 +1369,20 @@ impl TimelineManagerActor {
                                 return;
                             }
                         }
-                        ReadStateKey::ThreadRead { room_id, .. }
-                            if self.read_workers.state.waiter_count(operation.key()) == 0
-                                && self
-                                    .read_timeline_key_for_operation(&operation)
-                                    .is_none_or(|key| !self.timelines.contains_key(&key)) =>
+                        ReadStateKey::ThreadRead {
+                            room_id,
+                            root_event_id,
+                        } if self.read_workers.state.waiter_count(operation.key()) == 0
+                            && self
+                                .read_timeline_key_for_operation(&operation)
+                                .is_none_or(|key| !self.timelines.contains_key(&key)) =>
                         {
                             // A room observation (or restored background write) has
                             // no thread actor to acknowledge. The server accepted it.
-                            Box::pin(self.refresh_room_after_thread_read(room_id)).await;
+                            Box::pin(
+                                self.refresh_room_after_thread_read(room_id, root_event_id),
+                            )
+                            .await;
                         }
                         ReadStateKey::ThreadRead { .. }
                         | ReadStateKey::FullyReadAndPrivateUnthreaded { .. } => {
@@ -2350,10 +2355,15 @@ impl TimelineActor {
                 }
                 // #1259: the read changed this thread's SDK receipts, so ask the room
                 // timeline to re-read the thread cache and clear the chip dot now.
-                if let TimelineKind::Thread { room_id, .. } = &self.key.kind {
+                if let TimelineKind::Thread {
+                    room_id,
+                    root_event_id,
+                } = &self.key.kind
+                {
                     let _ = self.manager_tx.try_send(
                         super::manager::TimelineMessage::RefreshThreadUnread {
                             key: TimelineKey::room(self.key.account_key.clone(), room_id.clone()),
+                            root_event_id: Some(root_event_id.clone()),
                         },
                     );
                 }

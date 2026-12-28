@@ -791,6 +791,7 @@ async fn local_read_correlation_reports_failed_then_synced_and_capacity_truthful
                         | TimelineActorControl::ResumeGapRepairDemand
                         | TimelineActorControl::EndGapRepairDemand
                         | TimelineActorControl::RefreshThreadUnread
+                        | TimelineActorControl::RefreshThreadUnreadRoot { .. }
                         | TimelineActorControl::RefreshThreadRootReactions => {}
                     }
                 }
@@ -1204,6 +1205,7 @@ async fn restored_fully_read_projects_pending_then_server_confirmed_after_apply(
                 | TimelineActorControl::ResumeGapRepairDemand
                 | TimelineActorControl::EndGapRepairDemand
                 | TimelineActorControl::RefreshThreadUnread
+                | TimelineActorControl::RefreshThreadUnreadRoot { .. }
                 | TimelineActorControl::RefreshThreadRootReactions => {}
                 TimelineActorControl::ApplyReadSuccess { .. } => {
                     panic!("unexpected actor apply kind")

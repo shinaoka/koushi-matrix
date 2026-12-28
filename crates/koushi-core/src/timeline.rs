@@ -99,6 +99,7 @@ mod navigation;
 mod outbound_send;
 mod payload_diagnostics;
 mod preview_formulas;
+mod preview_projection;
 pub use preview_formulas::preview_formulas;
 mod read_state;
 mod receipt_endpoints;

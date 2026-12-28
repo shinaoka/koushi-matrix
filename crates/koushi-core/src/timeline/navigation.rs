@@ -35,10 +35,11 @@ use super::display_projection::DisplayProjectionState;
 use super::gap_repair::LIVE_TAIL_CANCELLATION_DEADLINE;
 use super::history_cap::EvictedReadMarker;
 use super::item_projection::{
-    counts_as_message, eligible_activity_preview, has_user_visible_content,
-    is_attention_eligible_event, is_unread_navigation_item, item_index_for_event_id,
+    counts_as_message, has_user_visible_content, is_unread_navigation_item,
+    item_index_for_event_id,
     timeline_item_event_id,
 };
+use super::preview_projection::PreviewProjectionCache;
 use super::manager::TimelineManagerActor;
 use super::thread_projection::{ThreadAttentionObservation, ThreadAttentionTracker};
 // END GENERATED SIBLING IMPORTS
@@ -2116,27 +2117,43 @@ pub(super) fn activity_rows_from_timeline_items(
     key: &TimelineKey,
     items: &[TimelineItem],
 ) -> Vec<ActivityRow> {
+    let mut cache = PreviewProjectionCache::default();
+    activity_rows_from_timeline_items_with_cache(key, items, &mut cache)
+}
+
+pub(super) fn activity_rows_from_timeline_items_with_cache(
+    key: &TimelineKey,
+    items: &[TimelineItem],
+    cache: &mut PreviewProjectionCache,
+) -> Vec<ActivityRow> {
     let TimelineKind::Room { room_id } = &key.kind else {
         return Vec::new();
     };
     items
         .iter()
-        .filter_map(|item| activity_row_from_timeline_item(room_id, item))
+        .filter_map(|item| activity_row_from_timeline_item_cached(room_id, item, cache))
         .collect()
 }
 
+#[cfg(test)]
 fn activity_row_from_timeline_item(room_id: &str, item: &TimelineItem) -> Option<ActivityRow> {
-    if !is_attention_eligible_event(item) {
+    let mut cache = PreviewProjectionCache::default();
+    activity_row_from_timeline_item_cached(room_id, item, &mut cache)
+}
+
+fn activity_row_from_timeline_item_cached(
+    room_id: &str,
+    item: &TimelineItem,
+    cache: &mut PreviewProjectionCache,
+) -> Option<ActivityRow> {
+    if !matches!(item.id, TimelineItemId::Event { .. }) || item.is_redacted || item.is_hidden {
         return None;
     }
     let TimelineItemId::Event { event_id } = &item.id else {
         return None;
     };
-    let preview = eligible_activity_preview(item)?;
-    let formulas = super::preview_formulas(
-        &preview,
-        item.formatted.as_ref().map(|body| body.html.as_str()),
-    );
+    let projection = cache.activity_preview(item);
+    let preview = projection.preview?;
     let mut row = ActivityRow::event(
         room_id.to_owned(),
         event_id.clone(),
@@ -2148,7 +2165,7 @@ fn activity_row_from_timeline_item(room_id: &str, item: &TimelineItem) -> Option
         false,
         false,
     );
-    row.preview_formulas = formulas;
+    row.preview_formulas = projection.formulas;
     row.sender_avatar = item.sender_avatar.clone();
     row.thread_root_event_id = item.thread_root.clone();
     Some(row)
