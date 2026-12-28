@@ -245,7 +245,10 @@ impl super::AppActor {
             .then(|| self.state.clone());
         let activity_was_open = matches!(self.state.activity, ActivityState::Open { .. });
         let previous_session = composer_draft_session_key(&self.state);
-        let previous_drafts = self.state.composer_drafts.clone();
+        let previous_draft_revision = self.state.composer_drafts.revision();
+        let previous_drafts = (composer_draft_transition
+            == ComposerDraftTransitionPolicy::PreservePrevious)
+            .then(|| self.state.composer_drafts.clone());
         let previous_composer_targets = active_composer_targets(&self.state);
         let previous_navigation_session = navigation_session_key(&self.state);
         let previous_navigation = self.state.navigation.clone();
@@ -390,10 +393,10 @@ impl super::AppActor {
             self.pending_composer_draft_persist.take();
         }
         let current_composer_targets = active_composer_targets(&self.state);
-        if previous_drafts != self.state.composer_drafts
-            || previous_composer_targets != current_composer_targets
-        {
+        let mut drafts_changed = self.state.composer_drafts.revision() != previous_draft_revision;
+        if drafts_changed || previous_composer_targets != current_composer_targets {
             self.reconcile_composer_draft_lifecycle_with_active(current_composer_targets);
+            drafts_changed = self.state.composer_drafts.revision() != previous_draft_revision;
         }
         let mut deferred = DeferredReducerSideEffects {
             cancel_activity_resolution: activity_was_open
@@ -459,34 +462,36 @@ impl super::AppActor {
         {
             deferred.room_activity = Some((key_id, self.state.room_activity.clone()));
         }
-        if previous_drafts != self.state.composer_drafts {
-            match composer_draft_transition {
-                ComposerDraftTransitionPolicy::Discard => {}
-                ComposerDraftTransitionPolicy::PreservePrevious => {
-                    if let Some(key_id) = previous_session {
-                        deferred.composer_drafts = Some((key_id, previous_drafts));
-                    }
+        match composer_draft_transition {
+            ComposerDraftTransitionPolicy::Discard => {}
+            ComposerDraftTransitionPolicy::PreservePrevious => {
+                if let Some(previous_drafts) = previous_drafts
+                    && previous_drafts != self.state.composer_drafts
+                    && let Some(key_id) = previous_session
+                {
+                    deferred.composer_drafts = Some((key_id, previous_drafts));
                 }
-                ComposerDraftTransitionPolicy::Normal => {
-                    let current_session = composer_draft_session_key(&self.state);
-                    let session_changed = current_session != previous_session;
-                    let target_session = if session_changed {
-                        previous_session
+            }
+            ComposerDraftTransitionPolicy::Normal if drafts_changed => {
+                let current_session = composer_draft_session_key(&self.state);
+                let session_changed = current_session != previous_session;
+                let target_session = if session_changed {
+                    previous_session
+                } else {
+                    current_session
+                };
+                if let Some(key_id) = target_session {
+                    if session_changed {
+                        if let Some(previous_drafts) = previous_drafts {
+                            deferred.composer_drafts = Some((key_id, previous_drafts));
+                        }
                     } else {
-                        current_session
-                    };
-                    if let Some(key_id) = target_session {
-                        deferred.composer_drafts = Some((
-                            key_id,
-                            if session_changed {
-                                previous_drafts
-                            } else {
-                                self.state.composer_drafts.clone()
-                            },
-                        ));
+                        deferred.composer_drafts =
+                            Some((key_id, self.state.composer_drafts.clone()));
                     }
                 }
             }
+            ComposerDraftTransitionPolicy::Normal => {}
         }
         if previous_scheduled_sends != self.state.scheduled_sends {
             let current_scheduled_session = scheduled_send_session_key(&self.state);

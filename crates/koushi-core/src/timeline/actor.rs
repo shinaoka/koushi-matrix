@@ -55,11 +55,11 @@ use super::gap_repair::{
 };
 use super::item_projection::{
     ReceiptObservationTarget, apply_link_previews_to_item, apply_timeline_item_visibility,
-    cache_sdk_item_media_source, carry_resolved_send_failures, emit_receipt_observation_actions,
-    has_readable_activity, live_event_receipts_from_sdk_items,
-    live_event_window_ids_from_sdk_items, receipt_scope_for_timeline_kind, receipts_by_row,
-    remember_local_echo, sdk_item_to_timeline_item, thread_auto_requestable_event_id,
-    timeline_item_event_id, timeline_room_id, withheld_update_should_publish,
+    cache_sdk_item_media_source, carry_resolved_send_failures, compact_receipt_summaries_by_row,
+    emit_compact_receipt_summary_actions, has_readable_activity,
+    live_event_window_ids_from_sdk_items, receipt_scope_for_timeline_kind, remember_local_echo,
+    sdk_item_to_timeline_item, thread_auto_requestable_event_id, timeline_item_event_id,
+    timeline_room_id, withheld_update_should_publish,
 };
 use super::manager::TimelineMessage;
 use super::media::{
@@ -2455,7 +2455,6 @@ impl TimelineActor {
         display_projection.replace_pending(pending_items, suppressed, &initial_display_context);
         let initial_media_gallery_items =
             media_gallery_items_from_timeline_items(&key, &initial_items);
-        let initial_receipts = live_event_receipts_from_sdk_items(initial_sdk_items.iter());
         let initial_receipt_scope = receipt_scope_for_timeline_kind(&key.kind);
         let initial_window_event_ids =
             live_event_window_ids_from_sdk_items(initial_sdk_items.iter());
@@ -2682,7 +2681,14 @@ impl TimelineActor {
             // snapshot has no receipt entries, so a retired actor's summaries
             // inside that window are removed instead of merged over.
             if initial_emitted && !initial_window_event_ids.is_empty() {
-                let _ = emit_receipt_observation_actions(
+                let summaries = compact_receipt_summaries_by_row(
+                    &display_projection,
+                    &receipt_endpoints,
+                    receipt_endpoints.endpoint_event_ids_with_readers(),
+                    own_user_id.as_deref(),
+                    &ignored_user_ids,
+                );
+                let _ = emit_compact_receipt_summary_actions(
                     session.as_ref(),
                     &action_tx,
                     &timeline_actor_generations,
@@ -2690,7 +2696,7 @@ impl TimelineActor {
                     actor_generation,
                     &room_id,
                     &ignored_user_ids,
-                    receipts_by_row(&display_projection, &receipt_endpoints, initial_receipts),
+                    summaries,
                     ReceiptObservationTarget::Live {
                         scope: initial_receipt_scope,
                         scoped_event_ids: initial_window_event_ids,

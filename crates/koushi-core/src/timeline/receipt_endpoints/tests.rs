@@ -584,3 +584,231 @@ fn read_row_window_omits_ignored_readers() {
         assert_eq!(window.total_count, if partners.is_empty() { 1 } else { 2 });
     }
 }
+
+fn snapshot(users: &[(&str, u32)]) -> ReadReceiptSnapshot {
+    users
+        .iter()
+        .map(|(user, timestamp)| {
+            (
+                user.parse().expect("synthetic user id"),
+                Receipt::new(MilliSecondsSinceUnixEpoch((*timestamp).into())),
+            )
+        })
+        .collect()
+}
+
+fn endpoint_with_users(event: &str, users: &[(&str, u32)]) -> Option<ReceiptEndpoint> {
+    Some(ReceiptEndpoint {
+        event_id: event.to_owned(),
+        receipts: snapshot(users),
+    })
+}
+
+#[test]
+fn compact_summary_reads_only_the_requested_readers_for_one_endpoint() {
+    let users = (0..1_000)
+        .map(|index| {
+            (
+                format!("@reader-{index:04}:example.org"),
+                2_000 - index as u32,
+            )
+        })
+        .collect::<Vec<_>>();
+    let borrowed = users
+        .iter()
+        .map(|(user, timestamp)| (user.as_str(), *timestamp))
+        .collect::<Vec<_>>();
+    let mirror =
+        ReceiptEndpointMirror::from_entries([endpoint_with_users("$single", &borrowed)].into());
+    let _ = take_compact_receipt_work();
+    let (readers, total) =
+        mirror.compact_row_summary(&["$single".to_owned()], None, &BTreeSet::new(), 3);
+    assert_eq!(total, 1_000);
+    assert_eq!(
+        readers
+            .iter()
+            .map(|reader| reader.user_id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "@reader-0000:example.org",
+            "@reader-0001:example.org",
+            "@reader-0002:example.org"
+        ]
+    );
+    let (visits, full_windows) = take_compact_receipt_work();
+    assert_eq!(
+        visits, 3,
+        "single endpoint must not materialize all readers"
+    );
+    assert_eq!(full_windows, 0);
+}
+
+#[test]
+fn compact_summary_filters_own_and_ignored_with_stable_ties() {
+    let mirror = ReceiptEndpointMirror::from_entries(
+        [endpoint_with_users(
+            "$single",
+            &[
+                ("@own:example.org", 50),
+                ("@b:example.org", 40),
+                ("@a:example.org", 40),
+                ("@ignored:example.org", 45),
+                ("@c:example.org", 30),
+            ],
+        )]
+        .into(),
+    );
+    let own = user_id!("@own:example.org");
+    let ignored: BTreeSet<String> = ["@ignored:example.org".to_owned()].into();
+    let (readers, total) =
+        mirror.compact_row_summary(&["$single".to_owned()], Some(own), &ignored, 3);
+    assert_eq!(total, 3);
+    assert_eq!(
+        readers
+            .iter()
+            .map(|reader| reader.user_id.as_str())
+            .collect::<Vec<_>>(),
+        ["@a:example.org", "@b:example.org", "@c:example.org"]
+    );
+}
+
+#[test]
+fn compact_summary_merges_hidden_partners_exactly_and_matches_paged_reads() {
+    use koushi_protocol::view::{ReaderWindowLimit, ReceiptSourceRef, TimelineViewSource};
+    use koushi_protocol::{
+        AccountKey, RequestId, RuntimeConnectionId, TimelineGeneration, TimelineKey,
+    };
+    let mirror = ReceiptEndpointMirror::from_entries(
+        [
+            endpoint_with_users(
+                "$visible",
+                &[
+                    ("@a:example.org", 10),
+                    ("@b:example.org", 20),
+                    ("@own:example.org", 99),
+                ],
+            ),
+            endpoint_with_users(
+                "$hidden-1",
+                &[
+                    ("@a:example.org", 30),
+                    ("@c:example.org", 25),
+                    ("@ignored:example.org", 80),
+                ],
+            ),
+            endpoint_with_users(
+                "$hidden-2",
+                &[("@a:example.org", 30), ("@d:example.org", 30)],
+            ),
+        ]
+        .into(),
+    );
+    let own = user_id!("@own:example.org");
+    let ignored: BTreeSet<String> = ["@ignored:example.org".to_owned()].into();
+    let sources = [
+        "$visible".to_owned(),
+        "$hidden-1".to_owned(),
+        "$hidden-2".to_owned(),
+    ];
+    let _ = take_compact_receipt_work();
+    let (readers, total) = mirror.compact_row_summary(&sources, Some(own), &ignored, 3);
+    assert_eq!(total, 4, "own and ignored are excluded, duplicates merged");
+    assert_eq!(
+        readers
+            .iter()
+            .map(|reader| (reader.user_id.as_str(), reader.timestamp_ms))
+            .collect::<Vec<_>>(),
+        [
+            ("@a:example.org", Some(30)),
+            ("@d:example.org", Some(30)),
+            ("@c:example.org", Some(25)),
+        ],
+        "newest timestamp wins per user, then user id; hidden partner newest @a is kept"
+    );
+    let (visits, full_windows) = take_compact_receipt_work();
+    assert_eq!(
+        visits, 7,
+        "one pass over the involved endpoints, no repeated scans"
+    );
+    assert_eq!(full_windows, 0);
+
+    let current = TimelineViewSource {
+        key: TimelineKey::room(AccountKey("account".into()), "!room:example.org"),
+        projection_request_id: RequestId {
+            connection_id: RuntimeConnectionId(1),
+            sequence: 1,
+        },
+        generation: TimelineGeneration(1),
+    };
+    let source = ReceiptSourceRef {
+        timeline: current.clone(),
+        event_id: "$visible".into(),
+    };
+    let limit = ReaderWindowLimit::try_from(2).unwrap();
+    let first = mirror
+        .read_row_window(
+            &source,
+            &sources[1..],
+            &current,
+            0,
+            limit,
+            Some(own),
+            &ignored,
+        )
+        .expect("row window");
+    assert_eq!(first.total_count, 4);
+    assert_eq!(
+        first
+            .receipts
+            .iter()
+            .map(|receipt| receipt.user_id.as_str())
+            .collect::<Vec<_>>(),
+        ["@a:example.org", "@d:example.org"]
+    );
+    let second = mirror
+        .read_row_window(
+            &source,
+            &sources[1..],
+            &current,
+            2,
+            limit,
+            Some(own),
+            &ignored,
+        )
+        .expect("second page");
+    assert_eq!(
+        second
+            .receipts
+            .iter()
+            .map(|receipt| receipt.user_id.as_str())
+            .collect::<Vec<_>>(),
+        ["@c:example.org", "@b:example.org"]
+    );
+
+    let mut mirror = mirror;
+    mirror.apply_endpoint_batch([
+        VectorDiff::Set {
+            index: 0,
+            value: endpoint_with_users("$visible", &[("@a:example.org", 10)]),
+        },
+        VectorDiff::Set {
+            index: 1,
+            value: endpoint_with_users("$hidden-1", &[]),
+        },
+        VectorDiff::Set {
+            index: 2,
+            value: endpoint_with_users("$hidden-2", &[]),
+        },
+    ]);
+    let (readers, total) = mirror.compact_row_summary(&sources, Some(own), &ignored, 3);
+    assert_eq!(total, 1);
+    assert_eq!(readers[0].user_id, "@a:example.org");
+    mirror.apply_endpoint_batch([
+        VectorDiff::Remove { index: 2 },
+        VectorDiff::Remove { index: 1 },
+        VectorDiff::Remove { index: 0 },
+    ]);
+    let (readers, total) = mirror.compact_row_summary(&sources, Some(own), &ignored, 3);
+    assert_eq!(total, 0);
+    assert!(readers.is_empty());
+}

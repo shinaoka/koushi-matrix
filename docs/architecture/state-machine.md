@@ -4886,6 +4886,16 @@ thread-root/quote ledgers.
   updates by event identity from the diff stream; removals request a rebuild
   only while UTD evidence exists, and resets/recovery snapshots rebuild it. The
   no-premature-recovery-close rule across gaps is unchanged.
+- **Receipts and reducer projections.** Compact live receipt summaries read the
+  maintained per-endpoint reader indexes: one endpoint yields its exact count
+  and newest three readers without materializing the full set; a row with
+  policy-hidden partners merges the involved endpoints by user once, excluding
+  own and ignored readers, while the paged popover keeps its revision-bound
+  union. A draft-store revision token changes only on a real draft mutation and
+  drives persistence/lifecycle decisions without per-action clones or full
+  comparisons; thread badge totals change by the affected root's delta and
+  room-list replacement sums all roots once; the open scheduled-sends list
+  recomposes only for actions that can change its inputs.
 - **Failure, reset and reactivation.** A stale generation rejects the commit
   and neither mutates indexes nor publishes. Recovery/reset replaces the
   canonical window and rebuilds the indexes from the authoritative items,

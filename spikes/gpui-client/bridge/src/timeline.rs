@@ -623,5 +623,4 @@ mod tests {
         .unwrap();
         assert!(!model.applies_to(&download));
     }
-
 }

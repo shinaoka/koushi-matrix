@@ -65,7 +65,9 @@ fn core_event_can_change_profiles(event: &CoreEvent) -> bool {
     matches!(
         event,
         CoreEvent::Account(AccountEvent::ProfileUpdated { .. })
-            | CoreEvent::Timeline(koushi_gpui_bridge::protocol::TimelineEvent::DisplayLabelsUpdated { .. })
+            | CoreEvent::Timeline(
+                koushi_gpui_bridge::protocol::TimelineEvent::DisplayLabelsUpdated { .. }
+            )
     )
 }
 

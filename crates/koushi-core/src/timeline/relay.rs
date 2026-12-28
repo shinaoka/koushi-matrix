@@ -42,8 +42,8 @@ use super::gap_repair::{
 use super::item_projection::{
     ReceiptObservationTarget, apply_link_previews_to_item, apply_timeline_item_visibility,
     apply_timeline_item_visibility_to_diff, cache_sdk_item_media_source,
-    emit_live_receipt_observation_actions, emit_receipt_observation_actions,
-    live_event_receipts_from_sdk_items, receipts_by_row,
+    compact_receipt_summaries_by_row, emit_compact_receipt_summary_actions,
+    emit_receipt_observation_actions, live_event_receipts_from_sdk_items, receipts_by_row,
     sdk_item_to_timeline_item_with_send_states, sdk_vector_diffs_to_timeline_diffs,
     thread_auto_requestable_event_id, timeline_item_event_id, timeline_room_id,
 };
@@ -1104,8 +1104,15 @@ impl TimelineActor {
             return;
         }
 
-        if let Some((room_id, receipts_by_event)) = receipts_action
-            && !emit_live_receipt_observation_actions(
+        if let Some((room_id, changed_event_ids)) = receipts_action {
+            let summaries = compact_receipt_summaries_by_row(
+                &self.display_projection,
+                &self.receipt_endpoints,
+                changed_event_ids,
+                self.own_user_id.as_deref(),
+                &self.ignored_user_ids,
+            );
+            if !emit_compact_receipt_summary_actions(
                 self.session.as_ref(),
                 &self.action_tx,
                 &self.timeline_actor_generations,
@@ -1113,15 +1120,16 @@ impl TimelineActor {
                 self.actor_generation,
                 &room_id,
                 &self.ignored_user_ids,
-                receipts_by_row(
-                    &self.display_projection,
-                    &self.receipt_endpoints,
-                    receipts_by_event,
-                ),
+                summaries,
+                ReceiptObservationTarget::Live {
+                    scope: super::item_projection::receipt_scope_for_timeline_kind(&self.key.kind),
+                    scoped_event_ids: Vec::new(),
+                },
             )
             .await
-        {
-            return;
+            {
+                return;
+            }
         }
 
         // #2286: a member's rename or new avatar is published here as a profile

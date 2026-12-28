@@ -50,6 +50,33 @@ pub(crate) fn handle_close_scheduled_sends_list(state: &mut AppState) -> Vec<App
     Vec::new()
 }
 
+/// #2795: whether this action can change any input of the open scheduled-sends
+/// projection (its store, the active Space, Space membership or the room list
+/// that defines the sidebar's room set). Read-only projections default to not
+/// recomposing the sidebar on every reducer turn.
+pub(crate) fn action_affects_scheduled_sends_projection(action: &crate::AppAction) -> bool {
+    use crate::AppAction;
+    !matches!(
+        action,
+        AppAction::ThreadUnreadObserved { .. }
+            | AppAction::ThreadRootProjectionObserved { .. }
+            | AppAction::ThreadRootProjectionReady { .. }
+            | AppAction::LiveRoomReceiptSummariesUpdated { .. }
+            | AppAction::LiveRoomReceiptsWindowReconciled { .. }
+            | AppAction::LiveRoomProfilesObserved { .. }
+            | AppAction::TypingUsersUpdated { .. }
+            | AppAction::PresenceUpdated { .. }
+            | AppAction::UserProfilesUpdated { .. }
+            | AppAction::AvatarThumbnailUpdated { .. }
+            | AppAction::RoomTagsUpdated { .. }
+            | AppAction::RoomListFilterSelected { .. }
+            | AppAction::RoomListFilterApplied { .. }
+            | AppAction::MediaDownloadUpdated { .. }
+            | AppAction::ReplyQuoteThumbnailUpdated { .. }
+            | AppAction::ThreadDeliveryDiagnosticRecorded { .. }
+    )
+}
+
 /// Narrow post-reducer invariant (#1160).
 ///
 /// One place closes the projection whenever the session is no longer Ready,

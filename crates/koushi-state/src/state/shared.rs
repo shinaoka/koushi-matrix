@@ -21,11 +21,19 @@ pub mod counters {
     thread_local! {
         static DEEP_CLONES: Cell<u64> = const { Cell::new(0) };
         static DELTA_ENTRIES_VISITED: Cell<u64> = const { Cell::new(0) };
+        static DRAFT_CLONES: Cell<u64> = const { Cell::new(0) };
+        static DRAFT_ENTRIES_VISITED: Cell<u64> = const { Cell::new(0) };
+        static THREAD_BADGE_VISITS: Cell<u64> = const { Cell::new(0) };
+        static THREAD_BADGE_ROOM_VISITS: Cell<u64> = const { Cell::new(0) };
     }
 
     pub fn reset() {
         DEEP_CLONES.with(|value| value.set(0));
         DELTA_ENTRIES_VISITED.with(|value| value.set(0));
+        DRAFT_CLONES.with(|value| value.set(0));
+        DRAFT_ENTRIES_VISITED.with(|value| value.set(0));
+        THREAD_BADGE_VISITS.with(|value| value.set(0));
+        THREAD_BADGE_ROOM_VISITS.with(|value| value.set(0));
     }
 
     pub fn record_deep_clone() {
@@ -36,12 +44,44 @@ pub mod counters {
         DELTA_ENTRIES_VISITED.with(|value| value.set(value.get() + 1));
     }
 
+    pub fn record_draft_clone() {
+        DRAFT_CLONES.with(|value| value.set(value.get() + 1));
+    }
+
+    pub fn record_draft_entry_visit() {
+        DRAFT_ENTRIES_VISITED.with(|value| value.set(value.get() + 1));
+    }
+
+    pub fn record_thread_badge_visit() {
+        THREAD_BADGE_VISITS.with(|value| value.set(value.get() + 1));
+    }
+
+    pub fn record_thread_badge_room_visit() {
+        THREAD_BADGE_ROOM_VISITS.with(|value| value.set(value.get() + 1));
+    }
+
     pub fn deep_clones() -> u64 {
         DEEP_CLONES.with(Cell::get)
     }
 
     pub fn delta_entries_visited() -> u64 {
         DELTA_ENTRIES_VISITED.with(Cell::get)
+    }
+
+    pub fn draft_clones() -> u64 {
+        DRAFT_CLONES.with(Cell::get)
+    }
+
+    pub fn draft_entries_visited() -> u64 {
+        DRAFT_ENTRIES_VISITED.with(Cell::get)
+    }
+
+    pub fn thread_badge_visits() -> u64 {
+        THREAD_BADGE_VISITS.with(Cell::get)
+    }
+
+    pub fn thread_badge_room_visits() -> u64 {
+        THREAD_BADGE_ROOM_VISITS.with(Cell::get)
     }
 }
 

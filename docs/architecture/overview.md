@@ -3906,12 +3906,34 @@ derived preview or dependency cache is shared across accounts or persisted.
   projection changes. A timeline view checks `TimelineModel::applies_to` before
   touching its list, viewport report or player set; relevant metadata-only
   updates repaint without list operations, and profile fingerprinting runs only
-  for profile-changing Core events. Activity closed, MCP Recent reads and
-  visible rows still use the same projections and bounds. Known remainder for a
-  follow-up: switching accounts keeps every account runtime syncing, but
-  suppressing presentation work in a retained room actor that has no visible
-  consumer is not part of this change; the renderer drops the old views and
-  re-reads the current model on return without replaying hidden frames.
+  for profile-changing Core events. Viewport link-preview planning skips the
+  whole-window stale scan when no requested row left the screen (and settlement
+  returns immediately with no outstanding requests), while keeping per-row
+  cancellation, redaction and retry semantics. Activity closed, MCP Recent
+  reads and visible rows still use the same projections and bounds.
+- **Compact read receipts.** Live receipt summaries derive each represented
+  display row's exact unique reader count and newest three readers directly
+  from the maintained `ReceiptReaderIndex` entries. A single endpoint reads
+  only the requested newest readers; policy-hidden partners merge by user in
+  one pass (newest timestamp, later source on a tie), own/ignored users are
+  excluded, and the full reader paging window keeps its own revision/epoch.
+- **Reducer bookkeeping.** `ComposerDraftStore` carries a unique local revision
+  token (not persisted, ignored by equality) advanced only by real mutations;
+  the AppActor compares that revision instead of cloning and comparing every
+  draft on each action, and `publish_state_change` skips the full draft compare
+  when the revision already differs. Thread badge room totals update from the
+  changed root's delta, and room-list replacement rebuilds all room totals in
+  one pass over `thread_unread`. An open scheduled-sends list recomposes only
+  when an action can affect its store, active Space, Space membership or room
+  list.
+- **Remaining for a follow-up.** Switching accounts keeps every account
+  runtime syncing and delivering correct badges, but suppressing presentation
+  work in a retained room actor that has no visible consumer is not part of
+  this change; the renderer drops the old views and re-reads the current model
+  on return without replaying hidden frames. Suggested split: (1) send
+  account-selection visibility demand to room actors and add the two-account
+  acceptance test; (2) GUI/real-device verification and CPU before/after
+  benchmark.
 
 ## Memory-retention diagnostic sampling
 

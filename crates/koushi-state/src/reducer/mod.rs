@@ -93,10 +93,14 @@ pub(crate) fn clear_stale_verification_flow(state: &mut AppState) -> bool {
 }
 
 pub fn reduce(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
+    let scheduled_sends_relevant =
+        scheduled_sends::action_affects_scheduled_sends_projection(&action);
     let mut effects = reduce_action(state, action);
     timeline::sync_assistant_draft_markers(state);
     contact_security::sync_verification_busy(state, &mut effects);
-    scheduled_sends::reconcile_scheduled_sends_list(state);
+    if scheduled_sends_relevant {
+        scheduled_sends::reconcile_scheduled_sends_list(state);
+    }
     effects
 }
 
@@ -2597,7 +2601,7 @@ pub(crate) fn clear_session_views(state: &mut AppState) -> Vec<AppEffect> {
     state.invites.clear();
     state.room_list = Default::default();
     state.room_interactions.clear();
-    state.composer_drafts = Default::default();
+    state.composer_drafts.reset();
     state.scheduled_sends = Default::default();
     state.upload_staging = Default::default();
     state.media_gallery = Default::default();

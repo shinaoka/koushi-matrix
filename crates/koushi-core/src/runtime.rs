@@ -7196,7 +7196,8 @@ impl AppActor {
         }
         let internal_changed = {
             let published = self.snapshot_tx.borrow();
-            self.state != published.state
+            self.state.composer_drafts.revision() != published.state.composer_drafts.revision()
+                || self.state != published.state
         };
         if internal_changed {
             self.publish_snapshot_refresh_without_delta();
