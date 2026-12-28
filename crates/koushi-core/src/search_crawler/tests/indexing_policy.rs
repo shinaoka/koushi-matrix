@@ -744,6 +744,149 @@ async fn a_failed_progress_save_keeps_the_deferred_messages_across_a_restart() {
     );
 }
 
+/// The progress directory while it cannot be synced. The record can still be
+/// replaced or removed, but the change is not known to survive a crash.
+#[cfg(unix)]
+struct UnsyncedRecord {
+    path: std::path::PathBuf,
+    saved: Vec<u8>,
+}
+
+#[cfg(unix)]
+impl UnsyncedRecord {
+    fn new(install: &Installation) -> Self {
+        let path = install.store.account_search_progress_path(&install.key_id);
+        let saved = std::fs::read(&path).unwrap();
+        let unsynced = Self { path, saved };
+        // Without the read permission the directory cannot be opened for a sync.
+        unsynced.set_directory_mode(0o300);
+        assert!(std::fs::File::open(unsynced.path.parent().unwrap()).is_err());
+        unsynced
+    }
+
+    fn set_directory_mode(&self, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = self.path.parent().unwrap();
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// The machine stops, and the directory comes back as it was last synced.
+    fn crash(self) {
+        self.set_directory_mode(0o700);
+        std::fs::write(&self.path, self.saved).unwrap();
+    }
+}
+
+/// The record is replaced or removed, but its directory cannot be synced, and a
+/// crash brings the earlier record back. That record resumes past the queued
+/// messages, so the queue must have kept them.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unsynced_progress_directory_keeps_the_deferred_messages_across_a_crash() {
+    let recover = async |path: PolicyPath, removes: bool, room_id: &'static RoomId| {
+        let (live, mut running) =
+            passed_by_an_unfinished_crawl(room_id, Duration::from_secs(2)).await;
+        if removes {
+            // A session that could not read the record replaces it by an empty
+            // one, and an empty record is a removed file.
+            drop(running);
+            running = live.install.start();
+            running
+                .actor
+                .handle_actor_message_for_test(SearchActorMessage::AdoptCrawlProgress {
+                    progress: Err(()),
+                    index_instance: live.install.instance.clone(),
+                    writer: Some((live.install.store.clone(), live.install.key_id.clone())),
+                })
+                .await;
+        }
+        let record = UnsyncedRecord::new(&live.install);
+        let held = path.apply(&live, &mut running, &[room_id]).await;
+        assert_eq!(record.path.exists(), !removes, "the file itself changed");
+        // The retry of a removal finds no file and still has to sync.
+        let still_held = PolicyPath::RoomList { held }
+            .apply(&live, &mut running, &[room_id])
+            .await;
+        live.wait("the worker sees the policy", async || {
+            live.install.session.take_search_indexing_blocked_work() || live.pending().await == 0
+        })
+        .await;
+        drop(running);
+        record.crash();
+        let old = live.install.record(room_id);
+        assert!(!old.needs_reread && old.resume_checkpoint.is_some());
+
+        // The next session, in which the room is enabled again.
+        let mut restarted = live.install.start();
+        PolicyPath::RoomList { held: still_held }
+            .apply(&live, &mut restarted, &[])
+            .await;
+        restarted.notify(room_id, LAST_PASSED, &[]).await;
+        live.install.crawl_all(&mut restarted).await;
+        live.wait("the queue is settled", async || live.pending().await == 0)
+            .await;
+        for n in [0, 150, 250, 299] {
+            assert!(live.finds_passed(n).await, "message {n} was lost");
+        }
+        assert!(
+            held && still_held,
+            "the SDK is held until the sync succeeds"
+        );
+    };
+    tokio::join!(
+        recover(
+            PolicyPath::Fence,
+            false,
+            room_id!("!policy-unsynced-fence:example.invalid")
+        ),
+        recover(
+            PolicyPath::RoomList { held: false },
+            false,
+            room_id!("!policy-unsynced-list:example.invalid")
+        ),
+        recover(
+            PolicyPath::Fence,
+            true,
+            room_id!("!policy-unsynced-removal:example.invalid")
+        ),
+    );
+}
+
+/// The worker is about to drop the queue of an excluded room when a hold starts.
+/// Whichever comes first at the index writer lock decides: under the hold the
+/// queue is kept, and a restart that resumes past it still finds its messages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_that_overtakes_an_exclusion_keeps_the_deferred_messages() {
+    const DELAY: Duration = Duration::from_secs(2);
+    let room_id = room_id!("!policy-overtaken:example.invalid");
+    let (live, running) = passed_by_an_unfinished_crawl(room_id, DELAY).await;
+    let index = live.client.search_index();
+    let writer = index.lock().await;
+    live.install.set_policy(&[room_id]);
+    // The worker checks its queue several times in this time.
+    tokio::time::sleep(DELAY).await;
+    live.install
+        .session
+        .apply_search_indexing_policy(&BTreeSet::new(), true);
+    drop(writer);
+    live.wait("the worker sees the hold", async || {
+        live.install.session.take_search_indexing_blocked_work() || live.pending().await == 0
+    })
+    .await;
+    assert_eq!(live.pending().await, 1, "a hold keeps every queue");
+    drop(running);
+
+    let mut restarted = live.install.start();
+    live.install.set_policy(&[]);
+    restarted.notify(room_id, LAST_PASSED, &[]).await;
+    live.install.crawl_all(&mut restarted).await;
+    live.wait("the queue is settled", async || live.pending().await == 0)
+        .await;
+    for n in [0, 150, 250, 299] {
+        assert!(live.finds_passed(n).await, "message {n} was lost");
+    }
+}
+
 /// The queue is due, and the SDK worker is about to commit it, when the save
 /// fails. The hold then rejects that commit, which must not acknowledge the page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -7743,12 +7743,20 @@ stateDiagram-v2
 - The SearchActor's answer says whether the rereads are on disk. If the save
   failed, or no answer came, the SDK is held instead of getting the set: the
   excluded room still gets no new content, and no deferred root is dropped. The
-  SDK worker acknowledges deferred roots without indexing them only for a room
-  disabled by name, so a hold that starts while it drains a queue keeps them. The
-  settings command commits, and every later resolved room list retries. A crash at
-  any point therefore loses no dropped root. A crawl record that could not be read
-  at session start is replaced by an empty one, since its positions would miss what
-  this session drops.
+  settings command commits, and every later resolved room list retries. A crawl
+  record that could not be read at session start is replaced by an empty one, since
+  its positions would miss what this session drops.
+- A save counts only when the replaced or removed record and then its directory
+  have been synced; a retry syncs the directory again even when the file is already
+  gone. On macOS and Linux a crash therefore cannot bring back a record older than
+  the drop it allowed. Windows offers no directory sync, so there the order rests on
+  the NTFS journal and is not confirmed. A file system that refuses to sync a
+  directory keeps the SDK held.
+- The SDK policy is one state: the hold and the disabled rooms change together, and
+  a room is held, excluded or allowed in one read. The worker drops or acknowledges
+  deferred roots only under the index writer lock, after it classified the room
+  there, and never for a held room. A hold that starts while it drains a queue
+  therefore keeps what is not settled yet.
 - `SearchActor::apply_indexing_policy_work`
   removes disabled rooms from the crawl queue and body-free queues, aborts and
   awaits an active page for a newly disabled room, and settles the room row with

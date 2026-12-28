@@ -228,3 +228,47 @@ fn resume_checkpoint_round_trips_encrypted_and_is_optional_for_legacy_records() 
     assert!(parsed.backfill_complete);
     assert!(parsed.resume_checkpoint.is_none());
 }
+
+/// A replaced or removed record can come back after a crash until its directory
+/// is synced, so neither change counts before that, also when it is retried.
+#[cfg(unix)]
+#[test]
+fn a_save_fails_until_its_directory_is_synced() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let data_dir = tempdir().expect("tempdir");
+    let cred_dir = tempdir().expect("tempdir");
+    let key_id = make_key_id();
+    let actor = file_store_actor(&data_dir, &cred_dir);
+    let empty = SearchProgress::new(sample_identity());
+    actor
+        .save_search_progress(&key_id, &sample_progress())
+        .expect("save");
+    let path = actor.account_search_progress_path(&key_id);
+    let set_mode = |mode| {
+        let directory = path.parent().expect("progress directory");
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode))
+            .expect("set directory mode");
+    };
+
+    // The directory accepts changes but cannot be opened for a sync.
+    set_mode(0o300);
+    let mut changed = sample_progress();
+    changed.room_mut("!room:example.invalid").needs_reread = true;
+    let unavailable = Err(CoreFailure::StoreUnavailable);
+    assert_eq!(actor.save_search_progress(&key_id, &changed), unavailable);
+    assert_eq!(
+        actor.load_search_progress(&key_id).expect("load"),
+        Some(changed),
+        "only the sync failed"
+    );
+    assert_eq!(actor.save_search_progress(&key_id, &empty), unavailable);
+    assert!(!path.exists(), "only the sync failed");
+    assert_eq!(
+        actor.save_search_progress(&key_id, &empty),
+        unavailable,
+        "the file is gone, but its removal is still not durable"
+    );
+
+    set_mode(0o700);
+    assert_eq!(actor.save_search_progress(&key_id, &empty), Ok(()));
+}
