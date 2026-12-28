@@ -228,17 +228,19 @@ jobs:
           CARGO_BUILD_JOBS: "8"
           RUST_TEST_THREADS: "4"
         run: |
+          $logDir = Join-Path $env:RUNNER_TEMP 'koushi-windows-install'
+          New-Item -ItemType Directory -Path $logDir -Force | Out-Null
           function Invoke-CargoTests([string]$Log, [string[]]$Arguments) {
-            & cargo test --locked --features official -p koushi-gpui-client @Arguments |
+            & cargo test --locked -p koushi-gpui-client @Arguments |
               Tee-Object -FilePath $Log
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not (Select-String -LiteralPath $Log -Pattern '^test result: ok\. [1-9][0-9]* passed' -Quiet)) {
               throw "no tests passed for: $($Arguments -join ' ') (see $Log)"
             }
           }
-          $predecessorLog = Join-Path $env:RUNNER_TEMP 'native-windows-predecessor-tests.log'
+          $predecessorLog = Join-Path $logDir 'native-windows-predecessor-tests.log'
           Invoke-CargoTests $predecessorLog @('--lib', 'predecessor::platform::tests::', '--', '--test-threads=1')
-          $browserReturnLog = Join-Path $env:RUNNER_TEMP 'native-windows-browser-return-tests.log'
+          $browserReturnLog = Join-Path $logDir 'native-windows-browser-return-tests.log'
           Invoke-CargoTests $browserReturnLog @('--bin', 'koushi-gpui-client', 'tests::', '--', '--test-threads=1')
       - name: Windows installer, update over Tauri 0.42.6, and hand-over checks
         run: |
