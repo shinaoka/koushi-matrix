@@ -902,8 +902,19 @@ async fn a_hold_that_overtakes_an_exclusion_keeps_the_deferred_messages() {
 /// queue it promised to keep; what was dropped before it is owed on disk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_waits_for_a_drop_in_progress_whose_messages_are_owed() {
+    a_hold_during_a_removal(false, room_id!("!policy-late-hold:example.invalid")).await;
+}
+
+/// The same for the other way a queue ends: its page was due and waited for the
+/// index when the room was excluded, so the commit leaves the messages out and the
+/// worker then acknowledges the page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_waits_for_the_acknowledgement_of_a_page_excluded_before_its_commit() {
+    a_hold_during_a_removal(true, room_id!("!policy-late-hold-page:example.invalid")).await;
+}
+
+async fn a_hold_during_a_removal(page_is_due: bool, room_id: &'static RoomId) {
     const DELAY: Duration = Duration::from_secs(2);
-    let room_id = room_id!("!policy-late-hold:example.invalid");
     let (live, mut running) = passed_by_an_unfinished_crawl(room_id, DELAY).await;
     let other_process =
         matrix_sdk::SqliteEventCacheStore::open(live._dirs[2].path(), Some("synthetic-sdk-key"))
@@ -918,10 +929,16 @@ async fn a_hold_waits_for_a_drop_in_progress_whose_messages_are_owed() {
     };
     let index = live.client.search_index();
     let writer = index.lock().await;
+    if page_is_due {
+        // The worker reads the page and then waits for the writer lock.
+        tokio::time::sleep(DELAY * 2).await;
+    }
     running.notify(room_id, LAST_PASSED, &[room_id]).await;
     live.install.set_policy(&[room_id]).await;
-    // The worker lists the queue and then waits for the writer lock.
-    tokio::time::sleep(DELAY).await;
+    if !page_is_due {
+        // The worker lists the queue and then waits for the writer lock.
+        tokio::time::sleep(DELAY).await;
+    }
     live.wait("the other process has the store", async || {
         lease(60_000).await
     })
@@ -944,7 +961,7 @@ async fn a_hold_waits_for_a_drop_in_progress_whose_messages_are_owed() {
         tokio::time::timeout(Duration::from_millis(500), &mut hold)
             .await
             .is_err(),
-        "a hold starts only after the drop"
+        "a hold starts only after the queue was removed"
     );
     assert!(lease(0).await, "the other process releases the store");
     hold.await;

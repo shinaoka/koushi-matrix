@@ -911,9 +911,10 @@ pub(crate) async fn fence_indexing_policy(
 /// with the Space graph (#2780). `held` says whether the SDK is held now.
 ///
 /// The same order as [`fence_indexing_policy`], but a list that excludes no
-/// further room drops nothing and waits for nothing. The wait is bounded because
-/// the caller also serves foreground commands; an answer that comes too late
-/// counts as a failed save.
+/// further room drops nothing and does not wait for the search actor. That wait is
+/// bounded because the caller also serves foreground commands; an answer that comes
+/// too late counts as a failed save. The SDK takes the policy once a queue it is
+/// just removing is gone, and never waits for an index commit.
 ///
 /// Returns whether the SDK is held afterwards.
 pub(crate) async fn apply_room_list_indexing_policy(
