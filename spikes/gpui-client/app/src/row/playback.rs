@@ -106,6 +106,7 @@ pub(super) fn play_button(
         .small()
         .outline()
         .icon(Icon::empty().path("icons/play.svg"))
+        .accessibility_label(label.clone())
         .tooltip(label);
     let (cache, room_id) = (env.media.clone(), env.room_id());
     Some(match kind {

@@ -2388,6 +2388,12 @@ export type MessageId =
   | "timeline.mediaPdfTooLarge"
   | "timeline.mediaPlayerTooLarge"
   | "timeline.mediaPlayerUnsupportedFormat"
+  | "timeline.mediaPlayerPlay"
+  | "timeline.mediaPlayerPause"
+  | "timeline.mediaPlayerMute"
+  | "timeline.mediaPlayerUnmute"
+  | "timeline.mediaPlayerSeek"
+  | "timeline.mediaPlayerVolume"
   | "timeline.mediaPdfPreviewFailed"
   | "timeline.pdfViewerPage"
   | "timeline.pdfViewerPrevious"
@@ -5311,6 +5317,12 @@ const en: Catalog = {
   "timeline.mediaPdfTooLarge": "Too large to preview",
   "timeline.mediaPlayerTooLarge": "Too large to play here. Save the file to open it.",
   "timeline.mediaPlayerUnsupportedFormat": "This format cannot be played here. Save the file to open it.",
+  "timeline.mediaPlayerPlay": "Play",
+  "timeline.mediaPlayerPause": "Pause",
+  "timeline.mediaPlayerMute": "Mute",
+  "timeline.mediaPlayerUnmute": "Unmute",
+  "timeline.mediaPlayerSeek": "Playback position",
+  "timeline.mediaPlayerVolume": "Volume",
   "timeline.mediaPdfPreviewFailed": "This PDF cannot be previewed.",
   "timeline.pdfViewerPage": "Page {page} of {count}",
   "timeline.pdfViewerPrevious": "Previous page",
@@ -8109,6 +8121,12 @@ const ja: Catalog = {
   "timeline.mediaPdfTooLarge": "プレビューするには大きすぎます",
   "timeline.mediaPlayerTooLarge": "大きすぎるためここでは再生できません。保存して開いてください。",
   "timeline.mediaPlayerUnsupportedFormat": "この形式はここでは再生できません。保存して開いてください。",
+  "timeline.mediaPlayerPlay": "再生",
+  "timeline.mediaPlayerPause": "一時停止",
+  "timeline.mediaPlayerMute": "ミュート",
+  "timeline.mediaPlayerUnmute": "ミュート解除",
+  "timeline.mediaPlayerSeek": "再生位置",
+  "timeline.mediaPlayerVolume": "音量",
   "timeline.mediaPdfPreviewFailed": "この PDF はプレビューできません。",
   "timeline.pdfViewerPage": "{count} ページ中 {page} ページ",
   "timeline.pdfViewerPrevious": "前のページ",

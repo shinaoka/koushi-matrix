@@ -638,6 +638,11 @@ impl Render for Player {
                     } else {
                         "icons/play.svg"
                     }))
+                    .accessibility_label(t(if playing {
+                        "timeline.mediaPlayerPause"
+                    } else {
+                        "timeline.mediaPlayerPlay"
+                    }))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
             )
             .child(
@@ -654,7 +659,7 @@ impl Render for Player {
                     Slider::new(&self.position)
                         .horizontal()
                         .disabled(!ready)
-                        .accessibility_label(self.label.clone()),
+                        .accessibility_label(t("timeline.mediaPlayerSeek")),
                 ),
             )
             .child(
@@ -666,16 +671,22 @@ impl Render for Player {
                     } else {
                         "icons/volume-2.svg"
                     }))
+                    .accessibility_label(t(if muted {
+                        "timeline.mediaPlayerUnmute"
+                    } else {
+                        "timeline.mediaPlayerMute"
+                    }))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let muted = !this.muted;
                         this.set_muted(muted, cx);
                     })),
             )
             .child(
-                div()
-                    .flex_none()
-                    .w(px(72.))
-                    .child(Slider::new(&self.volume_slider).horizontal()),
+                div().flex_none().w(px(72.)).child(
+                    Slider::new(&self.volume_slider)
+                        .horizontal()
+                        .accessibility_label(t("timeline.mediaPlayerVolume")),
+                ),
             );
 
         // A file the system cannot play says so, where the controls would be.
@@ -688,6 +699,8 @@ impl Render for Player {
         let video = self.kind == Kind::Video;
         v_flex()
             .id("player")
+            .role(Role::Group)
+            .aria_label(self.label.clone())
             .track_focus(&self.focus)
             .on_mouse_down(
                 MouseButton::Left,
@@ -886,6 +899,20 @@ mod tests {
         assert_eq!(container(b"#EXTM3U\nhttps://example.invalid/a.ts"), None);
         assert_eq!(container(b"RIFF"), None);
         assert_eq!(container(b""), None);
+    }
+
+    #[test]
+    fn player_control_names_are_in_every_language() {
+        for id in [
+            "timeline.mediaPlayerPlay",
+            "timeline.mediaPlayerPause",
+            "timeline.mediaPlayerMute",
+            "timeline.mediaPlayerUnmute",
+            "timeline.mediaPlayerSeek",
+            "timeline.mediaPlayerVolume",
+        ] {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
     }
 
     #[test]
