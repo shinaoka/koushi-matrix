@@ -8,6 +8,7 @@ use gpui_kit::{
         button::{Button, ButtonVariant, ButtonVariants as _},
         h_flex,
         input::InputState,
+        scroll::ScrollableElement as _,
         switch::Switch,
         v_flex,
     },
@@ -839,18 +840,19 @@ impl Ask {
 }
 
 fn code(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement + use<> {
-    div()
-        .id(id)
-        .test_support()
-        .w_full()
-        .max_h(rems(12.))
-        .overflow_y_scroll()
-        .p_2()
-        .rounded(px(6.))
-        .bg(cx.theme().muted)
-        .text_xs()
-        .font_family(cx.theme().mono_font_family.clone())
-        .child(text)
+    div().id(id).test_support().w_full().child(
+        div()
+            .id(SharedString::from(format!("{id}-scroll")))
+            .w_full()
+            .max_h(rems(12.))
+            .overflow_y_scrollbar()
+            .p_2()
+            .rounded(px(6.))
+            .bg(cx.theme().muted)
+            .text_xs()
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(text),
+    )
 }
 
 fn device(tab: &AccountTabSummary) -> Option<SharedString> {

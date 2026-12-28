@@ -557,7 +557,7 @@ impl Render for Explore {
                     .flex_none()
                     // The results take the rest of the height once there are any.
                     .max_h(relative(if querying || has_rooms { 0.6 } else { 1. }))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(
                         v_flex()
                             .border_b_1()

@@ -14,6 +14,7 @@ use gpui_kit::{
         h_flex,
         input::{InlineToken, InputContent, InputEvent, Textarea, TextareaState},
         popover::Popover,
+        scroll::ScrollableElement as _,
         tooltip::Tooltip,
         v_flex,
     },
@@ -803,6 +804,14 @@ impl MessageField {
             Some(ComposerPreview::NotPreviewable) => note(t("composer.previewNotAvailable")),
             _ => note(t("composer.previewEmpty")),
         };
+        let scroll = div()
+            .w_full()
+            .min_w_0()
+            .max_h(px(240.))
+            .overflow_y_scrollbar()
+            .px(px(10.))
+            .py(px(12.))
+            .child(body);
         div()
             .id(numbered("composer-preview", self.index))
             .test_support()
@@ -810,10 +819,6 @@ impl MessageField {
             .w_full()
             .min_w_0()
             .min_h(px(24. * self.rows.0 as f32 + 10.))
-            .max_h(px(240.))
-            .overflow_y_scroll()
-            .px(px(10.))
-            .py(px(12.))
             .cursor_text()
             .border_2()
             .border_color(ring)
@@ -831,7 +836,7 @@ impl MessageField {
                     this.toggle_preview(window, cx);
                 }
             }))
-            .child(body)
+            .child(scroll)
             .into_any_element()
     }
 

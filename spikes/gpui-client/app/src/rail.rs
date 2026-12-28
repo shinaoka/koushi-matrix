@@ -7,6 +7,7 @@ use gpui_kit::{
         ActiveTheme as _, Icon, IconName,
         button::{Button, ButtonVariants as _},
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+        scroll::ScrollableElement as _,
         v_flex,
     },
     *,
@@ -518,7 +519,8 @@ pub fn rail(
                 .below
                 .map(|edge| marker(false, edge, scroll, &model.space_rail, cx)),
         )
-        .child(check);
+        .child(check)
+        .vertical_scrollbar(scroll);
 
     let create = {
         let store = store.clone();

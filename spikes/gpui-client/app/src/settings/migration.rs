@@ -8,6 +8,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::InputState,
+        scroll::ScrollableElement as _,
         v_flex,
     },
     prelude::FluentBuilder as _,
@@ -51,7 +52,7 @@ pub fn open(store: Entity<Store>, window: &mut Window, cx: &mut App) {
                     .id("migration-scroll")
                     .debug_selector(|| "migration".to_owned())
                     .max_h((size.height - px(150.)).clamp(px(200.), px(620.)))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     // Room for the focus rings the scroll area would clip.
                     .p(px(4.))
                     .child(section.clone()),

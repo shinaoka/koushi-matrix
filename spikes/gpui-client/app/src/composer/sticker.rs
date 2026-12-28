@@ -10,6 +10,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, WindowExt as _,
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
         v_flex,
     },
     prelude::FluentBuilder as _,
@@ -283,7 +284,7 @@ impl Render for StickerDialog {
                     .id("sticker-list")
                     .w_full()
                     .max_h(rems(22.))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .gap_2()
                     .children(sections)
                     .children(empty),

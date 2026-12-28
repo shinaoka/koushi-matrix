@@ -10,6 +10,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
         spinner::Spinner,
         v_flex,
     },
@@ -393,22 +394,31 @@ impl Render for FilesPanel {
                     .flex_1()
                     .min_h_0()
                     .child(
-                        uniform_list(
-                            "files-list",
-                            shown,
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                let state = this.store.read(cx).state().clone();
-                                let FilesViewState::Open { items, .. } = &state.files_view else {
-                                    return Vec::new();
-                                };
-                                range
-                                    .filter_map(|ix| items.get(ix))
-                                    .map(|item| this.row(item, cx))
-                                    .collect::<Vec<_>>()
-                            }),
-                        )
-                        .track_scroll(&self.scroll)
-                        .flex_1(),
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(
+                                uniform_list(
+                                    "files-list",
+                                    shown,
+                                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                        let state = this.store.read(cx).state().clone();
+                                        let FilesViewState::Open { items, .. } = &state.files_view
+                                        else {
+                                            return Vec::new();
+                                        };
+                                        range
+                                            .filter_map(|ix| items.get(ix))
+                                            .map(|item| this.row(item, cx))
+                                            .collect::<Vec<_>>()
+                                    }),
+                                )
+                                .track_scroll(&self.scroll)
+                                .size_full(),
+                            )
+                            .vertical_scrollbar(&self.scroll),
                     )
                     .when(more, |this| {
                         this.child(

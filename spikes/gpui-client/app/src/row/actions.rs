@@ -9,6 +9,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
         v_flex,
     },
     *,
@@ -292,7 +293,7 @@ impl Render for ForwardDialog {
                 v_flex()
                     .id("forward-rooms")
                     .max_h(rems(18.))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .children(rooms.into_iter().enumerate().map(|(ix, (room_id, label))| {
                         let this = cx.entity();
                         div()
@@ -543,7 +544,7 @@ impl Render for SourceDialog {
                             div()
                                 .id("source-json")
                                 .max_h(rems(16.))
-                                .overflow_scroll()
+                                .overflow_scrollbar()
                                 .p_2()
                                 .rounded_md()
                                 .bg(theme.muted)

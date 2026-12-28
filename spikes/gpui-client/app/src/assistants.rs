@@ -12,7 +12,9 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::DialogId,
-        h_flex, v_flex,
+        h_flex,
+        scroll::ScrollableElement as _,
+        v_flex,
     },
     prelude::FluentBuilder as _,
     *,
@@ -324,7 +326,7 @@ fn explain(asked: &PendingApproval, account: &str, cx: &App) -> Div {
                     div()
                         .id("assistant-preview")
                         .max_h(rems(10.))
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .p_2()
                         .rounded(px(6.))
                         .bg(cx.theme().muted)

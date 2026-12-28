@@ -340,7 +340,7 @@ impl Composer {
                     div()
                         .id(("staged-actual", index))
                         .size_full()
-                        .overflow_scroll()
+                        .overflow_scrollbar()
                         .child(
                             picture
                                 .flex_none()

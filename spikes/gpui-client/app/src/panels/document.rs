@@ -11,6 +11,7 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _,
         button::Button,
         h_flex,
+        scroll::ScrollableElement as _,
         text::{TextView, TextViewState},
         v_flex,
     },
@@ -358,7 +359,7 @@ impl Render for DocumentPanel {
                 .id("document-toc")
                 .flex_none()
                 .max_h(rems(10.))
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .px_3()
                 .py_2()
                 .border_b_1()
@@ -509,7 +510,7 @@ impl Render for DocumentDiffPanel {
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll();
+            .overflow_y_scrollbar();
         match &self.load {
             DiffLoad::Loading => {
                 body = body.child(note(t("timeline.mediaDocumentDiffLoading"), cx));

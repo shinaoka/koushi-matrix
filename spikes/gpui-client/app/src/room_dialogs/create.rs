@@ -19,6 +19,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         radio::RadioGroup,
+        scroll::ScrollableElement as _,
         v_flex,
     },
     *,
@@ -680,7 +681,7 @@ impl Render for CreateRoomDialog {
                     .w_full()
                     .min_w_0()
                     .max_h(room - rems(5.).to_pixels(window.rem_size()))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .gap_3()
                     .child(Input::new(&self.name))
                     .child(ui::muted(t("dialog.roomNameOptionalHelp"), cx))

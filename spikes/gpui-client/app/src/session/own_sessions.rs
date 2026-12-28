@@ -7,7 +7,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Sizable as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        scroll::ScrollableElement as _,
+        v_flex,
     },
     *,
 };
@@ -161,7 +163,7 @@ impl Render for OwnSessionsAlert {
                     .id("own-sessions-list")
                     .gap_1()
                     .max_h(rems(8.))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .children(sessions.iter().enumerate().map(|(index, device)| {
                         div()
                             .id(("own-session", index))

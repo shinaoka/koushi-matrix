@@ -11,6 +11,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
+        scroll::ScrollableElement as _,
         v_flex,
     },
     *,
@@ -766,7 +767,7 @@ impl Render for SpaceMembers {
                     .id("space-members-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .when_some(invite_body, |this, body| this.child(body))
                     .children(rows)
                     .when(!invite_mode && !any, |this| {
