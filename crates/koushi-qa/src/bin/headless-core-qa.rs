@@ -148,6 +148,8 @@ mod scenario_scroll_back_cached_history;
 mod scenario_search;
 #[path = "headless_core_qa/scenarios/search_catchup.rs"]
 mod scenario_search_catchup;
+#[path = "headless_core_qa/scenarios/search_indexing_policy.rs"]
+mod scenario_search_indexing_policy;
 #[path = "headless_core_qa/scenarios/thread_late_joiner.rs"]
 mod scenario_thread_late_joiner;
 #[path = "headless_core_qa/scenarios/thread_receipt_fresh_session.rs"]

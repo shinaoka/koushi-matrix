@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -689,7 +690,9 @@ impl SpaceInfoPanel {
                 },
                 cx,
             ))
-            .when_some(source, |this, text| this.child(ui::muted(text, cx)))
+            .when_some(source, |this, text| {
+                this.child(ui::muted(text.clone(), cx).test_text(text))
+            })
     }
 
     /// Suggests (or stops suggesting) a child room to the members.

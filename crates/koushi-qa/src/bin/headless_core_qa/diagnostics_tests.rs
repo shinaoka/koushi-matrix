@@ -505,6 +505,25 @@ fn send_queue_proxy_forces_connection_close_per_request() {
 }
 
 #[test]
+fn messages_requests_are_attributed_to_the_room_in_their_path() {
+    let room = |target: &str| {
+        qa_room_messages_path_room(format!("GET {target} HTTP/1.1\r\n\r\n").as_bytes())
+    };
+    let encoded =
+        room("/_matrix/client/v3/rooms/%21room%3Aexample.invalid/messages?dir=b").unwrap();
+    assert!(qa_path_names_room(&encoded, "!room:example.invalid"));
+    assert!(!qa_path_names_room(&encoded, "!room:example.invali"));
+    assert!(!qa_path_names_room(&encoded, "!other:example.invalid"));
+    let plain = room("/_matrix/client/v3/rooms/!room:example.invalid/messages").unwrap();
+    assert!(qa_path_names_room(&plain, "!room:example.invalid"));
+    assert!(!qa_path_names_room("%2", "!room:example.invalid"));
+    assert_eq!(
+        room("/_matrix/client/v3/rooms/!room:example.invalid/state"),
+        None
+    );
+}
+
+#[test]
 fn live_tail_proxy_enforces_tokenless_refresh_and_exact_continuation_requests() {
     let metadata = qa_room_messages_request_metadata(
         b"GET /_matrix/client/v3/rooms/%21room%3Aexample.invalid/messages?dir=b&limit=128 HTTP/1.1\r\nHost: example.invalid\r\n\r\n",

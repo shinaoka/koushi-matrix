@@ -146,7 +146,11 @@ mod tests {
         let cred_dir = tempdir().expect("tempdir");
         let key_id = make_key_id();
         let actor = file_store_actor(&data_dir, &cred_dir);
-        actor.account_store_config(&key_id).expect("account store");
+        let created = actor.account_store_config(&key_id).expect("account store");
+        // The crypto database is what makes the account an existing one.
+        let store_root = created.store_config.path();
+        std::fs::create_dir_all(store_root).expect("store root");
+        std::fs::write(store_root.join("matrix-sdk-crypto.sqlite3"), []).expect("crypto store");
         let held = || {
             actor
                 .existing_account_store_config(&key_id)

@@ -51,6 +51,7 @@ export const NIGHTLY_SCENARIOS = Object.freeze([
   "cached_read_before_first_sync",
   "hidden_state_acl",
   "search_crawler_catchup",
+  "search_indexing_policy",
   "thread_room_read",
   "thread_late_joiner",
   "thread_receipt_fresh_session",

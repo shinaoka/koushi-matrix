@@ -33,10 +33,10 @@ use super::{
 
 /// The crawler holds automatic work for a fixed startup delay (60 s) before
 /// its first page, so every wait that spans a runtime start budgets for it.
-const CRAWL_AFTER_START_TIMEOUT: Duration = Duration::from_secs(150);
+pub(super) const CRAWL_AFTER_START_TIMEOUT: Duration = Duration::from_secs(150);
 /// A message that reaches an already-completed room must become searchable
 /// well inside this window once the startup delay has passed.
-const LIVE_CATCHUP_TIMEOUT: Duration = Duration::from_secs(45);
+pub(super) const LIVE_CATCHUP_TIMEOUT: Duration = Duration::from_secs(45);
 
 const SEED_BODIES: [&str; 3] = [
     "catchupseed alpha synthetic",
@@ -236,7 +236,7 @@ async fn run_live_catchup_flow(
     Ok((room_id, sender_key))
 }
 
-async fn select_room(conn: &mut CoreConnection, room_id: &str) -> Result<(), String> {
+pub(super) async fn select_room(conn: &mut CoreConnection, room_id: &str) -> Result<(), String> {
     let request_id = conn.next_request_id();
     conn.command(CoreCommand::Room(RoomCommand::SelectRoom {
         request_id,
@@ -325,7 +325,7 @@ async fn run_restart_catchup_flow(
     wait_for_crawler_completed(conn, room_id, CRAWL_AFTER_START_TIMEOUT).await
 }
 
-async fn wait_for_crawler_completed(
+pub(super) async fn wait_for_crawler_completed(
     conn: &mut CoreConnection,
     room_id: &str,
     timeout: Duration,
@@ -349,7 +349,7 @@ async fn wait_for_crawler_completed(
 }
 
 /// Poll an All-rooms search until every expected event id is returned.
-async fn wait_until_searchable(
+pub(super) async fn wait_until_searchable(
     conn: &mut CoreConnection,
     query: &str,
     expected_event_ids: &[String],
@@ -384,7 +384,7 @@ async fn wait_until_searchable(
 /// Count how many expected events the query returned. The actor answers a
 /// query with a local result and may follow with an SDK-supplemented one for
 /// the same request id; keep the best of the answers seen in a short window.
-async fn latest_result_count(
+pub(super) async fn latest_result_count(
     conn: &mut CoreConnection,
     request_id: koushi_protocol::ids::RequestId,
     expected_event_ids: &[String],
@@ -427,7 +427,7 @@ async fn latest_result_count(
     }
 }
 
-async fn send_text_and_wait_event(
+pub(super) async fn send_text_and_wait_event(
     conn: &mut CoreConnection,
     key: &TimelineKey,
     transaction_id: &str,

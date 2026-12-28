@@ -3,6 +3,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon,
         button::{Button, ButtonVariants as _},
@@ -989,7 +990,8 @@ impl Render for RoomInfoPanel {
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child(indexing_source_text),
+                        .child(indexing_source_text.clone())
+                        .test_text(indexing_source_text),
                 )
                 .child(
                     RadioGroup::new("room-indexing")
@@ -1009,7 +1011,8 @@ impl Render for RoomInfoPanel {
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child(t("indexing.roomHelp")),
+                        .child(t("indexing.roomHelp"))
+                        .test_text(t("indexing.roomHelp")),
                 ),
         );
 

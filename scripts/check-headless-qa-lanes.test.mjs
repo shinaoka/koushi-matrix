@@ -160,7 +160,8 @@ const SDK_SKIPPED_AT_D811E7E0E = [
   "saved_messages",
   "image_packs",
   "polls",
-  "gif_picker"
+  "gif_picker",
+  "search_indexing_policy"
 ];
 const CORE_REQUIRED_AT_D811E7E0E = [
   "timeline_stress",
@@ -183,7 +184,8 @@ const CORE_REQUIRED_AT_D811E7E0E = [
   "saved_messages",
   "image_packs",
   "polls",
-  "gif_picker"
+  "gif_picker",
+  "search_indexing_policy"
 ];
 
 const sorted = (names) => [...names].sort();

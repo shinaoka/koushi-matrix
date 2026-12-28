@@ -142,8 +142,7 @@ impl<'a> Case<'a> {
             _events: events,
         };
         case.push(initial);
-        // The panel's own first request (load the details) is answered.
-        case.wait_refused(1);
+        case.wait_own_requests();
         case
     }
 
@@ -159,6 +158,22 @@ impl<'a> Case<'a> {
             .unbounded_send(BridgeMsg::State(Arc::new(state)))
             .unwrap();
         self.settle();
+    }
+
+    /// Waits until the requests the panel makes by itself are answered.
+    fn wait_own_requests(&mut self) {
+        let (mut count, mut quiet) = (0, 0);
+        for _ in 0..500 {
+            self.settle();
+            let now = self.refused.borrow().len();
+            quiet = if now == count { quiet + 1 } else { 0 };
+            count = now;
+            if count > 0 && quiet >= 15 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the panel's own requests were not answered");
     }
 
     fn wait_refused(&mut self, count: usize) {
