@@ -5,7 +5,9 @@
 //! control, before reader A joins them. A's sync therefore holds only their
 //! newest messages, so indexing their history needs `/messages` requests. A is
 //! behind the QA proxy, which counts those requests per room. A excludes one
-//! room inside the crawler's startup delay, before any crawl can start.
+//! room inside the crawler's startup delay, before any crawl can start. B's own
+//! crawler is paused: both runtimes share this process and its diagnostics, so
+//! B crawling the room it did not exclude would be counted as A's.
 //!
 //! Every claim about the excluded room is made after the same step has been
 //! observed to work in the control room, so an idle crawler cannot pass.
@@ -34,9 +36,11 @@ use super::participants::{
     qa_data_dir, start_qa_runtime,
 };
 use super::registry::{EVENT_TIMEOUT, QaConfig};
+use super::scenario_anchored_history::pause_search_crawler_for_qa;
 use super::scenario_search_catchup::{
     CRAWL_AFTER_START_TIMEOUT, LIVE_CATCHUP_TIMEOUT, latest_result_count, select_room,
-    send_text_and_wait_event, wait_for_crawler_completed, wait_until_searchable,
+    send_text_and_wait_event, wait_for_crawler_completed, wait_for_listed_room,
+    wait_until_searchable,
 };
 use super::{
     AccountCommand, AccountKey, CoreCommand, CoreConnection, Duration, PaginationDirection,
@@ -127,7 +131,15 @@ struct ExcludedRoom<'a> {
     since_ms: u64,
 }
 
-impl ExcludedRoom<'_> {
+impl<'a> ExcludedRoom<'a> {
+    fn watch(room: &'a Room, proxy: &'a QaTcpProxy, since_ms: u64) -> Self {
+        Self {
+            room,
+            proxy,
+            since_ms,
+        }
+    }
+
     fn requests(&self) -> Result<usize, String> {
         self.proxy.room_messages_forwarded_for(&self.room.room_id)
     }
@@ -215,6 +227,7 @@ async fn run_with_sender(
     sender: &mut CoreConnection,
     sender_account: &AccountKey,
 ) -> Result<(), String> {
+    pause_search_crawler_for_qa(sender, LABEL).await?;
     let mut excluded = Room::create(
         sender,
         sender_account,
@@ -302,7 +315,6 @@ async fn first_session(
     user_id: &str,
     (excluded, control): (&mut Room, &mut Room),
 ) -> Result<(), String> {
-    let since_ms = super::scenario_search::epoch_millis_now();
     // A selected room's timeline is open and reads history for itself.
     let decoy = create_room_for_qa(reader, "Synthetic Policy Decoy", false, LABEL).await?;
     select_room(reader, &decoy).await?;
@@ -314,6 +326,9 @@ async fn first_session(
             set_excluded(reader, &room.room_id, true).await?;
         }
     }
+    // Joining the room may have queued its first crawl, which the exclusion
+    // removed again inside the startup delay. No crawl may be queued from here.
+    let since_ms = super::scenario_search::epoch_millis_now();
 
     // The control room proves that crawling, fetching and searching work here.
     wait_for_crawler_completed(reader, &control.room_id, CRAWL_AFTER_START_TIMEOUT).await?;
@@ -331,15 +346,10 @@ async fn first_session(
              room's silence proves nothing"
         ));
     }
-    let watch = |room| ExcludedRoom {
-        room,
-        proxy,
-        since_ms,
-    };
-    if watch(excluded).requests()? != 0 {
+    if ExcludedRoom::watch(excluded, proxy, since_ms).requests()? != 0 {
         return Err(format!("{LABEL}: the excluded room's history was fetched"));
     }
-    watch(excluded)
+    ExcludedRoom::watch(excluded, proxy, since_ms)
         .require_untouched(reader, "excluded history")
         .await?;
     println!("indexing_policy_crawl=ok");
@@ -354,7 +364,7 @@ async fn first_session(
         "indexing policy control live",
     )
     .await?;
-    watch(excluded)
+    ExcludedRoom::watch(excluded, proxy, since_ms)
         .require_untouched(reader, "excluded live message")
         .await?;
     println!("indexing_policy_live=ok");
@@ -382,7 +392,7 @@ async fn first_session(
         "indexing policy excluded timeline",
     )
     .await?;
-    if watch(excluded).requests()? == 0 {
+    if ExcludedRoom::watch(excluded, proxy, since_ms).requests()? == 0 {
         return Err(format!(
             "{LABEL}: opening the excluded room reached no server history, so the \
              per-room request count is not trustworthy"
@@ -398,7 +408,7 @@ async fn first_session(
         "indexing policy control after reading",
     )
     .await?;
-    watch(excluded)
+    ExcludedRoom::watch(excluded, proxy, since_ms)
         .require_untouched(reader, "excluded room after reading it")
         .await?;
     let policy = runtime
@@ -457,13 +467,9 @@ async fn second_session(
         "indexing policy control after restart",
     )
     .await?;
-    ExcludedRoom {
-        room: excluded,
-        proxy,
-        since_ms,
-    }
-    .require_untouched(reader, "excluded room after restart")
-    .await?;
+    ExcludedRoom::watch(excluded, proxy, since_ms)
+        .require_untouched(reader, "excluded room after restart")
+        .await?;
     println!("indexing_policy_restart=ok");
 
     set_excluded(reader, &excluded.room_id, false).await?;
@@ -486,6 +492,7 @@ async fn set_excluded(
     room_id: &str,
     excluded: bool,
 ) -> Result<(), String> {
+    wait_for_listed_room(conn, room_id).await?;
     let request_id = conn.next_request_id();
     conn.command(CoreCommand::App(AppCommand::SetRoomIndexingOverride {
         request_id,

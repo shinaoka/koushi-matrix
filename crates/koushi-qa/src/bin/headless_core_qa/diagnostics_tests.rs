@@ -1,9 +1,10 @@
 use super::{
     QaMessagesProxyDecision, QaMessagesProxyExpectation, QaMessagesProxyState,
     QaRoomMessagesRequestMetadata, ScheduledSendFireFailureArm, anchored_seed_stall_line,
-    invite_observer_diagnostic_summary, qa_room_messages_request_metadata,
-    rewrite_http_request_connection_close, scheduled_send_fire_failure_line,
-    send_lifecycle_diagnostic_summary, trust_admission_diagnostic_summary,
+    invite_observer_diagnostic_summary, qa_path_names_room, qa_room_messages_path_room,
+    qa_room_messages_request_metadata, rewrite_http_request_connection_close,
+    scheduled_send_fire_failure_line, send_lifecycle_diagnostic_summary,
+    trust_admission_diagnostic_summary,
 };
 
 #[test]

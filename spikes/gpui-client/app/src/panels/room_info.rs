@@ -1337,15 +1337,17 @@ mod tests {
             Some(LocalIndexingOverride::Allow),
             Some(LocalIndexingOverride::Disable),
         ] {
-            let command = indexing_command(id(4), "!room:example.invalid".into(), preference);
-            assert_eq!(
-                command,
-                CoreCommand::App(AppCommand::SetRoomIndexingOverride {
-                    request_id: id(4),
-                    room_id: "!room:example.invalid".into(),
-                    preference,
-                })
-            );
+            let CoreCommand::App(AppCommand::SetRoomIndexingOverride {
+                request_id,
+                room_id,
+                preference: sent,
+            }) = indexing_command(id(4), "!room:example.invalid".into(), preference)
+            else {
+                panic!("another command");
+            };
+            assert_eq!(request_id, id(4));
+            assert_eq!(room_id, "!room:example.invalid");
+            assert_eq!(sent, preference);
         }
     }
 

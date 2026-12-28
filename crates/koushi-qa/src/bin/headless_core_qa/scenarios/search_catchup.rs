@@ -24,7 +24,7 @@ use super::fixtures::{accept_invite_for_qa, create_room_for_qa, invite_user_for_
 use super::participants::{
     QaParticipantLoginGate, login_synced_participant_for_qa, qa_data_dir, start_qa_runtime,
 };
-use super::registry::{EVENT_TIMEOUT, QaConfig};
+use super::registry::{EVENT_TIMEOUT, QaConfig, ROOM_LIST_EVENT_TIMEOUT};
 use super::{
     AccountCommand, AccountKey, CoreCommand, CoreConnection, CoreEvent, Duration, RoomCommand,
     SearchCommand, SearchCrawlerRoomState, SearchEvent, SearchScope, SyncCommand, TimelineCommand,
@@ -236,7 +236,29 @@ async fn run_live_catchup_flow(
     Ok((room_id, sender_key))
 }
 
+/// Wait until sync has listed the room. A command for a room that is not listed
+/// yet changes nothing and reports nothing.
+pub(super) async fn wait_for_listed_room(
+    conn: &mut CoreConnection,
+    room_id: &str,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + ROOM_LIST_EVENT_TIMEOUT;
+    while !conn
+        .snapshot()
+        .rooms
+        .iter()
+        .any(|room| room.room_id == room_id)
+    {
+        if tokio::time::Instant::now() >= deadline {
+            return Err("search catch-up: timed out waiting for a listed room".to_owned());
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(500), conn.recv_event()).await;
+    }
+    Ok(())
+}
+
 pub(super) async fn select_room(conn: &mut CoreConnection, room_id: &str) -> Result<(), String> {
+    wait_for_listed_room(conn, room_id).await?;
     let request_id = conn.next_request_id();
     conn.command(CoreCommand::Room(RoomCommand::SelectRoom {
         request_id,
