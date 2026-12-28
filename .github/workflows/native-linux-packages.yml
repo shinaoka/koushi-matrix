@@ -25,6 +25,10 @@ on:
 permissions:
   contents: read
 
+env:
+  RELEASED_TAURI_TAG: v0.42.6
+  RELEASED_TAURI_DEB_SHA256: 09053687088e294e1f420d1d5cb0ba56d1a17093a1387a78efc3fc1df8c0cde8
+
 jobs:
   packages:
     # Keep the baseline of the shipped Tauri packages.
@@ -67,9 +71,9 @@ jobs:
       - name: Check replacement and rollback of the shipped packages
         run: |
           curl -fsSL --retry 3 -o stable.deb \
-            https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.6/Koushi-linux-x64.deb
+            "https://github.com/shinaoka/koushi-matrix/releases/download/${RELEASED_TAURI_TAG}/Koushi-linux-x64.deb"
           curl -fsSL --retry 3 -o stable.rpm \
-            https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.6/Koushi-linux-x64.rpm
+            "https://github.com/shinaoka/koushi-matrix/releases/download/${RELEASED_TAURI_TAG}/Koushi-linux-x64.rpm"
           fakeroot spikes/gpui-client/scripts/check-linux-replacement.sh \
             stable.deb release-assets/Koushi-linux-x64.deb \
             stable.rpm release-assets/Koushi-linux-x64.rpm
@@ -98,6 +102,12 @@ jobs:
         with:
           name: native-linux-x64-rehearsal
           path: release-assets
+      - name: Download the released Tauri client (0.42.6) for the way-back check
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o stable.deb \
+            "https://github.com/shinaoka/koushi-matrix/releases/download/${RELEASED_TAURI_TAG}/Koushi-linux-x64.deb"
+          printf '%s  %s\n' "$RELEASED_TAURI_DEB_SHA256" stable.deb |
+            sha256sum --check --strict
       - name: Check deb ABI, dependency resolution, launch and removal on clean Jammy
         run: |
           # Install only the harness; let APT resolve the deb's application dependencies.
@@ -108,7 +118,8 @@ jobs:
                 fonts-dejavu-core xauth xdotool xvfb mesa-vulkan-drivers
               useradd --create-home smoke
               printf "smoke ALL=(ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/smoke
-              runuser -u smoke -- spikes/gpui-client/scripts/test-linux-packages.sh --deb-only release-assets
+              runuser -u smoke -- spikes/gpui-client/scripts/test-linux-packages.sh \
+                --deb-only release-assets /rehearsal/stable.deb
             '
       - name: Check AppImage ABI and launch on clean Jammy
         run: |
