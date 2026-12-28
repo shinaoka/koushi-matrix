@@ -1,6 +1,6 @@
 **This is a beta of the new Koushi**, for macOS 12 or later on Apple silicon
-and, when included in this release, Linux x64 and Windows x64. Its window is
-drawn natively instead of in a web view.
+and, when included in this release, Linux x64 (Ubuntu 22.04 baseline) and
+Windows x64. Its window is drawn natively instead of in a web view.
 
 - It takes the place of the Koushi you have. Your accounts, messages and
   settings stay as they are, and you do not sign in again.
@@ -8,8 +8,10 @@ drawn natively instead of in a web view.
 - On macOS, installed copies that include pre-releases are updated to it by
   themselves. On Windows, a Tauri client that includes pre-releases moves to the
   native client through `latest-beta.json`; later native updates are offered as
-  notifications only. Linux packages and all non-macOS updates are installed by
-  hand.
+  notifications only. On Linux, the AppImage, deb, RPM and pacman packages are
+  installed and updated by hand; the client can show a notice with a link to the
+  release page, but installs nothing itself. All non-macOS updates are installed
+  by hand.
 - To go back, install the
   [latest stable release](https://github.com/shinaoka/koushi-matrix/releases/latest)
   over it, and turn off "include pre-releases" there. On Linux, install the
@@ -43,11 +45,10 @@ Tell us what you miss, compared with the stable release, in the
 
 ## What's Changed
 
-- When Koushi cannot install an update by itself, the update screen now says so and offers a button that opens the release page, instead of an install button that could not work ([#2702](https://github.com/shinaoka/koushi-matrix/pull/2702)).
-- New messages become searchable in batches, about 15 minutes after they arrive in ordinary chats and 24 hours after in low-priority ones, so search indexing does less work while you chat ([#2740](https://github.com/shinaoka/koushi-matrix/pull/2740)).
-- A message that is deleted while its saved copy cannot be read no longer stops new messages from arriving in that chat; the deletion is remembered and applied once the message can be read ([#2741](https://github.com/shinaoka/koushi-matrix/pull/2741)).
-- Scrolling back while an earlier page is still loading no longer ignores your scroll or leaves the loading state stuck; the request waits its turn and cancels cleanly ([#2734](https://github.com/shinaoka/koushi-matrix/pull/2734)).
-- If search indexing of a chat is interrupted, it now picks up where it stopped instead of starting that chat over ([#2726](https://github.com/shinaoka/koushi-matrix/pull/2726)).
-- Signing in through an older single sign-on server that leaves the device name blank now uses the standard device name for your system instead of the fixed name "Koushi" ([#2737](https://github.com/shinaoka/koushi-matrix/pull/2737)).
+- Koushi uses less CPU when idle ([#2773](https://github.com/shinaoka/koushi-matrix/pull/2773), [#2772](https://github.com/shinaoka/koushi-matrix/pull/2772), [#2775](https://github.com/shinaoka/koushi-matrix/pull/2775)).
+- Linux desktop notifications now work in the native client: click a notification to open its conversation, sounds play without going through the session bus, cleared notifications are withdrawn, and compatible launchers show unread counts as taskbar badges ([#2762](https://github.com/shinaoka/koushi-matrix/pull/2762)).
+- An RPM package is now available for Linux x64, with Ubuntu 22.04 as the baseline; rollback steps are documented ([#2765](https://github.com/shinaoka/koushi-matrix/pull/2765)).
+- Timeline notice lines are now translated and shown as full sentences in every supported language ([#2758](https://github.com/shinaoka/koushi-matrix/pull/2758)).
+- Search and filter boxes in the native client now fold CJK character width so matching behaves as expected for Japanese, Chinese and Korean text ([#2756](https://github.com/shinaoka/koushi-matrix/pull/2756)).
 
-**Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.4...v0.43.0-beta.5
+**Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.5...v0.43.0-beta.6

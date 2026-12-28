@@ -116,6 +116,8 @@ each platform, `--args-stdin`, the full exit table, and retries.
   [RPM](https://github.com/shinaoka/koushi-matrix/releases/latest/download/Koushi-linux-x64.rpm)
 - [All releases and checksums](https://github.com/shinaoka/koushi-matrix/releases/latest): verify the adjacent `.sha256` file.
 
+The native client beta includes Linux x64 (Ubuntu 22.04 baseline) AppImage, deb, RPM and pacman packages. They are installed and updated by hand, with no in-app updates.
+
 ## Platform Support
 
 - **macOS (Apple Silicon): officially supported.** Releases are Developer ID
