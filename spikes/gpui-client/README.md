@@ -141,10 +141,10 @@ macOS shows notification banners only for an application bundle:
   machine only.
 - Automatic checks never touch the real keychain or another server; both have
   to be tried by a person.
-- No calls, voice messages or spell checking. Only the official
+- No calls or voice messages. Spell checking is macOS only. Only the official
   build updates itself, and only on Macs with Apple silicon.
 - Linux desktop integration depends on the notification service and launcher.
-- Only tried on a real desktop on macOS. Linux builds are exercised headlessly on CI (exclusion, data takeover, package launch and the headless tests); drawing, fonts, input methods, scaling and the tray on Linux have not been tried on a real computer. Windows builds have not been attempted.
+- Only tried on a real desktop on macOS. Linux builds are exercised headlessly on CI (exclusion, data takeover, package launch and the headless tests); drawing, fonts, input methods, scaling and the tray on Linux have not been tried on a real computer. Windows builds are built by CI and the installed installer, update-over-Tauri and hand-over checks run on `windows-2025` (`native-client.yml`); drawing, fonts, input methods, scaling and the tray on Windows have not been tried on a real computer.
 
 ## Lessons about GPUI's `list`
 

@@ -495,6 +495,15 @@ and `windows_feed=true` so the entry is never dropped. A failed Windows build
 stops the whole publication, as a failed Linux build does. Every release still
 needs the maintainer's explicit approval before it is published.
 
+Going back to the stable Tauri client: the 0.42.6 installer is built with
+`allowDowngrades: false`, so it refuses a silent, passive or update install over
+the native beta. Uninstall the native beta first (its uninstaller keeps the
+data folder and credential entries), then run the stable installer; or run the
+stable installer interactively and choose "Uninstall before installing". The
+Windows install check in `native-client.yml` runs the 0.42.6 installer over the
+beta, checks that it refuses and leaves the beta intact, and checks the way
+back after uninstalling the beta with the data kept.
+
 ## Native client Linux packaging rehearsal (#2660)
 
 [Rehearse native Linux packages](../../.github/workflows/native-linux-packages.yml)

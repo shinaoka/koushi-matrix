@@ -923,6 +923,7 @@ try {
   } 60 'released Tauri 0.42.6 install' | Out-Null
   $tauriVersion = Get-HkcuValue $uninstallKey 'DisplayVersion'
   Assert ($tauriVersion -eq '0.42.6') "Tauri installer version is $tauriVersion, expected 0.42.6"
+  $tauriClientHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $installDir 'koushi-desktop.exe')).Hash.ToLower()
   Write-Host 'windows_tauri_install=ok'
 
   $dataHashes = New-DataMarkers
@@ -972,12 +973,44 @@ try {
   Write-Host 'windows_tauri_over_install=ok'
   Write-Host 'windows_tauri_data_and_credentials_intact=ok'
 
+  # Going back (#2660): the Tauri 0.42.6 installer refuses to downgrade a newer
+  # version silently, passively or as an update. Run it over the native beta and
+  # check that it refuses and leaves the beta and its data untouched.
+  Write-Host 'phase=tauri-0.42.6-over-native-beta'
+  $betaClientHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $installDir 'koushi-desktop.exe')).Hash.ToLower()
+  $downgradeProcess = Start-ProcessEx -FilePath $tauriInstallerPath -Arguments @('/S') -TimeoutSeconds 600
+  $downgradeCode = $downgradeProcess.ExitCode
+  Write-Host "windows_tauri_downgrade_exit=$downgradeCode"
+  Assert ($downgradeCode -ne 0) "Tauri 0.42.6 installer over the native beta exited $downgradeCode, expected refusal"
+  Assert-Installed 'Tauri 0.42.6 refused over native beta'
+  Assert ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $installDir 'koushi-desktop.exe')).Hash.ToLower() -eq $betaClientHash) 'Tauri 0.42.6 refusal replaced the native client'
+  Assert-DataMarkers $dataHashes 'Tauri 0.42.6 refused over native beta'
+  Assert-TestCredentials 'Tauri 0.42.6 refused over native beta'
+  Write-Host 'windows_tauri_downgrade_refused=ok'
+
   Write-Host 'phase=uninstall-after-tauri-update'
   Invoke-Installer -Path (Join-Path $installDir 'uninstall.exe') -Arguments @('/S') -TimeoutSeconds 120
   Assert-Removed 'uninstall after Tauri update'
   Assert-DataMarkers $dataHashes 'uninstall after Tauri update'
   Assert-TestCredentials 'uninstall after Tauri update'
   Write-Host 'windows_tauri_uninstall_keeps_data=ok'
+
+  # The documented way back on Windows: uninstall the native beta first (its
+  # uninstaller keeps the data folder and credential entries), then install
+  # the stable Tauri release. The Tauri client then opens the same data.
+  Write-Host 'phase=way-back-to-tauri-0.42.6'
+  Invoke-Installer -Path $tauriInstallerPath -Arguments @('/S') -TimeoutSeconds 600
+  Wait-Until {
+    (Test-Path -LiteralPath (Join-Path $installDir 'koushi-desktop.exe')) -and
+      (Test-HkcuKey $uninstallKey) -and
+      ((Get-HkcuValue $uninstallKey 'DisplayVersion') -eq '0.42.6')
+  } 60 'Tauri 0.42.6 reinstall on the way back' | Out-Null
+  Assert ((Get-HkcuValue $uninstallKey 'DisplayVersion') -eq '0.42.6') 'way back did not install Tauri 0.42.6'
+  Assert ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $installDir 'koushi-desktop.exe')).Hash.ToLower() -eq $tauriClientHash) 'way back did not restore the Tauri 0.42.6 client'
+  Assert-DataMarkers $dataHashes 'way back to Tauri 0.42.6'
+  Assert-TestCredentials 'way back to Tauri 0.42.6'
+  Write-Host 'windows_way_back_to_tauri=ok'
+  Write-Host 'windows_way_back_keeps_data=ok'
 
   Write-Host 'windows_install_all=ok'
 } catch {

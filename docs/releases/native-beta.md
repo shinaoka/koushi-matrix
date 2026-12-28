@@ -14,8 +14,13 @@ Windows x64. Its window is drawn natively instead of in a web view.
   by hand.
 - To go back, install the
   [latest stable release](https://github.com/shinaoka/koushi-matrix/releases/latest)
-  over it, and turn off "include pre-releases" there. On Linux, install the
-  older package with its dependencies: `sudo apt install --allow-downgrades
+  over it, and turn off "include pre-releases" there. On macOS, install it over
+  the beta. On Windows, the stable installer refuses to replace a newer version
+  silently or passively: uninstall the beta first (its uninstaller keeps your
+  data folder and saved credentials), then run the stable installer; or run the
+  stable installer interactively and choose "Uninstall before installing". On
+  Linux, install the older package with its dependencies:
+  `sudo apt install --allow-downgrades
   ./<older>.deb` or `sudo dnf downgrade ./<older>.rpm`. The 0.42.6 release
   ships only the pacman archive, `PKGBUILD` and `SRCINFO`, not a built
   package; build the older package with `makepkg` from that release, then
