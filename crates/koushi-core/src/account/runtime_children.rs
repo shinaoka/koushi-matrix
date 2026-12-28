@@ -370,8 +370,8 @@ impl AccountActor {
 
         // Load the account's durable crawl progress before the first room
         // notification, so rooms whose backfill is already committed are not
-        // crawled again. A record that cannot be read crawls again rather than
-        // failing the session.
+        // crawled again. A record that cannot be read is replaced and crawls
+        // again rather than failing the session.
         if let Some(key_id) = self.session_key_id.clone() {
             let store = self.store.clone();
             let load_key_id = key_id.clone();
@@ -381,13 +381,16 @@ impl AccountActor {
                 Ok::<_, koushi_protocol::failure::CoreFailure>((progress, instance))
             })
             .await;
+            let writer = Some((self.store.clone(), key_id));
+            let (progress, instance) = match &loaded {
+                Ok(Ok((progress, instance))) => (Ok(progress.clone()), instance.clone()),
+                Ok(Err(_)) | Err(_) => (Err(()), String::new()),
+            };
+            search_handle
+                .adopt_crawl_progress(progress, instance, writer)
+                .await;
             match loaded {
-                Ok(Ok((progress, instance))) => {
-                    let writer = Some((self.store.clone(), key_id));
-                    search_handle
-                        .adopt_crawl_progress(progress, instance, writer)
-                        .await;
-                }
+                Ok(Ok(_)) => {}
                 Ok(Err(_failure)) => record(
                     DiagnosticEvent::new(
                         DiagnosticLevel::Debug,

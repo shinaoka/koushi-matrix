@@ -101,6 +101,9 @@ const SEND_RETENTION_DIAGNOSTICS_TIMEOUT_MS: u64 = 1_000;
 /// Reply bound for the #1344 export-time retention sampling: a stalled SDK
 /// read settles as unavailable instead of holding the actor mailbox.
 const REPLY_RETENTION_DIAGNOSTICS_TIMEOUT_MS: u64 = 2_000;
+/// How long a room list waits for the search actor to save the rereads its new
+/// exclusions owe before the SDK worker is held instead (#2780).
+const ROOM_LIST_POLICY_SAVE_TIMEOUT: Duration = Duration::from_secs(5);
 const SEARCH_ACTOR_SHUTDOWN_SEND_TIMEOUT: Duration = Duration::from_secs(1);
 const SEARCH_ACTOR_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -406,10 +409,11 @@ pub(crate) enum SearchActorMessage {
     RoomsAvailable(CrawlerRoomsNotification),
     /// #2780: apply the effective local indexing policy. Disabled rooms stop
     /// their queued/active history crawl and manual work before the optional
-    /// acknowledgement is sent.
+    /// acknowledgement is sent. It says whether the rereads those rooms owe are
+    /// on disk.
     SetIndexingPolicy {
         disabled_room_ids: std::collections::BTreeSet<String>,
-        response: Option<oneshot::Sender<()>>,
+        response: Option<oneshot::Sender<bool>>,
     },
     /// Content-indexing settings changed (include_media_captions or
     /// include_filenames toggled). The actor must drop all rooms from
@@ -445,7 +449,8 @@ pub(crate) enum SearchActorMessage {
     /// them. The record is content-free: room ids, event ids, cursors and
     /// counters only.
     AdoptCrawlProgress {
-        progress: Option<SearchProgress>,
+        /// `Err` when a record may exist but could not be read.
+        progress: Result<Option<SearchProgress>, ()>,
         index_instance: String,
         writer: Option<(crate::store::StoreActor, koushi_protocol::SessionKeyId)>,
     },
@@ -556,7 +561,7 @@ impl std::fmt::Debug for SearchActorMessage {
             }
             Self::AdoptCrawlProgress { progress, .. } => f
                 .debug_struct("SearchActorMessage::AdoptCrawlProgress")
-                .field("present", &progress.is_some())
+                .field("present", &matches!(progress, Ok(Some(_))))
                 .finish(),
             Self::LateDecryptionResolved { .. } => {
                 write!(f, "SearchActorMessage::LateDecryptionResolved")
@@ -780,7 +785,7 @@ impl SearchActorHandle {
     /// seed its completed set before it decides what to crawl.
     pub(crate) async fn adopt_crawl_progress(
         &self,
-        progress: Option<SearchProgress>,
+        progress: Result<Option<SearchProgress>, ()>,
         index_instance: String,
         writer: Option<(crate::store::StoreActor, koushi_protocol::SessionKeyId)>,
     ) {
@@ -824,19 +829,22 @@ impl SearchActorHandle {
 
     /// Apply the effective local indexing policy and wait until in-flight
     /// crawl work for newly disabled rooms has settled (#2780).
-    pub async fn set_indexing_policy(&self, disabled_room_ids: std::collections::BTreeSet<String>) {
+    ///
+    /// Returns whether the rereads those rooms owe are on disk. Only then may
+    /// their deferred live messages be dropped.
+    pub async fn set_indexing_policy(
+        &self,
+        disabled_room_ids: std::collections::BTreeSet<String>,
+    ) -> bool {
         let (tx, rx) = oneshot::channel();
-        if self
-            .tx
+        self.tx
             .send(SearchActorMessage::SetIndexingPolicy {
                 disabled_room_ids,
                 response: Some(tx),
             })
             .await
             .is_ok()
-        {
-            let _ = rx.await;
-        }
+            && rx.await.unwrap_or(false)
     }
 
     /// Re-read every available room after work was skipped during the startup
@@ -875,20 +883,68 @@ impl SearchActorHandle {
 /// The search actor goes first: it saves that the newly disabled rooms owe a
 /// reread. The SDK worker drops their deferred live messages as soon as its
 /// policy names them, and a crawl may already have walked past those, so a crash
-/// between the two steps would otherwise lose them.
+/// between the two steps would otherwise lose them. If the save fails, the SDK is
+/// held instead: it indexes nothing and keeps its queue.
+///
+/// Returns whether the SDK is held. The next resolved room list tries again.
 pub(crate) async fn fence_indexing_policy(
     session: &MatrixClientSession,
     search_actor: Option<&SearchActorHandle>,
     disabled_room_ids: std::collections::BTreeSet<String>,
     hold_all: bool,
-) {
-    if let Some(handle) = search_actor {
-        handle.set_indexing_policy(disabled_room_ids.clone()).await;
-    }
+) -> bool {
+    let saved = match search_actor {
+        Some(handle) => handle.set_indexing_policy(disabled_room_ids.clone()).await,
+        None => false,
+    };
+    let hold_all = hold_all || (!saved && newly_excludes_a_room(session, &disabled_room_ids));
     session.apply_search_indexing_policy(&disabled_room_ids, hold_all);
     // Commits that started before the policy update end here; all later writers
     // re-check it under this same lock.
     session.fence_search_index_writes().await;
+    hold_all
+}
+
+/// Enforce the policy of a resolved room list, whose exclusions may have changed
+/// with the Space graph (#2780). `held` says whether the SDK is held now.
+///
+/// The same order as [`fence_indexing_policy`], but a list that excludes no
+/// further room drops nothing and waits for nothing. The wait is bounded because
+/// the caller also serves foreground commands; an answer that comes too late
+/// counts as a failed save.
+///
+/// Returns whether the SDK is held afterwards.
+pub(crate) async fn apply_room_list_indexing_policy(
+    session: &MatrixClientSession,
+    search_actor: Option<&SearchActorHandle>,
+    disabled_room_ids: &std::collections::BTreeSet<String>,
+    held: bool,
+) -> bool {
+    let may_drop_work = !disabled_room_ids.is_empty()
+        && (held || newly_excludes_a_room(session, disabled_room_ids));
+    let saved = match search_actor {
+        _ if !may_drop_work => true,
+        Some(handle) => executor::timeout(
+            ROOM_LIST_POLICY_SAVE_TIMEOUT,
+            handle.set_indexing_policy(disabled_room_ids.clone()),
+        )
+        .await
+        .unwrap_or(false),
+        None => false,
+    };
+    session.apply_search_indexing_policy(disabled_room_ids, !saved);
+    !saved
+}
+
+/// Whether the SDK still indexes a room the new policy excludes, so that applying
+/// it makes the SDK drop that room's deferred messages. False while it is held.
+fn newly_excludes_a_room(
+    session: &MatrixClientSession,
+    disabled_room_ids: &std::collections::BTreeSet<String>,
+) -> bool {
+    disabled_room_ids
+        .iter()
+        .any(|room_id| session.search_indexing_allows_room(room_id))
 }
 
 impl Drop for SearchActorHandle {
@@ -1325,7 +1381,7 @@ impl SearchActor {
                 // draining its action queue so these sends cannot deadlock on
                 // a full channel.
                 if let Some(response) = response {
-                    let _ = response.send(());
+                    let _ = response.send(!self.search_progress_unsaved);
                 }
                 self.emit_history_crawl_stopped_many(stopped).await;
                 self.resume_enabled_rooms(newly_enabled).await;
@@ -1380,9 +1436,18 @@ impl SearchActor {
                 index_instance,
                 writer,
             } => {
-                self.search_progress = progress;
                 self.search_progress_index_instance = index_instance;
                 self.search_progress_writer = writer;
+                self.search_progress = progress.unwrap_or_else(|()| {
+                    // This session crawls again, so the unread record must not
+                    // outlive it: a later session could resume from a position
+                    // that no longer covers what was dropped since (#2780). An
+                    // empty record that is still owed its write replaces it.
+                    self.search_progress_unsaved = true;
+                    Some(SearchProgress::new(
+                        self.crawl_progress_identity(&self.crawler_settings),
+                    ))
+                });
                 // The identity needs the content policy, which arrives with the
                 // room list; the first settings the actor sees resolves it.
                 self.search_progress_identity = None;
@@ -1973,7 +2038,9 @@ impl SearchActor {
             }
             record_changed |= self.note_reread_needed(room_id);
         }
-        if record_changed {
+        // A write that failed earlier is retried here even when this policy adds
+        // nothing: the caller drops deferred work only when it succeeded.
+        if record_changed || self.search_progress_unsaved {
             self.persist_search_progress().await;
         }
 
@@ -2066,6 +2133,9 @@ impl SearchActor {
     /// This mirrors Element's Seshat crawler shape: maintain a checkpoint queue
     /// and process one `/messages` page at a time. If a page has a continuation
     /// token, push_back(next_checkpoint) so other rooms get a turn first.
+    ///
+    /// Automatic crawls are held while a record write is owed (#2688), so this
+    /// notification, through its policy, is where the write is retried.
     async fn handle_rooms_available(&mut self, notification: CrawlerRoomsNotification) {
         let CrawlerRoomsNotification {
             room_ids,
@@ -2097,11 +2167,6 @@ impl SearchActor {
         let (stopped, newly_enabled) = self.apply_indexing_policy_work(disabled_room_ids).await;
         self.emit_history_crawl_stopped_many(stopped).await;
         self.resume_enabled_rooms(newly_enabled).await;
-        // Automatic crawls are held while a record write is owed (#2688), so
-        // this notification is where the write is retried.
-        if self.search_progress_unsaved {
-            self.persist_search_progress().await;
-        }
 
         // Membership changes prune the crawl set (and its durable record) even
         // while the crawler is paused; otherwise a departed room stays

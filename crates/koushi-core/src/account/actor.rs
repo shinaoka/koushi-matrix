@@ -3094,7 +3094,9 @@ impl AccountActor {
                     settings,
                 } => {
                     // #2780: apply the policy to the SDK live indexing worker
-                    // before the crawler notification is flushed.
+                    // before the crawler notification is flushed. Rooms it newly
+                    // excludes are first given to the search actor, as in the
+                    // settings fence: the SDK drops their queued messages.
                     let mut reopen_all = false;
                     if !policy_resolved {
                         self.search_indexing_hold_all = true;
@@ -3106,9 +3108,17 @@ impl AccountActor {
                             session.apply_search_indexing_policy(&disabled_room_ids, true);
                         } else {
                             let was_holding = self.search_indexing_hold_all;
-                            self.search_indexing_hold_all = false;
-                            session.apply_search_indexing_policy(&disabled_room_ids, false);
-                            reopen_all = was_holding && session.take_search_indexing_blocked_work();
+                            self.search_indexing_hold_all =
+                                Box::pin(crate::search::apply_room_list_indexing_policy(
+                                    session,
+                                    self.search_actor.as_ref(),
+                                    &disabled_room_ids,
+                                    was_holding,
+                                ))
+                                .await;
+                            reopen_all = was_holding
+                                && !self.search_indexing_hold_all
+                                && session.take_search_indexing_blocked_work();
                         }
                     }
                     // Background lane: crawler room availability is
@@ -3144,7 +3154,7 @@ impl AccountActor {
                         notification.replace_policy(disabled_room_ids.clone());
                     }
                     if let Some(session) = &self.session {
-                        crate::search::fence_indexing_policy(
+                        self.search_indexing_hold_all = crate::search::fence_indexing_policy(
                             session,
                             self.search_actor.as_ref(),
                             disabled_room_ids,

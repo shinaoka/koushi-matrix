@@ -1902,7 +1902,7 @@ async fn a_fence_saves_the_owed_reread_before_the_sdk_drops_work() {
             observed.search_indexing_allows_room(room_id.as_str()),
             "the SDK policy changed before the reread was saved"
         );
-        response.send(()).expect("the fence waits for the answer");
+        response.send(true).expect("the fence waits for the answer");
     });
     let handle = SearchActorHandle {
         tx,
@@ -1911,7 +1911,9 @@ async fn a_fence_saves_the_owed_reread_before_the_sdk_drops_work() {
         report_task: None,
     };
 
-    fence_indexing_policy(&session, Some(&handle), [room_id.to_string()].into(), false).await;
+    let held =
+        fence_indexing_policy(&session, Some(&handle), [room_id.to_string()].into(), false).await;
+    assert!(!held, "a saved reread needs no hold");
     task.await.expect("the policy reached the actor in order");
     assert!(!session.search_indexing_allows_room(room_id.as_str()));
 }
