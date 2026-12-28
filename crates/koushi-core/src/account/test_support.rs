@@ -83,7 +83,16 @@ pub(super) async fn login_gated_actor_at(
 ) -> (AccountActorHandle, mpsc::Receiver<Vec<AppAction>>) {
     let cred_dir = tempdir().expect("tempdir").keep();
     let data_dir = tempdir().expect("tempdir").keep();
-    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs(&cred_dir, &data_dir);
+    login_gated_actor_in(homeserver, &cred_dir, &data_dir).await
+}
+
+/// [`login_gated_actor_at`] over directories the test can reach.
+pub(super) async fn login_gated_actor_in(
+    homeserver: String,
+    cred_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+) -> (AccountActorHandle, mpsc::Receiver<Vec<AppAction>>) {
+    let (handle, mut action_rx, _event_rx) = spawn_actor_with_dirs(cred_dir, data_dir);
     // The SDK settles its recovery state asynchronously after login; on a
     // loaded host that lands after promotion and starts a gate check and an
     // inspection mid-test (#1674). Actor tests drive Secure Backup through

@@ -7706,6 +7706,9 @@ stateDiagram-v2
   hold ends with the first resolved, non-empty room list, which carries the
   joined Space graph; a settings fence does not end it. The hold belongs to the
   session and is reset when its search actor stops.
+- The hold returns while the reread owed by a new exclusion cannot be saved (see
+  the next section). A held SDK worker indexes nothing in any room and keeps its
+  durable deferred queue.
 
 ```mermaid
 stateDiagram-v2
@@ -7713,6 +7716,8 @@ stateDiagram-v2
     [*] --> Resolved : no override stored
     Held --> Resolved : preferences loaded and non-empty room list
     Resolved --> Held : preferences of the current session unavailable
+    Resolved --> Held : owed reread not saved
+    Held --> Resolved : later room list, owed reread saved
 ```
 
 ### Fence and catch-up
@@ -7732,7 +7737,17 @@ stateDiagram-v2
 - The fence applies the disabled set to the SearchActor, which saves the rereads
   it owes, then to the SDK policy, whose worker then drops deferred live roots,
   and then takes the search-index writer lock once so that commits that started
-  before have ended. A crash inside the fence therefore loses no dropped root. `SearchActor::apply_indexing_policy_work`
+  before have ended. A room list that newly excludes a room, such as one inside a
+  newly disabled Space, applies its set in the same order; it waits a bounded time
+  for the SearchActor, and one that excludes no further room does not wait.
+- The SearchActor's answer says whether the rereads are on disk. If the save
+  failed, or no answer came, the SDK is held instead of getting the set: the
+  excluded room still gets no new content, and no deferred root is dropped. The
+  settings command commits, and every later resolved room list retries. A crash at
+  any point therefore loses no dropped root. A crawl record that could not be read
+  at session start is replaced by an empty one, since its positions would miss what
+  this session drops.
+- `SearchActor::apply_indexing_policy_work`
   removes disabled rooms from the crawl queue and body-free queues, aborts and
   awaits an active page for a newly disabled room, and settles the room row with
   `HistoryCrawlStopped`. Manual `StartHistoryCrawl` for a disabled room is

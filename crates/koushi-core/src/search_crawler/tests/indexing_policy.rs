@@ -13,7 +13,10 @@ use tokio::sync::{broadcast, mpsc};
 
 use super::history_batching::{count_search_hits, persisted_reads, setup_persisted_room};
 use super::*;
-use crate::search::{CrawlerRoomsNotification, SearchActor, SearchActorMessage};
+use crate::search::{
+    CrawlerRoomsNotification, SearchActor, SearchActorHandle, SearchActorMessage,
+    apply_room_list_indexing_policy, fence_indexing_policy,
+};
 use crate::store::StoreActor;
 use crate::store::test_support::{file_store_actor, make_key_id};
 use koushi_protocol::event::CoreEvent;
@@ -494,6 +497,17 @@ impl LiveRoom {
         store.deferred_search_rooms().await.unwrap().len()
     }
 
+    /// Whether message `n` of [`passed_by_an_unfinished_crawl`] is indexed.
+    async fn finds_passed(&self, n: usize) -> bool {
+        count_search_hits(
+            &self.install.session,
+            self.room_id,
+            &format!("passedneedle{n:03}"),
+        )
+        .await
+        .contains(&format!("$passed{n:03}:example.invalid"))
+    }
+
     /// Tell a running actor about the disable, restart, enable, and catch up.
     async fn restart_enabled(&self, latest: &str) {
         let mut running = self.install.start();
@@ -540,17 +554,16 @@ async fn a_live_batch_due_after_the_disable_is_dropped_and_caught_up_after_resta
     assert_eq!(live.install.hits(live.room_id, "originalneedle").await, 1);
 }
 
-/// A page leaves messages of the durable live queue to that queue and still moves
-/// the resume checkpoint past them. Disabling the room then drops them, so an
-/// unfinished crawl may not resume below them: no newer event would reveal it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn deferred_messages_an_unfinished_crawl_passed_are_read_after_the_enable() {
-    const LAST: &str = "$passed299:example.invalid";
-    let mut live = LiveRoom::start(
-        room_id!("!policy-passed:example.invalid"),
-        Duration::from_secs(4),
-    )
-    .await;
+/// The newest message of [`passed_by_an_unfinished_crawl`].
+const LAST_PASSED: &str = "$passed299:example.invalid";
+
+/// 300 messages wait in the durable live queue, and an unfinished crawl has
+/// saved a resume checkpoint past the newest of them.
+async fn passed_by_an_unfinished_crawl(
+    room_id: &'static RoomId,
+    delay: Duration,
+) -> (LiveRoom, RunningActor) {
+    let mut live = LiveRoom::start(room_id, delay).await;
     // The same room without a crawl record, so its crawl starts over.
     live.install = Installation::new(live.install.session.clone());
     let mut messages = JoinedRoomBuilder::new(live.room_id);
@@ -569,7 +582,7 @@ async fn deferred_messages_an_unfinished_crawl_passed_are_read_after_the_enable(
     .await;
 
     let mut running = live.install.start();
-    running.notify(live.room_id, LAST, &[]).await;
+    running.notify(live.room_id, LAST_PASSED, &[]).await;
     let mut checkpoint = running.actor.pop_crawl_checkpoint_for_test().unwrap();
     checkpoint.commit_limits.max_events = 100;
     let result = live.install.run_page(checkpoint).await;
@@ -584,28 +597,185 @@ async fn deferred_messages_an_unfinished_crawl_passed_are_read_after_the_enable(
     let passed = live.install.record(live.room_id);
     assert!(!passed.backfill_complete && !passed.needs_reread);
     let resume = passed.resume_checkpoint.expect("an unfinished crawl");
-    assert_eq!(resume.store_tail_event_id.as_deref(), Some(LAST));
+    assert_eq!(resume.store_tail_event_id.as_deref(), Some(LAST_PASSED));
     assert_eq!(live.pending().await, 1, "the page left them to the queue");
+    (live, running)
+}
+
+/// A page leaves messages of the durable live queue to that queue and still moves
+/// the resume checkpoint past them. Disabling the room then drops them, so an
+/// unfinished crawl may not resume below them: no newer event would reveal it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deferred_messages_an_unfinished_crawl_passed_are_read_after_the_enable() {
+    let (live, running) = passed_by_an_unfinished_crawl(
+        room_id!("!policy-passed:example.invalid"),
+        Duration::from_secs(4),
+    )
+    .await;
     drop(running);
 
     live.install.set_policy(&[live.room_id]);
     live.wait("the queue is dropped", async || live.pending().await == 0)
         .await;
-    let finds = async |n: usize| {
-        count_search_hits(
-            &live.install.session,
-            live.room_id,
-            &format!("passedneedle{n:03}"),
-        )
-        .await
-        .contains(&format!("$passed{n:03}:example.invalid"))
-    };
-    assert!(!finds(299).await, "nothing had indexed them");
+    assert!(!live.finds_passed(299).await, "nothing had indexed them");
 
-    live.restart_enabled(LAST).await;
+    live.restart_enabled(LAST_PASSED).await;
     for n in [0, 150, 250, 299] {
-        assert!(finds(n).await, "message {n} is searchable again");
+        assert!(
+            live.finds_passed(n).await,
+            "message {n} is searchable again"
+        );
     }
+}
+
+/// The two ways a room becomes excluded.
+#[derive(Clone, Copy)]
+enum PolicyPath {
+    /// The settings command and its fence.
+    Fence,
+    /// A room list, for example after a Space rule changed.
+    RoomList { held: bool },
+}
+
+impl PolicyPath {
+    /// Enforce `disabled` through production code, with `running` as the search
+    /// actor. Returns whether the SDK is held afterwards.
+    async fn apply(
+        self,
+        live: &LiveRoom,
+        running: &mut RunningActor,
+        disabled: &[&RoomId],
+    ) -> bool {
+        let (handle, mut inbox) = SearchActorHandle::controlled_inbox_for_testing();
+        let session = live.install.session.clone();
+        let disabled = room_set(disabled);
+        let enforce = async move {
+            match self {
+                Self::Fence => {
+                    fence_indexing_policy(&session, Some(&handle), disabled, false).await
+                }
+                Self::RoomList { held } => {
+                    apply_room_list_indexing_policy(&session, Some(&handle), &disabled, held).await
+                }
+            }
+            // The handle ends here, and with it the inbox below.
+        };
+        let serve = async {
+            while let Some(message) = inbox.recv().await {
+                running.actor.handle_actor_message_for_test(message).await;
+            }
+        };
+        tokio::join!(enforce, serve).0
+    }
+}
+
+/// The progress file while nothing can be written to it.
+struct BlockedRecord {
+    path: std::path::PathBuf,
+    saved: Vec<u8>,
+}
+
+impl BlockedRecord {
+    fn new(install: &Installation) -> Self {
+        let path = install.store.account_search_progress_path(&install.key_id);
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // A directory where the record belongs makes the write fail.
+        std::fs::create_dir_all(path.join("blocker")).unwrap();
+        Self { path, saved }
+    }
+
+    /// Allow writes again. The failed ones left the earlier record as it was.
+    fn unblock(self) {
+        std::fs::remove_dir_all(&self.path).unwrap();
+        std::fs::write(&self.path, self.saved).unwrap();
+    }
+}
+
+/// The reread that a disable owes cannot be saved, and the app ends before the
+/// write is retried. The record on disk still resumes past the queued messages,
+/// so the queue must have kept them, whichever way the room was excluded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_progress_save_keeps_the_deferred_messages_across_a_restart() {
+    let recover = async |path: PolicyPath, room_id: &'static RoomId| {
+        let (live, mut running) =
+            passed_by_an_unfinished_crawl(room_id, Duration::from_secs(2)).await;
+        let record = BlockedRecord::new(&live.install);
+        let held = path.apply(&live, &mut running, &[room_id]).await;
+        // The worker has looked at the queue under the new policy when it either
+        // reports held work or has dropped the queue.
+        live.wait("the worker sees the policy", async || {
+            live.install.session.take_search_indexing_blocked_work() || live.pending().await == 0
+        })
+        .await;
+        assert!(
+            !live.finds_passed(299).await,
+            "an excluded room gets no new content, saved or not"
+        );
+        drop(running);
+        record.unblock();
+        let old = live.install.record(room_id);
+        assert!(!old.needs_reread && old.resume_checkpoint.is_some());
+
+        // The next session, in which the room is enabled again.
+        let mut restarted = live.install.start();
+        let still_held = PolicyPath::RoomList { held }
+            .apply(&live, &mut restarted, &[])
+            .await;
+        assert!(!still_held);
+        restarted.notify(room_id, LAST_PASSED, &[]).await;
+        live.install.crawl_all(&mut restarted).await;
+        live.wait("the queue is settled", async || live.pending().await == 0)
+            .await;
+        for n in [0, 150, 250, 299] {
+            assert!(live.finds_passed(n).await, "message {n} was lost");
+        }
+        assert!(held, "the SDK is held while the reread is not saved");
+    };
+    tokio::join!(
+        recover(
+            PolicyPath::Fence,
+            room_id!("!policy-unsaved-fence:example.invalid")
+        ),
+        recover(
+            PolicyPath::RoomList { held: false },
+            room_id!("!policy-unsaved-list:example.invalid")
+        ),
+    );
+}
+
+/// The next room list retries the save. Once it succeeds, the exclusion applies
+/// to its room only, the queue is dropped and the reread is owed on disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_room_list_applies_a_held_exclusion_once_the_reread_is_saved() {
+    let room_id = room_id!("!policy-retry:example.invalid");
+    let other = "!policy-retry-other:example.invalid";
+    let (live, mut running) = passed_by_an_unfinished_crawl(room_id, Duration::from_secs(2)).await;
+    let session = live.install.session.clone();
+    let record = BlockedRecord::new(&live.install);
+    let mut held = PolicyPath::Fence
+        .apply(&live, &mut running, &[room_id])
+        .await;
+    assert!(held);
+    held = PolicyPath::RoomList { held }
+        .apply(&live, &mut running, &[room_id])
+        .await;
+    assert!(held, "the write still fails");
+    assert!(!session.search_indexing_allows_room(other));
+
+    record.unblock();
+    held = PolicyPath::RoomList { held }
+        .apply(&live, &mut running, &[room_id])
+        .await;
+    assert!(!held);
+    assert!(live.install.record(room_id).needs_reread);
+    assert!(session.search_indexing_allows_room(other));
+    assert!(!session.search_indexing_allows_room(room_id.as_str()));
+    live.wait("the queue is dropped", async || live.pending().await == 0)
+        .await;
+    drop(running);
+    live.restart_enabled(LAST_PASSED).await;
+    assert!(live.finds_passed(299).await);
 }
 
 /// A manual backfill keeps no durable position. Its page is rejected like any

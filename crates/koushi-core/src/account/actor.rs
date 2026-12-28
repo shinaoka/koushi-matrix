@@ -1704,7 +1704,8 @@ pub struct AccountActor {
     pub(super) pending_crawler_notification: Option<crate::search::CrawlerRoomsNotification>,
     /// #2780: conservative hold until the effective indexing policy is known. It
     /// ends with the first room list whose policy comes from loaded preferences,
-    /// so a failed preference load keeps it.
+    /// so a failed preference load keeps it. It returns while the reread a new
+    /// exclusion owes cannot be saved, until a later room list saves it.
     pub(super) search_indexing_hold_all: bool,
     /// Actor-owned avatar thumbnail cache: mxc_uri -> last resolved state.
     /// Mutated only from the actor loop; no shared lock needed.

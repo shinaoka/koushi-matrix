@@ -21,10 +21,11 @@ use crate::account::actor::{AccountActor, AccountActorHandle, AccountMessage};
 use crate::account::test_support::{
     acknowledge_next_verified_projection, assert_no_logout_finished, configure_verified_trust,
     consume_initial_unknown_trust_projection, inspect_key_upload_observer, inspect_session_runtime,
-    inspect_sync_owners, login_gated_actor, recv_account_action_with_sliding_sync_effects,
-    recv_probe_with_sliding_sync_effects, shutdown_and_ack, spawn_actor_with_dirs,
-    spawn_named_quarantine_password_server, spawn_named_quarantine_password_server_with_controls,
-    spawn_quarantine_password_server, test_request_id,
+    inspect_sync_owners, login_gated_actor, login_gated_actor_in,
+    recv_account_action_with_sliding_sync_effects, recv_probe_with_sliding_sync_effects,
+    shutdown_and_ack, spawn_actor_with_dirs, spawn_named_quarantine_password_server,
+    spawn_named_quarantine_password_server_with_controls, spawn_quarantine_password_server,
+    test_request_id,
 };
 use crate::composer_draft_lifecycle::ComposerDraftLeaseRegistry;
 use crate::executor;
@@ -1897,6 +1898,77 @@ async fn an_unresolved_indexing_policy_stays_held_until_a_resolved_room_list() {
     assert!(!session.search_indexing_allows_room(EXCLUDED));
     fence(&[ROOM, EXCLUDED]).await;
     assert!(!session.search_indexing_allows_room(ROOM));
+    shutdown_and_ack(&handle).await;
+}
+
+/// #2780: a room list that newly excludes a room, as a Space rule does, lets the
+/// SDK drop that room's queue only after the search actor has saved the reread.
+/// Here the crawl record can be neither read nor replaced at first.
+#[tokio::test]
+async fn a_room_list_exclusion_holds_the_sdk_until_the_crawl_record_is_saved() {
+    const ROOM: &str = "!room:example.invalid";
+    const EXCLUDED: &str = "!excluded:example.invalid";
+    let cred_dir = tempdir().expect("tempdir");
+    let data_dir = tempdir().expect("tempdir");
+    let (handle, mut action_rx) = login_gated_actor_in(
+        spawn_quarantine_password_server(),
+        cred_dir.path(),
+        data_dir.path(),
+    )
+    .await;
+    consume_initial_unknown_trust_projection(&mut action_rx).await;
+    let session = async || {
+        let (response, session) = oneshot::channel();
+        assert!(
+            handle
+                .send(AccountMessage::CurrentSessionForTesting { response })
+                .await
+        );
+        session.await.expect("session response")
+    };
+    let info = session().await.expect("gated session").info.clone();
+    let record = StoreActor::with_backend(
+        CredentialStoreBackend::FileDir(koushi_store::FileCredentialStore::new(cred_dir.path())),
+        data_dir.path(),
+    )
+    .account_search_progress_path(&session_key_id_from_info(&info));
+    std::fs::create_dir_all(record.join("blocker")).expect("block the crawl record");
+    handle
+        .send(AccountMessage::CurrentDeviceTrustChanged {
+            generation: 2,
+            trust: koushi_state::CurrentDeviceTrustState::Verified,
+        })
+        .await;
+    acknowledge_next_verified_projection(&handle, &mut action_rx).await;
+    let session = session().await.expect("promoted session");
+    let notify = async |disabled: &[&str]| {
+        assert!(
+            handle
+                .send(AccountMessage::NotifySearchCrawlerRoomsAvailable {
+                    room_ids: vec![ROOM.to_owned(), EXCLUDED.to_owned()],
+                    latest_event_ids: Default::default(),
+                    disabled_room_ids: disabled.iter().map(|id| (*id).to_owned()).collect(),
+                    policy_resolved: true,
+                    settings: Default::default(),
+                })
+                .await
+        );
+        let _ = inspect_session_runtime(&handle).await;
+    };
+
+    notify(&[]).await;
+    assert!(session.search_indexing_allows_room(EXCLUDED));
+    notify(&[EXCLUDED]).await;
+    assert!(!session.search_indexing_allows_room(EXCLUDED));
+    assert!(
+        !session.search_indexing_allows_room(ROOM),
+        "held: the SDK keeps every queue while the reread is not saved"
+    );
+
+    std::fs::remove_dir_all(&record).expect("unblock the crawl record");
+    notify(&[EXCLUDED]).await;
+    assert!(session.search_indexing_allows_room(ROOM));
+    assert!(!session.search_indexing_allows_room(EXCLUDED));
     shutdown_and_ack(&handle).await;
 }
 
