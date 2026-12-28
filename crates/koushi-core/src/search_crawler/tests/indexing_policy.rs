@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use matrix_sdk::event_cache::LiveSearchBatching;
+use matrix_sdk::ruma::events::tag::{TagInfo, TagName, Tags};
 use matrix_sdk::ruma::{RoomId, room_id};
 use matrix_sdk_base::event_cache::store::{EventCacheStore as _, EventCacheStoreLockState};
 use tokio::sync::{broadcast, mpsc};
@@ -393,6 +394,13 @@ async fn a_held_notification_starts_no_crawl() {
     assert!(running.actor.pop_crawl_checkpoint_for_test().is_some());
 }
 
+/// Long enough for the worker to look at its queue several times.
+const SEVERAL_LOOKS: Duration = Duration::from_secs(1);
+
+fn low_priority_tag() -> Tags {
+    Tags::from([(TagName::LowPriority, TagInfo::new())])
+}
+
 /// A room whose live messages wait in the durable queue, with an index and a
 /// settled crawl record.
 struct LiveRoom {
@@ -405,7 +413,8 @@ struct LiveRoom {
 }
 
 impl LiveRoom {
-    async fn start(room_id: &'static RoomId, delay: Duration) -> Self {
+    /// Its queue is not due until [`Self::make_due`], however slow the host is.
+    async fn start(room_id: &'static RoomId) -> Self {
         let server = MatrixMockServer::new().await;
         let dirs = [
             tempfile::tempdir().unwrap(),
@@ -430,8 +439,9 @@ impl LiveRoom {
                     )
                     .search_index_store(index)
                     .with_live_search_batching(Some(LiveSearchBatching {
-                        normal: delay,
-                        low_priority: delay,
+                        normal: Duration::from_secs(24 * 60 * 60),
+                        // The worker looks at its queue four times in this time.
+                        low_priority: Duration::from_millis(400),
                     }))
             })
             .build()
@@ -442,11 +452,13 @@ impl LiveRoom {
         server
             .sync_room(
                 &client,
-                JoinedRoomBuilder::new(room_id).add_timeline_event(
-                    factory
-                        .text_msg("originalneedle")
-                        .event_id(event_id!("$original:example.invalid")),
-                ),
+                JoinedRoomBuilder::new(room_id)
+                    .add_account_data(factory.tag(low_priority_tag()))
+                    .add_timeline_event(
+                        factory
+                            .text_msg("originalneedle")
+                            .event_id(event_id!("$original:example.invalid")),
+                    ),
             )
             .await;
         let session = indexed_session_for(&client, &server, dirs[0].path());
@@ -468,7 +480,22 @@ impl LiveRoom {
             .await;
         live.install.crawl_all(&mut running).await;
         assert!(live.install.record(room_id).backfill_complete);
+        live.set_tags(Tags::new()).await;
         live
+    }
+
+    async fn set_tags(&self, tags: Tags) {
+        self.server
+            .sync_room(
+                &self.client,
+                JoinedRoomBuilder::new(self.room_id).add_account_data(self.factory.tag(tags)),
+            )
+            .await;
+    }
+
+    /// Let the worker commit the queue: the short delay applies from now on.
+    async fn make_due(&self) {
+        self.set_tags(low_priority_tag()).await;
     }
 
     async fn wait(&self, what: &str, mut done: impl AsyncFnMut() -> bool) {
@@ -520,6 +547,7 @@ impl LiveRoom {
         self.install.set_policy(&[]).await;
         restarted.notify(self.room_id, LAST_PASSED, &[]).await;
         self.install.crawl_all(&mut restarted).await;
+        self.make_due().await;
         self.wait("the queue is settled", async || self.pending().await == 0)
             .await;
         for n in [0, 150, 250, 299] {
@@ -547,11 +575,7 @@ impl LiveRoom {
 /// is found again after the room is enabled in the next session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_batch_due_after_the_disable_is_dropped_and_caught_up_after_restart() {
-    let live = LiveRoom::start(
-        room_id!("!policy-live:example.invalid"),
-        Duration::from_millis(1500),
-    )
-    .await;
+    let live = LiveRoom::start(room_id!("!policy-live:example.invalid")).await;
     live.receive(
         live.factory
             .text_msg("dueneedle")
@@ -561,6 +585,7 @@ async fn a_live_batch_due_after_the_disable_is_dropped_and_caught_up_after_resta
     live.wait("the message is queued", async || live.pending().await == 1)
         .await;
     live.install.set_policy(&[live.room_id]).await;
+    live.make_due().await;
     live.wait("the due batch is dropped", async || {
         live.pending().await == 0
     })
@@ -578,11 +603,8 @@ const LAST_PASSED: &str = "$passed299:example.invalid";
 
 /// 300 messages wait in the durable live queue, and an unfinished crawl has
 /// saved a resume checkpoint past the newest of them.
-async fn passed_by_an_unfinished_crawl(
-    room_id: &'static RoomId,
-    delay: Duration,
-) -> (LiveRoom, RunningActor) {
-    let mut live = LiveRoom::start(room_id, delay).await;
+async fn passed_by_an_unfinished_crawl(room_id: &'static RoomId) -> (LiveRoom, RunningActor) {
+    let mut live = LiveRoom::start(room_id).await;
     // The same room without a crawl record, so its crawl starts over.
     live.install = Installation::new(live.install.session.clone());
     let mut messages = JoinedRoomBuilder::new(live.room_id);
@@ -626,11 +648,8 @@ async fn passed_by_an_unfinished_crawl(
 /// unfinished crawl may not resume below them: no newer event would reveal it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deferred_messages_an_unfinished_crawl_passed_are_read_after_the_enable() {
-    let (live, running) = passed_by_an_unfinished_crawl(
-        room_id!("!policy-passed:example.invalid"),
-        Duration::from_secs(4),
-    )
-    .await;
+    let (live, running) =
+        passed_by_an_unfinished_crawl(room_id!("!policy-passed:example.invalid")).await;
     drop(running);
 
     live.install.set_policy(&[live.room_id]).await;
@@ -717,8 +736,7 @@ impl BlockedRecord {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_progress_save_keeps_the_deferred_messages_across_a_restart() {
     let recover = async |path: PolicyPath, room_id: &'static RoomId| {
-        let (live, mut running) =
-            passed_by_an_unfinished_crawl(room_id, Duration::from_secs(2)).await;
+        let (live, mut running) = passed_by_an_unfinished_crawl(room_id).await;
         let record = BlockedRecord::new(&live.install);
         let held = path.apply(&live, &mut running, &[room_id]).await;
         // The worker has looked at the queue under the new policy when it either
@@ -744,6 +762,7 @@ async fn a_failed_progress_save_keeps_the_deferred_messages_across_a_restart() {
         assert!(!still_held);
         restarted.notify(room_id, LAST_PASSED, &[]).await;
         live.install.crawl_all(&mut restarted).await;
+        live.make_due().await;
         live.wait("the queue is settled", async || live.pending().await == 0)
             .await;
         for n in [0, 150, 250, 299] {
@@ -803,8 +822,7 @@ impl UnsyncedRecord {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unsynced_progress_directory_keeps_the_deferred_messages_across_a_crash() {
     let recover = async |path: PolicyPath, removes: bool, room_id: &'static RoomId| {
-        let (live, mut running) =
-            passed_by_an_unfinished_crawl(room_id, Duration::from_secs(2)).await;
+        let (live, mut running) = passed_by_an_unfinished_crawl(room_id).await;
         if removes {
             // A session that could not read the record replaces it by an empty
             // one, and an empty record is a removed file.
@@ -842,6 +860,7 @@ async fn an_unsynced_progress_directory_keeps_the_deferred_messages_across_a_cra
             .await;
         restarted.notify(room_id, LAST_PASSED, &[]).await;
         live.install.crawl_all(&mut restarted).await;
+        live.make_due().await;
         live.wait("the queue is settled", async || live.pending().await == 0)
             .await;
         for n in [0, 150, 250, 299] {
@@ -876,14 +895,12 @@ async fn an_unsynced_progress_directory_keeps_the_deferred_messages_across_a_cra
 /// queue is kept, and a restart that resumes past it still finds its messages.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_that_overtakes_an_exclusion_keeps_the_deferred_messages() {
-    const DELAY: Duration = Duration::from_secs(2);
     let room_id = room_id!("!policy-overtaken:example.invalid");
-    let (live, running) = passed_by_an_unfinished_crawl(room_id, DELAY).await;
+    let (live, running) = passed_by_an_unfinished_crawl(room_id).await;
     let index = live.client.search_index();
     let writer = index.lock().await;
     live.install.set_policy(&[room_id]).await;
-    // The worker checks its queue several times in this time.
-    tokio::time::sleep(DELAY).await;
+    tokio::time::sleep(SEVERAL_LOOKS).await;
     live.install
         .session
         .apply_search_indexing_policy(&BTreeSet::new(), true)
@@ -914,8 +931,7 @@ async fn a_hold_waits_for_the_acknowledgement_of_a_page_excluded_before_its_comm
 }
 
 async fn a_hold_during_a_removal(page_is_due: bool, room_id: &'static RoomId) {
-    const DELAY: Duration = Duration::from_secs(2);
-    let (live, mut running) = passed_by_an_unfinished_crawl(room_id, DELAY).await;
+    let (live, mut running) = passed_by_an_unfinished_crawl(room_id).await;
     let other_process =
         matrix_sdk::SqliteEventCacheStore::open(live._dirs[2].path(), Some("synthetic-sdk-key"))
             .await
@@ -928,28 +944,33 @@ async fn a_hold_during_a_removal(page_is_due: bool, room_id: &'static RoomId) {
             .is_some()
     };
     let index = live.client.search_index();
-    let writer = index.lock().await;
+    let mut writer = index.lock().await;
     if page_is_due {
         // The worker reads the page and then waits for the writer lock.
-        tokio::time::sleep(DELAY * 2).await;
+        live.make_due().await;
+        tokio::time::sleep(SEVERAL_LOOKS).await;
     }
     running.notify(room_id, LAST_PASSED, &[room_id]).await;
     live.install.set_policy(&[room_id]).await;
-    if !page_is_due {
-        // The worker lists the queue and then waits for the writer lock.
-        tokio::time::sleep(DELAY).await;
-    }
-    live.wait("the other process has the store", async || {
-        lease(60_000).await
+    // Let the worker go on into the store only once it waits for the writer lock.
+    // On a slow host it may not be there yet; then it gets another turn.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            tokio::time::sleep(SEVERAL_LOOKS).await;
+            live.wait("the other process has the store", async || {
+                lease(60_000).await
+            })
+            .await;
+            drop(writer);
+            match tokio::time::timeout(Duration::from_millis(100), index.lock()).await {
+                Err(_) => break,
+                Ok(again) => writer = again,
+            }
+            assert!(lease(0).await, "the other process releases the store");
+        }
     })
-    .await;
-    drop(writer);
-    live.wait("the worker has the writer lock", async || {
-        tokio::time::timeout(Duration::from_millis(200), index.lock())
-            .await
-            .is_err()
-    })
-    .await;
+    .await
+    .expect("the worker has the writer lock");
 
     let no_room = BTreeSet::new();
     let mut hold = std::pin::pin!(
@@ -958,7 +979,8 @@ async fn a_hold_during_a_removal(page_is_due: bool, room_id: &'static RoomId) {
             .apply_search_indexing_policy(&no_room, true)
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(500), &mut hold)
+        // The worker gives up on the store after about 1.3 seconds.
+        tokio::time::timeout(Duration::from_millis(300), &mut hold)
             .await
             .is_err(),
         "a hold starts only after the queue was removed"
@@ -974,14 +996,14 @@ async fn a_hold_during_a_removal(page_is_due: bool, room_id: &'static RoomId) {
 /// fails. The hold then rejects that commit, which must not acknowledge the page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_progress_save_during_a_drain_keeps_the_deferred_messages() {
-    const DELAY: Duration = Duration::from_secs(2);
     let room_id = room_id!("!policy-unsaved-drain:example.invalid");
-    let (live, mut running) = passed_by_an_unfinished_crawl(room_id, DELAY).await;
+    let (live, mut running) = passed_by_an_unfinished_crawl(room_id).await;
     let record = BlockedRecord::new(&live.install);
     let index = live.client.search_index();
     // The worker reads its page and then waits here for the index.
     let writer = index.lock().await;
-    tokio::time::sleep(DELAY * 2).await;
+    live.make_due().await;
+    tokio::time::sleep(SEVERAL_LOOKS).await;
     let session = live.install.session.clone();
     let release = async move {
         while session.search_indexing_allows_room(room_id.as_str()) {
@@ -999,7 +1021,7 @@ async fn a_failed_progress_save_during_a_drain_keeps_the_deferred_messages() {
         live.install.session.take_search_indexing_blocked_work()
     })
     .await;
-    tokio::time::sleep(DELAY).await;
+    tokio::time::sleep(SEVERAL_LOOKS).await;
     assert_eq!(live.pending().await, 1, "the rejected page stays queued");
     record.unblock();
 }
@@ -1010,7 +1032,7 @@ async fn a_failed_progress_save_during_a_drain_keeps_the_deferred_messages() {
 async fn a_room_list_applies_a_held_exclusion_once_the_reread_is_saved() {
     let room_id = room_id!("!policy-retry:example.invalid");
     let other = "!policy-retry-other:example.invalid";
-    let (live, mut running) = passed_by_an_unfinished_crawl(room_id, Duration::from_secs(2)).await;
+    let (live, mut running) = passed_by_an_unfinished_crawl(room_id).await;
     let session = live.install.session.clone();
     let record = BlockedRecord::new(&live.install);
     let mut held = PolicyPath::Fence
@@ -1075,11 +1097,7 @@ async fn a_manual_backfill_disabled_in_flight_is_rejected_and_caught_up_after_re
 /// and indexes the replacement only after the room is enabled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_edit_while_disabled_removes_the_old_text_and_is_caught_up_after_restart() {
-    let live = LiveRoom::start(
-        room_id!("!policy-edit:example.invalid"),
-        Duration::from_millis(100),
-    )
-    .await;
+    let live = LiveRoom::start(room_id!("!policy-edit:example.invalid")).await;
     live.install.set_policy(&[live.room_id]).await;
     live.receive(
         live.factory
