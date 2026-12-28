@@ -166,6 +166,8 @@ impl Updates {
     pub fn install(&self) {
         #[cfg(target_os = "windows")]
         {
+            // A quit that started first already stopped the lifecycle; the GPUI
+            // quit hook runs on the same thread, so no separate claim is needed.
             let pending = self.change(|lifecycle| lifecycle.take_install_for_shutdown(|| true));
             if let Ok(pending) = pending {
                 *self.pending_install.lock().expect("pending install mutex") = Some(pending);
@@ -180,6 +182,15 @@ impl Updates {
     /// of the process, before the accounts stop.
     pub fn stop(&self) {
         self.runtime.block_on(self.shared.shutdown());
+    }
+
+    /// Windows: whether an update is waiting for the client to shut down.
+    #[cfg(target_os = "windows")]
+    pub fn has_pending_install(&self) -> bool {
+        self.pending_install
+            .lock()
+            .expect("pending install mutex")
+            .is_some()
     }
 
     /// Windows: starts the installer after the client has shut down. The
@@ -248,13 +259,10 @@ impl Native {
         Box::pin(async move { install.await.unwrap_or(Err(())) })
     }
 
-    #[cfg(target_os = "windows")]
-    fn install(&self, update: PendingUpdate<Release>) -> UpdateFuture<'static, Result<(), ()>> {
-        Box::pin(async move { install_pending(update) })
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(target_os = "macos"))]
     fn install(&self, _: PendingUpdate<Release>) -> UpdateFuture<'static, Result<(), ()>> {
+        // On Windows the update is taken by `take_install_for_shutdown` and
+        // started by `finish_install` after the client has shut down.
         Box::pin(async { Err(()) })
     }
 }

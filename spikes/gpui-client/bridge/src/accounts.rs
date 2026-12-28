@@ -301,13 +301,14 @@ impl Accounts {
             .any(|tab| tab.id == banner.tab && tab.account_key.as_ref() == Some(&banner.account))
     }
 
-    /// Stops every account and waits for the stores to close.
-    pub fn shutdown(&mut self) {
+    /// Stops every account and waits for the stores to close. Returns whether
+    /// every store closed cleanly before the deadline.
+    pub fn shutdown(&mut self) -> bool {
         let Some(tokio) = self.tokio.take() else {
-            return;
+            return true;
         };
         let inner = Arc::clone(&self.inner);
-        tokio.block_on(async {
+        let closed = tokio.block_on(async {
             inner.stop_watching().await;
             // Core closes its stores once told to; it would otherwise wait for
             // every connection of this process to be dropped.
@@ -316,14 +317,29 @@ impl Accounts {
                 let stop = CoreCommand::App(AppCommand::Shutdown { request_id });
                 let _ = connection.command(stop).await;
             }
-            let _ =
-                tokio::time::timeout(Duration::from_secs(10), inner.manager.shutdown_all()).await;
+            match tokio::time::timeout(
+                Duration::from_secs(10),
+                inner.manager.shutdown_all_checked(),
+            )
+            .await
+            {
+                Ok(Ok(())) => true,
+                Ok(Err(_)) | Err(_) => {
+                    koushi_diagnostics::record(koushi_diagnostics::DiagnosticEvent::new(
+                        koushi_diagnostics::DiagnosticLevel::Warn,
+                        "core.account_runtime_manager",
+                        "shutdown_incomplete",
+                    ));
+                    false
+                }
+            }
         });
         tokio.shutdown_timeout(Duration::from_secs(2));
         // Here and not on drop: macOS ends the process without dropping.
         if let Some(data_dir) = self.inner.paste_dir.parent() {
             remove_plaintext(data_dir);
         }
+        closed
     }
 }
 

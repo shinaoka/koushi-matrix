@@ -261,11 +261,24 @@ fn main() {
                     updates.read(cx).stop();
                 }
                 assistants.read(cx).assistants().stop();
-                tabs.update(cx, |tabs, _| tabs.shutdown());
+                let stores_closed = tabs.update(cx, |tabs, _| tabs.shutdown());
                 #[cfg(windows)]
                 if let Some(updates) = &updates {
-                    let _ = updates.read(cx).finish_install();
+                    let center = updates.read(cx);
+                    if center.has_pending_install()
+                        && (!stores_closed || center.finish_install().is_err())
+                    {
+                        koushi_gpui_bridge::diagnostics::record(
+                            koushi_gpui_bridge::diagnostics::DiagnosticEvent::new(
+                                koushi_gpui_bridge::diagnostics::DiagnosticLevel::Warn,
+                                "desktop.lifecycle",
+                                "windows_update_failed",
+                            ),
+                        );
+                    }
                 }
+                #[cfg(not(windows))]
+                let _ = stores_closed;
                 async {}
             }
         })

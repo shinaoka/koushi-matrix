@@ -213,19 +213,32 @@ async fn a_windows_beta_checks_downloads_verifies_and_stages_the_signed_installe
         "/callback?state=/R".to_owned(),
     ];
     let mut launched = None;
-    let result = windows::install_with(&archive, &found.update, &arguments, |path, parameters| {
+    let result = windows::install_with(&archive, &found.update, &arguments, |path, arguments| {
         assert_eq!(
             path.extension().and_then(|extension| extension.to_str()),
             Some("exe")
         );
         assert_eq!(std::fs::read(path).unwrap(), WINDOWS_INSTALLER);
-        launched = Some(parameters.to_string_lossy().into_owned());
+        launched = Some(
+            arguments
+                .iter()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+        );
         Ok(())
     });
     assert_eq!(result, Ok(()));
     assert_eq!(
-        launched.as_deref(),
-        Some(r#"/P /UPDATE /R /ARGS --data-dir "C:\Users\Me\Koushi Data" "/callback?state=/R""#)
+        launched.unwrap(),
+        [
+            "/P",
+            "/UPDATE",
+            "/R",
+            "/ARGS",
+            "--data-dir",
+            r"C:\Users\Me\Koushi Data",
+            "/callback?state=/R",
+        ]
     );
 
     // macOS keeps reading its own entry from the same mixed feed.
