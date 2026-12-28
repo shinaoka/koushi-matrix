@@ -123,7 +123,8 @@ pub fn tab_strip(label: SharedString, cx: &App) -> Stateful<Div> {
 
 /// The scrolling body of a panel.
 pub fn body(id: impl Into<ElementId>) -> Scrollable<Stateful<Div>> {
-    body_frame(id).overflow_y_scrollbar()
+    let id = id.into();
+    body_frame(id.clone()).overflow_y_scrollbar().id(id)
 }
 
 /// The scrolling body of a panel, tracked by a handle its caller keeps.

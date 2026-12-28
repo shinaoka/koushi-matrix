@@ -840,19 +840,25 @@ impl Ask {
 }
 
 fn code(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement + use<> {
-    div().id(id).test_support().w_full().child(
-        div()
-            .id(SharedString::from(format!("{id}-scroll")))
-            .w_full()
-            .max_h(rems(12.))
-            .overflow_y_scrollbar()
-            .p_2()
-            .rounded(px(6.))
-            .bg(cx.theme().muted)
-            .text_xs()
-            .font_family(cx.theme().mono_font_family.clone())
-            .child(text),
-    )
+    div()
+        .id(id)
+        .test_support()
+        .w_full()
+        .rounded(px(6.))
+        .bg(cx.theme().muted)
+        .overflow_hidden()
+        .child(
+            div()
+                .w_full()
+                .h_auto()
+                .max_h(rems(12.))
+                .overflow_y_scrollbar()
+                .id(SharedString::from(format!("{id}-scroll")))
+                .p_2()
+                .text_xs()
+                .font_family(cx.theme().mono_font_family.clone())
+                .child(text),
+        )
 }
 
 fn device(tab: &AccountTabSummary) -> Option<SharedString> {

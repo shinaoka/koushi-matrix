@@ -809,6 +809,7 @@ impl MessageField {
             .min_w_0()
             .max_h(px(240.))
             .overflow_y_scrollbar()
+            .id(numbered("composer-preview-scroll", self.index))
             .px(px(10.))
             .py(px(12.))
             .child(body);

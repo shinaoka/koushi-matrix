@@ -338,9 +338,9 @@ impl Composer {
                     let size = image.size(0);
                     let scale = window.scale_factor();
                     div()
-                        .id(("staged-actual", index))
                         .size_full()
                         .overflow_scrollbar()
+                        .id(("staged-actual", index))
                         .child(
                             picture
                                 .flex_none()

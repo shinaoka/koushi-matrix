@@ -281,10 +281,10 @@ impl Render for StickerDialog {
             .child(Input::new(&self.search))
             .child(
                 v_flex()
-                    .id("sticker-list")
                     .w_full()
                     .max_h(rems(22.))
                     .overflow_y_scrollbar()
+                    .id("sticker-list")
                     .gap_2()
                     .children(sections)
                     .children(empty),

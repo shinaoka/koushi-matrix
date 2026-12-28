@@ -309,10 +309,10 @@ impl Render for PeoplePanel {
                         )
                         .child(
                             v_flex()
-                                .id("people-knocks")
                                 .w_full()
                                 .max_h(rems(12.))
                                 .overflow_y_scrollbar()
+                                .id("people-knocks")
                                 .gap_1()
                                 .children(knocks.into_iter().map(|(user_id, label)| {
                                     let (accept, decline) = (user_id.clone(), user_id.clone());
@@ -611,9 +611,9 @@ impl Render for InviteDialog {
             })
             .child(
                 v_flex()
-                    .id("invite-candidates")
                     .max_h(rems(14.))
                     .overflow_y_scrollbar()
+                    .id("invite-candidates")
                     .children(candidates.iter().map(|c| {
                         let selectable = c.status == InviteTargetCandidateStatus::Selectable;
                         let user_id = c.user_id.clone();

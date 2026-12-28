@@ -677,11 +677,11 @@ impl Render for CreateRoomDialog {
             .gap_3()
             .child(
                 v_flex()
-                    .id("create-room-body")
                     .w_full()
                     .min_w_0()
                     .max_h(room - rems(5.).to_pixels(window.rem_size()))
                     .overflow_y_scrollbar()
+                    .id("create-room-body")
                     .gap_3()
                     .child(Input::new(&self.name))
                     .child(ui::muted(t("dialog.roomNameOptionalHelp"), cx))

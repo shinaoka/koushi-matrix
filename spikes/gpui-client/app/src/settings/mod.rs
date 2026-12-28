@@ -526,11 +526,11 @@ impl Render for SettingsDialog {
                 .child(div().w(rems(9.)).child(self.scope_item(cx)))
         };
         let body = div()
-            .id("settings-scroll")
             .flex_1()
             .min_w_0()
             .min_h_0()
             .overflow_y_scrollbar()
+            .id("settings-scroll")
             // The scroll area clips what sticks out of it, and a focus ring is
             // drawn outside its control: leave room on every side.
             .pl(px(4.))

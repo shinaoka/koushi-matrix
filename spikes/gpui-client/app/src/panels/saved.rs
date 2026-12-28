@@ -254,11 +254,11 @@ impl Render for SavedView {
             });
         }
         let mut list = v_flex()
-            .id("saved-list")
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scrollbar();
+            .overflow_y_scrollbar()
+            .id("saved-list");
         for item in &saved.items {
             let label = state
                 .rooms

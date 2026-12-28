@@ -291,9 +291,9 @@ impl Render for ForwardDialog {
             .child(Input::new(&self.filter))
             .child(
                 v_flex()
-                    .id("forward-rooms")
                     .max_h(rems(18.))
                     .overflow_y_scrollbar()
+                    .id("forward-rooms")
                     .children(rooms.into_iter().enumerate().map(|(ix, (room_id, label))| {
                         let this = cx.entity();
                         div()
@@ -542,15 +542,22 @@ impl Render for SourceDialog {
                         ))
                         .child(
                             div()
-                                .id("source-json")
-                                .max_h(rems(16.))
-                                .overflow_scrollbar()
-                                .p_2()
+                                .w_full()
                                 .rounded_md()
                                 .bg(theme.muted)
-                                .font_family("Menlo")
-                                .text_xs()
-                                .child(json),
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h_auto()
+                                        .max_h(rems(16.))
+                                        .overflow_scrollbar()
+                                        .id("source-json")
+                                        .p_2()
+                                        .font_family("Menlo")
+                                        .text_xs()
+                                        .child(json),
+                                ),
                         )
                     })
                     .into_any_element()

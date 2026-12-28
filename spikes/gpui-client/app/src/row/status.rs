@@ -329,10 +329,10 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
                     .content(move |_, _, cx| {
                         let muted = cx.theme().muted_foreground;
                         v_flex()
-                            .id("readers")
                             .w(px(260.))
                             .max_h(px(280.))
                             .overflow_y_scrollbar()
+                            .id("readers")
                             .p_2()
                             .gap_1()
                             .child(

@@ -764,10 +764,10 @@ impl Render for SpaceMembers {
             })
             .child(
                 v_flex()
-                    .id("space-members-list")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
+                    .id("space-members-list")
                     .when_some(invite_body, |this, body| this.child(body))
                     .children(rows)
                     .when(!invite_mode && !any, |this| {

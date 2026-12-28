@@ -160,10 +160,10 @@ impl Render for OwnSessionsAlert {
             .child(
                 // Many sessions scroll here; the conversation keeps its place.
                 v_flex()
-                    .id("own-sessions-list")
                     .gap_1()
                     .max_h(rems(8.))
                     .overflow_y_scrollbar()
+                    .id("own-sessions-list")
                     .children(sessions.iter().enumerate().map(|(index, device)| {
                         div()
                             .id(("own-session", index))

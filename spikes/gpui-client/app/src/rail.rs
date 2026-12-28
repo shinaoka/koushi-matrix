@@ -520,6 +520,8 @@ pub fn rail(
                 .map(|edge| marker(false, edge, scroll, &model.space_rail, cx)),
         )
         .child(check)
+        // The 16px scrollbar track overlays the right edge of the 72px rail;
+        // the tiles stay centred in the rail, so the overlap is accepted.
         .vertical_scrollbar(scroll);
 
     let create = {
