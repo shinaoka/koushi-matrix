@@ -281,8 +281,8 @@ mod tests {
         let mut requested = HashSet::new();
         let _ = take_model_visits();
         settled(&all, &mut requested);
-        let plan = plan(&[&all[0]], &all, &requested);
-        assert_eq!(plan, PreviewPlan::default());
+        let next = plan(&[&all[0]], &all, &requested);
+        assert_eq!(next, PreviewPlan::default());
         assert_eq!(
             take_model_visits(),
             0,
@@ -292,15 +292,15 @@ mod tests {
         // A requested row that is still visible also needs no full-window scan.
         requested.insert("$b".to_owned());
         let _ = take_model_visits();
-        let plan = plan(&[&all[1]], &all, &requested);
-        assert_eq!(plan, PreviewPlan::default());
+        let next = plan(&[&all[1]], &all, &requested);
+        assert_eq!(next, PreviewPlan::default());
         assert_eq!(take_model_visits(), 0);
 
         // Once it leaves the screen, one bounded pass detects the stale request.
         let _ = take_model_visits();
-        let plan = plan(&[&all[0]], &all, &requested);
-        assert!(plan.cancel);
-        assert!(plan.load.is_empty());
+        let next = plan(&[&all[0]], &all, &requested);
+        assert!(next.cancel);
+        assert!(next.load.is_empty());
         assert!(take_model_visits() > 0);
     }
 }
