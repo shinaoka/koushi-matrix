@@ -7,9 +7,19 @@ on:
     branches: [main]
     paths: &paths
       - .github/workflows/native-client.yml
+      - .cargo/config.toml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - apps/desktop/package.json
       - apps/desktop/src/i18n/**
+      - apps/desktop/src-tauri/icons/**
       - crates/**
+      - scripts/check-sdk-submodule.mjs
       - scripts/lib/local-homeserver-qa.mjs
+      - scripts/native-release.mjs
+      - scripts/native-release.test.mjs
+      - scripts/windows-installer.test.mjs
       - spikes/gpui-client/**
       - vendor/matrix-rust-sdk
   pull_request:
@@ -120,3 +130,130 @@ jobs:
               --tauri-binary="$RUNNER_TEMP/koushi-tauri/usr/bin/koushi-desktop" \
               --native-official="$RUNNER_TEMP/koushi-native-official" \
               --native-official-driver="$RUNNER_TEMP/koushi-native-official-driver"
+
+  windows-install:
+    name: Native client Windows install and hand-over
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Rust toolchain (1.100.0)
+        uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/gpui-client -> target
+          shared-key: koushi-native-client
+          save-if: false
+      - name: Check SDK and native version
+        id: native
+        run: |
+          node scripts/check-sdk-submodule.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/native-release.mjs version --github-output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native installer and release rules tests
+        run: |
+          node --test scripts/windows-installer.test.mjs scripts/native-release.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Ensure NSIS 3.13.0 is available
+        run: |
+          function Get-NSISVersion([string]$Path) {
+            $text = (& $Path -VERSION 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "makensis -VERSION failed for $Path" }
+            return $text
+          }
+          $isPinned = { param($text) $text -match '(?<![0-9.])3\.13(?:\.0)?(?![0-9.])' }
+          $nsisDir = Join-Path ${env:ProgramFiles(x86)} "NSIS"
+          $makensis = $null
+          $existing = Get-Command makensis -ErrorAction SilentlyContinue
+          if ($existing) {
+            $text = Get-NSISVersion $existing.Path
+            if (& $isPinned $text) { $makensis = $existing.Path }
+          }
+          $pinnedExe = Join-Path $nsisDir "makensis.exe"
+          if (-not $makensis -and (Test-Path -LiteralPath $pinnedExe)) {
+            $text = Get-NSISVersion $pinnedExe
+            if (& $isPinned $text) { $makensis = $pinnedExe }
+          }
+          if (-not $makensis) {
+            choco install nsis.install --version 3.13.0 -y --no-progress --force
+            if ($LASTEXITCODE -ne 0) {
+              throw "choco install nsis.install failed with exit code $LASTEXITCODE"
+            }
+            if (-not (Test-Path -LiteralPath $pinnedExe)) {
+              throw "NSIS installed without makensis.exe at $nsisDir"
+            }
+            $text = Get-NSISVersion $pinnedExe
+            if (-not (& $isPinned $text)) {
+              throw "NSIS 3.13.0 required, got: $text"
+            }
+            $makensis = $pinnedExe
+          }
+          $text = Get-NSISVersion $makensis
+          Write-Host "makensis: $text ($makensis)"
+          if (-not (& $isPinned $text)) { throw "NSIS 3.13.0 required, got: $text" }
+          "MAKENSIS=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          $env:MAKENSIS = $makensis
+      - name: Build the official client
+        working-directory: spikes/gpui-client
+        run: cargo build --release --locked -p koushi-gpui-client --features official
+      - name: Build the programs for assistants
+        run: cargo build --release --locked -p koushi-mcp --bins
+      - name: Build the Windows installer
+        env:
+          VERSION: ${{ steps.native.outputs.version }}
+        run: |
+          node spikes/gpui-client/scripts/release-windows.mjs "$env:VERSION" target/release target/release/koushi-gpui-client.exe release-assets
+      - name: Download the released Tauri client (0.42.6)
+        run: |
+          $url = 'https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.6/Koushi-windows-x64-unsigned.exe'
+          $dest = Join-Path $env:RUNNER_TEMP 'Koushi-windows-x64-0.42.6.exe'
+          Invoke-WebRequest -Uri $url -OutFile $dest
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $dest).Hash.ToLower()
+          if ($hash -ne 'd03bd9df8dc6a5ba437d9cee60e4b60882a0ebe03aa0a1ad3f552e937aa77bf7') {
+            throw "released Tauri 0.42.6 SHA-256 mismatch: $hash"
+          }
+          "KOUSHI_TAURI_INSTALLER=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+      - name: Exclusion and browser-return tests (Rust)
+        working-directory: spikes/gpui-client
+        env:
+          CARGO_BUILD_JOBS: "8"
+          RUST_TEST_THREADS: "4"
+        run: |
+          $logDir = Join-Path $env:RUNNER_TEMP 'koushi-windows-install'
+          New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+          function Invoke-CargoTests([string]$Log, [string[]]$Arguments) {
+            & cargo test --locked -p koushi-gpui-client @Arguments |
+              Tee-Object -FilePath $Log
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Select-String -LiteralPath $Log -Pattern '^test result: ok\. [1-9][0-9]* passed' -Quiet)) {
+              throw "no tests passed for: $($Arguments -join ' ') (see $Log)"
+            }
+          }
+          $predecessorLog = Join-Path $logDir 'native-windows-predecessor-tests.log'
+          Invoke-CargoTests $predecessorLog @('--lib', 'predecessor::platform::tests::', '--', '--test-threads=1')
+          $browserReturnLog = Join-Path $logDir 'native-windows-browser-return-tests.log'
+          Invoke-CargoTests $browserReturnLog @('--bin', 'koushi-gpui-client', 'tests::', '--', '--test-threads=1')
+      - name: Windows installer, update over Tauri 0.42.6, and hand-over checks
+        run: |
+          pwsh -NoProfile -File spikes/gpui-client/scripts/test-windows-install.ps1 `
+            -Installer release-assets/Koushi-windows-x64-unsigned.exe `
+            -TauriInstaller "$env:KOUSHI_TAURI_INSTALLER" `
+            -Version "${{ steps.native.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows install logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-install-logs
+          path: ${{ runner.temp }}/koushi-windows-install
+          if-no-files-found: ignore
+          retention-days: 7
