@@ -559,7 +559,7 @@ async fn deferred_messages_an_unfinished_crawl_passed_are_read_after_the_enable(
         messages = messages.add_timeline_event(
             live.factory
                 .text_msg(format!("passedneedle{n:03}"))
-                .event_id(&id.unwrap()),
+                .event_id(id.unwrap()),
         );
     }
     live.server.sync_room(&live.client, messages).await;
