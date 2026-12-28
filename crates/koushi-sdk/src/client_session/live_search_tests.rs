@@ -461,7 +461,7 @@ async fn disabled_room_drops_new_live_content_but_applies_redactions() {
         },
     );
     let disabled: std::collections::BTreeSet<String> = [room_id.to_string()].into_iter().collect();
-    session.apply_search_indexing_policy(&disabled, false);
+    session.apply_search_indexing_policy(&disabled, false).await;
 
     server
         .sync_room(

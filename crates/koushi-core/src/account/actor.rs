@@ -3106,7 +3106,9 @@ impl AccountActor {
                         if !policy_resolved
                             || (self.search_indexing_hold_all && room_ids.is_empty())
                         {
-                            session.apply_search_indexing_policy(&disabled_room_ids, true);
+                            session
+                                .apply_search_indexing_policy(&disabled_room_ids, true)
+                                .await;
                         } else {
                             let was_holding = self.search_indexing_hold_all;
                             self.search_indexing_hold_all =

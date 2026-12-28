@@ -280,14 +280,17 @@ impl MatrixClientSession {
     /// `block_all` is the conservative startup hold used while the joined
     /// Space graph is not known yet; it clears on the first authoritative room
     /// list notification.
-    pub fn apply_search_indexing_policy(
+    ///
+    /// Waits while the SDK worker drops the queue of a room excluded so far, so
+    /// nothing is dropped under the previous policy once this returns.
+    pub async fn apply_search_indexing_policy(
         &self,
         disabled_room_ids: &std::collections::BTreeSet<String>,
         block_all: bool,
     ) {
         let policy = self.client.search_indexing_policy();
         if block_all {
-            policy.set_block_all(true);
+            policy.set_block_all(true).await;
         } else {
             let rooms = disabled_room_ids
                 .iter()
@@ -295,7 +298,7 @@ impl MatrixClientSession {
                     matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()).ok()
                 })
                 .collect::<Vec<_>>();
-            policy.set_disabled_rooms(rooms);
+            policy.set_disabled_rooms(rooms).await;
         }
         self.refresh_search_indexing_policy_counters();
     }

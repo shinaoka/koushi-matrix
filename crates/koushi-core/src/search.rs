@@ -898,7 +898,9 @@ pub(crate) async fn fence_indexing_policy(
         None => false,
     };
     let hold_all = hold_all || (!saved && newly_excludes_a_room(session, &disabled_room_ids));
-    session.apply_search_indexing_policy(&disabled_room_ids, hold_all);
+    session
+        .apply_search_indexing_policy(&disabled_room_ids, hold_all)
+        .await;
     // Commits that started before the policy update end here; all later writers
     // re-check it under this same lock.
     session.fence_search_index_writes().await;
@@ -932,7 +934,9 @@ pub(crate) async fn apply_room_list_indexing_policy(
         .unwrap_or(false),
         None => false,
     };
-    session.apply_search_indexing_policy(disabled_room_ids, !saved);
+    session
+        .apply_search_indexing_policy(disabled_room_ids, !saved)
+        .await;
     !saved
 }
 

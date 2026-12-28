@@ -337,10 +337,12 @@ impl AccountActor {
                         .values()
                         .any(|preference| preference.local_indexing.is_some());
                     self.search_indexing_hold_all = has_overrides;
-                    session.apply_search_indexing_policy(
-                        &std::collections::BTreeSet::new(),
-                        has_overrides,
-                    );
+                    session
+                        .apply_search_indexing_policy(
+                            &std::collections::BTreeSet::new(),
+                            has_overrides,
+                        )
+                        .await;
                     let _ = self
                         .action_tx
                         .send(vec![koushi_state::AppAction::RoomPreferencesLoaded {
@@ -352,7 +354,9 @@ impl AccountActor {
                     // Fail closed: no room list resolves the policy until the
                     // AppActor has loaded the preferences itself.
                     self.search_indexing_hold_all = true;
-                    session.apply_search_indexing_policy(&std::collections::BTreeSet::new(), true);
+                    session
+                        .apply_search_indexing_policy(&std::collections::BTreeSet::new(), true)
+                        .await;
                 }
             }
         }

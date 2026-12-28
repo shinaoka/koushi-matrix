@@ -6,9 +6,10 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use matrix_sdk::event_cache::LiveSearchBatching;
 use matrix_sdk::ruma::{RoomId, room_id};
-use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+use matrix_sdk_base::event_cache::store::{EventCacheStore as _, EventCacheStoreLockState};
 use tokio::sync::{broadcast, mpsc};
 
 use super::history_batching::{count_search_hits, persisted_reads, setup_persisted_room};
@@ -94,9 +95,10 @@ impl Installation {
             .clone()
     }
 
-    fn set_policy(&self, disabled: &[&RoomId]) {
+    async fn set_policy(&self, disabled: &[&RoomId]) {
         self.session
-            .apply_search_indexing_policy(&room_set(disabled), false);
+            .apply_search_indexing_policy(&room_set(disabled), false)
+            .await;
     }
 
     async fn run_page(&self, checkpoint: HistoryCrawlCheckpoint) -> HistoryCrawlPageResult {
@@ -195,7 +197,9 @@ impl CrawlClock for DisableAfterFirstPage {
             0 => Duration::ZERO,
             _ => {
                 self.session
-                    .apply_search_indexing_policy(&[self.room_id.clone()].into(), false);
+                    .apply_search_indexing_policy(&[self.room_id.clone()].into(), false)
+                    .now_or_never()
+                    .expect("no queue is being dropped");
                 if self.end_batch {
                     Duration::from_secs(24 * 60 * 60)
                 } else {
@@ -270,7 +274,7 @@ async fn a_page_disabled_in_flight_never_advances_the_durable_checkpoint() {
         first.notify(&room_id, NEWEST, &[&room_id]).await;
         drop(first);
         let mut second = install.start();
-        install.set_policy(&[]);
+        install.set_policy(&[]).await;
         second.notify(&room_id, NEWEST, &[]).await;
         install.crawl_all(&mut second).await;
         for n in [0, 98, 150, 199, 250, 299, 398] {
@@ -294,10 +298,10 @@ async fn a_rejected_page_retries_when_the_room_is_enabled_again_already() {
     let mut running = install.start();
     running.notify(room_id, NEWEST, &[]).await;
     let checkpoint = running.actor.pop_crawl_checkpoint_for_test().unwrap();
-    install.set_policy(&[room_id]);
+    install.set_policy(&[room_id]).await;
     let result = install.run_page(checkpoint).await;
     assert!(matches!(result, HistoryCrawlPageResult::Rejected { .. }));
-    install.set_policy(&[]);
+    install.set_policy(&[]).await;
     running.actor.handle_crawl_result_for_test(result).await;
     install.crawl_all(&mut running).await;
     assert!(install.finds(room_id, 0).await);
@@ -317,7 +321,7 @@ async fn a_queued_page_of_a_disabled_room_reads_neither_store_nor_network() {
     let mut network = checkpoint.clone();
     network.history_source = CrawlHistorySource::Network;
 
-    install.set_policy(&[room_id]);
+    install.set_policy(&[room_id]).await;
     let reads = persisted_reads(&session).await.body_rows_decoded;
     let requests = server.server().received_requests().await.unwrap().len();
     for checkpoint in [checkpoint, network] {
@@ -345,7 +349,7 @@ async fn a_queued_page_of_a_disabled_room_reads_neither_store_nor_network() {
     assert!(queued.stopped_rows() >= 1);
     drop(queued);
     let mut restarted = install.start();
-    install.set_policy(&[]);
+    install.set_policy(&[]).await;
     restarted.notify(room_id, NEWEST, &[]).await;
     install.crawl_all(&mut restarted).await;
     assert!(install.finds(room_id, 0).await);
@@ -508,6 +512,21 @@ impl LiveRoom {
         .contains(&format!("$passed{n:03}:example.invalid"))
     }
 
+    /// Restart after [`passed_by_an_unfinished_crawl`] with every room enabled.
+    /// The crawl resumes past the queued messages, so only the queue has them.
+    async fn resumes_past_the_queue_without_loss(&self, running: RunningActor) {
+        drop(running);
+        let mut restarted = self.install.start();
+        self.install.set_policy(&[]).await;
+        restarted.notify(self.room_id, LAST_PASSED, &[]).await;
+        self.install.crawl_all(&mut restarted).await;
+        self.wait("the queue is settled", async || self.pending().await == 0)
+            .await;
+        for n in [0, 150, 250, 299] {
+            assert!(self.finds_passed(n).await, "message {n} was lost");
+        }
+    }
+
     /// Tell a running actor about the disable, restart, enable, and catch up.
     async fn restart_enabled(&self, latest: &str) {
         let mut running = self.install.start();
@@ -518,7 +537,7 @@ impl LiveRoom {
         );
         drop(running);
         let mut restarted = self.install.start();
-        self.install.set_policy(&[]);
+        self.install.set_policy(&[]).await;
         restarted.notify(self.room_id, latest, &[]).await;
         self.install.crawl_all(&mut restarted).await;
     }
@@ -541,7 +560,7 @@ async fn a_live_batch_due_after_the_disable_is_dropped_and_caught_up_after_resta
     .await;
     live.wait("the message is queued", async || live.pending().await == 1)
         .await;
-    live.install.set_policy(&[live.room_id]);
+    live.install.set_policy(&[live.room_id]).await;
     live.wait("the due batch is dropped", async || {
         live.pending().await == 0
     })
@@ -614,7 +633,7 @@ async fn deferred_messages_an_unfinished_crawl_passed_are_read_after_the_enable(
     .await;
     drop(running);
 
-    live.install.set_policy(&[live.room_id]);
+    live.install.set_policy(&[live.room_id]).await;
     live.wait("the queue is dropped", async || live.pending().await == 0)
         .await;
     assert!(!live.finds_passed(299).await, "nothing had indexed them");
@@ -862,29 +881,67 @@ async fn a_hold_that_overtakes_an_exclusion_keeps_the_deferred_messages() {
     let (live, running) = passed_by_an_unfinished_crawl(room_id, DELAY).await;
     let index = live.client.search_index();
     let writer = index.lock().await;
-    live.install.set_policy(&[room_id]);
+    live.install.set_policy(&[room_id]).await;
     // The worker checks its queue several times in this time.
     tokio::time::sleep(DELAY).await;
     live.install
         .session
-        .apply_search_indexing_policy(&BTreeSet::new(), true);
+        .apply_search_indexing_policy(&BTreeSet::new(), true)
+        .await;
     drop(writer);
     live.wait("the worker sees the hold", async || {
         live.install.session.take_search_indexing_blocked_work() || live.pending().await == 0
     })
     .await;
     assert_eq!(live.pending().await, 1, "a hold keeps every queue");
-    drop(running);
+    live.resumes_past_the_queue_without_loss(running).await;
+}
 
-    let mut restarted = live.install.start();
-    live.install.set_policy(&[]);
-    restarted.notify(room_id, LAST_PASSED, &[]).await;
-    live.install.crawl_all(&mut restarted).await;
-    live.wait("the queue is settled", async || live.pending().await == 0)
+/// The worker has the index writer lock and is about to drop the queue of an
+/// excluded room, but another process has the event store. A hold that starts
+/// then must still keep the queue: the worker may only act on the policy it sees
+/// when nothing is left to wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_that_starts_while_a_drop_waits_for_the_store_keeps_the_deferred_messages() {
+    const DELAY: Duration = Duration::from_secs(2);
+    let room_id = room_id!("!policy-late-hold:example.invalid");
+    let (live, running) = passed_by_an_unfinished_crawl(room_id, DELAY).await;
+    let other_process =
+        matrix_sdk::SqliteEventCacheStore::open(live._dirs[2].path(), Some("synthetic-sdk-key"))
+            .await
+            .unwrap();
+    let lease = async |duration_ms| {
+        other_process
+            .try_take_leased_lock(duration_ms, "default", "other process")
+            .await
+            .unwrap()
+            .is_some()
+    };
+    let index = live.client.search_index();
+    let writer = index.lock().await;
+    live.install.set_policy(&[room_id]).await;
+    // The worker lists the queue and then waits for the writer lock.
+    tokio::time::sleep(DELAY).await;
+    live.wait("the other process has the store", async || {
+        lease(60_000).await
+    })
+    .await;
+    drop(writer);
+    live.wait("the worker has the writer lock", async || {
+        tokio::time::timeout(Duration::from_millis(200), index.lock())
+            .await
+            .is_err()
+    })
+    .await;
+
+    live.install
+        .session
+        .apply_search_indexing_policy(&BTreeSet::new(), true)
         .await;
-    for n in [0, 150, 250, 299] {
-        assert!(live.finds_passed(n).await, "message {n} was lost");
-    }
+    assert!(lease(0).await, "the other process releases the store");
+    drop(index.lock().await);
+    assert_eq!(live.pending().await, 1, "a hold keeps every queue");
+    live.resumes_past_the_queue_without_loss(running).await;
 }
 
 /// The queue is due, and the SDK worker is about to commit it, when the save
@@ -968,7 +1025,7 @@ async fn a_manual_backfill_disabled_in_flight_is_rejected_and_caught_up_after_re
     // A manual start runs its page at once; take the page here instead.
     let mut checkpoint = running.actor.pop_crawl_checkpoint_for_test().unwrap();
     checkpoint.manual = true;
-    install.set_policy(&[room_id]);
+    install.set_policy(&[room_id]).await;
     let result = install.run_page(checkpoint).await;
     assert!(matches!(result, HistoryCrawlPageResult::Rejected { .. }));
     running.actor.handle_crawl_result_for_test(result).await;
@@ -982,7 +1039,7 @@ async fn a_manual_backfill_disabled_in_flight_is_rejected_and_caught_up_after_re
     drop(running);
 
     let mut restarted = install.start();
-    install.set_policy(&[]);
+    install.set_policy(&[]).await;
     restarted.notify(room_id, NEWEST, &[]).await;
     install.crawl_all(&mut restarted).await;
     assert!(install.finds(room_id, 0).await);
@@ -997,7 +1054,7 @@ async fn an_edit_while_disabled_removes_the_old_text_and_is_caught_up_after_rest
         Duration::from_millis(100),
     )
     .await;
-    live.install.set_policy(&[live.room_id]);
+    live.install.set_policy(&[live.room_id]).await;
     live.receive(
         live.factory
             .text_msg("* replacementneedle")
@@ -1043,7 +1100,7 @@ async fn a_late_decryption_while_disabled_waits_for_the_enable() {
     running.notify(room_id, NEWEST, &[]).await;
     install.crawl_all(&mut running).await;
     running.notify(room_id, NEWEST, &[room_id]).await;
-    install.set_policy(&[room_id]);
+    install.set_policy(&[room_id]).await;
     // The index lacks the message as long as it was undecryptable.
     client.search_index().clear().await.unwrap();
 
@@ -1062,7 +1119,7 @@ async fn a_late_decryption_while_disabled_waits_for_the_enable() {
     drop(running);
 
     let mut restarted = install.start();
-    install.set_policy(&[]);
+    install.set_policy(&[]).await;
     restarted.notify(room_id, NEWEST, &[]).await;
     install.crawl_all(&mut restarted).await;
     assert!(install.finds(room_id, 0).await);
