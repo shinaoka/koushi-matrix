@@ -7754,11 +7754,11 @@ stateDiagram-v2
   directory keeps the SDK held.
 - The SDK policy is one state: the hold and the disabled rooms change together, and
   a room is held, excluded or allowed in one read. The worker removes deferred roots
-  in two cases only. It drops the queue of an excluded room while the policy is
-  pinned: every policy change waits for that one store operation, so nothing is
-  dropped once a hold or a re-enabled room is in effect. And it acknowledges a page
-  that it committed to the index; a hold that starts during the commit does not undo
-  that, and nothing is lost by it.
+  only while the policy is pinned: it classifies the room a last time, and every
+  policy change waits until the removal has ended. It never removes them for a held
+  room, nor for a re-enabled room unless it committed them to the index. Once a hold
+  is in effect every queue is therefore kept; a drop that ended before the hold is
+  covered by the reread saved for that exclusion.
 - `SearchActor::apply_indexing_policy_work`
   removes disabled rooms from the crawl queue and body-free queues, aborts and
   awaits an active page for a newly disabled room, and settles the room row with

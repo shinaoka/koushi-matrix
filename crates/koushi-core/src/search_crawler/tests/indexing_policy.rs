@@ -513,7 +513,7 @@ impl LiveRoom {
     }
 
     /// Restart after [`passed_by_an_unfinished_crawl`] with every room enabled.
-    /// The crawl resumes past the queued messages, so only the queue has them.
+    /// A message the crawl resumes past is found only if the queue still has it.
     async fn resumes_past_the_queue_without_loss(&self, running: RunningActor) {
         drop(running);
         let mut restarted = self.install.start();
@@ -897,15 +897,14 @@ async fn a_hold_that_overtakes_an_exclusion_keeps_the_deferred_messages() {
     live.resumes_past_the_queue_without_loss(running).await;
 }
 
-/// The worker has the index writer lock and is about to drop the queue of an
-/// excluded room, but another process has the event store. A hold that starts
-/// then must still keep the queue: the worker may only act on the policy it sees
-/// when nothing is left to wait for.
+/// The worker saw the exclusion and is dropping the queue, but another process has
+/// the event store. A hold that starts then waits for the drop, so it never loses a
+/// queue it promised to keep; what was dropped before it is owed on disk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_hold_that_starts_while_a_drop_waits_for_the_store_keeps_the_deferred_messages() {
+async fn a_hold_waits_for_a_drop_in_progress_whose_messages_are_owed() {
     const DELAY: Duration = Duration::from_secs(2);
     let room_id = room_id!("!policy-late-hold:example.invalid");
-    let (live, running) = passed_by_an_unfinished_crawl(room_id, DELAY).await;
+    let (live, mut running) = passed_by_an_unfinished_crawl(room_id, DELAY).await;
     let other_process =
         matrix_sdk::SqliteEventCacheStore::open(live._dirs[2].path(), Some("synthetic-sdk-key"))
             .await
@@ -919,6 +918,7 @@ async fn a_hold_that_starts_while_a_drop_waits_for_the_store_keeps_the_deferred_
     };
     let index = live.client.search_index();
     let writer = index.lock().await;
+    running.notify(room_id, LAST_PASSED, &[room_id]).await;
     live.install.set_policy(&[room_id]).await;
     // The worker lists the queue and then waits for the writer lock.
     tokio::time::sleep(DELAY).await;
@@ -934,13 +934,22 @@ async fn a_hold_that_starts_while_a_drop_waits_for_the_store_keeps_the_deferred_
     })
     .await;
 
-    live.install
-        .session
-        .apply_search_indexing_policy(&BTreeSet::new(), true)
-        .await;
+    let no_room = BTreeSet::new();
+    let mut hold = std::pin::pin!(
+        live.install
+            .session
+            .apply_search_indexing_policy(&no_room, true)
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut hold)
+            .await
+            .is_err(),
+        "a hold starts only after the drop"
+    );
     assert!(lease(0).await, "the other process releases the store");
-    drop(index.lock().await);
-    assert_eq!(live.pending().await, 1, "a hold keeps every queue");
+    hold.await;
+    assert_eq!(live.pending().await, 0, "the drop ended before the hold");
+    assert!(live.install.record(room_id).needs_reread);
     live.resumes_past_the_queue_without_loss(running).await;
 }
 
