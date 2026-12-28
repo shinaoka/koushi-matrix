@@ -688,7 +688,7 @@ function Start-Peer([string]$Mode, [string]$Label) {
   Wait-Until {
     (Test-Path -LiteralPath $log) -and
       ((Get-Content -LiteralPath $log -Raw) -match '(?m)^ready')
-  } 30 "peer $Label ready"
+  } 30 "peer $Label ready" | Out-Null
   return @{ Process = $process; Log = $log; Exe = $exe }
 }
 
@@ -763,6 +763,10 @@ function Assert-NoWebView2([string]$Label) {
   Assert ($ascii.IndexOf('WebView2', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) "${Label}: client binary mentions WebView2"
   $utf16 = [System.Text.Encoding]::Unicode.GetString($bytes)
   Assert ($utf16.IndexOf('WebView2', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) "${Label}: client binary mentions WebView2 in UTF-16"
+  if ($bytes.Length -gt 1) {
+    $utf16Odd = [System.Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1)
+    Assert ($utf16Odd.IndexOf('WebView2', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) "${Label}: client binary mentions WebView2 in UTF-16 at an odd offset"
+  }
 }
 
 function Assert-Removed([string]$Label) {
@@ -775,7 +779,7 @@ function Assert-Removed([string]$Label) {
       (-not (Test-Path -LiteralPath $desktopShortcut)) -and
       (-not (Test-Path -LiteralPath $startMenuShortcut)) -and
       (-not (Test-Path -LiteralPath $startMenuUninstall))
-  } 30 "${Label}: uninstall did not remove everything"
+  } 30 "${Label}: uninstall did not remove everything" | Out-Null
 }
 
 function New-DataMarkers {
@@ -891,7 +895,7 @@ try {
     } finally {
       Stop-Peer $peer
     }
-    Write-Host 'windows_exclusion_native_first=ok'
+    Write-Host 'windows_exclusion_native_peer_show_only=ok'
   } finally {
     Set-Content -LiteralPath $dismissStop -Value 'stop' -Encoding ASCII
     if ($null -ne $dismisser -and -not $dismisser.HasExited) {
@@ -916,7 +920,7 @@ try {
     (Test-Path -LiteralPath (Join-Path $installDir 'koushi-desktop.exe')) -and
       (Test-HkcuKey $uninstallKey) -and
       ((Get-HkcuValue $uninstallKey 'DisplayVersion') -eq '0.42.6')
-  } 60 'released Tauri 0.42.6 install'
+  } 60 'released Tauri 0.42.6 install' | Out-Null
   $tauriVersion = Get-HkcuValue $uninstallKey 'DisplayVersion'
   Assert ($tauriVersion -eq '0.42.6') "Tauri installer version is $tauriVersion, expected 0.42.6"
   Write-Host 'windows_tauri_install=ok'
@@ -935,13 +939,15 @@ try {
   $quitServer = Start-ProcessEx -FilePath $helperExe -Arguments @('quit-server', '--data-dir', $quitDir, '--log', $quitLog, '--ready', $quitReady)
   $script:startedPids += $quitServer.Id
   try {
-    Wait-Until { Test-Path -LiteralPath $quitReady } 30 'quit server ready'
+    Wait-Until { Test-Path -LiteralPath $quitReady } 30 'quit server ready' | Out-Null
     Invoke-Installer -Path $installerPath -Arguments @('/P', '/UPDATE', '/R', '/ARGS', '--data-dir', $quitDir, '--quit') -TimeoutSeconds 300
 
-    Wait-Until { $oldPeer.Process.HasExited } 30 'old client to end during install'
+    Wait-Until { $oldPeer.Process.HasExited } 30 'old client to end during install' | Out-Null
+    $oldPeerLines = @(Get-Content -LiteralPath $oldPeer.Log)
+    Assert ($oldPeerLines -contains 'close') "old client ended without the close request: $($oldPeerLines -join '; ')"
     Write-Host 'windows_tauri_old_client_ended=ok'
 
-    Wait-Until { $quitServer.HasExited } 30 'relaunched client to finish --quit'
+    Wait-Until { $quitServer.HasExited } 30 'relaunched client to finish --quit' | Out-Null
     Assert ($quitServer.ExitCode -eq 0) "quit server exited $($quitServer.ExitCode)"
     $quitLines = @(Get-Content -LiteralPath $quitLog)
     Assert ($quitLines -contains 'word=ok') "relaunch handshake missing: $($quitLines -join '; ')"
