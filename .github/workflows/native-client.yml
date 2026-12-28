@@ -197,14 +197,11 @@ jobs:
             }
             $makensis = $pinnedExe
           }
-          $makensisDir = Split-Path -Parent $makensis
-          if (-not (($env:PATH -split ';') -contains $makensisDir)) {
-            Add-Content -Path $env:GITHUB_PATH -Value $makensisDir
-            $env:PATH = "$makensisDir;$env:PATH"
-          }
           $text = Get-NSISVersion $makensis
           Write-Host "makensis: $text ($makensis)"
           if (-not (& $isPinned $text)) { throw "NSIS 3.13.0 required, got: $text" }
+          "MAKENSIS=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          $env:MAKENSIS = $makensis
       - name: Build the official client
         working-directory: spikes/gpui-client
         run: cargo build --release --locked -p koushi-gpui-client --features official

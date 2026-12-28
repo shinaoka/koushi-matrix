@@ -663,7 +663,7 @@ $helperExe = Join-Path $work 'KoushiTestHelper.exe'
 if ($LASTEXITCODE -ne 0) { throw "csc failed with $LASTEXITCODE" }
 
 $script:startedPids = @()
-$script:createdCredentials = $false
+$script:createdCredTargets = @()
 
 function Stop-StartedProcess([int]$ProcessId) {
   try {
@@ -803,7 +803,6 @@ function Assert-DataMarkers([hashtable]$Hashes, [string]$Label) {
 }
 
 function New-TestCredentials {
-  $script:createdCredentials = $true
   foreach ($target in $credTargets) {
     $probe = Join-Path $work ("cred-probe-" + [guid]::NewGuid().ToString() + '.bin')
     $probeProcess = Start-ProcessEx -FilePath $helperExe -Arguments @('cred-read', '--target', $target, '--out', $probe) -TimeoutSeconds 30
@@ -811,6 +810,7 @@ function New-TestCredentials {
     $blob = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($credBlobs[$target]))
     $writeProcess = Start-ProcessEx -FilePath $helperExe -Arguments @('cred-write', '--target', $target, '--blob', $blob) -TimeoutSeconds 30
     Assert ($writeProcess.ExitCode -eq 0) "credential write failed: $target (exit $($writeProcess.ExitCode))"
+    $script:createdCredTargets += $target
   }
 }
 
@@ -827,13 +827,13 @@ function Assert-TestCredentials([string]$Label) {
 
 function Remove-TestCredentials {
   if (-not (Test-Path -LiteralPath $helperExe)) { return }
-  foreach ($target in $credTargets) {
+  foreach ($target in @($script:createdCredTargets)) {
     try {
       Start-ProcessEx -FilePath $helperExe -Arguments @('cred-delete', '--target', $target) -TimeoutSeconds 30 | Out-Null
     } catch {
     }
   }
-  $script:createdCredentials = $false
+  $script:createdCredTargets = @()
 }
 
 try {
@@ -994,7 +994,7 @@ try {
   foreach ($processId in @($script:startedPids)) {
     Stop-StartedProcess $processId
   }
-  if ($script:createdCredentials) { Remove-TestCredentials }
+  if ($script:createdCredTargets.Count -gt 0) { Remove-TestCredentials }
   if (Test-Path -LiteralPath (Join-Path $installDir 'uninstall.exe')) {
     try {
       Invoke-Installer -Path (Join-Path $installDir 'uninstall.exe') -Arguments @('/S') -TimeoutSeconds 120
