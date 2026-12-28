@@ -382,11 +382,12 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $installer = "release-assets/Koushi-windows-x64-unsigned.exe"
           if (-not (Test-Path -LiteralPath $installer)) { throw "Missing Windows installer" }
-          npm --prefix apps/desktop exec -- tauri signer sign $installer | Out-Null
+          npm --prefix apps/desktop exec -- tauri signer sign --app-version "$env:VERSION" $installer | Out-Null
           $signaturePath = "$installer.sig"
           if (-not (Test-Path -LiteralPath $signaturePath) -or (Get-Item -LiteralPath $signaturePath).Length -eq 0) {
             throw "Missing Windows updater signature"

@@ -188,8 +188,8 @@ impl AccountTabs {
         cx.notify();
     }
 
-    pub fn shutdown(&mut self) {
-        self.accounts.shutdown();
+    pub fn shutdown(&mut self) -> bool {
+        self.accounts.shutdown()
     }
 
     /// Applies the unread count to a window that has just appeared.

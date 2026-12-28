@@ -261,7 +261,18 @@ fn main() {
                     updates.read(cx).stop();
                 }
                 assistants.read(cx).assistants().stop();
-                tabs.update(cx, |tabs, _| tabs.shutdown());
+                let stores_closed = tabs.update(cx, |tabs, _| tabs.shutdown());
+                #[cfg(target_os = "windows")]
+                if let Some(updates) = &updates {
+                    let center = updates.read(cx);
+                    koushi_gpui_bridge::updates::finish_install_after_shutdown(
+                        center.has_pending_install(),
+                        stores_closed,
+                        || center.finish_install(),
+                    );
+                }
+                #[cfg(not(target_os = "windows"))]
+                let _ = stores_closed;
                 async {}
             }
         })

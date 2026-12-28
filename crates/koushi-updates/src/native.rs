@@ -25,6 +25,10 @@ pub struct Release {
     url: String,
     signature: String,
     can_install: bool,
+    /// Windows cannot read the version out of the installer it runs, so its
+    /// signature must name the announced version. macOS looks inside its
+    /// bundle and still accepts signatures from older tools that name none.
+    requires_signed_version: bool,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +128,7 @@ impl Feeds {
         }
         let notification_only = !self.can_install;
         let release_url = notification_only.then(|| release_page_url(&version));
+        let requires_signed_version = target.starts_with("windows-");
         Ok(Some(PendingUpdate {
             version: version.to_string(),
             notification_only,
@@ -133,6 +138,7 @@ impl Feeds {
                 url: platform.url,
                 signature: platform.signature,
                 can_install: self.can_install,
+                requires_signed_version,
             },
             bytes: None,
         }))
@@ -149,6 +155,7 @@ impl Feeds {
             &release.signature,
             &self.public_key,
             &release.version,
+            release.requires_signed_version,
         )?;
         Ok(bytes)
     }
@@ -186,7 +193,13 @@ fn key(text: &str) -> Option<PublicKey> {
     PublicKey::decode(&unwrapped(text)?).ok()
 }
 
-fn verify(bytes: &[u8], signature: &str, public_key: &str, version: &Version) -> Result<(), ()> {
+fn verify(
+    bytes: &[u8],
+    signature: &str,
+    public_key: &str,
+    version: &Version,
+    require_signed_version: bool,
+) -> Result<(), ()> {
     let signature = unwrapped(signature).ok_or(())?;
     let signature = Signature::decode(&signature).map_err(|_| ())?;
     key(public_key)
@@ -194,7 +207,7 @@ fn verify(bytes: &[u8], signature: &str, public_key: &str, version: &Version) ->
         .verify(bytes, &signature, true)
         .map_err(|_| ())?;
     // Good only now: `verify` covers the comment too.
-    if signed_for(signature.trusted_comment(), version) {
+    if signed_for(signature.trusted_comment(), version, require_signed_version) {
         Ok(())
     } else {
         Err(())
@@ -202,18 +215,86 @@ fn verify(bytes: &[u8], signature: &str, public_key: &str, version: &Version) ->
 }
 
 /// The feed is not signed, so it could offer an old archive under a new number.
-/// Archives signed by older tools name no version; installation looks inside.
-fn signed_for(comment: &str, version: &Version) -> bool {
-    comment
+/// Archives signed by older tools name no version. macOS looks inside its
+/// bundle, so it still accepts them; Windows cannot, and requires the signature
+/// to name the version.
+fn signed_for(comment: &str, version: &Version, require_signed_version: bool) -> bool {
+    match comment
         .split('\t')
         .find_map(|field| field.strip_prefix("version:"))
-        .is_none_or(|signed| {
+    {
+        Some(signed) => {
             Version::parse(signed.trim_start_matches('v')).is_ok_and(|signed| signed == *version)
-        })
+        }
+        None => !require_signed_version,
+    }
 }
 
 #[cfg(target_os = "macos")]
 pub use macos::{install, is_replaceable, relaunch_for_predecessor, running_bundle};
+
+#[cfg(target_os = "windows")]
+pub use windows::install;
+
+/// Windows installs through the same unsigned NSIS installer the Tauri client
+/// uses. The archive was checked against the updater signature before it got
+/// here; Authenticode is deliberately not required.
+#[cfg(any(target_os = "windows", test))]
+mod windows {
+    use std::{ffi::OsString, path::Path};
+
+    use super::Release;
+
+    /// The arguments the Tauri updater passes to an NSIS installer: passive,
+    /// update mode, restart, and the arguments this process was started with.
+    fn installer_arguments(arguments: &[String]) -> Vec<OsString> {
+        let mut line: Vec<OsString> = ["/P", "/UPDATE", "/R", "/ARGS"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        line.extend(arguments.iter().map(OsString::from));
+        line
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn install(archive: &[u8], release: &Release) -> Result<(), ()> {
+        let arguments: Vec<String> = std::env::args_os()
+            .skip(1)
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        install_with(archive, release, &arguments, |installer, arguments| {
+            std::process::Command::new(installer)
+                .args(arguments)
+                .spawn()
+                .map(|_| ())
+                .map_err(|_| ())
+        })
+    }
+
+    pub(super) fn install_with(
+        archive: &[u8],
+        release: &Release,
+        arguments: &[String],
+        launch: impl FnOnce(&Path, &[OsString]) -> Result<(), ()>,
+    ) -> Result<(), ()> {
+        if !release.can_install {
+            return Err(());
+        }
+        let directory = tempfile::Builder::new()
+            .prefix(&format!("koushi-{}-updater-", release.version))
+            .tempdir()
+            .map_err(|_| ())?;
+        let installer = directory.path().join("Koushi-windows-x64-unsigned.exe");
+        std::fs::write(&installer, archive).map_err(|_| ())?;
+        let arguments = installer_arguments(arguments);
+        launch(&installer, &arguments)?;
+        // The installer outlives this process. Keep the staged file until the
+        // installer has started instead of removing it here.
+        #[cfg(all(target_os = "windows", not(test)))]
+        let _ = directory.keep();
+        Ok(())
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod macos {

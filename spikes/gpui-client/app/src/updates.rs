@@ -61,6 +61,8 @@ impl UpdateCenter {
                     let told = this.update(cx, |this, cx| match message {
                         UpdateMsg::State(state) => this.show(state, cx),
                         UpdateMsg::Restart => cx.restart(),
+                        #[cfg(target_os = "windows")]
+                        UpdateMsg::Install => cx.quit(),
                     });
                     if told.is_err() {
                         return;
@@ -85,6 +87,18 @@ impl UpdateCenter {
 
     pub fn stop(&self) {
         self.updates.stop();
+    }
+
+    /// Windows: whether an update is waiting for the client to shut down.
+    #[cfg(target_os = "windows")]
+    pub fn has_pending_install(&self) -> bool {
+        self.updates.has_pending_install()
+    }
+
+    /// Windows: starts the installer once the client has shut down.
+    #[cfg(target_os = "windows")]
+    pub fn finish_install(&self) -> bool {
+        self.updates.finish_install()
     }
 }
 
