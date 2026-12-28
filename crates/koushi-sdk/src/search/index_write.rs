@@ -30,7 +30,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::RoomEventCache,
     ruma::{
-        EventId, OwnedEventId,
+        EventId, OwnedEventId, RoomId,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent,
             room::message::{Relation, SyncRoomMessageEvent},
@@ -59,6 +59,10 @@ use crate::MatrixClientSession;
 /// version the committed index already holds are left out, so a replay commits
 /// nothing; the guard's mutex serialises the write with the subscriber.
 /// Unindexable events may produce no operation.
+///
+/// A room the local indexing policy excludes (#2780) commits only corrections
+/// and returns [`MatrixSearchError::IndexingDisabled`]: the events are not
+/// acknowledged, so a crawl keeps its cursor and reads them again later.
 pub async fn index_room_events_now(
     session: &MatrixClientSession,
     room_id: &str,
@@ -97,21 +101,17 @@ async fn index_room_events_fast(
     let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
     if !session.search_indexing_allows_room(room_id.as_str()) {
         let client = session.client();
-        let mut guard = client.search_index().lock().await;
+        let guard = client.search_index().lock().await;
         if !session.search_indexing_allows_room(room_id.as_str()) {
-            let result = guard
-                .bulk_handle_timeline_event_with_policy(
-                    events.into_iter(),
-                    &room_cache,
-                    &room_id,
-                    &redaction_rules,
-                    false,
-                )
-                .await;
-            drop(guard);
-            session.record_rejected_crawl_page();
-            result.map_err(|error| matrix_search_error_from_index(&error))?;
-            return Ok(());
+            return Err(reject_disabled_page(
+                session,
+                guard,
+                events,
+                &room_cache,
+                &room_id,
+                &redaction_rules,
+            )
+            .await);
         }
         drop(guard);
     }
@@ -333,19 +333,15 @@ async fn index_room_events_fast(
         .as_deref()
         .and_then(|path| read_record(path).ok().flatten());
     if !session.search_indexing_allows_room(room_id.as_str()) {
-        let result = guard
-            .bulk_handle_timeline_event_with_policy(
-                events.into_iter(),
-                &room_cache,
-                &room_id,
-                &redaction_rules,
-                false,
-            )
-            .await;
-        drop(guard);
-        session.record_rejected_crawl_page();
-        result.map_err(|error| matrix_search_error_from_index(&error))?;
-        return Ok(());
+        return Err(reject_disabled_page(
+            session,
+            guard,
+            events,
+            &room_cache,
+            &room_id,
+            &redaction_rules,
+        )
+        .await);
     }
     let written_count = events.len() as u64;
     guard
@@ -400,6 +396,36 @@ async fn index_room_events_fast(
     }
 
     Ok(())
+}
+
+/// Settle a page the local indexing policy refused (#2780).
+///
+/// Corrections in it still commit under the held writer lock, so obsolete
+/// results do not survive. The caller always gets an error, never an
+/// acknowledgement of the page.
+async fn reject_disabled_page(
+    session: &MatrixClientSession,
+    mut guard: SearchIndexGuard<'_>,
+    events: Vec<TimelineEvent>,
+    room_cache: &RoomEventCache,
+    room_id: &RoomId,
+    redaction_rules: &RedactionRules,
+) -> MatrixSearchError {
+    let settled = guard
+        .bulk_handle_timeline_event_with_policy(
+            events.into_iter(),
+            room_cache,
+            room_id,
+            redaction_rules,
+            false,
+        )
+        .await;
+    drop(guard);
+    session.record_rejected_crawl_page();
+    match settled {
+        Ok(()) => MatrixSearchError::IndexingDisabled,
+        Err(error) => matrix_search_error_from_index(&error),
+    }
 }
 
 /// [`index_room_events_now`] with the lookup of the committed documents as a
@@ -516,19 +542,16 @@ async fn index_events_with(
     if events.is_empty() {
         return Ok(());
     }
-    let allow_new_content = session.search_indexing_allows_room(room_id.as_str());
-    if !allow_new_content {
-        guard
-            .bulk_handle_timeline_event_with_policy(
-                events.into_iter(),
-                &room_cache,
-                &room_id,
-                &redaction_rules,
-                false,
-            )
-            .await
-            .map_err(|error| matrix_search_error_from_index(&error))?;
-        return Ok(());
+    if !session.search_indexing_allows_room(room_id.as_str()) {
+        return Err(reject_disabled_page(
+            session,
+            guard,
+            events,
+            &room_cache,
+            &room_id,
+            &redaction_rules,
+        )
+        .await);
     }
     let written_count = events.len() as u64;
     guard

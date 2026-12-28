@@ -175,6 +175,8 @@ impl AccountActor {
         // Clear any buffered notification so it is not replayed for the next
         // session after logout or account switch.
         self.pending_crawler_notification = None;
+        // #2780: the hold belongs to the session being stopped.
+        self.search_indexing_hold_all = false;
         if let Some(handle) = self.search_actor.take() {
             handle.shutdown().await;
         }
@@ -347,8 +349,8 @@ impl AccountActor {
                         .await;
                 }
                 Ok(Err(_)) | Err(_) => {
-                    // Fail closed: hold new indexing until the first
-                    // authoritative room list resolves the policy.
+                    // Fail closed: no room list resolves the policy until the
+                    // AppActor has loaded the preferences itself.
                     self.search_indexing_hold_all = true;
                     session.apply_search_indexing_policy(&std::collections::BTreeSet::new(), true);
                 }

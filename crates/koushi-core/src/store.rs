@@ -859,9 +859,25 @@ impl StoreActor {
         };
         self.migrate_legacy_root(key_id, &store_id)?;
         Ok(AccountStoreConfig {
-            store_config: self.store_config_for_binding(&store_id, &secret),
+            store_config: self
+                .store_config_for_binding(&store_id, &secret)
+                .with_search_indexing_hold_all(self.holds_search_indexing_at_start(key_id)),
             session_key_id: key_id.clone(),
         })
+    }
+
+    /// #2780: whether a client over this account's existing store must start with
+    /// indexing held. Its live worker runs before any policy reaches it, and its
+    /// durable queue may already hold work for an excluded room. Every restore
+    /// and reauthentication path builds its client from this configuration.
+    fn holds_search_indexing_at_start(&self, key_id: &SessionKeyId) -> bool {
+        self.load_room_preferences(key_id)
+            .map_or(true, |preferences| {
+                preferences
+                    .rooms
+                    .values()
+                    .any(|preference| preference.local_indexing.is_some())
+            })
     }
 
     fn store_config_for_binding(

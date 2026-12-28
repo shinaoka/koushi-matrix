@@ -60,6 +60,7 @@ async fn authoritative_query_rebases_policy_buffered_by_mailbox_pressure() {
                 room_ids: vec!["!policy:example.invalid".into()],
                 latest_event_ids: Default::default(),
                 disabled_room_ids: Default::default(),
+                policy_resolved: true,
                 settings: permissive,
             })
             .await

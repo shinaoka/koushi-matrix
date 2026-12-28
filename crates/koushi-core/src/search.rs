@@ -328,7 +328,34 @@ pub struct CrawlerRoomsNotification {
     pub latest_event_ids: std::collections::BTreeMap<String, String>,
     /// #2780: joined rooms whose effective local indexing policy is disabled.
     pub disabled_room_ids: std::collections::BTreeSet<String>,
+    /// #2780: rooms a superseded, undelivered notification had disabled and this
+    /// one enables again. The SDK worker already dropped work for them, so they
+    /// are caught up as if both notifications had arrived.
+    pub reopened_room_ids: std::collections::BTreeSet<String>,
+    /// #2780: whether indexing is held because the effective policy is not
+    /// known. A held notification carries settings only and starts no crawl.
+    pub indexing_held: bool,
     pub settings: SearchCrawlerSettings,
+}
+
+impl CrawlerRoomsNotification {
+    /// Replace an undelivered notification without losing the rooms it had
+    /// disabled: their work was already dropped by the SDK worker (#2780).
+    pub(crate) fn supersede(&mut self, undelivered: Self) {
+        self.reopened_room_ids.extend(undelivered.disabled_room_ids);
+        self.reopened_room_ids.extend(undelivered.reopened_room_ids);
+        self.reopened_room_ids
+            .retain(|room_id| !self.disabled_room_ids.contains(room_id));
+    }
+
+    /// Apply a newer resolved policy to an undelivered notification (#2780).
+    pub(crate) fn replace_policy(&mut self, disabled_room_ids: std::collections::BTreeSet<String>) {
+        let superseded = std::mem::replace(&mut self.disabled_room_ids, disabled_room_ids);
+        self.reopened_room_ids.extend(superseded);
+        self.reopened_room_ids
+            .retain(|room_id| !self.disabled_room_ids.contains(room_id));
+        self.indexing_held = false;
+    }
 }
 
 impl std::fmt::Debug for CrawlerRoomsNotification {
@@ -957,6 +984,9 @@ pub(crate) struct SearchActor {
     crawler_settings: SearchCrawlerSettings,
     /// #2780: joined rooms whose effective local indexing policy is disabled.
     disabled_indexing_rooms: std::collections::BTreeSet<String>,
+    /// #2780: rooms whose page the SDK policy refused before this actor learned
+    /// of the change. The next policy that allows them queues them again.
+    policy_rejected_rooms: std::collections::BTreeSet<String>,
 }
 
 /// Outcome of verifying index candidates against the event cache.
@@ -1035,6 +1065,7 @@ impl SearchActor {
             content_policy_generation: 0,
             crawler_settings: restricted_crawler_settings(),
             disabled_indexing_rooms: std::collections::BTreeSet::new(),
+            policy_rejected_rooms: std::collections::BTreeSet::new(),
         }
     }
 
@@ -1615,6 +1646,8 @@ impl SearchActor {
         let mut rooms = self
             .files_rebuild_pending
             .keys()
+            // #2780: a disabled room's history is not read for search.
+            .filter(|room_id| !self.disabled_indexing_rooms.contains(*room_id))
             .filter(|room_id| match scope {
                 AttachmentScope::Room { room_id: scoped } => scoped == *room_id,
                 AttachmentScope::Space { child_room_ids, .. } => {
@@ -1902,10 +1935,12 @@ impl SearchActor {
         let mut stopped_room_ids = std::collections::BTreeSet::new();
         let mut record_changed = false;
         for room_id in disabled_room_ids.difference(&previous) {
-            // Dropped deferred roots and edits must not leave a completed room
-            // permanently skipped when it is enabled again. Mark a durable
-            // reread (or clear the in-memory completion) for newly disabled
-            // rooms that would otherwise look settled.
+            // While a room is disabled its deferred roots and edits are dropped,
+            // including roots an unfinished crawl already walked past and left
+            // to the live queue. No recorded position is trustworthy then, so
+            // every recorded room owes a durable reread, not only a settled one.
+            // This also hands its Files rows to that reread instead of the
+            // on-demand rebuild.
             let was_settled = self.completed_rooms.contains_key(room_id)
                 || self.search_progress.as_ref().is_some_and(|progress| {
                     progress
@@ -1914,8 +1949,8 @@ impl SearchActor {
                 });
             if was_settled {
                 stopped_room_ids.insert(room_id.clone());
-                record_changed |= self.note_reread_needed(room_id);
             }
+            record_changed |= self.note_reread_needed(room_id);
         }
         if record_changed {
             self.persist_search_progress().await;
@@ -1955,9 +1990,13 @@ impl SearchActor {
             stopped_room_ids.insert(room_id);
         }
 
-        let newly_enabled: Vec<String> = previous
-            .difference(&disabled_room_ids)
-            .filter(|room_id| self.available_crawl_rooms.contains(*room_id))
+        let rejected = std::mem::take(&mut self.policy_rejected_rooms);
+        let newly_enabled = previous
+            .union(&rejected)
+            .filter(|room_id| {
+                !disabled_room_ids.contains(*room_id)
+                    && self.available_crawl_rooms.contains(*room_id)
+            })
             .cloned()
             .collect();
         (stopped_room_ids.into_iter().collect(), newly_enabled)
@@ -2011,13 +2050,29 @@ impl SearchActor {
             room_ids,
             latest_event_ids,
             disabled_room_ids,
+            reopened_room_ids,
+            indexing_held,
             settings,
         } = notification;
+        if indexing_held {
+            // #2780: the effective policy is unknown, so nothing may be read or
+            // indexed yet. Queries still follow the account's content policy.
+            self.set_crawler_settings(settings);
+            return;
+        }
         self.available_crawl_rooms = room_ids.iter().cloned().collect();
         self.latest_event_ids = latest_event_ids;
         // The account's content policy applies to queries even while the
         // crawler is paused, so record it before the speed check.
         self.set_crawler_settings(settings.clone());
+        if !reopened_room_ids.is_empty() {
+            let passed_through = disabled_room_ids
+                .union(&reopened_room_ids)
+                .cloned()
+                .collect();
+            let (stopped, _) = self.apply_indexing_policy_work(passed_through).await;
+            self.emit_history_crawl_stopped_many(stopped).await;
+        }
         let (stopped, newly_enabled) = self.apply_indexing_policy_work(disabled_room_ids).await;
         self.emit_history_crawl_stopped_many(stopped).await;
         self.resume_enabled_rooms(newly_enabled).await;
@@ -2453,6 +2508,33 @@ impl SearchActor {
                 // later page cannot settle the room before a fresh scan runs (#1781).
                 self.queued_crawl_rooms.insert(checkpoint.room_id.clone());
                 self.crawl_queue.push_front(checkpoint);
+            }
+            HistoryCrawlPageResult::Rejected { checkpoint } => {
+                if self.disabled_indexing_rooms.contains(&checkpoint.room_id) {
+                    return;
+                }
+                if checkpoint.settings_generation != self.crawl_settings_generation {
+                    return;
+                }
+                if !checkpoint.manual && !self.available_crawl_rooms.contains(&checkpoint.room_id) {
+                    return;
+                }
+                if self
+                    .session
+                    .search_indexing_allows_room(&checkpoint.room_id)
+                {
+                    // Allowed again already: no later notification is owed for
+                    // it, so continue from the last committed checkpoint.
+                    self.queued_crawl_rooms.insert(checkpoint.room_id.clone());
+                    self.crawl_queue.push_back(checkpoint);
+                    return;
+                }
+                // The SDK policy is updated before this actor is notified. The
+                // notification on its way either names the room as disabled or
+                // enables it again; the room is queued from it (#2780).
+                self.policy_rejected_rooms
+                    .insert(checkpoint.room_id.clone());
+                self.emit_history_crawl_stopped(checkpoint.room_id).await;
             }
         }
     }
@@ -3546,7 +3628,9 @@ fn classify_matrix_search_error(error: &koushi_sdk::MatrixSearchError) -> Search
     match error {
         koushi_sdk::MatrixSearchError::IndexUnavailable => SearchFailureKind::IndexUnavailable,
         koushi_sdk::MatrixSearchError::Query => SearchFailureKind::Query,
-        koushi_sdk::MatrixSearchError::Internal => SearchFailureKind::Internal,
+        // Only index writes are refused by the indexing policy, never a query.
+        koushi_sdk::MatrixSearchError::Internal
+        | koushi_sdk::MatrixSearchError::IndexingDisabled => SearchFailureKind::Internal,
     }
 }
 

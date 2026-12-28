@@ -33,6 +33,8 @@ fn crawl_notification() -> CrawlerRoomsNotification {
         room_ids: vec![CRAWL_ROOM.to_owned()],
         latest_event_ids: Default::default(),
         disabled_room_ids: Default::default(),
+        reopened_room_ids: Default::default(),
+        indexing_held: false,
         settings: active_crawler_settings(),
     }
 }

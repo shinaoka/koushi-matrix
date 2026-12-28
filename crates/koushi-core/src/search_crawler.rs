@@ -319,6 +319,10 @@ pub(crate) enum HistoryCrawlPageResult {
     /// The gate cancelled this page so a user-visible pagination could run.
     /// The checkpoint is unchanged and must be re-queued (no progress lost).
     Preempted { checkpoint: HistoryCrawlCheckpoint },
+    /// The local indexing policy excluded the room (#2780), so this page read or
+    /// committed nothing that counts. The checkpoint is the last committed one:
+    /// it never moves past history that was not indexed.
+    Rejected { checkpoint: HistoryCrawlCheckpoint },
 }
 
 /// One page of persisted history plus what the caller needs to continue.
@@ -462,6 +466,11 @@ async fn run_history_crawl_page(
         };
     }
 
+    // #2780: checked before the gap repair below pins the room's history.
+    if !session.search_indexing_allows_room(&checkpoint.room_id) {
+        return HistoryCrawlPageResult::Rejected { checkpoint };
+    }
+
     let batch_source = checkpoint.history_source;
     // #2614: gap repair continues from the resident back-pagination
     // position; an unload between pages (a sync update, a budget release)
@@ -499,6 +508,14 @@ async fn run_history_crawl_page(
 
     let mut pages_read = 0usize;
     while pages_read < max_pages {
+        // #2780: nothing is read for search, from the store or the network, for
+        // a room the policy excludes. The policy can change while this page
+        // waits for its permit or between two persisted pages.
+        if !session.search_indexing_allows_room(&committed_checkpoint.room_id) {
+            return HistoryCrawlPageResult::Rejected {
+                checkpoint: committed_checkpoint,
+            };
+        }
         let persisted_cursor = checkpoint.persisted_cursor;
         let persisted_anchor = checkpoint.persisted_cursor_anchor_event_id.clone();
         let expected_tail = if persisted_cursor.is_some()
@@ -926,8 +943,15 @@ async fn run_history_crawl_page(
     // batch. The SDK's own indexing runs in a background subscriber that can
     // lag or drop failures, so advancing without this acknowledgement can lose
     // history for search permanently.
-    if let Err(kind) = index_page_events(&session, &checkpoint.room_id, index_events, limits).await
+    if let Err(error) = index_page_events(&session, &checkpoint.room_id, index_events, limits).await
     {
+        if matches!(error, koushi_sdk::MatrixSearchError::IndexingDisabled) {
+            // Disabled after the read: the history is not in the index, so the
+            // checkpoint stays where the last commit left it (#2780).
+            return HistoryCrawlPageResult::Rejected {
+                checkpoint: committed_checkpoint,
+            };
+        }
         trace_crawler_page(
             DiagnosticLevel::Warn,
             "index_failed",
@@ -938,7 +962,7 @@ async fn run_history_crawl_page(
         );
         return HistoryCrawlPageResult::Failed {
             checkpoint: committed_checkpoint,
-            kind,
+            kind: map_search_error(error),
         };
     }
     // The room's history is indexed: leave one segment for searches to open
@@ -1021,7 +1045,7 @@ async fn index_page_events(
     room_id: &str,
     events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
     limits: HistoryCommitLimits,
-) -> Result<(), SearchCrawlerFailureKind> {
+) -> Result<(), koushi_sdk::MatrixSearchError> {
     if events.is_empty() {
         return Ok(());
     }
@@ -1038,18 +1062,14 @@ async fn index_page_events(
         {
             let to_commit = std::mem::take(&mut batch);
             batch_bytes = 0;
-            koushi_sdk::index_room_events_now(session, room_id, to_commit)
-                .await
-                .map_err(map_search_error)?;
+            koushi_sdk::index_room_events_now(session, room_id, to_commit).await?;
         }
         batch_bytes = batch_bytes.saturating_add(event_bytes);
         batch.push(event);
     }
 
     if !batch.is_empty() {
-        koushi_sdk::index_room_events_now(session, room_id, batch)
-            .await
-            .map_err(map_search_error)?;
+        koushi_sdk::index_room_events_now(session, room_id, batch).await?;
     }
     Ok(())
 }
@@ -1060,7 +1080,9 @@ fn map_search_error(error: koushi_sdk::MatrixSearchError) -> SearchCrawlerFailur
             SearchCrawlerFailureKind::IndexUnavailable
         }
         koushi_sdk::MatrixSearchError::Query => SearchCrawlerFailureKind::RoomNotFound,
-        koushi_sdk::MatrixSearchError::Internal => SearchCrawlerFailureKind::Sdk,
+        // A policy refusal is settled as `Rejected` before this mapping.
+        koushi_sdk::MatrixSearchError::Internal
+        | koushi_sdk::MatrixSearchError::IndexingDisabled => SearchCrawlerFailureKind::Sdk,
     }
 }
 

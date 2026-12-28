@@ -1762,6 +1762,8 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
             .into_iter()
             .collect(),
             disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings: settings.clone(),
         })
         .await;
@@ -1921,6 +1923,8 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
             .into_iter()
             .collect(),
             disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings: settings.clone(),
         })
         .await;
@@ -2061,6 +2065,8 @@ async fn interrupted_crawl_resumes_from_durable_checkpoint_and_catches_up_new_ta
             .into_iter()
             .collect(),
             disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings,
         })
         .await;
@@ -2223,6 +2229,8 @@ async fn reset_between_cursor_validation_and_page_read_rescans_without_completin
             .into_iter()
             .collect(),
             disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings: settings.clone(),
         })
         .await;
@@ -2397,6 +2405,8 @@ async fn failed_checkpoint_write_holds_the_next_batch_until_it_is_saved() {
         .into_iter()
         .collect(),
         disabled_room_ids: Default::default(),
+        reopened_room_ids: Default::default(),
+        indexing_held: false,
         settings: SearchCrawlerSettings::default(),
     };
 
@@ -2587,6 +2597,8 @@ async fn resumed_crawl_applies_redactions_from_the_committed_prefix() {
             .into_iter()
             .collect(),
         disabled_room_ids: Default::default(),
+        reopened_room_ids: Default::default(),
+        indexing_held: false,
         settings: SearchCrawlerSettings::default(),
     };
 
@@ -2815,6 +2827,8 @@ async fn resumed_crawl_applies_redaction_created_inside_sync_gap_while_stopped()
             .into_iter()
             .collect(),
             disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings: SearchCrawlerSettings::default(),
         })
         .await;
@@ -2897,6 +2911,8 @@ async fn resumed_crawl_applies_redaction_created_inside_sync_gap_while_stopped()
                 .into_iter()
                 .collect(),
             disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings: SearchCrawlerSettings::default(),
         })
         .await;
@@ -3120,6 +3136,8 @@ async fn batch_crawl_preserves_room_fairness_and_pause_resume() {
             room_ids: vec![room_a.to_string(), room_b.to_string()],
             latest_event_ids: latest_map.clone(),
             disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings: settings.clone(),
         })
         .await;
@@ -3151,6 +3169,8 @@ async fn batch_crawl_preserves_room_fairness_and_pause_resume() {
             room_ids: vec![room_a.to_string(), room_b.to_string()],
             latest_event_ids: latest_map.clone(),
             disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings: SearchCrawlerSettings {
                 speed: SearchCrawlerSpeed::Paused,
                 ..settings.clone()
@@ -3164,6 +3184,8 @@ async fn batch_crawl_preserves_room_fairness_and_pause_resume() {
             room_ids: vec![room_a.to_string(), room_b.to_string()],
             latest_event_ids: latest_map,
             disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings,
         })
         .await;
@@ -4242,6 +4264,8 @@ async fn cold_restart_at_network_handoff(save_progress: bool) {
             .into_iter()
             .collect(),
         disabled_room_ids: Default::default(),
+        reopened_room_ids: Default::default(),
+        indexing_held: false,
         settings: SearchCrawlerSettings::default(),
     };
 
@@ -4559,6 +4583,8 @@ async fn disabled_room_skips_crawl_and_re_enable_catches_up() {
             .into_iter()
             .collect(),
             disabled_room_ids: disabled.clone(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings: settings.clone(),
         })
         .await;
@@ -4605,6 +4631,8 @@ async fn disabled_room_skips_crawl_and_re_enable_catches_up() {
             .into_iter()
             .collect(),
             disabled_room_ids: BTreeSet::new(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
             settings,
         })
         .await;

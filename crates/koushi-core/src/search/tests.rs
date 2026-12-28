@@ -1165,6 +1165,8 @@ fn rooms_available(
             .map(|(room_id, event_id)| ((*room_id).to_owned(), (*event_id).to_owned()))
             .collect(),
         disabled_room_ids: Default::default(),
+        reopened_room_ids: Default::default(),
+        indexing_held: false,
         settings: settings.clone(),
     }
 }

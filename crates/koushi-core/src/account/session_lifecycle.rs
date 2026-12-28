@@ -2264,24 +2264,9 @@ impl AccountActor {
             ),
         ));
         let encrypted_store = store_config.store_config.encrypted_at_rest_configured();
-        // #2780: load the account's indexing preferences before the SDK client
-        // (and its live indexing worker) starts. A load failure holds indexing
-        // conservatively until the first room-list policy arrives.
-        let hold_all = {
-            let store = self.store.clone();
-            let load_key = key_id.clone();
-            match executor::spawn_blocking(move || store.load_room_preferences(&load_key)).await {
-                Ok(Ok(preferences)) => preferences
-                    .rooms
-                    .values()
-                    .any(|preference| preference.local_indexing.is_some()),
-                Ok(Err(_)) | Err(_) => true,
-            }
-        };
         let store_config_with_search = store_config
             .store_config
-            .with_search_index_store(search_config.search_index_config)
-            .with_search_indexing_hold_all(hold_all);
+            .with_search_index_store(search_config.search_index_config);
         let restore_started = Instant::now();
         record_restore_store_event(restore_store_event("sdk_restore_begin", None));
         let session = match koushi_sdk::restore_session_with_verified_store(

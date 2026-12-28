@@ -18,9 +18,11 @@
 //!   reducer already put the slice in `Loading` under its generation, which
 //!   fences every result. A newer reload supersedes a held one, and one whose
 //!   Space or generation is no longer current is dropped.
-//! - The search-crawler lane (`RebuildSearchIndex`,
+//! - The search-crawler lane (`SyncSearchIndexingPolicy`, `RebuildSearchIndex`,
 //!   `InvalidateSearchCrawlerCache`, `NotifySearchCrawlerRoomsAvailable`):
-//!   ordered. While anything is held, later lane messages join the held lane
+//!   ordered. An indexing-policy fence (#2780) goes first and rewrites the policy
+//!   of a held notification, so a held one never restores an older policy. Its
+//!   answer is dropped with the lane, which settles the waiting command. While anything is held, later lane messages join the held lane
 //!   instead of overtaking it. Rebuild and invalidate are idempotent flags
 //!   delivered before the notification. A rebuild changes no settings, so a
 //!   held notification stays and follows it. An invalidate (a caption or
@@ -42,7 +44,7 @@ use koushi_protocol::ids::RequestId;
 use koushi_state::{
     ActivityResolutionState, ActivityState, AppAction, OperationFailureKind, SpaceChildrenLoadState,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::{ActionBatchOrigin, AppActor};
 use crate::account::AccountMessage;
@@ -68,23 +70,32 @@ pub(super) struct DeferredSpaceChildrenReload {
 }
 
 /// Search-crawler room availability for the crawler.
+#[derive(Clone)]
 pub(super) struct CrawlerRooms {
     pub(super) room_ids: Vec<String>,
     pub(super) latest_event_ids: std::collections::BTreeMap<String, String>,
     pub(super) disabled_room_ids: std::collections::BTreeSet<String>,
+    /// #2780: whether `disabled_room_ids` comes from loaded preferences.
+    pub(super) policy_resolved: bool,
     pub(super) settings: koushi_state::SearchCrawlerSettings,
 }
 
 /// One search-crawler lane message.
 pub(super) enum CrawlerDispatch {
+    /// #2780: apply and fence an indexing policy. At most one is in flight.
+    Policy {
+        disabled_room_ids: std::collections::BTreeSet<String>,
+        response: oneshot::Sender<()>,
+    },
     Rebuild,
     Invalidate,
     Notify(CrawlerRooms),
 }
 
-/// The held search-crawler lane, delivered rebuild → invalidate → notify.
+/// The held search-crawler lane, delivered policy → rebuild → invalidate → notify.
 struct DeferredCrawlerLane {
     session_key: Option<SessionKeyId>,
+    policy: Option<(std::collections::BTreeSet<String>, oneshot::Sender<()>)>,
     rebuild: bool,
     invalidate: bool,
     notify: Option<CrawlerRooms>,
@@ -94,6 +105,7 @@ impl DeferredCrawlerLane {
     fn new(session_key: Option<SessionKeyId>) -> Self {
         Self {
             session_key,
+            policy: None,
             rebuild: false,
             invalidate: false,
             notify: None,
@@ -102,6 +114,15 @@ impl DeferredCrawlerLane {
 
     fn push(&mut self, dispatch: CrawlerDispatch) {
         match dispatch {
+            CrawlerDispatch::Policy {
+                disabled_room_ids,
+                response,
+            } => {
+                if let Some(rooms) = self.notify.as_mut() {
+                    rooms.disabled_room_ids = disabled_room_ids.clone();
+                }
+                self.policy = Some((disabled_room_ids, response));
+            }
             // A rebuild changes no crawler settings: a held notification is
             // still the newest and follows the rebuild (#1060 review).
             CrawlerDispatch::Rebuild => self.rebuild = true,
@@ -114,11 +135,17 @@ impl DeferredCrawlerLane {
     }
 
     fn is_empty(&self) -> bool {
-        !self.rebuild && !self.invalidate && self.notify.is_none()
+        self.policy.is_none() && !self.rebuild && !self.invalidate && self.notify.is_none()
     }
 
     /// The next message in lane order.
     fn pop(&mut self) -> Option<AccountMessage> {
+        if let Some((disabled_room_ids, response)) = self.policy.take() {
+            return Some(AccountMessage::SyncSearchIndexingPolicy {
+                disabled_room_ids,
+                response,
+            });
+        }
         if std::mem::take(&mut self.rebuild) {
             return Some(AccountMessage::RebuildSearchIndex);
         }
@@ -131,6 +158,13 @@ impl DeferredCrawlerLane {
 
 fn crawler_message(dispatch: CrawlerDispatch) -> AccountMessage {
     match dispatch {
+        CrawlerDispatch::Policy {
+            disabled_room_ids,
+            response,
+        } => AccountMessage::SyncSearchIndexingPolicy {
+            disabled_room_ids,
+            response,
+        },
         CrawlerDispatch::Rebuild => AccountMessage::RebuildSearchIndex,
         CrawlerDispatch::Invalidate => AccountMessage::InvalidateSearchCrawlerCache,
         CrawlerDispatch::Notify(rooms) => crawler_message_of_rooms(rooms),
@@ -142,23 +176,33 @@ fn crawler_message_of_rooms(rooms: CrawlerRooms) -> AccountMessage {
         room_ids: rooms.room_ids,
         latest_event_ids: rooms.latest_event_ids,
         disabled_room_ids: rooms.disabled_room_ids,
+        policy_resolved: rooms.policy_resolved,
         settings: rooms.settings,
     }
 }
 
 fn crawler_dispatch_of_message(message: AccountMessage) -> CrawlerDispatch {
     match message {
+        AccountMessage::SyncSearchIndexingPolicy {
+            disabled_room_ids,
+            response,
+        } => CrawlerDispatch::Policy {
+            disabled_room_ids,
+            response,
+        },
         AccountMessage::RebuildSearchIndex => CrawlerDispatch::Rebuild,
         AccountMessage::InvalidateSearchCrawlerCache => CrawlerDispatch::Invalidate,
         AccountMessage::NotifySearchCrawlerRoomsAvailable {
             room_ids,
             latest_event_ids,
             disabled_room_ids,
+            policy_resolved,
             settings,
         } => CrawlerDispatch::Notify(CrawlerRooms {
             room_ids,
             latest_event_ids,
             disabled_room_ids,
+            policy_resolved,
             settings,
         }),
         _ => unreachable!("try_send returns the crawler-lane message it was given"),
@@ -254,6 +298,7 @@ impl DeferredAccountDispatch {
             room_ids: Vec::new(),
             latest_event_ids: Default::default(),
             disabled_room_ids: Default::default(),
+            policy_resolved: true,
             settings,
         }));
         self.crawler = Some(lane);
@@ -269,6 +314,9 @@ impl DeferredAccountDispatch {
             .as_ref()
             .map(|lane| {
                 let mut entries = Vec::new();
+                if lane.policy.is_some() {
+                    entries.push("policy".to_owned());
+                }
                 if lane.rebuild {
                     entries.push("rebuild".to_owned());
                 }

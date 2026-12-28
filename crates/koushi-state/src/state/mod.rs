@@ -30,7 +30,8 @@ pub use history_keys::{
 };
 pub use indexing_policy::{
     EffectiveIndexingPolicy, LocalIndexingOverride, LocalIndexingSource, disabled_indexing_rooms,
-    effective_room_indexing_policy, effective_space_indexing_policy, indexing_override_for,
+    disabled_indexing_rooms_while_pending, effective_room_indexing_policy,
+    effective_space_indexing_policy, indexing_override_for,
 };
 mod invite_workflow;
 mod live_signals;

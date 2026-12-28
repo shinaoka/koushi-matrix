@@ -111,22 +111,46 @@ pub fn effective_space_indexing_policy(
 
 /// All known joined rooms whose effective policy is disabled.
 pub fn disabled_indexing_rooms(state: &AppState) -> BTreeSet<String> {
-    let disabled_spaces = disabled_space_ids(state);
-    if disabled_spaces.is_empty() {
-        return state
-            .rooms
-            .iter()
-            .filter(|room| {
-                indexing_override_for(state, &room.room_id) == Some(LocalIndexingOverride::Disable)
-            })
-            .map(|room| room.room_id.clone())
-            .collect();
+    disabled_rooms_with(state, &|id| indexing_override_for(state, id))
+}
+
+/// Rooms disabled now or after any prefix of `pending`, the override changes
+/// that are admitted but not in the state yet.
+///
+/// A policy sent while a change waits uses this union, so a room is never
+/// indexed in between because one of the two sides had not caught up.
+pub fn disabled_indexing_rooms_while_pending<'a>(
+    state: &AppState,
+    pending: impl IntoIterator<Item = (&'a str, Option<LocalIndexingOverride>)>,
+) -> BTreeSet<String> {
+    let mut disabled = disabled_indexing_rooms(state);
+    let mut changes = HashMap::new();
+    for (id, preference) in pending {
+        changes.insert(id, preference);
+        disabled.extend(disabled_rooms_with(state, &|id| {
+            changes
+                .get(id)
+                .copied()
+                .unwrap_or_else(|| indexing_override_for(state, id))
+        }));
     }
-    let parents = parent_map(state);
+    disabled
+}
+
+fn disabled_rooms_with(
+    state: &AppState,
+    override_for: &dyn Fn(&str) -> Option<LocalIndexingOverride>,
+) -> BTreeSet<String> {
+    let disabled_spaces = disabled_space_ids_with(state, override_for);
+    let parents = if disabled_spaces.is_empty() {
+        HashMap::new()
+    } else {
+        parent_map(state)
+    };
     state
         .rooms
         .iter()
-        .filter(|room| match indexing_override_for(state, &room.room_id) {
+        .filter(|room| match override_for(&room.room_id) {
             Some(LocalIndexingOverride::Disable) => true,
             Some(LocalIndexingOverride::Allow) => false,
             None => disabled_ancestor_space(&room.room_id, &parents, &disabled_spaces).is_some(),
@@ -161,12 +185,17 @@ fn enabled_by_room() -> EffectiveIndexingPolicy {
 
 /// Joined Spaces with a stored disable override.
 fn disabled_space_ids(state: &AppState) -> HashSet<&str> {
+    disabled_space_ids_with(state, &|id| indexing_override_for(state, id))
+}
+
+fn disabled_space_ids_with<'a>(
+    state: &'a AppState,
+    override_for: &dyn Fn(&str) -> Option<LocalIndexingOverride>,
+) -> HashSet<&'a str> {
     state
         .spaces
         .iter()
-        .filter(|space| {
-            indexing_override_for(state, &space.space_id) == Some(LocalIndexingOverride::Disable)
-        })
+        .filter(|space| override_for(&space.space_id) == Some(LocalIndexingOverride::Disable))
         .map(|space| space.space_id.as_str())
         .collect()
 }

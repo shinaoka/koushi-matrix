@@ -235,8 +235,8 @@ pub use state::{
 };
 pub use state::{RoomCollection, Shared, SharedMap, SharedVec};
 pub use state::{
-    disabled_indexing_rooms, effective_room_indexing_policy, effective_space_indexing_policy,
-    indexing_override_for,
+    disabled_indexing_rooms, disabled_indexing_rooms_while_pending, effective_room_indexing_policy,
+    effective_space_indexing_policy, indexing_override_for,
 };
 pub use timeline_notice::{
     TimelineNoticeI18nKey, TimelineNoticeValues, timeline_notice_template,
