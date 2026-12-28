@@ -241,6 +241,15 @@ async fn a_windows_beta_checks_downloads_verifies_and_stages_the_signed_installe
         ]
     );
 
+    // Another key refuses the validly signed Windows installer.
+    let other_key = Feeds::with(&wrapped(KEY), "0.43.0-beta.6", true, false).unwrap();
+    let other_found = other_key
+        .check(&[&feed], "windows-x86_64")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(other_key.download(&other_found.update).await.is_err());
+
     // macOS keeps reading its own entry from the same mixed feed.
     let mac_feeds = Feeds::with(&wrapped(KEY), "0.43.0-beta.6", true, false).unwrap();
     let mac = mac_feeds
@@ -259,7 +268,7 @@ async fn a_windows_beta_checks_downloads_verifies_and_stages_the_signed_installe
 }
 
 #[tokio::test]
-async fn a_tampered_windows_installer_or_another_key_is_refused() {
+async fn a_tampered_windows_installer_is_refused() {
     let server = MockServer::start().await;
     let manifest = serde_json::json!({
         "version": "0.43.0-beta.7",
@@ -286,9 +295,6 @@ async fn a_tampered_windows_installer_or_another_key_is_refused() {
         .unwrap()
         .unwrap();
     assert!(feeds.download(&found.update).await.is_err());
-
-    let other_key = Feeds::with(&wrapped(KEY), "0.43.0-beta.6", true, false).unwrap();
-    assert!(other_key.download(&found.update).await.is_err());
 }
 
 #[test]

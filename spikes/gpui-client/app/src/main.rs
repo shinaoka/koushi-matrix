@@ -262,11 +262,10 @@ fn main() {
                 }
                 assistants.read(cx).assistants().stop();
                 let stores_closed = tabs.update(cx, |tabs, _| tabs.shutdown());
-                #[cfg(windows)]
+                #[cfg(target_os = "windows")]
                 if let Some(updates) = &updates {
                     let center = updates.read(cx);
-                    if center.has_pending_install()
-                        && (!stores_closed || center.finish_install().is_err())
+                    if center.has_pending_install() && (!stores_closed || !center.finish_install())
                     {
                         koushi_gpui_bridge::diagnostics::record(
                             koushi_gpui_bridge::diagnostics::DiagnosticEvent::new(
@@ -277,7 +276,7 @@ fn main() {
                         );
                     }
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(target_os = "windows"))]
                 let _ = stores_closed;
                 async {}
             }

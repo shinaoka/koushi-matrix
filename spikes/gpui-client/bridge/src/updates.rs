@@ -196,14 +196,16 @@ impl Updates {
     /// Windows: starts the installer after the client has shut down. The
     /// installer replaces this application and starts the new version.
     #[cfg(target_os = "windows")]
-    pub fn finish_install(&self) -> Result<(), ()> {
-        let pending = self
+    pub fn finish_install(&self) -> bool {
+        let Some(pending) = self
             .pending_install
             .lock()
             .expect("pending install mutex")
             .take()
-            .ok_or(())?;
-        install_pending(pending)
+        else {
+            return false;
+        };
+        install_pending(pending).is_ok()
     }
 }
 

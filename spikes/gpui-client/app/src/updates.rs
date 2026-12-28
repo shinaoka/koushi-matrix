@@ -97,7 +97,7 @@ impl UpdateCenter {
 
     /// Windows: starts the installer once the client has shut down.
     #[cfg(target_os = "windows")]
-    pub fn finish_install(&self) -> Result<(), ()> {
+    pub fn finish_install(&self) -> bool {
         self.updates.finish_install()
     }
 }
