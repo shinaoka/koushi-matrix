@@ -1379,10 +1379,8 @@ impl TimelineManagerActor {
                         {
                             // A room observation (or restored background write) has
                             // no thread actor to acknowledge. The server accepted it.
-                            Box::pin(
-                                self.refresh_room_after_thread_read(room_id, root_event_id),
-                            )
-                            .await;
+                            Box::pin(self.refresh_room_after_thread_read(room_id, root_event_id))
+                                .await;
                         }
                         ReadStateKey::ThreadRead { .. }
                         | ReadStateKey::FullyReadAndPrivateUnthreaded { .. } => {

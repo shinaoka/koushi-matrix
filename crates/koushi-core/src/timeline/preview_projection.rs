@@ -30,12 +30,6 @@ pub(crate) struct ActivityPreviewProjection {
     pub formulas: Vec<PreviewFormula>,
 }
 
-impl ActivityPreviewProjection {
-    pub(crate) fn eligible(&self) -> bool {
-        self.preview.is_some()
-    }
-}
-
 /// Deterministic 64-bit FNV-1a digest of every input a preview reads.
 pub(crate) fn activity_preview_revision(item: &TimelineItem) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -71,10 +65,7 @@ pub(crate) fn activity_preview_revision(item: &TimelineItem) -> u64 {
         &mut hash,
         item.formatted.as_ref().map(|body| body.html.as_str()),
     );
-    write(
-        &mut hash,
-        &(item.spoiler_spans.len() as u64).to_le_bytes(),
-    );
+    write(&mut hash, &(item.spoiler_spans.len() as u64).to_le_bytes());
     for span in &item.spoiler_spans {
         write(&mut hash, &(span.start_utf16 as u64).to_le_bytes());
         write(&mut hash, &(span.end_utf16 as u64).to_le_bytes());
@@ -136,23 +127,22 @@ impl PreviewProjectionCache {
             return projection_for(item);
         };
         let revision = activity_preview_revision(item);
-        if let Some(entry) = self.entries.get(event_id) {
-            if entry.revision == revision {
-                #[cfg(test)]
-                {
-                    self.hits = self.hits.saturating_add(1);
-                }
-                return entry.projection.clone();
+        if let Some(entry) = self.entries.get(event_id)
+            && entry.revision == revision
+        {
+            #[cfg(test)]
+            {
+                self.hits = self.hits.saturating_add(1);
             }
+            return entry.projection.clone();
         }
         let projection = projection_for(item);
         #[cfg(test)]
         {
             self.computes = self.computes.saturating_add(1);
-            if item
-                .formatted
-                .as_ref()
-                .is_some_and(|body| !item.mentioned_user_ids.is_empty() && body.plain_text.trim().is_empty())
+            if item.formatted.is_some()
+                && !item.mentioned_user_ids.is_empty()
+                && item.spoiler_spans.is_empty()
             {
                 self.mention_parses = self.mention_parses.saturating_add(1);
             }
@@ -180,17 +170,12 @@ impl PreviewProjectionCache {
         projection
     }
 
-    pub(crate) fn retain_only_events<'a>(&mut self, event_ids: impl IntoIterator<Item = &'a str>) {
-        let keep = event_ids.into_iter().collect::<std::collections::HashSet<_>>();
-        self.entries.retain(|event_id, _| keep.contains(event_id.as_str()));
-        self.order.retain(|event_id| keep.contains(event_id.as_str()));
-    }
-
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -203,5 +188,122 @@ impl PreviewProjectionCache {
         self.computes = 0;
         self.mention_parses = 0;
         stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline::item_projection::is_attention_eligible_event;
+    use crate::timeline::navigation::activity_rows_from_timeline_items_with_cache;
+    use crate::timeline::test_support::timeline_item;
+    use koushi_protocol::event::TimelineFormattedBody;
+    use koushi_protocol::ids::{AccountKey, TimelineKey};
+
+    fn room_key() -> TimelineKey {
+        TimelineKey::room(
+            AccountKey("@me:example.test".to_owned()),
+            "!room:example.test".to_owned(),
+        )
+    }
+
+    fn mention_item(event_id: &str, body: &str) -> TimelineItem {
+        let mut item = timeline_item(event_id, Some(body), "@alice:example.test", false);
+        item.formatted = Some(TimelineFormattedBody {
+            html: format!(
+                "<a href=\"https://matrix.to/#/@bob:example.test\">Bob Example</a>: {body}"
+            ),
+            plain_text: format!("Bob Example: {body}"),
+            code_blocks: Vec::new(),
+        });
+        item.mentioned_user_ids = vec!["@bob:example.test".to_owned()];
+        item
+    }
+
+    fn window(size: usize) -> Vec<TimelineItem> {
+        (0..size)
+            .map(|index| {
+                if index % 3 == 0 {
+                    mention_item(&format!("$event-{index}:example.test"), "hello")
+                } else {
+                    timeline_item(
+                        &format!("$event-{index}:example.test"),
+                        Some("plain formatted body"),
+                        "@alice:example.test",
+                        false,
+                    )
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unrelated_update_reuses_every_unchanged_preview() {
+        for size in [4usize, 200] {
+            let mut items = window(size);
+            let key = room_key();
+            let mut cache = PreviewProjectionCache::default();
+            let initial = activity_rows_from_timeline_items_with_cache(&key, &items, &mut cache);
+            assert_eq!(initial.len(), size);
+            let (visits, _, computes, parses) = cache.take_stats();
+            assert_eq!(visits, size);
+            assert_eq!(computes, size);
+            assert_eq!(parses, (0..size).filter(|i| i % 3 == 0).count());
+
+            // One changed plain event; every other event, including the
+            // formatted mention rows, must reuse its cached projection.
+            let changed_index = size / 2;
+            items[changed_index].body = Some("edited body".to_owned());
+            let updated = activity_rows_from_timeline_items_with_cache(&key, &items, &mut cache);
+            let (visits, hits, computes, parses) = cache.take_stats();
+            assert_eq!(visits, size);
+            assert_eq!(hits, size - 1);
+            assert_eq!(computes, 1, "only the changed event may rebuild");
+            assert_eq!(parses, 0, "no formatted mention may be reparsed");
+            assert_eq!(
+                updated[changed_index].preview.as_deref(),
+                Some("edited body")
+            );
+            assert_eq!(updated[0].preview.as_deref(), Some("@Bob Example: hello"));
+        }
+    }
+
+    #[test]
+    fn eligibility_does_not_parse_mentions_for_a_nonempty_body() {
+        let item = mention_item("$mention:example.test", "hello");
+        assert!(is_attention_eligible_event(&item));
+        let mut cache = PreviewProjectionCache::default();
+        // The full preview path still computes the marked text once.
+        let projection = cache.activity_preview(&item);
+        assert_eq!(projection.preview.as_deref(), Some("@Bob Example: hello"));
+        let (_, _, computes, parses) = cache.take_stats();
+        assert_eq!((computes, parses), (1, 1));
+        let _ = cache.activity_preview(&item);
+        let (_, _, computes, parses) = cache.take_stats();
+        assert_eq!((computes, parses), (0, 0));
+    }
+
+    #[test]
+    fn preview_cache_is_bounded_and_revisioned() {
+        let mut cache = PreviewProjectionCache::default();
+        for index in 0..(PREVIEW_PROJECTION_MAX_ENTRIES + 20) {
+            let item = timeline_item(
+                &format!("$bounded-{index}:example.test"),
+                Some("body"),
+                "@alice:example.test",
+                false,
+            );
+            cache.activity_preview(&item);
+        }
+        assert_eq!(cache.len(), PREVIEW_PROJECTION_MAX_ENTRIES);
+
+        let mut item = mention_item("$revision:example.test", "hello");
+        cache.activity_preview(&item);
+        cache.take_stats();
+        item.mentioned_user_ids = vec!["@carol:example.test".to_owned()];
+        let changed = cache.activity_preview(&item);
+        let (_, _, computes, parses) = cache.take_stats();
+        assert_eq!((computes, parses), (1, 1));
+        assert_eq!(changed.preview.as_deref(), Some("Bob Example: hello"));
     }
 }

@@ -476,11 +476,18 @@ impl Inner {
     async fn watch_tab(self: Arc<Self>, tab: AccountTabId, mut connection: CoreConnection) {
         let mut state = connection.snapshot();
         let mut pictured = None;
+        let mut last_summary = self.manager.tab_summary(&tab);
         loop {
             self.settle(&tab, &mut connection, &state).await;
             picture(&mut connection, &state, &mut pictured).await;
             self.deliver(&tab, &state);
-            self.tabs_changed.notify_one();
+            // Only a change in this tab's small summary projection wakes the
+            // account strip; unrelated snapshot churn does not.
+            let summary = self.manager.tab_summary(&tab);
+            if summary != last_summary {
+                last_summary = summary;
+                self.tabs_changed.notify_one();
+            }
             match connection.next_versioned_snapshot().await {
                 Some(next) => state = next.state,
                 None => return,

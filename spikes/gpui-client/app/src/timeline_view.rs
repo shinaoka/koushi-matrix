@@ -20,9 +20,9 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     protocol::{
-        AppCommand, CoreCommand, PaginationDirection, PaginationState, TimelineBottomArrival,
-        TimelineCommand, TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
-        TimelineViewportObservation,
+        AccountEvent, AppCommand, CoreCommand, CoreEvent, PaginationDirection, PaginationState,
+        TimelineBottomArrival, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey,
+        TimelineKind, TimelineViewportObservation,
     },
     timeline::{ListOp, TimelineModel},
 };
@@ -57,6 +57,16 @@ fn profile_fingerprint(state: &koushi_gpui_bridge::state::AppState) -> u64 {
             .hash(&mut hasher);
     }
     hasher.finish()
+}
+
+/// Only these Core events can change the cached profile labels/pictures a
+/// timeline row reads. Generic events must not hash every cached profile.
+fn core_event_can_change_profiles(event: &CoreEvent) -> bool {
+    matches!(
+        event,
+        CoreEvent::Account(AccountEvent::ProfileUpdated { .. })
+            | CoreEvent::Timeline(koushi_gpui_bridge::protocol::TimelineEvent::DisplayLabelsUpdated { .. })
+    )
 }
 
 /// The parts of Core's state that change what rows show, as two numbers: the
@@ -174,14 +184,27 @@ impl TimelineView {
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, event, cx| match event {
                 StoreEvent::Timeline(event) => {
+                    if !this.model.applies_to(event) {
+                        return;
+                    }
                     let ops = this.model.apply(event);
+                    if this.model.needs_replay {
+                        this.model.needs_replay = false;
+                        this.replay(cx);
+                    }
+                    if ops.is_empty() {
+                        // Relevant metadata-only update: repaint without list,
+                        // viewport-report or player-set work.
+                        cx.notify();
+                        return;
+                    }
                     this.mirror(ops, cx);
                     // A message that was redacted or left the list takes its
                     // player with it.
                     this.release_players(0..this.model.items.len(), cx);
                 }
                 StoreEvent::Lagged => this.replay(cx),
-                StoreEvent::Core(_) => {
+                StoreEvent::Core(event) if core_event_can_change_profiles(event) => {
                     let known = profile_fingerprint(this.store.read(cx).state());
                     if known != this.profiles_seen {
                         this.profiles_seen = known;

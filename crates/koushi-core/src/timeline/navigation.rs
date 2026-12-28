@@ -36,11 +36,10 @@ use super::gap_repair::LIVE_TAIL_CANCELLATION_DEADLINE;
 use super::history_cap::EvictedReadMarker;
 use super::item_projection::{
     counts_as_message, has_user_visible_content, is_unread_navigation_item,
-    item_index_for_event_id,
-    timeline_item_event_id,
+    item_index_for_event_id, timeline_item_event_id,
 };
-use super::preview_projection::PreviewProjectionCache;
 use super::manager::TimelineManagerActor;
+use super::preview_projection::PreviewProjectionCache;
 use super::thread_projection::{ThreadAttentionObservation, ThreadAttentionTracker};
 // END GENERATED SIBLING IMPORTS
 
@@ -2111,14 +2110,6 @@ pub(super) fn should_hydrate_empty_initial_room_timeline(
             !matches!(item.id, TimelineItemId::Synthetic { .. })
                 && super::display_projection::item_occupies_display_row(item)
         })
-}
-
-pub(super) fn activity_rows_from_timeline_items(
-    key: &TimelineKey,
-    items: &[TimelineItem],
-) -> Vec<ActivityRow> {
-    let mut cache = PreviewProjectionCache::default();
-    activity_rows_from_timeline_items_with_cache(key, items, &mut cache)
 }
 
 pub(super) fn activity_rows_from_timeline_items_with_cache(

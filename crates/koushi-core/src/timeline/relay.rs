@@ -302,6 +302,100 @@ impl TimelineRelayBatch {
 /// remains permanently unrepaired (`NoProgress`, `UnsupportedAnchor`, or
 /// `budget_exhausted`), `Recovery::prune` bounds the window by the 30-day episode
 /// lifetime (`REQUEST_LIFETIME`) rather than retrying indefinitely.
+/// Incremental evidence of undecryptable SDK items in the room window (#2795).
+///
+/// Updates follow the diff stream by event identity. A removal/truncate cannot
+/// name the removed event without the SDK list, so it requests a rebuild only
+/// while some UTD evidence exists; the common no-UTD diff batch never scans the
+/// timeline. Resets and recovery snapshots rebuild from the authoritative list.
+#[derive(Default)]
+pub(super) struct HistoryUndecryptableEvidence {
+    event_ids: HashSet<String>,
+    untracked: bool,
+    needs_rebuild: bool,
+}
+
+impl HistoryUndecryptableEvidence {
+    fn observe_event(&mut self, event_id: Option<&str>, is_utd: bool) {
+        match event_id {
+            Some(event_id) => {
+                if is_utd {
+                    self.event_ids.insert(event_id.to_owned());
+                } else {
+                    self.event_ids.remove(event_id);
+                }
+            }
+            None if is_utd => self.untracked = true,
+            None => {}
+        }
+    }
+
+    fn observe_item(&mut self, item: &SdkTimelineItem) {
+        let Some(event) = item.as_event() else {
+            return;
+        };
+        let is_utd = event.content().as_unable_to_decrypt().is_some();
+        self.observe_event(event.event_id().map(|id| id.as_str()), is_utd);
+    }
+
+    fn observe_removal(&mut self) {
+        if !self.event_ids.is_empty() || self.untracked {
+            self.needs_rebuild = true;
+        }
+    }
+
+    pub(super) fn rebuild_from_items<'a>(
+        &mut self,
+        items: impl IntoIterator<Item = &'a Arc<SdkTimelineItem>>,
+    ) {
+        self.event_ids.clear();
+        self.untracked = false;
+        self.needs_rebuild = false;
+        for item in items {
+            self.observe_item(item);
+        }
+    }
+
+    pub(super) fn observe_diff(&mut self, diff: &eyeball_im::VectorDiff<Arc<SdkTimelineItem>>) {
+        match diff {
+            eyeball_im::VectorDiff::PushFront { value }
+            | eyeball_im::VectorDiff::PushBack { value }
+            | eyeball_im::VectorDiff::Insert { value, .. }
+            | eyeball_im::VectorDiff::Set { value, .. } => self.observe_item(value),
+            eyeball_im::VectorDiff::Append { values } => {
+                for value in values {
+                    self.observe_item(value);
+                }
+            }
+            eyeball_im::VectorDiff::Reset { values } => {
+                self.event_ids.clear();
+                self.untracked = false;
+                self.needs_rebuild = false;
+                for value in values {
+                    self.observe_item(value);
+                }
+            }
+            eyeball_im::VectorDiff::Clear => {
+                self.event_ids.clear();
+                self.untracked = false;
+                self.needs_rebuild = false;
+            }
+            eyeball_im::VectorDiff::Remove { .. }
+            | eyeball_im::VectorDiff::Truncate { .. }
+            | eyeball_im::VectorDiff::PopFront
+            | eyeball_im::VectorDiff::PopBack => self.observe_removal(),
+        }
+    }
+
+    pub(super) fn has_utd(&self) -> bool {
+        self.untracked || !self.event_ids.is_empty()
+    }
+
+    pub(super) fn needs_rebuild(&self) -> bool {
+        self.needs_rebuild
+    }
+}
+
 pub(super) fn history_decryption_observation(
     has_utd: bool,
     continuity: koushi_sdk::MatrixTimelineContinuity,
@@ -361,7 +455,7 @@ impl TimelineActor {
             executor::sleep(schedule.delay),
         ));
     }
-    pub(super) async fn report_history_decryption(&self) {
+    pub(super) async fn report_history_decryption(&mut self) {
         let Some(tx) = &self.history_recovery else {
             return;
         };
@@ -371,11 +465,12 @@ impl TimelineActor {
         ) {
             return;
         }
-        let items = self.timeline.items().await;
-        let has_utd = items
-            .iter()
-            .filter_map(|item| item.as_event())
-            .any(|event| event.content().as_unable_to_decrypt().is_some());
+        if self.history_undecryptable_evidence.needs_rebuild() {
+            let items = self.timeline.items().await;
+            self.history_undecryptable_evidence
+                .rebuild_from_items(items.iter());
+        }
+        let has_utd = self.history_undecryptable_evidence.has_utd();
         let Some(unresolved) = history_decryption_observation(
             has_utd,
             self.gap_repair.continuity(),
@@ -414,6 +509,9 @@ impl TimelineActor {
             && diffs.iter().any(sdk_diff_can_change_continuity)
         {
             self.gap_repair.invalidate_continuity();
+        }
+        for diff in &diffs {
+            self.history_undecryptable_evidence.observe_diff(diff);
         }
         self.report_history_decryption().await;
         // #478: start/join standard-only recovery for genuine missing-session
@@ -715,6 +813,12 @@ impl TimelineActor {
         let previous_len = self.navigation_items.len();
         let raw_delta = BatchDelta::new(previous_len, &core_diffs);
         let replaced_items = raw_delta.copy_replaced(&self.navigation_items);
+        let position_index_unchanged = super::actor::timeline_position_index_unchanged(
+            previous_len,
+            &core_diffs,
+            &replaced_items,
+            raw_delta.added(),
+        );
         // #2713: an unloaded row has not changed, and must not be handled as if
         // it had been removed from the room.
         let evicted = if matches!(self.key.kind, TimelineKind::Room { .. }) {
@@ -797,12 +901,14 @@ impl TimelineActor {
             |projection_lease, projected_batch, navigation_items, display_projection| {
                 // State and synchronous batch-derived publications share this
                 // one generation lease; a stale actor commits neither half.
-                self.position_tx
-                    .send_replace(Arc::new(TimelinePositionIndex::from_items(
-                        self.actor_generation,
-                        self.generation,
-                        navigation_items,
-                    )));
+                if !position_index_unchanged {
+                    self.position_tx
+                        .send_replace(Arc::new(TimelinePositionIndex::from_items(
+                            self.actor_generation,
+                            self.generation,
+                            navigation_items,
+                        )));
+                }
                 self.diff_batch_seq = self.diff_batch_seq.wrapping_add(1);
                 for diff in &sdk_diffs {
                     Self::apply_sdk_media_cache_diff(&mut self.media_sources, diff);
@@ -1328,6 +1434,8 @@ impl TimelineActor {
         // 3. Acquire the authoritative snapshot and its matching replacement
         //    stream from one SDK subscription boundary.
         let current_items = prepared.snapshot;
+        self.history_undecryptable_evidence
+            .rebuild_from_items(current_items.iter());
         let snapshot_gap_repair_projections = current_items
             .iter()
             .filter_map(|item| {

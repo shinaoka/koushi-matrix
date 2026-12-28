@@ -1213,6 +1213,7 @@ fn reset_loading_link_previews_to_pending(item: &mut TimelineItem) -> bool {
     changed
 }
 
+#[cfg(test)]
 pub(super) fn eligible_activity_preview(item: &TimelineItem) -> Option<String> {
     activity_preview_text(item)
 }
@@ -1301,7 +1302,23 @@ pub(crate) fn message_preview_from_mention_facts(
     mention_marked_text(body, &html, &facts.user_ids)
 }
 
+#[cfg(test)]
+thread_local! {
+    static MENTION_MARKED_TEXT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_mention_marked_text_calls() -> usize {
+    MENTION_MARKED_TEXT_CALLS.with(|calls| {
+        let count = calls.get();
+        calls.set(0);
+        count
+    })
+}
+
 fn mention_marked_text(body: &str, html: &str, user_ids: &[String]) -> String {
+    #[cfg(test)]
+    MENTION_MARKED_TEXT_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
     let mentions = MentionIntent {
         targets: user_ids
             .iter()

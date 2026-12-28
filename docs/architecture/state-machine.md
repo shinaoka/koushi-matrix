@@ -4854,6 +4854,47 @@ sanitizes it before exposing it through `TimelineItem.formatted`.
   layout. This normalization happens after Rust-owned UTF-16 link/spoiler range
   projection and must not shift those range inputs.
 
+## Derived timeline projections (#2795)
+
+These projections are derived, never product truth. Product state remains the
+committed canonical timeline, the timeline generation fence and the bounded
+thread-root/quote ledgers.
+
+- **Ownership and lifetime.** One `PreviewProjectionCache`,
+  `RoomThreadActivityIndex` and `QuoteDependencyIndex` belong to one timeline
+  actor (the thread-unread signature/sender map belongs to the shared
+  `ThreadRootProjectionService` and is cleared for a room on confirmed leave).
+  Entries are bounded by the existing cache constants; the last consumer is the
+  owning actor or room clear, which releases them with the actor. No derived
+  plaintext is persisted or crosses accounts.
+- **Invalidation inputs.** A preview entry is valid for `(event id, content
+  revision)` over body, formatted body, spoiler spans, mentions and media
+  filename. Root activity depends on the committed batch's replaced/added rows
+  and the canonical root set; quote dependents depend on committed quote-target
+  edges and ledger settlements; thread unread depends on the room-side summary
+  signature, latest sender, stored attention and targeted root identity. Local
+  quote overlay updates its dependency entry when a row changes.
+- **Demand and coalescing.** Activity rows and thread activity compute the
+  preview once at first demand and reuse it across consumers. A hidden Activity
+  pane and unrelated batches do no preview parsing for unchanged events; a
+  targeted thread read reads one root's SDK cache; a scheduled recheck reads
+  only outstanding roots. MCP Recent reads use the same projection and its
+  own immutable pagination scope, not a second projection path.
+- **Always-on bookkeeping.** Position publication is skipped when a batch only
+  changes metadata outside the position index (same event identity, text byte
+  totals, readability, redaction and thread root). Undecryptable-event evidence
+  updates by event identity from the diff stream; removals request a rebuild
+  only while UTD evidence exists, and resets/recovery snapshots rebuild it. The
+  no-premature-recovery-close rule across gaps is unchanged.
+- **Failure, reset and reactivation.** A stale generation rejects the commit
+  and neither mutates indexes nor publishes. Recovery/reset replaces the
+  canonical window and rebuilds the indexes from the authoritative items,
+  clears the preview cache and re-arms demand on the next read. Failed
+  hydration/aggregate refreshes keep their existing bounded retry and terminal
+  records; reactivation starts from the rebuilt state without replaying hidden
+  frames. A renderer view reactivates by reading the current model and only
+  notifying or reporting viewport demand for events that apply to its key.
+
 ## Profiles And Avatars
 
 Profiles and avatars are Rust-owned account and room projections.

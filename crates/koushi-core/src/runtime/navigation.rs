@@ -1745,15 +1745,14 @@ impl NavigationCleanupAction {
     }
 }
 
+#[cfg(test)]
 pub(super) fn navigation_replacement_room_for_cleanup(
     action: &AppAction,
     active_room_before_reduce: Option<&str>,
     active_room_after_reduce: Option<&str>,
 ) -> Option<NavigationReplacementRoomForCleanup> {
-    NavigationCleanupAction::from_action(action).replacement_room_for_cleanup(
-        active_room_before_reduce,
-        active_room_after_reduce,
-    )
+    NavigationCleanupAction::from_action(action)
+        .replacement_room_for_cleanup(active_room_before_reduce, active_room_after_reduce)
 }
 
 const MAX_MATRIX_ID_SCALARS: usize = 255;

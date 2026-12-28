@@ -13,7 +13,7 @@ use super::super::test_support::{fake_rid, room_key, timeline_item};
 use super::{
     ThreadSummaryProjectionIngress, ThreadSummaryProjectionWake, TimelineActorControl,
     TimelineActorHandle, TimelineActorMessage, TimelinePositionIndex, canonical_pending_event_ids,
-    should_fetch_members,
+    should_fetch_members, timeline_position_index_unchanged,
 };
 
 struct DropFlag(Arc<AtomicBool>);
@@ -351,4 +351,54 @@ fn position_index_names_the_newest_readable_row_of_the_main_conversation() {
         Some(1),
         "every placed event keeps its position"
     );
+}
+
+#[test]
+fn metadata_only_set_batches_keep_the_position_index() {
+    let before = timeline_item("$event:test", Some("body"), "@a:test", false);
+    let mut metadata_changed = before.clone();
+    metadata_changed
+        .reactions
+        .push(koushi_protocol::event::ReactionGroup {
+            key: "👍".to_owned(),
+            count: 1,
+            reacted_by_me: false,
+            my_reaction_event_id: None,
+            sender_preview: Vec::new(),
+        });
+    let diff = koushi_protocol::event::TimelineDiff::Set {
+        index: 0,
+        item: metadata_changed.clone(),
+    };
+    assert!(timeline_position_index_unchanged(
+        1,
+        std::slice::from_ref(&diff),
+        std::slice::from_ref(&before),
+        [&metadata_changed],
+    ));
+
+    let mut edited = before.clone();
+    edited.body = Some("edited".to_owned());
+    let diff = koushi_protocol::event::TimelineDiff::Set {
+        index: 0,
+        item: edited.clone(),
+    };
+    assert!(!timeline_position_index_unchanged(
+        1,
+        std::slice::from_ref(&diff),
+        std::slice::from_ref(&before),
+        [&edited],
+    ));
+
+    let inserted = timeline_item("$new:test", Some("body"), "@a:test", false);
+    let diff = koushi_protocol::event::TimelineDiff::Insert {
+        index: 0,
+        item: inserted.clone(),
+    };
+    assert!(!timeline_position_index_unchanged(
+        1,
+        std::slice::from_ref(&diff),
+        &[],
+        [&inserted],
+    ));
 }

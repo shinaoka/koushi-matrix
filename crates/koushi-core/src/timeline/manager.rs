@@ -1498,11 +1498,9 @@ impl TimelineManagerActor {
                             }
                             None => TimelineActorControl::RefreshThreadUnread,
                         };
-                        let _ = Box::pin(executor::timeout_at(
-                            deadline,
-                            handle.send_control(control),
-                        ))
-                        .await;
+                        let _ =
+                            Box::pin(executor::timeout_at(deadline, handle.send_control(control)))
+                                .await;
                     }
                 }
                 TimelineMessage::Command(command) => {

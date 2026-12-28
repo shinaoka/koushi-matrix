@@ -63,6 +63,24 @@ impl TimelineModel {
         }
     }
 
+    /// Whether `event` targets this timeline or is a global timeline update.
+    /// Used by the renderer to skip list/report/player work for unrelated keys.
+    pub fn applies_to(&self, event: &TimelineEvent) -> bool {
+        match event {
+            TimelineEvent::InitialItems { key, .. }
+            | TimelineEvent::ItemsUpdated { key, .. }
+            | TimelineEvent::PaginationStateChanged { key, .. }
+            | TimelineEvent::NavigationUpdated { key, .. }
+            | TimelineEvent::GapPositionsUpdated { key, .. }
+            | TimelineEvent::SendCompleted { key, .. }
+            | TimelineEvent::MediaUploadProgress { key, .. }
+            | TimelineEvent::ResyncRequired { key, .. } => *key == self.key,
+            TimelineEvent::DisplayLabelsUpdated { .. }
+            | TimelineEvent::DisplayPolicyUpdated { .. } => true,
+            _ => false,
+        }
+    }
+
     /// What Core needs to list who has read up to `event_id`; `None` until the
     /// timeline has delivered its projection.
     pub fn receipt_source(&self, event_id: &str) -> Option<ReceiptSourceRef> {
@@ -551,4 +569,47 @@ mod tests {
         assert_eq!(model.apply(&done), [ListOp::Remeasure(0..1)]);
         assert!(model.upload_progress.is_empty());
     }
+    #[test]
+    fn unrelated_timeline_keys_and_metadata_events_are_distinguished() {
+        let model = model(&[1, 2]);
+        let same_key: TimelineKey = model.key.clone();
+        let other_key: TimelineKey = serde_json::from_value(serde_json::json!({
+            "account_key": "@member1:example.invalid",
+            "kind": {"Room": {"room_id": "!other:example.invalid"}},
+        }))
+        .unwrap();
+        let event = |kind: &str, key: &TimelineKey| -> TimelineEvent {
+            match kind {
+                "ItemsUpdated" => serde_json::from_value(serde_json::json!({
+                    "ItemsUpdated": {"key": key, "generation": 0, "batch_id": 0, "diffs": []},
+                }))
+                .unwrap(),
+                "ResyncRequired" => serde_json::from_value(serde_json::json!({
+                    "ResyncRequired": {"key": key, "reason": "QueueOverflow"},
+                }))
+                .unwrap(),
+                _ => unreachable!(),
+            }
+        };
+        assert!(model.applies_to(&event("ItemsUpdated", &same_key)));
+        assert!(!model.applies_to(&event("ItemsUpdated", &other_key)));
+        assert!(model.applies_to(&event("ResyncRequired", &same_key)));
+        assert!(!model.applies_to(&event("ResyncRequired", &other_key)));
+        let labels: TimelineEvent = serde_json::from_value(serde_json::json!({
+            "DisplayLabelsUpdated": {"labels": []},
+        }))
+        .unwrap();
+        assert!(model.applies_to(&labels), "global labels reach every view");
+        let download: TimelineEvent = serde_json::from_value(serde_json::json!({
+            "MediaDownloadProgress": {
+                "request_id": {"connection_id": 1, "sequence": 1},
+                "key": same_key,
+                "event_id": "$event-1",
+                "progress": {"current": 1, "total": 2},
+            },
+        }))
+        .unwrap();
+        assert!(!model.applies_to(&download));
+    }
+
 }

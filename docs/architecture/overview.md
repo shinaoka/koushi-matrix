@@ -3856,6 +3856,59 @@ expose snapshot time, bounded observed coverage, truncation, content availabilit
 and continuation. Exhaustion makes no claim of complete Matrix history. Restart
 invalidates cursors; fresh reads cannot recover evicted history.
 
+### Demand-driven timeline projections (#2795)
+
+A timeline actor owns the derived state its consumers read on demand; no
+derived preview or dependency cache is shared across accounts or persisted.
+
+- **Preview projections.** `PreviewProjectionCache` is keyed by event identity
+  and a deterministic digest of the preview inputs (body, formatted HTML/plain
+  text, spoiler spans, mentioned user ids, media filename). It is bounded
+  (`PREVIEW_PROJECTION_MAX_ENTRIES`) and FIFO-evicts only within the owning
+  actor. Activity rows and thread-root activity consume the same projection, so
+  an unchanged event is never re-parsed for an unrelated batch. Exact
+  eligibility uses a non-allocating predicate for a non-whitespace body and
+  falls back to the content work only for an empty/whitespace source with
+  spoilers or mentions. The last consumer is the timeline actor: drop or
+  recovery releases the cache, and recovery starts from a clean cache and a
+  fresh full rebuild.
+- **Thread-root activity and unread indexes.** The Room actor's
+  `RoomThreadActivityIndex` records root-to-reply identities, canonical roots
+  and redacted event ids, updated from the committed batch's replaced and added
+  rows (`BatchDelta`). A live batch visits only affected roots' replies through
+  the committed rank map; initial/recovery loads rebuild the full bounded
+  window. The shared `ThreadRootProjectionService` keeps per-root summary
+  signatures, stored latest-sender identity and bounded records; a targeted
+  thread read refreshes only that root, the scheduled recheck refreshes only
+  outstanding roots (nonzero attention or a raced zero receipt), and a
+  confirmed room leave forgets the room's attention. Retired roots never reuse
+  a counter or identity.
+- **Reply-quote dependencies.** `QuoteDependencyIndex` maps an original event
+  id to the canonical rows quoting it and to the unresolved subset, updated at
+  the committed batch and on local quote overlay. Batch resolution derives
+  originals only for batch quote targets, changed originals and changed rows
+  that have dependents, looking canonical rows up through the committed rank
+  map. Republish visits only refreshed or unresolved dependents; an off-screen
+  original edited in a batch still reaches its visible dependents. The bounded
+  hydration ledger remains the failure/retry owner, and the ledger token fence
+  and stale-generation guards are unchanged.
+- **Position publication and recovery evidence.** A metadata-only committed
+  `Set` batch (reactions, link previews, quote settlement, thread-summary
+  overlay) leaves the position index's ranks, text totals and newest readable
+  row unchanged, so it skips rebuilding every rank. Room history-recovery
+  evidence tracks undecryptable event identities from the diff stream and only
+  scans the SDK timeline to rebuild on a removal while UTD evidence exists; a
+  no-UTD diff batch never scans the window, and resets/recovery snapshots
+  rebuild from the authoritative items.
+- **Account strip and renderer consumers.** `tabs_snapshot` derives each tab's
+  small summary under the connection's snapshot borrow instead of cloning the
+  whole account state, and a tab watcher wakes the strip only when its summary
+  projection changes. A timeline view checks `TimelineModel::applies_to` before
+  touching its list, viewport report or player set; relevant metadata-only
+  updates repaint without list operations, and profile fingerprinting runs only
+  for profile-changing Core events. Activity closed, MCP Recent reads and
+  visible rows still use the same projections and bounds.
+
 ## Memory-retention diagnostic sampling
 
 Avatar export samples each account's published own-profile thumbnail state and

@@ -31,16 +31,16 @@ use koushi_protocol::ids::{TimelineKey, TimelineKind};
 use super::actor::{ThreadSummaryProjectionWake, TimelineActor};
 use super::item_projection::{
     MessageProjection, is_attention_eligible_event, link_ranges_for_message_projection,
-    mentioned_user_ids_from_event_json,
-    mentions_room_from_event_json, message_projection_from_msgtype, sticker_projection_from_body,
-    timeline_content_is_renderable, timeline_item_event_id,
+    mentioned_user_ids_from_event_json, mentions_room_from_event_json,
+    message_projection_from_msgtype, sticker_projection_from_body, timeline_content_is_renderable,
+    timeline_item_event_id,
 };
-use super::preview_projection::PreviewProjectionCache;
 use super::manager::{TimelineManagerActor, TimelineMessage};
 use super::navigation::TimelineActorGenerationGate;
 use super::outbound_send::{
     matching_remote_thread_reply_event_id, matching_thread_reply_event_id, thread_attention_action,
 };
+use super::preview_projection::PreviewProjectionCache;
 // END GENERATED SIBLING IMPORTS
 
 /// Manager-owned tasks for bounded root hydration and aggregate refresh.
@@ -728,12 +728,6 @@ impl RoomThreadActivityIndex {
 
     pub(super) fn is_redacted(&self, event_id: &str) -> bool {
         self.redacted_events.contains(event_id)
-    }
-
-    pub(super) fn root_has_activity(&self, root_event_id: &str) -> bool {
-        self.replies_by_root
-            .get(root_event_id)
-            .is_some_and(|replies| !replies.is_empty())
     }
 }
 
@@ -1465,6 +1459,48 @@ fn root_raw_with_edit(
     let mut edited = root_raw.clone();
     edited["content"] = content;
     Some(edited)
+}
+
+/// Build the latest Activity projection for only the affected roots, using the
+/// committed rank map and the incremental reply index. Work follows the
+/// affected roots' replies, never the retained window length.
+pub(super) fn targeted_thread_root_activities(
+    room_id: &str,
+    navigation_items: &[TimelineItem],
+    ranks: &HashMap<String, u64>,
+    index: &RoomThreadActivityIndex,
+    affected_roots: &HashSet<String>,
+    cache: &mut PreviewProjectionCache,
+) -> HashMap<String, ThreadRootProjectionActivity> {
+    let mut activities_by_root = HashMap::new();
+    for root_event_id in affected_roots {
+        let Some(replies) = index.replies_for_root(root_event_id) else {
+            continue;
+        };
+        for event_id in replies {
+            let Some(rank) = ranks.get(event_id) else {
+                continue;
+            };
+            let Some(item) = usize::try_from(*rank)
+                .ok()
+                .and_then(|rank| navigation_items.get(rank))
+            else {
+                continue;
+            };
+            let Some(activity) =
+                thread_root_projection_activity_from_item_with_cache(room_id, item, cache)
+            else {
+                continue;
+            };
+            let should_replace = activities_by_root.get(&activity.root_event_id).is_none_or(
+                |existing: &ThreadRootProjectionActivity| activity_is_newer(&activity, existing),
+            );
+            if should_replace {
+                activities_by_root.insert(activity.root_event_id.clone(), activity);
+            }
+        }
+    }
+    activities_by_root
 }
 
 fn thread_root_projection_activity_from_item(
@@ -2347,124 +2383,101 @@ impl TimelineActor {
             return;
         }
 
-        let (activities_by_root, missing_activities, canonical_root_event_ids, redacted_activity_event_ids) =
-            if let Some(affected_roots) = refresh_root_event_ids.as_ref() {
-                // Targeted update: visit only replies belonging to the changed
-                // roots. The index and rank map are both maintained from the
-                // committed batch, so unrelated history is never scanned.
-                let mut activities_by_root = HashMap::new();
+        let (
+            activities_by_root,
+            missing_activities,
+            canonical_root_event_ids,
+            redacted_activity_event_ids,
+        ) = if let Some(affected_roots) = refresh_root_event_ids.as_ref() {
+            // Targeted update: visit only replies belonging to the changed
+            // roots. The index and rank map are both maintained from the
+            // committed batch, so unrelated history is never scanned.
+            let activities_by_root = {
                 let position = self.position_tx.borrow();
-                for root_event_id in affected_roots {
-                    let Some(replies) = self
-                        .thread_activity_index
-                        .replies_for_root(root_event_id)
-                    else {
-                        continue;
-                    };
-                    for event_id in replies {
-                        let Some(rank) = position.ranks.get(event_id) else {
-                            continue;
-                        };
-                        let Some(item) = usize::try_from(*rank)
-                            .ok()
-                            .and_then(|rank| self.navigation_items.get(rank))
-                        else {
-                            continue;
-                        };
-                        let Some(activity) = thread_root_projection_activity_from_item_with_cache(
-                            self.key.room_id(),
-                            item,
-                            &mut self.preview_cache,
-                        ) else {
-                            continue;
-                        };
-                        let should_replace = activities_by_root
-                            .get(&activity.root_event_id)
-                            .is_none_or(|existing: &ThreadRootProjectionActivity| {
-                                activity_is_newer(&activity, existing)
-                            });
-                        if should_replace {
-                            activities_by_root
-                                .insert(activity.root_event_id.clone(), activity);
-                        }
-                    }
-                }
-                drop(position);
-                let canonical_root_event_ids = affected_roots
-                    .iter()
-                    .filter(|root| self.thread_activity_index.is_canonical_root(root))
-                    .cloned()
-                    .collect();
-                let missing_activities = activities_by_root
-                    .values()
-                    .filter(|activity| !self.timeline_contains_event_id(&activity.root_event_id))
-                    .cloned()
-                    .collect();
-                let tracked = self
-                    .thread_root_projection_service
-                    .lock()
-                    .expect("thread-root projection service lock must not be poisoned")
-                    .active_activities(self.key.room_id());
-                let redacted_activity_event_ids = tracked
-                    .values()
-                    .map(|activity| activity.activity_event_id.as_str())
-                    .filter(|event_id| self.thread_activity_index.is_redacted(event_id))
-                    .map(ToOwned::to_owned)
-                    .collect();
-                (
-                    activities_by_root,
-                    missing_activities,
-                    canonical_root_event_ids,
-                    redacted_activity_event_ids,
-                )
-            } else {
-                let activities_by_root = self
-                    .navigation_items
-                    .iter()
-                    .filter_map(|item| {
-                        thread_root_projection_activity_from_item_with_cache(
-                            self.key.room_id(),
-                            item,
-                            &mut self.preview_cache,
-                        )
-                    })
-                    .fold(HashMap::new(), |mut selected, activity| {
-                        let should_replace = selected
-                            .get(&activity.root_event_id)
-                            .is_none_or(|existing: &ThreadRootProjectionActivity| {
-                                activity_is_newer(&activity, existing)
-                            });
-                        if should_replace {
-                            selected.insert(activity.root_event_id.clone(), activity);
-                        }
-                        selected
-                    });
-                let missing_activities = activities_by_root
-                    .values()
-                    .filter(|activity| !self.timeline_contains_event_id(&activity.root_event_id))
-                    .cloned()
-                    .collect();
-                let canonical_root_event_ids = self
-                    .navigation_items
-                    .iter()
-                    .filter(|item| item.thread_root.is_none() && item.thread_summary.is_some())
-                    .filter_map(timeline_item_event_id)
-                    .map(ToOwned::to_owned)
-                    .collect();
-                let redacted_activity_event_ids = self
-                    .navigation_items
-                    .iter()
-                    .filter(|item| item.is_redacted)
-                    .filter_map(timeline_item_event_id)
-                    .map(ToOwned::to_owned)
-                    .collect();
-                (
-                    activities_by_root,
-                    missing_activities,
-                    canonical_root_event_ids,
-                    redacted_activity_event_ids,
+                targeted_thread_root_activities(
+                    self.key.room_id(),
+                    &self.navigation_items,
+                    &position.ranks,
+                    &self.thread_activity_index,
+                    affected_roots,
+                    &mut self.preview_cache,
                 )
             };
+            let canonical_root_event_ids = affected_roots
+                .iter()
+                .filter(|root| self.thread_activity_index.is_canonical_root(root))
+                .cloned()
+                .collect();
+            let missing_activities = activities_by_root
+                .values()
+                .filter(|activity| !self.timeline_contains_event_id(&activity.root_event_id))
+                .cloned()
+                .collect();
+            let tracked = self
+                .thread_root_projection_service
+                .lock()
+                .expect("thread-root projection service lock must not be poisoned")
+                .active_activities(self.key.room_id());
+            let redacted_activity_event_ids = tracked
+                .values()
+                .map(|activity| activity.activity_event_id.as_str())
+                .filter(|event_id| self.thread_activity_index.is_redacted(event_id))
+                .map(ToOwned::to_owned)
+                .collect();
+            (
+                activities_by_root,
+                missing_activities,
+                canonical_root_event_ids,
+                redacted_activity_event_ids,
+            )
+        } else {
+            let activities_by_root = self
+                .navigation_items
+                .iter()
+                .filter_map(|item| {
+                    thread_root_projection_activity_from_item_with_cache(
+                        self.key.room_id(),
+                        item,
+                        &mut self.preview_cache,
+                    )
+                })
+                .fold(HashMap::new(), |mut selected, activity| {
+                    let should_replace = selected.get(&activity.root_event_id).is_none_or(
+                        |existing: &ThreadRootProjectionActivity| {
+                            activity_is_newer(&activity, existing)
+                        },
+                    );
+                    if should_replace {
+                        selected.insert(activity.root_event_id.clone(), activity);
+                    }
+                    selected
+                });
+            let missing_activities = activities_by_root
+                .values()
+                .filter(|activity| !self.timeline_contains_event_id(&activity.root_event_id))
+                .cloned()
+                .collect();
+            let canonical_root_event_ids = self
+                .navigation_items
+                .iter()
+                .filter(|item| item.thread_root.is_none() && item.thread_summary.is_some())
+                .filter_map(timeline_item_event_id)
+                .map(ToOwned::to_owned)
+                .collect();
+            let redacted_activity_event_ids = self
+                .navigation_items
+                .iter()
+                .filter(|item| item.is_redacted)
+                .filter_map(timeline_item_event_id)
+                .map(ToOwned::to_owned)
+                .collect();
+            (
+                activities_by_root,
+                missing_activities,
+                canonical_root_event_ids,
+                redacted_activity_event_ids,
+            )
+        };
         let committed = commit_prepared_thread_root_hydration_for_generation(
             &self.thread_root_projection_service,
             &self.timeline_actor_generations,

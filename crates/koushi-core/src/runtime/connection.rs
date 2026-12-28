@@ -1555,6 +1555,14 @@ impl CoreConnection {
         self.snapshot_rx.borrow().state.clone()
     }
 
+    /// Read the current published state without cloning the whole account
+    /// snapshot. Used by the account strip to derive small per-account
+    /// projections under the watch borrow.
+    pub fn with_state_snapshot<R>(&self, read: impl FnOnce(&koushi_state::AppState) -> R) -> R {
+        let snapshot = self.snapshot_rx.borrow();
+        read(&snapshot.state)
+    }
+
     /// Current published state generation, without cloning account state.
     ///
     /// ```

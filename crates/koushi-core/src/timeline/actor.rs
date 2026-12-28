@@ -81,8 +81,9 @@ use super::outbound_send::{
 use super::preview_projection::PreviewProjectionCache;
 use super::read_state::{ReadActorApplyKind, run_typing_notifications};
 use super::relay::{
-    RELAY_RESTART_BASE_DELAY, RELAY_RESTART_MAX_DELAY, RelayRestartBackoff, TimelineRelayBatch,
-    TimelineRelayControl, accepted_relay_batch, koushi_timeline_subscribe, run_diff_relay,
+    HistoryUndecryptableEvidence, RELAY_RESTART_BASE_DELAY, RELAY_RESTART_MAX_DELAY,
+    RelayRestartBackoff, TimelineRelayBatch, TimelineRelayControl, accepted_relay_batch,
+    koushi_timeline_subscribe, run_diff_relay,
 };
 use super::room_key_recovery::{
     DecryptRetryController, DecryptRetrySettledResult, KeyRequestUiState,
@@ -248,7 +249,9 @@ pub(super) enum TimelineActorMessage {
     /// read marker advanced outside this actor.
     RefreshThreadUnread,
     /// #2795: re-read one thread root's SDK unread after a specific thread read.
-    RefreshThreadUnreadRoot { root_event_id: String },
+    RefreshThreadUnreadRoot {
+        root_event_id: String,
+    },
     /// #2080: repaint this thread timeline's root row from the room timeline's
     /// reaction groups.
     RefreshThreadRootReactions,
@@ -540,7 +543,9 @@ pub(super) enum TimelineActorControl {
         cause_request_id: RequestId,
     },
     RefreshThreadUnread,
-    RefreshThreadUnreadRoot { root_event_id: String },
+    RefreshThreadUnreadRoot {
+        root_event_id: String,
+    },
     /// #2080: the room timeline reprojected this thread root's reaction groups.
     RefreshThreadRootReactions,
     StartLiveTailRefresh {
@@ -802,6 +807,64 @@ fn text_len(text: &str) -> u64 {
     u64::try_from(text.len()).unwrap_or(u64::MAX)
 }
 
+fn position_index_text_bytes(item: &TimelineItem) -> u64 {
+    let mut bytes = 0_u64;
+    if let Some(body) = &item.body {
+        bytes = bytes.saturating_add(text_len(body));
+    }
+    if let Some(formatted) = &item.formatted {
+        bytes = bytes.saturating_add(text_len(&formatted.html));
+        bytes = bytes.saturating_add(text_len(&formatted.plain_text));
+    }
+    bytes
+}
+
+fn same_position_index_inputs(before: &TimelineItem, after: &TimelineItem) -> bool {
+    let before_id = match &before.id {
+        TimelineItemId::Event { event_id } => Some(event_id.as_str()),
+        _ => None,
+    };
+    let after_id = match &after.id {
+        TimelineItemId::Event { event_id } => Some(event_id.as_str()),
+        _ => None,
+    };
+    before_id == after_id
+        && position_index_text_bytes(before) == position_index_text_bytes(after)
+        && has_readable_activity(before) == has_readable_activity(after)
+        && before.body.is_some() == after.body.is_some()
+        && before.formatted.is_some() == after.formatted.is_some()
+        && before.media.is_some() == after.media.is_some()
+        && before.is_redacted == after.is_redacted
+        && before.thread_root == after.thread_root
+}
+
+/// Whether a committed batch can leave the position index (ranks, text totals,
+/// newest readable row, generation) untouched. Metadata-only `Set` batches
+/// (reactions, link previews, quote settlement, thread-summary overlay) skip
+/// rebuilding every rank and text total.
+pub(super) fn timeline_position_index_unchanged<'a>(
+    previous_len: usize,
+    diffs: &[TimelineDiff],
+    replaced: &[TimelineItem],
+    added: impl IntoIterator<Item = &'a TimelineItem>,
+) -> bool {
+    if previous_len == 0 && diffs.is_empty() {
+        return true;
+    }
+    if !diffs
+        .iter()
+        .all(|diff| matches!(diff, TimelineDiff::Set { .. }))
+    {
+        return false;
+    }
+    let added = added.into_iter().collect::<Vec<_>>();
+    replaced.len() == added.len()
+        && replaced
+            .iter()
+            .zip(added)
+            .all(|(before, after)| same_position_index_inputs(before, after))
+}
+
 pub(super) struct TimelinePositionIndex {
     pub(super) generation: u128,
     pub(super) ranks: HashMap<String, u64>,
@@ -1052,6 +1115,8 @@ pub(super) struct LocalViewedBoundary {
 pub(super) struct TimelineActor {
     cold_room_fence: Option<super::cold_room::ColdRoomFence>,
     pub(super) history_recovery: Option<mpsc::Sender<crate::room::RoomMessage>>,
+    /// #2795: incremental UTD evidence for the room history-recovery report.
+    pub(super) history_undecryptable_evidence: HistoryUndecryptableEvidence,
     pub(super) key: TimelineKey,
     pub(super) timeline: Arc<Timeline>,
     pub(super) session: Arc<MatrixClientSession>,
@@ -1648,22 +1713,8 @@ impl TimelineActor {
         const MAX_ATTEMPTS: u32 = 10;
         const INTERVAL: std::time::Duration = std::time::Duration::from_millis(1_000);
         self.thread_unread_recheck = (attempt <= MAX_ATTEMPTS
-            && (self.has_unread_thread_root()
-                || self.has_stored_root_awaiting_thread_receipt()))
+            && (self.has_unread_thread_root() || self.has_stored_root_awaiting_thread_receipt()))
         .then(|| (attempt, executor::Instant::now() + INTERVAL));
-    }
-
-    /// #1634/#1636: a first read can race the thread receipt and store 0 for a reply
-    /// from someone else; keep re-reading (bounded) until the receipt shows up.
-    fn has_root_awaiting_thread_receipt(&self) -> bool {
-        self.thread_root_projection_service
-            .lock()
-            .expect("thread-root projection service lock must not be poisoned")
-            .has_root_awaiting_thread_receipt(
-                self.key.room_id(),
-                &self.navigation_items,
-                self.own_user_id.as_ref().map(|user_id| user_id.as_str()),
-            )
     }
 
     fn has_stored_root_awaiting_thread_receipt(&self) -> bool {
@@ -2565,6 +2616,8 @@ impl TimelineActor {
         );
         let mut preview_cache = PreviewProjectionCache::default();
         let thread_activity_index = RoomThreadActivityIndex::from_items(&navigation_items);
+        let mut history_undecryptable_evidence = HistoryUndecryptableEvidence::default();
+        history_undecryptable_evidence.rebuild_from_items(initial_sdk_items.iter());
         let quote_dependency_index =
             super::reply_quote_hydration::QuoteDependencyIndex::from_items(&navigation_items);
         if initial_emitted
@@ -2729,6 +2782,7 @@ impl TimelineActor {
         let mut actor = TimelineActor {
             cold_room_fence: None,
             history_recovery: None,
+            history_undecryptable_evidence,
             key: key.clone(),
             timeline,
             session,

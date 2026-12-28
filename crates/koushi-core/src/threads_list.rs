@@ -257,6 +257,7 @@ pub(crate) struct ThreadRootProjectionService {
 /// #1259: every root the room window exposes with a live thread summary, as
 /// `(root_event_id, signature)`. The signature is the room-side identity the unread
 /// value was read against, so an unchanged summary never re-reads the thread cache.
+#[cfg(test)]
 pub(crate) fn window_thread_roots(
     items: &[koushi_protocol::event::TimelineItem],
 ) -> Vec<(String, String)> {
@@ -358,6 +359,7 @@ impl ThreadRootProjectionService {
 
     /// Forced refreshes include roots still contributing unread attention even
     /// after they have scrolled out of the room timeline window.
+    #[cfg(test)]
     pub(crate) fn roots_forced_unread_refresh(
         &self,
         room_id: &str,
@@ -394,6 +396,7 @@ impl ThreadRootProjectionService {
     /// nonzero stored unread/highlight, plus roots whose stored zero may be a
     /// raced receipt (latest reply from another user). Unchanged, settled window
     /// roots are not read again.
+    #[cfg(test)]
     pub(crate) fn roots_outstanding_unread_refresh(
         &self,
         room_id: &str,
@@ -418,7 +421,9 @@ impl ThreadRootProjectionService {
             let unread = attention.unread > 0 || attention.highlight > 0;
             let awaiting = attention.unread == 0
                 && attention.highlight == 0
-                && sender.as_deref().is_some_and(|sender| Some(sender) != own_user_id);
+                && sender
+                    .as_deref()
+                    .is_some_and(|sender| Some(sender) != own_user_id);
             if unread || awaiting {
                 roots.insert(root_event_id, (signature, sender));
             }
@@ -472,7 +477,9 @@ impl ThreadRootProjectionService {
                 summary.latest_sender.clone(),
             ));
         }
-        if let Some(record) = self.attempts.get(&(room_id.to_owned(), root_event_id.to_owned()))
+        if let Some(record) = self
+            .attempts
+            .get(&(room_id.to_owned(), root_event_id.to_owned()))
             && !record.retired
         {
             let aggregate = effective_aggregate(record);
@@ -507,21 +514,24 @@ impl ThreadRootProjectionService {
         room_id: &str,
         own_user_id: Option<&str>,
     ) -> bool {
-        self.thread_unread.iter().any(|((tracked_room, root), attention)| {
-            tracked_room == room_id
-                && attention.unread == 0
-                && attention.highlight == 0
-                && self
-                    .thread_unread_senders
-                    .get(&(tracked_room.clone(), root.clone()))
-                    .and_then(Option::as_deref)
-                    .is_some_and(|sender| Some(sender) != own_user_id)
-        })
+        self.thread_unread
+            .iter()
+            .any(|((tracked_room, root), attention)| {
+                tracked_room == room_id
+                    && attention.unread == 0
+                    && attention.highlight == 0
+                    && self
+                        .thread_unread_senders
+                        .get(&(tracked_room.clone(), root.clone()))
+                        .and_then(Option::as_deref)
+                        .is_some_and(|sender| Some(sender) != own_user_id)
+            })
     }
 
     /// #1634/#1636: a window root whose latest reply is from another user but whose
     /// stored unread is still 0. The SDK learns thread receipts after the room
     /// summary shows the reply, so such a root must be re-read until it settles.
+    #[cfg(test)]
     pub(crate) fn has_root_awaiting_thread_receipt(
         &self,
         room_id: &str,
@@ -544,6 +554,7 @@ impl ThreadRootProjectionService {
 
     /// #1259: the roots whose room-side summary changed, so the caller can read their
     /// SDK thread caches without holding this lock across an await.
+    #[cfg(test)]
     pub(crate) fn roots_needing_unread_refresh(
         &self,
         room_id: &str,
@@ -578,6 +589,7 @@ impl ThreadRootProjectionService {
     /// each thread filter counts exactly one thread), and the room-level
     /// `notification_count` is max'd in rather than summed, because a homeserver's
     /// own room counters may already include thread replies.
+    #[cfg(test)]
     pub(crate) fn apply_thread_unread(
         &mut self,
         room_id: &str,
@@ -585,13 +597,7 @@ impl ThreadRootProjectionService {
         signature: String,
         attention: ThreadRootAttention,
     ) {
-        self.apply_thread_unread_with_sender(
-            room_id,
-            root_event_id,
-            signature,
-            attention,
-            None,
-        );
+        self.apply_thread_unread_with_sender(room_id, root_event_id, signature, attention, None);
     }
 
     pub(crate) fn apply_thread_unread_with_sender(
@@ -604,7 +610,8 @@ impl ThreadRootProjectionService {
     ) {
         let key = (room_id.to_owned(), root_event_id.to_owned());
         self.thread_unread_signatures.insert(key.clone(), signature);
-        self.thread_unread_senders.insert(key.clone(), latest_sender);
+        self.thread_unread_senders
+            .insert(key.clone(), latest_sender);
         self.thread_unread.insert(key, attention);
     }
 
@@ -1087,6 +1094,7 @@ impl ThreadRootProjectionService {
             .insert(room_id.to_owned(), active_root_event_ids.clone());
     }
 
+    #[cfg(test)]
     pub(crate) fn reconcile_room_activities(
         &mut self,
         room_id: &str,
@@ -1114,8 +1122,7 @@ impl ThreadRootProjectionService {
                 }
             }
         } else {
-            let active_root_event_ids =
-                activities_by_root.keys().cloned().collect::<HashSet<_>>();
+            let active_root_event_ids = activities_by_root.keys().cloned().collect::<HashSet<_>>();
             self.reconcile_room_visibility(room_id, &active_root_event_ids);
         }
         let mut changed = HashSet::new();

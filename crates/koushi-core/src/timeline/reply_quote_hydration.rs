@@ -1015,7 +1015,7 @@ impl TimelineActor {
         }
     }
 
-/// Resolve unresolved quotes on manager-owned pending sends before they are
+    /// Resolve unresolved quotes on manager-owned pending sends before they are
     /// handed to the display projection. The originals this overlay derives are
     /// also taught to the ledger: a pending reply can resolve from a canonical
     /// original without any lookup, and that original's later edit or redaction
@@ -1125,11 +1125,7 @@ impl TimelineActor {
         let thread_roots_changed = self.overlay_reply_quotes_on_thread_roots(refresh);
         let mut reprojected = false;
         let mut targets = refresh.clone();
-        targets.extend(
-            self.quote_dependency_index
-                .unresolved_targets()
-                .cloned(),
-        );
+        targets.extend(self.quote_dependency_index.unresolved_targets().cloned());
         if !targets.is_empty() {
             let mut dependent_ids = HashSet::new();
             for target in &targets {
