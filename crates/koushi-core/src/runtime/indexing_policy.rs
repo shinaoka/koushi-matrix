@@ -73,6 +73,15 @@ pub(super) async fn indexing_fence_settled(
 }
 
 impl IndexingPolicyOwner {
+    /// A fixture whose state already holds this session's preferences.
+    #[cfg(test)]
+    pub(super) fn loaded_for_test(session_key: SessionKeyId) -> Self {
+        Self {
+            loaded_for: Some(session_key),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn fence_mut(&mut self) -> &mut Option<oneshot::Receiver<()>> {
         &mut self.fence
     }

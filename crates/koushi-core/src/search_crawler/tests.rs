@@ -590,7 +590,8 @@ async fn drain_crawl_pages(
                 current = checkpoint;
                 break;
             }
-            HistoryCrawlPageResult::Preempted { checkpoint } => {
+            HistoryCrawlPageResult::Preempted { checkpoint }
+            | HistoryCrawlPageResult::Rejected { checkpoint } => {
                 current = checkpoint;
                 break;
             }
