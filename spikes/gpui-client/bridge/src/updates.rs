@@ -4,6 +4,8 @@
 #[cfg(target_os = "macos")]
 pub use koushi_updates::native::relaunch_for_predecessor;
 use std::sync::Arc;
+#[cfg(target_os = "windows")]
+use std::sync::Mutex;
 
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use koushi_updates::{
@@ -25,6 +27,9 @@ pub enum UpdateMsg {
     State(DesktopUpdateState),
     /// The new version is in place: end this process and start it.
     Restart,
+    /// Windows: the client has to shut down before the installer starts.
+    #[cfg(target_os = "windows")]
+    Install,
 }
 
 /// What releases are called in the updater manifests for this computer.
@@ -43,6 +48,8 @@ pub struct Updates {
     settings: watch::Receiver<AppSettingsValues>,
     runtime: tokio::runtime::Handle,
     tx: UnboundedSender<UpdateMsg>,
+    #[cfg(target_os = "windows")]
+    pending_install: Mutex<Option<PendingUpdate<Release>>>,
 }
 
 impl Updates {
@@ -100,6 +107,8 @@ impl Updates {
             settings: settings.clone(),
             runtime: runtime.clone(),
             tx,
+            #[cfg(target_os = "windows")]
+            pending_install: Mutex::new(None),
         };
         if let (Some(backend), DesktopUpdateState::Idle) = (backend, shared.state()) {
             let first = settings.borrow_and_update().updates;
@@ -155,6 +164,15 @@ impl Updates {
     }
 
     pub fn install(&self) {
+        #[cfg(target_os = "windows")]
+        {
+            let pending = self.change(|lifecycle| lifecycle.take_install_for_shutdown(|| true));
+            if let Ok(pending) = pending {
+                *self.pending_install.lock().expect("pending install mutex") = Some(pending);
+                let _ = self.tx.unbounded_send(UpdateMsg::Install);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
         let _ = self.change(|lifecycle| lifecycle.begin_install());
     }
 
@@ -162,6 +180,19 @@ impl Updates {
     /// of the process, before the accounts stop.
     pub fn stop(&self) {
         self.runtime.block_on(self.shared.shutdown());
+    }
+
+    /// Windows: starts the installer after the client has shut down. The
+    /// installer replaces this application and starts the new version.
+    #[cfg(target_os = "windows")]
+    pub fn finish_install(&self) -> Result<(), ()> {
+        let pending = self
+            .pending_install
+            .lock()
+            .expect("pending install mutex")
+            .take()
+            .ok_or(())?;
+        install_pending(pending)
     }
 }
 
@@ -187,7 +218,9 @@ impl Native {
             .filter(|bundle| koushi_updates::native::is_replaceable(bundle));
         #[cfg(target_os = "macos")]
         let can_install = bundle.is_some();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        let can_install = true;
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let can_install = false;
         Some(Self {
             feeds: Feeds::new(key, version, can_install)?,
@@ -215,10 +248,24 @@ impl Native {
         Box::pin(async move { install.await.unwrap_or(Err(())) })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    fn install(&self, update: PendingUpdate<Release>) -> UpdateFuture<'static, Result<(), ()>> {
+        Box::pin(async move { install_pending(update) })
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn install(&self, _: PendingUpdate<Release>) -> UpdateFuture<'static, Result<(), ()>> {
         Box::pin(async { Err(()) })
     }
+}
+
+#[cfg(target_os = "windows")]
+fn install_pending(update: PendingUpdate<Release>) -> Result<(), ()> {
+    if update.notification_only {
+        return Err(());
+    }
+    let archive = update.bytes.ok_or(())?;
+    koushi_updates::native::install(&archive, &update.update)
 }
 
 impl Backend<Release> for Native {
@@ -274,6 +321,7 @@ mod tests {
     const TEST_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRTc2MjBGMTg0MkI0RTgxRgpSV1FmNkxSQ0dBOWk1M21sWWVjTzRJelQ1MVRHUHB2V3VjTlNDaDFDQk0wUVRhTG43M1k3R0ZPMw==";
     const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkKUlVRZjZMUkNHQTlpNTU5cjNnN1YxcU55SkRBcEdpcDhNZnFjYWRJZ1Q5Q3VoVjNFTWhIb04xbUdUa1VpZEYvejdTcmxRZ1hkeThvZmpiN2JOSkp5bERPb2NyQ284S0x6WndvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNTU2MTkzMzM1CWZpbGU6dGVzdAp5L3JVdzJ5OC9oT1VZalpVNzFlSHAvV28xS1o0MGZHeTJWSkVEbDM0WE1KTStUWDQ4U3MvMTd1M0l2SWZiVlIxRmtaWlNOQ2lzUWJ1UVkrYkh3aEVCZz09";
 
+    #[cfg(not(target_os = "windows"))]
     #[tokio::test]
     async fn non_replaceable_backend_emits_notification_only_and_refuses_install() {
         let Some(target) = TARGET else {

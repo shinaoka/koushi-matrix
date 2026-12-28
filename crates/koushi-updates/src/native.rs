@@ -215,6 +215,100 @@ fn signed_for(comment: &str, version: &Version) -> bool {
 #[cfg(target_os = "macos")]
 pub use macos::{install, is_replaceable, relaunch_for_predecessor, running_bundle};
 
+#[cfg(target_os = "windows")]
+pub use windows::install;
+
+/// Windows installs through the same unsigned NSIS installer the Tauri client
+/// uses. The archive was checked against the updater signature before it got
+/// here; Authenticode is deliberately not required.
+#[cfg(any(target_os = "windows", test))]
+mod windows {
+    use std::{ffi::OsStr, path::Path};
+
+    use super::Release;
+
+    /// The arguments the Tauri updater passes to an NSIS installer: passive,
+    /// update mode, restart, and the arguments this process was started with.
+    pub(super) fn installer_arguments(arguments: &[String]) -> String {
+        let mut line = vec![
+            "/P".to_owned(),
+            "/UPDATE".to_owned(),
+            "/R".to_owned(),
+            "/ARGS".to_owned(),
+        ];
+        line.extend(arguments.iter().map(|argument| escape_argument(argument)));
+        line.join(" ")
+    }
+
+    /// Quotes an argument as Windows programs parse it, and quotes `/` so NSIS
+    /// does not read an application argument as one of its own switches.
+    fn escape_argument(argument: &str) -> String {
+        let quote = argument.is_empty()
+            || argument
+                .bytes()
+                .any(|byte| matches!(byte, b' ' | b'\t' | b'/'));
+        let mut escaped = String::new();
+        if quote {
+            escaped.push('"');
+        }
+        let mut backslashes = 0usize;
+        for character in argument.chars() {
+            if character == '\\' {
+                backslashes += 1;
+            } else {
+                if character == '"' {
+                    escaped.extend(std::iter::repeat_n('\\', backslashes + 1));
+                }
+                backslashes = 0;
+            }
+            escaped.push(character);
+        }
+        if quote {
+            escaped.extend(std::iter::repeat_n('\\', backslashes));
+            escaped.push('"');
+        }
+        escaped
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn install(archive: &[u8], release: &Release) -> Result<(), ()> {
+        let arguments: Vec<String> = std::env::args_os()
+            .skip(1)
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        install_with(archive, release, &arguments, |installer, parameters| {
+            use std::{os::windows::process::CommandExt as _, process::Command};
+            let mut command = Command::new(installer);
+            command.raw_arg(parameters);
+            command.spawn().map(|_| ()).map_err(|_| ())
+        })
+    }
+
+    pub(super) fn install_with(
+        archive: &[u8],
+        release: &Release,
+        arguments: &[String],
+        launch: impl FnOnce(&Path, &OsStr) -> Result<(), ()>,
+    ) -> Result<(), ()> {
+        if !release.can_install {
+            return Err(());
+        }
+        let directory = tempfile::Builder::new()
+            .prefix(&format!("koushi-{}-updater-", release.version))
+            .tempdir()
+            .map_err(|_| ())?;
+        let installer = directory.path().join("Koushi-windows-x64-unsigned.exe");
+        std::fs::write(&installer, archive).map_err(|_| ())?;
+        let parameters = installer_arguments(arguments);
+        launch(&installer, OsStr::new(&parameters))?;
+        // The installer outlives this process. Keep the staged file until the
+        // installer has started instead of removing it here.
+        #[cfg(all(target_os = "windows", not(test)))]
+        let _ = directory.keep();
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::{

@@ -157,3 +157,139 @@ fn a_build_without_a_usable_key_has_no_feeds() {
     assert!(Feeds::new(&wrapped(KEY), "nonsense", true).is_none());
     assert!(Feeds::new("", "1.0.0", false).is_none());
 }
+
+/// A throwaway minisign key generated only for this test; its private key is
+/// not kept. Its signature names version `0.43.0-beta.7`.
+const WINDOWS_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRTBEMzA5NzM3QjNGNDhDRgpSV1RQU0Q5N2N3blQ0QS9WR0ttZThUUnVaQTBBY2YybFd3aDI2RGZwZVNMUndQNlhwWFpxbGlGeQo=";
+const WINDOWS_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkKUlVUUFNEOTdjd25UNEpvOXR6SXZqQnpjb0hzaWg4YXNIdmpManVjZTNPZ2NKRmJMdkJ3T2s5UC96MVcrWllJM0ZIdktXeitEYjR4czhWNDF6dk9iN2FjNG1WT1pWQ0szZndRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkwMDAwMDAwCWZpbGU6S291c2hpLXdpbmRvd3MteDY0LXVuc2lnbmVkLmV4ZQl2ZXJzaW9uOjAuNDMuMC1iZXRhLjcKNnh6am9RZlk5Z2N2ZWxWVjg4L3IyQ0lMc1NlcmMwdXN6YVYvVyt6bE1QUjJOMzRhRWx3RUVlbkkvc1BDblZOQXlZVzRTVGoyQTl6bEtiTFh5dVBmQkE9PQo=";
+const WINDOWS_INSTALLER: &[u8] = b"MZ-synthetic-windows-installer-0.43.0-beta.7";
+
+#[tokio::test]
+async fn a_windows_beta_checks_downloads_verifies_and_stages_the_signed_installer() {
+    let server = MockServer::start().await;
+    let manifest = serde_json::json!({
+        "version": "0.43.0-beta.7",
+        "pub_date": "2026-01-01T00:00:00Z",
+        "platforms": {
+            "darwin-aarch64": {
+                "signature": wrapped(SIGNATURE),
+                "url": format!("{}/Koushi-macos-arm64.app.tar.gz", server.uri()),
+            },
+            "windows-x86_64": {
+                "signature": WINDOWS_SIGNATURE,
+                "url": format!("{}/Koushi-windows-x64-unsigned.exe", server.uri()),
+            },
+        },
+    });
+    Mock::given(path("/latest-beta.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(manifest))
+        .mount(&server)
+        .await;
+    Mock::given(path("/Koushi-macos-arm64.app.tar.gz"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"test".to_vec()))
+        .mount(&server)
+        .await;
+    Mock::given(path("/Koushi-windows-x64-unsigned.exe"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(WINDOWS_INSTALLER.to_vec()))
+        .mount(&server)
+        .await;
+
+    let feed = format!("{}/latest-beta.json", server.uri());
+    let feeds = Feeds::with(WINDOWS_PUBLIC_KEY, "0.43.0-beta.6", true, false).unwrap();
+    let found = feeds
+        .check(&[&feed], "windows-x86_64")
+        .await
+        .unwrap()
+        .expect("the Windows beta is offered");
+    assert_eq!(found.version, "0.43.0-beta.7");
+    assert!(!found.notification_only);
+    assert_eq!(found.release_url, None);
+    let archive = feeds.download(&found.update).await.unwrap();
+    assert_eq!(archive, WINDOWS_INSTALLER);
+
+    let arguments = [
+        "--data-dir".to_owned(),
+        r"C:\Users\Me\Koushi Data".to_owned(),
+        "/callback?state=/R".to_owned(),
+    ];
+    let mut launched = None;
+    let result = windows::install_with(&archive, &found.update, &arguments, |path, parameters| {
+        assert_eq!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("exe")
+        );
+        assert_eq!(std::fs::read(path).unwrap(), WINDOWS_INSTALLER);
+        launched = Some(parameters.to_string_lossy().into_owned());
+        Ok(())
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        launched.as_deref(),
+        Some(r#"/P /UPDATE /R /ARGS --data-dir "C:\Users\Me\Koushi Data" "/callback?state=/R""#)
+    );
+
+    // macOS keeps reading its own entry from the same mixed feed.
+    let mac_feeds = Feeds::with(&wrapped(KEY), "0.43.0-beta.6", true, false).unwrap();
+    let mac = mac_feeds
+        .check(&[&feed], "darwin-aarch64")
+        .await
+        .unwrap()
+        .expect("the macOS entry is still offered");
+    assert_eq!(mac_feeds.download(&mac.update).await.unwrap(), b"test");
+    assert!(
+        feeds
+            .check(&[&feed], "linux-x86_64")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_tampered_windows_installer_or_another_key_is_refused() {
+    let server = MockServer::start().await;
+    let manifest = serde_json::json!({
+        "version": "0.43.0-beta.7",
+        "pub_date": "2026-01-01T00:00:00Z",
+        "platforms": { "windows-x86_64": {
+            "signature": WINDOWS_SIGNATURE,
+            "url": format!("{}/Koushi-windows-x64-unsigned.exe", server.uri()),
+        }},
+    });
+    Mock::given(path("/latest-beta.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(manifest))
+        .mount(&server)
+        .await;
+    Mock::given(path("/Koushi-windows-x64-unsigned.exe"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"tampered".to_vec()))
+        .mount(&server)
+        .await;
+
+    let feed = format!("{}/latest-beta.json", server.uri());
+    let feeds = Feeds::with(WINDOWS_PUBLIC_KEY, "0.43.0-beta.6", true, false).unwrap();
+    let found = feeds
+        .check(&[&feed], "windows-x86_64")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(feeds.download(&found.update).await.is_err());
+
+    let other_key = Feeds::with(&wrapped(KEY), "0.43.0-beta.6", true, false).unwrap();
+    assert!(other_key.download(&found.update).await.is_err());
+}
+
+#[test]
+fn a_notification_only_windows_release_cannot_be_staged() {
+    let release = Release {
+        version: "0.43.0-beta.7".parse().unwrap(),
+        url: String::new(),
+        signature: String::new(),
+        can_install: false,
+    };
+    assert_eq!(
+        windows::install_with(WINDOWS_INSTALLER, &release, &[], |_, _| panic!(
+            "must not launch"
+        )),
+        Err(())
+    );
+}

@@ -262,6 +262,10 @@ fn main() {
                 }
                 assistants.read(cx).assistants().stop();
                 tabs.update(cx, |tabs, _| tabs.shutdown());
+                #[cfg(windows)]
+                if let Some(updates) = &updates {
+                    let _ = updates.read(cx).finish_install();
+                }
                 async {}
             }
         })

@@ -5,13 +5,14 @@ Windows x64. Its window is drawn natively instead of in a web view.
 - It takes the place of the Koushi you have. Your accounts, messages and
   settings stay as they are, and you do not sign in again.
 - Quit the older Koushi first. The two never run at once.
-- On macOS, installed copies that include pre-releases are updated to it by
-  themselves. On Windows, a Tauri client that includes pre-releases moves to the
-  native client through `latest-beta.json`; later native updates are offered as
-  notifications only. On Linux, the AppImage, deb, RPM and pacman packages are
-  installed and updated by hand; the client can show a notice with a link to the
-  release page, but installs nothing itself. All non-macOS updates are installed
-  by hand.
+- On macOS and Windows, installed copies that include pre-releases are updated
+  to it by themselves. On Windows, a Tauri client that includes pre-releases
+  moves to the native client through `latest-beta.json`; later Windows updates
+  are installed by the client from the same signed feed (the installer stays
+  unsigned, the updater signature is checked). On Linux, the AppImage, deb, RPM
+  and pacman packages are installed and updated by hand; the client can show a
+  notice with a link to the release page, but installs nothing itself. All Linux
+  updates are installed by hand.
 - To go back, install the
   [latest stable release](https://github.com/shinaoka/koushi-matrix/releases/latest)
   over it, and turn off "include pre-releases" there. On macOS, install it over
