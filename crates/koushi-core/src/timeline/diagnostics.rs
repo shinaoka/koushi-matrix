@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, record};
+use koushi_diagnostics::{
+    DiagnosticEvent, DiagnosticField, DiagnosticLevel, HistoryMetric, HistoryOrigin, record,
+    record_history_metric,
+};
 use koushi_protocol::failure::TimelineFailureKind;
 use koushi_sdk::{
     MatrixCommittedRoomTimelineCheckpoint as MatrixRoomSubscriptionCheckpoint,
@@ -1951,11 +1954,19 @@ pub(super) fn trace_room_receipt_cache(
     items: &[matrix_sdk_base::event_cache::Event],
 ) {
     let receipts = room.read_receipts();
+    let mut resident_visits = 0u64;
     let active_index = receipts.latest_active.as_ref().and_then(|active| {
-        items
-            .iter()
-            .rposition(|item| item.event_id() == Some(active.event_id.as_ref()))
+        items.iter().enumerate().rev().find_map(|(index, item)| {
+            resident_visits = resident_visits.saturating_add(1);
+            (item.event_id() == Some(active.event_id.as_ref())).then_some(index)
+        })
     });
+    record_history_metric(HistoryOrigin::Receipts, HistoryMetric::ReceiptSnapshots, 1);
+    record_history_metric(
+        HistoryOrigin::Receipts,
+        HistoryMetric::ReceiptResidentVisits,
+        resident_visits,
+    );
     koushi_diagnostics::record(
         DiagnosticEvent::new(
             DiagnosticLevel::Debug,
@@ -1993,6 +2004,11 @@ pub(super) fn trace_event_cache_items(
     key: &TimelineKey,
     items: &[matrix_sdk_base::event_cache::Event],
 ) {
+    record_event_cache_history(
+        HistoryOrigin::Hydration,
+        items.len() as u64,
+        items.iter().map(event_cache_item_bytes).sum::<u64>(),
+    );
     let mut events = Vec::with_capacity(items.len().saturating_add(1));
     events.push(
         DiagnosticEvent::new(
@@ -2090,12 +2106,62 @@ pub(super) fn event_cache_origin_trace_token(
     }
 }
 
+fn history_origin_from_event_cache_origin(
+    origin: &matrix_sdk::event_cache::EventsOrigin,
+) -> HistoryOrigin {
+    match origin {
+        matrix_sdk::event_cache::EventsOrigin::Sync => HistoryOrigin::Sync,
+        matrix_sdk::event_cache::EventsOrigin::Pagination => HistoryOrigin::Pagination,
+        matrix_sdk::event_cache::EventsOrigin::Cache => HistoryOrigin::Hydration,
+        matrix_sdk::event_cache::EventsOrigin::GapRepair { .. } => HistoryOrigin::GapRepair,
+        matrix_sdk::event_cache::EventsOrigin::Evicted => HistoryOrigin::Maintenance,
+    }
+}
+
+fn event_cache_item_bytes(item: &matrix_sdk_base::event_cache::Event) -> u64 {
+    item.raw().json().get().len() as u64
+}
+
+fn record_event_cache_history(origin: HistoryOrigin, rows: u64, bytes: u64) {
+    if rows > 0 {
+        record_history_metric(origin, HistoryMetric::EventCacheRows, rows);
+    }
+    if bytes > 0 {
+        record_history_metric(origin, HistoryMetric::EventCacheBytes, bytes);
+    }
+}
+
 pub(super) fn trace_event_cache_diffs(
     stage: &str,
     key: &TimelineKey,
     origin: &matrix_sdk::event_cache::EventsOrigin,
     diffs: &[eyeball_im::VectorDiff<matrix_sdk_base::event_cache::Event>],
 ) {
+    let mut rows = 0u64;
+    let mut bytes = 0u64;
+    for diff in diffs {
+        match diff {
+            eyeball_im::VectorDiff::PushFront { value }
+            | eyeball_im::VectorDiff::PushBack { value }
+            | eyeball_im::VectorDiff::Insert { value, .. }
+            | eyeball_im::VectorDiff::Set { value, .. } => {
+                rows = rows.saturating_add(1);
+                bytes = bytes.saturating_add(event_cache_item_bytes(value));
+            }
+            eyeball_im::VectorDiff::Append { values }
+            | eyeball_im::VectorDiff::Reset { values } => {
+                rows = rows.saturating_add(values.len() as u64);
+                bytes =
+                    bytes.saturating_add(values.iter().map(event_cache_item_bytes).sum::<u64>());
+            }
+            eyeball_im::VectorDiff::Remove { .. }
+            | eyeball_im::VectorDiff::Truncate { .. }
+            | eyeball_im::VectorDiff::Clear
+            | eyeball_im::VectorDiff::PopFront
+            | eyeball_im::VectorDiff::PopBack => {}
+        }
+    }
+    record_event_cache_history(history_origin_from_event_cache_origin(origin), rows, bytes);
     koushi_diagnostics::record(event_cache_diff_batch_diagnostic_event(
         stage, key, origin, diffs,
     ));

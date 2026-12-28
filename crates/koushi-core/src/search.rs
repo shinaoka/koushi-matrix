@@ -60,7 +60,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, record};
+use koushi_diagnostics::{
+    DiagnosticEvent, DiagnosticField, DiagnosticLevel, HistoryMetric, HistoryOrigin,
+    increment_history_metric, record, record_history_metric,
+};
 use koushi_sdk::MatrixClientSession;
 use koushi_search::{
     AttachmentDocument, SearchCandidate, SearchDocumentStore, SearchEdit, SearchEditKey,
@@ -1000,7 +1003,7 @@ pub(crate) struct SearchActor {
     /// Rooms whose stored events changed after their scan began, so the page or
     /// continuation that read them may have passed the change. One follow-up
     /// full reread is owed per room, served when that scan ends (#1781).
-    pending_reread: HashSet<String>,
+    pending_reread: HashMap<String, HistoryOrigin>,
     /// Active one-page crawl task.
     active_crawl_page: Option<executor::JoinHandle<HistoryCrawlPageResult>>,
     /// Checkpoint currently owned by `active_crawl_page`. Kept separately so a
@@ -1128,7 +1131,7 @@ impl SearchActor {
             crawl_queue: VecDeque::new(),
             queued_crawl_rooms: HashSet::new(),
             available_crawl_rooms: HashSet::new(),
-            pending_reread: HashSet::new(),
+            pending_reread: HashMap::new(),
             active_crawl_page: None,
             active_crawl_checkpoint: None,
             completed_rooms: HashMap::new(),
@@ -1182,7 +1185,12 @@ impl SearchActor {
                     // exactly the case where a room's resolved UTD could go
                     // unnoticed: reopen every joined room rather than ignore it.
                     Err(_) => SearchActorMessage::LateDecryptionLagging,
-                    Ok(RedecryptorReport::ResolvedUtds { room_id, .. }) => {
+                    Ok(RedecryptorReport::ResolvedUtds { room_id, events }) => {
+                        record_history_metric(
+                            HistoryOrigin::LateDecryption,
+                            HistoryMetric::LateDecryptionSdkIndexEvents,
+                            events.len() as u64,
+                        );
                         SearchActorMessage::LateDecryptionResolved {
                             room_id: room_id.to_string(),
                         }
@@ -1256,7 +1264,11 @@ impl SearchActor {
                 _ = std::future::ready(()), if !self.queued_crawl_index.is_empty()
                     && self.attachment_retries.len() < SEARCH_INDEX_MUTATION_QUEUE => {
                     let message = self.queued_crawl_index.pop_front().unwrap();
-                    Box::pin(self.handle_index(message)).await;
+                    Box::pin(self.handle_index_for_origin(
+                        message,
+                        HistoryOrigin::Crawler,
+                    ))
+                    .await;
                     self.start_next_history_crawl_page();
                 }
                 index_msg = index_rx.recv(), if self.attachment_retries.len() < SEARCH_INDEX_MUTATION_QUEUE => {
@@ -1264,7 +1276,11 @@ impl SearchActor {
                         // Timeline sender dropped — that's fine (e.g. on shutdown).
                         continue;
                     };
-                    Box::pin(self.handle_index(index_msg)).await;
+                    Box::pin(self.handle_index_for_origin(
+                        index_msg,
+                        HistoryOrigin::LiveIndexing,
+                    ))
+                    .await;
                     // Index work can leave body-free retries or an unapplied page
                     // queue behind; re-run the pump so the crawler resumes as soon
                     // as the index lane goes quiet (#1276).
@@ -1405,35 +1421,17 @@ impl SearchActor {
                 true
             }
             SearchActorMessage::LateDecryptionResolved { room_id } => {
-                self.mark_room_needs_reread(&room_id).await;
+                self.mark_room_needs_reread(&room_id, HistoryOrigin::LateDecryption)
+                    .await;
                 true
             }
-            SearchActorMessage::LateDecryptionLagging | SearchActorMessage::ReopenAllRooms => {
-                // Any room may have missed a resolution (or startup-held work);
-                // there is no way to know
-                // which, so every joined room is re-read from its persisted
-                // chunks rather than left with a stale index. The sweep coalesces
-                // into one obligation per room and one record write for all of
-                // them, so repeated reports over unchanged work publish nothing
-                // (#1781).
-                let rooms = self
-                    .available_crawl_rooms
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let mut record_changed = false;
-                for room_id in rooms {
-                    record_changed |= self.note_reread_needed(&room_id);
-                    if !self.disabled_indexing_rooms.contains(&room_id) {
-                        self.enqueue_reread(room_id).await;
-                    }
-                }
-                if record_changed {
-                    self.persist_search_progress().await;
-                }
-                if !self.crawler_is_paused() {
-                    self.start_next_history_crawl_page();
-                }
+            SearchActorMessage::LateDecryptionLagging => {
+                self.sweep_reread_all_rooms(Some(HistoryOrigin::LateDecryption))
+                    .await;
+                true
+            }
+            SearchActorMessage::ReopenAllRooms => {
+                self.sweep_reread_all_rooms(None).await;
                 true
             }
             SearchActorMessage::AdoptCrawlProgress {
@@ -1769,6 +1767,7 @@ impl SearchActor {
                     &room_id,
                     cursor,
                     FILES_REBUILD_PAGE_EVENTS,
+                    koushi_diagnostics::HistoryOrigin::Maintenance,
                 )
                 .await
                 {
@@ -1813,7 +1812,7 @@ impl SearchActor {
             ) else {
                 continue;
             };
-            Box::pin(self.handle_index(message)).await;
+            Box::pin(self.handle_index_for_origin(message, HistoryOrigin::Maintenance)).await;
         }
     }
 
@@ -2066,7 +2065,7 @@ impl SearchActor {
                 .collect();
         }
         self.pending_reread
-            .retain(|room_id| !disabled_room_ids.contains(room_id));
+            .retain(|room_id, _| !disabled_room_ids.contains(room_id));
         self.queued_crawl_index
             .retain(|message| !message_room_is_disabled(message, &disabled_room_ids));
         self.attachment_retries
@@ -2488,7 +2487,7 @@ impl SearchActor {
                 // serves the obligation instead (#1781). Only the scan's end
                 // consumes it, so a partial page keeps making progress and a
                 // stale completion never clears a newer obligation.
-                let owes_follow_up = self.pending_reread.contains(&checkpoint.room_id);
+                let owes_follow_up = self.pending_reread.contains_key(&checkpoint.room_id);
                 // The batch's Tantivy commit is already acknowledged, so the
                 // durable record may advance. A crash between the commit and
                 // this write replays at most this batch.
@@ -2508,10 +2507,16 @@ impl SearchActor {
                     // The obligation is now served by a scan that starts after
                     // the change. A paused crawler admits none: the durable
                     // record keeps it and the resuming room list queues it.
-                    self.pending_reread.remove(&checkpoint.room_id);
+                    let follow_up_origin = self
+                        .pending_reread
+                        .remove(&checkpoint.room_id)
+                        .unwrap_or(HistoryOrigin::Crawler);
                     if !self.crawler_is_paused() {
-                        let follow_up = self
-                            .fresh_reread_checkpoint(checkpoint.room_id.clone(), checkpoint.manual);
+                        let follow_up = self.fresh_reread_checkpoint(
+                            checkpoint.room_id.clone(),
+                            checkpoint.manual,
+                            follow_up_origin,
+                        );
                         self.enqueue_history_crawl(follow_up, 0, CrawlEnqueueCause::Reopen)
                             .await;
                     }
@@ -2634,17 +2639,58 @@ impl SearchActor {
     ///
     /// A content-policy change invalidates any query that is verifying under the
     /// previous policy; a speed-only change does not.
+    async fn sweep_reread_all_rooms(&mut self, origin: Option<HistoryOrigin>) {
+        // Any room may have missed a resolution (or startup-held work);
+        // there is no way to know which, so every joined room is re-read from
+        // its persisted chunks rather than left with a stale index. The sweep
+        // coalesces into one obligation per room and one record write for all of
+        // them, so repeated reports over unchanged work publish nothing (#1781).
+        let rooms = self
+            .available_crawl_rooms
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut record_changed = false;
+        for room_id in rooms {
+            record_changed |= self.note_reread_needed(&room_id);
+            if !self.disabled_indexing_rooms.contains(&room_id) {
+                let room_origin = origin.unwrap_or(HistoryOrigin::Crawler);
+                if room_origin == HistoryOrigin::LateDecryption {
+                    record_history_metric(
+                        HistoryOrigin::LateDecryption,
+                        HistoryMetric::LateDecryptionCrawlerReopens,
+                        1,
+                    );
+                }
+                self.enqueue_reread(room_id, room_origin).await;
+            }
+        }
+        if record_changed {
+            self.persist_search_progress().await;
+        }
+        if !self.crawler_is_paused() {
+            self.start_next_history_crawl_page();
+        }
+    }
+
     /// Reopen one room's indexing because its stored events changed in place.
     ///
     /// The room stops being skippable, and it is re-read now rather than at the
     /// next launch. Only joined rooms are recorded, so an unknown room cannot
     /// grow the durable record.
-    async fn mark_room_needs_reread(&mut self, room_id: &str) {
+    async fn mark_room_needs_reread(&mut self, room_id: &str, origin: HistoryOrigin) {
         let record_changed = self.note_reread_needed(room_id);
         if self.available_crawl_rooms.contains(room_id)
             && !self.disabled_indexing_rooms.contains(room_id)
         {
-            self.enqueue_reread(room_id.to_owned()).await;
+            if origin == HistoryOrigin::LateDecryption {
+                record_history_metric(
+                    HistoryOrigin::LateDecryption,
+                    HistoryMetric::LateDecryptionCrawlerReopens,
+                    1,
+                );
+            }
+            self.enqueue_reread(room_id.to_owned(), origin).await;
             if !self.crawler_is_paused() {
                 self.start_next_history_crawl_page();
             }
@@ -2694,7 +2740,7 @@ impl SearchActor {
 
     /// Queue what a reread obligation needs, or coalesce it into work that can
     /// still cover the change (#1781).
-    async fn enqueue_reread(&mut self, room_id: String) {
+    async fn enqueue_reread(&mut self, room_id: String, origin: HistoryOrigin) {
         // A page already reading this room started before the change and may
         // have passed it, so it cannot settle the room: keep exactly one
         // follow-up, served when that scan ends. This is recorded while paused
@@ -2704,7 +2750,7 @@ impl SearchActor {
             .as_ref()
             .is_some_and(|checkpoint| checkpoint.room_id == room_id)
         {
-            self.pending_reread.insert(room_id);
+            self.pending_reread.insert(room_id, origin);
             return;
         }
         // `queued_crawl_rooms` is the queue's own index: a room it does not
@@ -2724,8 +2770,10 @@ impl SearchActor {
             // behind what it walked past.
             if !self.crawl_queue[position].starts_over() {
                 let manual = self.crawl_queue[position].manual;
-                let replacement = self.fresh_reread_checkpoint(room_id.clone(), manual);
+                let replacement = self.fresh_reread_checkpoint(room_id.clone(), manual, origin);
                 self.crawl_queue[position] = replacement;
+            } else if origin != HistoryOrigin::Crawler {
+                self.crawl_queue[position].read_origin = origin;
             }
             // Whatever is queued now starts over, so it serves the obligation.
             self.pending_reread.remove(&room_id);
@@ -2738,20 +2786,27 @@ impl SearchActor {
             return;
         }
         self.pending_reread.remove(&room_id);
-        let checkpoint = self.fresh_reread_checkpoint(room_id, false);
+        let checkpoint = self.fresh_reread_checkpoint(room_id, false, origin);
         self.enqueue_history_crawl(checkpoint, 0, CrawlEnqueueCause::Reopen)
             .await;
     }
 
     /// A checkpoint that reads a room from its newest event, which is what a
     /// reread obligation needs.
-    fn fresh_reread_checkpoint(&self, room_id: String, manual: bool) -> HistoryCrawlCheckpoint {
-        HistoryCrawlCheckpoint::new(
+    fn fresh_reread_checkpoint(
+        &self,
+        room_id: String,
+        manual: bool,
+        origin: HistoryOrigin,
+    ) -> HistoryCrawlCheckpoint {
+        let mut checkpoint = HistoryCrawlCheckpoint::new(
             room_id,
             self.crawler_settings.clone(),
             self.crawl_settings_generation,
             manual,
-        )
+        );
+        checkpoint.read_origin = origin;
+        checkpoint
     }
 
     /// Apply a record a previous session loaded, without the store round trip.
@@ -3028,8 +3083,15 @@ impl SearchActor {
         let Some(progress) = self.search_progress.clone() else {
             return;
         };
+        let started = std::time::Instant::now();
         let saved =
             executor::spawn_blocking(move || store.save_search_progress(&key_id, &progress)).await;
+        record_history_metric(
+            HistoryOrigin::Maintenance,
+            HistoryMetric::ElapsedMicros,
+            started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
+        );
+        increment_history_metric(HistoryOrigin::Maintenance, HistoryMetric::StatementWork);
         self.search_progress_unsaved = !matches!(saved, Ok(Ok(())));
         if self.search_progress_unsaved {
             // Losing the write costs a re-crawl of what it described, never a
@@ -3086,7 +3148,7 @@ impl SearchActor {
         // A departed room owes nothing: its obligation is settled by the crawl
         // set that dropped it (#1781).
         self.pending_reread
-            .retain(|room_id| self.available_crawl_rooms.contains(room_id));
+            .retain(|room_id, _| self.available_crawl_rooms.contains(room_id));
 
         // A departed room must not keep a completion, or the next session would
         // skip its backfill when it rejoins.

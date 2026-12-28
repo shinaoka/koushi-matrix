@@ -856,7 +856,18 @@ pub(crate) async fn sdk_thread_unread_counts(
     // `num_unread` already covers replies that also notify, so no separate
     // notification count is read here. `num_mentions` is the thread's own mention
     // counter; it drives mention styling without joining the main counters.
+    let started = std::time::Instant::now();
     let receipts = cache.read_receipts().await.ok()?;
+    koushi_diagnostics::record_history_metric(
+        koushi_diagnostics::HistoryOrigin::Receipts,
+        koushi_diagnostics::HistoryMetric::ReceiptSnapshots,
+        1,
+    );
+    koushi_diagnostics::record_history_metric(
+        koushi_diagnostics::HistoryOrigin::Receipts,
+        koushi_diagnostics::HistoryMetric::ElapsedMicros,
+        started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
+    );
     Some(koushi_state::ThreadRootAttention {
         unread: u32::try_from(receipts.num_unread).unwrap_or(u32::MAX),
         highlight: u32::try_from(receipts.num_mentions).unwrap_or(u32::MAX),

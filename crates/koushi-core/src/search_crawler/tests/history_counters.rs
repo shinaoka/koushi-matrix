@@ -1,0 +1,277 @@
+use super::history_batching::setup_persisted_room;
+use super::*;
+use koushi_diagnostics::{HistoryMetric, HistoryOrigin, history_metric_value};
+
+fn metric(origin: HistoryOrigin, metric: HistoryMetric) -> u64 {
+    history_metric_value(origin, metric)
+}
+
+fn print_history_origin_summary(label: &str) {
+    let records = koushi_diagnostics::snapshot()
+        .records
+        .into_iter()
+        .filter(|record| record.event.source == "core.history_origin")
+        .collect::<Vec<_>>();
+    for record in records {
+        println!(
+            "HISTORY2724 {label} {}",
+            koushi_diagnostics::format_event(&record.event)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persisted_page_diagnostics_and_origin_metrics_are_attributed() {
+    let room_id = room_id!("!history-page-metrics:example.invalid");
+    let (_server, _client, session, _index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 200, "metricword").await;
+
+    let before_rows = metric(HistoryOrigin::Crawler, HistoryMetric::SqliteRows);
+    let page = koushi_sdk::persisted_room_event_page(
+        &session,
+        room_id.as_str(),
+        None,
+        100,
+        HistoryOrigin::Crawler,
+    )
+    .await
+    .expect("persisted page");
+    assert!(!page.events.is_empty());
+    assert_eq!(page.diagnostics.events, page.events.len() as u64);
+    assert_eq!(
+        page.diagnostics.decoded_bodies,
+        page.events.len() as u64,
+        "decoded body rows should match the returned events"
+    );
+    assert!(page.diagnostics.sqlite_bytes > 0);
+    assert!(page.diagnostics.decoded_bytes > 0);
+    assert!(page.diagnostics.statement_work >= 1);
+    assert!(page.diagnostics.elapsed_micros > 0);
+    assert!(
+        metric(HistoryOrigin::Crawler, HistoryMetric::SqliteRows)
+            >= before_rows + page.diagnostics.events
+    );
+    assert!(
+        metric(HistoryOrigin::Crawler, HistoryMetric::DecodedBodies)
+            >= page.diagnostics.decoded_bodies
+    );
+    assert!(
+        metric(HistoryOrigin::Crawler, HistoryMetric::StatementWork)
+            >= page.diagnostics.statement_work
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn crawler_counts_repeated_cursor_reads_and_writer_commits() {
+    let room_id = room_id!("!history-cursor-repeat:example.invalid");
+    let (_server, _client, session, _index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 600, "repeatword").await;
+
+    let mut checkpoint = HistoryCrawlCheckpoint::new(
+        room_id.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    checkpoint.commit_limits.max_events = 100;
+    let attempts_before = metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerAttempts);
+    let commits_before = metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerCommits);
+    let repeated_before = metric(
+        HistoryOrigin::Crawler,
+        HistoryMetric::CrawlerRepeatedCursorReads,
+    );
+    let writer_commits_before = metric(HistoryOrigin::Crawler, HistoryMetric::WriterCommitBatches);
+
+    let HistoryCrawlPageResult::Success {
+        checkpoint: next,
+        completed,
+        ..
+    } = run_history_crawl_page(
+        session.clone(),
+        AccountWorkScheduler::default(),
+        checkpoint.clone(),
+    )
+    .await
+    else {
+        panic!("first persisted page should succeed");
+    };
+    assert!(!completed, "a 100-event commit cap leaves older pages");
+    assert!(next.persisted_cursor.is_some());
+
+    let cursor = next.persisted_cursor.expect("older cursor");
+    let repeat_room = "!history-repeat-unit:example.invalid";
+    note_crawler_cursor_read_for_test(repeat_room, Some(cursor), Some("$first:example.invalid"));
+    assert_eq!(
+        metric(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerRepeatedCursorReads
+        ),
+        repeated_before
+    );
+    note_crawler_cursor_read_for_test(repeat_room, Some(cursor), Some("$first:example.invalid"));
+    assert_eq!(
+        metric(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerRepeatedCursorReads
+        ),
+        repeated_before + 1
+    );
+    // Same chunk cursor with a different anchor is a different logical read.
+    note_crawler_cursor_read_for_test(repeat_room, Some(cursor), Some("$second:example.invalid"));
+    assert_eq!(
+        metric(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerRepeatedCursorReads
+        ),
+        repeated_before + 1
+    );
+    // Repeated initial (no cursor) reads are repeated reads too.
+    let none_room = "!history-none-repeat-unit:example.invalid";
+    note_crawler_cursor_read_for_test(none_room, None, None);
+    note_crawler_cursor_read_for_test(none_room, None, None);
+    assert_eq!(
+        metric(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerRepeatedCursorReads
+        ),
+        repeated_before + 2
+    );
+
+    assert!(metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerAttempts) > attempts_before);
+    assert!(metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerCommits) > commits_before);
+    assert!(
+        metric(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerRepeatedCursorReads
+        ) > repeated_before
+    );
+    assert!(
+        metric(HistoryOrigin::Crawler, HistoryMetric::WriterCommitBatches) > writer_commits_before
+    );
+    assert!(metric(HistoryOrigin::Crawler, HistoryMetric::WriterCommitEvents) > 0);
+    assert!(metric(HistoryOrigin::Crawler, HistoryMetric::WriterCommitBytes) > 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_decryption_reread_attributes_shared_work_to_late_decryption() {
+    let room_id = room_id!("!history-late-decryption-origin:example.invalid");
+    let (_server, _client, session, _index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 200, "lategword").await;
+
+    let mut checkpoint = HistoryCrawlCheckpoint::new(
+        room_id.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    checkpoint.read_origin = HistoryOrigin::LateDecryption;
+    checkpoint.commit_limits.max_events = 100;
+    let rows_before = metric(HistoryOrigin::LateDecryption, HistoryMetric::SqliteRows);
+    let decoded_before = metric(HistoryOrigin::LateDecryption, HistoryMetric::DecodedBodies);
+    let commits_before = metric(
+        HistoryOrigin::LateDecryption,
+        HistoryMetric::WriterCommitBatches,
+    );
+
+    let HistoryCrawlPageResult::Success { .. } =
+        run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint).await
+    else {
+        panic!("late-decryption reread page should succeed");
+    };
+
+    assert!(
+        metric(HistoryOrigin::LateDecryption, HistoryMetric::SqliteRows) > rows_before,
+        "late-decryption page reads must be attributed to LateDecryption"
+    );
+    assert!(metric(HistoryOrigin::LateDecryption, HistoryMetric::DecodedBodies) > decoded_before);
+    assert!(
+        metric(
+            HistoryOrigin::LateDecryption,
+            HistoryMetric::WriterCommitBatches
+        ) > commits_before
+    );
+}
+
+/// Reproducible synthetic history-origin fixture for #2724 part 1 before numbers.
+///
+/// Run explicitly with `--ignored --nocapture --test-threads=1`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit #2724 synthetic history-origin counter fixture"]
+async fn synthetic_history_origin_counter_fixture() {
+    const EVENTS: usize = 600;
+    let room_id = room_id!("!history-counter-fixture:example.invalid");
+    let (_server, _client, session, index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, EVENTS, "fixtureword").await;
+
+    // Reset after fixture setup so the printed numbers cover only the measured
+    // crawl workload.
+    koushi_diagnostics::reset_history_metrics();
+    let mut checkpoint = HistoryCrawlCheckpoint::new(
+        room_id.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    let mut turns = 0usize;
+    loop {
+        turns += 1;
+        assert!(turns <= 20, "fixture crawl did not finish");
+        let HistoryCrawlPageResult::Success {
+            checkpoint: next,
+            completed,
+            ..
+        } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint)
+            .await
+        else {
+            panic!("fixture crawl page should succeed");
+        };
+        checkpoint = next;
+        if completed {
+            break;
+        }
+    }
+    println!(
+        "HISTORY2724 crawl events={EVENTS} turns={turns} index_dir_bytes={}",
+        directory_bytes(index_dir.path())
+    );
+    print_history_origin_summary("crawl");
+
+    // A synthetic visible-timeline hydration and backward scroll over the same
+    // persisted room, measured separately.
+    koushi_diagnostics::reset_history_metrics();
+    let subscription = koushi_sdk::subscribe_room_timeline(&session, room_id.as_str())
+        .await
+        .expect("timeline subscription");
+    let initial = subscription.initial_items().len();
+    let handle = subscription.pagination_handle();
+    handle
+        .paginate_backwards(100)
+        .await
+        .expect("scroll pagination should succeed");
+    assert!(
+        metric(HistoryOrigin::Pagination, HistoryMetric::SqliteRows) > 0,
+        "scroll should read persisted history"
+    );
+    println!("HISTORY2724 scroll initial_items={initial}");
+    print_history_origin_summary("scroll");
+    koushi_diagnostics::reset_history_metrics();
+}
+
+fn directory_bytes(path: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| {
+            let Ok(meta) = entry.metadata() else {
+                return 0;
+            };
+            if meta.is_dir() {
+                directory_bytes(&entry.path())
+            } else {
+                meta.len()
+            }
+        })
+        .sum()
+}

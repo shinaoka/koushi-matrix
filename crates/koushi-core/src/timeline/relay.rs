@@ -1607,7 +1607,19 @@ async fn sdk_thread_cache_counts(
     let Ok((cache, _drop_handles)) = event_cache.thread(&room_id, &root_event_id).await else {
         return (false, (0, 0, 0));
     };
-    match cache.read_receipts().await {
+    let started = std::time::Instant::now();
+    let result = cache.read_receipts().await;
+    koushi_diagnostics::record_history_metric(
+        koushi_diagnostics::HistoryOrigin::Receipts,
+        koushi_diagnostics::HistoryMetric::ReceiptSnapshots,
+        1,
+    );
+    koushi_diagnostics::record_history_metric(
+        koushi_diagnostics::HistoryOrigin::Receipts,
+        koushi_diagnostics::HistoryMetric::ElapsedMicros,
+        started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
+    );
+    match result {
         Ok(receipts) => (
             true,
             (
@@ -1994,6 +2006,10 @@ pub(super) async fn run_diff_relay(
                             if utd_event_ids.remove(&event_id) {
                                 koushi_diagnostics::increment_counter(
                                     "late_decryption_timeline_replacements",
+                                );
+                                koushi_diagnostics::increment_history_metric(
+                                    koushi_diagnostics::HistoryOrigin::LateDecryption,
+                                    koushi_diagnostics::HistoryMetric::LateDecryptionTimelineReplacements,
                                 );
                             }
                         }

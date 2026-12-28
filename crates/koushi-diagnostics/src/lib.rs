@@ -12,6 +12,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod change_ledger;
 pub use change_ledger::DiagnosticChangeLedger;
 
+mod history;
+pub use history::{
+    HistoryCounterLedger, HistoryMetric, HistoryOrigin, HistoryWorkSample, history_metric_value,
+    increment_history_metric, process_cpu_nanos, record_history_metric, record_history_work,
+    reset_history_metrics,
+};
+
 pub const DEFAULT_DIAGNOSTIC_CAPACITY: usize = 10_000;
 const DEFAULT_ROTATION_DIAGNOSTIC_CAPACITY: usize = 128;
 
@@ -602,6 +609,9 @@ pub fn snapshot() -> DiagnosticSnapshot {
     snapshot
         .records
         .extend(counter_records(&aggregate_counter_values(), timestamp_ms));
+    snapshot
+        .records
+        .extend(history::history_counter_records(timestamp_ms));
     if rotation_snapshot.dropped_boundaries > 0 {
         snapshot.records.push(DiagnosticRecord {
             timestamp_ms,
@@ -704,3 +714,6 @@ mod tests;
 
 #[cfg(test)]
 mod navigation_tests;
+
+#[cfg(test)]
+mod history_tests;
