@@ -856,6 +856,7 @@ impl Render for Viewer {
                 .ghost()
                 .small()
                 .icon(Icon::empty().path(icon))
+                .accessibility_label(t(label))
                 .tooltip(t(label))
         };
         self.video_shown = is_video && self.player.is_some();

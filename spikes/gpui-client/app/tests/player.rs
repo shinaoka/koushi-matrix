@@ -11,10 +11,15 @@ use std::{
 
 use futures::channel::mpsc;
 use gpui_kit::{
-    AppContext as _, Entity, Focusable as _, TestAppContext, component::Root,
-    test::TestWindowExt as _,
+    AppContext as _, Entity, Focusable as _, TestAppContext,
+    component::Root,
+    test::{TestQueryExt as _, TestWindowExt as _},
 };
-use koushi_gpui_client::player::{Engine, Frame, Kind, Player, Players, Poll, Status};
+use koushi_gpui_bridge::state::LocaleSettings;
+use koushi_gpui_client::{
+    i18n,
+    player::{Engine, Frame, Kind, Player, Players, Poll, Status},
+};
 
 #[derive(Default)]
 struct Log {
@@ -263,6 +268,67 @@ fn one_player_sounds_at_a_time_and_a_row_that_leaves_takes_its_player(cx: &mut T
     drop(c.player);
     cx.update(|_| ());
     assert_eq!(c.log.borrow().dropped, 1);
+}
+
+#[gpui_kit::test]
+fn the_controls_have_screen_reader_names_in_every_language(cx: &mut TestAppContext) {
+    let rig = rig(cx, READY);
+    let player = rig.player.clone();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        window.focus(&player.focus_handle(cx), cx);
+        Root::new(player.clone(), window, cx)
+    });
+    for tag in ["en", "ja", "ko", "zh-Hans", "zh-Hant"] {
+        let _ = i18n::set_locale(&LocaleSettings {
+            language_tag: Some(tag.to_owned()),
+            ..Default::default()
+        });
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("player-toggle").label(),
+                Some(i18n::t("timeline.mediaPlayerPlay").as_ref()),
+                "{tag}: play"
+            );
+            assert_eq!(
+                window.find("player-mute").label(),
+                Some(i18n::t("timeline.mediaPlayerMute").as_ref()),
+                "{tag}: mute"
+            );
+            assert!(
+                window
+                    .try_find_by_label(&i18n::t("timeline.mediaPlayerSeek"))
+                    .is_some(),
+                "{tag}: seek"
+            );
+            assert!(
+                window
+                    .try_find_by_label(&i18n::t("timeline.mediaPlayerVolume"))
+                    .is_some(),
+                "{tag}: volume"
+            );
+        });
+    }
+    // The labels follow the state of the controls.
+    let _ = i18n::set_locale(&LocaleSettings {
+        language_tag: Some("en".into()),
+        ..Default::default()
+    });
+    vcx.update(|window, cx| {
+        window.click("player-toggle", cx);
+        window.draw(cx).clear(cx);
+        assert_eq!(
+            window.find("player-toggle").label(),
+            Some(i18n::t("timeline.mediaPlayerPause").as_ref())
+        );
+        window.click("player-mute", cx);
+        window.draw(cx).clear(cx);
+        assert_eq!(
+            window.find("player-mute").label(),
+            Some(i18n::t("timeline.mediaPlayerUnmute").as_ref())
+        );
+    });
+    let _ = i18n::set_locale(&LocaleSettings::default());
 }
 
 #[gpui_kit::test]
