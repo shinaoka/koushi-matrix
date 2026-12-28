@@ -1188,6 +1188,16 @@ impl AccountRuntimeManager {
         }
     }
 
+    /// Aborts a tab's shutdown owner so tests can observe incomplete cleanup.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn abort_tab_shutdown_for_testing(&self) {
+        let state = self.state.lock().expect("account runtime manager mutex");
+        for tab in &state.tabs {
+            tab.runtime.shutdown_handle().abort();
+        }
+    }
+
     pub async fn shutdown_all_checked(&self) -> Result<(), CoreShutdownError> {
         let _operation = self.operation_gate.lock().await;
         self.account_work.set_selected_account(None);

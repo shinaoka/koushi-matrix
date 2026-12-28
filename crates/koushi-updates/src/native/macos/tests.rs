@@ -34,6 +34,7 @@ fn release() -> Release {
         url: String::new(),
         signature: String::new(),
         can_install: true,
+        requires_signed_version: false,
     }
 }
 

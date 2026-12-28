@@ -269,6 +269,27 @@ impl Native {
     }
 }
 
+/// Windows: after Core cleanup, launches a pending installer. Returns whether
+/// the update failed and recorded a coarse diagnostic; a failed or timed-out
+/// Core shutdown skips the launch.
+#[cfg(any(target_os = "windows", test))]
+pub fn finish_install_after_shutdown(
+    has_pending_install: bool,
+    stores_closed: bool,
+    finish_install: impl FnOnce() -> bool,
+) -> bool {
+    if has_pending_install && (!stores_closed || !finish_install()) {
+        koushi_diagnostics::record(koushi_diagnostics::DiagnosticEvent::new(
+            koushi_diagnostics::DiagnosticLevel::Warn,
+            "desktop.lifecycle",
+            "windows_update_failed",
+        ));
+        true
+    } else {
+        false
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn install_pending(update: PendingUpdate<Release>) -> Result<(), ()> {
     if update.notification_only {
@@ -328,8 +349,58 @@ impl Backend<Release> for Native {
 mod tests {
     use super::*;
 
-    const TEST_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgRTc2MjBGMTg0MkI0RTgxRgpSV1FmNkxSQ0dBOWk1M21sWWVjTzRJelQ1MVRHUHB2V3VjTlNDaDFDQk0wUVRhTG43M1k3R0ZPMw==";
-    const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkKUlVRZjZMUkNHQTlpNTU5cjNnN1YxcU55SkRBcEdpcDhNZnFjYWRJZ1Q5Q3VoVjNFTWhIb04xbUdUa1VpZEYvejdTcmxRZ1hkeThvZmpiN2JOSkp5bERPb2NyQ284S0x6WndvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNTU2MTkzMzM1CWZpbGU6dGVzdAp5L3JVdzJ5OC9oT1VZalpVNzFlSHAvV28xS1o0MGZHeTJWSkVEbDM0WE1KTStUWDQ4U3MvMTd1M0l2SWZiVlIxRmtaWlNOQ2lzUWJ1UVkrYkh3aEVCZz09";
+    const TEST_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE1Q0FGRDU2MTI5ODFENDUKUldSRkhaZ1NWdjNLRlRydzI2VGhma0pldHFwZllUbEd6L1o3Wm5pbVFnUDNtWmc2OVNCWGtiRG0=";
+    const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSRkhaZ1NWdjNLRlZ0MDM2bFUzaEFxT0U5MWNMVUpZZnRtZ0VKOFBXTGwvMDg2aGRFRWZXR094cHNPTGZUeW9nTUFrTlNpbHQzYW9mMHRaWFZJb29lWWtMUDFURUxuRFFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NDU4MTMxCWZpbGU6dGVzdC5iaW4JdmVyc2lvbjoyLjAuMApGTWFxVWVaS3psR1VSd29QUjNsd29jclFPT2tEU1BsNlUrL2xoSDVjMFVRTzRUNnhYVG9EVUI1WlJUQnQwQXBnc1UrcWRTRDVGZzlGdjdTNHZGUVFEUT09Cg==";
+
+    #[test]
+    fn a_failed_core_shutdown_skips_the_windows_installer_and_records_a_diagnostic() {
+        let _guard = koushi_diagnostics::test_support::lock();
+        let mut launched = false;
+        let cursor = koushi_diagnostics::test_support::detail_cursor();
+        assert!(finish_install_after_shutdown(true, false, || {
+            launched = true;
+            true
+        }));
+        assert!(
+            !launched,
+            "the installer must not start after a failed shutdown"
+        );
+        let records = koushi_diagnostics::test_support::detail_records_since(cursor);
+        assert!(records.iter().any(|record| {
+            record.event.source == "desktop.lifecycle"
+                && record.event.stage == "windows_update_failed"
+        }));
+
+        // A clean shutdown launches once; no pending install does nothing.
+        let cursor = koushi_diagnostics::test_support::detail_cursor();
+        let mut launched = false;
+        assert!(!finish_install_after_shutdown(true, true, || {
+            launched = true;
+            true
+        }));
+        assert!(launched);
+        let mut launched = false;
+        assert!(!finish_install_after_shutdown(false, false, || {
+            launched = true;
+            true
+        }));
+        assert!(!launched);
+        let records = koushi_diagnostics::test_support::detail_records_since(cursor);
+        assert!(
+            records
+                .iter()
+                .all(|record| record.event.stage != "windows_update_failed")
+        );
+
+        // An installer launch failure is recorded too.
+        let cursor = koushi_diagnostics::test_support::detail_cursor();
+        assert!(finish_install_after_shutdown(true, true, || false));
+        let records = koushi_diagnostics::test_support::detail_records_since(cursor);
+        assert!(records.iter().any(|record| {
+            record.event.source == "desktop.lifecycle"
+                && record.event.stage == "windows_update_failed"
+        }));
+    }
 
     #[cfg(target_os = "windows")]
     #[tokio::test]

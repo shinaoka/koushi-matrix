@@ -265,16 +265,11 @@ fn main() {
                 #[cfg(target_os = "windows")]
                 if let Some(updates) = &updates {
                     let center = updates.read(cx);
-                    if center.has_pending_install() && (!stores_closed || !center.finish_install())
-                    {
-                        koushi_gpui_bridge::diagnostics::record(
-                            koushi_gpui_bridge::diagnostics::DiagnosticEvent::new(
-                                koushi_gpui_bridge::diagnostics::DiagnosticLevel::Warn,
-                                "desktop.lifecycle",
-                                "windows_update_failed",
-                            ),
-                        );
-                    }
+                    koushi_gpui_bridge::updates::finish_install_after_shutdown(
+                        center.has_pending_install(),
+                        stores_closed,
+                        || center.finish_install(),
+                    );
                 }
                 #[cfg(not(target_os = "windows"))]
                 let _ = stores_closed;

@@ -648,6 +648,24 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_reports_incomplete_core_cleanup() {
+        let _guard = koushi_diagnostics::test_support::lock();
+        let dir = std::env::temp_dir().join(format!("koushi-gpui-shutdown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut accounts, _events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+        accounts.inner.manager.abort_tab_shutdown_for_testing();
+        let cursor = koushi_diagnostics::test_support::detail_cursor();
+        assert!(!accounts.shutdown());
+        let records = koushi_diagnostics::test_support::detail_records_since(cursor);
+        assert!(records.iter().any(|record| {
+            record.event.source == "core.account_runtime_manager"
+                && record.event.stage == "shutdown_incomplete"
+        }));
+        drop(accounts);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn files_outside_the_stores_go_at_the_start_and_at_the_end() {
         let dir = std::env::temp_dir().join(format!("koushi-gpui-plain-{}", std::process::id()));
         let leave = || {

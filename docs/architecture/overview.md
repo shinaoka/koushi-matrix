@@ -580,7 +580,7 @@ published.
 | --- | --- | --- | --- |
 | macOS arm64 | shared socket | signed and notarized app and updater archive when `macos` is on (default) | in-app, from `latest-beta.json` |
 | Linux x64 | session-bus name | AppImage, deb, RPM and pacman packages when `linux` is on | notification-only; install a new beta by hand |
-| Windows x64 | session mutex and window | official client, assistant executables and signed updater installer when `windows` is on | notification-only; install a new beta by hand |
+| Windows x64 | session mutex and window | official client, assistant executables and signed updater installer when `windows` is on | in-app, from `latest-beta.json` |
 
 The two clients must never run at once: two processes on one crypto store
 corrupt encryption sessions. Released Tauri versions know nothing of the native
@@ -645,11 +645,12 @@ anything else with it, so each address is brought in a call of its own.
 Both clients are updated from the same feeds with the same key, so either can be
 followed by the other. The update lifecycle and the channel policy are
 `crates/koushi-updates`; its `native` feature reads the feeds, checks the
-signatures and exchanges the application bundle without Tauri. A bundle is
-installed only when its archive is signed and the bundle inside names the same
-application and the announced version. The native client installs updates on
-macOS arm64 and offers notification-only updates elsewhere, where installing a
-new beta stays manual.
+signatures and exchanges the application bundle without Tauri. An archive is
+installed only when its signature is good and names the announced version (macOS
+still accepts an older signature that names none, because it also checks the
+bundle inside; Windows cannot inspect its installer and requires the version).
+The native client installs updates on macOS arm64 and Windows x64, and offers
+notification-only updates on Linux, where installing a new beta stays manual.
 
 `latest-beta.json` holds one entry for every system that has a native beta, all
 at the same version; a run keeps same-version entries it did not build and
@@ -1863,8 +1864,9 @@ versions, verify signatures, retain update bytes, or replace an application.
 The projection is platform-neutral (`unsupported`, `idle`, `up_to_date`,
 `checking`, `available`, `downloading`, `ready`, `failed`, or `installing`).
 macOS arm64 is install-capable. Windows builds with an embedded updater public
-key use signed NSIS updates; builds without it check public GitHub Releases
-and expose a notification-only release URL. Windows installation atomically
+key use signed NSIS updates whose signature names the announced version; builds
+without it check public GitHub Releases and expose a notification-only release
+URL. Windows installation atomically
 transfers the verified artifact to the shutdown coordinator, stops and joins
 the updater, then requires successful Core shutdown before invoking Tauri's
 installer. Tauri terminates the process after launching NSIS; NSIS owns relaunch.
