@@ -1,11 +1,12 @@
 //! Demand-driven Activity/thread preview projections (#2795).
 //!
-//! A preview is derived from one timeline item's content and mentions. The
-//! item is immutable between batches, so the exact projection is computed once
-//! per event identity and content revision and reused by every consumer
-//! (Activity rows, thread-root activity, thread summaries). Entries are bounded
-//! per timeline actor; the latest revision of an event replaces the previous
-//! one, so stale revisions never accumulate.
+//! A preview is derived from one timeline item's content and mentions. Each
+//! lookup checks a deterministic digest of the preview inputs; when the event
+//! identity and digest are unchanged the cached projection is reused without
+//! rebuilding text or parsing formatted mentions. Activity rows, thread-root
+//! activity and thread summaries share that result. Entries are bounded per
+//! timeline actor; the latest revision of an event replaces the previous one,
+//! so stale revisions never accumulate.
 //!
 //! Preview construction (including formatted-mention parsing) is the expensive
 //! part. [`PreviewProjectionCache::activity_preview`] records compute and visit
@@ -151,7 +152,6 @@ impl PreviewProjectionCache {
             entry.revision = revision;
             entry.projection = projection.clone();
         } else {
-            self.order.retain(|known| known != event_id);
             self.order.push_back(event_id.clone());
             self.entries.insert(
                 event_id.clone(),

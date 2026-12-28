@@ -371,7 +371,6 @@ fn metadata_only_set_batches_keep_the_position_index() {
         item: metadata_changed.clone(),
     };
     assert!(timeline_position_index_unchanged(
-        1,
         std::slice::from_ref(&diff),
         std::slice::from_ref(&before),
         [&metadata_changed],
@@ -384,7 +383,6 @@ fn metadata_only_set_batches_keep_the_position_index() {
         item: edited.clone(),
     };
     assert!(!timeline_position_index_unchanged(
-        1,
         std::slice::from_ref(&diff),
         std::slice::from_ref(&before),
         [&edited],
@@ -396,7 +394,6 @@ fn metadata_only_set_batches_keep_the_position_index() {
         item: inserted.clone(),
     };
     assert!(!timeline_position_index_unchanged(
-        1,
         std::slice::from_ref(&diff),
         &[],
         [&inserted],

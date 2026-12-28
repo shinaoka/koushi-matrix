@@ -85,17 +85,14 @@ impl AccountRuntimeManager {
         account_tabs_snapshot_from_projections(selected_tab_id, projections)
     }
 
-    /// One tab's small summary projection, for the watcher to decide whether
-    /// the account strip actually changed.
-    pub fn tab_summary(&self, id: &AccountTabId) -> Option<AccountTabSummary> {
+    /// One tab's small projection (summary plus badge contribution), for the
+    /// watcher to decide whether the account strip actually changed.
+    pub fn tab_projection(&self, id: &AccountTabId) -> Option<(AccountTabSummary, u64)> {
         let (tab, connection) = self
             .tab_connections_without_events()
             .into_iter()
             .find(|(tab, _)| tab.id == *id)?;
-        Some(
-            connection
-                .with_state_snapshot(|state| account_tab_projection_from_state(&tab, state).0),
-        )
+        Some(connection.with_state_snapshot(|state| account_tab_projection_from_state(&tab, state)))
     }
 
     /// Ties a tab to the account that signed in on it. Shells call this for

@@ -293,15 +293,6 @@ impl TimelineRelayBatch {
     }
 }
 
-/// Decide whether the room timeline can report a history-decryption observation.
-///
-/// Any visible UTD event immediately opens/keeps the recovery window (`Some(true)`).
-/// Closing the window (`Some(false)`) requires continuity proven `Complete` with no
-/// pending live-edge gap work, so a gapped live edge never closes an active episode
-/// before older encrypted history behind the gap is inspected. If an older gap
-/// remains permanently unrepaired (`NoProgress`, `UnsupportedAnchor`, or
-/// `budget_exhausted`), `Recovery::prune` bounds the window by the 30-day episode
-/// lifetime (`REQUEST_LIFETIME`) rather than retrying indefinitely.
 /// Incremental evidence of undecryptable SDK items in the room window (#2795).
 ///
 /// Updates follow the diff stream by event identity. A removal/truncate cannot
@@ -396,6 +387,15 @@ impl HistoryUndecryptableEvidence {
     }
 }
 
+/// Decide whether the room timeline can report a history-decryption observation.
+///
+/// Any visible UTD event immediately opens/keeps the recovery window (`Some(true)`).
+/// Closing the window (`Some(false)`) requires continuity proven `Complete` with no
+/// pending live-edge gap work, so a gapped live edge never closes an active episode
+/// before older encrypted history behind the gap is inspected. If an older gap
+/// remains permanently unrepaired (`NoProgress`, `UnsupportedAnchor`, or
+/// `budget_exhausted`), `Recovery::prune` bounds the window by the 30-day episode
+/// lifetime (`REQUEST_LIFETIME`) rather than retrying indefinitely.
 pub(super) fn history_decryption_observation(
     has_utd: bool,
     continuity: koushi_sdk::MatrixTimelineContinuity,
@@ -814,7 +814,6 @@ impl TimelineActor {
         let raw_delta = BatchDelta::new(previous_len, &core_diffs);
         let replaced_items = raw_delta.copy_replaced(&self.navigation_items);
         let position_index_unchanged = super::actor::timeline_position_index_unchanged(
-            previous_len,
             &core_diffs,
             &replaced_items,
             raw_delta.added(),

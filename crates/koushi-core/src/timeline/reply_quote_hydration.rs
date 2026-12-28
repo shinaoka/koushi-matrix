@@ -1045,7 +1045,6 @@ impl TimelineActor {
             &self.reply_quote_hydration,
             &HashMap::new(),
         );
-        drop(ranks);
         let originals = merge_originals_for(&targets, batch_originals, canonical);
         let mut refreshes = ReplyQuoteRefreshes::default();
         learn_derived_originals(
@@ -1105,7 +1104,6 @@ impl TimelineActor {
             &self.reply_quote_hydration,
             &HashMap::new(),
         );
-        drop(ranks);
         overlay_reply_quotes(
             service.root_items_mut(room_id),
             |event_id| originals.get(event_id).cloned(),
@@ -1166,7 +1164,6 @@ impl TimelineActor {
                     changed_rows.push((index, previous, next));
                 }
             }
-            drop(ranks);
             let mut core_diffs = Vec::with_capacity(changed_rows.len());
             for (index, previous, next) in changed_rows {
                 self.quote_dependency_index.update_item(&previous, &next);
@@ -1189,20 +1186,13 @@ impl TimelineActor {
             }
         }
 
-        let pending_targets = quote_targets(self.display_projection.pending_items())
-            .into_iter()
-            .filter(|event_id| {
-                refresh.contains(*event_id)
-                    || self
-                        .display_projection
-                        .pending_items()
-                        .iter()
-                        .filter_map(|item| item.reply_quote.as_ref())
-                        .any(|quote| {
-                            quote.event_id == *event_id && reply_quote_is_unresolved(quote)
-                        })
-            })
-            .map(str::to_owned)
+        let pending_targets = self
+            .display_projection
+            .pending_items()
+            .iter()
+            .filter_map(|item| item.reply_quote.as_ref())
+            .filter(|quote| refresh.contains(&quote.event_id) || reply_quote_is_unresolved(quote))
+            .map(|quote| quote.event_id.clone())
             .collect::<HashSet<_>>();
         if pending_targets.is_empty() {
             return;

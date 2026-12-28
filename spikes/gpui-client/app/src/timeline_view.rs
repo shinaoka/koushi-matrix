@@ -188,20 +188,13 @@ impl TimelineView {
                         return;
                     }
                     let ops = this.model.apply(event);
-                    if this.model.needs_replay {
-                        this.model.needs_replay = false;
-                        this.replay(cx);
-                    }
-                    if ops.is_empty() {
-                        // Relevant metadata-only update: repaint without list,
-                        // viewport-report or player-set work.
-                        cx.notify();
-                        return;
-                    }
+                    let rows_changed = !ops.is_empty();
                     this.mirror(ops, cx);
-                    // A message that was redacted or left the list takes its
-                    // player with it.
-                    this.release_players(0..this.model.items.len(), cx);
+                    if rows_changed {
+                        // A message that was redacted or left the list takes its
+                        // player with it.
+                        this.release_players(0..this.model.items.len(), cx);
+                    }
                 }
                 StoreEvent::Lagged => this.replay(cx),
                 StoreEvent::Core(event) if core_event_can_change_profiles(event) => {

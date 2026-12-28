@@ -3907,7 +3907,11 @@ derived preview or dependency cache is shared across accounts or persisted.
   touching its list, viewport report or player set; relevant metadata-only
   updates repaint without list operations, and profile fingerprinting runs only
   for profile-changing Core events. Activity closed, MCP Recent reads and
-  visible rows still use the same projections and bounds.
+  visible rows still use the same projections and bounds. Known remainder for a
+  follow-up: switching accounts keeps every account runtime syncing, but
+  suppressing presentation work in a retained room actor that has no visible
+  consumer is not part of this change; the renderer drops the old views and
+  re-reads the current model on return without replaying hidden frames.
 
 ## Memory-retention diagnostic sampling
 

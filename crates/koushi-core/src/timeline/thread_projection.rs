@@ -1567,7 +1567,8 @@ pub(super) fn thread_summary_affected_root_event_ids<'a>(
                 let root_event_id = item
                     .thread_root
                     .as_deref()
-                    .filter(|root| !root.trim().is_empty())
+                    .map(str::trim)
+                    .filter(|root| !root.is_empty())
                     .map(str::to_owned)
                     .or_else(|| item.thread_summary.as_ref().map(|_| event_id.clone()))?;
                 Some((event_id, (root_event_id, item)))

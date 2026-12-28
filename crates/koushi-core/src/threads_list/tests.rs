@@ -1969,6 +1969,7 @@ fn outstanding_unread_refresh_and_targeted_candidate_follow_root_identity() {
     let me = Some("@me:test");
 
     for item in &items {
+        service.seed_canonical_root(room, item);
         let TimelineItemId::Event { event_id } = &item.id else {
             panic!("event item")
         };

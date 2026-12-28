@@ -521,6 +521,10 @@ impl ThreadRootProjectionService {
                     && attention.unread == 0
                     && attention.highlight == 0
                     && self
+                        .attempts
+                        .get(&(tracked_room.clone(), root.clone()))
+                        .is_some_and(|record| !record.retired)
+                    && self
                         .thread_unread_senders
                         .get(&(tracked_room.clone(), root.clone()))
                         .and_then(Option::as_deref)

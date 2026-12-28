@@ -843,14 +843,10 @@ fn same_position_index_inputs(before: &TimelineItem, after: &TimelineItem) -> bo
 /// (reactions, link previews, quote settlement, thread-summary overlay) skip
 /// rebuilding every rank and text total.
 pub(super) fn timeline_position_index_unchanged<'a>(
-    previous_len: usize,
     diffs: &[TimelineDiff],
     replaced: &[TimelineItem],
     added: impl IntoIterator<Item = &'a TimelineItem>,
 ) -> bool {
-    if previous_len == 0 && diffs.is_empty() {
-        return true;
-    }
     if !diffs
         .iter()
         .all(|diff| matches!(diff, TimelineDiff::Set { .. }))

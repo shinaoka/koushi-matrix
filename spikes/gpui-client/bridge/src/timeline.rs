@@ -77,7 +77,19 @@ impl TimelineModel {
             | TimelineEvent::ResyncRequired { key, .. } => *key == self.key,
             TimelineEvent::DisplayLabelsUpdated { .. }
             | TimelineEvent::DisplayPolicyUpdated { .. } => true,
-            _ => false,
+            TimelineEvent::GapRepairReleased { .. }
+            | TimelineEvent::FocusedLiveTailReached { .. }
+            | TimelineEvent::MediaSendQueued { .. }
+            | TimelineEvent::SubmissionAccepted { .. }
+            | TimelineEvent::SubmissionRejected { .. }
+            | TimelineEvent::MessageForwarded { .. }
+            | TimelineEvent::MessageSourceLoaded { .. }
+            | TimelineEvent::MediaDownloadProgress { .. }
+            | TimelineEvent::MediaDownloadCompleted { .. }
+            | TimelineEvent::MediaDownloadFailed { .. }
+            | TimelineEvent::PollStarted { .. }
+            | TimelineEvent::PollVoteCast { .. }
+            | TimelineEvent::PollEnded { .. } => false,
         }
     }
 
