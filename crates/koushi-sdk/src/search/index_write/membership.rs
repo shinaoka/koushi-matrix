@@ -236,7 +236,7 @@ impl SearchMembershipRuntime {
     /// Resolve room storage protection mode, reusing cached derived keys when
     /// `seshat-index.key` is unchanged. Fails closed (`Ok(None)`) if an
     /// encrypted index exists without the session's search index key.
-    fn resolve_protection(
+    pub(super) fn resolve_protection(
         &self,
         room_dir: &Path,
         search_index_key: Option<&MatrixSearchIndexKey>,
@@ -1177,6 +1177,69 @@ fn open_aead(key_bytes: &[u8; 32], aad: &[u8], sealed: &[u8]) -> io::Result<Vec<
             },
         )
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "aead decrypt failed"))
+}
+
+/// Seal a small room-scoped sidecar payload with the room's existing search
+/// index protection (or a digest wrapper for unencrypted test indexes).
+pub(super) fn seal_room_blob(
+    protection: &RoomProtection,
+    domain: &[u8],
+    room_id: &str,
+    plaintext: &[u8],
+) -> io::Result<Vec<u8>> {
+    let mut aad = Vec::with_capacity(domain.len() + 4 + room_id.len());
+    aad.extend_from_slice(domain);
+    aad.extend_from_slice(&(room_id.len() as u32).to_be_bytes());
+    aad.extend_from_slice(room_id.as_bytes());
+    match protection {
+        RoomProtection::Encrypted(keys) => seal_aead(&keys.membership_aead_key, &aad, plaintext),
+        RoomProtection::Unencrypted => {
+            let mut hasher = Sha256::new();
+            hasher.update(&aad);
+            hasher.update(plaintext);
+            let digest: [u8; 32] = hasher.finalize().into();
+            let mut out = Vec::with_capacity(32 + plaintext.len());
+            out.extend_from_slice(&digest);
+            out.extend_from_slice(plaintext);
+            Ok(out)
+        }
+    }
+}
+
+/// Open a sidecar payload produced by [`seal_room_blob`].
+pub(super) fn open_room_blob(
+    protection: &RoomProtection,
+    domain: &[u8],
+    room_id: &str,
+    sealed: &[u8],
+) -> io::Result<Vec<u8>> {
+    let mut aad = Vec::with_capacity(domain.len() + 4 + room_id.len());
+    aad.extend_from_slice(domain);
+    aad.extend_from_slice(&(room_id.len() as u32).to_be_bytes());
+    aad.extend_from_slice(room_id.as_bytes());
+    match protection {
+        RoomProtection::Encrypted(keys) => open_aead(&keys.membership_aead_key, &aad, sealed),
+        RoomProtection::Unencrypted => {
+            if sealed.len() < 32 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated unencrypted room blob",
+                ));
+            }
+            let (expected, body) = sealed.split_at(32);
+            let mut hasher = Sha256::new();
+            hasher.update(&aad);
+            hasher.update(body);
+            let digest: [u8; 32] = hasher.finalize().into();
+            if digest.as_slice() != expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unencrypted room blob integrity check failed",
+                ));
+            }
+            Ok(body.to_vec())
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
