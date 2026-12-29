@@ -162,6 +162,64 @@ fn pasted_files_and_images_pass_the_limits_and_the_private_copy_goes(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn pasted_pdf_file_attaches_without_inserting_its_bytes(cx: &mut TestAppContext) {
+    use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString};
+    const PDF: &[u8] = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n";
+    let scratch = Scratch::new("attach-pdf-paste");
+    let pdf = scratch.file("paper.pdf", PDF);
+    let (composer, vcx) = open(cx, &scratch);
+
+    vcx.update(|window, cx| {
+        composer.update(cx, |c, cx| c.type_text("keep this draft", window, cx));
+    });
+    let fallback = String::from_utf8_lossy(PDF).into_owned();
+    for entries in [
+        vec![
+            ClipboardEntry::ExternalPaths(ExternalPaths([pdf.clone()].into_iter().collect())),
+            ClipboardEntry::String(ClipboardString::new(fallback.clone())),
+        ],
+        vec![
+            ClipboardEntry::String(ClipboardString::new(fallback.clone())),
+            ClipboardEntry::ExternalPaths(ExternalPaths([pdf.clone()].into_iter().collect())),
+        ],
+    ] {
+        vcx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem { entries });
+        });
+        vcx.update(|window, cx| window.press("secondary-v", cx));
+        assert_eq!(
+            composer.read_with(vcx, |c, cx| c.text(cx)),
+            "keep this draft",
+            "a copied file must never insert its bytes or path into the draft"
+        );
+    }
+    assert_eq!(handed(&composer, vcx), 2);
+}
+
+#[gpui_kit::test]
+fn pasted_plain_text_from_a_pdf_still_inserts(cx: &mut TestAppContext) {
+    use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString};
+    let scratch = Scratch::new("attach-pdf-text");
+    let (composer, vcx) = open(cx, &scratch);
+    vcx.update(|window, cx| {
+        composer.update(cx, |c, cx| c.type_text("draft: ", window, cx));
+    });
+    vcx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::String(ClipboardString::new(
+                "selected words from the PDF".into(),
+            ))],
+        });
+    });
+    vcx.update(|window, cx| window.press("secondary-v", cx));
+    assert_eq!(
+        composer.read_with(vcx, |c, cx| c.text(cx)),
+        "draft: selected words from the PDF"
+    );
+    assert_eq!(handed(&composer, vcx), 0);
+}
+
+#[gpui_kit::test]
 fn files_over_the_limits_are_refused_before_staging(cx: &mut TestAppContext) {
     let scratch = Scratch::new("attach-limits");
     let too_big = scratch.sparse("huge.bin", MAX_LOCAL_UPLOAD_FILE_BYTES + 1);
