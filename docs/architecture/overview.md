@@ -3872,6 +3872,22 @@ derived preview or dependency cache is shared across accounts or persisted.
   spoilers or mentions. The last consumer is the timeline actor: drop or
   recovery releases the cache, and recovery starts from a clean cache and a
   fresh full rebuild.
+- **Canonical Activity window.** The Room actor's `CanonicalActivityIndex`
+  orders the eligible, hidden and redacted identities of the retained timeline
+  (newest first, then event id) and keeps the 120 newest eligible rows, which are
+  exactly the rows `AppActor` holds for the room; the rest is an identity-only
+  reserve. A committed batch feeds it the rows `BatchDelta` names. The index
+  looks at those rows only, formats a preview only when its row enters the window
+  or changes inside it, and takes the replacement of a removed, redacted or
+  hidden row from the reserve through the committed rank map. It publishes
+  `CanonicalActivityWindowChanged` with the entered, changed and removed rows and
+  the changed redaction and hidden identities, and publishes nothing when none
+  of these changed. Initial load, a visibility-policy change, a send-queue
+  resync and recovery rebuild the index and publish
+  `CanonicalActivityWindowReconciled`, the whole window; an initial-items replay
+  publishes the same whole window from the index without reading a timeline row.
+  The runtime's account-wide row bound may trim the window of the room that
+  changed longest ago; that room's next whole window restores it.
 - **Thread-root activity and unread indexes.** The Room actor's
   `RoomThreadActivityIndex` records root-to-reply identities, canonical roots
   and redacted event ids, updated from the committed batch's replaced and added

@@ -1522,6 +1522,7 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         ),
         AppAction::ActivityRowsObserved { .. } => activity::handle_activity_rows_observed(state),
         AppAction::CanonicalActivityWindowReconciled { .. }
+        | AppAction::CanonicalActivityWindowChanged { .. }
         | AppAction::CanonicalActivityWindowReleased { .. } => {
             activity::handle_canonical_activity_window_reconciled(state)
         }

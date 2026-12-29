@@ -9,9 +9,9 @@
 //! so stale revisions never accumulate.
 //!
 //! Preview construction (including formatted-mention parsing) is the expensive
-//! part. [`PreviewProjectionCache::activity_preview`] records compute and visit
-//! counts under `cfg(test)` so acceptance tests can assert work scales with the
-//! changed rows, not the retained window.
+//! part. [`PreviewProjectionCache::activity_preview`] records lookups, digested
+//! bytes, computes and mention parses under `cfg(test)` so acceptance tests can
+//! assert work scales with the changed rows, not the retained window.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -31,11 +31,18 @@ pub(crate) struct ActivityPreviewProjection {
     pub formulas: Vec<PreviewFormula>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static DIGEST_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Deterministic 64-bit FNV-1a digest of every input a preview reads.
-pub(crate) fn activity_preview_revision(item: &TimelineItem) -> u64 {
+fn activity_preview_revision(item: &TimelineItem) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     fn write(hash: &mut u64, bytes: &[u8]) {
+        #[cfg(test)]
+        DIGEST_BYTES.set(DIGEST_BYTES.get() + bytes.len());
         for byte in bytes {
             *hash ^= u64::from(*byte);
             *hash = hash.wrapping_mul(PRIME);
@@ -104,48 +111,54 @@ struct CacheEntry {
     projection: ActivityPreviewProjection,
 }
 
+/// What the lookups cost since the last [`PreviewProjectionCache::take_work`].
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PreviewWork {
+    pub(crate) lookups: usize,
+    pub(crate) digest_bytes: usize,
+    pub(crate) computes: usize,
+    pub(crate) mention_parses: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct PreviewProjectionCache {
     entries: HashMap<String, CacheEntry>,
     order: VecDeque<String>,
     #[cfg(test)]
-    computes: usize,
-    #[cfg(test)]
-    hits: usize,
-    #[cfg(test)]
-    visits: usize,
-    #[cfg(test)]
-    mention_parses: usize,
+    work: PreviewWork,
 }
 
 impl PreviewProjectionCache {
     pub(crate) fn activity_preview(&mut self, item: &TimelineItem) -> ActivityPreviewProjection {
         #[cfg(test)]
         {
-            self.visits = self.visits.saturating_add(1);
+            self.work.lookups += 1;
         }
         let TimelineItemId::Event { event_id } = &item.id else {
             return projection_for(item);
         };
+        #[cfg(test)]
+        DIGEST_BYTES.set(0);
         let revision = activity_preview_revision(item);
+        #[cfg(test)]
+        {
+            self.work.digest_bytes += DIGEST_BYTES.get();
+        }
         if let Some(entry) = self.entries.get(event_id)
             && entry.revision == revision
         {
-            #[cfg(test)]
-            {
-                self.hits = self.hits.saturating_add(1);
-            }
             return entry.projection.clone();
         }
         let projection = projection_for(item);
         #[cfg(test)]
         {
-            self.computes = self.computes.saturating_add(1);
+            self.work.computes += 1;
             if item.formatted.is_some()
                 && !item.mentioned_user_ids.is_empty()
                 && item.spoiler_spans.is_empty()
             {
-                self.mention_parses = self.mention_parses.saturating_add(1);
+                self.work.mention_parses += 1;
             }
         }
         if let Some(entry) = self.entries.get_mut(event_id) {
@@ -181,21 +194,16 @@ impl PreviewProjectionCache {
     }
 
     #[cfg(test)]
-    pub(crate) fn take_stats(&mut self) -> (usize, usize, usize, usize) {
-        let stats = (self.visits, self.hits, self.computes, self.mention_parses);
-        self.visits = 0;
-        self.hits = 0;
-        self.computes = 0;
-        self.mention_parses = 0;
-        stats
+    pub(crate) fn take_work(&mut self) -> PreviewWork {
+        std::mem::take(&mut self.work)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timeline::activity_index::CanonicalActivityIndex;
     use crate::timeline::item_projection::is_attention_eligible_event;
-    use crate::timeline::navigation::activity_rows_from_timeline_items_with_cache;
     use crate::timeline::test_support::timeline_item;
     use koushi_protocol::event::TimelineFormattedBody;
     use koushi_protocol::ids::{AccountKey, TimelineKey};
@@ -239,32 +247,41 @@ mod tests {
 
     #[test]
     fn unrelated_update_reuses_every_unchanged_preview() {
-        for size in [4usize, 200] {
+        let key = room_key();
+        for size in [4usize, 100] {
             let mut items = window(size);
-            let key = room_key();
             let mut cache = PreviewProjectionCache::default();
-            let initial = activity_rows_from_timeline_items_with_cache(&key, &items, &mut cache);
-            assert_eq!(initial.len(), size);
-            let (visits, _, computes, parses) = cache.take_stats();
-            assert_eq!(visits, size);
-            assert_eq!(computes, size);
-            assert_eq!(parses, (0..size).filter(|i| i % 3 == 0).count());
-
-            // One changed plain event; every other event, including the
-            // formatted mention rows, must reuse its cached projection.
-            let changed_index = size / 2;
-            items[changed_index].body = Some("edited body".to_owned());
-            let updated = activity_rows_from_timeline_items_with_cache(&key, &items, &mut cache);
-            let (visits, hits, computes, parses) = cache.take_stats();
-            assert_eq!(visits, size);
-            assert_eq!(hits, size - 1);
-            assert_eq!(computes, 1, "only the changed event may rebuild");
-            assert_eq!(parses, 0, "no formatted mention may be reparsed");
+            let mut index = CanonicalActivityIndex::from_items(&key, &items, &mut cache)
+                .expect("a room feeds Activity");
+            let initial = cache.take_work();
+            assert_eq!((initial.lookups, initial.computes), (size, size));
             assert_eq!(
-                updated[changed_index].preview.as_deref(),
-                Some("edited body")
+                initial.mention_parses,
+                (0..size).filter(|i| i % 3 == 0).count()
             );
-            assert_eq!(updated[0].preview.as_deref(), Some("@Bob Example: hello"));
+
+            // One changed plain event. No other event, formatted mention rows
+            // included, is looked up or digested.
+            let changed_index = size / 2;
+            let before = items[changed_index].clone();
+            items[changed_index].body = Some("edited body".to_owned());
+            let changed = items[changed_index].clone();
+            let ranks = HashMap::new();
+            let delta = index.apply_batch([&before], [&changed], &items, &ranks, &mut cache);
+            let steady = cache.take_work();
+            DIGEST_BYTES.set(0);
+            activity_preview_revision(&changed);
+            assert_eq!(
+                steady,
+                PreviewWork {
+                    lookups: 1,
+                    digest_bytes: DIGEST_BYTES.get(),
+                    computes: 1,
+                    mention_parses: 0,
+                }
+            );
+            assert_eq!(delta.rows.len(), 1);
+            assert_eq!(delta.rows[0].preview.as_deref(), Some("edited body"));
         }
     }
 
@@ -276,11 +293,11 @@ mod tests {
         // The full preview path still computes the marked text once.
         let projection = cache.activity_preview(&item);
         assert_eq!(projection.preview.as_deref(), Some("@Bob Example: hello"));
-        let (_, _, computes, parses) = cache.take_stats();
-        assert_eq!((computes, parses), (1, 1));
+        let work = cache.take_work();
+        assert_eq!((work.computes, work.mention_parses), (1, 1));
         let _ = cache.activity_preview(&item);
-        let (_, _, computes, parses) = cache.take_stats();
-        assert_eq!((computes, parses), (0, 0));
+        let work = cache.take_work();
+        assert_eq!((work.computes, work.mention_parses), (0, 0));
     }
 
     #[test]
@@ -299,11 +316,11 @@ mod tests {
 
         let mut item = mention_item("$revision:example.test", "hello");
         cache.activity_preview(&item);
-        cache.take_stats();
+        cache.take_work();
         item.mentioned_user_ids = vec!["@carol:example.test".to_owned()];
         let changed = cache.activity_preview(&item);
-        let (_, _, computes, parses) = cache.take_stats();
-        assert_eq!((computes, parses), (1, 1));
+        let work = cache.take_work();
+        assert_eq!((work.computes, work.mention_parses), (1, 1));
         assert_eq!(changed.preview.as_deref(), Some("Bob Example: hello"));
     }
 }

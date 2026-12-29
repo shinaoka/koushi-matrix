@@ -2112,27 +2112,13 @@ pub(super) fn should_hydrate_empty_initial_room_timeline(
         })
 }
 
-pub(super) fn activity_rows_from_timeline_items_with_cache(
-    key: &TimelineKey,
-    items: &[TimelineItem],
-    cache: &mut PreviewProjectionCache,
-) -> Vec<ActivityRow> {
-    let TimelineKind::Room { room_id } = &key.kind else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|item| activity_row_from_timeline_item_cached(room_id, item, cache))
-        .collect()
-}
-
 #[cfg(test)]
 fn activity_row_from_timeline_item(room_id: &str, item: &TimelineItem) -> Option<ActivityRow> {
     let mut cache = PreviewProjectionCache::default();
     activity_row_from_timeline_item_cached(room_id, item, &mut cache)
 }
 
-fn activity_row_from_timeline_item_cached(
+pub(super) fn activity_row_from_timeline_item_cached(
     room_id: &str,
     item: &TimelineItem,
     cache: &mut PreviewProjectionCache,

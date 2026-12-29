@@ -23,10 +23,8 @@ use koushi_protocol::event::{
 use koushi_protocol::ids::{TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind};
 
 // BEGIN GENERATED SIBLING IMPORTS
-use super::actor::{
-    TimelineActor, TimelinePositionIndex, canonical_activity_window_action,
-    reserve_canonical_activity_action,
-};
+use super::activity_index::CanonicalActivityIndex;
+use super::actor::{TimelineActor, TimelinePositionIndex, reserve_canonical_activity_action};
 use super::batch_delta::BatchDelta;
 use super::diagnostics::{
     record_thread_projection, record_timeline_gap_projection_boundary, trace_timeline_diffs,
@@ -1073,15 +1071,21 @@ impl TimelineActor {
             BatchDelta::new(previous_len, &core_diffs).added(),
         ));
 
-        if let Some(activity_permit) = activity_permit {
-            activity_permit.send(vec![
-                canonical_activity_window_action(
-                    &self.key,
-                    &self.navigation_items,
-                    &mut self.preview_cache,
-                )
-                .expect("room canonical Activity action"),
-            ]);
+        // The permit is given back unused when the batch changed nothing that
+        // Activity shows.
+        if let Some(index) = &mut self.canonical_activity_index {
+            let delta = index.apply_batch(
+                evicted_items.iter().chain(replaced_items.iter()),
+                BatchDelta::new(previous_len, &core_diffs).added(),
+                &self.navigation_items,
+                &self.position_tx.borrow().ranks,
+                &mut self.preview_cache,
+            );
+            if let Some(activity_permit) = activity_permit
+                && let Some(action) = index.change_action(delta)
+            {
+                activity_permit.send(vec![action]);
+            }
         }
         drop(activity_commit_lease);
         self.publish_sender_device_window();
@@ -1558,15 +1562,15 @@ impl TimelineActor {
             return;
         }
         self.preview_cache.clear();
-        if let Some(activity_permit) = activity_permit {
-            activity_permit.send(vec![
-                canonical_activity_window_action(
-                    &self.key,
-                    &self.navigation_items,
-                    &mut self.preview_cache,
-                )
-                .expect("room recovery Activity action"),
-            ]);
+        self.canonical_activity_index = CanonicalActivityIndex::from_items(
+            &self.key,
+            &self.navigation_items,
+            &mut self.preview_cache,
+        );
+        if let Some(activity_permit) = activity_permit
+            && let Some(index) = &self.canonical_activity_index
+        {
+            activity_permit.send(vec![index.window_action()]);
         }
         drop(activity_commit_lease);
         self.thread_activity_index =

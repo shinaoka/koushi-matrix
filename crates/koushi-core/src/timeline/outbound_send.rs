@@ -2629,6 +2629,23 @@ impl TimelineActor {
             },
             || {},
         );
+        // The replacement window came without diffs, so everything the batches
+        // maintain is rebuilt from it.
+        self.position_tx
+            .send_replace(Arc::new(super::actor::TimelinePositionIndex::from_items(
+                self.actor_generation,
+                self.generation,
+                &self.navigation_items,
+            )));
+        self.canonical_activity_index = super::activity_index::CanonicalActivityIndex::from_items(
+            &self.key,
+            &self.navigation_items,
+            &mut self.preview_cache,
+        );
+        self.thread_activity_index =
+            super::thread_projection::RoomThreadActivityIndex::from_items(&self.navigation_items);
+        self.quote_dependency_index =
+            super::reply_quote_hydration::QuoteDependencyIndex::from_items(&self.navigation_items);
         drop(lease);
         self.sweep_reply_quotes_after_projection().await;
         self.publish_sender_device_window();

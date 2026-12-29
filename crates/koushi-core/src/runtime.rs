@@ -2218,6 +2218,23 @@ impl AppActor {
                         hidden_event_ids.clone(),
                     );
                 }
+                AppAction::CanonicalActivityWindowChanged {
+                    room_id,
+                    rows,
+                    removed_event_ids,
+                    redacted_event_ids,
+                    hidden_event_ids,
+                    unhidden_event_ids,
+                } => {
+                    self.activity_projection.apply_canonical_window_change(
+                        room_id.clone(),
+                        rows.clone(),
+                        removed_event_ids.clone(),
+                        redacted_event_ids.clone(),
+                        hidden_event_ids.clone(),
+                        unhidden_event_ids.clone(),
+                    );
+                }
                 AppAction::CanonicalActivityWindowReleased { room_id } => {
                     self.activity_projection.release_canonical_window(room_id);
                 }

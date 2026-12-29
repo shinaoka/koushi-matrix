@@ -47,6 +47,7 @@
 //! ## Security
 //! Message bodies appear in `TimelineItem.body` (visible UI state per canon)
 
+pub(crate) mod activity_index;
 mod actor;
 mod batch_delta;
 mod cold_room;

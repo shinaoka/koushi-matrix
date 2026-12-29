@@ -63,10 +63,8 @@ use koushi_protocol::failure::TimelineFailureKind;
 use koushi_protocol::ids::{RequestId, TimelineKey, TimelineKind};
 
 // BEGIN GENERATED SIBLING IMPORTS
-use super::actor::{
-    TimelineActor, TimelineActorMessage, canonical_activity_window_action,
-    reserve_canonical_activity_action,
-};
+use super::activity_index::CanonicalActivityIndex;
+use super::actor::{TimelineActor, TimelineActorMessage, reserve_canonical_activity_action};
 use super::composer::ruma_mentions_from_intent;
 use super::diagnostics::trace_timeline_link_preview;
 use super::manager::TimelineManagerActor;
@@ -241,6 +239,13 @@ impl TimelineActor {
             return;
         }
 
+        // The policy can move any row, so the index is rebuilt with the rows.
+        self.canonical_activity_index = CanonicalActivityIndex::from_items(
+            &self.key,
+            &self.navigation_items,
+            &mut self.preview_cache,
+        );
+
         self.emit_media_gallery_if_changed().await;
 
         let published = if matches!(self.key.kind, TimelineKind::Room { .. }) {
@@ -254,15 +259,10 @@ impl TimelineActor {
             self.emit_non_sdk_item_sets(core_diffs)
         };
         if published {
-            if let Some(activity_permit) = activity_permit {
-                activity_permit.send(vec![
-                    canonical_activity_window_action(
-                        &self.key,
-                        &self.navigation_items,
-                        &mut self.preview_cache,
-                    )
-                    .expect("room visibility-change Activity action"),
-                ]);
+            if let Some(activity_permit) = activity_permit
+                && let Some(index) = &self.canonical_activity_index
+            {
+                activity_permit.send(vec![index.window_action()]);
             }
             self.publish_sender_device_window();
             self.emit_navigation_if_changed();

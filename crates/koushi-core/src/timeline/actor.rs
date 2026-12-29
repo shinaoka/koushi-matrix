@@ -38,6 +38,7 @@ use koushi_protocol::ids::{
 };
 
 // BEGIN GENERATED SIBLING IMPORTS
+use super::activity_index::CanonicalActivityIndex;
 use super::diagnostics::{
     event_cache_origin_trace_token, record_live_catchup_gate, record_subscribe_stage,
     record_timeline_gap_demand, record_timeline_gap_projection_boundary,
@@ -69,8 +70,8 @@ use super::media::{
 use super::navigation::{
     ActivePaginationTask, INITIAL_EMPTY_ROOM_BACKFILL_EVENT_COUNT,
     INITIAL_EMPTY_ROOM_HYDRATION_MAX_ROUNDS, InitialItemsRequestIdentity, PaginationCompletion,
-    TimelineActorGenerationGate, activity_rows_from_timeline_items_with_cache,
-    emit_initial_items_for_generation, emit_timeline_events_for_generation, send_generation_fenced,
+    TimelineActorGenerationGate, emit_initial_items_for_generation,
+    emit_timeline_events_for_generation, send_generation_fenced,
     should_hydrate_empty_initial_room_timeline,
 };
 use super::outbound_send::{
@@ -743,35 +744,6 @@ fn project_initial_items<'a>(
         .collect()
 }
 
-pub(super) fn canonical_activity_window_action(
-    key: &TimelineKey,
-    items: &[TimelineItem],
-    preview_cache: &mut PreviewProjectionCache,
-) -> Option<AppAction> {
-    let TimelineKind::Room { room_id } = &key.kind else {
-        return None;
-    };
-    let mut redacted_event_ids = Vec::new();
-    let mut hidden_event_ids = Vec::new();
-    for item in items {
-        let TimelineItemId::Event { event_id } = &item.id else {
-            continue;
-        };
-        if item.is_redacted {
-            redacted_event_ids.push(event_id.clone());
-        }
-        if item.is_hidden {
-            hidden_event_ids.push(event_id.clone());
-        }
-    }
-    Some(AppAction::CanonicalActivityWindowReconciled {
-        room_id: room_id.clone(),
-        rows: activity_rows_from_timeline_items_with_cache(key, items, preview_cache),
-        redacted_event_ids,
-        hidden_event_ids,
-    })
-}
-
 pub(super) async fn reserve_canonical_activity_action(
     action_tx: &mpsc::Sender<Vec<AppAction>>,
     key: &TimelineKey,
@@ -1249,6 +1221,9 @@ pub(super) struct TimelineActor {
     /// #2795: exact Activity/thread preview projections keyed by event identity
     /// and content revision, shared by the actor's consumers and bounded here.
     pub(super) preview_cache: PreviewProjectionCache,
+    /// #2795: the eligible rows of a Room timeline in Activity order, and the
+    /// window of them the runtime holds. `None` for other timelines.
+    pub(super) canonical_activity_index: Option<CanonicalActivityIndex>,
     /// #2795: root/reply/canonical/redaction identity index for targeted
     /// thread-root activity reconciliation, updated from each committed batch.
     pub(super) thread_activity_index: RoomThreadActivityIndex,
@@ -1963,7 +1938,9 @@ impl TimelineActor {
         });
     }
 
-    async fn publish_current_canonical_activity(&mut self) {
+    /// Send the runtime the whole published window. A replay may reach a runtime
+    /// that no longer holds this room's rows.
+    async fn publish_current_canonical_activity(&self) {
         let Some(activity_permit) =
             reserve_canonical_activity_action(&self.action_tx, &self.key).await
         else {
@@ -1976,12 +1953,8 @@ impl TimelineActor {
             drop(activity_permit);
             return;
         };
-        if let Some(action) = canonical_activity_window_action(
-            &self.key,
-            &self.navigation_items,
-            &mut self.preview_cache,
-        ) {
-            activity_permit.send(vec![action]);
+        if let Some(index) = &self.canonical_activity_index {
+            activity_permit.send(vec![index.window_action()]);
         }
         drop(commit_lease);
     }
@@ -2617,6 +2590,8 @@ impl TimelineActor {
             Some(initial_items.len()),
         );
         let mut preview_cache = PreviewProjectionCache::default();
+        let canonical_activity_index =
+            CanonicalActivityIndex::from_items(&key, &navigation_items, &mut preview_cache);
         let thread_activity_index = RoomThreadActivityIndex::from_items(&navigation_items);
         let mut history_undecryptable_evidence = HistoryUndecryptableEvidence::default();
         history_undecryptable_evidence.rebuild_from_items(initial_sdk_items.iter());
@@ -2624,10 +2599,9 @@ impl TimelineActor {
             super::reply_quote_hydration::QuoteDependencyIndex::from_items(&navigation_items);
         if initial_emitted
             && let Some(activity_permit) = reserve_canonical_activity_action(&action_tx, &key).await
-            && let Some(action) =
-                canonical_activity_window_action(&key, &navigation_items, &mut preview_cache)
+            && let Some(index) = &canonical_activity_index
         {
-            activity_permit.send(vec![action]);
+            activity_permit.send(vec![index.window_action()]);
         }
         if initial_emitted
             && let Some(action) = thread_activity_observed_action(&key, &navigation_items)
@@ -2862,6 +2836,7 @@ impl TimelineActor {
             reply_quote_tasks: HashMap::new(),
             thread_root_projection_service,
             preview_cache,
+            canonical_activity_index,
             thread_activity_index,
             quote_dependency_index,
             thread_summary_projection: thread_summary_projection.clone(),
@@ -4204,6 +4179,9 @@ mod issue_1892_tests;
 #[path = "actor/issue_2135_tests.rs"]
 mod issue_2135_tests;
 
+#[cfg(test)]
+#[path = "actor/activity_window_tests.rs"]
+mod activity_window_tests;
 #[cfg(test)]
 #[path = "actor/issue_1634_tests.rs"]
 mod issue_1634_tests;
