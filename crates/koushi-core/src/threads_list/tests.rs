@@ -1997,6 +1997,11 @@ fn outstanding_unread_refresh_and_targeted_candidate_follow_root_identity() {
         .collect::<Vec<_>>();
     assert_eq!(roots, vec!["$awaiting:test", "$unread:test"]);
     assert!(service.has_stored_root_awaiting_thread_receipt(room, me));
+    // Canonical roots can have unread observations even without a summary attempt.
+    service
+        .attempts
+        .remove(&(room.to_owned(), "$awaiting:test".to_owned()));
+    assert!(service.has_stored_root_awaiting_thread_receipt(room, me));
 
     // A targeted read for the settled root reads only that root.
     let target = service

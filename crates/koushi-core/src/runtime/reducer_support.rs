@@ -474,21 +474,12 @@ impl super::AppActor {
             }
             ComposerDraftTransitionPolicy::Normal if drafts_changed => {
                 let current_session = composer_draft_session_key(&self.state);
-                let session_changed = current_session != previous_session;
-                let target_session = if session_changed {
-                    previous_session
-                } else {
-                    current_session
-                };
-                if let Some(key_id) = target_session {
-                    if session_changed {
-                        if let Some(previous_drafts) = previous_drafts {
-                            deferred.composer_drafts = Some((key_id, previous_drafts));
-                        }
-                    } else {
-                        deferred.composer_drafts =
-                            Some((key_id, self.state.composer_drafts.clone()));
-                    }
+                // Actions that clear drafts while leaving a ready session must
+                // preserve the previous store before reduction.
+                if current_session == previous_session
+                    && let Some(key_id) = current_session
+                {
+                    deferred.composer_drafts = Some((key_id, self.state.composer_drafts.clone()));
                 }
             }
             ComposerDraftTransitionPolicy::Normal => {}

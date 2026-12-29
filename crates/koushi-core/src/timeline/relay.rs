@@ -1557,6 +1557,7 @@ impl TimelineActor {
             drop(activity_permit);
             return;
         }
+        self.preview_cache.clear();
         if let Some(activity_permit) = activity_permit {
             activity_permit.send(vec![
                 canonical_activity_window_action(
@@ -1572,7 +1573,6 @@ impl TimelineActor {
             super::thread_projection::RoomThreadActivityIndex::from_items(&self.navigation_items);
         self.quote_dependency_index =
             super::reply_quote_hydration::QuoteDependencyIndex::from_items(&self.navigation_items);
-        self.preview_cache.clear();
         self.sweep_reply_quotes_after_projection().await;
         self.publish_sender_device_window();
         if let Some(receipt_observation) = receipt_observation
