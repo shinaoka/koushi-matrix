@@ -1,18 +1,25 @@
 import assert from "node:assert/strict";
-import childProcess, { spawnSync } from "node:child_process";
+import childProcess, { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import {
+  SYNAPSE_QA_IMAGE_LABEL,
+  SYNAPSE_QA_IMAGE_REPOSITORY,
+  cleanupDockerHomeserver,
+  cleanupStaleDockerImages,
   dockerBuildFailureKind,
+  dockerCleanupFailureKind,
   homeserverFixtureCapabilities,
   minimalEnvironment,
   selectedServers,
   startHomeserver,
+  stopProcess,
   synapseDockerfile,
   synapseEntrypoint,
   tuwunelConfig,
@@ -513,5 +520,468 @@ while (!existsSync(${JSON.stringify(donePath)})) {
       process.env.PATH = previousPath;
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+}
+
+function writeFakeDocker(directory, initialState = {}) {
+  const statePath = join(directory, "docker-state.json");
+  const logPath = join(directory, "docker-log.ndjson");
+  const state = {
+    logPath,
+    images: {},
+    containers: {},
+    runBehavior: "exit1",
+    containerRemoveDelay: 0,
+    ...initialState
+  };
+  writeFileSync(statePath, JSON.stringify(state));
+  const dockerPath = join(directory, "docker");
+  const source = `#!${process.execPath}
+${String.raw`
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const statePath = ${JSON.stringify(statePath)};
+const logPath = ${JSON.stringify(logPath)};
+const args = process.argv.slice(2);
+const state = JSON.parse(readFileSync(statePath, "utf8"));
+const save = () => writeFileSync(statePath, JSON.stringify(state));
+appendFileSync(logPath, JSON.stringify(args) + "\n");
+const fail = (message) => {
+  process.stderr.write(message + "\n");
+  process.exit(1);
+};
+if (args[0] === "--version") {
+  process.stdout.write("Docker version 0.0.0, build fake\n");
+  process.exit(0);
+}
+if (args[0] === "info") {
+  if (args.includes("{{json .SecurityOptions}}")) {
+    process.stdout.write(JSON.stringify(["name=seccomp,profile=builtin"]) + "\n");
+  } else {
+    process.stdout.write("fake docker\n");
+  }
+  process.exit(0);
+}
+if (args[0] === "image" && args[1] === "ls") {
+  const filter = args.find((arg) => arg.startsWith("label="));
+  const label = filter ? filter.slice("label=".length) : null;
+  const ids = Object.entries(state.images)
+    .filter(([, image]) => !label || image.labels.includes(label))
+    .map(([id]) => id);
+  process.stdout.write(ids.join("\n") + (ids.length ? "\n" : ""));
+  process.exit(0);
+}
+if (args[0] === "image" && args[1] === "inspect") {
+  const id = args[args.length - 1];
+  const image = state.images[id];
+  if (!image) fail("Error response from daemon: No such image: " + id);
+  process.stdout.write(image.created + "\n");
+  process.exit(0);
+}
+if (args[0] === "image" && args[1] === "rm") {
+  if (state.imageRmFailure) fail(state.imageRmFailure);
+  const ref = args[args.length - 1];
+  const entry = Object.entries(state.images).find(([id, image]) => id === ref || image.tags.includes(ref));
+  if (!entry) fail("Error response from daemon: No such image: " + ref);
+  const [id, image] = entry;
+  image.tags = image.tags.filter((tag) => tag !== ref);
+  if (id === ref || image.tags.length === 0) delete state.images[id];
+  save();
+  process.exit(0);
+}
+if (args[0] === "container" && args[1] === "inspect") {
+  const name = args[args.length - 1];
+  const container = state.containers[name];
+  if (!container) fail("Error response from daemon: No such container: " + name);
+  if (container.removeAfterInspections !== undefined) {
+    if (container.removeAfterInspections > 0) {
+      container.removeAfterInspections -= 1;
+      save();
+    } else {
+      delete state.containers[name];
+      save();
+      fail("Error response from daemon: No such container: " + name);
+    }
+  }
+  process.stdout.write(name + "\n");
+  process.exit(0);
+}
+if (args[0] === "container" && args[1] === "ls") {
+  const filter = args.find((arg) => arg.startsWith("ancestor="));
+  const ancestor = filter ? filter.slice("ancestor=".length) : null;
+  const names = Object.entries(state.containers)
+    .filter(([, container]) => !ancestor || container.imageId === ancestor)
+    .map(([name]) => name);
+  process.stdout.write(names.join("\n") + (names.length ? "\n" : ""));
+  process.exit(0);
+}
+if (args[0] === "rm") {
+  const name = args[args.length - 1];
+  const container = state.containers[name];
+  if (!container) fail("Error response from daemon: No such container: " + name);
+  if (!state.containerNeverRemoved) {
+    container.removeAfterInspections = state.containerRemoveDelay ?? 0;
+  }
+  save();
+  process.exit(0);
+}
+if (args[0] === "stop") process.exit(0);
+if (args[0] === "build") {
+  const tag = args[args.indexOf("-t") + 1];
+  const label = args[args.indexOf("--label") + 1];
+  const existing = Object.entries(state.images).find(([, image]) => image.tags.includes(tag));
+  const id = existing ? existing[0] : "img" + (Object.keys(state.images).length + 1);
+  const image = state.images[id] ?? {
+    created: state.buildCreated ?? new Date().toISOString(),
+    labels: [],
+    tags: []
+  };
+  if (!image.labels.includes(label)) image.labels.push(label);
+  if (!image.tags.includes(tag)) image.tags.push(tag);
+  state.images[id] = image;
+  save();
+  process.stdout.write(id + "\n");
+  process.exit(0);
+}
+if (args[0] === "run") {
+  const name = args[args.indexOf("--name") + 1];
+  const tag = args[args.length - 1];
+  const imageEntry = Object.entries(state.images).find(([, image]) => image.tags.includes(tag));
+  state.containers[name] = { imageId: imageEntry ? imageEntry[0] : tag, imageTag: tag };
+  save();
+  if (state.runBehavior === "exit1") process.exit(1);
+  if (state.runBehavior === "stay") {
+    process.on("SIGTERM", () => process.exit(0));
+    process.on("SIGINT", () => process.exit(0));
+    setInterval(() => {}, 1000);
+  } else {
+    process.exit(0);
+  }
+} else {
+  fail("unexpected fake docker command: " + args.join(" "));
+}
+`}`;
+  writeFileSync(dockerPath, source);
+  chmodSync(dockerPath, 0o700);
+  return {
+    statePath,
+    logPath,
+    readState: () => JSON.parse(readFileSync(statePath, "utf8")),
+    readLog: () =>
+      existsSync(logPath)
+        ? readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+        : []
+  };
+}
+
+async function waitUntil(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (predicate()) return;
+    } catch {
+      // retry while a child writes its state file
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("timed out waiting for test condition");
+}
+
+function synapseOptions(directory) {
+  return {
+    serverName: "cleanup.localhost",
+    port: 18008,
+    dataDir: join(directory, "data")
+  };
+}
+
+test("docker cleanup failures map to allow-listed kinds without echoing output", () => {
+  const cases = [
+    ["Error response from daemon: No such container: synthetic", "not_found"],
+    ["Error response from daemon: No such image: synthetic", "not_found"],
+    ["Error response from daemon: conflict: unable to delete abc (must be forced) - image is being used by running container def", "image_in_use"],
+    ["Cannot connect to the Docker daemon at unix:///var/run/docker.sock.", "daemon_unavailable"],
+    ["permission denied while trying to connect to the Docker daemon socket", "daemon_unavailable"],
+    ["mkdir /var/lib/docker: permission denied", "permission_denied"],
+    ["something nobody anticipated /home/someone/private", "unknown"]
+  ];
+  for (const [output, kind] of cases) {
+    assert.equal(dockerCleanupFailureKind(output), kind, output);
+  }
+  const timeout = new Error("spawnSync docker ETIMEDOUT");
+  timeout.code = "ETIMEDOUT";
+  assert.equal(dockerCleanupFailureKind("", timeout), "timeout");
+  assert.equal(dockerCleanupFailureKind("", new Error("spawn docker ENOENT")), "spawn_failed");
+  assert.match(dockerCleanupFailureKind("anything"), /^[a-z_]+$/);
+});
+
+test("Synapse cleanup waits for the container to be gone before removing its labelled image tag", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-cleanup-"));
+  const previousPath = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const fake = writeFakeDocker(directory, {
+    runBehavior: "stay",
+    containerRemoveDelay: 1
+  });
+  process.env.PATH = `${directory}:${previousPath}`;
+  const child = startHomeserver(
+    "synapse",
+    join(directory, "config"),
+    join(directory, "log"),
+    synapseOptions(directory)
+  );
+  await waitUntil(() => Object.keys(fake.readState().containers).length === 1);
+  await stopProcess(child);
+
+  const state = fake.readState();
+  assert.deepEqual(state.containers, {});
+  assert.deepEqual(state.images, {});
+  const log = fake.readLog();
+  const build = log.find((args) => args[0] === "build");
+  assert.ok(build, "expected a docker build");
+  assert.equal(build[build.indexOf("--label") + 1], SYNAPSE_QA_IMAGE_LABEL);
+  const tag = build[build.indexOf("-t") + 1];
+  assert.ok(tag.startsWith(`${SYNAPSE_QA_IMAGE_REPOSITORY}:`));
+  const rmContainerIndex = log.findIndex((args) => args[0] === "rm");
+  const imageRmIndex = log.findIndex((args) => args[0] === "image" && args[1] === "rm");
+  assert.ok(rmContainerIndex >= 0, "expected container removal");
+  assert.ok(imageRmIndex > rmContainerIndex, "image must be removed after the container");
+  const inspectionsAfterRm = log
+    .slice(rmContainerIndex + 1, imageRmIndex)
+    .filter((args) => args[0] === "container" && args[1] === "inspect");
+  assert.ok(
+    inspectionsAfterRm.length >= 2,
+    "cleanup must wait until the container is gone before removing the image"
+  );
+  assert.deepEqual(log[imageRmIndex], ["image", "rm", tag]);
+  assert.ok(!log.some((args) => args.includes("prune")));
+});
+
+test("Synapse failed run still removes its container and image tag", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-failed-cleanup-"));
+  const previousPath = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const fake = writeFakeDocker(directory, { runBehavior: "exit1" });
+  process.env.PATH = `${directory}:${previousPath}`;
+  const child = startHomeserver(
+    "synapse",
+    join(directory, "config"),
+    join(directory, "log"),
+    synapseOptions(directory)
+  );
+  const [status] = await once(child, "exit");
+  assert.equal(status, 1);
+  await stopProcess(child);
+
+  const state = fake.readState();
+  assert.deepEqual(state.containers, {});
+  assert.deepEqual(state.images, {});
+  const log = fake.readLog();
+  const imageRm = log.find((args) => args[0] === "image" && args[1] === "rm");
+  assert.ok(imageRm, "expected image removal");
+  assert.ok(!imageRm.includes("-f"), "image removal must not force only the tag away");
+  assert.ok(!log.some((args) => args.includes("prune")));
+});
+
+test("Synapse cleanup reports a failed image removal by kind without Docker output", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-rm-failure-"));
+  const previousPath = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const fake = writeFakeDocker(directory, {
+    runBehavior: "exit1",
+    imageRmFailure:
+      "Error response from daemon: conflict: unable to delete abc (must be forced) - image is being used by running container private-container-name"
+  });
+  process.env.PATH = `${directory}:${previousPath}`;
+  const child = startHomeserver(
+    "synapse",
+    join(directory, "config"),
+    join(directory, "log"),
+    synapseOptions(directory)
+  );
+  await once(child, "exit");
+  await assert.rejects(stopProcess(child), (error) => {
+    assert.match(error.message, /kind=image_in_use/);
+    assert.doesNotMatch(error.message, /private-container-name|conflict|unable to delete/);
+    return true;
+  });
+  assert.deepEqual(fake.readState().containers, {});
+});
+
+test("Synapse cleanup never removes the image while its container is still present", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-container-stuck-"));
+  const previousPath = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const fake = writeFakeDocker(directory, {
+    runBehavior: "exit1",
+    containerNeverRemoved: true
+  });
+  process.env.PATH = `${directory}:${previousPath}`;
+  const child = startHomeserver(
+    "synapse",
+    join(directory, "config"),
+    join(directory, "log"),
+    synapseOptions(directory)
+  );
+  await once(child, "exit");
+  await assert.rejects(
+    cleanupDockerHomeserver(child, { timeoutMs: 80, pollMs: 10 }),
+    /kind=container_not_removed/
+  );
+  const log = fake.readLog();
+  assert.ok(!log.some((args) => args[0] === "image" && args[1] === "rm"));
+  assert.ok(!log.some((args) => args.includes("prune")));
+  const images = Object.values(fake.readState().images);
+  assert.equal(images.length, 1);
+  assert.ok(images[0].tags.length > 0, "the image must stay tagged, not unnamed");
+});
+
+test("stale cleanup removes only labelled images older than a day and unused", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-stale-"));
+  const previousPath = process.env.PATH;
+  try {
+    const now = Date.parse("2026-12-30T00:00:00Z");
+    const old = new Date(now - 48 * 60 * 60 * 1000).toISOString();
+    const recent = new Date(now - 60 * 60 * 1000).toISOString();
+    const fake = writeFakeDocker(directory, {
+      images: {
+        "sha256:old-unused": {
+          created: old,
+          labels: [SYNAPSE_QA_IMAGE_LABEL],
+          tags: [`${SYNAPSE_QA_IMAGE_REPOSITORY}:old-unused`]
+        },
+        "sha256:old-used": {
+          created: old,
+          labels: [SYNAPSE_QA_IMAGE_LABEL],
+          tags: [`${SYNAPSE_QA_IMAGE_REPOSITORY}:old-used`]
+        },
+        "sha256:recent": {
+          created: recent,
+          labels: [SYNAPSE_QA_IMAGE_LABEL],
+          tags: [`${SYNAPSE_QA_IMAGE_REPOSITORY}:recent`]
+        },
+        "sha256:unlabelled": {
+          created: old,
+          labels: [],
+          tags: [`${SYNAPSE_QA_IMAGE_REPOSITORY}:legacy`]
+        }
+      },
+      containers: {
+        "old-container": {
+          imageId: "sha256:old-used",
+          imageTag: `${SYNAPSE_QA_IMAGE_REPOSITORY}:old-used`
+        }
+      }
+    });
+    process.env.PATH = `${directory}:${previousPath}`;
+    cleanupStaleDockerImages({ now, maxAgeMs: 24 * 60 * 60 * 1000 });
+
+    const images = fake.readState().images;
+    assert.equal("sha256:old-unused" in images, false);
+    assert.equal("sha256:old-used" in images, true);
+    assert.equal("sha256:recent" in images, true);
+    assert.equal("sha256:unlabelled" in images, true);
+    const log = fake.readLog();
+    const list = log.find((args) => args[0] === "image" && args[1] === "ls");
+    assert.ok(list.includes(`label=${SYNAPSE_QA_IMAGE_LABEL}`));
+    const removals = log.filter((args) => args[0] === "image" && args[1] === "rm");
+    assert.deepEqual(removals, [["image", "rm", "sha256:old-unused"]]);
+    assert.ok(!log.some((args) => args.includes("prune")));
+  } finally {
+    process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("stale cleanup reports failed removals by kind without Docker output", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-stale-failure-"));
+  const previousPath = process.env.PATH;
+  try {
+    const now = Date.parse("2026-12-30T00:00:00Z");
+    const old = new Date(now - 48 * 60 * 60 * 1000).toISOString();
+    const fake = writeFakeDocker(directory, {
+      images: {
+        "sha256:old": {
+          created: old,
+          labels: [SYNAPSE_QA_IMAGE_LABEL],
+          tags: [`${SYNAPSE_QA_IMAGE_REPOSITORY}:old`]
+        }
+      },
+      imageRmFailure: "permission denied: /home/someone/private"
+    });
+    process.env.PATH = `${directory}:${previousPath}`;
+    assert.throws(
+      () => cleanupStaleDockerImages({ now, maxAgeMs: 24 * 60 * 60 * 1000 }),
+      (error) => {
+        assert.match(error.message, /kind=permission_denied/);
+        assert.doesNotMatch(error.message, /\/home\/someone\/private/);
+        return true;
+      }
+    );
+    assert.equal("sha256:old" in fake.readState().images, true);
+  } finally {
+    process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+for (const [signal, expectedExitCode] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+  test(`Synapse interrupted by ${signal} removes its container and image tag`, async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), `koushi-synapse-${signal}-`));
+    t.after(() => {
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const fake = writeFakeDocker(directory, { runBehavior: "stay" });
+    const readyPath = join(directory, "ready.txt");
+    const moduleUrl = pathToFileURL(join(import.meta.dirname, "local-homeserver-qa.mjs")).href;
+    const driverPath = join(directory, "driver.mjs");
+    writeFileSync(
+      driverPath,
+      `import { writeFileSync } from "node:fs";
+import { startHomeserver } from ${JSON.stringify(moduleUrl)};
+const child = startHomeserver("synapse", ${JSON.stringify(join(directory, "config"))}, ${JSON.stringify(join(directory, "log"))}, ${JSON.stringify(synapseOptions(directory))});
+writeFileSync(${JSON.stringify(readyPath)}, String(child.pid));
+setInterval(() => {}, 1000);
+`
+    );
+    const driver = spawn(process.execPath, [driverPath], {
+      cwd: directory,
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    t.after(() => {
+      if (driver.exitCode === null && driver.signalCode === null) {
+        driver.kill("SIGKILL");
+      }
+    });
+    await waitUntil(() => existsSync(readyPath));
+    await waitUntil(() => Object.keys(fake.readState().containers).length === 1);
+    driver.kill(signal);
+    const [code, exitSignal] = await once(driver, "exit");
+    assert.equal(exitSignal, null);
+    assert.equal(code, expectedExitCode);
+
+    const state = fake.readState();
+    assert.deepEqual(state.containers, {});
+    assert.deepEqual(state.images, {});
+    const log = fake.readLog();
+    const rmContainerIndex = log.findIndex((args) => args[0] === "rm");
+    const imageRmIndex = log.findIndex((args) => args[0] === "image" && args[1] === "rm");
+    assert.ok(rmContainerIndex >= 0, "expected container removal on signal");
+    assert.ok(imageRmIndex > rmContainerIndex, "image must be removed after the container");
+    assert.deepEqual(log[imageRmIndex].slice(0, 2), ["image", "rm"]);
+    assert.ok(!log[imageRmIndex].includes("-f"));
+    assert.ok(!log.some((args) => args.includes("prune")));
   });
 }

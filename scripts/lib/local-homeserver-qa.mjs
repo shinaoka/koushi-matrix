@@ -7,6 +7,12 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
+export const SYNAPSE_QA_IMAGE_REPOSITORY = "koushi-synapse-local-qa";
+export const SYNAPSE_QA_IMAGE_LABEL = "koushi.synapse-local-qa=1";
+const STALE_DOCKER_IMAGE_AGE_MS = 24 * 60 * 60 * 1000;
+const DOCKER_CLEANUP_TIMEOUT_MS = 15_000;
+const DOCKER_CLEANUP_POLL_MS = 100;
+
 /** @typedef {"tuwunel" | "synapse"} LocalHomeserverKind */
 
 /**
@@ -231,6 +237,7 @@ function startSynapseHomeserver(
     throw new Error("Synapse local QA requires serverName, port, and dataDir");
   }
   checkDockerAvailable();
+  cleanupStaleDockerImages();
 
   const runDir = dirname(configPath);
   mkdirSync(dataDir, { recursive: true });
@@ -240,10 +247,11 @@ function startSynapseHomeserver(
   chmodSync(entrypointPath, 0o770);
   writeFileSync(dockerfilePath, synapseDockerfile());
 
-  const imageTag = `koushi-synapse-local-qa:${process.pid}-${Date.now()}`;
+  const imageTag = `${SYNAPSE_QA_IMAGE_REPOSITORY}:${process.pid}-${Date.now()}`;
+  const owner = registerActiveDockerRun({ koushiDockerImageTag: imageTag });
   const build = spawnSync(
     "docker",
-    ["build", "-q", "-t", imageTag, "-f", dockerfilePath, runDir],
+    ["build", "-q", "--label", SYNAPSE_QA_IMAGE_LABEL, "-t", imageTag, "-f", dockerfilePath, runDir],
     {
       cwd: repoRoot,
       encoding: "utf8",
@@ -252,6 +260,7 @@ function startSynapseHomeserver(
     }
   );
   if (build.status !== 0) {
+    unregisterActiveDockerRun(owner);
     // Docker's stderr is never echoed (it can carry local paths); report only
     // an allow-listed failure kind so CI shows why the build failed.
     const kind = dockerBuildFailureKind(`${build.stderr ?? ""}\n${build.stdout ?? ""}`, build.error);
@@ -288,8 +297,11 @@ function startSynapseHomeserver(
       stdio: ["ignore", logFd, logFd]
     }
   );
+  owner.koushiDockerContainerName = containerName;
+  owner.child = child;
   child.koushiDockerContainerName = containerName;
   child.koushiDockerImageTag = imageTag;
+  child.koushiDockerOwner = owner;
   return child;
 }
 
@@ -375,6 +387,252 @@ export function dockerBuildFailureKind(output, spawnError) {
     }
   }
   return "unknown";
+}
+
+/** Allow-listed Docker cleanup failure kinds, matched in order against its output. */
+const DOCKER_CLEANUP_FAILURE_KINDS = [
+  ["daemon_unavailable", /cannot connect to the docker daemon|permission denied while trying to connect|is the docker daemon running/i],
+  ["permission_denied", /permission denied/i],
+  ["image_in_use", /image is being used by (?:a )?(?:running )?container|container .* is using its referenced image|conflict: unable to delete .*\(must be forced\)/i],
+  ["not_found", /no such (?:image|container|object)/i]
+];
+
+/**
+ * Classifies a failed Docker cleanup command without exposing its output.
+ *
+ * @param {string} output Combined stderr/stdout of the command.
+ * @param {Error | undefined} [spawnError] spawnSync error, if the process did not run.
+ * @returns {string} One allow-listed failure-kind token.
+ */
+export function dockerCleanupFailureKind(output, spawnError) {
+  if (spawnError) {
+    return spawnError.code === "ETIMEDOUT" ? "timeout" : "spawn_failed";
+  }
+  for (const [kind, pattern] of DOCKER_CLEANUP_FAILURE_KINDS) {
+    if (pattern.test(output)) {
+      return kind;
+    }
+  }
+  return "unknown";
+}
+
+function runDockerCleanup(args, { timeout = 15_000 } = {}) {
+  return spawnSync("docker", args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: minimalEnvironment(),
+    maxBuffer: 10 * 1024 * 1024,
+    timeout
+  });
+}
+
+function dockerCleanupFailure(result) {
+  return dockerCleanupFailureKind(
+    `${result.stderr ?? ""}\n${result.stdout ?? ""}`,
+    result.error
+  );
+}
+
+function inspectDockerContainerState(containerName) {
+  const result = runDockerCleanup(
+    ["container", "inspect", "--format", "{{.Id}}", containerName],
+    { timeout: 10_000 }
+  );
+  if (result.status === 0) return { exists: true };
+  const kind = dockerCleanupFailure(result);
+  if (kind === "not_found") return { exists: false };
+  return { exists: false, failureKind: kind };
+}
+
+async function waitForContainerGone(
+  containerName,
+  { timeoutMs = DOCKER_CLEANUP_TIMEOUT_MS, pollMs = DOCKER_CLEANUP_POLL_MS } = {}
+) {
+  const deadline = Date.now() + timeoutMs;
+  let removeAttempted = false;
+  let lastFailureKind = null;
+  for (;;) {
+    const state = inspectDockerContainerState(containerName);
+    if (state.failureKind) return { ok: false, kind: state.failureKind };
+    if (!state.exists) return { ok: true };
+    if (!removeAttempted) {
+      removeAttempted = true;
+      const remove = runDockerCleanup(["rm", "-f", containerName]);
+      if (remove.status !== 0) {
+        const kind = dockerCleanupFailure(remove);
+        if (
+          kind === "daemon_unavailable" ||
+          kind === "permission_denied" ||
+          kind === "spawn_failed" ||
+          kind === "timeout"
+        ) {
+          return { ok: false, kind };
+        }
+        if (kind !== "not_found") lastFailureKind = kind;
+      }
+    }
+    if (Date.now() >= deadline) {
+      return { ok: false, kind: lastFailureKind ?? "container_not_removed" };
+    }
+    await sleep(pollMs);
+  }
+}
+
+function removeDockerImage(imageTag) {
+  const remove = runDockerCleanup(["image", "rm", imageTag], { timeout: 30_000 });
+  if (remove.status === 0) return { ok: true };
+  const kind = dockerCleanupFailure(remove);
+  if (kind === "not_found") return { ok: true };
+  return { ok: false, kind };
+}
+
+const activeDockerHomeservers = new Set();
+let dockerSignalHandlersInstalled = false;
+let dockerSignalCleanupStarted = false;
+
+function onDockerSigint() {
+  handleDockerSignal("SIGINT");
+}
+
+function onDockerSigterm() {
+  handleDockerSignal("SIGTERM");
+}
+
+function installDockerSignalHandlers() {
+  if (dockerSignalHandlersInstalled) return;
+  dockerSignalHandlersInstalled = true;
+  process.on("SIGINT", onDockerSigint);
+  process.on("SIGTERM", onDockerSigterm);
+}
+
+function uninstallDockerSignalHandlers() {
+  if (!dockerSignalHandlersInstalled) return;
+  dockerSignalHandlersInstalled = false;
+  process.off("SIGINT", onDockerSigint);
+  process.off("SIGTERM", onDockerSigterm);
+}
+
+function handleDockerSignal(signal) {
+  if (dockerSignalCleanupStarted) {
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  }
+  dockerSignalCleanupStarted = true;
+  const owners = [...activeDockerHomeservers];
+  Promise.allSettled(
+    owners.map((owner) =>
+      owner.child ? stopProcess(owner.child) : cleanupDockerHomeserver(owner)
+    )
+  ).then((results) => {
+    for (const result of results) {
+      if (result.status === "rejected") {
+        console.error(result.reason?.message ?? "local Synapse Docker cleanup failed");
+      }
+    }
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  });
+}
+
+function registerActiveDockerRun(owner) {
+  activeDockerHomeservers.add(owner);
+  installDockerSignalHandlers();
+  return owner;
+}
+
+function unregisterActiveDockerRun(owner) {
+  activeDockerHomeservers.delete(owner);
+  if (activeDockerHomeservers.size === 0) {
+    uninstallDockerSignalHandlers();
+  }
+}
+
+/**
+ * Removes the Synapse container (if still present) and then its labelled,
+ * per-run image tag. Never touches an image without this run's tag.
+ */
+export async function cleanupDockerHomeserver(childOrOwner, options = {}) {
+  const owner = childOrOwner?.koushiDockerOwner ?? childOrOwner;
+  if (!owner) return;
+  if (!owner.koushiDockerImageTag) {
+    unregisterActiveDockerRun(owner);
+    return;
+  }
+  if (!owner.koushiDockerCleanupPromise) {
+    owner.koushiDockerCleanupPromise = (async () => {
+      try {
+        if (owner.koushiDockerContainerName) {
+          const container = await waitForContainerGone(
+            owner.koushiDockerContainerName,
+            options
+          );
+          if (!container.ok) {
+            throw new Error(`local Synapse Docker cleanup failed (kind=${container.kind})`);
+          }
+        }
+        const image = removeDockerImage(owner.koushiDockerImageTag);
+        if (!image.ok) {
+          throw new Error(`local Synapse Docker cleanup failed (kind=${image.kind})`);
+        }
+      } finally {
+        unregisterActiveDockerRun(owner);
+      }
+    })();
+  }
+  return owner.koushiDockerCleanupPromise;
+}
+
+/**
+ * Removes only images carrying this QA label, older than a day, and not used
+ * by any container. Never runs a general Docker prune.
+ */
+export function cleanupStaleDockerImages({
+  now = Date.now(),
+  maxAgeMs = STALE_DOCKER_IMAGE_AGE_MS
+} = {}) {
+  const list = runDockerCleanup([
+    "image", "ls",
+    "--filter", `label=${SYNAPSE_QA_IMAGE_LABEL}`,
+    "--no-trunc",
+    "--format", "{{.ID}}"
+  ]);
+  if (list.status !== 0) {
+    throw new Error(
+      `local Synapse Docker stale image cleanup failed (kind=${dockerCleanupFailure(list)})`
+    );
+  }
+  const imageIds = [...new Set(String(list.stdout ?? "").split(/\s+/).filter(Boolean))];
+  for (const imageId of imageIds) {
+    const inspect = runDockerCleanup(
+      ["image", "inspect", "--format", "{{.Created}}", imageId],
+      { timeout: 10_000 }
+    );
+    if (inspect.status !== 0) {
+      const kind = dockerCleanupFailure(inspect);
+      if (kind === "not_found") continue;
+      throw new Error(`local Synapse Docker stale image cleanup failed (kind=${kind})`);
+    }
+    const createdAt = Date.parse(String(inspect.stdout ?? "").trim());
+    if (!Number.isFinite(createdAt) || now - createdAt <= maxAgeMs) continue;
+    const containers = runDockerCleanup(
+      [
+        "container", "ls", "-a",
+        "--filter", `ancestor=${imageId}`,
+        "--format", "{{.ID}}"
+      ],
+      { timeout: 10_000 }
+    );
+    if (containers.status !== 0) {
+      const kind = dockerCleanupFailure(containers);
+      if (kind === "not_found") continue;
+      throw new Error(`local Synapse Docker stale image cleanup failed (kind=${kind})`);
+    }
+    if (String(containers.stdout ?? "").trim() !== "") continue;
+    const remove = runDockerCleanup(["image", "rm", imageId], { timeout: 30_000 });
+    if (remove.status !== 0) {
+      const kind = dockerCleanupFailure(remove);
+      if (kind === "not_found") continue;
+      throw new Error(`local Synapse Docker stale image cleanup failed (kind=${kind})`);
+    }
+  }
 }
 
 /** @returns {string} Dockerfile for the pinned local Synapse QA image. */
@@ -739,8 +997,16 @@ export function freePort() {
 }
 
 export async function stopProcess(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) {
-    cleanupDockerHomeserver(child);
+  if (!child) return;
+  if (!child.koushiStopPromise) {
+    child.koushiStopPromise = stopProcessOnce(child);
+  }
+  return child.koushiStopPromise;
+}
+
+async function stopProcessOnce(child) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    await cleanupDockerHomeserver(child);
     return;
   }
   const exited = new Promise((resolve) => child.once("exit", resolve));
@@ -774,18 +1040,7 @@ export async function stopProcess(child) {
     }
     await exited;
   }
-  cleanupDockerHomeserver(child);
-}
-
-function cleanupDockerHomeserver(child) {
-  if (child?.koushiDockerImageTag) {
-    spawnSync("docker", ["image", "rm", "-f", child.koushiDockerImageTag], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      env: minimalEnvironment(),
-      stdio: "ignore"
-    });
-  }
+  await cleanupDockerHomeserver(child);
 }
 
 function postJson(url, body) {
