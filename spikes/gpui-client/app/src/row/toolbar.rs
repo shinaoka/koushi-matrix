@@ -255,6 +255,16 @@ fn build_menu(
         }
         menu = menu.separator();
     }
+    if let Some(target) = plan.sender_alias {
+        let store = env.store.clone();
+        menu = menu.item(
+            PopupMenuItem::new(target.menu_label())
+                .icon(icon("pen-line"))
+                .on_click(move |_, window, cx| {
+                    actions::open_alias(store.clone(), target.clone(), window, cx)
+                }),
+        );
+    }
     if let Some(text) = plan.copy_text {
         menu = menu.item(
             PopupMenuItem::new(t("timeline.copyMessage"))

@@ -85,6 +85,18 @@ pub fn history_label(history: RoomHistoryVisibility) -> SharedString {
         .unwrap_or_default()
 }
 
+pub fn room_type_label(is_dm: bool) -> SharedString {
+    t(if is_dm {
+        "room.directMessage"
+    } else {
+        "search.scopeRoom"
+    })
+}
+
+pub fn has_return_to_invite(state: &koushi_gpui_bridge::state::AppState, room_id: &str) -> bool {
+    state.invite_workflow.query.room_id.as_deref() == Some(room_id)
+}
+
 /// A text field that follows the homeserver value until the person edits it.
 struct Synced {
     input: Entity<InputState>,
@@ -184,6 +196,7 @@ pub struct RoomInfoPanel {
     picture: Entity<PictureEditor>,
     invite_error: Option<SharedString>,
     rotation: Rotation,
+    returning_to_invite: bool,
     /// Who may join and read as Core last had it: a draft made against
     /// anything else is given up.
     confirmed: Option<Confirmed>,
@@ -284,6 +297,15 @@ impl RoomInfoPanel {
                 cx.notify();
             }
         });
+        let release = cx.on_release(|this, cx| {
+            if !this.returning_to_invite
+                && has_return_to_invite(this.store.read(cx).state(), &this.room_id)
+            {
+                dispatch(&this.store, cx, "close the invitation", |request_id| {
+                    CoreCommand::App(AppCommand::CloseInviteWorkflow { request_id })
+                });
+            }
+        });
         let edits = [&name, &topic]
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
             .into_iter();
@@ -302,12 +324,26 @@ impl RoomInfoPanel {
             picture,
             invite_error: None,
             rotation: Rotation::Idle,
+            returning_to_invite: false,
             confirmed,
-            _subscriptions: [observe, typing, answers]
+            _subscriptions: [observe, typing, answers, release]
                 .into_iter()
                 .chain(edits)
                 .collect(),
         }
+    }
+
+    fn return_to_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.returning_to_invite = true;
+        let room_id = self.room_id.clone();
+        dispatch(&self.store, cx, "load the room details", |request_id| {
+            CoreCommand::Room(RoomCommand::LoadRoomSettings {
+                request_id,
+                room_id,
+            })
+        });
+        super::close(cx);
+        super::people::open_invite(self.store.clone(), self.room_id.clone(), window, cx);
     }
 
     fn invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -760,6 +796,7 @@ impl Render for RoomInfoPanel {
             .child(
                 v_flex()
                     .gap_1()
+                    .child(fact(t("room.type"), room_type_label(is_dm), cx))
                     .child(fact(
                         t("room.people"),
                         tf("people.memberCount", &[("count", &members.to_string())]),
@@ -934,6 +971,22 @@ impl Render for RoomInfoPanel {
                             .text_color(muted)
                             .child(t("room.settingNoPermission")),
                     )
+                })
+                .when(has_return_to_invite(&state, &self.room_id), |this| {
+                    let label = t("room.returnToInvite");
+                    this.child(
+                        h_flex().child(
+                            div()
+                                .child(
+                                    Button::new("return-to-invite")
+                                        .label(label.clone())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.return_to_invite(window, cx);
+                                        })),
+                                )
+                                .test_text(label),
+                        ),
+                    )
                 }),
         };
 
@@ -1058,6 +1111,25 @@ impl Render for RoomInfoPanel {
                 .when(parents.is_empty(), |this| {
                     this.child(div().text_sm().text_color(muted).child(t("room.noSpaces")))
                 }),
+        );
+
+        view = view.child(
+            section(t("room.roomSettings"), cx)
+                .child(fact(t("room.timeline"), t("room.subscribed"), cx))
+                .child(fact(
+                    t("room.searchIndex"),
+                    t("room.exactVerifiedResults"),
+                    cx,
+                ))
+                .child(fact(
+                    t("room.dmList"),
+                    t(if is_dm {
+                        "room.globalDmList"
+                    } else {
+                        "room.roomScoped"
+                    }),
+                    cx,
+                )),
         );
 
         let display = &state.settings.values.display;
@@ -1366,5 +1438,34 @@ mod tests {
             rotation_after(Rotation::Confirm, &event(id(2))),
             Rotation::Confirm
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn room_info_area5_texts_exist_in_every_catalogue() {
+        for id in [
+            "room.directMessage",
+            "room.dmList",
+            "room.exactVerifiedResults",
+            "room.globalDmList",
+            "room.returnToInvite",
+            "room.roomScoped",
+            "room.roomSettings",
+            "room.searchIndex",
+            "room.subscribed",
+            "room.timeline",
+            "room.type",
+            "search.scopeRoom",
+        ] {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn return_to_invite_matches_only_the_active_invite_room() {
+        let mut state = koushi_gpui_bridge::state::AppState::default();
+        assert!(!has_return_to_invite(&state, "!room:example.invalid"));
+        state.invite_workflow.query.room_id = Some("!room:example.invalid".into());
+        assert!(has_return_to_invite(&state, "!room:example.invalid"));
+        assert!(!has_return_to_invite(&state, "!other:example.invalid"));
     }
 }

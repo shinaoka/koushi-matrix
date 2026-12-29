@@ -4,6 +4,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -27,7 +28,8 @@ use koushi_gpui_bridge::{
 use super::Env;
 use crate::{
     i18n::{t, tf},
-    store::StoreEvent,
+    sidebar::dispatch,
+    store::{Store, StoreEvent},
 };
 
 /// A Lucide icon of the kit's asset set.
@@ -35,9 +37,43 @@ pub fn icon(name: &'static str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))
 }
 
+/// The message sender whose local alias can be set or edited from the row menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SenderAliasTarget {
+    pub user_id: String,
+    pub display_label: String,
+    pub original_display_label: String,
+    pub has_local_alias: bool,
+}
+
+impl SenderAliasTarget {
+    pub fn is_active(&self) -> bool {
+        let display = self.display_label.trim();
+        let original = self.original_display_label.trim();
+        !display.is_empty()
+            && (self.has_local_alias || (!original.is_empty() && display != original))
+    }
+
+    pub fn menu_label(&self) -> SharedString {
+        tf(
+            if self.is_active() {
+                "room.editAliasForMember"
+            } else {
+                "room.setAliasForMember"
+            },
+            &[("name", &self.display_label)],
+        )
+    }
+
+    pub fn dialog_title(&self) -> SharedString {
+        tf("room.aliasDialogTitle", &[("name", &self.display_label)])
+    }
+}
+
 /// The entries of one message's menu.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct MenuPlan {
+    pub sender_alias: Option<SenderAliasTarget>,
     pub copy_text: Option<String>,
     pub copy_link: Option<String>,
     pub forward: bool,
@@ -68,6 +104,78 @@ pub fn own_user_id(state: &AppState) -> Option<&str> {
     }
 }
 
+fn sender_alias_target(
+    item: &TimelineItem,
+    room_id: &str,
+    state: &AppState,
+) -> Option<SenderAliasTarget> {
+    let user_id = item.sender.as_deref()?;
+    let profile = state
+        .profile
+        .room_users
+        .get(room_id)
+        .and_then(|users| users.get(user_id))
+        .or_else(|| state.profile.users.get(user_id));
+    let local_alias = state
+        .profile
+        .local_aliases
+        .get(user_id)
+        .map(|alias| alias.trim())
+        .filter(|alias| !alias.is_empty());
+    let display_label = local_alias
+        .map(str::to_owned)
+        .or_else(|| {
+            item.sender_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            profile
+                .map(|profile| profile.display_label.trim())
+                .filter(|label| !label.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| user_id.to_owned());
+    let original_display_label = profile
+        .and_then(|profile| {
+            let original = profile.original_display_label.trim();
+            if !original.is_empty() {
+                Some(original.to_owned())
+            } else {
+                profile
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty())
+                    .map(str::to_owned)
+            }
+        })
+        .or_else(|| {
+            state
+                .room_management
+                .settings
+                .as_ref()
+                .filter(|settings| settings.room_id == room_id)
+                .and_then(|settings| {
+                    settings
+                        .members
+                        .iter()
+                        .find(|member| member.user_id == user_id)
+                })
+                .map(|member| member.original_display_label.trim().to_owned())
+                .filter(|label| !label.is_empty())
+        })
+        .unwrap_or_default();
+    Some(SenderAliasTarget {
+        user_id: user_id.to_owned(),
+        display_label,
+        original_display_label,
+        has_local_alias: local_alias.is_some(),
+    })
+}
+
 /// The entries for `item` in `room_id`.
 pub fn plan(item: &TimelineItem, room_id: &str, state: &AppState) -> MenuPlan {
     let TimelineItemId::Event { event_id } = &item.id else {
@@ -91,6 +199,9 @@ pub fn plan(item: &TimelineItem, room_id: &str, state: &AppState) -> MenuPlan {
     });
     let mine = own_user_id(state).is_some_and(|me| item.sender.as_deref() == Some(me));
     MenuPlan {
+        sender_alias: (!notice)
+            .then(|| sender_alias_target(item, room_id, state))
+            .flatten(),
         copy_text: (item.actions.can_copy && item.body.is_some()).then(|| {
             item.formatted
                 .as_ref()
@@ -206,6 +317,125 @@ fn dialog<V: Render + 'static>(
             .on_ok(|_, _, _| false)
             .child(view.clone())
     });
+}
+
+// ------------------------------------------------------------------- alias
+
+pub fn open_alias(
+    store: Entity<Store>,
+    target: SenderAliasTarget,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title = target.dialog_title();
+    let view = cx.new(|cx| AliasDialog::new(store, target, window, cx));
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title(div().child(title.clone()).test_text(title.clone()))
+            .w(px(420.))
+            .on_ok(|_, _, _| false)
+            .child(view.clone())
+    });
+}
+
+struct AliasDialog {
+    store: Entity<Store>,
+    target: SenderAliasTarget,
+    alias: Entity<InputState>,
+    focus_pending: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AliasDialog {
+    fn new(
+        store: Entity<Store>,
+        target: SenderAliasTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let alias = crate::ui::text_input("room.aliasInput", window, cx);
+        if target.is_active() {
+            let current = target.display_label.clone();
+            alias.update(cx, |input, cx| input.set_value(current, window, cx));
+        }
+        let enter = cx.subscribe_in(
+            &alias,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event
+                    && !input.update(cx, |input, _| input.is_composing())
+                {
+                    this.submit(window, cx);
+                }
+            },
+        );
+        Self {
+            store,
+            target,
+            alias,
+            focus_pending: true,
+            _subscriptions: vec![enter],
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let alias = self.alias.read(cx).value().trim().to_owned();
+        let user_id = self.target.user_id.clone();
+        dispatch(&self.store, cx, "set the alias", move |request_id| {
+            CoreCommand::Account(AccountCommand::SetLocalUserAlias {
+                request_id,
+                user_id,
+                alias: (!alias.is_empty()).then_some(alias),
+            })
+        });
+        crate::ui::close_dialog(window, cx);
+    }
+}
+
+impl Render for AliasDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_pending) {
+            self.alias.update(cx, |input, cx| input.focus(window, cx));
+        }
+        let original = (self.target.is_active()
+            && !self.target.original_display_label.trim().is_empty())
+        .then(|| {
+            tf(
+                "room.memberOriginalName",
+                &[("name", &self.target.original_display_label)],
+            )
+        });
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .w_full()
+            .gap_3()
+            .when_some(original, |this, text| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(text.clone())
+                        .test_text(text),
+                )
+            })
+            .child(Input::new(&self.alias))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("alias-cancel")
+                            .label(t("action.cancel"))
+                            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
+                    )
+                    .child(
+                        Button::new("alias-done")
+                            .primary()
+                            .label(t("action.done"))
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
+            )
+    }
 }
 
 // ----------------------------------------------------------------- forward
@@ -666,5 +896,78 @@ mod tests {
         };
         assert!(plan(&unable(true), "!r:x", &state).request_keys);
         assert!(!plan(&unable(false), "!r:x", &state).request_keys);
+    }
+
+    #[core::prelude::v1::test]
+    fn sender_alias_switches_between_set_and_edit_labels() {
+        let mut state = AppState::default();
+        let message = item(serde_json::json!({
+            "sender": "@member1:example.invalid",
+            "sender_label": "Member 1",
+        }));
+        let plain = plan(&message, "!r:x", &state)
+            .sender_alias
+            .expect("non-notice message with sender offers alias");
+        assert!(!plain.is_active());
+        assert_eq!(
+            plain.menu_label(),
+            tf("room.setAliasForMember", &[("name", "Member 1")])
+        );
+        assert_eq!(
+            plain.dialog_title(),
+            tf("room.aliasDialogTitle", &[("name", "Member 1")])
+        );
+
+        state
+            .profile
+            .local_aliases
+            .insert("@member1:example.invalid".into(), "Alias 1".into());
+        state.profile.users.insert(
+            "@member1:example.invalid".into(),
+            koushi_gpui_bridge::state::UserProfile {
+                user_id: "@member1:example.invalid".into(),
+                display_name: Some("Member 1".into()),
+                display_label: "Alias 1".into(),
+                original_display_label: "Member 1".into(),
+                mention_search_terms: Vec::new(),
+                avatar: None,
+            },
+        );
+        let aliased = plan(&message, "!r:x", &state)
+            .sender_alias
+            .expect("aliased sender offers edit");
+        assert!(aliased.is_active());
+        assert_eq!(aliased.display_label, "Alias 1");
+        assert_eq!(aliased.original_display_label, "Member 1");
+        assert_eq!(
+            aliased.menu_label(),
+            tf("room.editAliasForMember", &[("name", "Alias 1")])
+        );
+        assert_eq!(
+            aliased.dialog_title(),
+            tf("room.aliasDialogTitle", &[("name", "Alias 1")])
+        );
+
+        let notice = item(serde_json::json!({
+            "sender": "@member1:example.invalid",
+            "sender_label": "Member 1",
+            "message_kind": "notice",
+            "can_react": false,
+            "actions": { "can_reply": false, "can_copy": true, "can_permalink": false, "can_view_source": true, "can_forward": false, "can_pin": false },
+        }));
+        assert!(plan(&notice, "!r:x", &state).sender_alias.is_none());
+    }
+
+    #[core::prelude::v1::test]
+    fn alias_texts_exist_in_every_catalogue() {
+        for id in [
+            "room.aliasDialogTitle",
+            "room.aliasInput",
+            "room.editAliasForMember",
+            "room.memberOriginalName",
+            "room.setAliasForMember",
+        ] {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
     }
 }

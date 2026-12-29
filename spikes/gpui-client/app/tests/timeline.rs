@@ -707,3 +707,78 @@ fn a_row_scrolled_out_and_back_is_demanded_only_while_on_screen(cx: &mut TestApp
     assert!(h.reported_from(vcx, 98));
     assert_eq!(h.awaited_previews(vcx), ["$event-00100"]);
 }
+
+#[gpui_kit::test]
+fn message_alias_dialog_renders_title_and_original_name_for_set_and_edit(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use koushi_gpui_bridge::state::{AppState, UserProfile};
+    use koushi_gpui_client::{
+        i18n::tf,
+        row::actions::{open_alias, plan},
+    };
+
+    let (h, vcx) = open(cx, "alias-dialog", 0..1);
+    let message = item(0);
+
+    // Unaliased sender: menu says Set alias for {name}, dialog shows Alias for {name} without original-name line.
+    let plain = plan(&message, "!room:example.invalid", &AppState::default())
+        .sender_alias
+        .expect("sender alias target");
+    assert_eq!(
+        plain.menu_label(),
+        tf("room.setAliasForMember", &[("name", "Member")])
+    );
+    vcx.update(|window, cx| open_alias(h.store.clone(), plain.clone(), window, cx));
+    h.settle(vcx);
+    let shown = painted_texts(vcx);
+    let plain_title = tf("room.aliasDialogTitle", &[("name", "Member")]);
+    assert!(
+        shown.iter().any(|line| line == plain_title.as_ref()),
+        "missing {plain_title:?} in {shown:?}"
+    );
+    assert!(vcx.update(|window, _| window.try_find("alias-done").is_some()));
+    assert!(vcx.update(|window, _| window.try_find("alias-cancel").is_some()));
+    vcx.update(|window, cx| window.click("alias-cancel", cx));
+    h.settle(vcx);
+
+    // Aliased sender: menu says Edit alias for {name}, dialog shows Alias for {name} and original name.
+    let mut state = AppState::default();
+    state
+        .profile
+        .local_aliases
+        .insert("@member:example.invalid".into(), "Local Nick".into());
+    state.profile.users.insert(
+        "@member:example.invalid".into(),
+        UserProfile {
+            user_id: "@member:example.invalid".into(),
+            display_name: Some("Member".into()),
+            display_label: "Local Nick".into(),
+            original_display_label: "Member".into(),
+            mention_search_terms: Vec::new(),
+            avatar: None,
+        },
+    );
+    let aliased = plan(&message, "!room:example.invalid", &state)
+        .sender_alias
+        .expect("aliased sender target");
+    assert_eq!(
+        aliased.menu_label(),
+        tf("room.editAliasForMember", &[("name", "Local Nick")])
+    );
+    vcx.update(|window, cx| open_alias(h.store.clone(), aliased.clone(), window, cx));
+    h.settle(vcx);
+    let shown = painted_texts(vcx);
+    let edit_title = tf("room.aliasDialogTitle", &[("name", "Local Nick")]);
+    let original_line = tf("room.memberOriginalName", &[("name", "Member")]);
+    assert!(
+        shown.iter().any(|line| line == edit_title.as_ref()),
+        "missing {edit_title:?} in {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|line| line == original_line.as_ref()),
+        "missing {original_line:?} in {shown:?}"
+    );
+    vcx.update(|window, cx| window.click("alias-cancel", cx));
+    h.settle(vcx);
+    assert!(vcx.update(|window, _| window.try_find("alias-done").is_none()));
+}

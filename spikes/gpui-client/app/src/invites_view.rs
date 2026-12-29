@@ -2,6 +2,7 @@
 //! and every pending invitation with its inviter, topic and Decline / Accept.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _,
         button::{Button, ButtonVariants as _},
@@ -23,6 +24,16 @@ use crate::{
     sidebar::dispatch,
     store::Store,
 };
+
+pub fn invite_type_label(invite: &InvitePreview) -> SharedString {
+    t(if invite.is_dm {
+        "room.directMessage"
+    } else if invite.is_space {
+        "search.scopeSpace"
+    } else {
+        "search.scopeRoom"
+    })
+}
 
 pub struct InvitesView {
     store: Entity<Store>,
@@ -48,6 +59,8 @@ impl InvitesView {
             .topic
             .clone()
             .filter(|topic| !topic.trim().is_empty());
+        let type_label = t("room.type");
+        let type_value = invite_type_label(invite);
         let (accept, decline) = (invite.room_id.clone(), invite.room_id.clone());
         let (accept_store, decline_store) = (self.store.clone(), self.store.clone());
         h_flex()
@@ -77,6 +90,15 @@ impl InvitesView {
                             .child(invite.display_name.clone()),
                     )
                     .child(div().text_xs().text_color(muted).child(inviter))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(div().child(type_label.clone()).test_text(type_label))
+                            .child("·")
+                            .child(div().child(type_value.clone()).test_text(type_value)),
+                    )
                     .child(
                         div()
                             .text_sm()

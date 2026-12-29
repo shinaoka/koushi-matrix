@@ -406,6 +406,7 @@ struct InviteDialog {
     room_id: String,
     search: Entity<InputState>,
     focus_pending: bool,
+    keep_workflow_open: bool,
     debounce: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -451,6 +452,12 @@ impl InviteDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let existing_query = {
+            let workflow = &store.read(cx).state().invite_workflow;
+            (workflow.query.room_id.as_deref() == Some(room_id.as_str())
+                && !workflow.query.query.is_empty())
+            .then(|| workflow.query.query.clone())
+        };
         let open = room_id.clone();
         dispatch(&store, cx, "open the invitation", |request_id| {
             CoreCommand::App(AppCommand::OpenInviteWorkflow {
@@ -459,6 +466,9 @@ impl InviteDialog {
             })
         });
         let search = crate::ui::text_input("dialog.inviteSearch", window, cx);
+        if let Some(query) = existing_query {
+            search.update(cx, |input, cx| input.set_value(query, window, cx));
+        }
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -469,15 +479,18 @@ impl InviteDialog {
             }
         });
         let release = cx.on_release(|this, cx| {
-            dispatch(&this.store, cx, "close the invitation", |request_id| {
-                CoreCommand::App(AppCommand::CloseInviteWorkflow { request_id })
-            });
+            if !this.keep_workflow_open {
+                dispatch(&this.store, cx, "close the invitation", |request_id| {
+                    CoreCommand::App(AppCommand::CloseInviteWorkflow { request_id })
+                });
+            }
         });
         Self {
             store,
             room_id,
             search,
             focus_pending: true,
+            keep_workflow_open: false,
             debounce: None,
             _subscriptions: vec![observe, typing, release],
         }
@@ -706,7 +719,8 @@ impl Render for InviteDialog {
                                     .link()
                                     .small()
                                     .label(t("dialog.inviteHistoryChange"))
-                                    .on_click(move |_, window, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.keep_workflow_open = true;
                                         crate::ui::close_dialog(window, cx);
                                         super::open(
                                             Panel::RoomInfo {
@@ -714,7 +728,7 @@ impl Render for InviteDialog {
                                             },
                                             cx,
                                         );
-                                    }),
+                                    })),
                             )
                         })
                         .when(
