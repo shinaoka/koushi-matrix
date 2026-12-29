@@ -1401,6 +1401,29 @@ pub async fn validate_persisted_room_cursor(
         .any(|(_, position)| position.chunk_identifier() == cursor.0))
 }
 
+/// Whether the room's on-disk index has more than one committed segment.
+///
+/// `None` when the index directory cannot be inspected (for example an
+/// in-memory store); callers then use the SDK merge path.
+fn room_index_has_multiple_segments(
+    session: &MatrixClientSession,
+    room_id: &matrix_sdk::ruma::RoomId,
+) -> Option<bool> {
+    let room_dir = session.search_index_directory()?.join(room_id.as_str());
+    let entries = std::fs::read_dir(room_dir).ok()?;
+    let segments = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .and_then(|extension| extension.to_str())
+                == Some("term")
+        })
+        .count();
+    Some(segments > 1)
+}
+
 /// Merge a room's index into one segment, once its history is indexed (#2645).
 pub async fn merge_room_index(
     session: &MatrixClientSession,
@@ -1416,6 +1439,13 @@ pub async fn merge_room_index_for_origin(
     origin: HistoryOrigin,
 ) -> Result<(), MatrixSearchError> {
     let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    // A completed room with zero or one segment is already merged. Avoid
+    // locking the index and constructing a Tantivy writer for a no-op merge
+    // (#2724 part 4). If the directory cannot be inspected, fall through to
+    // the SDK merge path.
+    if room_index_has_multiple_segments(session, &room_id) == Some(false) {
+        return Ok(());
+    }
     let client = session.client();
     let index = client.search_index();
     let wait_started = std::time::Instant::now();

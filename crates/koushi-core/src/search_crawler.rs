@@ -168,9 +168,6 @@ pub(crate) struct HistoryCrawlCheckpoint {
     pub resume_cursor_needs_validation: bool,
     /// Whether this crawl resumed from a durable mid-crawl checkpoint (#2688).
     pub resumed_from_durable: bool,
-    /// Whether any turn of this crawl committed an effective index write
-    /// (#2724 part 4). A completed crawl with no writes does not need a merge.
-    pub committed_index_writes: bool,
     /// #2614: while the crawl fetches from the network, the room's resident
     /// history holds the back-pagination position between pages, so the
     /// crawl pins it in the SDK until it returns to walking the store.
@@ -245,7 +242,6 @@ impl HistoryCrawlCheckpoint {
             persisted_cursor_anchor_event_id: None,
             resume_cursor_needs_validation: false,
             resumed_from_durable: false,
-            committed_index_writes: false,
             network_pin: None,
             gap_position: None,
             commit_limits: HistoryCommitLimits::default(),
@@ -278,7 +274,6 @@ impl HistoryCrawlCheckpoint {
             persisted_cursor_anchor_event_id: Some(resume.anchor_event_id.clone()),
             resume_cursor_needs_validation: true,
             resumed_from_durable: true,
-            committed_index_writes: true,
             pending_redactions: resume.pending_redactions.iter().cloned().collect(),
             ..Self::new(room_id, settings, settings_generation, false)
         }
@@ -1103,17 +1098,14 @@ async fn run_history_crawl_page(
             };
         }
     };
-    checkpoint.committed_index_writes |= committed_this_turn;
     if committed_this_turn {
         increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerCommits);
     }
     // The room's history is indexed: leave one segment for searches to open
     // (#2645). A catch-up only added a few events, and rewriting the room for
-    // them would cost more than it saves. A crawl that committed no effective
-    // write does not rewrite an already merged room (#2724 part 4).
+    // them would cost more than it saves.
     if completed
         && catch_up_after.is_none()
-        && checkpoint.committed_index_writes
         && koushi_sdk::merge_room_index_for_origin(
             &session,
             &checkpoint.room_id,
