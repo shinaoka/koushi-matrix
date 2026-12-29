@@ -36,7 +36,7 @@ use koushi_gpui_bridge::{
 
 use super::{document, shortcode};
 use crate::{
-    emoji_picker::{PickedEmoji, emoji_picker},
+    emoji_picker::{PickedEmoji, emoji_picker_anchored},
     i18n::t,
     store::Store,
 };
@@ -1101,11 +1101,16 @@ impl MessageField {
             .content(move |_, _, cx| {
                 let popover = cx.entity();
                 let weak = weak.clone();
-                emoji_picker("emoji-picker", store.clone(), move |pick, window, cx| {
-                    weak.update(cx, |this, cx| this.insert_emoji(&pick, window, cx))
-                        .ok();
-                    popover.update(cx, |state, cx| state.dismiss(window, cx));
-                })
+                emoji_picker_anchored(
+                    "emoji-picker",
+                    store.clone(),
+                    Anchor::BottomLeft,
+                    move |pick, window, cx| {
+                        weak.update(cx, |this, cx| this.insert_emoji(&pick, window, cx))
+                            .ok();
+                        popover.update(cx, |state, cx| state.dismiss(window, cx));
+                    },
+                )
             })
             .into_any_element()
     }

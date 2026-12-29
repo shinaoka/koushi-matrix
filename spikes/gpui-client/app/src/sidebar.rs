@@ -1630,10 +1630,14 @@ impl Render for Sidebar {
 
 impl Sidebar {
     /// Signs out through Core; the confirmation lives in `settings`.
-    pub fn sign_out(store: &Entity<Store>, cx: &mut App) {
-        dispatch(store, cx, "sign out", |request_id| {
-            CoreCommand::Account(AccountCommand::Logout { request_id })
-        });
+    pub fn sign_out(store: &Entity<Store>, cx: &mut App) -> RequestId {
+        store.update(cx, |store, _| {
+            let request = store
+                .bridge()
+                .send(|request_id| CoreCommand::Account(AccountCommand::Logout { request_id }));
+            store.watch(request, "sign out");
+            request
+        })
     }
 }
 

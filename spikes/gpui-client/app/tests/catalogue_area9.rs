@@ -30,7 +30,10 @@ use koushi_gpui_bridge::{
         AccountTabId, AccountTabStatus, AccountTabSummary, AccountTabsSnapshot, Accounts,
         AccountsMsg, Credentials,
     },
-    protocol::{AccountKey, AppCommand, CoreCommand, CoreFailure, RequestId, TimelineKey},
+    protocol::{
+        AccountEvent, AccountKey, AppCommand, CoreCommand, CoreEvent, CoreFailure, RequestId,
+        TimelineKey,
+    },
     state::{
         AccountManagementOperation, AccountManagementState, AccountNotificationsSnapshot, AppState,
         EventNavigationSource, EventNavigationState, ImagePacksFailureKind, ImagePacksLoadState,
@@ -46,10 +49,10 @@ use koushi_gpui_client::{
     app::KoushiApp,
     composer::Composer,
     diagnostics,
-    emoji_picker::emoji_picker,
+    emoji_picker::{KEYBOARD_RESIZE_COMMIT_MS, emoji_picker},
     i18n::{self, t, tf, tf_in},
     settings::{self, Page, SettingsDialog},
-    shell::Shell,
+    shell::{Shell, TestTabAction},
     shortcuts,
     store::Store,
 };
@@ -374,6 +377,493 @@ fn account_tab_invite_tooltip_and_sign_out_remove_menu_in_all_locales(cx: &mut T
             !contains_text(&shown, menu_remove.as_ref()),
             "{locale}: signed-out tab must not offer {menu_remove:?}"
         );
+
+        // NeedsVerification shows account settings + sign out + sign out and remove;
+        // Error omits account settings but still shows sign out + sign out and remove.
+        let menu_settings = t("accountTabs.menuAccountSettings");
+        let menu_sign_out = t("accountTabs.menuSignOut");
+        accounts_tx
+            .unbounded_send(AccountsMsg::Tabs(AccountTabsSnapshot {
+                selected_tab_id: "tab-1".into(),
+                badge_count: 0,
+                tabs: vec![
+                    sample_tab(
+                        "tab-1",
+                        Some("@alice:example.invalid"),
+                        Some("https://hs.example.invalid"),
+                        AccountTabStatus::NeedsVerification,
+                        0,
+                        true,
+                    ),
+                    sample_tab(
+                        "tab-2",
+                        Some("@bob:example.invalid"),
+                        Some("https://hs.example.invalid"),
+                        AccountTabStatus::Error,
+                        0,
+                        true,
+                    ),
+                ],
+            }))
+            .unwrap();
+        settle(&mut vcx);
+
+        let tab1_center = vcx
+            .update(|window, _| window.find("account-tab-tab-1").bounds())
+            .center();
+        vcx.simulate_mouse_down(tab1_center, MouseButton::Right, Modifiers::default());
+        vcx.simulate_mouse_up(tab1_center, MouseButton::Right, Modifiers::default());
+        settle(&mut vcx);
+        let menu_items: Vec<String> = vcx.update(|window, _| {
+            window
+                .elements()
+                .into_iter()
+                .filter_map(|el| el.label().map(str::to_owned))
+                .collect()
+        });
+        assert!(
+            contains_text(&menu_items, menu_settings.as_ref())
+                && contains_text(&menu_items, menu_sign_out.as_ref())
+                && contains_text(&menu_items, menu_remove.as_ref()),
+            "{locale}: NeedsVerification menu should offer settings, sign out, and sign out & remove ({menu_items:?})"
+        );
+        vcx.update(|window, cx| window.press("escape", cx));
+        settle(&mut vcx);
+
+        let tab2_center = vcx
+            .update(|window, _| window.find("account-tab-tab-2").bounds())
+            .center();
+        vcx.simulate_mouse_down(tab2_center, MouseButton::Right, Modifiers::default());
+        vcx.simulate_mouse_up(tab2_center, MouseButton::Right, Modifiers::default());
+        settle(&mut vcx);
+        let menu_items: Vec<String> = vcx.update(|window, _| {
+            window
+                .elements()
+                .into_iter()
+                .filter_map(|el| el.label().map(str::to_owned))
+                .collect()
+        });
+        assert!(
+            !contains_text(&menu_items, menu_settings.as_ref())
+                && contains_text(&menu_items, menu_sign_out.as_ref())
+                && contains_text(&menu_items, menu_remove.as_ref()),
+            "{locale}: Error menu should omit account settings and keep sign out & remove ({menu_items:?})"
+        );
+        vcx.update(|window, cx| window.press("escape", cx));
+        settle(&mut vcx);
+    }
+}
+
+#[gpui::test]
+fn sign_out_and_remove_lifecycle_and_failure_safety(cx: &mut TestAppContext) {
+    let _guard = LocaleGuard::lock();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        shortcuts::init(cx);
+    });
+    cx.executor().allow_parking();
+    let dir = scratch_dir("signout-remove-lifecycle");
+    let (accounts, _) = Accounts::start(dir.join("accounts"), Credentials::Files).unwrap();
+    let (accounts_tx, accounts_rx) = mpsc::unbounded();
+    let tabs = cx.new(|cx| AccountTabs::new(accounts, accounts_rx, cx));
+    let (bridge, _) = Bridge::start(dir.join("store")).unwrap();
+    let (snapshots, rx) = mpsc::unbounded();
+    let store = cx.new(|cx| Store::new(bridge, rx, cx));
+    let recorded = Arc::new(Mutex::new(Vec::<TestTabAction>::new()));
+    let shell_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(1080.), px(720.)),
+        ))),
+        ..Default::default()
+    };
+    let window = cx.update(|cx| {
+        let tabs = tabs.clone();
+        let store = store.clone();
+        let recorded = recorded.clone();
+        let shell_slot = shell_slot.clone();
+        cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(tabs, None, window, cx);
+                shell.set_tab_action_recorder(recorded);
+                shell.mount_store(AccountTabId::from_string("tab-1".into()), store, window, cx);
+                shell
+            });
+            *shell_slot.borrow_mut() = Some(view.clone());
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+    });
+    let window = cx.foreground_executor().block_test(window).unwrap();
+    let shell_entity = shell_slot.borrow().clone().unwrap();
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    snapshots
+        .unbounded_send(BridgeMsg::State(Arc::new(signed_in_state())))
+        .unwrap();
+
+    let send_tabs = |tab1_status: AccountTabStatus, tab2_status: AccountTabStatus| {
+        accounts_tx
+            .unbounded_send(AccountsMsg::Tabs(AccountTabsSnapshot {
+                selected_tab_id: "tab-1".into(),
+                badge_count: 0,
+                tabs: vec![
+                    sample_tab(
+                        "tab-1",
+                        Some("@alice:example.invalid"),
+                        Some("https://hs.example.invalid"),
+                        tab1_status,
+                        0,
+                        true,
+                    ),
+                    sample_tab(
+                        "tab-2",
+                        Some("@bob:example.invalid"),
+                        Some("https://hs.example.invalid"),
+                        tab2_status,
+                        0,
+                        true,
+                    ),
+                ],
+            }))
+            .unwrap();
+    };
+    let closed_tabs = |recorded: &Arc<Mutex<Vec<TestTabAction>>>| -> Vec<String> {
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|action| match action {
+                TestTabAction::Close(id) => Some(id.as_str().to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    let open_remove_dialog = |vcx: &mut VisualTestContext| {
+        let tab1_center = vcx
+            .update(|window, _| window.find("account-tab-tab-1").bounds())
+            .center();
+        vcx.simulate_mouse_down(tab1_center, MouseButton::Right, Modifiers::default());
+        vcx.simulate_mouse_up(tab1_center, MouseButton::Right, Modifiers::default());
+        settle(vcx);
+        let menu_remove = t("accountTabs.menuSignOutAndRemove");
+        let item_bounds = vcx
+            .update(|window, _| {
+                window
+                    .elements()
+                    .into_iter()
+                    .find(|el| el.label() == Some(menu_remove.as_ref()))
+                    .map(|el| el.bounds())
+            })
+            .expect("sign out and remove menu item");
+        vcx.simulate_mouse_down(
+            item_bounds.center(),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        vcx.simulate_mouse_up(
+            item_bounds.center(),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        settle(vcx);
+    };
+    let click_button_with_label = |vcx: &mut VisualTestContext, label: &str| {
+        let bounds = vcx
+            .update(|window, _| {
+                window
+                    .elements()
+                    .into_iter()
+                    .find(|el| el.role() == Some(Role::Button) && el.label() == Some(label))
+                    .map(|el| el.bounds())
+            })
+            .unwrap_or_else(|| panic!("expected button with label {label:?}"));
+        vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        settle(vcx);
+    };
+
+    send_tabs(AccountTabStatus::Ready, AccountTabStatus::Ready);
+    settle(&mut vcx);
+
+    // 1. Cancelling "Sign out and remove" marks nothing and leaves tab-1 intact.
+    open_remove_dialog(&mut vcx);
+    let cancel_label = t("action.cancel");
+    click_button_with_label(&mut vcx, cancel_label.as_ref());
+    send_tabs(AccountTabStatus::SignedOut, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    assert!(
+        closed_tabs(&recorded).is_empty(),
+        "cancelling sign-out-and-remove must not close any tab"
+    );
+
+    // Re-mount tab-1 with our controlled store for the next case.
+    send_tabs(AccountTabStatus::Ready, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    vcx.update(|window, cx| {
+        shell_entity.update(cx, |shell, cx| {
+            shell.mount_store(
+                AccountTabId::from_string("tab-1".into()),
+                store.clone(),
+                window,
+                cx,
+            );
+        });
+    });
+    settle(&mut vcx);
+
+    // 2. Failed "Sign out and remove" followed by plain confirm_sign_out (rail / app / sessions)
+    //    must NOT remove tab-1 once it signs out.
+    open_remove_dialog(&mut vcx);
+    let prev = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+    });
+    let remove_action = t("settings.signOutAndRemoveAction");
+    click_button_with_label(&mut vcx, remove_action.as_ref());
+    let failed_logout_req = RequestId {
+        connection_id: prev.connection_id,
+        sequence: prev.sequence + 1,
+    };
+    snapshots
+        .unbounded_send(BridgeMsg::Failed {
+            request_id: failed_logout_req,
+            failure: CoreFailure::SessionRequired,
+        })
+        .unwrap();
+    settle(&mut vcx);
+    assert!(
+        closed_tabs(&recorded).is_empty(),
+        "failed sign-out-and-remove must not close tab"
+    );
+
+    // Now confirm a plain sign-out via confirm_sign_out (as rail/app/sessions do).
+    let shared = store.clone();
+    vcx.update(|window, cx| settings::confirm_sign_out(shared, window, cx));
+    settle(&mut vcx);
+    let prev_plain = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+    });
+    let plain_action = t("settings.signOutConfirmAction");
+    click_button_with_label(&mut vcx, plain_action.as_ref());
+    let plain_logout_req = RequestId {
+        connection_id: prev_plain.connection_id,
+        sequence: prev_plain.sequence + 1,
+    };
+    snapshots
+        .unbounded_send(BridgeMsg::Event(CoreEvent::Account(
+            AccountEvent::LoggedOut {
+                request_id: plain_logout_req,
+                account_key: AccountKey("@alice:example.invalid".into()),
+            },
+        )))
+        .unwrap();
+    send_tabs(AccountTabStatus::SignedOut, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    assert!(
+        closed_tabs(&recorded).is_empty(),
+        "plain sign-out after a failed sign-out-and-remove must leave tab-1 in the strip"
+    );
+
+    // 3. An unrelated LoggedOut (e.g. account deactivation / change homeserver) while
+    //    a sign-out-and-remove is in flight must also clear the mark without closing tab-1.
+    send_tabs(AccountTabStatus::Ready, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    vcx.update(|window, cx| {
+        shell_entity.update(cx, |shell, cx| {
+            shell.mount_store(
+                AccountTabId::from_string("tab-1".into()),
+                store.clone(),
+                window,
+                cx,
+            );
+        });
+    });
+    settle(&mut vcx);
+    open_remove_dialog(&mut vcx);
+    let prev_unrel = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+    });
+    click_button_with_label(&mut vcx, remove_action.as_ref());
+    let other_req = RequestId {
+        connection_id: prev_unrel.connection_id,
+        sequence: prev_unrel.sequence + 99,
+    };
+    snapshots
+        .unbounded_send(BridgeMsg::Event(CoreEvent::Account(
+            AccountEvent::LoggedOut {
+                request_id: other_req,
+                account_key: AccountKey("@alice:example.invalid".into()),
+            },
+        )))
+        .unwrap();
+    send_tabs(AccountTabStatus::SignedOut, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    assert!(
+        closed_tabs(&recorded).is_empty(),
+        "unrelated LoggedOut must not trigger tab removal"
+    );
+
+    // 4. Confirming "Sign out and remove" -> matching LoggedOut + SignedOut removes ONLY tab-1
+    //    and leaves tab-2 untouched (tested with LoggedOut before SignedOut).
+    send_tabs(AccountTabStatus::Ready, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    vcx.update(|window, cx| {
+        shell_entity.update(cx, |shell, cx| {
+            shell.mount_store(
+                AccountTabId::from_string("tab-1".into()),
+                store.clone(),
+                window,
+                cx,
+            );
+        });
+    });
+    settle(&mut vcx);
+    open_remove_dialog(&mut vcx);
+    let prev_ok = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+    });
+    click_button_with_label(&mut vcx, remove_action.as_ref());
+    let ok_req = RequestId {
+        connection_id: prev_ok.connection_id,
+        sequence: prev_ok.sequence + 1,
+    };
+    snapshots
+        .unbounded_send(BridgeMsg::Event(CoreEvent::Account(
+            AccountEvent::LoggedOut {
+                request_id: ok_req,
+                account_key: AccountKey("@alice:example.invalid".into()),
+            },
+        )))
+        .unwrap();
+    settle(&mut vcx);
+    assert!(
+        closed_tabs(&recorded).is_empty(),
+        "tab must wait for SignedOut tab status before closing"
+    );
+    send_tabs(AccountTabStatus::SignedOut, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    assert_eq!(
+        closed_tabs(&recorded),
+        vec!["tab-1".to_owned()],
+        "confirmed sign-out-and-remove must close only tab-1 and leave tab-2 untouched"
+    );
+
+    // 5. Same when SignedOut arrives before LoggedOut (and even if tab-2 is also SignedOut).
+    recorded.lock().unwrap().clear();
+    send_tabs(AccountTabStatus::Ready, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    vcx.update(|window, cx| {
+        shell_entity.update(cx, |shell, cx| {
+            shell.mount_store(
+                AccountTabId::from_string("tab-1".into()),
+                store.clone(),
+                window,
+                cx,
+            );
+        });
+    });
+    settle(&mut vcx);
+    open_remove_dialog(&mut vcx);
+    let prev_rev = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+    });
+    click_button_with_label(&mut vcx, remove_action.as_ref());
+    let rev_req = RequestId {
+        connection_id: prev_rev.connection_id,
+        sequence: prev_rev.sequence + 1,
+    };
+    send_tabs(AccountTabStatus::SignedOut, AccountTabStatus::SignedOut);
+    settle(&mut vcx);
+    assert!(
+        closed_tabs(&recorded).is_empty(),
+        "SignedOut alone must wait for matching LoggedOut before closing"
+    );
+    snapshots
+        .unbounded_send(BridgeMsg::Event(CoreEvent::Account(
+            AccountEvent::LoggedOut {
+                request_id: rev_req,
+                account_key: AccountKey("@alice:example.invalid".into()),
+            },
+        )))
+        .unwrap();
+    settle(&mut vcx);
+    assert_eq!(
+        closed_tabs(&recorded),
+        vec!["tab-1".to_owned()],
+        "matching LoggedOut after SignedOut must close only tab-1 and leave tab-2 untouched"
+    );
+}
+
+#[gpui::test]
+fn reset_identity_confirmation_shows_sign_out_target_in_all_locales(cx: &mut TestAppContext) {
+    let guard = LocaleGuard::lock();
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = scratch_dir("reset-identity-target");
+    let (bridge, _) = Bridge::start(dir).unwrap();
+    let (tx, rx) = mpsc::unbounded();
+    let store = cx.new(|cx| Store::new(bridge, rx, cx));
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|_| Blank);
+        Root::new(view, window, cx)
+    });
+
+    for locale in LOCALES {
+        guard.set(locale);
+        tx.unbounded_send(BridgeMsg::State(Arc::new(signed_in_state())))
+            .unwrap();
+        let shared = store.clone();
+        vcx.update(|window, cx| {
+            SettingsDialog::open_page(shared, Page::Encryption, window, cx);
+        });
+        settle(vcx);
+        vcx.update(|window, cx| window.click("reset-identity", cx));
+        settle(vcx);
+
+        let expected_target = tf(
+            "settings.signOutTarget",
+            &[
+                ("userId", "@alice:example.invalid"),
+                ("homeserver", "https://hs.example.invalid"),
+            ],
+        );
+        let expected_body = t("trust.resetIdentityConfirmBody");
+        let alerts: Vec<_> = vcx.update(|window, _| {
+            window
+                .elements()
+                .into_iter()
+                .filter(|node| node.role() == Some(Role::AlertDialog))
+                .collect()
+        });
+        assert_eq!(alerts.len(), 1, "{locale}: expected reset-identity alert");
+        let desc = alerts[0].description().unwrap_or_default();
+        assert!(
+            desc.contains(expected_target.as_ref()),
+            "{locale}: missing signOutTarget in Reset Identity dialog {desc:?}"
+        );
+        assert!(
+            desc.contains(expected_body.as_ref()),
+            "{locale}: missing resetIdentityConfirmBody in {desc:?}"
+        );
+
+        vcx.update(|window, cx| window.press("escape", cx));
+        settle(vcx);
+        vcx.update(|window, cx| window.press("escape", cx));
+        settle(vcx);
     }
 }
 
@@ -971,6 +1461,16 @@ fn composer_drop_overlay_attachment_fallback_and_mentions_in_all_locales(cx: &mu
             exists(vcx, "mention-loading") && contains_text(&shown, loading_text.as_ref()),
             "{locale}: expected mentionLoading while partial in {shown:?}"
         );
+        let (users_y, room_y) = vcx.update(|window, _| {
+            (
+                window.find("mention-section-users").bounds().origin.y,
+                window.find("mention-section-room").bounds().origin.y,
+            )
+        });
+        assert!(
+            users_y < room_y,
+            "{locale}: Users section ({users_y:?}) must appear above Room Notification ({room_y:?})"
+        );
 
         // Complete with only users: Users shown, Room Notification and Loading hidden.
         let mut complete_users = base.clone();
@@ -1107,6 +1607,9 @@ fn emoji_picker_resize_clipped_and_save_failed_in_all_locales(cx: &mut TestAppCo
         });
         vcx.update(|window, cx| window.press("left", cx));
         settle(vcx);
+        vcx.executor()
+            .advance_clock(Duration::from_millis(KEYBOARD_RESIZE_COMMIT_MS));
+        settle(vcx);
         let req = RequestId {
             connection_id: prev.connection_id,
             sequence: prev.sequence + 1,
@@ -1125,6 +1628,193 @@ fn emoji_picker_resize_clipped_and_save_failed_in_all_locales(cx: &mut TestAppCo
             "{locale}: expected emojiSizeSaveFailed {expected_failed:?} in {shown:?}"
         );
     }
+}
+
+struct BottomComposerHost(Entity<Composer>);
+
+impl Render for BottomComposerHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+fn emoji_picker_pointer_resize_and_keyboard_debounce(cx: &mut TestAppContext) {
+    let _guard = LocaleGuard::lock();
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = scratch_dir("emoji-resize-drag");
+    let (bridge, _) = Bridge::start(dir).unwrap();
+    let (tx, rx) = mpsc::unbounded();
+    let store = cx.new(|cx| Store::new(bridge, rx, cx));
+    let key = TimelineKey::room(
+        AccountKey("@alice:example.invalid".into()),
+        "!room:example.invalid",
+    );
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(900.), px(780.)),
+        ))),
+        ..Default::default()
+    };
+    let window = cx.update(|cx| {
+        let store = store.clone();
+        let key = key.clone();
+        cx.open_window(options, move |window, cx| {
+            let composer = cx
+                .new(|cx| Composer::new(store.clone(), key.clone(), "Message".into(), window, cx));
+            let host = cx.new(|_| BottomComposerHost(composer));
+            cx.new(|cx| Root::new(host, window, cx))
+        })
+    });
+    let window = cx.foreground_executor().block_test(window).unwrap();
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+
+    let mut state = signed_in_state();
+    state.timeline.room_id = Some("!room:example.invalid".into());
+    state.image_packs.load = ImagePacksLoadState::Loaded;
+    state.settings.values.window.emoji_picker_size = Some([320, 340]);
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+        .unwrap();
+    settle(&mut vcx);
+
+    // Open the composer's BottomLeft-anchored emoji popover.
+    vcx.update(|window, cx| window.click("emoji", cx));
+    settle(&mut vcx);
+
+    let before_bounds = vcx
+        .debug_bounds("emoji-picker")
+        .expect("composer emoji picker bounds");
+    let handle = vcx.update(|window, _| window.find("emoji-picker-resize").bounds());
+    // BottomLeft popover places the resize handle on the top-right corner.
+    assert!(
+        handle.center().y < before_bounds.center().y
+            && handle.center().x > before_bounds.center().x,
+        "composer resize handle should be at top-right: handle={handle:?} picker={before_bounds:?}"
+    );
+
+    // Fast single-step drag right 120px and up 60px outside popover bounds must grow both axes.
+    let start = handle.center();
+    let target = point(start.x + px(120.), start.y - px(60.));
+    let seq_before = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+            .sequence
+    });
+    vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    settle(&mut vcx);
+    vcx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+    settle(&mut vcx);
+    vcx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    settle(&mut vcx);
+
+    let after_bounds = vcx
+        .debug_bounds("emoji-picker")
+        .expect("resized composer emoji picker bounds");
+    assert!(
+        (f32::from(after_bounds.size.width) - (f32::from(before_bounds.size.width) + 120.)).abs()
+            <= 2.,
+        "fast drag right 120px should grow width by 120px: before={before_bounds:?} after={after_bounds:?}"
+    );
+    assert!(
+        (f32::from(after_bounds.size.height) - (f32::from(before_bounds.size.height) + 60.)).abs()
+            <= 2.,
+        "drag up 60px on upward-growing popover should grow height by 60px: before={before_bounds:?} after={after_bounds:?}"
+    );
+    let seq_after = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+            .sequence
+    });
+    assert_eq!(
+        seq_after,
+        seq_before + 2,
+        "pointer drag release should dispatch exactly one UpdateSettings save"
+    );
+
+    // Rapid keyboard arrow presses are grouped into a single save after the debounce window.
+    let seq_before_keys = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+            .sequence
+    });
+    vcx.update(|window, cx| {
+        window.press("left", cx);
+        window.press("left", cx);
+        window.press("down", cx);
+    });
+    settle(&mut vcx);
+    let seq_mid_keys = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+            .sequence
+    });
+    assert_eq!(
+        seq_mid_keys,
+        seq_before_keys + 1,
+        "keyboard arrow keys must debounce instead of saving immediately"
+    );
+    vcx.executor()
+        .advance_clock(Duration::from_millis(KEYBOARD_RESIZE_COMMIT_MS));
+    settle(&mut vcx);
+    let seq_after_keys = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+            .sequence
+    });
+    assert_eq!(
+        seq_after_keys,
+        seq_mid_keys + 2,
+        "debounced keyboard burst must emit exactly one UpdateSettings save"
+    );
+
+    // Arrow key at the size limit is a no-op and dispatches no save.
+    state.settings.values.window.emoji_picker_size = Some([640, 600]);
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state)))
+        .unwrap();
+    settle(&mut vcx);
+    let seq_before_noop = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+            .sequence
+    });
+    vcx.update(|window, cx| {
+        window.press("right", cx);
+        window.press("up", cx);
+    });
+    vcx.executor()
+        .advance_clock(Duration::from_millis(KEYBOARD_RESIZE_COMMIT_MS));
+    settle(&mut vcx);
+    let seq_after_noop = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+            .sequence
+    });
+    assert_eq!(
+        seq_after_noop,
+        seq_before_noop + 1,
+        "arrow keys at the max size limit must not dispatch any save"
+    );
 }
 
 #[gpui::test]
@@ -1174,6 +1864,22 @@ fn diagnostics_saving_status_in_all_locales(cx: &mut TestAppContext) {
         assert!(
             contains_text(&shown, saving_text.as_ref()),
             "{locale}: expected diagnostics.saving {saving_text:?} in {shown:?}"
+        );
+
+        // Clicking Copy while Save is in flight keeps saving status and keeps Save disabled.
+        vcx.update(|window, cx| window.click("diagnostics-copy", cx));
+        settle(vcx);
+        let shown = painted(vcx);
+        assert!(
+            contains_text(&shown, saving_text.as_ref())
+                && !contains_text(&shown, t("diagnostics.copied").as_ref()),
+            "{locale}: Copy during save must keep diagnostics.saving visible ({shown:?})"
+        );
+        let save_disabled = vcx.update(|window, _| window.find("diagnostics-save").disabled());
+        assert_eq!(
+            save_disabled,
+            Some(true),
+            "{locale}: Save button must remain disabled after Copy while saving"
         );
 
         // Dismiss the path prompt -> saving status clears.
@@ -1232,6 +1938,27 @@ fn navigation_opening_notice_in_all_locales(cx: &mut TestAppContext) {
         assert!(
             exists(vcx, "navigation-opening") && contains_text(&shown, opening_text.as_ref()),
             "{locale}: expected navigation.opening {opening_text:?} in {shown:?}"
+        );
+
+        // Clicking Cancel dispatches CloseFocusedContext on the bridge.
+        let prev = vcx.update(|_, cx| {
+            store
+                .read(cx)
+                .bridge()
+                .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+        });
+        vcx.update(|window, cx| window.click("navigation-opening-cancel", cx));
+        settle(vcx);
+        let after = vcx.update(|_, cx| {
+            store
+                .read(cx)
+                .bridge()
+                .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+        });
+        assert_eq!(
+            after.sequence,
+            prev.sequence + 2,
+            "{locale}: clicking navigation Cancel must dispatch CloseFocusedContext"
         );
 
         state.navigation.event_navigation = EventNavigationState::Anchored {

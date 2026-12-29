@@ -39,7 +39,7 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::command::KeptRecoveryKeyOperation,
+    protocol::{RequestId, command::KeptRecoveryKeyOperation},
     state::{FontPreference, KeptRecoveryKeyState, SessionState, ThemePreference},
 };
 
@@ -270,7 +270,7 @@ pub fn confirm_sign_out_with_options(
     store: Entity<Store>,
     target_tab: Option<String>,
     remove_tab: bool,
-    on_confirm: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_confirm: Option<std::rc::Rc<dyn Fn(RequestId, &mut Window, &mut App)>>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -306,10 +306,10 @@ pub fn confirm_sign_out_with_options(
                         .bridge()
                         .kept_recovery_key(KeptRecoveryKeyOperation::Forget);
                 }
+                let request_id = Sidebar::sign_out(&store, cx);
                 if let Some(on_confirm) = &on_confirm {
-                    on_confirm(window, cx);
+                    on_confirm(request_id, window, cx);
                 }
-                Sidebar::sign_out(&store, cx);
                 window.close_all_dialogs(cx);
                 true
             })

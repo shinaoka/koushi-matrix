@@ -24,7 +24,7 @@ use super::{
     actions::{self, icon},
 };
 use crate::{
-    emoji_picker::{PickedEmoji, emoji_picker},
+    emoji_picker::{PickedEmoji, emoji_picker_anchored},
     i18n::{t, tf},
 };
 
@@ -143,9 +143,10 @@ pub fn render(
                                 .tooltip(tf("timeline.reactionOption", &[("emoji", &emoji)]))
                                 .on_click(move |_, window, cx| react(emoji.clone(), window, cx))
                         }));
-                let picker = emoji_picker(
+                let picker = emoji_picker_anchored(
                     SharedString::from(format!("{id}:picker")),
                     env.store.clone(),
+                    Anchor::TopRight,
                     move |picked, window, cx| {
                         let key = match picked {
                             PickedEmoji::Unicode(text) => text,

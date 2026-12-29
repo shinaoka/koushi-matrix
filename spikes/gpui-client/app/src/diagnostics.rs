@@ -28,6 +28,7 @@ const LINE_CHARS: usize = 96;
 pub struct Diagnostics {
     report: Option<Rc<Report>>,
     status: Option<&'static str>,
+    saving: bool,
     scroll: UniformListScrollHandle,
 }
 
@@ -91,6 +92,7 @@ impl Diagnostics {
         Self {
             report: None,
             status: Some("diagnostics.collecting"),
+            saving: false,
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -98,17 +100,20 @@ impl Diagnostics {
     fn copy(&mut self, cx: &mut Context<Self>) {
         let Some(report) = &self.report else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(report.text.clone()));
-        self.status = Some("diagnostics.copied");
+        if !self.saving {
+            self.status = Some("diagnostics.copied");
+        }
         cx.notify();
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.status == Some("diagnostics.saving") {
+        if self.saving {
             return;
         }
         let Some(report) = self.report.clone() else {
             return;
         };
+        self.saving = true;
         self.status = Some("diagnostics.saving");
         cx.notify();
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -125,6 +130,7 @@ impl Diagnostics {
                 _ => None,
             };
             this.update(cx, |this, cx| {
+                this.saving = false;
                 this.status = status;
                 cx.notify();
             })
@@ -139,7 +145,7 @@ impl Render for Diagnostics {
         let theme = cx.theme();
         let height = (window.viewport_size().height - px(330.)).clamp(px(120.), px(520.));
         let ready = self.report.is_some();
-        let saving = self.status == Some("diagnostics.saving");
+        let saving = self.saving;
         let status = match (ready, self.status) {
             (true, Some("diagnostics.collecting")) => None,
             (_, status) => status,
