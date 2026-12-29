@@ -747,37 +747,42 @@ test("Synapse cleanup waits for the container to be gone before removing its lab
     containerRemoveDelay: 1
   });
   process.env.PATH = `${directory}:${previousPath}`;
-  const child = startHomeserver(
-    "synapse",
-    join(directory, "config"),
-    join(directory, "log"),
-    synapseOptions(directory)
-  );
-  await waitUntil(() => Object.keys(fake.readState().containers).length === 1);
-  await stopProcess(child);
+  let child;
+  try {
+    child = startHomeserver(
+      "synapse",
+      join(directory, "config"),
+      join(directory, "log"),
+      synapseOptions(directory)
+    );
+    await waitUntil(() => Object.keys(fake.readState().containers).length === 1);
+    await stopProcess(child);
 
-  const state = fake.readState();
-  assert.deepEqual(state.containers, {});
-  assert.deepEqual(state.images, {});
-  const log = fake.readLog();
-  const build = log.find((args) => args[0] === "build");
-  assert.ok(build, "expected a docker build");
-  assert.equal(build[build.indexOf("--label") + 1], SYNAPSE_QA_IMAGE_LABEL);
-  const tag = build[build.indexOf("-t") + 1];
-  assert.ok(tag.startsWith(`${SYNAPSE_QA_IMAGE_REPOSITORY}:`));
-  const rmContainerIndex = log.findIndex((args) => args[0] === "rm");
-  const imageRmIndex = log.findIndex((args) => args[0] === "image" && args[1] === "rm");
-  assert.ok(rmContainerIndex >= 0, "expected container removal");
-  assert.ok(imageRmIndex > rmContainerIndex, "image must be removed after the container");
-  const inspectionsAfterRm = log
-    .slice(rmContainerIndex + 1, imageRmIndex)
-    .filter((args) => args[0] === "container" && args[1] === "inspect");
-  assert.ok(
-    inspectionsAfterRm.length >= 2,
-    "cleanup must wait until the container is gone before removing the image"
-  );
-  assert.deepEqual(log[imageRmIndex], ["image", "rm", tag]);
-  assert.ok(!log.some((args) => args.includes("prune")));
+    const state = fake.readState();
+    assert.deepEqual(state.containers, {});
+    assert.deepEqual(state.images, {});
+    const log = fake.readLog();
+    const build = log.find((args) => args[0] === "build");
+    assert.ok(build, "expected a docker build");
+    assert.equal(build[build.indexOf("--label") + 1], SYNAPSE_QA_IMAGE_LABEL);
+    const tag = build[build.indexOf("-t") + 1];
+    assert.ok(tag.startsWith(`${SYNAPSE_QA_IMAGE_REPOSITORY}:`));
+    const rmContainerIndex = log.findIndex((args) => args[0] === "rm");
+    const imageRmIndex = log.findIndex((args) => args[0] === "image" && args[1] === "rm");
+    assert.ok(rmContainerIndex >= 0, "expected container removal");
+    assert.ok(imageRmIndex > rmContainerIndex, "image must be removed after the container");
+    const inspectionsAfterRm = log
+      .slice(rmContainerIndex + 1, imageRmIndex)
+      .filter((args) => args[0] === "container" && args[1] === "inspect");
+    assert.ok(
+      inspectionsAfterRm.length >= 2,
+      "cleanup must wait until the container is gone before removing the image"
+    );
+    assert.deepEqual(log[imageRmIndex], ["image", "rm", tag]);
+    assert.ok(!log.some((args) => args.includes("prune")));
+  } finally {
+    if (child) await cleanupDockerHomeserver(child).catch(() => {});
+  }
 });
 
 test("Synapse failed run still removes its container and image tag", async (t) => {
@@ -789,24 +794,29 @@ test("Synapse failed run still removes its container and image tag", async (t) =
   });
   const fake = writeFakeDocker(directory, { runBehavior: "exit1" });
   process.env.PATH = `${directory}:${previousPath}`;
-  const child = startHomeserver(
-    "synapse",
-    join(directory, "config"),
-    join(directory, "log"),
-    synapseOptions(directory)
-  );
-  const [status] = await once(child, "exit");
-  assert.equal(status, 1);
-  await stopProcess(child);
+  let child;
+  try {
+    child = startHomeserver(
+      "synapse",
+      join(directory, "config"),
+      join(directory, "log"),
+      synapseOptions(directory)
+    );
+    const [status] = await once(child, "exit");
+    assert.equal(status, 1);
+    await stopProcess(child);
 
-  const state = fake.readState();
-  assert.deepEqual(state.containers, {});
-  assert.deepEqual(state.images, {});
-  const log = fake.readLog();
-  const imageRm = log.find((args) => args[0] === "image" && args[1] === "rm");
-  assert.ok(imageRm, "expected image removal");
-  assert.ok(!imageRm.includes("-f"), "image removal must not force only the tag away");
-  assert.ok(!log.some((args) => args.includes("prune")));
+    const state = fake.readState();
+    assert.deepEqual(state.containers, {});
+    assert.deepEqual(state.images, {});
+    const log = fake.readLog();
+    const imageRm = log.find((args) => args[0] === "image" && args[1] === "rm");
+    assert.ok(imageRm, "expected image removal");
+    assert.ok(!imageRm.includes("-f"), "image removal must not force only the tag away");
+    assert.ok(!log.some((args) => args.includes("prune")));
+  } finally {
+    if (child) await cleanupDockerHomeserver(child).catch(() => {});
+  }
 });
 
 test("Synapse cleanup reports a failed image removal by kind without Docker output", async (t) => {
@@ -822,19 +832,24 @@ test("Synapse cleanup reports a failed image removal by kind without Docker outp
       "Error response from daemon: conflict: unable to delete abc (must be forced) - image is being used by running container private-container-name"
   });
   process.env.PATH = `${directory}:${previousPath}`;
-  const child = startHomeserver(
-    "synapse",
-    join(directory, "config"),
-    join(directory, "log"),
-    synapseOptions(directory)
-  );
-  await once(child, "exit");
-  await assert.rejects(stopProcess(child), (error) => {
-    assert.match(error.message, /kind=image_in_use/);
-    assert.doesNotMatch(error.message, /private-container-name|conflict|unable to delete/);
-    return true;
-  });
-  assert.deepEqual(fake.readState().containers, {});
+  let child;
+  try {
+    child = startHomeserver(
+      "synapse",
+      join(directory, "config"),
+      join(directory, "log"),
+      synapseOptions(directory)
+    );
+    await once(child, "exit");
+    await assert.rejects(stopProcess(child), (error) => {
+      assert.match(error.message, /kind=image_in_use/);
+      assert.doesNotMatch(error.message, /private-container-name|conflict|unable to delete/);
+      return true;
+    });
+    assert.deepEqual(fake.readState().containers, {});
+  } finally {
+    if (child) await cleanupDockerHomeserver(child).catch(() => {});
+  }
 });
 
 test("Synapse cleanup never removes the image while its container is still present", async (t) => {
@@ -849,23 +864,28 @@ test("Synapse cleanup never removes the image while its container is still prese
     containerNeverRemoved: true
   });
   process.env.PATH = `${directory}:${previousPath}`;
-  const child = startHomeserver(
-    "synapse",
-    join(directory, "config"),
-    join(directory, "log"),
-    synapseOptions(directory)
-  );
-  await once(child, "exit");
-  await assert.rejects(
-    cleanupDockerHomeserver(child, { timeoutMs: 80, pollMs: 10 }),
-    /kind=container_not_removed/
-  );
-  const log = fake.readLog();
-  assert.ok(!log.some((args) => args[0] === "image" && args[1] === "rm"));
-  assert.ok(!log.some((args) => args.includes("prune")));
-  const images = Object.values(fake.readState().images);
-  assert.equal(images.length, 1);
-  assert.ok(images[0].tags.length > 0, "the image must stay tagged, not unnamed");
+  let child;
+  try {
+    child = startHomeserver(
+      "synapse",
+      join(directory, "config"),
+      join(directory, "log"),
+      synapseOptions(directory)
+    );
+    await once(child, "exit");
+    await assert.rejects(
+      cleanupDockerHomeserver(child, { timeoutMs: 80, pollMs: 10 }),
+      /kind=container_not_removed/
+    );
+    const log = fake.readLog();
+    assert.ok(!log.some((args) => args[0] === "image" && args[1] === "rm"));
+    assert.ok(!log.some((args) => args.includes("prune")));
+    const images = Object.values(fake.readState().images);
+    assert.equal(images.length, 1);
+    assert.ok(images[0].tags.length > 0, "the image must stay tagged, not unnamed");
+  } finally {
+    if (child) await cleanupDockerHomeserver(child).catch(() => {});
+  }
 });
 
 test("stale cleanup removes only labelled images older than a day and unused", () => {
