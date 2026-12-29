@@ -34,13 +34,13 @@ fn menu_plan(item: &TimelineItem, env: &Env, cx: &App) -> actions::MenuPlan {
 /// Where the row's action bar sits relative to its parent.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
-    /// Default/comfortable rows, and compact rows without inline status:
-    /// floats at the top right of the row, half above it.
+    /// Default/comfortable rows: floats at the top right of the row, half above it.
     RowTopRight,
-    /// Compact rows with inline status (pin, reactions, or readers):
-    /// floats right below the header line inside the post-header stack so it
-    /// never overlaps inline status controls or steals clicks from them.
-    BelowHeader,
+    /// Compact rows: floats at the bottom right of the row, half below it,
+    /// deferred above subsequent rows so it stays clear of inline header status,
+    /// reply quotes, and code-block copy buttons, and never jumps when
+    /// reactions or readers arrive.
+    CompactBottomRight,
     /// Notice lines have no floating bar: their controls sit inline after text.
     InlineNotice,
 }
@@ -64,9 +64,10 @@ pub fn render(
             .xsmall()
     };
     let notice = placement == Placement::InlineNotice;
-    // The shipped bar: top right of the row, half above it, or right below
-    // the header line on compact rows that show inline status.
-    // A notice line has no bar: its few controls sit after the sentence.
+    // The shipped bar: top right of the row (default/comfortable), or bottom
+    // right on compact rows so it stays clear of inline header status, reply
+    // quotes, and code-block copy buttons. A notice line has no bar: its few
+    // controls sit after the sentence.
     let mut bar = match placement {
         Placement::InlineNotice => h_flex().gap(px(2.)).ml(px(8.)).self_center(),
         Placement::RowTopRight => h_flex()
@@ -80,19 +81,21 @@ pub fn render(
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .shadow_sm(),
-        Placement::BelowHeader => h_flex()
+            .shadow_sm()
+            .occlude(),
+        Placement::CompactBottomRight => h_flex()
             .debug_selector(|| "row-toolbar".to_owned())
             .absolute()
-            .top(px(3.))
-            .right(px(-12.))
+            .bottom(px(-13.))
+            .right(px(8.))
             .gap(px(2.))
             .p(px(2.))
             .rounded(px(6.))
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .shadow_sm(),
+            .shadow_sm()
+            .occlude(),
     };
     let full = actions::plan(item, &env.room_id(), env.store.read(cx).state());
 
@@ -170,6 +173,7 @@ pub fn render(
         let (view, item) = (env.view.clone(), item.clone());
         bar = bar.child(
             button("reply")
+                .debug_selector(|| "toolbar-reply".to_owned())
                 .icon(icon("reply"))
                 .tooltip(t("timeline.replyToMessage"))
                 .on_click(move |_, _, cx| {
@@ -185,6 +189,7 @@ pub fn render(
         );
         bar = bar.child(
             button("thread")
+                .debug_selector(|| "toolbar-thread".to_owned())
                 .icon(icon("message-circle"))
                 .tooltip(t("timeline.replyInThread"))
                 .on_click(move |_, _, cx| {
@@ -252,8 +257,28 @@ pub fn render(
                 .on_click(move |_, window, cx| confirm_delete(&env, &event_id, window, cx)),
         );
     }
-    gpui_kit::base::ElementExt::keep_text_selection(bar, SharedString::from(format!("{id}:keep")))
-        .into_any_element()
+    let keep_id = SharedString::from(format!("{id}:keep"));
+    if notice {
+        return gpui_kit::base::ElementExt::keep_text_selection(bar, keep_id).into_any_element();
+    }
+    let hover_ui = ui.clone();
+    let floating = gpui_kit::base::ElementExt::keep_text_selection(
+        bar.id(SharedString::from(format!("{id}:toolbar")))
+            .on_hover(move |hovered, _, cx| {
+                hover_ui.update(cx, |ui, cx| {
+                    if ui.toolbar_hovered != *hovered {
+                        ui.toolbar_hovered = *hovered;
+                        cx.notify();
+                    }
+                });
+            }),
+        keep_id,
+    );
+    if placement == Placement::CompactBottomRight {
+        deferred(floating).into_any_element()
+    } else {
+        floating.into_any_element()
+    }
 }
 
 fn build_menu(

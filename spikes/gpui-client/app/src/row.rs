@@ -223,6 +223,7 @@ mod reaction_tests {
 #[derive(Default)]
 pub(crate) struct RowUi {
     pub hovered: bool,
+    pub toolbar_hovered: bool,
     pub menu_open: bool,
     pub more_open: bool,
     spoilers: std::collections::HashSet<usize>,
@@ -230,6 +231,10 @@ pub(crate) struct RowUi {
 }
 
 impl RowUi {
+    pub fn hovered(&self) -> bool {
+        self.hovered || self.toolbar_hovered
+    }
+
     pub fn popup_open(&self) -> bool {
         self.menu_open || self.more_open
     }
@@ -455,7 +460,7 @@ fn notice_row(
     });
     let (hovered, popup_open) = {
         let ui = ui.read(cx);
-        (ui.hovered, ui.popup_open())
+        (ui.hovered(), ui.popup_open())
     };
     let controls = ((hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. }))
         .then(|| {
@@ -949,7 +954,7 @@ fn message_row(
     });
     let (hovered, popup_open) = {
         let ui = ui.read(cx);
-        (ui.hovered, ui.popup_open())
+        (ui.hovered(), ui.popup_open())
     };
     let theme = cx.theme().clone();
     let tokens = crate::theme::tokens(cx);
@@ -994,12 +999,14 @@ fn message_row(
         metrics::StatusPlacement::InlineHeader => (status::inline(item, id, env, cx), None),
         metrics::StatusPlacement::ReservedStrip => (None, Some(status::row(item, id, env, cx))),
     };
-    let has_inline_status = inline_status.is_some();
     let show_toolbar = (hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. });
-    let toolbar_below_header = show_toolbar && has_inline_status;
+    let toolbar_placement = if m.compact {
+        toolbar::Placement::CompactBottomRight
+    } else {
+        toolbar::Placement::RowTopRight
+    };
 
-    let mut body_stack = v_flex()
-        .relative()
+    let body_stack = v_flex()
         .min_w_0()
         .children(quote::view(
             item,
@@ -1032,17 +1039,6 @@ fn message_row(
             status::thread_summary(item, id, env, cx)
         })
         .children(bottom_status);
-    if toolbar_below_header {
-        body_stack = body_stack.child(toolbar::render(
-            item,
-            id,
-            props.in_thread,
-            toolbar::Placement::BelowHeader,
-            &ui,
-            env,
-            cx,
-        ));
-    }
 
     let mut column = v_flex().flex_1().min_w_0();
     if thread_reply {
@@ -1098,12 +1094,12 @@ fn message_row(
                 .child(gutter)
                 .child(column),
         )
-        .when(show_toolbar && !toolbar_below_header, |this| {
+        .when(show_toolbar, |this| {
             this.child(toolbar::render(
                 item,
                 id,
                 props.in_thread,
-                toolbar::Placement::RowTopRight,
+                toolbar_placement,
                 &ui,
                 env,
                 cx,

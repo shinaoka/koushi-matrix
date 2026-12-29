@@ -5,7 +5,7 @@ extern crate gpui_kit as gpui;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    AppContext as _, Bounds, Context, Entity, IntoElement, ListOffset, MouseButton,
+    AppContext as _, Bounds, ClipboardItem, Context, Entity, IntoElement, ListOffset, MouseButton,
     ParentElement as _, Pixels, Point, Render, Styled as _, TestAppContext, VisualTestContext,
     Window,
     base::{TextSelection, test_support::texts},
@@ -820,6 +820,25 @@ fn open_live_timeline_with_width<'a>(
     TimelineKey,
     &'a mut VisualTestContext,
 ) {
+    let (store, timeline, tx, key, _events, vcx) =
+        open_live_timeline_with_width_and_events(cx, tag, width, initial, items);
+    (store, timeline, tx, key, vcx)
+}
+
+fn open_live_timeline_with_width_and_events<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    width: Pixels,
+    initial: AppState,
+    items: Vec<TimelineItem>,
+) -> (
+    Entity<Store>,
+    Entity<TimelineView>,
+    futures::channel::mpsc::UnboundedSender<BridgeMsg>,
+    TimelineKey,
+    Rc<RefCell<Vec<RowEvent>>>,
+    &'a mut VisualTestContext,
+) {
     cx.update(gpui_kit::init);
     cx.executor().allow_parking();
     let dir = std::env::temp_dir().join(format!("koushi-gpui-rows-{tag}-{}", std::process::id()));
@@ -835,14 +854,21 @@ fn open_live_timeline_with_width<'a>(
         AccountKey("@me:example.invalid".into()),
         "!room:example.invalid",
     );
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut subscription = None;
     let mut timeline_entity = None;
     let (_root, vcx) = cx.add_window_view(|window, cx| {
         let timeline =
             cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
+        let seen = events.clone();
+        subscription = Some(cx.subscribe(&timeline, move |_, _, event: &RowEvent, _| {
+            seen.borrow_mut().push(event.clone());
+        }));
         timeline_entity = Some(timeline.clone());
         let frame = cx.new(|_| Frame { timeline, width });
         Root::new(frame, window, cx)
     });
+    std::mem::forget(subscription);
     let timeline = timeline_entity.unwrap();
     vcx.update(|window, cx| {
         store.update(cx, |_, cx| {
@@ -868,7 +894,7 @@ fn open_live_timeline_with_width<'a>(
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
     });
-    (store, timeline, tx, key, vcx)
+    (store, timeline, tx, key, events, vcx)
 }
 
 fn item_rects(
@@ -1484,6 +1510,541 @@ fn compact_narrow_pane_keeps_sender_name_overflows_reactions_and_clears_hover_to
         vcx3.read(|cx| store3.read(cx).has_watched_action("react")),
         "clicking the last visible pill on a hovered 12-reaction row must toggle it"
     );
+
+    // 4. Pinned messages in a 390px pane: pin collapses to icon-only first so
+    //    reactions / `+N` and readers stay inside the pane and clickable.
+    let e1 = event_id(1);
+    let assert_pinned_inline_fits =
+        |vcx: &mut VisualTestContext, count: usize, max_right: Pixels, label: &str| {
+            let pin_b = bounds(vcx, "row-pin");
+            let mut items = vec![pin_b];
+            let mut shown = 0usize;
+            for &(_, sel) in &EMOJIS[..count] {
+                if let Some(b) = vcx.debug_bounds(sel) {
+                    items.push(b);
+                    shown += 1;
+                }
+            }
+            let overflow = vcx.debug_bounds("reaction-overflow");
+            if shown < count {
+                items.push(
+                    overflow.unwrap_or_else(|| {
+                        panic!("{label}: expected +N when {shown} of {count} fit")
+                    }),
+                );
+            } else {
+                assert!(overflow.is_none(), "{label}: unexpected +N when all fit");
+            }
+            let receipts_b = bounds(vcx, "row-receipts");
+            items.push(receipts_b);
+            let first_top = items[0].top();
+            for (ix, b) in items.iter().enumerate() {
+                assert!(
+                    b.right() <= max_right + px(0.5),
+                    "{label}: inline item {ix} ({b:?}) exceeded right edge ({max_right:?})"
+                );
+                assert!(
+                    (b.top() - first_top).abs() <= px(1.),
+                    "{label}: inline items must stay on one line: {items:?}"
+                );
+                if ix > 0 {
+                    assert!(
+                        items[ix - 1].right() <= b.left() + px(0.5),
+                        "{label}: inline items must not overlap: {items:?}"
+                    );
+                }
+            }
+            (pin_b, overflow, receipts_b)
+        };
+
+    // 4a. Pinned header row sent today with 1 reaction + reader at 390px.
+    {
+        let keys = emoji_keys(1);
+        let (_s, _t, _tx, _k, vcx_p1) = open_live_timeline_with_width(
+            cx,
+            "compact-narrow-pinned-1",
+            pane_width,
+            density_state_with_pins(true, &[(&e1, 0)], &[&e1]),
+            vec![header_msg(&keys)],
+        );
+        assert_eq!(
+            bounds(vcx_p1, "row-sender").size.width,
+            baseline_name_w,
+            "sender name must keep full width on a pinned 390px header row"
+        );
+        let (pin_b, _ov, receipts_b) =
+            assert_pinned_inline_fits(vcx_p1, 1, content_right, "pinned-header-1");
+        assert!(
+            pin_b.size.width < px(40.),
+            "pin badge ({pin_b:?}) should collapse to icon-only on a tight 390px header"
+        );
+        vcx_p1.simulate_click(receipts_b.center(), Default::default());
+        vcx_p1.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx_p1.debug_bounds("reader-people-pinned").is_some(),
+            "clicking readers on a pinned 390px header row must open the readers dialog"
+        );
+    }
+
+    // 4b. Pinned header row sent today with 3 reactions + reader at 390px.
+    {
+        let keys = emoji_keys(3);
+        let (store_p3, _t, _tx, _k, vcx_p3) = open_live_timeline_with_width(
+            cx,
+            "compact-narrow-pinned-3",
+            pane_width,
+            density_state_with_pins(true, &[(&e1, 0)], &[&e1]),
+            vec![header_msg(&keys)],
+        );
+        assert_eq!(
+            bounds(vcx_p3, "row-sender").size.width,
+            baseline_name_w,
+            "sender name must keep full width on a pinned 390px header row with 3 reactions"
+        );
+        let (pin_b, ov_b, receipts_b) =
+            assert_pinned_inline_fits(vcx_p3, 3, content_right, "pinned-header-3");
+        assert!(pin_b.size.width < px(40.));
+        let ov_b = ov_b.expect("3 reactions on a pinned 390px header should overflow into +N");
+        vcx_p3.simulate_click(ov_b.center(), Default::default());
+        vcx_p3.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx_p3.debug_bounds("reaction-overflow-popover").is_some(),
+            "clicking +N on a pinned 390px header row must open the overflow popover"
+        );
+        let hidden_pill = bounds(vcx_p3, "reaction-other-❤️");
+        vcx_p3.simulate_click(hidden_pill.center(), Default::default());
+        vcx_p3.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            vcx_p3.read(|cx| store_p3.read(cx).has_watched_action("react")),
+            "clicking a hidden reaction inside +N on a pinned 390px row must toggle it"
+        );
+        // Click readers on a fresh pinned 3-reaction row so the popover cannot cover it.
+        let (_s, _t, _tx, _k, vcx_p3r) = open_live_timeline_with_width(
+            cx,
+            "compact-narrow-pinned-3-readers",
+            pane_width,
+            density_state_with_pins(true, &[(&e1, 0)], &[&e1]),
+            vec![header_msg(&keys)],
+        );
+        let (_, _, r_b) =
+            assert_pinned_inline_fits(vcx_p3r, 3, content_right, "pinned-header-3-readers");
+        assert_eq!(r_b, receipts_b);
+        vcx_p3r.simulate_click(r_b.center(), Default::default());
+        vcx_p3r.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx_p3r.debug_bounds("reader-people-pinned").is_some(),
+            "clicking readers on a pinned 3-reaction 390px row must open the readers dialog"
+        );
+    }
+
+    // 4c. Older-date header row (+ Edited pill), pinned, 3 reactions + reader at 390px,
+    //     plus unpinned older-date header row keeps sender name full width.
+    {
+        let keys = emoji_keys(1);
+        let older_unpinned = message(
+            1,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": "Historical message",
+                "timestamp_ms": 1_700_000_000_000u64,
+                "reactions": reaction_list(&keys),
+            }),
+        );
+        let (_s, _t, _tx, _k, vcx_old) = open_live_timeline_with_width(
+            cx,
+            "compact-narrow-older-unpinned",
+            pane_width,
+            density_state(true, &[(&e1, 0)]),
+            vec![older_unpinned],
+        );
+        assert_eq!(
+            bounds(vcx_old, "row-sender").size.width,
+            baseline_name_w,
+            "compact clock timestamp must keep sender name full width on older messages"
+        );
+
+        let keys3 = emoji_keys(3);
+        let older_edited_pinned = message(
+            1,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": "Historical edited pinned message",
+                "timestamp_ms": 1_700_000_000_000u64,
+                "is_edited": true,
+                "reactions": reaction_list(&keys3),
+            }),
+        );
+        let (_s, _t, _tx, _k, vcx_old_p) = open_live_timeline_with_width(
+            cx,
+            "compact-narrow-older-edited-pinned",
+            pane_width,
+            density_state_with_pins(true, &[(&e1, 0)], &[&e1]),
+            vec![older_edited_pinned],
+        );
+        let (pin_b, _ov, receipts_b) =
+            assert_pinned_inline_fits(vcx_old_p, 3, content_right, "pinned-older-edited");
+        assert!(pin_b.size.width < px(40.));
+        vcx_old_p.simulate_click(receipts_b.center(), Default::default());
+        vcx_old_p.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx_old_p.debug_bounds("reader-people-pinned").is_some(),
+            "clicking readers on a tight edited+pinned 390px row must open the readers dialog"
+        );
+    }
+
+    // 4d. Grouped row with older date, pinned, 3 reactions + reader at 390px.
+    {
+        let keys3 = emoji_keys(3);
+        let grouped_pinned = vec![
+            message(
+                1,
+                serde_json::json!({
+                    "sender": "@alexandra:example.invalid",
+                    "sender_label": "Alexandra Smith",
+                    "body": "Lead message",
+                    "timestamp_ms": 1_700_000_000_000u64,
+                }),
+            ),
+            message(
+                2,
+                serde_json::json!({
+                    "sender": "@alexandra:example.invalid",
+                    "sender_label": "Alexandra Smith",
+                    "body": "Grouped pinned older message",
+                    "timestamp_ms": 1_700_000_060_000u64,
+                    "reactions": reaction_list(&keys3),
+                }),
+            ),
+        ];
+        let (_s, _t, _tx, _k, vcx_gp) = open_live_timeline_with_width(
+            cx,
+            "compact-narrow-grouped-pinned",
+            pane_width,
+            density_state_with_pins(true, &[(&e2, 0)], &[&e2]),
+            grouped_pinned,
+        );
+        let (_pin_b, _ov, receipts_b) =
+            assert_pinned_inline_fits(vcx_gp, 3, content_right, "pinned-grouped-older");
+        vcx_gp.simulate_click(receipts_b.center(), Default::default());
+        vcx_gp.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx_gp.debug_bounds("reader-people-pinned").is_some(),
+            "clicking readers on a pinned grouped 390px row must open the readers dialog"
+        );
+    }
+
+    // 4e. At 800px, a pinned row with 1 reaction and a reader keeps the full pin text.
+    {
+        let keys = emoji_keys(1);
+        let (_s, _t, _tx, _k, vcx_pw) = open_live_timeline_with_width(
+            cx,
+            "compact-wide-pinned",
+            px(800.),
+            density_state_with_pins(true, &[(&e1, 0)], &[&e1]),
+            vec![header_msg(&keys)],
+        );
+        let (pin_b, _ov, _receipts_b) =
+            assert_pinned_inline_fits(vcx_pw, 1, px(780.), "pinned-wide-800");
+        assert!(
+            pin_b.size.width > px(60.),
+            "800px pinned row should show the full pin badge label, got {pin_b:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn compact_hover_toolbar_clears_quote_and_code_copy_and_does_not_click_through(
+    cx: &mut TestAppContext,
+) {
+    let one_reaction = reaction_list(&["👍"]);
+
+    // 1. Reply-with-quote + one reaction at 390px and 560px:
+    //    hover toolbar sits clear of the quote and reaction pill, pressing Reply
+    //    or Thread emits ONLY the toolbar event (never Reveal), and the quote
+    //    itself stays clickable while hovered.
+    for pane_width in [px(390.), px(560.)] {
+        let tag = format!("compact-toolbar-quote-{}", f32::from(pane_width) as u32);
+        let reply = message(
+            2,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": "Sounds good!",
+                "actions": {
+                    "can_copy": true,
+                    "can_forward": false,
+                    "can_reply": true,
+                    "can_pin": false,
+                    "can_permalink": false,
+                    "can_view_source": false,
+                },
+                "in_reply_to_event_id": event_id(1),
+                "reply_quote": {
+                    "event_id": event_id(1),
+                    "sender": "@member:example.invalid",
+                    "sender_label": "Member",
+                    "body_preview": "Original message text that spans the quote box",
+                    "state": "ready",
+                    "can_open": true,
+                },
+                "reactions": one_reaction,
+            }),
+        );
+        let follower = message(
+            3,
+            serde_json::json!({
+                "sender": "@member:example.invalid",
+                "sender_label": "Member",
+                "body": "Row immediately below to verify deferred z-order and occlusion",
+            }),
+        );
+        let (_s, _t, _tx, _k, events, vcx) = open_live_timeline_with_width_and_events(
+            cx,
+            &tag,
+            pane_width,
+            density_state(true, &[]),
+            vec![reply, follower],
+        );
+        let quote_b = bounds(vcx, "reply-quote");
+        let pill_b = bounds(vcx, "reaction-other-👍");
+
+        vcx.simulate_mouse_move(quote_b.center(), None, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let toolbar_b = bounds(vcx, "row-toolbar");
+        assert!(
+            !rects_overlap(toolbar_b, quote_b),
+            "{tag}: hover toolbar ({toolbar_b:?}) must sit clear of reply-quote ({quote_b:?})"
+        );
+        assert!(
+            !rects_overlap(toolbar_b, pill_b),
+            "{tag}: hover toolbar ({toolbar_b:?}) must sit clear of inline reaction ({pill_b:?})"
+        );
+
+        // Press Reply: must emit only Reply, never Reveal.
+        let reply_btn = bounds(vcx, "toolbar-reply");
+        vcx.simulate_click(reply_btn.center(), Default::default());
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        {
+            let ev = events.borrow();
+            assert!(
+                matches!(ev.as_slice(), [RowEvent::Reply(_)]),
+                "{tag}: pressing Reply must emit only Reply, got {} events",
+                ev.len()
+            );
+        }
+        events.borrow_mut().clear();
+
+        // Press Thread: must emit only OpenThread, never Reveal.
+        let thread_btn = bounds(vcx, "toolbar-thread");
+        vcx.simulate_click(thread_btn.center(), Default::default());
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        {
+            let ev = events.borrow();
+            assert!(
+                matches!(ev.as_slice(), [RowEvent::OpenThread { .. }]),
+                "{tag}: pressing Thread must emit only OpenThread, got {} events",
+                ev.len()
+            );
+        }
+        events.borrow_mut().clear();
+
+        // The quote itself remains directly clickable while the row is hovered.
+        vcx.simulate_click(quote_b.center(), Default::default());
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        {
+            let ev = events.borrow();
+            assert!(
+                matches!(ev.as_slice(), [RowEvent::Reveal { event_id: e }] if *e == event_id(1)),
+                "{tag}: clicking reply-quote must still emit Reveal, got {} events",
+                ev.len()
+            );
+        }
+    }
+
+    // 2. Message starting with a code block (both 1-line and multi-line) + one
+    //    reaction at 390px: hover toolbar sits clear of code-copy, pressing
+    //    Thread emits only OpenThread and does NOT overwrite the clipboard, and
+    //    clicking code-copy while hovered still copies the code.
+    for (label, html, expected_code) in [
+        (
+            "single-line",
+            "<pre><code>fn demo() {}</code></pre>",
+            "fn demo() {}",
+        ),
+        (
+            "multi-line",
+            "<pre><code>fn first() {}\nfn second() {}\nfn third() {}</code></pre>",
+            "fn first() {}\nfn second() {}\nfn third() {}",
+        ),
+    ] {
+        let code_msg = message(
+            1,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": expected_code,
+                "actions": {
+                    "can_copy": true,
+                    "can_forward": false,
+                    "can_reply": true,
+                    "can_pin": false,
+                    "can_permalink": false,
+                    "can_view_source": false,
+                },
+                "formatted": {
+                    "html": html,
+                    "plain_text": expected_code,
+                    "code_blocks": [],
+                },
+                "reactions": one_reaction,
+            }),
+        );
+        let (_s, _t, _tx, _k, events, vcx) = open_live_timeline_with_width_and_events(
+            cx,
+            &format!("compact-toolbar-code-{label}"),
+            px(390.),
+            density_state(true, &[]),
+            vec![code_msg],
+        );
+        vcx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("sentinel-clipboard".into()));
+        });
+        let copy_b = bounds(vcx, "code-copy");
+        let pill_b = bounds(vcx, "reaction-other-👍");
+
+        // Hover over the code copy button itself (which hovers the row).
+        vcx.simulate_mouse_move(copy_b.center(), None, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let toolbar_b = bounds(vcx, "row-toolbar");
+        assert!(
+            !rects_overlap(toolbar_b, copy_b),
+            "{label}: hover toolbar ({toolbar_b:?}) must not overlap code-copy ({copy_b:?})"
+        );
+        assert!(
+            !rects_overlap(toolbar_b, pill_b),
+            "{label}: hover toolbar ({toolbar_b:?}) must not overlap inline reaction ({pill_b:?})"
+        );
+
+        let thread_btn = bounds(vcx, "toolbar-thread");
+        vcx.simulate_click(thread_btn.center(), Default::default());
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        {
+            let ev = events.borrow();
+            assert!(
+                matches!(ev.as_slice(), [RowEvent::OpenThread { .. }]),
+                "{label}: pressing Thread must emit only OpenThread, got {} events",
+                ev.len()
+            );
+        }
+        let clip_after_thread = vcx.read(|cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text().map(|t| t.to_string()))
+        });
+        assert_eq!(
+            clip_after_thread.as_deref(),
+            Some("sentinel-clipboard"),
+            "{label}: pressing Thread must not overwrite the clipboard via code-copy"
+        );
+
+        // Clicking code-copy while hovered still copies the code block.
+        vcx.simulate_click(copy_b.center(), Default::default());
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let clip_after_copy = vcx.read(|cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text().map(|t| t.to_string()))
+        });
+        assert_eq!(
+            clip_after_copy.as_deref().map(str::trim),
+            Some(expected_code),
+            "{label}: clicking code-copy while row is hovered must copy the code"
+        );
+    }
+
+    // 3. Compact hover toolbar stays put (0px vertical jump) when the first
+    //    reaction and reader arrive while hovered.
+    {
+        let plain = message(
+            1,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": "Watch toolbar stability on hover",
+            }),
+        );
+        let reacted = message(
+            1,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": "Watch toolbar stability on hover",
+                "reactions": one_reaction,
+            }),
+        );
+        let (store, timeline, tx, key, _events, vcx) = open_live_timeline_with_width_and_events(
+            cx,
+            "compact-toolbar-no-jump",
+            px(390.),
+            density_state(true, &[]),
+            vec![plain],
+        );
+        let body_b = bounds(vcx, "row-body");
+        vcx.simulate_mouse_move(body_b.center(), None, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let before = bounds(vcx, "row-toolbar");
+
+        let e1 = event_id(1);
+        tx.unbounded_send(BridgeMsg::State(Arc::new(density_state(true, &[(&e1, 0)]))))
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            store.update(cx, |_, cx| {
+                cx.emit(StoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+                    key: key.clone(),
+                    generation: TimelineGeneration(1),
+                    batch_id: TimelineBatchId(1),
+                    diffs: vec![TimelineDiff::Set {
+                        index: 0,
+                        item: reacted,
+                    }],
+                }))
+            });
+            timeline.read(cx).list().remeasure_items(0..1);
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let after = bounds(vcx, "row-toolbar");
+        assert!(
+            (after.top() - before.top()).abs() <= px(0.5)
+                && (after.right() - before.right()).abs() <= px(0.5),
+            "compact toolbar must not jump when reactions/readers arrive while hovered: before={before:?} after={after:?}"
+        );
+    }
 }
 
 const BARE_URL: &str = "https://example.invalid/docs/123";

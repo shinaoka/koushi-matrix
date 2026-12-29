@@ -161,7 +161,11 @@ pub(crate) fn render(
             .flex_none()
             .text_size(px(12.))
             .text_color(theme.muted_foreground)
-            .child(crate::format::message_time(ms, false))
+            .child(if compact {
+                crate::format::clock(ms)
+            } else {
+                crate::format::message_time(ms, false)
+            })
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
     });
     let state = match &item.send_state {

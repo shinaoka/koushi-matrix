@@ -196,7 +196,7 @@ fn receipts(
     compact: bool,
     env: &Env,
     cx: &mut App,
-) -> Option<(AnyElement, f32)> {
+) -> Option<AnyElement> {
     use koushi_gpui_bridge::protocol::TimelineKind;
     let TimelineItemId::Event { event_id } = &item.id else {
         return None;
@@ -301,18 +301,7 @@ fn receipts(
         });
     let (view, store, event_id) = (env.view.clone(), env.store.clone(), event_id.clone());
     let overflow = summary.overflow_count;
-    let faces_w = if shown.is_empty() {
-        0.
-    } else {
-        18. + 13. * (shown.len() - 1) as f32
-    };
-    let overflow_w = if overflow > 0 {
-        if shown.is_empty() { 22. } else { 17. }
-    } else {
-        0.
-    };
-    let min_width = faces_w + overflow_w;
-    Some((
+    Some(
         div()
             .flex_none()
             .when(!compact, |this| this.ml_auto())
@@ -337,8 +326,7 @@ fn receipts(
                     }),
             )
             .into_any_element(),
-        min_width,
-    ))
+    )
 }
 
 fn pinned(item: &TimelineItem, env: &Env, cx: &App) -> bool {
@@ -378,13 +366,33 @@ fn pin_badge(item: &TimelineItem, compact: bool, env: &Env, cx: &App) -> Option<
     })
 }
 
+/// Compact icon-only pin badge with tooltip, used when the full "Pinned message"
+/// text would crowd out reactions or read receipts on a narrow header line.
+fn pin_icon_badge(id: &str, cx: &App) -> AnyElement {
+    let label = t("timeline.pinnedMessage");
+    h_flex()
+        .id(SharedString::from(format!("{id}:pin")))
+        .debug_selector(|| "row-pin".to_owned())
+        .test_support()
+        .aria_label(label.clone())
+        .flex_none()
+        .h(px(COMPACT_STRIP))
+        .px(px(2.))
+        .items_center()
+        .justify_center()
+        .text_color(cx.theme().muted_foreground)
+        .child(actions::icon("pin").size(px(12.)))
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .into_any_element()
+}
+
 /// The reserved strip under the text (default and comfortable densities): pin
 /// badge, reactions, then the readers at the end. Kept even when empty so rows
 /// never shift when reactions or readers appear.
 pub(crate) fn row(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> AnyElement {
     let pin = pin_badge(item, false, env, cx);
     let reactions = reactions(item, id, env, cx);
-    let receipts = receipts(item, id, false, env, cx).map(|(el, _)| el);
+    let receipts = receipts(item, id, false, env, cx);
     h_flex()
         .debug_selector(|| "row-strip".to_owned())
         .mt(px(2.))
@@ -395,6 +403,51 @@ pub(crate) fn row(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Any
         .children(reactions)
         .children(receipts)
         .into_any_element()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinDisplay {
+    None,
+    Full,
+    Icon,
+}
+
+/// Decides how to display any pin badge and how many leading reaction pills fit
+/// on one compact header line alongside read receipts and (when not all fit) a
+/// `+N` overflow control. When space is short, the pin badge gives way first
+/// (collapsing from full text to icon-only with a tooltip) before reactions
+/// collapse into `+N`.
+fn fit_compact_status(
+    avail: f32,
+    pin: Option<(f32, f32)>,
+    receipts_w: Option<f32>,
+    chip_widths: &[f32],
+    measure_more: impl FnMut(usize) -> f32,
+) -> (PinDisplay, usize, bool) {
+    let n = chip_widths.len();
+    let all_chips_w: f32 = if n == 0 {
+        0.
+    } else {
+        chip_widths.iter().sum::<f32>() + COMPACT_CHIP_GAP * (n - 1) as f32
+    };
+    if let Some((full_w, icon_w)) = pin {
+        let mut full_total = full_w;
+        if n > 0 {
+            full_total += COMPACT_GROUP_GAP + all_chips_w;
+        }
+        if let Some(rw) = receipts_w {
+            full_total += COMPACT_GROUP_GAP + rw;
+        }
+        if full_total <= avail {
+            return (PinDisplay::Full, n, false);
+        }
+        let (shown, show_overflow) =
+            fit_compact_reactions(avail, Some(icon_w), receipts_w, chip_widths, measure_more);
+        return (PinDisplay::Icon, shown, show_overflow);
+    }
+    let (shown, show_overflow) =
+        fit_compact_reactions(avail, None, receipts_w, chip_widths, measure_more);
+    (PinDisplay::None, shown, show_overflow)
 }
 
 /// Decides how many leading reaction pills fit on one compact header line
@@ -540,9 +593,18 @@ struct CompactInlineStatus {
     id: String,
     item: TimelineItem,
     env: Env,
-    pin: Option<AnyElement>,
+    pin_full: Option<AnyElement>,
+    pin_icon: Option<AnyElement>,
     chips: Vec<AnyElement>,
     receipts: Option<AnyElement>,
+}
+
+struct CompactInlineLayout {
+    pin_full_size: Option<Size<Pixels>>,
+    pin_icon_size: Option<Size<Pixels>>,
+    receipts_size: Option<Size<Pixels>>,
+    chip_sizes: Vec<Size<Pixels>>,
+    all_hidden_more_w: Option<f32>,
 }
 
 struct CompactInlinePrepaint {
@@ -551,7 +613,7 @@ struct CompactInlinePrepaint {
 }
 
 impl Element for CompactInlineStatus {
-    type RequestLayoutState = ();
+    type RequestLayoutState = CompactInlineLayout;
     type PrepaintState = CompactInlinePrepaint;
 
     fn id(&self) -> Option<ElementId> {
@@ -569,28 +631,16 @@ impl Element for CompactInlineStatus {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let style = Style {
-            size: Size::full(),
-            ..Default::default()
-        };
-        (window.request_layout(style, None, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
         let measure_space = size(
             AvailableSpace::MaxContent,
-            AvailableSpace::Definite(bounds.size.height),
+            AvailableSpace::Definite(px(COMPACT_STRIP)),
         );
-        let pin_size = self
-            .pin
+        let pin_full_size = self
+            .pin_full
+            .as_mut()
+            .map(|el| el.layout_as_root(measure_space, window, cx));
+        let pin_icon_size = self
+            .pin_icon
             .as_mut()
             .map(|el| el.layout_as_root(measure_space, window, cx));
         let receipts_size = self
@@ -602,16 +652,86 @@ impl Element for CompactInlineStatus {
             .iter_mut()
             .map(|el| el.layout_as_root(measure_space, window, cx))
             .collect();
+        let all_hidden_more_w = (!self.chips.is_empty()).then(|| {
+            let hidden = self.chips.len();
+            let mut probe = MoreReactionsTrigger {
+                id: SharedString::from(format!("{}:more-probe-min:{hidden}", self.id)).into(),
+                hidden,
+                open: false,
+                interactive: false,
+            }
+            .into_any_element();
+            f32::from(probe.layout_as_root(measure_space, window, cx).width)
+        });
+        let reactions_min_w = all_hidden_more_w.map(|more_w| {
+            let all_chips_w: f32 = chip_sizes.iter().map(|s| f32::from(s.width)).sum::<f32>()
+                + COMPACT_CHIP_GAP * (chip_sizes.len() - 1) as f32;
+            all_chips_w.min(more_w)
+        });
+        let min_w = compact_inline_min_width(
+            pin_icon_size.map(|s| f32::from(s.width)),
+            reactions_min_w,
+            receipts_size.map(|s| f32::from(s.width)),
+        );
+        let mut style = Style {
+            flex_grow: 1.,
+            flex_shrink: 1.,
+            flex_basis: px(0.).into(),
+            size: size(Length::Auto, px(COMPACT_STRIP).into()),
+            min_size: size(px(min_w).into(), Length::Auto),
+            align_self: Some(AlignSelf::Center),
+            ..Default::default()
+        };
+        // Never makes the header line higher: status comes and goes.
+        style.margin.top = px(-4.).into();
+        style.margin.bottom = px(-4.).into();
+        (
+            window.request_layout(style, None, cx),
+            CompactInlineLayout {
+                pin_full_size,
+                pin_icon_size,
+                receipts_size,
+                chip_sizes,
+                all_hidden_more_w,
+            },
+        )
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let measure_space = size(
+            AvailableSpace::MaxContent,
+            AvailableSpace::Definite(bounds.size.height),
+        );
+        let pin_sizes = layout.pin_full_size.zip(layout.pin_icon_size);
+        let pin_widths =
+            pin_sizes.map(|(full, icon)| (f32::from(full.width), f32::from(icon.width)));
+        let receipts_size = layout.receipts_size;
+        let chip_sizes = std::mem::take(&mut layout.chip_sizes);
         let chip_widths: Vec<f32> = chip_sizes.iter().map(|s| f32::from(s.width)).collect();
 
         let id = &self.id;
+        let total_chips = chip_widths.len();
+        let all_hidden_more_w = layout.all_hidden_more_w;
         let mut more_cache: Option<(usize, f32)> = None;
-        let (shown, show_overflow) = fit_compact_reactions(
+        let (pin_display, shown, show_overflow) = fit_compact_status(
             f32::from(bounds.size.width),
-            pin_size.map(|s| f32::from(s.width)),
+            pin_widths,
             receipts_size.map(|s| f32::from(s.width)),
             &chip_widths,
             |hidden| {
+                if hidden == total_chips
+                    && let Some(width) = all_hidden_more_w
+                {
+                    return width;
+                }
                 if let Some((cached, width)) = more_cache
                     && cached == hidden
                 {
@@ -632,7 +752,7 @@ impl Element for CompactInlineStatus {
 
         let center_y = |h: Pixels| bounds.origin.y + ((bounds.size.height - h) / 2.).max(px(0.));
         let mut drawn = Vec::with_capacity(
-            usize::from(self.pin.is_some())
+            usize::from(pin_display != PinDisplay::None)
                 + shown
                 + usize::from(show_overflow)
                 + usize::from(self.receipts.is_some()),
@@ -640,7 +760,12 @@ impl Element for CompactInlineStatus {
         let mut x = bounds.origin.x;
         let mut has_prev = false;
 
-        if let (Some(mut pin), Some(pin_size)) = (self.pin.take(), pin_size) {
+        let chosen_pin = match pin_display {
+            PinDisplay::None => None,
+            PinDisplay::Full => self.pin_full.take().zip(layout.pin_full_size),
+            PinDisplay::Icon => self.pin_icon.take().zip(layout.pin_icon_size),
+        };
+        if let Some((mut pin, pin_size)) = chosen_pin {
             pin.prepaint_at(point(x, center_y(pin_size.height)), window, cx);
             x += pin_size.width;
             drawn.push(pin);
@@ -716,39 +841,40 @@ impl Element for CompactInlineStatus {
     }
 }
 
-/// Minimum width the compact inline status keeps so a collapsed `+N` control
-/// and read receipts remain reachable even when a long sender name or full
-/// historical timestamp leaves almost no spare room on the header line.
-fn compact_inline_min_width(has_pin: bool, reaction_count: usize, receipts_w: f32) -> f32 {
-    let mut parts = [0.0f32; 3];
+/// Minimum width the compact inline status keeps using the measured widths of
+/// its collapsed parts (icon-only pin badge, `+N` or all chips, and read
+/// receipts) so `+N` and readers stay reachable inside narrow panes.
+fn compact_inline_min_width(
+    pin_icon_w: Option<f32>,
+    reactions_min_w: Option<f32>,
+    receipts_w: Option<f32>,
+) -> f32 {
+    let mut total = 0.0f32;
     let mut count = 0usize;
-    if has_pin {
-        parts[count] = 54.;
-        count += 1;
-    }
-    if reaction_count > 0 {
-        parts[count] = if reaction_count >= 10 { 36. } else { 30. };
-        count += 1;
-    }
-    if receipts_w > 0. {
-        parts[count] = receipts_w;
-        count += 1;
+    for width in [pin_icon_w, reactions_min_w, receipts_w]
+        .into_iter()
+        .flatten()
+    {
+        if width > 0. {
+            total += width;
+            count += 1;
+        }
     }
     if count == 0 {
         return 0.;
     }
-    let width = parts[..count].iter().sum::<f32>() + COMPACT_GROUP_GAP * (count - 1) as f32;
-    width.min(120.)
+    total + COMPACT_GROUP_GAP * (count - 1) as f32
 }
 
 /// Inline status on the header line (compact density): pin badge, reactions
 /// and readers sit after the timestamp without changing the header's height or
-/// adding a reserved row underneath. Takes `flex_1()` (`flex-basis: 0`) so
-/// extra reaction pills collapse into `+N` before the sender's name shrinks,
-/// while keeping a small floor so `+N` and readers stay reachable on very tight
-/// headers.
+/// adding a reserved row underneath. Takes `flex-basis: 0` (`flex-grow: 1`) so
+/// the pin badge collapses to icon-only and extra reaction pills collapse into
+/// `+N` before the sender's name shrinks, while keeping a measured floor so
+/// the collapsed pin icon, `+N`, and readers stay reachable on tight headers.
 pub(crate) fn inline(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<AnyElement> {
-    let pin = pin_badge(item, true, env, cx).map(IntoElement::into_any_element);
+    let pin_full = pin_badge(item, true, env, cx).map(IntoElement::into_any_element);
+    let pin_icon = pin_full.as_ref().map(|_| pin_icon_badge(id, cx));
     let chips: Vec<AnyElement> = if item.is_redacted {
         Vec::new()
     } else {
@@ -757,32 +883,21 @@ pub(crate) fn inline(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> 
             .map(|group| reaction_pill(group, item, id, true, env, cx))
             .collect()
     };
-    let (receipts, receipts_w) = match receipts(item, id, true, env, cx) {
-        Some((el, w)) => (Some(el), w),
-        None => (None, 0.),
-    };
-    if pin.is_none() && chips.is_empty() && receipts.is_none() {
+    let receipts = receipts(item, id, true, env, cx);
+    if pin_full.is_none() && chips.is_empty() && receipts.is_none() {
         return None;
     }
-    let min_w = compact_inline_min_width(pin.is_some(), chips.len(), receipts_w);
     Some(
-        div()
-            .debug_selector(|| "row-strip".to_owned())
-            .flex_1()
-            .min_w(px(min_w))
-            .h(px(COMPACT_STRIP))
-            // Never makes the header line higher: status comes and goes.
-            .my(px(-4.))
-            .self_center()
-            .child(CompactInlineStatus {
-                id: id.to_owned(),
-                item: item.clone(),
-                env: env.clone(),
-                pin,
-                chips,
-                receipts,
-            })
-            .into_any_element(),
+        CompactInlineStatus {
+            id: id.to_owned(),
+            item: item.clone(),
+            env: env.clone(),
+            pin_full,
+            pin_icon,
+            chips,
+            receipts,
+        }
+        .into_any_element(),
     )
 }
 
@@ -968,16 +1083,43 @@ mod tests {
             (1, true)
         );
 
-        // Pin badge + reader shrink the reaction budget further, collapsing cleanly to `+3`.
+        // Realistic English "Pinned message" badge (~107px) gives way to its ~16px
+        // icon-only form when space is short so reactions and readers still fit.
         assert_eq!(
-            fit_compact_reactions(111., Some(52.), Some(18.), &chips[..3], more),
-            (0, true)
+            fit_compact_status(114., Some((107., 16.)), Some(18.), &chips[..1], more),
+            (PinDisplay::Icon, 1, false)
+        );
+        assert_eq!(
+            fit_compact_status(114., Some((107., 16.)), Some(18.), &chips[..3], more),
+            (PinDisplay::Icon, 0, true)
+        );
+        assert_eq!(
+            fit_compact_status(116., Some((107., 16.)), Some(18.), &chips[..3], more),
+            (PinDisplay::Icon, 1, true)
+        );
+        assert_eq!(
+            fit_compact_status(74., Some((107., 16.)), Some(18.), &chips[..3], more),
+            (PinDisplay::Icon, 0, true)
+        );
+        // With ample width (e.g. 800px pane), the full pin text stays visible.
+        assert_eq!(
+            fit_compact_status(320., Some((107., 16.)), Some(18.), &chips[..3], more),
+            (PinDisplay::Full, 3, false)
+        );
+        // Measured floor sums the collapsed parts without an arbitrary 120px cap.
+        assert_eq!(
+            compact_inline_min_width(Some(16.), Some(28.), Some(18.)),
+            74.
+        );
+        assert_eq!(
+            compact_inline_min_width(Some(16.), Some(34.), Some(70.)),
+            132.
         );
 
         // Empty reactions need no overflow button.
         assert_eq!(
-            fit_compact_reactions(111., None, Some(18.), &[], more),
-            (0, false)
+            fit_compact_status(111., None, Some(18.), &[], more),
+            (PinDisplay::None, 0, false)
         );
     }
 }
