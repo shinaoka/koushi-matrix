@@ -5,12 +5,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     base::TestTextExt as _,
     component::{
-        ActiveTheme as _, Disableable as _, Icon,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+        alert::Alert,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
-        radio::RadioGroup,
+        radio::{Radio, RadioGroup},
         v_flex,
     },
     *,
@@ -21,12 +22,13 @@ use koushi_gpui_bridge::{
         RoomEvent,
     },
     state::{
-        HistoryKeyRecoveryFailure, HistoryKeyRecoveryStatus, LocalIndexingOverride,
-        LocalIndexingSource, RestrictedConditions, RoomAccessDraftScope, RoomAccessPolicy,
-        RoomHistoryVisibility, RoomJoinRule, RoomManagementOperationKind,
-        RoomManagementOperationState, RoomNotificationMode, RoomSettingChange,
-        RoomSettingsSnapshot, confirmed_access_policy, effective_room_indexing_policy,
-        indexing_override_for,
+        AppState, HistoryKeyRecoveryFailure, HistoryKeyRecoveryStatus, InviteHistoryReadiness,
+        LocalIndexingOverride, LocalIndexingSource, OperationFailureKind, RestrictedConditions,
+        RoomAccessDraftScope, RoomAccessOutcome, RoomAccessOutcomeLine, RoomAccessPolicy,
+        RoomAccessPreview, RoomAccessPreviewContext, RoomHistoryVisibility, RoomJoinRule,
+        RoomManagementOperationKind, RoomManagementOperationState, RoomNotificationMode,
+        RoomSettingChange, RoomSettingsSnapshot, SessionState, confirmed_access_policy,
+        effective_room_indexing_policy, indexing_override_for, preview_room_access_draft,
     },
 };
 
@@ -37,25 +39,54 @@ use crate::{
     i18n::{t, tf},
     picture::PictureEditor,
     settings::{HistoryExportTarget, open_history_export},
-    sidebar::{confirm_leave, dispatch},
+    sidebar::{confirm_leave, dispatch, header_tip},
     store::{Store, StoreEvent},
 };
 
 /// Rules a person may pick here; a rule outside the list is shown, not edited.
-const JOIN_RULES: [(RoomJoinRule, &str); 4] = [
-    (RoomJoinRule::Public, "room.joinRulePublic"),
-    (RoomJoinRule::Invite, "room.joinRuleInvite"),
-    (RoomJoinRule::Knock, "room.joinRuleKnock"),
-    (RoomJoinRule::Restricted, "room.accessChoiceSpaceMembers"),
+const JOIN_RULES: [(RoomJoinRule, &str, &str); 4] = [
+    (
+        RoomJoinRule::Public,
+        "room.joinRulePublic",
+        "room.accessChoicePublicSummary",
+    ),
+    (
+        RoomJoinRule::Invite,
+        "room.joinRuleInvite",
+        "room.accessChoiceInviteSummary",
+    ),
+    (
+        RoomJoinRule::Knock,
+        "room.joinRuleKnock",
+        "room.accessChoiceKnockSummary",
+    ),
+    (
+        RoomJoinRule::Restricted,
+        "room.accessChoiceSpaceMembers",
+        "room.accessChoiceSpaceMembersSummary",
+    ),
 ];
 
-const HISTORY: [(RoomHistoryVisibility, &str); 4] = [
-    (RoomHistoryVisibility::Shared, "room.historyShared"),
-    (RoomHistoryVisibility::Invited, "room.historyInvited"),
-    (RoomHistoryVisibility::Joined, "room.historyJoined"),
+const HISTORY: [(RoomHistoryVisibility, &str, &str); 4] = [
+    (
+        RoomHistoryVisibility::Shared,
+        "room.historyShared",
+        "room.historySharedDescription",
+    ),
+    (
+        RoomHistoryVisibility::Invited,
+        "room.historyInvited",
+        "room.historyInvitedDescription",
+    ),
+    (
+        RoomHistoryVisibility::Joined,
+        "room.historyJoined",
+        "room.historyJoinedDescription",
+    ),
     (
         RoomHistoryVisibility::WorldReadable,
         "room.historyWorldReadable",
+        "room.historyWorldReadableDescription",
     ),
 ];
 
@@ -80,8 +111,8 @@ pub fn join_rule_label(rule: RoomJoinRule) -> SharedString {
 pub fn history_label(history: RoomHistoryVisibility) -> SharedString {
     HISTORY
         .iter()
-        .find(|(value, _)| *value == history)
-        .map(|(_, id)| t(id))
+        .find(|(value, _, _)| *value == history)
+        .map(|(_, id, _)| t(id))
         .unwrap_or_default()
 }
 
@@ -93,8 +124,129 @@ pub fn room_type_label(is_dm: bool) -> SharedString {
     })
 }
 
-pub fn has_return_to_invite(state: &koushi_gpui_bridge::state::AppState, room_id: &str) -> bool {
+pub fn has_return_to_invite(state: &AppState, room_id: &str) -> bool {
     state.invite_workflow.query.room_id.as_deref() == Some(room_id)
+}
+
+pub fn history_status_description_id(history: RoomHistoryVisibility) -> &'static str {
+    match history {
+        RoomHistoryVisibility::WorldReadable => "room.statusHistoryWorldReadableDescription",
+        RoomHistoryVisibility::Shared => "room.statusHistorySharedDescription",
+        RoomHistoryVisibility::Invited | RoomHistoryVisibility::Joined => {
+            "room.statusHistoryLimitedDescription"
+        }
+    }
+}
+
+pub fn setting_failure_id(kind: OperationFailureKind) -> &'static str {
+    match kind {
+        OperationFailureKind::Forbidden => "room.settingForbidden",
+        OperationFailureKind::UnsupportedPolicyCondition => {
+            "room.settingUnsupportedPolicyCondition"
+        }
+        OperationFailureKind::PolicyNotVerified => "room.settingPolicyNotVerified",
+        _ => "room.operationFailed",
+    }
+}
+
+pub fn history_recovery_required(state: &AppState, room_id: &str) -> bool {
+    if state.invite_workflow.query.room_id.as_deref() == Some(room_id)
+        && let Some(policy) = state.invite_workflow.history_policy
+    {
+        return policy.readiness == InviteHistoryReadiness::RecoveryRequired;
+    }
+    let encrypted = state
+        .rooms
+        .iter()
+        .find(|room| room.room_id == room_id)
+        .is_some_and(|room| room.is_encrypted);
+    encrypted
+        && matches!(
+            state.session,
+            SessionState::AwaitingVerification { .. }
+                | SessionState::Verifying { .. }
+                | SessionState::AwaitingBootstrapConfirmation { .. }
+                | SessionState::Locked(..)
+        )
+}
+
+fn outcome_line(line: &RoomAccessOutcomeLine) -> SharedString {
+    match line.substitutions.first() {
+        Some(space) => tf(&line.message_id, &[("space", space)]),
+        None => t(&line.message_id),
+    }
+}
+
+/// Every resolved line of Core's `RoomAccessOutcome`, in the shipped client's
+/// order (keeping server history eligibility and key availability separate).
+pub fn outcome_lines(outcome: &RoomAccessOutcome) -> Vec<SharedString> {
+    let mut lines = Vec::with_capacity(7);
+    lines.push(outcome_line(&outcome.join));
+    if let Some(request) = &outcome.join_request {
+        lines.push(outcome_line(request));
+    }
+    lines.push(outcome_line(&outcome.history));
+    if let Some(caveat) = &outcome.history_key_caveat {
+        lines.push(outcome_line(caveat));
+    }
+    lines.push(outcome_line(&outcome.encryption));
+    lines.push(outcome_line(&outcome.directory));
+    lines.push(outcome_line(&outcome.non_retroactive));
+    lines
+}
+
+fn choice_radio(label_id: &str, summary_id: &str, cx: &App) -> Radio {
+    let label = t(label_id);
+    let summary = t(summary_id);
+    Radio::new(label.clone()).label(label).child(
+        div()
+            .w_full()
+            .min_w_0()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(summary.clone())
+            .test_text(summary),
+    )
+}
+
+fn access_outcome_box(id: &'static str, preview: &RoomAccessPreview, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let heading = t("room.accessDetailsLabel");
+    let state_note = t(if preview.confirmed {
+        "room.accessDetailsConfirmed"
+    } else {
+        "room.accessDetailsUnsaved"
+    });
+    v_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(heading.clone())
+                .test_text(heading),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(state_note.clone())
+                .test_text(state_note),
+        )
+        .children(outcome_lines(&preview.outcome).into_iter().map(|line| {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(line.clone())
+                .test_text(line)
+        }))
 }
 
 /// A text field that follows the homeserver value until the person edits it.
@@ -195,6 +347,7 @@ pub struct RoomInfoPanel {
     invitee: Entity<InputState>,
     picture: Entity<PictureEditor>,
     invite_error: Option<SharedString>,
+    copied_share_link: Option<String>,
     rotation: Rotation,
     returning_to_invite: bool,
     /// Who may join and read as Core last had it: a draft made against
@@ -323,6 +476,7 @@ impl RoomInfoPanel {
             invitee,
             picture,
             invite_error: None,
+            copied_share_link: None,
             rotation: Rotation::Idle,
             returning_to_invite: false,
             confirmed,
@@ -444,18 +598,16 @@ impl RoomInfoPanel {
             ) => Some("room.accessUnavailableNotInspected"),
             _ => None,
         };
-        let listed = JOIN_RULES.iter().position(|(rule, _)| *rule == selected);
+        let listed = JOIN_RULES.iter().position(|(rule, _, _)| *rule == selected);
         let muted = cx.theme().muted_foreground;
+        let preview = preview_room_access_draft(state, &scope, RoomAccessPreviewContext::Access);
         let mut section = section(t("room.joinRule"), cx);
         let Some(index) = listed else {
             return section
                 .child(fact(t("room.joinRule"), join_rule_label(selected), cx))
-                .child(note(t("room.accessUnavailableNotSettable"), cx));
+                .child(note(t("room.accessUnavailableNotSettable"), cx))
+                .child(access_outcome_box("access-outcome", &preview, cx));
         };
-        if !can_edit && rejection.is_none() && selected != RoomJoinRule::Restricted {
-            // The facts above say it already.
-            return div();
-        }
         if !can_edit || rejection.is_some() {
             section = section.child(fact(t("room.joinRule"), join_rule_label(selected), cx));
             if let Some(reason) = rejection {
@@ -475,11 +627,11 @@ impl RoomInfoPanel {
                         .map(|target| div().truncate().text_sm().child(target.to_owned())),
                 );
             }
-            return section;
+            return section.child(access_outcome_box("access-outcome", &preview, cx));
         }
         section = section.child(
             RadioGroup::new("join-rule")
-                .children(JOIN_RULES.map(|(_, id)| t(id)))
+                .children(JOIN_RULES.map(|(_, label, summary)| choice_radio(label, summary, cx)))
                 .selected_index(Some(index))
                 .disabled(busy)
                 .on_change(cx.listener({
@@ -534,6 +686,7 @@ impl RoomInfoPanel {
                     .label(target.to_owned())
             }));
         }
+        section = section.child(access_outcome_box("access-outcome", &preview, cx));
         if let Some(save) = access_save(&policy, &confirmed, busy) {
             let reset = scope.clone();
             section = section.child(
@@ -736,25 +889,33 @@ impl Render for RoomInfoPanel {
             .get(&self.room_id)
             .map(|s| s.mode)
             .unwrap_or_default();
-        let (busy, failed) = match &state.room_management.operation {
+        let (busy, failed_kind) = match &state.room_management.operation {
             RoomManagementOperationState::Pending {
                 room_id, operation, ..
             } if *room_id == self.room_id
                 && *operation == RoomManagementOperationKind::Settings =>
             {
-                (true, false)
+                (true, None)
             }
             RoomManagementOperationState::Failed {
-                room_id, operation, ..
+                room_id,
+                operation,
+                kind,
+                ..
             } if *room_id == self.room_id
                 && *operation == RoomManagementOperationKind::Settings =>
             {
-                (false, true)
+                (false, Some(*kind))
             }
-            _ => (false, false),
+            _ => (false, None),
         };
         let muted = cx.theme().muted_foreground;
         let alias = settings.and_then(|s| s.canonical_alias.clone());
+        let share_link = settings
+            .and_then(|s| s.share_link.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let (can_name, can_topic, can_join, can_invite) = (
             can(|p| p.can_edit_settings),
             can(|p| p.can_change_topic),
@@ -814,17 +975,65 @@ impl Render for RoomInfoPanel {
                     .when_some(alias, |this, alias| {
                         this.child(fact(t("dialog.roomAddress"), alias, cx))
                     })
+                    .when_some(share_link, |this, link| {
+                        let copied = self.copied_share_link.as_deref() == Some(link.as_str());
+                        let copy_value = link.clone();
+                        this.child(fact(t("room.shareUrl"), link, cx)).child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Button::new("copy-share-link")
+                                        .small()
+                                        .icon(Icon::empty().path("icons/copy.svg"))
+                                        .label(t("room.copyShareLink"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_value.clone(),
+                                            ));
+                                            this.copied_share_link = Some(copy_value.clone());
+                                            cx.notify();
+                                        })),
+                                )
+                                .when(copied, |this| {
+                                    let text = t("room.shareLinkCopied");
+                                    this.child(
+                                        div()
+                                            .id("share-link-copied")
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(text.clone())
+                                            .test_text(text),
+                                    )
+                                }),
+                        )
+                    })
                     .when_some(settings, |this, settings| {
+                        let history_desc =
+                            t(history_status_description_id(settings.history_visibility));
                         this.child(fact(
                             t("room.joinRule"),
                             join_rule_label(settings.join_rule),
                             cx,
                         ))
-                        .child(fact(
-                            t("room.historyVisibility"),
-                            history_label(settings.history_visibility),
-                            cx,
-                        ))
+                        .child(
+                            v_flex()
+                                .id("room-history-status")
+                                .gap_1()
+                                .tooltip(header_tip(history_desc.clone()))
+                                .child(fact(
+                                    t("room.historyVisibility"),
+                                    history_label(settings.history_visibility),
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(history_desc.clone())
+                                        .test_text(history_desc),
+                                ),
+                        )
                     }),
             );
 
@@ -891,13 +1100,27 @@ impl Render for RoomInfoPanel {
                 })
                 .child(self.picture.clone())
                 .when_some(settings, |this, settings| {
-                    this.child(self.access_section(&state, settings, can_join, busy, cx))
+                    let hint = t("room.accessAndHistoryHint");
+                    this.child(
+                        div()
+                            .id("room-access-history-hint")
+                            .text_xs()
+                            .text_color(muted)
+                            .child(hint.clone())
+                            .test_text(hint),
+                    )
+                    .child(self.access_section(&state, settings, can_join, busy, cx))
                 })
                 .when(can_name, |this| {
                     let current = settings.map(|s| s.history_visibility);
                     let scope = RoomAccessDraftScope::Room {
                         room_id: self.room_id.clone(),
                     };
+                    let history_preview = preview_room_access_draft(
+                        &state,
+                        &scope,
+                        RoomAccessPreviewContext::History,
+                    );
                     // Who can read cannot be taken back, so it waits for Save.
                     let chosen = state
                         .room_management
@@ -907,24 +1130,43 @@ impl Render for RoomInfoPanel {
                         .and_then(|draft| draft.history)
                         .filter(|chosen| Some(*chosen) != current);
                     let shown = chosen.or(current);
-                    let index = HISTORY.iter().position(|(h, _)| Some(*h) == shown);
+                    let index = HISTORY.iter().position(|(h, _, _)| Some(*h) == shown);
                     let choose = |history| RoomAccessDraftCommand::History {
                         scope: scope.clone(),
                         history,
                     };
-                    let choices = HISTORY.map(|(history, _)| choose(Some(history)));
+                    let choices = HISTORY.map(|(history, _, _)| choose(Some(history)));
                     let cancel = choose(None);
                     this.child(
                         section(t("room.historyVisibility"), cx)
                             .child(
                                 RadioGroup::new("history")
-                                    .children(HISTORY.map(|(_, id)| t(id)))
+                                    .children(HISTORY.map(|(_, label, summary)| {
+                                        choice_radio(label, summary, cx)
+                                    }))
                                     .selected_index(index)
                                     .disabled(busy)
                                     .on_change(cx.listener(move |this, index: &usize, _, cx| {
                                         this.draft_command(choices[*index].clone(), cx)
                                     })),
                             )
+                            .when(
+                                shown == Some(RoomHistoryVisibility::WorldReadable),
+                                |this| {
+                                    let warning = t("room.historyWorldReadableWarning");
+                                    this.child(
+                                        div()
+                                            .id("history-world-readable-warning")
+                                            .test_support()
+                                            .test_text(warning.clone())
+                                            .child(Alert::warning(
+                                                "history-world-readable-alert",
+                                                warning,
+                                            )),
+                                    )
+                                },
+                            )
+                            .child(access_outcome_box("history-outcome", &history_preview, cx))
                             .when_some(chosen, |this, history| {
                                 this.child(
                                     h_flex()
@@ -952,17 +1194,26 @@ impl Render for RoomInfoPanel {
                                                 })),
                                         ),
                                 )
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(t("room.historyNonRetroactive")),
-                            ),
+                            }),
                     )
                 })
-                .when(failed, |this| {
-                    this.child(problem(t("room.operationFailed"), cx))
+                .when(history_recovery_required(&state, &self.room_id), |this| {
+                    let warning = t("room.historyRecoveryRequired");
+                    this.child(
+                        div()
+                            .id("history-recovery-required")
+                            .test_support()
+                            .test_text(warning.clone())
+                            .child(Alert::warning("history-recovery-alert", warning)),
+                    )
+                })
+                .when_some(failed_kind, |this, kind| {
+                    let message = t(setting_failure_id(kind));
+                    this.child(
+                        problem(message.clone(), cx)
+                            .id("room-setting-failure")
+                            .test_text(message),
+                    )
                 })
                 .when(!can_name && !can_topic && !can_join, |this| {
                     this.child(
@@ -1455,6 +1706,7 @@ mod tests {
             "room.timeline",
             "room.type",
             "search.scopeRoom",
+            "search.scopeSpace",
         ] {
             crate::i18n::assert_in_every_catalogue(id);
         }
@@ -1462,10 +1714,209 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn return_to_invite_matches_only_the_active_invite_room() {
-        let mut state = koushi_gpui_bridge::state::AppState::default();
+        let mut state = AppState::default();
         assert!(!has_return_to_invite(&state, "!room:example.invalid"));
         state.invite_workflow.query.room_id = Some("!room:example.invalid".into());
         assert!(has_return_to_invite(&state, "!room:example.invalid"));
         assert!(!has_return_to_invite(&state, "!other:example.invalid"));
+    }
+
+    #[core::prelude::v1::test]
+    fn every_area_four_catalogue_id_exists_in_all_languages() {
+        for id in [
+            "room.accessAndHistoryHint",
+            "room.accessChoiceInviteSummary",
+            "room.accessChoiceKnockSummary",
+            "room.accessChoicePublicSummary",
+            "room.accessChoiceSpaceMembersSummary",
+            "room.accessDetailsConfirmed",
+            "room.accessDetailsLabel",
+            "room.accessDetailsUnsaved",
+            "room.accessOutcomeDirectoryFailed",
+            "room.accessOutcomeDirectoryLoading",
+            "room.accessOutcomeDirectoryPrivate",
+            "room.accessOutcomeDirectoryPublic",
+            "room.accessOutcomeDirectoryUnavailable",
+            "room.accessOutcomeJoinCanRequest",
+            "room.historyInvitedDescription",
+            "room.historyJoinedDescription",
+            "room.historyRecoveryRequired",
+            "room.historySharedDescription",
+            "room.historySharedEncryptedHint",
+            "room.historyWorldReadableDescription",
+            "room.historyWorldReadableWarning",
+            "room.settingForbidden",
+            "room.settingPolicyNotVerified",
+            "room.settingUnsupportedPolicyCondition",
+            "room.shareLinkCopied",
+            "room.shareUrl",
+            "room.statusHistoryLimitedDescription",
+            "room.statusHistorySharedDescription",
+            "room.statusHistoryWorldReadableDescription",
+        ] {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn setting_failures_map_to_specific_catalogue_ids() {
+        assert_eq!(
+            setting_failure_id(OperationFailureKind::Forbidden),
+            "room.settingForbidden"
+        );
+        assert_eq!(
+            setting_failure_id(OperationFailureKind::PolicyNotVerified),
+            "room.settingPolicyNotVerified"
+        );
+        assert_eq!(
+            setting_failure_id(OperationFailureKind::UnsupportedPolicyCondition),
+            "room.settingUnsupportedPolicyCondition"
+        );
+        for other in [
+            OperationFailureKind::Network,
+            OperationFailureKind::Timeout,
+            OperationFailureKind::NotFound,
+            OperationFailureKind::Invalid,
+            OperationFailureKind::TooLarge,
+            OperationFailureKind::Sdk,
+        ] {
+            assert_eq!(setting_failure_id(other), "room.operationFailed");
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn history_status_descriptions_cover_every_visibility() {
+        assert_eq!(
+            history_status_description_id(RoomHistoryVisibility::WorldReadable),
+            "room.statusHistoryWorldReadableDescription"
+        );
+        assert_eq!(
+            history_status_description_id(RoomHistoryVisibility::Shared),
+            "room.statusHistorySharedDescription"
+        );
+        assert_eq!(
+            history_status_description_id(RoomHistoryVisibility::Invited),
+            "room.statusHistoryLimitedDescription"
+        );
+        assert_eq!(
+            history_status_description_id(RoomHistoryVisibility::Joined),
+            "room.statusHistoryLimitedDescription"
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn outcome_lines_render_directory_request_and_key_caveat() {
+        use koushi_gpui_bridge::state::{
+            RoomAccessResolveInput, RoomAccessViewerFacts, RoomAllowTarget, RoomAllowTargetKind,
+            RoomDirectoryVisibility, resolve_room_access_outcome,
+        };
+        let target = RoomAllowTarget {
+            kind: RoomAllowTargetKind::Space,
+            room_id: "!space:example.invalid".into(),
+        };
+        for (directory, expected_id) in [
+            (
+                RoomDirectoryVisibility::Public,
+                "room.accessOutcomeDirectoryPublic",
+            ),
+            (
+                RoomDirectoryVisibility::Private,
+                "room.accessOutcomeDirectoryPrivate",
+            ),
+            (
+                RoomDirectoryVisibility::Unavailable,
+                "room.accessOutcomeDirectoryUnavailable",
+            ),
+            (
+                RoomDirectoryVisibility::Failed,
+                "room.accessOutcomeDirectoryFailed",
+            ),
+            (
+                RoomDirectoryVisibility::Loading,
+                "room.accessOutcomeDirectoryLoading",
+            ),
+        ] {
+            let outcome = resolve_room_access_outcome(RoomAccessResolveInput {
+                join_rule: Some(RoomJoinRule::KnockRestricted),
+                restricted: Some(RestrictedConditions::MembershipOnly),
+                allow_targets: std::slice::from_ref(&target),
+                space_members_route: Some("Research"),
+                history: RoomHistoryVisibility::Shared,
+                encrypted: true,
+                directory,
+                viewer: RoomAccessViewerFacts {
+                    can_request_access: true,
+                },
+            });
+            let lines = outcome_lines(&outcome);
+            assert!(
+                lines.contains(&tf(
+                    "room.accessOutcomeJoinSpaceMembers",
+                    &[("space", "Research")]
+                )),
+                "{lines:?}"
+            );
+            assert!(
+                lines.contains(&t("room.accessOutcomeJoinCanRequest")),
+                "{lines:?}"
+            );
+            assert!(
+                lines.contains(&t("room.historySharedEncryptedHint")),
+                "{lines:?}"
+            );
+            assert!(lines.contains(&t(expected_id)), "{expected_id}: {lines:?}");
+            assert!(
+                lines.contains(&t("room.historyNonRetroactive")),
+                "{lines:?}"
+            );
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn recovery_required_follows_invite_policy_and_session_state() {
+        use koushi_gpui_bridge::state::{InviteHistoryPolicy, RoomSummary, SessionInfo};
+        let room_id = "!room:example.invalid";
+        let mut state = AppState::default();
+        let room: RoomSummary = serde_json::from_value(serde_json::json!({
+            "room_id": room_id,
+            "display_name": "Room",
+            "display_label": "Room",
+            "is_dm": false,
+            "is_encrypted": true,
+            "unread_count": 0,
+            "notification_count": 0,
+            "highlight_count": 0,
+            "parent_space_ids": [],
+            "recency_stamp": 1_700_000_000_000u64,
+        }))
+        .unwrap();
+        state.rooms = vec![room].into();
+        assert!(!history_recovery_required(&state, room_id));
+
+        state.invite_workflow.query.room_id = Some(room_id.into());
+        state.invite_workflow.history_policy = Some(InviteHistoryPolicy {
+            current_visibility: RoomHistoryVisibility::Shared,
+            encrypted: true,
+            can_edit: true,
+            readiness: InviteHistoryReadiness::RecoveryRequired,
+        });
+        assert!(history_recovery_required(&state, room_id));
+
+        state.invite_workflow.history_policy = Some(InviteHistoryPolicy {
+            current_visibility: RoomHistoryVisibility::Shared,
+            encrypted: true,
+            can_edit: true,
+            readiness: InviteHistoryReadiness::Ready,
+        });
+        assert!(!history_recovery_required(&state, room_id));
+
+        state.invite_workflow.history_policy = None;
+        state.session = SessionState::Locked(SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: "@me:example.invalid".into(),
+            device_id: "DEV".into(),
+            authentication_method: Default::default(),
+        });
+        assert!(history_recovery_required(&state, room_id));
     }
 }
