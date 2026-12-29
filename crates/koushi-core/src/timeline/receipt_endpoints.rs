@@ -619,7 +619,7 @@ impl ReceiptEndpointMirror {
                 .count();
             let total = index.total(own) - hidden;
             let readers = index
-                .window(0, limit + hidden, own)
+                .window(0, limit.saturating_add(hidden), own)
                 .inspect(|_| {
                     #[cfg(test)]
                     COMPACT_READER_VISITS.with(|value| value.set(value.get() + 1));

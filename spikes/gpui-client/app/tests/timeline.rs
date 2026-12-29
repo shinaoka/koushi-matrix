@@ -689,17 +689,21 @@ fn a_row_scrolled_out_and_back_is_demanded_only_while_on_screen(cx: &mut TestApp
         "the row was never on screen"
     );
 
-    h.scroll_to(vcx, 100);
-    h.settle(vcx);
+    let reveal = |vcx: &mut VisualTestContext, event_id| {
+        h.view
+            .update(vcx, |view, cx| assert!(view.reveal(event_id, cx)));
+        h.settle(vcx);
+    };
+    // Reveal starts two rows above its target.
+    reveal(vcx, "$event-00100");
+    assert!(h.reported_from(vcx, 98));
     assert_eq!(h.awaited_previews(vcx), ["$event-00100"]);
 
-    h.scroll_to(vcx, 20);
-    h.settle(vcx);
-    assert!(h.reported_from(vcx, 20));
+    reveal(vcx, "$event-00020");
+    assert!(h.reported_from(vcx, 18));
     assert!(h.awaited_previews(vcx).is_empty());
 
-    h.scroll_to(vcx, 100);
-    h.settle(vcx);
-    assert!(h.reported_from(vcx, 100));
+    reveal(vcx, "$event-00100");
+    assert!(h.reported_from(vcx, 98));
     assert_eq!(h.awaited_previews(vcx), ["$event-00100"]);
 }

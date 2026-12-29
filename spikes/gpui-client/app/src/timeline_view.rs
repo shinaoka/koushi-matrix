@@ -302,6 +302,7 @@ impl TimelineView {
             item_ix: ix.saturating_sub(2),
             offset_in_item: px(0.),
         });
+        self.schedule_report(cx);
         cx.notify();
         true
     }
