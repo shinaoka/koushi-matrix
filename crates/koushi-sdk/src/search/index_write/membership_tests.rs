@@ -928,3 +928,113 @@ async fn durable_live_batching_defers_live_roots_while_fast_membership_handles_h
     assert_eq!(metrics.reader_builds_total, 0);
     assert_eq!(metrics.fallback_lookups_total, 0);
 }
+
+#[test]
+fn deletion_component_reads_only_the_payload() {
+    use super::segment_sync::{CommittedSegmentInfo, RoomProtection, read_deleted_doc_ids};
+    use tantivy::{
+        Index, TantivyDocument, Term, doc,
+        merge_policy::NoMergePolicy,
+        schema::{STRING, Schema},
+    };
+    for count in [2u32, 63, 64, 65, 200, 1024] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut schema = Schema::builder();
+        let id = schema.add_text_field("id", STRING);
+        let index = Index::create_in_dir(dir.path(), schema.build()).unwrap();
+        let mut writer = index
+            .writer_with_num_threads::<TantivyDocument>(1, 20_000_000)
+            .unwrap();
+        writer.set_merge_policy(Box::new(NoMergePolicy));
+        for n in 0..count {
+            writer.add_document(doc!(id=>n.to_string())).unwrap();
+        }
+        writer.commit().unwrap();
+        writer.delete_term(Term::from_field_text(id, "0"));
+        writer.commit().unwrap();
+        let meta = index.searchable_segment_metas().unwrap().remove(0);
+        let segment = CommittedSegmentInfo {
+            segment_id: meta.id().uuid_string(),
+            max_doc: meta.max_doc(),
+            del_opstamp: meta.delete_opstamp(),
+            num_deleted_docs: meta.num_deleted_docs(),
+        };
+        let (deleted, stats) =
+            read_deleted_doc_ids(dir.path(), &segment, &RoomProtection::Unencrypted).unwrap();
+        assert_eq!(deleted, [0]);
+        let mut wrong = segment.clone();
+        wrong.max_doc += 1;
+        wrong.num_deleted_docs += 1;
+        assert!(read_deleted_doc_ids(dir.path(), &wrong, &RoomProtection::Unencrypted).is_err());
+        assert_eq!(stats.opened_files, 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deletion_component_encrypted_generation_replays_without_writes() {
+    let id = room_id!("!delete-generation:example.invalid");
+    let (_server, client, session, dir, seed) = setup_existing_encrypted_index(id, 65).await;
+    let survivor = vec![seed[1].clone()];
+    index_room_events_now(&session, id.as_str(), survivor.clone())
+        .await
+        .unwrap();
+    let before = session.search_membership_diagnostics();
+    let redaction = unapplied_redaction(
+        "$removed:example.invalid",
+        seed[0].event_id().unwrap().as_str(),
+        20_000,
+    );
+    {
+        let (cache, _handles) = client.event_cache().unwrap().room(id).await.unwrap();
+        let rules = client
+            .get_room(id)
+            .unwrap()
+            .clone_info()
+            .room_version_rules_or_default()
+            .redaction;
+        let mut guard = client.search_index().lock().await;
+        guard
+            .bulk_handle_timeline_event(std::iter::once(redaction), &cache, id, &rules)
+            .await
+            .unwrap();
+    }
+    assert!(
+        std::fs::read_dir(dir.path().join(id.as_str()))
+            .unwrap()
+            .flatten()
+            .any(|file| file.path().extension().is_some_and(|e| e == "del"))
+    );
+    index_room_events_now(&session, id.as_str(), survivor.clone())
+        .await
+        .unwrap();
+    let after = session.search_membership_diagnostics();
+    assert_eq!(after.metadata_syncs_total, before.metadata_syncs_total + 1);
+    assert_eq!(after.effective_writes_total, before.effective_writes_total);
+    index_room_events_now(&session, id.as_str(), survivor)
+        .await
+        .unwrap();
+    let replay = session.search_membership_diagnostics();
+    assert_eq!(replay.metadata_syncs_total, after.metadata_syncs_total);
+    assert_eq!(replay.effective_writes_total, after.effective_writes_total);
+    assert_eq!(
+        replay.component_files_opened_total,
+        after.component_files_opened_total
+    );
+}
+
+#[test]
+fn deletion_component_rejects_truncation() {
+    use super::segment_sync::{CommittedSegmentInfo, RoomProtection, read_deleted_doc_ids};
+    let dir = tempfile::tempdir().unwrap();
+    let segment = CommittedSegmentInfo {
+        segment_id: "test".to_owned(),
+        max_doc: 2,
+        del_opstamp: Some(1),
+        num_deleted_docs: 1,
+    };
+    let path = dir.path().join("test.1.del");
+    for size in 0..=8 {
+        std::fs::write(&path, vec![0; size]).unwrap();
+        assert!(read_deleted_doc_ids(dir.path(), &segment, &RoomProtection::Unencrypted).is_err());
+    }
+}
