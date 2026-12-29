@@ -1,6 +1,7 @@
 //! Draws one timeline item.
 
 pub mod actions;
+pub use actions::{SourceDialog, megolm_rotation_reason_id};
 mod advisory;
 pub(crate) mod bars;
 pub(crate) mod body;

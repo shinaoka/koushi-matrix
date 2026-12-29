@@ -9,6 +9,7 @@ use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Icon, IconName, Sizable as _, VirtualListScrollHandle,
         button::{Button, ButtonVariants as _},
@@ -27,8 +28,8 @@ use koushi_gpui_bridge::{
         RoomCommand, SyncCommand,
     },
     state::{
-        AppState, DisplayDensity, EventNavigationSource, RoomListItem, RoomListSort,
-        SIDEBAR_HOME_SCOPE_KEY, SettingsPatch, SidebarModel, SidebarSectionBound,
+        AppState, DisplayDensity, EventNavigationSource, RoomListItem, RoomListReadiness,
+        RoomListSort, SIDEBAR_HOME_SCOPE_KEY, SettingsPatch, SidebarModel, SidebarSectionBound,
         SidebarSectionKind, SidebarSectionPatch, SpaceChildMembership, SyncState,
         compose_sidebar_for_state,
     },
@@ -80,6 +81,116 @@ pub(crate) fn sync_text(plain: &str, with_reason: &str, reason: &str) -> SharedS
         _ => return t(plain),
     };
     tf(with_reason, &[("reason", &t(id))])
+}
+
+/// The unread breakdown tooltip text of a sidebar room count badge.
+pub fn unread_breakdown_text(room: &RoomListItem) -> SharedString {
+    let id = match (room.tags.low_priority.is_some(), room.is_muted) {
+        (true, true) => "room.lowPriorityMutedUnreadBreakdown",
+        (true, false) => "room.lowPriorityUnreadBreakdown",
+        (false, true) => "room.mutedUnreadBreakdown",
+        (false, false) => "room.unreadBreakdown",
+    };
+    tf(
+        id,
+        &[
+            ("main", &room.main_unread_count.to_string()),
+            ("threads", &room.thread_unread_count.to_string()),
+        ],
+    )
+}
+
+/// Core's room-list status banner while the room list is not yet authoritative.
+pub fn list_status_text(state: &AppState, model: &SidebarModel) -> Option<SharedString> {
+    if state.conversation_access().list_authoritative {
+        return None;
+    }
+    let failed = matches!(state.room_list.readiness, RoomListReadiness::Failed { .. });
+    let has_provisional = !model.space_rooms.is_empty()
+        || !model.global_dms.is_empty()
+        || !model.sections.not_joined.is_empty();
+    Some(match (has_provisional, failed) {
+        (true, true) => SharedString::from(format!(
+            "{} {}",
+            t("roomList.provisionalCached"),
+            t("roomList.failed")
+        )),
+        (true, false) => t("roomList.provisionalCached"),
+        (false, true) => t("roomList.failed"),
+        (false, false) => t("roomList.loading"),
+    })
+}
+
+const SPACE_DESCRIPTION_CLAMP_LINES: usize = 3;
+
+struct MeasuredSpaceDescription {
+    overflows: bool,
+    collapsed: String,
+}
+
+/// Measures a Space description against `wrap_width` using the window's active
+/// text system so explicit line breaks and real word wrapping both govern the
+/// 3-line clamp and Show more / Show less toggle.
+fn measure_space_description(
+    text: &str,
+    wrap_width: Pixels,
+    font_size: Pixels,
+    window: &Window,
+    cx: &App,
+) -> MeasuredSpaceDescription {
+    let normalized = if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text.to_owned()
+    };
+    let run = TextRun {
+        len: normalized.len(),
+        font: window.text_style().font(),
+        color: cx.theme().muted_foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let Ok(lines) = window.text_system().shape_text(
+        SharedString::from(normalized.clone()),
+        font_size,
+        &[run],
+        Some(wrap_width.max(px(1.))),
+        None,
+    ) else {
+        return MeasuredSpaceDescription {
+            overflows: false,
+            collapsed: normalized,
+        };
+    };
+    let mut total_visual_lines = 0usize;
+    let mut remaining = SPACE_DESCRIPTION_CLAMP_LINES;
+    let mut collapsed_parts: Vec<&str> = Vec::new();
+    for line in &lines {
+        let visual_lines = 1 + line.wrap_boundaries.len();
+        total_visual_lines += visual_lines;
+        if remaining > 0 {
+            collapsed_parts.push(line.text.as_ref());
+            remaining = remaining.saturating_sub(visual_lines);
+        }
+    }
+    let overflows = total_visual_lines > SPACE_DESCRIPTION_CLAMP_LINES;
+    let collapsed = if overflows {
+        collapsed_parts.join("\n")
+    } else {
+        normalized
+    };
+    MeasuredSpaceDescription {
+        overflows,
+        collapsed,
+    }
+}
+
+/// Whether a Space's description overflows 3 visual lines at `wrap_width` using
+/// the window's real text shaping.
+pub fn description_needs_toggle(text: &str, wrap_width: Pixels, window: &Window, cx: &App) -> bool {
+    let font_size = rems(0.75).to_pixels(window.rem_size());
+    measure_space_description(text, wrap_width, font_size, window, cx).overflows
 }
 
 /// Submits a command and reports its failure as "Could not {action}".
@@ -197,6 +308,16 @@ pub struct Sidebar {
     search_subscription: Option<Subscription>,
     /// Whether the window's main pane shows the activity list.
     activity_open: bool,
+    /// Whether the active Space's sidebar description is expanded past its clamp.
+    description_expanded: bool,
+    /// `(space_id, topic)` of the Space description currently displayed.
+    last_description_key: Option<(String, String)>,
+    /// Measured inner width of the Space description block (sidebar width minus
+    /// horizontal padding), updated on layout so overflow reflects the real width.
+    description_width: Rc<std::cell::Cell<Option<Pixels>>>,
+    /// Measured height of the sidebar column, used to cap expanded descriptions
+    /// so Show less and the room list stay in view.
+    sidebar_height: Rc<std::cell::Cell<Option<Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -258,6 +379,10 @@ impl Sidebar {
             }),
             search_subscription: None,
             activity_open: false,
+            description_expanded: false,
+            last_description_key: None,
+            description_width: Rc::default(),
+            sidebar_height: Rc::default(),
             _subscriptions: vec![observe, typing],
         }
     }
@@ -858,6 +983,8 @@ impl Sidebar {
         let muted_fg = cx.theme().muted_foreground;
         let cursor = self.cursor_on(&Key::Room(room.room_id.clone()), cx);
         let summary = state.rooms.iter().find(|r| r.room_id == room.room_id);
+        let marked_unread = summary.is_some_and(|summary| summary.marked_unread);
+        let manual_unread_dot = room.display_count == 0 && marked_unread && !not_joined;
         let info = RoomMenu {
             room_id: room.room_id.clone(),
             name: room.display_name.clone(),
@@ -913,7 +1040,15 @@ impl Sidebar {
         )
         .test_support()
         .role(Role::Button)
-        .aria_label(room.display_name.clone())
+        .aria_label(if manual_unread_dot {
+            SharedString::from(format!(
+                "{}, {}",
+                room.display_name,
+                t("room.manuallyMarkedUnread")
+            ))
+        } else {
+            room.display_name.clone().into()
+        })
         .aria_selected(selected)
         .relative()
         .h(if suggested {
@@ -1006,21 +1141,45 @@ impl Sidebar {
                 }),
         )
         .when(room.display_count > 0 && !not_joined, |this| {
-            this.child(count_pill(room.display_count, tokens, low_priority, cx))
-        })
-        .when(room.display_count == 0 && unread && !not_joined, |this| {
+            let breakdown = unread_breakdown_text(room);
             this.child(
                 div()
+                    .id(SharedString::from(format!(
+                        "unread-{}-{}",
+                        section.id(),
+                        room.room_id
+                    )))
+                    .test_support()
                     .flex_none()
-                    .size(rems(0.5))
-                    .rounded_full()
-                    .bg(if mention {
-                        cx.theme().danger
-                    } else {
-                        cx.theme().primary
-                    }),
+                    .tooltip(header::tip(breakdown))
+                    .child(count_pill(room.display_count, tokens, low_priority, cx)),
             )
         })
+        .when(
+            room.display_count == 0 && (unread || marked_unread) && !not_joined,
+            |this| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "unread-dot-{}-{}",
+                            section.id(),
+                            room.room_id
+                        )))
+                        .test_support()
+                        .flex_none()
+                        .size(rems(0.5))
+                        .rounded_full()
+                        .bg(if mention {
+                            cx.theme().danger
+                        } else {
+                            cx.theme().primary
+                        })
+                        .when(marked_unread, |this| {
+                            this.tooltip(header::tip(t("room.manuallyMarkedUnread")))
+                        }),
+                )
+            },
+        )
         .when_some(status, |this, status| {
             this.child(div().flex_none().text_xs().child(status))
         })
@@ -1129,10 +1288,8 @@ impl Sidebar {
     }
 
     /// Core's status of the list as a line above it, if it is not settled.
-    fn list_status(&self, state: &AppState, cx: &App) -> Option<SharedString> {
-        let _ = cx;
-        let authoritative = state.conversation_access().list_authoritative;
-        (!authoritative && state.rooms.is_empty()).then(|| t("roomList.loading"))
+    fn list_status(&self, state: &AppState, model: &SidebarModel) -> Option<SharedString> {
+        list_status_text(state, model)
     }
 }
 
@@ -1300,14 +1457,139 @@ impl Render for Sidebar {
             keys,
             density,
         });
-        let status = self.list_status(&state, cx);
+        let active_space_description = model.active_space_id.as_ref().and_then(|space_id| {
+            state
+                .spaces
+                .iter()
+                .find(|space| &space.space_id == space_id)
+                .and_then(|space| space.topic.as_ref())
+                .filter(|topic| !topic.trim().is_empty())
+                .map(|topic| (space_id.clone(), topic.clone()))
+        });
+        if self.last_description_key != active_space_description {
+            self.last_description_key = active_space_description.clone();
+            self.description_expanded = false;
+        }
+        let status = self.list_status(&state, &model);
         let muted = cx.theme().muted_foreground;
+        let desc_pad = r(28.).to_pixels(rem);
+        let desc_width = self
+            .description_width
+            .get()
+            .unwrap_or_else(|| (window.viewport_size().width - desc_pad).max(px(1.)));
+        let sidebar_h = self
+            .sidebar_height
+            .get()
+            .unwrap_or_else(|| window.viewport_size().height);
+        let desc_font_size = rems(0.75).to_pixels(rem);
+        let desc_line_height = rems(1.0).to_pixels(rem);
+        let collapsed_max_h = desc_line_height * (SPACE_DESCRIPTION_CLAMP_LINES as f32);
+        let expanded_max_h = (sidebar_h * 0.35)
+            .min(rems(16.).to_pixels(rem))
+            .max(collapsed_max_h);
+        let size_probe = {
+            let width_cell = self.description_width.clone();
+            let height_cell = self.sidebar_height.clone();
+            let weak = cx.weak_entity();
+            canvas(
+                move |bounds, window, cx| {
+                    let new_h = bounds.size.height;
+                    let new_w = (bounds.size.width - desc_pad).max(px(1.));
+                    let changed = height_cell
+                        .get()
+                        .is_none_or(|h| (h - new_h).abs() > px(0.5))
+                        || width_cell.get().is_none_or(|w| (w - new_w).abs() > px(0.5));
+                    if changed && new_h > px(0.) && bounds.size.width > desc_pad {
+                        height_cell.set(Some(new_h));
+                        width_cell.set(Some(new_w));
+                        window.defer(cx, move |_, cx| {
+                            let _ = weak.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
 
         v_flex()
+            .relative()
             .size_full()
             .min_w_0()
             .overflow_hidden()
+            .child(size_probe)
             .child(self.header(&state, &model, cx))
+            .when_some(active_space_description, |this, (_, topic)| {
+                let measured =
+                    measure_space_description(&topic, desc_width, desc_font_size, window, cx);
+                let expandable = measured.overflows;
+                let expanded = self.description_expanded;
+                this.child(
+                    v_flex()
+                        .id("sidebar-space-description")
+                        .test_support()
+                        .flex_none()
+                        .w_full()
+                        .min_w_0()
+                        .px(r(14.))
+                        .pt(r(8.))
+                        .gap_1()
+                        .child(if expanded {
+                            div()
+                                .id("sidebar-space-description-text")
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .line_height(desc_line_height)
+                                        .text_color(muted)
+                                        .max_h(expanded_max_h)
+                                        .overflow_y_scrollbar()
+                                        .id("sidebar-space-description-scroll")
+                                        .child(topic),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .id("sidebar-space-description-text")
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .text_xs()
+                                .line_height(desc_line_height)
+                                .text_color(muted)
+                                .max_h(collapsed_max_h)
+                                .overflow_hidden()
+                                .child(measured.collapsed)
+                                .into_any_element()
+                        })
+                        .when(expandable || expanded, |this| {
+                            let label = t(if expanded {
+                                "space.descriptionShowLess"
+                            } else {
+                                "space.descriptionShowMore"
+                            });
+                            this.child(
+                                div().flex().child(
+                                    Button::new("space-description-toggle")
+                                        .link()
+                                        .xsmall()
+                                        .label(label.clone())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.description_expanded = !this.description_expanded;
+                                            cx.notify();
+                                        }))
+                                        .test_text(label),
+                                ),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -1325,11 +1607,13 @@ impl Render for Sidebar {
             .when_some(status, |this, text| {
                 this.child(
                     div()
+                        .id("room-list-status")
                         .px(r(14.))
                         .pb_1()
                         .text_xs()
                         .text_color(muted)
-                        .child(text),
+                        .child(text.clone())
+                        .test_text(text),
                 )
             })
             .child(
