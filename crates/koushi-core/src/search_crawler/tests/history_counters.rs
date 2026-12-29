@@ -212,8 +212,23 @@ fn segment_term_files(index_dir: &Path, room_id: &matrix_sdk::ruma::RoomId) -> B
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repeated_unchanged_crawl_commits_and_merges_nothing() {
     let room_id = room_id!("!history-unchanged-replay:example.invalid");
-    let (_server, _client, session, index_dir, _sdk_dir, _cache_dir) =
+    let (server, client, _keyless_session, index_dir, _sdk_dir, _cache_dir) =
         setup_persisted_room(room_id, 400, "unchangedword").await;
+    let session = Arc::new(
+        MatrixClientSession::from_client_for_testing(
+            client.clone(),
+            SessionInfo {
+                homeserver: server.server().uri(),
+                user_id: client.user_id().unwrap().to_string(),
+                device_id: client.device_id().unwrap().to_string(),
+                authentication_method: SessionAuthenticationMethod::Unknown,
+            },
+        )
+        .with_search_index_store_for_testing(
+            index_dir.path(),
+            koushi_sdk::MatrixSearchIndexKey::new("synthetic-batch-key"),
+        ),
+    );
 
     async fn crawl_to_completion(
         session: &Arc<MatrixClientSession>,
@@ -257,13 +272,49 @@ async fn repeated_unchanged_crawl_commits_and_merges_nothing() {
     let segments_after_first = segment_term_files(index_dir.path(), room_id);
     assert_eq!(segments_after_first.len(), 1);
 
+    let search_before_replay = client.search_index().diagnostics().await;
+    let reads_before_replay = koushi_sdk::persisted_event_read_diagnostics(&session)
+        .await
+        .expect("persisted read diagnostics");
+    let membership_before_replay = session.search_membership_diagnostics();
+
     crawl_to_completion(&session, room_id).await;
+
+    let search_after_replay = client.search_index().diagnostics().await;
     assert_eq!(
-        session
-            .search_membership_diagnostics()
-            .effective_writes_total,
-        writes_after_first,
+        search_after_replay.opened_files_total, search_before_replay.opened_files_total,
+        "a replay must not open index component files (no reader or merge writer)"
+    );
+    assert_eq!(
+        search_after_replay.decrypted_bytes_total, search_before_replay.decrypted_bytes_total,
+        "a replay must not decrypt index component files (no reader or merge writer)"
+    );
+    let membership_after_replay = session.search_membership_diagnostics();
+    assert_eq!(
+        membership_after_replay.effective_writes_total, writes_after_first,
         "a replay of unchanged history must not commit"
+    );
+    assert_eq!(
+        membership_after_replay.effective_writes_total,
+        membership_before_replay.effective_writes_total
+    );
+    assert!(
+        membership_after_replay.fast_hits_total > membership_before_replay.fast_hits_total,
+        "the replay must resolve its batches through the membership fast path"
+    );
+    assert_eq!(
+        membership_after_replay.fallback_lookups_total,
+        membership_before_replay.fallback_lookups_total
+    );
+    let reads_after_replay = koushi_sdk::persisted_event_read_diagnostics(&session)
+        .await
+        .expect("persisted read diagnostics");
+    let body_rows_replayed = reads_after_replay
+        .body_rows_decoded
+        .saturating_sub(reads_before_replay.body_rows_decoded);
+    assert!(
+        body_rows_replayed > 0 && body_rows_replayed <= 400 * 8,
+        "replay body decodes must stay bounded by the history read: {body_rows_replayed}"
     );
     assert_eq!(
         std::fs::read(&record_path).unwrap(),
@@ -275,6 +326,29 @@ async fn repeated_unchanged_crawl_commits_and_merges_nothing() {
         segments_after_first,
         "a replay of unchanged history must not merge or rewrite segments"
     );
+
+    // The per-call acknowledgement reports no effective commit.
+    let page = koushi_sdk::persisted_room_event_page(
+        &session,
+        room_id.as_str(),
+        None,
+        100,
+        HistoryOrigin::Crawler,
+    )
+    .await
+    .expect("persisted page");
+    assert!(!page.events.is_empty());
+    assert_eq!(
+        koushi_sdk::index_room_events_now_for_origin_committed(
+            &session,
+            room_id.as_str(),
+            page.events,
+            HistoryOrigin::Crawler,
+        )
+        .await,
+        Ok(false)
+    );
+
     assert!(
         !count_search_hits(&session, room_id, "token00000")
             .await
@@ -284,6 +358,101 @@ async fn repeated_unchanged_crawl_commits_and_merges_nothing() {
         !count_search_hits(&session, room_id, "token00398")
             .await
             .is_empty()
+    );
+}
+
+/// #2724 part 4: replaying a held root must still resolve an unindexed
+/// separate edit cached after it, instead of treating the root as an unchanged
+/// plain message and leaving the stale pre-edit text searchable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replay_of_held_root_picks_up_an_unindexed_cached_edit() {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
+
+    let room_id = room_id!("!history-held-root-edit:example.invalid");
+    let (_server, client, session, _index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 20, "staleeditword").await;
+
+    let mut checkpoint = HistoryCrawlCheckpoint::new(
+        room_id.to_string(),
+        SearchCrawlerSettings::default(),
+        1,
+        true,
+    );
+    loop {
+        let HistoryCrawlPageResult::Success {
+            checkpoint: next,
+            completed,
+            ..
+        } = run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), checkpoint)
+            .await
+        else {
+            panic!("persisted crawl should succeed");
+        };
+        checkpoint = next;
+        if completed {
+            break;
+        }
+    }
+    assert!(
+        !count_search_hits(&session, room_id, "staleeditword token00000")
+            .await
+            .is_empty()
+    );
+
+    let root_id = event_id!("$hist00000:example.invalid");
+    let (room_cache, _handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+    let root = room_cache
+        .find_event(root_id)
+        .await
+        .unwrap()
+        .expect("root is cached");
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let edit = TimelineEvent::from_plaintext(
+        factory
+            .text_msg("* freshseparateword")
+            .server_ts(10_000_000_u64)
+            .edit(
+                root_id,
+                RoomMessageEventContentWithoutRelation::text_plain("freshseparateword"),
+            )
+            .event_id(event_id!("$late-edit:example.invalid"))
+            .into_raw_sync(),
+    );
+    // Save the separate edit into the event cache store without going through
+    // the live indexer, as when live indexing lagged or dropped the batch.
+    {
+        let store = client.event_cache_store().lock().await.unwrap();
+        store
+            .as_clean()
+            .unwrap()
+            .save_event(room_id, edit)
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        koushi_sdk::index_room_events_now_for_origin_committed(
+            &session,
+            room_id.as_str(),
+            vec![root],
+            HistoryOrigin::Crawler,
+        )
+        .await,
+        Ok(true),
+        "replaying the held root must resolve its newer cached edit and commit it"
+    );
+    assert!(
+        !count_search_hits(&session, room_id, "freshseparateword")
+            .await
+            .is_empty()
+    );
+    let stale_hits = count_search_hits(&session, room_id, "staleeditword").await;
+    assert!(
+        !stale_hits.iter().any(|id| id.as_str() == root_id.as_str()),
+        "the stale pre-edit root document must not stay searchable: {stale_hits:?}"
     );
 }
 

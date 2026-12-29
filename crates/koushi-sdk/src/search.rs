@@ -1410,17 +1410,23 @@ fn room_index_has_multiple_segments(
     room_id: &matrix_sdk::ruma::RoomId,
 ) -> Option<bool> {
     let room_dir = session.search_index_directory()?.join(room_id.as_str());
-    let entries = std::fs::read_dir(room_dir).ok()?;
-    let segments = entries
-        .flatten()
-        .filter(|entry| {
-            entry
-                .path()
-                .extension()
-                .and_then(|extension| extension.to_str())
-                == Some("term")
-        })
-        .count();
+    let entries = match std::fs::read_dir(room_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    let mut segments = 0usize;
+    for entry in entries {
+        let entry = entry.ok()?;
+        if entry
+            .path()
+            .extension()
+            .and_then(|extension| extension.to_str())
+            == Some("term")
+        {
+            segments += 1;
+        }
+    }
     Some(segments > 1)
 }
 
