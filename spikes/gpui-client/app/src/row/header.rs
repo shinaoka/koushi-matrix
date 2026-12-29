@@ -6,7 +6,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use koushi_gpui_bridge::protocol::{TimelineItem, TimelineItemId, TimelineSendState};
+use koushi_gpui_bridge::{
+    protocol::{TimelineItem, TimelineItemId, TimelineSendState},
+    state::PresenceKind,
+};
 
 use super::{Env, actions, sender_name};
 use crate::i18n::{t, tf};
@@ -45,6 +48,54 @@ fn pill(label: SharedString, tone: Tone, cx: &App) -> Div {
         .line_height(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(label)
+}
+
+/// Catalogue label for a sender's presence state.
+pub(crate) fn presence_label(kind: PresenceKind) -> SharedString {
+    t(match kind {
+        PresenceKind::Online => "timeline.presenceOnline",
+        PresenceKind::Away => "timeline.presenceAway",
+        PresenceKind::Offline => "timeline.presenceOffline",
+    })
+}
+
+/// Small status dot before the sender's name when live presence is known.
+fn presence_dot(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyElement> {
+    let sender = item.sender.as_deref()?;
+    let kind = *env
+        .store
+        .read(cx)
+        .state()
+        .live_signals
+        .presence
+        .get(sender)?;
+    let theme = cx.theme();
+    let color = match kind {
+        PresenceKind::Online => theme.success,
+        PresenceKind::Away => theme.warning,
+        PresenceKind::Offline => theme.muted_foreground.opacity(0.45),
+    };
+    let label = presence_label(kind);
+    let tip = label.clone();
+    let selector = match kind {
+        PresenceKind::Online => "row-presence-online",
+        PresenceKind::Away => "row-presence-away",
+        PresenceKind::Offline => "row-presence-offline",
+    };
+    Some(
+        div()
+            .id(SharedString::from(format!("{id}:presence")))
+            .debug_selector(move || selector.to_owned())
+            .test_support()
+            .aria_label(label)
+            .flex_none()
+            .self_center()
+            .size(px(8.))
+            .rounded_full()
+            .bg(color)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .into_any_element(),
+    )
 }
 
 /// The mark beside a sender who has devices they never confirmed: muted, at
@@ -168,7 +219,9 @@ pub(crate) fn render(
             })
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
     });
+    let can_write = env.store.read(cx).state().conversation_access().send_admitted;
     let state = match &item.send_state {
+        Some(TimelineSendState::Sending) if !can_write => Some(("timeline.sendWaiting", Tone::Quiet)),
         Some(TimelineSendState::Sending) => Some(("timeline.sending", Tone::Quiet)),
         Some(TimelineSendState::NotSent { .. }) => Some(("timeline.notSent", Tone::Danger)),
         Some(TimelineSendState::Cancelled) => Some(("timeline.cancelledSend", Tone::Quiet)),
@@ -183,19 +236,20 @@ pub(crate) fn render(
         // without a timestamp, so inline reactions or readers never grow it.
         .when(compact, |this| this.min_h(px(16.)))
         .when(show_name, |this| {
-            this.child(profile_button(
-                item,
-                &format!("{id}:name"),
-                div()
-                    .debug_selector(|| "row-sender".to_owned())
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(sender_name(item)),
-                env,
-            ))
-            .children(advisory(item, id, env, cx))
+            this.children(presence_dot(item, id, env, cx))
+                .child(profile_button(
+                    item,
+                    &format!("{id}:name"),
+                    div()
+                        .debug_selector(|| "row-sender".to_owned())
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(sender_name(item)),
+                    env,
+                ))
+                .children(advisory(item, id, env, cx))
         })
         .children(time)
         .when(item.is_edited && !item.is_redacted, |this| {

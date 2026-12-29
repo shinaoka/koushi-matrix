@@ -3,8 +3,13 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
-        button::ButtonVariants as _, h_flex, spinner::Spinner, tooltip::Tooltip, v_flex,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        popover::{Popover, PopoverState},
+        spinner::Spinner,
+        tooltip::Tooltip,
+        v_flex,
     },
     *,
 };
@@ -140,27 +145,11 @@ fn picture(
                 ObjectFit::Contain
             };
             let muted = theme.muted_foreground;
-            frame = frame.child(
-                img(path)
-                    .image_cache(&images)
-                    .size_full()
-                    .object_fit(fit)
-                    .with_fallback(move || {
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(crate::i18n::t("mediaGallery.noPreview"))
-                            .into_any_element()
-                    }),
-            );
-            let (store, cache, room_id, opened) = (
+            let (store, cache, room_id, timeline, opened) = (
                 env.store.clone(),
                 env.media.clone(),
                 room_id,
+                env.view.clone(),
                 image_viewer::Picture {
                     event_id: event_id.clone(),
                     filename: media.filename.clone(),
@@ -169,19 +158,152 @@ fn picture(
                     encrypted: media.source.encrypted,
                 },
             );
-            frame = frame.cursor_pointer().on_click(move |_, window, cx| {
-                image_viewer::open(
-                    store.clone(),
-                    cache.clone(),
-                    room_id.clone(),
-                    opened.clone(),
-                    window,
-                    cx,
-                );
-            });
+            frame = frame.child(
+                div()
+                    .id(SharedString::from(format!("{id}:picture-open")))
+                    .size_full()
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        image_viewer::open_in_timeline(
+                            store.clone(),
+                            cache.clone(),
+                            room_id.clone(),
+                            opened.clone(),
+                            timeline.clone(),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(
+                        img(path)
+                            .image_cache(&images)
+                            .size_full()
+                            .object_fit(fit)
+                            .with_fallback(move || {
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(crate::i18n::t("mediaGallery.noPreview"))
+                                    .into_any_element()
+                            }),
+                    ),
+            );
         }
     }
+    if !sticker {
+        frame = frame.child(media_details_overlay(media, id, cx));
+    }
     crate::ui::picture_frame(frame_w, frame_h, frame.size_full()).into_any_element()
+}
+
+/// Top-right details button and popover on timeline images, matching Tauri's
+/// `TimelineMedia` info trigger and `MediaDetailsPopup`.
+fn media_details_overlay(media: &TimelineMedia, id: &str, cx: &App) -> AnyElement {
+    let details_label = tf("timeline.mediaDetails", &[("filename", &media.filename)]);
+    let filename = media.filename.clone();
+    let encrypted = media.source.encrypted;
+    let metadata: Vec<String> = [
+        media.mimetype.clone(),
+        media.size.map(crate::format::size),
+        media
+            .width
+            .zip(media.height)
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .map(|(w, h)| format!("{w}\u{d7}{h}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let id_owned = id.to_owned();
+    let theme = cx.theme().clone();
+    div()
+        .absolute()
+        .top(px(6.))
+        .right(px(6.))
+        .occlude()
+        .child(
+            Popover::new(SharedString::from(format!("{id}:media-details")))
+                .anchor(Anchor::TopRight)
+                .trigger(
+                    Button::new(SharedString::from(format!("{id}:media-details-trigger")))
+                        .debug_selector(|| "media-details-trigger".to_owned())
+                        .xsmall()
+                        .outline()
+                        .bg(theme.background.opacity(0.88))
+                        .icon(Icon::empty().path("icons/info.svg"))
+                        .accessibility_label(details_label.clone())
+                        .tooltip(details_label),
+                )
+                .content(
+                    move |_: &mut PopoverState, _: &mut Window, cx: &mut Context<PopoverState>| {
+                        let popover = cx.entity();
+                        let theme = cx.theme().clone();
+                        let title = t("timeline.mediaDetailsTitle");
+                        let close_label = t("timeline.closeMediaDetails");
+                        v_flex()
+                            .id(SharedString::from(format!("{id_owned}:media-details-body")))
+                            .debug_selector(|| "media-details-popover".to_owned())
+                            .test_support()
+                            .role(Role::Dialog)
+                            .aria_label(title.clone())
+                            .w(px(240.))
+                            .gap_1p5()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.muted_foreground)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "{id_owned}:media-details-close"
+                                        )))
+                                        .debug_selector(|| "media-details-close".to_owned())
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .accessibility_label(close_label.clone())
+                                        .tooltip(close_label)
+                                        .on_click(move |_, window, cx| {
+                                            popover.update(cx, |state, cx| {
+                                                state.dismiss(window, cx);
+                                            });
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(filename.clone()),
+                            )
+                            .when(!metadata.is_empty() || encrypted, |this| {
+                                this.child(
+                                    v_flex()
+                                        .gap_0p5()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .children(metadata.iter().cloned().map(|v| div().child(v)))
+                                        .when(encrypted, |list| {
+                                            list.child(div().child(t("timeline.encryptedMedia")))
+                                        }),
+                                )
+                            })
+                    },
+                ),
+        )
+        .into_any_element()
 }
 
 /// The small preview of a video, when Core has one.
@@ -359,11 +481,16 @@ fn card(
                 Some(SaveState::Failed) => t("timeline.mediaDownloadRetry"),
                 None => t("settings.propertySave"),
             };
-            let (cache, room_id, event_id, name) = (
+            let (cache, room_id, event_id, name, save_is_image, save_timestamp_ms) = (
                 env.media.clone(),
                 env.room_id(),
                 event_id.clone(),
                 media.filename.clone(),
+                matches!(
+                    media.kind,
+                    TimelineMediaKind::Image | TimelineMediaKind::Sticker
+                ),
+                item.timestamp_ms,
             );
             let (open_cache, open_room, open_event, open_name) = (
                 cache.clone(),
@@ -441,7 +568,14 @@ fn card(
                             ))
                             .on_click(move |_, _, cx| {
                                 cache.update(cx, |cache, cx| {
-                                    cache.save(&room_id, &event_id, &name, cx)
+                                    cache.save_with_meta(
+                                        &room_id,
+                                        &event_id,
+                                        &name,
+                                        save_is_image,
+                                        save_timestamp_ms,
+                                        cx,
+                                    )
                                 })
                             }),
                     ),

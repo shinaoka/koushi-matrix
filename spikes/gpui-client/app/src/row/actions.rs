@@ -181,14 +181,20 @@ impl Env {
 
     pub fn request_keys(&self, event_id: &str, cx: &mut App) {
         let (key, event_id) = (self.key.clone(), event_id.to_owned());
-        self.command("request the decryption key", cx, move |request_id| {
-            TimelineCommand::RequestRoomKey {
-                request_id,
-                key,
-                event_id,
-                origin: koushi_gpui_bridge::protocol::KeyRequestOrigin::User,
-            }
+        let request_id = self.store.update(cx, |store, _| {
+            let request = store.bridge().send(move |request_id| {
+                CoreCommand::Timeline(TimelineCommand::RequestRoomKey {
+                    request_id,
+                    key,
+                    event_id,
+                    origin: koushi_gpui_bridge::protocol::KeyRequestOrigin::User,
+                })
+            });
+            store.watch(request, "request the decryption key");
+            request
         });
+        self.view
+            .update(cx, |view, cx| view.show_key_request_toast(request_id, cx));
     }
 }
 

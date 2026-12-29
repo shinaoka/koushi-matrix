@@ -122,12 +122,13 @@ pub fn parse_target(text: &str) -> Target {
 }
 
 /// The text of a directory failure.
-pub(crate) fn failure_text(kind: OperationFailureKind) -> SharedString {
+pub fn failure_text(kind: OperationFailureKind) -> SharedString {
     t(match kind {
         OperationFailureKind::Forbidden => "directory.failureForbidden",
         OperationFailureKind::NotFound => "directory.failureNotFound",
         OperationFailureKind::Network => "directory.failureNetwork",
         OperationFailureKind::Timeout => "directory.failureTimeout",
+        OperationFailureKind::TooLarge => "directory.failureTooLarge",
         OperationFailureKind::Invalid => "directory.failureInvalid",
         _ => "directory.failureSdk",
     })

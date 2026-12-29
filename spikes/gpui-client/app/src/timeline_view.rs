@@ -20,9 +20,9 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     protocol::{
-        AppCommand, CoreCommand, PaginationDirection, PaginationState, TimelineBottomArrival,
-        TimelineCommand, TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
-        TimelineViewportObservation,
+        AppCommand, CoreCommand, PaginationDirection, PaginationState, RequestId,
+        TimelineBottomArrival, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey,
+        TimelineKind, TimelineSendState, TimelineViewportObservation,
     },
     timeline::{ListOp, TimelineModel},
 };
@@ -40,6 +40,45 @@ const PREFETCH_ROWS: usize = 15;
 /// the bar could not reach rows that were never on screen.
 const ROW_ESTIMATE: Pixels = px(48.);
 const VIEWPORT_REPORT_DELAY: Duration = Duration::from_millis(100);
+const KEY_REQUEST_TOAST_DURATION: Duration = Duration::from_secs(4);
+
+/// Resolves which row carries the "Read up to here" divider below it, matching
+/// Tauri's `effectiveReadMarkerRowId`: starts at `read_marker_display_event_id`
+/// and advances across presentation rows (date dividers) followed by the
+/// current user's own in-flight sending messages.
+pub fn effective_read_marker_index(
+    items: &[TimelineItem],
+    read_marker_display_event_id: Option<&str>,
+    current_user_id: Option<&str>,
+) -> Option<usize> {
+    let target = read_marker_display_event_id?;
+    let mut index = items.iter().position(
+        |item| matches!(&item.id, TimelineItemId::Event { event_id } if event_id == target),
+    )?;
+    if let Some(me) = current_user_id {
+        loop {
+            let mut next = index + 1;
+            while next < items.len() && is_presentation_item(&items[next]) {
+                next += 1;
+            }
+            if next >= items.len() || !is_in_flight_own_item(&items[next], me) {
+                break;
+            }
+            index = next;
+        }
+    }
+    Some(index)
+}
+
+fn is_presentation_item(item: &TimelineItem) -> bool {
+    matches!(&item.id, TimelineItemId::Synthetic { .. })
+}
+
+fn is_in_flight_own_item(item: &TimelineItem, current_user_id: &str) -> bool {
+    item.sender.as_deref() == Some(current_user_id)
+        && matches!(&item.id, TimelineItemId::Transaction { .. })
+        && matches!(&item.send_state, Some(TimelineSendState::Sending))
+}
 
 /// The parts of Core's state that change what rows show, as two numbers: the
 /// history-key request of the room, and whether its gaps are being repaired.
@@ -122,6 +161,17 @@ pub struct TimelineView {
     /// from that cache, so a new or changed profile repaints the rows.
     profiles_seen:
         koushi_gpui_bridge::state::SharedMap<String, koushi_gpui_bridge::state::UserProfile>,
+    /// Live sender presence map last observed, so presence dots update promptly.
+    presence_seen:
+        koushi_gpui_bridge::state::SharedMap<String, koushi_gpui_bridge::state::PresenceKind>,
+    /// Whether sending was admitted at the last snapshot (switches queued rows
+    /// between "Sending" and "Waiting to send").
+    send_admitted_seen: bool,
+    /// Effective row index carrying the "Read up to here" divider below it.
+    read_marker_ix: Option<usize>,
+    /// Short-lived acknowledgement toast after clicking "Request keys and retry".
+    key_request_toast: Option<(RequestId, SharedString)>,
+    key_request_toast_timer: Option<Task<()>>,
     /// What rows draw from Core's state alone: history-key requests and the
     /// repair of gaps. A change repaints and measures the rows that show it.
     chrome_seen: (u64, u64),
@@ -171,6 +221,18 @@ impl TimelineView {
                         // player with it.
                         this.release_players(0..this.model.items.len(), cx);
                     }
+                    this.sync_read_marker(cx);
+                }
+                StoreEvent::Failed { request_id, .. } => {
+                    if this
+                        .key_request_toast
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == request_id)
+                    {
+                        this.key_request_toast = None;
+                        this.key_request_toast_timer = None;
+                        cx.notify();
+                    }
                 }
                 StoreEvent::Lagged => this.replay(cx),
                 _ => {}
@@ -187,7 +249,14 @@ impl TimelineView {
                 })
             },
         ];
-        let profiles_seen = store.read(cx).state().profile.users.clone();
+        let (profiles_seen, presence_seen, send_admitted_seen) = {
+            let state = store.read(cx).state();
+            (
+                state.profile.users.clone(),
+                state.live_signals.presence.clone(),
+                state.conversation_access().send_admitted,
+            )
+        };
         let this = Self {
             store,
             media,
@@ -210,6 +279,11 @@ impl TimelineView {
             open_groups: HashSet::new(),
             previews_requested: HashSet::new(),
             profiles_seen,
+            presence_seen,
+            send_admitted_seen,
+            read_marker_ix: None,
+            key_request_toast: None,
+            key_request_toast_timer: None,
             chrome_seen: (0, 0),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -218,16 +292,93 @@ impl TimelineView {
         this
     }
 
+    /// Shows the immediate "Decryption key requested" acknowledgement toast for
+    /// 4 seconds, clearing early if `request_id` fails.
+    pub fn show_key_request_toast(&mut self, request_id: RequestId, cx: &mut Context<Self>) {
+        self.key_request_toast = Some((request_id, t("timeline.keyRequestToast")));
+        self.key_request_toast_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(KEY_REQUEST_TOAST_DURATION)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .key_request_toast
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == request_id)
+                {
+                    this.key_request_toast = None;
+                    this.key_request_toast_timer = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn sync_read_marker(&mut self, cx: &mut Context<Self>) {
+        let marker_id = self
+            .model
+            .navigation
+            .as_ref()
+            .and_then(|n| n.read_marker_display_event_id.as_deref());
+        let me = row::actions::own_user_id(self.store.read(cx).state());
+        let next = effective_read_marker_index(&self.model.items, marker_id, me);
+        if next == self.read_marker_ix {
+            return;
+        }
+        let prev = std::mem::replace(&mut self.read_marker_ix, next);
+        let mut to_remeasure = Vec::new();
+        for ix in [prev, next].into_iter().flatten() {
+            if ix < self.model.items.len() {
+                to_remeasure.push(ix);
+            }
+            if ix + 1 < self.model.items.len() {
+                to_remeasure.push(ix + 1);
+            }
+        }
+        to_remeasure.sort_unstable();
+        to_remeasure.dedup();
+        if !to_remeasure.is_empty() {
+            if !self.follows_tail {
+                self.hold_position();
+            }
+            self.painted.borrow_mut().clear();
+            for ix in to_remeasure {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+            self.schedule_report(cx);
+        }
+        cx.notify();
+    }
+
     /// A new snapshot of Core's state: repaint rows whose extra lines changed,
     /// and measure them again; the reader's place is kept.
     fn state_changed(&mut self, cx: &mut Context<Self>) {
-        let state = self.store.read(cx).state();
-        let seen = chrome_fingerprint(state, self.model.key.room_id());
+        let state = self.store.read(cx).state().clone();
+        let seen = chrome_fingerprint(&state, self.model.key.room_id());
+        let mut notify = false;
         if !self.profiles_seen.shares_snapshot(&state.profile.users) {
             self.profiles_seen = state.profile.users.clone();
-            cx.notify();
+            notify = true;
         }
-        if seen == self.chrome_seen {
+        if !self
+            .presence_seen
+            .shares_snapshot(&state.live_signals.presence)
+        {
+            self.presence_seen = state.live_signals.presence.clone();
+            notify = true;
+        }
+        let send_admitted = state.conversation_access().send_admitted;
+        let send_admitted_changed = send_admitted != self.send_admitted_seen;
+        if send_admitted_changed {
+            self.send_admitted_seen = send_admitted;
+            notify = true;
+        }
+        self.sync_read_marker(cx);
+        if seen == self.chrome_seen && !send_admitted_changed {
+            if notify {
+                cx.notify();
+            }
             return;
         }
         let (history_changed, gaps_changed) =
@@ -240,6 +391,8 @@ impl TimelineView {
             .enumerate()
             .filter(|(ix, item)| {
                 (history_changed && item.unable_to_decrypt.is_some())
+                    || (send_admitted_changed
+                        && matches!(item.id, TimelineItemId::Transaction { .. }))
                     || (gaps_changed
                         && self.model.gaps.iter().any(|gap| {
                             gap.before_item_index
@@ -803,10 +956,14 @@ impl TimelineView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let continues_group = ix
+        let after_read_marker = ix
             .checked_sub(1)
-            .and_then(|ix| self.model.items.get(ix))
-            .is_some_and(|previous| row::continues(previous, item));
+            .is_some_and(|prev| self.read_marker_ix == Some(prev));
+        let continues_group = !after_read_marker
+            && ix
+                .checked_sub(1)
+                .and_then(|ix| self.model.items.get(ix))
+                .is_some_and(|previous| row::continues(previous, item));
         let highlighted = matches!((&item.id, &self.highlighted),
             (TimelineItemId::Event { event_id }, Some(id)) if event_id == id);
         let first_unread = self
@@ -816,6 +973,7 @@ impl TimelineView {
             .and_then(|n| n.first_unread_display_event_id.as_deref());
         let unread_divider = matches!(&item.id, TimelineItemId::Event { event_id }
             if first_unread == Some(event_id.as_str()));
+        let read_marker = self.read_marker_ix == Some(ix);
         let in_thread = matches!(self.model.key.kind, TimelineKind::Thread { .. });
         // A reply to a thread in the room's timeline names the thread's root.
         let root = item
@@ -849,6 +1007,7 @@ impl TimelineView {
             root,
             highlighted,
             unread_divider,
+            read_marker,
             group_open,
             key: self.model.key.clone(),
             view: cx.entity(),
@@ -901,6 +1060,10 @@ impl Render for TimelineView {
             .navigation
             .as_ref()
             .and_then(|n| row::bars::read_state_status(n.read_state_sync));
+        let key_request_toast = self
+            .key_request_toast
+            .as_ref()
+            .map(|(_, text)| text.clone());
         let paginating_top =
             self.model.back == PaginationState::Paginating && self.visible.start == 0;
         {
@@ -944,21 +1107,45 @@ impl Render for TimelineView {
                 list: self.list.clone(),
                 moved: self.moved_by_bar.clone(),
             })
-            .when(paginating_top || read_state.is_some(), |this| {
-                this.child(
-                    v_flex()
-                        .absolute()
-                        .top_2()
-                        .w_full()
-                        .px(px(16.))
-                        .gap_1()
-                        .items_center()
-                        .when(paginating_top, |top| top.child(Spinner::new().small()))
-                        .when_some(read_state, |top, (text, failed)| {
-                            top.child(row::bars::read_state_bar(text, failed, cx))
-                        }),
-                )
-            })
+            .when(
+                paginating_top || read_state.is_some() || key_request_toast.is_some(),
+                |this| {
+                    this.child(
+                        v_flex()
+                            .absolute()
+                            .top_2()
+                            .w_full()
+                            .px(px(16.))
+                            .gap_1()
+                            .items_center()
+                            .when(paginating_top, |top| top.child(Spinner::new().small()))
+                            .when_some(read_state, |top, (text, failed)| {
+                                top.child(row::bars::read_state_bar(text, failed, cx))
+                            })
+                            .when_some(key_request_toast, |top, text| {
+                                let theme = cx.theme();
+                                top.child(
+                                    div()
+                                        .id("timeline-key-request-toast")
+                                        .debug_selector(|| "key-request-toast".to_owned())
+                                        .test_support()
+                                        .role(Role::Status)
+                                        .aria_label(text.clone())
+                                        .max_w_full()
+                                        .px(px(10.))
+                                        .py(px(4.))
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .bg(theme.background)
+                                        .text_xs()
+                                        .text_color(theme.foreground)
+                                        .child(text),
+                                )
+                            }),
+                    )
+                },
+            )
             .when(!self.model.loaded, |this| {
                 this.child(status(t("timeline.loading")))
             })

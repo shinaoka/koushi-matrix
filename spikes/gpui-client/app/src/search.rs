@@ -17,8 +17,9 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, SearchCommand, SearchScope},
     state::{
-        RoomSummary, SearchCrawlerRoomState, SearchCrawlerState, SearchResult, SearchRoomFilter,
-        SearchState, TextRange, normalize_cjk_search_text, search_query_too_short,
+        RoomSummary, SearchCrawlerRoomState, SearchCrawlerState, SearchMatchField, SearchResult,
+        SearchRoomFilter, SearchState, TextRange, normalize_cjk_search_text,
+        search_query_too_short,
     },
 };
 
@@ -36,6 +37,14 @@ const QUICK_SWITCH_ROWS: usize = 12;
 pub enum SearchEvent {
     OpenRoom(String),
     OpenEvent { room_id: String, event_id: String },
+}
+
+/// The catalogue label for which part of a message matched a search hit.
+pub fn match_field_label(field: SearchMatchField) -> SharedString {
+    t(match field {
+        SearchMatchField::MessageBody => "search.matchMessage",
+        SearchMatchField::AttachmentFileName => "search.matchAttachmentFileName",
+    })
 }
 
 enum Hit {
@@ -103,6 +112,13 @@ impl SearchDialog {
                 .child(content.clone())
         });
         view
+    }
+
+    /// Updates the search query text in the input field.
+    pub fn set_query(&self, query: &str, window: &mut Window, cx: &mut App) {
+        let query = query.to_owned();
+        self.input
+            .update(cx, |input, cx| input.set_value(query, window, cx));
     }
 
     pub fn new(
@@ -471,6 +487,7 @@ impl Render for SearchDialog {
                         .clone()
                         .unwrap_or_else(|| self.room_name(&result.room_id, cx));
                     let sender = self.sender_name(&result.room_id, &result.sender, cx);
+                    let match_label = match_field_label(result.match_field);
                     let snippet = if result.snippet_formulas.is_empty() {
                         let highlights: Vec<_> = result
                             .highlights
@@ -530,7 +547,11 @@ impl Render for SearchDialog {
                                             div()
                                                 .flex_none()
                                                 .text_color(muted)
-                                                .child(format::moment(result.timestamp_ms)),
+                                                .child(format!(
+                                                    "{} · {}",
+                                                    format::moment(result.timestamp_ms),
+                                                    match_label
+                                                )),
                                         ),
                                 )
                                 .child(
