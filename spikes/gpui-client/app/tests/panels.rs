@@ -842,7 +842,9 @@ fn member_panel_shows_contact_security_caveats_and_dehydrated_count(cx: &mut Tes
     let shown = render_member(cx, "security-failed", failed_state);
     let unavailable_explain = t("people.security.devicesUnavailableExplain");
     assert!(
-        shown.iter().any(|line| line == unavailable_explain.as_ref()),
+        shown
+            .iter()
+            .any(|line| line == unavailable_explain.as_ref()),
         "{shown:?}"
     );
 

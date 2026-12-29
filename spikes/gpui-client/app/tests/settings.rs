@@ -572,10 +572,11 @@ fn the_sign_out_dialog_reveals_password_field_after_forbidden_on_no_password_ses
         device_id: "CURRENT".into(),
         authentication_method: SessionAuthenticationMethod::Sso,
     });
-    state.account_management_capabilities.sign_out_other_sessions =
-        OtherSessionsSignOutCapability::Enabled {
-            auth: OtherSessionsSignOutAuth::NoPassword,
-        };
+    state
+        .account_management_capabilities
+        .sign_out_other_sessions = OtherSessionsSignOutCapability::Enabled {
+        auth: OtherSessionsSignOutAuth::NoPassword,
+    };
     state.e2ee_trust.devices = vec![
         DeviceTrustSummary {
             user_id: "@member:example.invalid".into(),
@@ -684,7 +685,12 @@ fn the_encryption_page_renders_backup_not_ready_gate_blocks_saved_key_and_unknow
         auth_type: IdentityResetAuthType::Unknown,
         approval_url: None,
     };
-    let (_store, cx) = open(cx, "encryption-area3-blocked", state.clone(), Page::Encryption);
+    let (_store, cx) = open(
+        cx,
+        "encryption-area3-blocked",
+        state.clone(),
+        Page::Encryption,
+    );
     assert!(!exists(cx, "identity-reset-continue"));
     assert!(exists(cx, "identity-reset-cancel"));
     let shown: Vec<String> = cx.update(|window, _| {
