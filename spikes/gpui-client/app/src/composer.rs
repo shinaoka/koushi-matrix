@@ -42,10 +42,10 @@ use koushi_gpui_bridge::{
         TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
     },
     state::{
-        ComposerDocument, ComposerDraftRevision, ComposerTarget, MediaPreparationFailureKind,
-        MentionSurface, StagedUploadFormatChoice, StagedUploadItem, StagedUploadKind,
-        StagedUploadOutputSelection, StagedUploadPreparation, StagedUploadResizeChoice,
-        ThreadPaneState, staged_uploads_are_sendable,
+        AppState, ComposerDocument, ComposerDraftRevision, ComposerTarget,
+        MediaPreparationFailureKind, MentionSurface, StagedUploadFormatChoice, StagedUploadItem,
+        StagedUploadKind, StagedUploadOutputSelection, StagedUploadPreparation,
+        StagedUploadResizeChoice, ThreadPaneState, staged_uploads_are_sendable,
     },
 };
 
@@ -1656,9 +1656,22 @@ impl Composer {
     }
 }
 
+/// Core error code indicating that local scheduled-send changes were not persisted to disk.
+pub const SCHEDULED_SEND_PERSISTENCE_FAILED_CODE: &str = "scheduled_send_persistence_failed";
+
+/// Whether Core currently reports a scheduled-send persistence failure.
+pub fn has_scheduled_send_persistence_failure(state: &AppState) -> bool {
+    state
+        .errors
+        .iter()
+        .any(|error| error.code == SCHEDULED_SEND_PERSISTENCE_FAILED_CODE)
+}
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let admitted = self.send_admitted(cx);
+        let scheduled_persistence_failed =
+            has_scheduled_send_persistence_failure(self.store.read(cx).state());
         let notice: Option<SharedString> = if let Some(notice) = &self.notice {
             Some(notice.clone())
         } else if !admitted {
@@ -1775,6 +1788,23 @@ impl Render for Composer {
                             .text_color(danger)
                             .child(text)
                     }))
+                    .when(scheduled_persistence_failed, |this| {
+                        let warning = t("scheduled.persistenceFailed");
+                        this.child(
+                            div()
+                                .id("composer-scheduled-persistence-failed")
+                                .debug_selector(|| "scheduled-persistence-failed".to_owned())
+                                .w_full()
+                                .px_3()
+                                .py(px(6.))
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .text_xs()
+                                .text_color(danger)
+                                .child(warning.clone())
+                                .test_text(warning),
+                        )
+                    })
                     .children(backup_actions)
                     .children(assistant)
                     .children(mode_bar)

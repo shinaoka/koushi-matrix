@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -382,6 +383,27 @@ impl Render for PeoplePanel {
 
 /// The invite dialog: search people, pick some, send.
 pub fn open_invite(store: Entity<Store>, room_id: String, window: &mut Window, cx: &mut App) {
+    open_invite_with_resume(store, room_id, false, window, cx);
+}
+
+/// Re-opens the invite dialog for a workflow that was kept open while viewing
+/// Room Info, preserving its search text.
+pub(crate) fn open_invite_resuming(
+    store: Entity<Store>,
+    room_id: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_invite_with_resume(store, room_id, true, window, cx);
+}
+
+pub(crate) fn open_invite_with_resume(
+    store: Entity<Store>,
+    room_id: String,
+    resume: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let name = store
         .read(cx)
         .state()
@@ -390,7 +412,7 @@ pub fn open_invite(store: Entity<Store>, room_id: String, window: &mut Window, c
         .find(|room| room.room_id == room_id)
         .map(|room| room.display_label.to_string())
         .unwrap_or_default();
-    let view = cx.new(|cx| InviteDialog::new(store, room_id, window, cx));
+    let view = cx.new(|cx| InviteDialog::new(store, room_id, resume, window, cx));
     window.open_dialog(cx, move |dialog, _, _| {
         let title = tf("dialog.invitePeopleTitle", &[("name", name.as_str())]);
         dialog
@@ -406,6 +428,7 @@ struct InviteDialog {
     room_id: String,
     search: Entity<InputState>,
     focus_pending: bool,
+    keep_workflow_open: bool,
     debounce: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -448,9 +471,18 @@ impl InviteDialog {
     fn new(
         store: Entity<Store>,
         room_id: String,
+        resume: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let existing_query = if resume {
+            let workflow = &store.read(cx).state().invite_workflow;
+            (workflow.query.room_id.as_deref() == Some(room_id.as_str())
+                && !workflow.query.query.is_empty())
+            .then(|| workflow.query.query.clone())
+        } else {
+            None
+        };
         let open = room_id.clone();
         dispatch(&store, cx, "open the invitation", |request_id| {
             CoreCommand::App(AppCommand::OpenInviteWorkflow {
@@ -459,6 +491,9 @@ impl InviteDialog {
             })
         });
         let search = crate::ui::text_input("dialog.inviteSearch", window, cx);
+        if let Some(query) = existing_query {
+            search.update(cx, |input, cx| input.set_value(query, window, cx));
+        }
         let observe = cx.observe(&store, |_, _, cx| cx.notify());
         let typing = cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -469,15 +504,18 @@ impl InviteDialog {
             }
         });
         let release = cx.on_release(|this, cx| {
-            dispatch(&this.store, cx, "close the invitation", |request_id| {
-                CoreCommand::App(AppCommand::CloseInviteWorkflow { request_id })
-            });
+            if !this.keep_workflow_open {
+                dispatch(&this.store, cx, "close the invitation", |request_id| {
+                    CoreCommand::App(AppCommand::CloseInviteWorkflow { request_id })
+                });
+            }
         });
         Self {
             store,
             room_id,
             search,
             focus_pending: true,
+            keep_workflow_open: false,
             debounce: None,
             _subscriptions: vec![observe, typing, release],
         }
@@ -578,13 +616,20 @@ impl Render for InviteDialog {
         let selected = workflow.selected_targets.clone();
         let muted = cx.theme().muted_foreground;
         let store = self.store.clone();
-        let has_query = !self.search.read(cx).value().trim().is_empty();
+        let search_value = self.search.read(cx).value();
+        let has_query = !search_value.trim().is_empty();
 
         v_flex()
             .w_full()
             .min_w_0()
             .gap_3()
-            .child(Input::new(&self.search))
+            .child(
+                div()
+                    .id("invite-search")
+                    .w_full()
+                    .test_text(search_value)
+                    .child(Input::new(&self.search)),
+            )
             .when(!selected.is_empty(), |this| {
                 this.child(
                     v_flex()
@@ -706,7 +751,8 @@ impl Render for InviteDialog {
                                     .link()
                                     .small()
                                     .label(t("dialog.inviteHistoryChange"))
-                                    .on_click(move |_, window, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.keep_workflow_open = true;
                                         crate::ui::close_dialog(window, cx);
                                         super::open(
                                             Panel::RoomInfo {
@@ -714,7 +760,7 @@ impl Render for InviteDialog {
                                             },
                                             cx,
                                         );
-                                    }),
+                                    })),
                             )
                         })
                         .when(

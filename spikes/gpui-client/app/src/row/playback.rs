@@ -50,7 +50,12 @@ pub(super) fn video_opener(
         return None;
     }
     let event_id = event_id(item)?.clone();
-    let (store, cache, room_id) = (env.store.clone(), env.media.clone(), env.room_id());
+    let (store, cache, room_id, timeline) = (
+        env.store.clone(),
+        env.media.clone(),
+        env.room_id(),
+        env.view.clone(),
+    );
     let opened = image_viewer::Picture {
         event_id,
         filename: media.filename.clone(),
@@ -59,11 +64,12 @@ pub(super) fn video_opener(
         encrypted: media.source.encrypted,
     };
     Some(move |window: &mut Window, cx: &mut App| {
-        image_viewer::open_video(
+        image_viewer::open_video_in_timeline(
             store.clone(),
             cache.clone(),
             room_id.clone(),
             opened.clone(),
+            timeline.clone(),
             window,
             cx,
         );

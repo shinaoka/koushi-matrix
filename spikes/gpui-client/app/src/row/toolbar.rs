@@ -478,6 +478,16 @@ fn build_menu(
         }
         menu = menu.separator();
     }
+    if let Some(target) = plan.sender_alias {
+        let store = env.store.clone();
+        menu = menu.item(
+            PopupMenuItem::new(target.menu_label())
+                .icon(icon("pen-line"))
+                .on_click(move |_, window, cx| {
+                    actions::open_alias(store.clone(), target.clone(), window, cx)
+                }),
+        );
+    }
     if let Some(text) = plan.copy_text {
         menu = menu.item(
             PopupMenuItem::new(t("timeline.copyMessage"))
@@ -596,7 +606,7 @@ fn web_search_url(text: &str) -> Option<String> {
     Some(url)
 }
 
-fn confirm_delete(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
+pub(crate) fn confirm_delete(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
     let (env, event_id) = (env.clone(), event_id.to_owned());
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (env, event_id) = (env.clone(), event_id.clone());

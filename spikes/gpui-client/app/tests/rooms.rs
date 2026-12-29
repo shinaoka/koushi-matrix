@@ -637,6 +637,160 @@ fn has_id(shown: &[String], id: &str) -> bool {
 }
 
 #[gpui::test]
+fn room_info_renders_type_static_room_settings_and_return_to_invite(cx: &mut TestAppContext) {
+    use gpui_kit::{base::test_support::texts, size};
+    use koushi_gpui_bridge::state::RoomSummary;
+    use koushi_gpui_client::i18n::t;
+
+    let room_summary = |is_dm: bool| -> RoomSummary {
+        serde_json::from_value(serde_json::json!({
+            "room_id": ROOM,
+            "display_name": "Synthetic Room",
+            "display_label": "Synthetic Room",
+            "is_dm": is_dm,
+            "unread_count": 0,
+            "notification_count": 0,
+            "highlight_count": 0,
+            "parent_space_ids": [],
+        }))
+        .unwrap()
+    };
+
+    // Regular room with an active invite workflow for this room.
+    let mut state = restricted_room(None);
+    state.rooms.push(room_summary(false));
+    state.invite_workflow.query.room_id = Some(ROOM.into());
+    let store = store(state, cx);
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| RoomInfoPanel::new(store.clone(), ROOM.into(), window, cx));
+        let pane = cx.new(|_| TallPane(view));
+        Root::new(pane, window, cx)
+    });
+    vcx.simulate_resize(size(px(480.), px(4000.)));
+    settle(vcx);
+    let shown: Vec<String> = vcx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    for id in [
+        "room.type",
+        "search.scopeRoom",
+        "room.roomSettings",
+        "room.timeline",
+        "room.subscribed",
+        "room.searchIndex",
+        "room.exactVerifiedResults",
+        "room.dmList",
+        "room.roomScoped",
+        "room.returnToInvite",
+    ] {
+        assert!(has_id(&shown, id), "missing {id} in {shown:?}");
+    }
+    assert!(vcx.update(|window, _| window.try_find("return-to-invite").is_some()));
+    // Clicking Return to invite re-opens the invite dialog.
+    vcx.update(|window, cx| window.click("return-to-invite", cx));
+    settle(vcx);
+    assert!(vcx.update(|window, _| window.try_find("invite-send").is_some()));
+
+    // Direct message without an active invite workflow.
+    let mut dm_state = restricted_room(None);
+    dm_state.rooms.push(room_summary(true));
+    let dm_store = store_with_tag(dm_state, "dm", cx);
+    let (_dm_root, dm_vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| RoomInfoPanel::new(dm_store.clone(), ROOM.into(), window, cx));
+        let pane = cx.new(|_| TallPane(view));
+        Root::new(pane, window, cx)
+    });
+    dm_vcx.simulate_resize(size(px(480.), px(4000.)));
+    settle(dm_vcx);
+    let dm_shown: Vec<String> = dm_vcx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    for id in [
+        "room.type",
+        "room.directMessage",
+        "room.roomSettings",
+        "room.dmList",
+        "room.globalDmList",
+    ] {
+        assert!(has_id(&dm_shown, id), "missing {id} in {dm_shown:?}");
+    }
+    assert!(
+        !dm_shown
+            .iter()
+            .any(|line| line == t("room.roomScoped").as_ref()),
+        "DM should show globalDmList, not roomScoped: {dm_shown:?}"
+    );
+    assert!(dm_vcx.update(|window, _| window.try_find("return-to-invite").is_none()));
+}
+
+fn store_with_tag(state: AppState, tag: &str, cx: &mut TestAppContext) -> Entity<Store> {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!(
+        "koushi-gpui-rooms-{tag}-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
+    cx.new(|cx| Store::new(bridge, msgs, cx))
+}
+
+#[gpui::test]
+fn invites_view_renders_room_type_for_dm_room_and_space(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::texts;
+    use koushi_gpui_bridge::state::InvitePreview;
+    use koushi_gpui_client::invites_view::InvitesView;
+
+    let invite = |room_id: &str, name: &str, is_dm: bool, is_space: bool| -> InvitePreview {
+        serde_json::from_value(serde_json::json!({
+            "room_id": room_id,
+            "display_name": name,
+            "topic": null,
+            "inviter_display_name": "Member 1",
+            "inviter_user_id": "@member1:example.invalid",
+            "is_dm": is_dm,
+            "is_space": is_space,
+        }))
+        .unwrap()
+    };
+    let mut state = AppState::default();
+    state.invites = vec![
+        invite("!dm:example.invalid", "DM Invite", true, false),
+        invite("!space:example.invalid", "Space Invite", false, true),
+        invite("!room:example.invalid", "Room Invite", false, false),
+    ];
+    let store = store_with_tag(state, "invites", cx);
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| InvitesView::new(store.clone(), cx));
+        let pane = cx.new(|_| Pane(view, 560.));
+        Root::new(pane, window, cx)
+    });
+    settle(vcx);
+    let shown: Vec<String> = vcx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    for id in [
+        "room.type",
+        "room.directMessage",
+        "search.scopeSpace",
+        "search.scopeRoom",
+    ] {
+        assert!(has_id(&shown, id), "missing {id} in {shown:?}");
+    }
+}
+
+#[gpui::test]
 fn room_info_renders_access_outcome_choices_warnings_and_share_link(cx: &mut TestAppContext) {
     use gpui_kit::{base::test_support::texts, size};
     use koushi_gpui_bridge::state::{
@@ -790,4 +944,45 @@ fn room_info_renders_confirmed_outcome_and_specific_save_errors(cx: &mut TestApp
             assert!(has_id(&shown, id), "missing {id} in {shown:?}");
         }
     }
+}
+
+struct Swappable(Option<Entity<RoomInfoPanel>>);
+
+impl Render for Swappable {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div().w(px(480.)).h(px(600.));
+        if let Some(panel) = &self.0 {
+            root = root.child(panel.clone());
+        }
+        root
+    }
+}
+
+#[gpui::test]
+fn room_info_release_hook_closes_active_invite_workflow(cx: &mut TestAppContext) {
+    let mut state = restricted_room(None);
+    state.invite_workflow.query.room_id = Some(ROOM.into());
+    let store = store_with_tag(state, "release-hook", cx);
+    let mut host = None;
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| RoomInfoPanel::new(store.clone(), ROOM.into(), window, cx));
+        let swappable = cx.new(|_| Swappable(Some(view)));
+        host = Some(swappable.clone());
+        Root::new(swappable, window, cx)
+    });
+    settle(vcx);
+    store.update(vcx, |store, _| store.clear_dispatched_commands());
+
+    // Dropping the standalone RoomInfoPanel triggers its on_release hook and closes the invite workflow.
+    host.unwrap().update(vcx, |swappable, cx| {
+        swappable.0 = None;
+        cx.notify();
+    });
+    settle(vcx);
+
+    let cmds = store.read_with(vcx, |store, _| store.dispatched_commands().to_vec());
+    assert!(
+        cmds.contains(&koushi_gpui_client::store::DispatchedCommand::CloseInviteWorkflow),
+        "dropping RoomInfoPanel without returning must dispatch CloseInviteWorkflow: {cmds:?}"
+    );
 }

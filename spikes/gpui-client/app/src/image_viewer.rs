@@ -10,19 +10,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
+        popover::{Popover, PopoverState},
         spinner::Spinner,
         v_flex,
     },
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{AccountKey, CoreCommand, TimelineCommand, TimelineKey},
+    protocol::{AccountKey, CoreCommand, TimelineCommand, TimelineItemId, TimelineKey},
     state::{MediaGalleryPagination, TimelineMediaGalleryItem, TimelineMediaKind},
 };
 
@@ -30,6 +32,7 @@ use crate::i18n::{t, tf};
 use crate::media::{ImageStore, MediaCache, MediaState, SaveState, Variant};
 use crate::player::{self, Kind, Player};
 use crate::store::Store;
+use crate::timeline_view::TimelineView;
 
 pub const ZOOM_MIN: f32 = 0.5;
 pub const ZOOM_MAX: f32 = 3.;
@@ -269,6 +272,9 @@ pub struct Viewer {
     video_shown: bool,
     /// Holds only the pictures near this one, so closing the viewer frees them.
     images: Entity<ImageStore>,
+    /// The timeline the viewer opened from, if any, used to offer per-message
+    /// actions (forward, view source, remove) for whichever item is displayed.
+    timeline: Option<Entity<TimelineView>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -291,6 +297,7 @@ impl Viewer {
         ];
         let mut this = Self {
             images: ImageStore::new(KEPT_PICTURES, cx),
+            timeline: None,
             focus: cx.focus_handle(),
             store,
             media,
@@ -315,6 +322,13 @@ impl Viewer {
         };
         this.older(cx);
         this
+    }
+
+    /// Associates the viewer with the timeline it was opened from so the
+    /// footer action menu can offer forward, view source, and remove.
+    pub fn with_timeline(mut self, timeline: Entity<TimelineView>) -> Self {
+        self.timeline = Some(timeline);
+        self
     }
 
     /// The event of the picture shown, and its file once it is there.
@@ -924,6 +938,25 @@ impl Render for Viewer {
             self.room_id.clone(),
             self.current.clone(),
         );
+        let save_is_image = match listed {
+            Some(item) => matches!(
+                item.media.kind,
+                TimelineMediaKind::Image | TimelineMediaKind::Sticker
+            ),
+            None => !is_video,
+        };
+        let save_timestamp_ms = listed.map(|item| item.timestamp_ms).or_else(|| {
+            self.timeline.as_ref().and_then(|timeline| {
+                timeline
+                    .read(cx)
+                    .items()
+                    .iter()
+                    .find(|item| {
+                        matches!(&item.id, TimelineItemId::Event { event_id } if event_id == &self.current)
+                    })
+                    .and_then(|item| item.timestamp_ms)
+            })
+        });
         let save = self.media.read(cx).save_state(&self.current);
         let save_too_large = loaded_too_large || save == Some(SaveState::TooLarge);
         let name = filename;
@@ -938,8 +971,139 @@ impl Render for Viewer {
             })
             .disabled(save_too_large || save == Some(SaveState::Saving))
             .on_click(move |_, _, cx| {
-                media.update(cx, |m, cx| m.save(&room_id, &event_id, &name, cx))
+                media.update(cx, |m, cx| {
+                    m.save_with_meta(
+                        &room_id,
+                        &event_id,
+                        &name,
+                        save_is_image,
+                        save_timestamp_ms,
+                        cx,
+                    )
+                })
             });
+
+        let action_menu = self.timeline.as_ref().and_then(|timeline| {
+            let timeline_ref = timeline.read(cx);
+            let item = timeline_ref.items().iter().find(|item| {
+                matches!(&item.id, TimelineItemId::Event { event_id } if event_id == &self.current)
+            })?;
+            let can_write = state.conversation_access().send_admitted;
+            let can_forward = can_write && item.actions.can_forward;
+            let can_view_source = item.actions.can_view_source;
+            let can_redact = can_write && !item.is_redacted && item.can_redact;
+            if !can_forward && !can_view_source && !can_redact {
+                return None;
+            }
+            let env = crate::row::Env {
+                view: timeline.clone(),
+                store: self.store.clone(),
+                media: self.media.clone(),
+                key: timeline_ref.key().clone(),
+                overlays: std::rc::Rc::default(),
+            };
+            let event_id = self.current.clone();
+            Some(
+                Popover::new("viewer-actions-menu")
+                    .anchor(Anchor::BottomRight)
+                    .trigger(
+                        Button::new("viewer-actions")
+                            .debug_selector(|| "viewer-actions".to_owned())
+                            .ghost()
+                            .small()
+                            .icon(Icon::empty().path("icons/ellipsis.svg"))
+                            .accessibility_label(t("timeline.messageActions"))
+                            .tooltip(t("timeline.messageActions")),
+                    )
+                    .content(
+                        move |_: &mut PopoverState,
+                              _: &mut Window,
+                              cx: &mut Context<PopoverState>| {
+                            let popover = cx.entity();
+                            let mut items = v_flex()
+                                .id("viewer-actions-popover")
+                                .debug_selector(|| "viewer-actions-popover".to_owned())
+                                .min_w(px(180.))
+                                .gap_1();
+                            if can_forward {
+                                let (env, event_id, popover) =
+                                    (env.clone(), event_id.clone(), popover.clone());
+                                let label = t("timeline.forwardMessage");
+                                items = items.child(
+                                    Button::new("viewer-action-forward")
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .justify_start()
+                                        .icon(Icon::empty().path("icons/forward.svg"))
+                                        .child(div().child(label.clone()).test_text(label))
+                                        .on_click(move |_, window, cx| {
+                                            let (env, event_id) = (env.clone(), event_id.clone());
+                                            popover.update(cx, |s, cx| s.dismiss(window, cx));
+                                            crate::ui::close_dialog(window, cx);
+                                            window.defer(cx, move |window, cx| {
+                                                crate::row::actions::open_forward(
+                                                    &env, &event_id, window, cx,
+                                                );
+                                            });
+                                        }),
+                                );
+                            }
+                            if can_view_source {
+                                let (env, event_id, popover) =
+                                    (env.clone(), event_id.clone(), popover.clone());
+                                let label = t("timeline.viewSource");
+                                items = items.child(
+                                    Button::new("viewer-action-source")
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .justify_start()
+                                        .icon(Icon::empty().path("icons/code.svg"))
+                                        .child(div().child(label.clone()).test_text(label))
+                                        .on_click(move |_, window, cx| {
+                                            let (env, event_id) = (env.clone(), event_id.clone());
+                                            popover.update(cx, |s, cx| s.dismiss(window, cx));
+                                            crate::ui::close_dialog(window, cx);
+                                            window.defer(cx, move |window, cx| {
+                                                crate::row::actions::open_source(
+                                                    &env, &event_id, window, cx,
+                                                );
+                                            });
+                                        }),
+                                );
+                            }
+                            if can_redact {
+                                let (env, event_id, popover) =
+                                    (env.clone(), event_id.clone(), popover.clone());
+                                let label = t("timeline.removeMessage");
+                                items = items.child(
+                                    Button::new("viewer-action-remove")
+                                        .debug_selector(|| "viewer-action-remove".to_owned())
+                                        .danger()
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .justify_start()
+                                        .icon(IconName::Delete)
+                                        .child(div().child(label.clone()).test_text(label))
+                                        .on_click(move |_, window, cx| {
+                                            let (env, event_id) = (env.clone(), event_id.clone());
+                                            popover.update(cx, |s, cx| s.dismiss(window, cx));
+                                            crate::ui::close_dialog(window, cx);
+                                            window.defer(cx, move |window, cx| {
+                                                crate::row::toolbar::confirm_delete(
+                                                    &env, &event_id, window, cx,
+                                                );
+                                            });
+                                        }),
+                                );
+                            }
+                            items
+                        },
+                    ),
+            )
+        });
 
         // Loading older media, failing to, and the end of them.
         let status = match (place.is_some(), pagination) {
@@ -989,7 +1153,8 @@ impl Render for Viewer {
                     .text_sm()
                     .text_color(muted)
                     .children(status)
-                    .child(save_button),
+                    .child(save_button)
+                    .children(action_menu),
             )
     }
 }
@@ -1002,7 +1167,29 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open_with(store, media, room_id, picture, false, window, cx);
+    open_with(store, media, room_id, picture, false, None, window, cx);
+}
+
+/// Opens the viewer from a timeline row, enabling per-message footer actions.
+pub fn open_in_timeline(
+    store: Entity<Store>,
+    media: Entity<MediaCache>,
+    room_id: String,
+    picture: Picture,
+    timeline: Entity<TimelineView>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_with(
+        store,
+        media,
+        room_id,
+        picture,
+        false,
+        Some(timeline),
+        window,
+        cx,
+    );
 }
 
 /// Opens the viewer on a video, which plays as soon as it is there: the reader
@@ -1015,21 +1202,48 @@ pub fn open_video(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open_with(store, media, room_id, picture, true, window, cx);
+    open_with(store, media, room_id, picture, true, None, window, cx);
 }
 
+/// Opens the viewer on a video from a timeline row, enabling per-message footer actions.
+pub fn open_video_in_timeline(
+    store: Entity<Store>,
+    media: Entity<MediaCache>,
+    room_id: String,
+    picture: Picture,
+    timeline: Entity<TimelineView>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_with(
+        store,
+        media,
+        room_id,
+        picture,
+        true,
+        Some(timeline),
+        window,
+        cx,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn open_with(
     store: Entity<Store>,
     media: Entity<MediaCache>,
     room_id: String,
     picture: Picture,
     video: bool,
+    timeline: Option<Entity<TimelineView>>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let account = koushi_gpui_bridge::account_key(store.read(cx).state());
     let viewer = cx.new(|cx| {
         let mut viewer = Viewer::new(store, media, room_id, account, picture, cx);
+        if let Some(timeline) = timeline {
+            viewer = viewer.with_timeline(timeline);
+        }
         if video {
             viewer.play_when_ready();
         }
