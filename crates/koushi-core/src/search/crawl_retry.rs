@@ -2,10 +2,9 @@
 //!
 //! Both catch-up enqueue paths — the room-list notification and the due timer —
 //! go through `catch_up_checkpoint`, which now waits per room after a failure.
-//! These tests drive the real actor methods with a fake clock and synthetic
+//! These tests drive the real actor methods with paused Tokio time and synthetic
 //! rooms, so no wall-clock sleep decides an outcome.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::*;
@@ -15,36 +14,6 @@ use matrix_sdk::test_utils::mocks::MatrixMockServer;
 
 const ROOM: &str = "!catchup-retry:example.invalid";
 const OTHER_ROOM: &str = "!catchup-retry-other:example.invalid";
-
-struct FakeClock {
-    now_ms: AtomicU64,
-}
-
-impl FakeClock {
-    fn new(now_ms: u64) -> Arc<Self> {
-        Arc::new(Self {
-            now_ms: AtomicU64::new(now_ms),
-        })
-    }
-
-    fn now_ms(&self) -> u64 {
-        self.now_ms.load(Ordering::SeqCst)
-    }
-
-    fn advance(&self, delta: Duration) {
-        let delta_ms = delta.as_millis().min(u128::from(u64::MAX)) as u64;
-        let now = self.now_ms();
-        self.now_ms
-            .store(now.saturating_add(delta_ms), Ordering::SeqCst);
-    }
-}
-
-fn install_clock(actor: &mut SearchActor) -> Arc<FakeClock> {
-    let clock = FakeClock::new(1_000_000);
-    let source = clock.clone();
-    actor.epoch_ms = Arc::new(move || source.now_ms());
-    clock
-}
 
 fn active_settings() -> SearchCrawlerSettings {
     SearchCrawlerSettings {
@@ -150,13 +119,12 @@ fn catch_up_retry_delay_doubles_and_is_bounded() {
     assert_eq!(catch_up_retry_delay(u32::MAX), CATCH_UP_RETRY_MAX_DELAY);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn catch_up_failure_waits_on_both_enqueue_paths_and_success_clears_it() {
     let _guard = koushi_diagnostics::test_support::lock_async().await;
     let (mut actor, _action_rx) = actor_fixture().await;
-    let clock = install_clock(&mut actor);
     let settings = active_settings();
-    settle_room(&mut actor, ROOM, "$old-boundary", "$new", clock.now_ms());
+    settle_room(&mut actor, ROOM, "$old-boundary", "$new", 0);
 
     // Before any failure the overdue room catches up immediately.
     assert!(
@@ -217,14 +185,14 @@ async fn catch_up_failure_waits_on_both_enqueue_paths_and_success_clears_it() {
     );
 
     // One millisecond before the wait expires is still suppressed.
-    clock.advance(CATCH_UP_RETRY_BASE_DELAY - Duration::from_millis(1));
+    tokio::time::advance(CATCH_UP_RETRY_BASE_DELAY - Duration::from_millis(1)).await;
     actor
         .handle_rooms_available(notification(ROOM, "$new"))
         .await;
     assert!(!actor.queued_crawl_rooms.contains(ROOM));
 
     // At the deadline the room catches up again.
-    clock.advance(Duration::from_millis(1));
+    tokio::time::advance(Duration::from_millis(1)).await;
     actor
         .handle_rooms_available(notification(ROOM, "$new"))
         .await;
@@ -261,13 +229,12 @@ async fn catch_up_failure_waits_on_both_enqueue_paths_and_success_clears_it() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_catch_up_wait_is_per_room() {
     let (mut actor, _action_rx) = actor_fixture().await;
-    let clock = install_clock(&mut actor);
     let settings = active_settings();
-    settle_room(&mut actor, ROOM, "$old-a", "$new-a", clock.now_ms());
-    settle_room(&mut actor, OTHER_ROOM, "$old-b", "$new-b", clock.now_ms());
+    settle_room(&mut actor, ROOM, "$old-a", "$new-a", 0);
+    settle_room(&mut actor, OTHER_ROOM, "$old-b", "$new-b", 0);
 
     fail_catch_up(&mut actor, ROOM, "$old-a", SearchCrawlerFailureKind::Sdk).await;
 
@@ -293,11 +260,10 @@ async fn failed_catch_up_wait_is_per_room() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_failure() {
     let (mut actor, _action_rx) = actor_fixture().await;
-    let clock = install_clock(&mut actor);
-    settle_room(&mut actor, ROOM, "$old-boundary", "$new", clock.now_ms());
+    settle_room(&mut actor, ROOM, "$old-boundary", "$new", 0);
 
     fail_catch_up(
         &mut actor,
@@ -313,7 +279,7 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
             .map(|backoff| backoff.failures),
         Some(1)
     );
-    clock.advance(CATCH_UP_RETRY_BASE_DELAY);
+    tokio::time::advance(CATCH_UP_RETRY_BASE_DELAY).await;
     actor
         .handle_rooms_available(notification(ROOM, "$new"))
         .await;
@@ -377,7 +343,7 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
         !actor.queued_crawl_rooms.contains(ROOM),
         "the timer path also waits after the new failure"
     );
-    clock.advance(CATCH_UP_RETRY_BASE_DELAY);
+    tokio::time::advance(CATCH_UP_RETRY_BASE_DELAY).await;
     actor.queue_due_catch_up().await;
     assert!(
         !actor.queued_crawl_rooms.contains(ROOM),
@@ -385,7 +351,7 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
     );
 
     // A second partial-success-then-failure cycle doubles the wait again.
-    clock.advance(CATCH_UP_RETRY_BASE_DELAY);
+    tokio::time::advance(CATCH_UP_RETRY_BASE_DELAY).await;
     actor.queue_due_catch_up().await;
     assert!(actor.queued_crawl_rooms.contains(ROOM));
     let mut checkpoint = actor
@@ -426,7 +392,7 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
         Some(3),
         "repeated partial-success/failure cycles keep doubling"
     );
-    clock.advance(CATCH_UP_RETRY_BASE_DELAY);
+    tokio::time::advance(CATCH_UP_RETRY_BASE_DELAY).await;
     actor.queue_due_catch_up().await;
     assert!(
         !actor.queued_crawl_rooms.contains(ROOM),
@@ -434,7 +400,7 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
     );
 
     // Full completion clears the wait.
-    clock.advance(CATCH_UP_RETRY_BASE_DELAY * 3);
+    tokio::time::advance(CATCH_UP_RETRY_BASE_DELAY * 3).await;
     actor.queue_due_catch_up().await;
     assert!(actor.queued_crawl_rooms.contains(ROOM));
     let mut checkpoint = actor
@@ -460,15 +426,14 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn catch_up_failure_backoff_doubles_to_the_cap() {
     let (mut actor, _action_rx) = actor_fixture().await;
-    let clock = install_clock(&mut actor);
-    settle_room(&mut actor, ROOM, "$old-boundary", "$new", clock.now_ms());
+    settle_room(&mut actor, ROOM, "$old-boundary", "$new", 0);
 
     let expected_secs = [30, 60, 120, 240, 480, 900, 900];
     for (index, expected_secs) in expected_secs.into_iter().enumerate() {
-        let now = clock.now_ms();
+        let now = executor::Instant::now();
         fail_catch_up(
             &mut actor,
             ROOM,
@@ -482,19 +447,18 @@ async fn catch_up_failure_backoff_doubles_to_the_cap() {
             .expect("backoff entry after failure");
         assert_eq!(backoff.failures, index as u32 + 1);
         assert_eq!(
-            backoff.retry_at_ms,
-            now + expected_secs * 1000,
+            backoff.retry_at,
+            now + Duration::from_secs(expected_secs),
             "failure {} wait",
             index + 1
         );
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn busy_room_notifications_do_not_reset_the_retry_deadline() {
     let (mut actor, _action_rx) = actor_fixture().await;
-    let clock = install_clock(&mut actor);
-    settle_room(&mut actor, ROOM, "$old-boundary", "$new", clock.now_ms());
+    settle_room(&mut actor, ROOM, "$old-boundary", "$new", 0);
 
     fail_catch_up(
         &mut actor,
@@ -503,35 +467,35 @@ async fn busy_room_notifications_do_not_reset_the_retry_deadline() {
         SearchCrawlerFailureKind::Sdk,
     )
     .await;
-    let before = *actor
+    let before = actor
         .catch_up_backoff
         .get(ROOM)
-        .expect("backoff entry after failure");
-    clock.advance(Duration::from_secs(5));
+        .expect("backoff entry after failure")
+        .retry_at;
+    tokio::time::advance(Duration::from_secs(5)).await;
 
     actor
         .handle_rooms_available(notification(ROOM, "$newer"))
         .await;
     assert!(!actor.queued_crawl_rooms.contains(ROOM));
     assert_eq!(
-        actor.catch_up_backoff.get(ROOM),
-        Some(&before),
+        actor.catch_up_backoff.get(ROOM).map(|entry| entry.retry_at),
+        Some(before),
         "a busy-room notification must not move the retry deadline"
     );
 
     actor.queue_due_catch_up().await;
     assert!(!actor.queued_crawl_rooms.contains(ROOM));
     assert_eq!(
-        actor.catch_up_backoff.get(ROOM),
-        Some(&before),
+        actor.catch_up_backoff.get(ROOM).map(|entry| entry.retry_at),
+        Some(before),
         "a due-timer tick must not move the retry deadline either"
     );
 }
 
 async fn actor_with_failed_catch_up() -> SearchActor {
     let (mut actor, _action_rx) = actor_fixture().await;
-    let clock = install_clock(&mut actor);
-    settle_room(&mut actor, ROOM, "$old-boundary", "$new", clock.now_ms());
+    settle_room(&mut actor, ROOM, "$old-boundary", "$new", 0);
     fail_catch_up(
         &mut actor,
         ROOM,
@@ -543,7 +507,7 @@ async fn actor_with_failed_catch_up() -> SearchActor {
     actor
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_catch_up_wait_is_pruned_on_departure() {
     let mut actor = actor_with_failed_catch_up().await;
     actor
@@ -559,7 +523,7 @@ async fn failed_catch_up_wait_is_pruned_on_departure() {
     assert!(!actor.catch_up_backoff.contains_key(ROOM));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_catch_up_wait_is_pruned_on_policy_disable() {
     let mut actor = actor_with_failed_catch_up().await;
     actor
@@ -575,14 +539,14 @@ async fn failed_catch_up_wait_is_pruned_on_policy_disable() {
     assert!(!actor.catch_up_backoff.contains_key(ROOM));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_catch_up_wait_is_pruned_on_reread() {
     let mut actor = actor_with_failed_catch_up().await;
     actor.note_reread_needed(ROOM);
     assert!(!actor.catch_up_backoff.contains_key(ROOM));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_catch_up_wait_is_pruned_on_pause() {
     let mut actor = actor_with_failed_catch_up().await;
     let mut paused = notification(ROOM, "$new");
@@ -592,20 +556,13 @@ async fn failed_catch_up_wait_is_pruned_on_pause() {
     assert!(actor.catch_up_timer.is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn catch_up_failure_kinds_are_counted_without_identifiers() {
     let _guard = koushi_diagnostics::test_support::lock_async().await;
     let (mut actor, _action_rx) = actor_fixture().await;
-    let clock = install_clock(&mut actor);
     const PRIVATE_ROOM: &str = "!private-catchup-room:example.invalid";
     const PRIVATE_EVENT: &str = "$private-catchup-event:example.invalid";
-    settle_room(
-        &mut actor,
-        PRIVATE_ROOM,
-        "$old-boundary",
-        PRIVATE_EVENT,
-        clock.now_ms(),
-    );
+    settle_room(&mut actor, PRIVATE_ROOM, "$old-boundary", PRIVATE_EVENT, 0);
 
     let sdk_before = history_metric_value(HistoryOrigin::Crawler, HistoryMetric::CrawlerFailureSdk);
     let unavailable_before = history_metric_value(
@@ -661,4 +618,59 @@ async fn catch_up_failure_kinds_are_counted_without_identifiers() {
             "{forbidden} leaked into failure diagnostics: {summary}"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_preserves_the_committed_anchor_and_catches_up_new_arrivals_afterwards() {
+    let (mut actor, _rx) = actor_fixture().await;
+    settle_room(&mut actor, ROOM, "$old", "$latest", 0);
+    let mut checkpoint = catch_up_checkpoint_for(&actor, ROOM, "$old");
+    checkpoint.first_page = false;
+    checkpoint.persisted_cursor = koushi_sdk::MatrixPersistedEventCursor::from_stable_id("21");
+    checkpoint.persisted_cursor_anchor_event_id = Some("$anchor".into());
+    checkpoint.latest_event_id_at_start = Some("$latest".into());
+    checkpoint.pending_redactions.insert("$removed".into());
+    checkpoint.history_source = crate::search_crawler::CrawlHistorySource::Network;
+    checkpoint.processed = 150;
+    actor
+        .handle_crawl_result_for_test(HistoryCrawlPageResult::Failed {
+            checkpoint,
+            kind: SearchCrawlerFailureKind::Sdk,
+        })
+        .await;
+    actor
+        .handle_rooms_available(notification(ROOM, "$newer"))
+        .await;
+    assert!(actor.crawl_queue.is_empty());
+    tokio::time::advance(CATCH_UP_RETRY_BASE_DELAY).await;
+    actor.queue_due_catch_up().await;
+    let next = actor.pop_crawl_checkpoint_for_test().expect("retry due");
+    assert_eq!(
+        next.persisted_cursor_anchor_event_id.as_deref(),
+        Some("$anchor")
+    );
+    assert_eq!(next.processed, 150);
+    assert_eq!(next.latest_event_id_at_start.as_deref(), Some("$latest"));
+    assert!(next.pending_redactions.contains("$removed"));
+    assert!(next.resume_cursor_needs_validation);
+    assert_eq!(
+        next.history_source,
+        crate::search_crawler::CrawlHistorySource::Store
+    );
+    actor
+        .handle_crawl_result_for_test(HistoryCrawlPageResult::Success {
+            checkpoint: next,
+            messages: vec![],
+            completed: true,
+            work_permit: None,
+        })
+        .await;
+    let follow_up = actor
+        .pop_crawl_checkpoint_for_test()
+        .expect("tail advanced during wait");
+    assert_eq!(follow_up.catch_up_after.as_deref(), Some("$latest"));
+    assert_eq!(
+        follow_up.latest_event_id_at_start.as_deref(),
+        Some("$newer")
+    );
 }

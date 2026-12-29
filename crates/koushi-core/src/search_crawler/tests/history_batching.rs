@@ -4667,3 +4667,116 @@ async fn disabled_room_skips_crawl_and_re_enable_catches_up() {
         "catch-up writes the missing documents after re-enable"
     );
 }
+
+/// Fail after a committed prefix, then count all SQLite event bodies decoded
+/// while catching up the last 50 messages. No app-global counters or timing.
+#[tokio::test]
+async fn retry_read_budget_is_independent_of_committed_history() {
+    use crate::search::{CrawlerRoomsNotification, SearchActor};
+    use crate::store::test_support::{file_store_actor, make_key_id};
+    for total in [350, 1350] {
+        let room_id = room_id!("!read-budget:example.invalid");
+        let (_server, _client, session, _index, _sdk, _cache) =
+            setup_persisted_room(room_id, total, "budget").await;
+        let data_dir = tempfile::tempdir().unwrap();
+        let cred_dir = tempfile::tempdir().unwrap();
+        let key_id = make_key_id();
+        let store = file_store_actor(&data_dir, &cred_dir);
+        let instance = store.search_index_instance(&key_id).unwrap();
+        let settings = SearchCrawlerSettings::default();
+
+        let (action_tx, _action_rx) = tokio::sync::mpsc::channel(128);
+        let (event_tx, _event_rx) = tokio::sync::broadcast::channel(32);
+        let (_tx, msg_rx) = tokio::sync::mpsc::channel(32);
+        let mut actor = SearchActor::new_for_crawl_test(
+            session.clone(),
+            action_tx,
+            event_tx,
+            msg_rx,
+            AccountWorkScheduler::default(),
+            (store.clone(), key_id.clone(), instance),
+        );
+
+        let notify = |latest: &str| CrawlerRoomsNotification {
+            room_ids: vec![room_id.to_string()],
+            latest_event_ids: [(room_id.to_string(), latest.to_owned())].into(),
+            disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
+            settings: settings.clone(),
+        };
+        let latest = "$hist-newest:example.invalid";
+        actor
+            .handle_rooms_available_for_test(notify("$hist00000:example.invalid"))
+            .await;
+        let initial = actor.pop_crawl_checkpoint_for_test().unwrap();
+        actor
+            .handle_crawl_result_for_test(HistoryCrawlPageResult::Success {
+                checkpoint: initial,
+                messages: vec![],
+                completed: true,
+                work_permit: None,
+            })
+            .await;
+        actor.handle_rooms_available_for_test(notify(latest)).await;
+        let mut cp = actor.pop_crawl_checkpoint_for_test().unwrap();
+        assert!(cp.catch_up_after.is_some());
+        let prefix = (total - 50) as u64;
+        while cp.processed < prefix {
+            cp.commit_limits.max_events = (prefix - cp.processed) as usize;
+            let prior = cp.processed;
+            let result =
+                run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), cp).await;
+            actor.handle_crawl_result_for_test(result).await;
+            cp = actor.pop_crawl_checkpoint_for_test().unwrap();
+            assert!(cp.processed > prior);
+        }
+        assert_eq!(cp.processed, prefix);
+        actor
+            .handle_crawl_result_for_test(HistoryCrawlPageResult::Failed {
+                checkpoint: cp,
+                kind: SearchCrawlerFailureKind::Sdk,
+            })
+            .await;
+        let before = persisted_reads(&session).await;
+        for _ in 0..8 {
+            actor.handle_rooms_available_for_test(notify(latest)).await;
+        }
+        assert!(actor.pop_crawl_checkpoint_for_test().is_none());
+        let waiting = persisted_reads(&session).await;
+        assert_eq!(waiting.body_bytes_decoded, before.body_bytes_decoded);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::time::resume();
+        actor.handle_rooms_available_for_test(notify(latest)).await;
+        let mut next = actor.pop_crawl_checkpoint_for_test().unwrap();
+        let mut turns = 0;
+        loop {
+            turns += 1;
+            assert!(turns <= 5, "retry did not finish");
+            let result =
+                run_history_crawl_page(session.clone(), AccountWorkScheduler::default(), next)
+                    .await;
+            let HistoryCrawlPageResult::Success {
+                checkpoint,
+                completed,
+                ..
+            } = result
+            else {
+                panic!("retry failed")
+            };
+            if completed {
+                assert_eq!(checkpoint.processed, prefix + 49);
+                break;
+            }
+            next = checkpoint;
+        }
+        let after = persisted_reads(&session).await;
+        let bytes = after.body_bytes_decoded - before.body_bytes_decoded;
+        let rows = after.body_rows_decoded - before.body_rows_decoded;
+        println!("prefix={prefix} retry rows={rows} bytes={bytes}");
+        // 49 missing messages plus the previous completion boundary.
+        assert_eq!(rows, 50);
+        assert!((1..=32 * 1024).contains(&bytes));
+    }
+}
