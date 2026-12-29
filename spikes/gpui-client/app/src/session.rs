@@ -16,6 +16,7 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
         alert::Alert,
         button::{Button, ButtonVariants as _},
+        dialog::DialogId,
         h_flex,
         input::{Input, InputContentType, InputEvent, InputState},
         scroll::ScrollableElement as _,
@@ -144,6 +145,8 @@ pub struct SessionView {
     /// The other device has not answered for a while.
     device_slow: Option<Task<()>>,
     device_is_slow: bool,
+    /// Pre-flight confirmation dialog for device-to-device verification.
+    device_confirm_dialog: Option<DialogId>,
     lost_key: Option<lost_key::LostKey>,
     element: lost_key::ElementKeys,
     reset: Option<lost_key::Reset>,
@@ -285,6 +288,7 @@ impl SessionView {
             attempt: Attempt::None,
             device_slow: None,
             device_is_slow: false,
+            device_confirm_dialog: None,
             lost_key: None,
             element: Default::default(),
             reset: None,
@@ -363,6 +367,11 @@ impl SessionView {
             .or_else(|| self.follow_reset(&state, window, cx));
         let screen = self.screen_now(&state);
         if self.screen != Some(screen) {
+            if screen != Screen::Verify
+                && let Some(id) = self.device_confirm_dialog.take()
+            {
+                window.close_dialog_by_id(id, cx);
+            }
             self.device_is_slow = false;
             self.device_slow = (screen == Screen::OtherDevice).then(|| {
                 cx.spawn(async move |this, cx| {
@@ -501,18 +510,39 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(id) = self.device_confirm_dialog.take() {
+            window.close_dialog_by_id(id, cx);
+        }
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        let slot = std::rc::Rc::new(std::cell::Cell::new(None));
+        let closing_slot = slot.clone();
+        let closing_this = this.clone();
+        let id = window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
             let title = t("gate.deviceVerificationDialogTitle");
             let prepare = t("gate.deviceVerificationDialogPrepare");
             let copy = t("gate.deviceVerificationDialogCopy");
             let use_key = this.clone();
             let proceed = this.clone();
+            let closing_slot = closing_slot.clone();
+            let closing_this = closing_this.clone();
             dialog
-                .title(title)
+                .title(
+                    div()
+                        .id("device-verification-dialog-title")
+                        .child(title.clone())
+                        .test_text(title),
+                )
                 .w(px(440.))
                 .on_ok(|_, _, _| false)
+                .on_close(move |_, _, cx| {
+                    let id = closing_slot.get();
+                    let _ = closing_this.update(cx, |this, _| {
+                        if this.device_confirm_dialog == id {
+                            this.device_confirm_dialog = None;
+                        }
+                    });
+                })
                 .child(
                     v_flex()
                         .id("device-verification-confirm")
@@ -581,6 +611,8 @@ impl SessionView {
                         ),
                 )
         });
+        slot.set(Some(id));
+        self.device_confirm_dialog = Some(id);
     }
 
     /// Asks another signed-in session of this account to verify this one.
@@ -1157,6 +1189,10 @@ impl Render for SessionView {
                 };
                 // Nothing can be entered for an account that never had a key.
                 let has_key = methods.is_none_or(|methods| !methods.is_empty());
+                let has_recovery_key = methods.is_some_and(|methods| {
+                    methods.contains(&VerificationMethodCapability::RecoveryKey)
+                        || methods.contains(&VerificationMethodCapability::SecurityPhrase)
+                });
                 let has_device = methods.is_some_and(|methods| {
                     methods.contains(&VerificationMethodCapability::ExistingDeviceSas)
                 });
@@ -1222,7 +1258,9 @@ impl Render for SessionView {
                 } else {
                     no_key.primary()
                 })
-                .when(has_device, |card| card.child(other_device(has_key, cx)))
+                .when(has_device, |card| {
+                    card.child(other_device(has_recovery_key, cx))
+                })
                 .child(self.sign_out_button(cx))
             }
             Screen::OtherDevice => {
@@ -1269,11 +1307,20 @@ impl Render for SessionView {
                         .on_click(cx.listener(|this, _, _, cx| this.verify_with_other_device(cx))),
                 )
                 .child(self.sign_out_button(cx)),
-            Screen::LostKey(step) => self.lost_key_card(step, card, &state, error.clone(), cx),
-            Screen::ApproveWithPassword => self.approval_card(false, card, error.clone(), cx),
-            Screen::ApproveInBrowser => self.approval_card(true, card, error.clone(), cx),
+            Screen::LostKey(step) => {
+                self.lost_key_card(step, card, &state, error.clone(), show_duplicate_otk, cx)
+            }
+            Screen::ApproveWithPassword => {
+                self.approval_card(false, card, error.clone(), show_duplicate_otk, cx)
+            }
+            Screen::ApproveInBrowser => {
+                self.approval_card(true, card, error.clone(), show_duplicate_otk, cx)
+            }
             Screen::Working => card
                 .child(head(t("gate.startOverWorking"), SharedString::default()))
+                .when(show_duplicate_otk, |card| {
+                    card.child(duplicate_one_time_key_alert(cx))
+                })
                 .child(Spinner::new().small()),
             Screen::KeyNotKept => card
                 .child(head(
