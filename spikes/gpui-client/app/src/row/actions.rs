@@ -447,7 +447,7 @@ impl Render for AliasDialog {
 
 // ----------------------------------------------------------------- forward
 
-pub(super) fn open_forward(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_forward(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| ForwardDialog::new(env.clone(), event_id.to_owned(), window, cx));
     dialog(t("timeline.forwardMessage"), 420., view, window, cx);
 }
@@ -681,7 +681,7 @@ pub fn megolm_rotation_reason_id(reason: TimelineMegolmSessionReason) -> &'stati
     }
 }
 
-pub(super) fn open_source(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_source(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
     let view =
         cx.new(|cx| SourceDialog::new(env.store.clone(), env.key.clone(), event_id.to_owned(), cx));
     dialog(t("timeline.messageSource"), 560., view, window, cx);
