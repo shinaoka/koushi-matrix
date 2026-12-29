@@ -2,6 +2,7 @@
 //! view source. Which entries exist is Core's word (`can_*`, pinned and saved
 //! lists); `plan` only reads it.
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -16,8 +17,9 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     protocol::{
-        AccountCommand, CoreCommand, RoomCommand, SavedMessagesRequest, TimelineCommand,
-        TimelineEvent, TimelineItem, TimelineItemId, TimelineMessageSource,
+        AccountCommand, CoreCommand, RequestId, RoomCommand, SavedMessagesRequest, TimelineCommand,
+        TimelineEvent, TimelineItem, TimelineItemId, TimelineKey, TimelineMegolmSessionReason,
+        TimelineMessageSource,
     },
     state::{
         AppState, RoomSummary, SavedMessagesLoadState, SessionState, normalize_cjk_search_text,
@@ -27,7 +29,7 @@ use koushi_gpui_bridge::{
 use super::Env;
 use crate::{
     i18n::{t, tf},
-    store::StoreEvent,
+    store::{Store, StoreEvent},
 };
 
 /// A Lucide icon of the kit's asset set.
@@ -414,8 +416,39 @@ impl Render for ReportDialog {
 
 // ------------------------------------------------------------------ source
 
+/// The catalogue id describing why an outbound Megolm session rotated.
+pub fn megolm_rotation_reason_id(reason: TimelineMegolmSessionReason) -> &'static str {
+    match reason {
+        TimelineMegolmSessionReason::Initial => "timeline.megolmReasonInitial",
+        TimelineMegolmSessionReason::ExpiredTime => "timeline.megolmReasonExpiredTime",
+        TimelineMegolmSessionReason::ExpiredMessageCount => {
+            "timeline.megolmReasonExpiredMessageCount"
+        }
+        TimelineMegolmSessionReason::MembershipOrDeviceChange => {
+            "timeline.megolmReasonMembershipOrDeviceChange"
+        }
+        TimelineMegolmSessionReason::EncryptionSettingsChanged => {
+            "timeline.megolmReasonEncryptionSettingsChanged"
+        }
+        TimelineMegolmSessionReason::ExplicitDiscard => "timeline.megolmReasonExplicitDiscard",
+        TimelineMegolmSessionReason::FullMemberListReload => {
+            "timeline.megolmReasonFullMemberListReload"
+        }
+        TimelineMegolmSessionReason::RoomSubscription => "timeline.megolmReasonRoomSubscription",
+        TimelineMegolmSessionReason::LimitedSyncResponse => {
+            "timeline.megolmReasonLimitedSyncResponse"
+        }
+        TimelineMegolmSessionReason::KeyShareFailure => "timeline.megolmReasonKeyShareFailure",
+        TimelineMegolmSessionReason::StoreMissing => "timeline.megolmReasonStoreMissing",
+        TimelineMegolmSessionReason::Invalidated => "timeline.megolmReasonInvalidated",
+        TimelineMegolmSessionReason::Unknown => "timeline.megolmReasonUnknown",
+        TimelineMegolmSessionReason::NotRetained => "timeline.megolmReasonNotRetained",
+    }
+}
+
 pub fn open_source(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| SourceDialog::new(env.clone(), event_id.to_owned(), cx));
+    let view =
+        cx.new(|cx| SourceDialog::new(env.store.clone(), env.key.clone(), event_id.to_owned(), cx));
     dialog(t("timeline.messageSource"), 560., view, window, cx);
 }
 
@@ -425,15 +458,20 @@ enum SourceState {
     Loaded(Box<TimelineMessageSource>),
 }
 
-struct SourceDialog {
+pub struct SourceDialog {
+    request_id: RequestId,
     state: SourceState,
     _subscription: Subscription,
 }
 
 impl SourceDialog {
-    fn new(env: Env, event_id: String, cx: &mut Context<Self>) -> Self {
-        let key = env.key.clone();
-        let request = env.store.update(cx, |store, _| {
+    pub fn new(
+        store: Entity<Store>,
+        key: TimelineKey,
+        event_id: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let request = store.update(cx, |store, _| {
             store.bridge().send(|request_id| {
                 CoreCommand::Timeline(TimelineCommand::LoadMessageSource {
                     request_id,
@@ -442,28 +480,28 @@ impl SourceDialog {
                 })
             })
         });
-        let subscription = cx.subscribe(
-            &env.store,
-            move |this: &mut Self, _, event, cx| match event {
-                StoreEvent::Timeline(TimelineEvent::MessageSourceLoaded {
-                    request_id,
-                    source,
-                    ..
-                }) if *request_id == request => {
-                    this.state = SourceState::Loaded(source.clone());
-                    cx.notify();
-                }
-                StoreEvent::Failed { request_id, .. } if *request_id == request => {
-                    this.state = SourceState::Failed;
-                    cx.notify();
-                }
-                _ => {}
-            },
-        );
+        let subscription = cx.subscribe(&store, move |this: &mut Self, _, event, cx| match event {
+            StoreEvent::Timeline(TimelineEvent::MessageSourceLoaded {
+                request_id, source, ..
+            }) if *request_id == request => {
+                this.state = SourceState::Loaded(source.clone());
+                cx.notify();
+            }
+            StoreEvent::Failed { request_id, .. } if *request_id == request => {
+                this.state = SourceState::Failed;
+                cx.notify();
+            }
+            _ => {}
+        });
         Self {
+            request_id: request,
             state: SourceState::Loading,
             _subscription: subscription,
         }
+    }
+
+    pub fn request_id(&self) -> RequestId {
+        self.request_id
     }
 }
 
@@ -472,7 +510,8 @@ fn copy_button(id: &'static str, label: SharedString, text: String) -> impl Into
         Button::new(id)
             .xsmall()
             .outline()
-            .label(label)
+            .label(label.clone())
+            .test_text(label)
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
             }),
@@ -491,19 +530,28 @@ impl Render for SourceDialog {
                     div()
                         .flex_none()
                         .text_color(theme.muted_foreground)
-                        .child(label),
+                        .child(label.clone())
+                        .test_text(label),
                 )
-                .child(div().min_w_0().child(value))
+                .child(div().min_w_0().child(value.clone()).test_text(value))
         };
         let body = match &self.state {
-            SourceState::Loading => div()
-                .text_color(theme.muted_foreground)
-                .child(t("timeline.loading"))
-                .into_any_element(),
-            SourceState::Failed => div()
-                .text_color(theme.danger)
-                .child(t("room.operationFailed"))
-                .into_any_element(),
+            SourceState::Loading => {
+                let loading = t("timeline.loading");
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(loading.clone())
+                    .test_text(loading)
+                    .into_any_element()
+            }
+            SourceState::Failed => {
+                let failed = t("room.operationFailed");
+                div()
+                    .text_color(theme.danger)
+                    .child(failed.clone())
+                    .test_text(failed)
+                    .into_any_element()
+            }
             SourceState::Loaded(source) => {
                 let json = source
                     .original_json
@@ -528,11 +576,29 @@ impl Render for SourceDialog {
                             .clone()
                             .unwrap_or_else(|| t("timeline.sourceNoBody").to_string()),
                     ))
-                    .when_some(source.megolm_session_fingerprint.clone(), |this, f| {
-                        this.child(line(t("timeline.megolmSessionFingerprint"), f))
-                    })
+                    .when_some(
+                        source
+                            .megolm_session_fingerprint
+                            .as_deref()
+                            .filter(|f| !f.is_empty())
+                            .map(str::to_owned),
+                        |this, f| {
+                            this.child(line(t("timeline.megolmSessionFingerprint"), f.clone()))
+                                .child(copy_button(
+                                    "source-copy-megolm-fingerprint",
+                                    t("timeline.copyMegolmSessionFingerprint"),
+                                    f,
+                                ))
+                        },
+                    )
                     .when_some(source.megolm_message_index, |this, i| {
                         this.child(line(t("timeline.megolmMessageIndex"), i.to_string()))
+                    })
+                    .when_some(source.megolm_session_rotation_reason, |this, reason| {
+                        this.child(line(
+                            t("timeline.megolmRotationReason"),
+                            t(megolm_rotation_reason_id(reason)).to_string(),
+                        ))
                     })
                     .when_some(json, |this, json| {
                         this.child(copy_button(
