@@ -6,6 +6,7 @@ extern crate gpui_kit as gpui;
 use std::{sync::Arc, time::Duration};
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, TestAppContext, VisualTestContext, Window, component::Root,
@@ -64,16 +65,37 @@ impl Play<'_> {
         self.cx.update(|window, _| window.try_find(id).is_some())
     }
 
-    fn text(&mut self, id: &'static str) -> Option<String> {
+    fn painted_texts(&mut self) -> Vec<String> {
+        self.cx.update(|window, _| {
+            texts(window)
+                .into_iter()
+                .map(|line| line.text().to_owned())
+                .collect()
+        })
+    }
+
+    fn label(&mut self, id: &'static str) -> Option<String> {
         self.cx.update(|window, _| {
             window
                 .try_find(id)
-                .and_then(|node| node.text().map(str::to_owned))
+                .and_then(|node| node.label().map(str::to_owned))
         })
     }
 
     fn finish_dialog_close(&mut self) {
         self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.draw();
+        self.draw();
+    }
+
+    fn scroll_down(&mut self, id: &'static str, by: f32) {
+        self.cx.update(|window, cx| {
+            window.scroll(
+                id,
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-by))),
+                cx,
+            );
+        });
         self.draw();
         self.draw();
     }
@@ -274,16 +296,20 @@ fn device_verification_asks_before_starting_and_warns_on_duplicate_otk(cx: &mut 
     // Opening device verification first shows the pre-flight guidance dialog.
     play.click("verify-other-device");
     assert!(play.has("device-verification-confirm"));
-    assert_eq!(
-        play.text("device-verification-dialog-prepare").as_deref(),
-        Some(t("gate.deviceVerificationDialogPrepare").as_ref())
+    let shown = play.painted_texts();
+    assert!(
+        shown.contains(&t("gate.deviceVerificationDialogPrepare").to_string()),
+        "{shown:?}"
     );
-    assert_eq!(
-        play.text("device-verification-dialog-copy").as_deref(),
-        Some(t("gate.deviceVerificationDialogCopy").as_ref())
+    assert!(
+        shown.contains(&t("gate.deviceVerificationDialogCopy").to_string()),
+        "{shown:?}"
     );
     assert!(play.has("device-verification-use-key"));
-    assert!(play.has("try-device-verification-anyway"));
+    assert_eq!(
+        play.label("try-device-verification-anyway").as_deref(),
+        Some(t("gate.tryDeviceVerificationAnyway").as_ref())
+    );
 
     // Choosing the recovery key closes the dialog without starting device verification.
     play.click("device-verification-use-key");
@@ -294,14 +320,30 @@ fn device_verification_asks_before_starting_and_warns_on_duplicate_otk(cx: &mut 
     state.e2ee_trust.key_upload = KeyUploadHealth::DuplicateOneTimeKey;
     play.show(state);
     assert!(play.has("duplicate-one-time-key"));
-    assert_eq!(
-        play.text("duplicate-one-time-key-title").as_deref(),
-        Some(t("gate.duplicateOneTimeKeyTitle").as_ref())
+    let shown = play.painted_texts();
+    assert!(
+        shown.contains(&t("gate.duplicateOneTimeKeyTitle").to_string()),
+        "{shown:?}"
     );
-    assert_eq!(
-        play.text("duplicate-one-time-key-copy").as_deref(),
-        Some(t("gate.duplicateOneTimeKeyCopy").as_ref())
+    assert!(
+        shown.contains(&t("gate.duplicateOneTimeKeyCopy").to_string()),
+        "{shown:?}"
     );
+
+    // The warning stays visible while waiting for another device's verification.
+    let mut verifying = AppState {
+        session: SessionState::Verifying {
+            info: info(),
+            gate: gate(None),
+            method: VerificationMethod::ExistingDeviceSas,
+            flow_id: 9,
+            sas_emojis: Vec::new(),
+        },
+        ..AppState::default()
+    };
+    verifying.e2ee_trust.key_upload = KeyUploadHealth::DuplicateOneTimeKey;
+    play.show(verifying);
+    assert!(play.has("duplicate-one-time-key"));
 }
 
 #[gpui::test]
@@ -313,17 +355,24 @@ fn setup_gate_offers_element_migration_and_locked_screen_names_account(cx: &mut 
     };
     let mut play = play(cx, "setup-migrate-locked", setup);
     assert!(play.has("migrate-offer"));
+    let shown = play.painted_texts();
+    assert!(
+        shown.contains(&t("gate.migrateOfferCopy").to_string()),
+        "{shown:?}"
+    );
     assert_eq!(
-        play.text("migrate-offer-copy").as_deref(),
-        Some(t("gate.migrateOfferCopy").as_ref())
+        play.label("migrate-from-element").as_deref(),
+        Some(t("gate.migrateOffer").as_ref())
     );
     play.click("migrate-from-element");
     assert!(play.cx.debug_bounds("migration").is_some());
 
-    // Closing back to setup leaves the gate intact.
+    // Closing back to setup leaves the gate intact without opening Settings.
+    play.scroll_down("import-room-keys", 600.);
     play.click("migrate-create-backup");
     play.finish_dialog_close();
     assert!(play.cx.debug_bounds("migration").is_none());
+    assert!(!play.has("settings-scope"));
     assert!(play.has("bootstrap"));
 
     // Both soft-locked and expired sessions identify the locked Matrix account.
@@ -335,13 +384,14 @@ fn setup_gate_offers_element_migration_and_locked_screen_names_account(cx: &mut 
         };
         play.show(locked);
         assert!(play.has("locked-account"));
-        assert_eq!(
-            play.text("locked-account-label").as_deref(),
-            Some(t("settings.matrixAccount").as_ref())
+        let shown = play.painted_texts();
+        assert!(
+            shown.contains(&t("settings.matrixAccount").to_string()),
+            "{shown:?}"
         );
-        assert_eq!(
-            play.text("locked-account-user").as_deref(),
-            Some("@member:example.invalid")
+        assert!(
+            shown.contains(&"@member:example.invalid".to_string()),
+            "{shown:?}"
         );
     }
 }
