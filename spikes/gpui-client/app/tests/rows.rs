@@ -2866,8 +2866,8 @@ fn compact_hover_toolbar_on_top_cutoff_row_does_not_click_next_row_readers(
         "👍", "🎉", "❤️", "🚀", "🔥", "👀", "👏", "😄", "💯", "✨", "🙌", "🥳",
     ];
     let cases: &[(&str, Pixels, usize)] = &[
-        ("top-cutoff-390-1rx", px(390.), 1),
         ("top-cutoff-390-5rx", px(390.), 5),
+        ("top-cutoff-390-1rx", px(390.), 1),
         ("top-cutoff-560-5rx", px(560.), 5),
         ("top-cutoff-560-12rx", px(560.), 12),
         ("top-cutoff-800-12rx", px(800.), 12),
@@ -2876,7 +2876,7 @@ fn compact_hover_toolbar_on_top_cutoff_row_does_not_click_next_row_readers(
     for &(tag, pane_width, rx_count) in cases {
         let items: Vec<TimelineItem> = (1..=20u32)
             .map(|n| {
-                let (sender, label) = if n % 2 == 0 {
+                let (sender, label) = if n % 2 == 1 {
                     ("@alexandra:example.invalid", "Alexandra Smith")
                 } else {
                     ("@member:example.invalid", "Member")
@@ -2901,7 +2901,7 @@ fn compact_hover_toolbar_on_top_cutoff_row_does_not_click_next_row_readers(
             })
             .collect();
         let ids: Vec<String> = (1..=20u32).map(event_id).collect();
-        let readers: Vec<(&str, usize)> = ids.iter().map(|id| (id.as_str(), 0)).collect();
+        let readers: Vec<(&str, u64)> = ids.iter().map(|id| (id.as_str(), 0)).collect();
         let (_store, timeline, _tx, _key, events, vcx) = open_live_timeline_with_width_and_events(
             cx,
             tag,
@@ -2964,14 +2964,6 @@ fn compact_hover_toolbar_on_top_cutoff_row_does_not_click_next_row_readers(
         });
 
         let toolbar_b = bounds(vcx, "row-toolbar");
-        assert!(
-            toolbar_b.bottom() <= row1_b.bottom() + px(0.5),
-            "{tag}: compact toolbar ({toolbar_b:?}) on top cut-off row ({row1_b:?}) must not overhang into row 2 ({row2_b:?})"
-        );
-        assert!(
-            toolbar_b.bottom() <= row2_b.top() + px(0.5),
-            "{tag}: compact toolbar ({toolbar_b:?}) must not overlap row 2 ({row2_b:?})"
-        );
 
         // Click Reply near its lower edge: only Reply for row 1 fires and row 2's
         // readers dialog does not open.
@@ -2987,6 +2979,10 @@ fn compact_hover_toolbar_on_top_cutoff_row_does_not_click_next_row_readers(
             window.draw(cx).clear(cx);
         });
         assert!(
+            vcx.debug_bounds("reader-people-pinned").is_none(),
+            "{tag}: clicking Reply on top cut-off row must not open row 2's readers dialog"
+        );
+        assert!(
             matches!(
                 events.borrow().as_slice(),
                 [RowEvent::Reply(item)]
@@ -2994,10 +2990,6 @@ fn compact_hover_toolbar_on_top_cutoff_row_does_not_click_next_row_readers(
             ),
             "{tag}: clicking Reply near lower edge must emit only Reply for row 1, got {} events",
             events.borrow().len()
-        );
-        assert!(
-            vcx.debug_bounds("reader-people-pinned").is_none(),
-            "{tag}: clicking Reply on top cut-off row must not open row 2's readers dialog"
         );
 
         // Re-hover row 1 and click Thread near its lower edge: only OpenThread for
@@ -3019,6 +3011,10 @@ fn compact_hover_toolbar_on_top_cutoff_row_does_not_click_next_row_readers(
             window.draw(cx).clear(cx);
         });
         assert!(
+            vcx.debug_bounds("reader-people-pinned").is_none(),
+            "{tag}: clicking Thread on top cut-off row must not open row 2's readers dialog"
+        );
+        assert!(
             matches!(
                 events.borrow().as_slice(),
                 [RowEvent::OpenThread { root_event_id }] if *root_event_id == event_id(2)
@@ -3026,9 +3022,14 @@ fn compact_hover_toolbar_on_top_cutoff_row_does_not_click_next_row_readers(
             "{tag}: clicking Thread near lower edge must emit only OpenThread for row 1, got {} events",
             events.borrow().len()
         );
+
         assert!(
-            vcx.debug_bounds("reader-people-pinned").is_none(),
-            "{tag}: clicking Thread on top cut-off row must not open row 2's readers dialog"
+            toolbar_b.bottom() <= row1_b.bottom() + px(0.5),
+            "{tag}: compact toolbar ({toolbar_b:?}) on top cut-off row ({row1_b:?}) must not overhang into row 2 ({row2_b:?})"
+        );
+        assert!(
+            toolbar_b.bottom() <= row2_b.top() + px(0.5),
+            "{tag}: compact toolbar ({toolbar_b:?}) must not overlap row 2 ({row2_b:?})"
         );
     }
 }
