@@ -121,6 +121,7 @@ pub(crate) struct SearchMembershipRuntime {
     effective_writes_total: AtomicU64,
     effective_events_written_total: AtomicU64,
     key_cache: Mutex<BoundedKeyCache>,
+    pub(super) bundle_cache: Mutex<super::BundleCache>,
 }
 
 impl SearchMembershipRuntime {
