@@ -50,6 +50,8 @@ mod attachment_admission;
 #[cfg(test)]
 mod crawl_invalidation;
 #[cfg(test)]
+mod crawl_retry;
+#[cfg(test)]
 mod crawl_scheduling;
 #[cfg(test)]
 mod history_scale;
@@ -70,8 +72,8 @@ use koushi_search::{
     SearchRoomFilter, SearchableEvent, SensitiveString, cjk_search_query_variants,
 };
 use koushi_state::{
-    AppAction, AttachmentFilter, AttachmentScope, AttachmentSort, SearchCrawlerSettings,
-    SearchCrawlerSpeed,
+    AppAction, AttachmentFilter, AttachmentScope, AttachmentSort, SearchCrawlerFailureKind,
+    SearchCrawlerSettings, SearchCrawlerSpeed,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -120,6 +122,15 @@ const SEARCH_ACTOR_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// (#1198): a deadline inside this hold expires while every crawl is still
 /// queued. Manual `StartHistoryCrawl` checkpoints are not held.
 pub const CRAWLER_STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// First wait after a failed catch-up attempt for one room (#2724 part 5).
+/// Consecutive failures double it up to `CATCH_UP_RETRY_MAX_DELAY`; completing
+/// the catch-up clears it.
+const CATCH_UP_RETRY_BASE_DELAY: Duration = Duration::from_secs(30);
+const CATCH_UP_RETRY_MAX_DELAY: Duration = Duration::from_secs(15 * 60);
+/// Cap one armed catch-up timer so a room's retry wait is re-evaluated even
+/// when another room's wait is longer.
+const CATCH_UP_TIMER_CAP: Duration = Duration::from_secs(60);
 
 /// How many skipped rooms and persisted pages one Files query rebuilds.
 ///
@@ -576,6 +587,34 @@ impl std::fmt::Debug for SearchActorMessage {
     }
 }
 
+/// Per-room wait after failed catch-up attempts (#2724 part 5).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CatchUpBackoff {
+    failures: u32,
+    retry_at_ms: u64,
+}
+
+fn catch_up_retry_delay(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(16);
+    let base_ms = CATCH_UP_RETRY_BASE_DELAY.as_millis() as u64;
+    let max_ms = CATCH_UP_RETRY_MAX_DELAY.as_millis() as u64;
+    let delay_ms = base_ms.saturating_mul(1u64 << shift).min(max_ms);
+    Duration::from_millis(delay_ms)
+}
+
+fn crawler_failure_metric(kind: SearchCrawlerFailureKind) -> Option<HistoryMetric> {
+    match kind {
+        // `MatrixSearchError::Query` is mapped to `RoomNotFound` before it
+        // reaches the actor, so this kind cannot identify a missing room. The
+        // indexing path records its concrete lookup stage instead.
+        SearchCrawlerFailureKind::RoomNotFound | SearchCrawlerFailureKind::Decryption => None,
+        SearchCrawlerFailureKind::Sdk => Some(HistoryMetric::CrawlerFailureSdk),
+        SearchCrawlerFailureKind::IndexUnavailable => {
+            Some(HistoryMetric::CrawlerFailureIndexUnavailable)
+        }
+    }
+}
+
 /// What the actor remembers about a room whose crawl completed this session.
 #[derive(Clone)]
 struct CompletedHistoryCrawl {
@@ -1014,6 +1053,11 @@ pub(crate) struct SearchActor {
     /// `handle_rooms_available` skips their auto-start unless their latest
     /// event changed since completion, which queues a catch-up (#996).
     completed_rooms: HashMap<String, CompletedHistoryCrawl>,
+    /// Per-room wait after failed catch-up attempts. Bounded by the joined-room
+    /// set and pruned when a room leaves or the policy changes.
+    catch_up_backoff: HashMap<String, CatchUpBackoff>,
+    /// Clock source for catch-up waits (injectable for deterministic tests).
+    epoch_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// Room id to latest event id from the newest `RoomsAvailable` snapshot.
     latest_event_ids: std::collections::BTreeMap<String, String>,
     /// Monotonically increasing generation counter. Incremented each time
@@ -1135,6 +1179,8 @@ impl SearchActor {
             active_crawl_page: None,
             active_crawl_checkpoint: None,
             completed_rooms: HashMap::new(),
+            catch_up_backoff: HashMap::new(),
+            epoch_ms: Arc::new(crate::time::current_epoch_ms),
             latest_event_ids: std::collections::BTreeMap::new(),
             crawl_settings_generation: 0,
             search_progress: None,
@@ -2066,6 +2112,8 @@ impl SearchActor {
         }
         self.pending_reread
             .retain(|room_id, _| !disabled_room_ids.contains(room_id));
+        self.catch_up_backoff
+            .retain(|room_id, _| !disabled_room_ids.contains(room_id));
         self.queued_crawl_index
             .retain(|message| !message_room_is_disabled(message, &disabled_room_ids));
         self.attachment_retries
@@ -2257,6 +2305,38 @@ impl SearchActor {
             .await;
     }
 
+    fn now_ms(&self) -> u64 {
+        (self.epoch_ms)()
+    }
+
+    fn arm_catch_up_timer(&mut self, remaining: Duration) {
+        if self.catch_up_timer.is_none() {
+            let wait = remaining.min(CATCH_UP_TIMER_CAP);
+            self.catch_up_timer = Some(executor::spawn(async move {
+                executor::sleep(wait).await;
+            }));
+        }
+    }
+
+    fn note_catch_up_failure(&mut self, room_id: &str) {
+        let now = self.now_ms();
+        let entry = self
+            .catch_up_backoff
+            .entry(room_id.to_owned())
+            .or_insert(CatchUpBackoff {
+                failures: 0,
+                retry_at_ms: 0,
+            });
+        entry.failures = entry.failures.saturating_add(1);
+        let delay = catch_up_retry_delay(entry.failures);
+        let delay_ms = delay.as_millis().min(u128::from(u64::MAX)) as u64;
+        entry.retry_at_ms = now.saturating_add(delay_ms);
+        // A quiet session has no later room notification to schedule a retry.
+        if !self.crawler_is_paused() {
+            self.arm_catch_up_timer(delay);
+        }
+    }
+
     /// Catch up from a completed room's recorded history boundary (#996).
     fn catch_up_checkpoint(
         &mut self,
@@ -2266,6 +2346,7 @@ impl SearchActor {
         if self.disabled_indexing_rooms.contains(room_id) {
             return None;
         }
+        let now = self.now_ms();
         let completed = self.completed_rooms.get(room_id)?;
         let latest = self.latest_event_ids.get(room_id)?;
         if completed.latest_event_id.as_deref() == Some(latest.as_str())
@@ -2281,31 +2362,45 @@ impl SearchActor {
         if delay.is_none() && !completed.catch_up_required && self.document_store.contains(latest) {
             return None;
         }
-        if let Some(delay) = delay {
-            let elapsed = Duration::from_millis(
-                crate::time::current_epoch_ms().saturating_sub(completed.completed_at_ms),
-            );
-            if let Some(remaining) = delay
-                .checked_sub(elapsed)
-                .filter(|duration| !duration.is_zero())
-            {
-                // Re-evaluate room tags even when no new messages arrive.
-                if self.catch_up_timer.is_none() {
-                    self.catch_up_timer = Some(executor::spawn(async move {
-                        executor::sleep(remaining.min(Duration::from_secs(60))).await;
-                    }));
-                }
-                return None;
+        let completed_latest = completed.latest_event_id.clone();
+        let completed_at_ms = completed.completed_at_ms;
+        let processed = completed.processed;
+        let indexed = completed.indexed;
+        let live_remaining = delay
+            .map(|delay| {
+                let elapsed = Duration::from_millis(now.saturating_sub(completed_at_ms));
+                delay.saturating_sub(elapsed)
+            })
+            .unwrap_or_default();
+        let backoff_remaining = self
+            .catch_up_backoff
+            .get(room_id)
+            .map(|backoff| {
+                Duration::from_millis(backoff.retry_at_ms.saturating_sub(now))
+                    .min(CATCH_UP_RETRY_MAX_DELAY)
+            })
+            .unwrap_or_default();
+        let wait = live_remaining.max(backoff_remaining);
+        if !wait.is_zero() {
+            if !backoff_remaining.is_zero() && backoff_remaining >= live_remaining {
+                increment_history_metric(
+                    HistoryOrigin::Crawler,
+                    HistoryMetric::CrawlerRetriesSuppressed,
+                );
             }
+            // Re-evaluate room tags and retry waits even when no new messages
+            // arrive.
+            self.arm_catch_up_timer(wait);
+            return None;
         }
-        let checkpoint = match &completed.latest_event_id {
+        let checkpoint = match completed_latest {
             Some(after_event_id) => HistoryCrawlCheckpoint::catch_up(
                 room_id.to_owned(),
                 settings.clone(),
                 self.crawl_settings_generation,
-                after_event_id.clone(),
-                completed.processed,
-                completed.indexed,
+                after_event_id,
+                processed,
+                indexed,
             ),
             // No boundary was known when the room completed (it had no latest
             // event), so the only safe catch-up is a fresh crawl.
@@ -2480,6 +2575,12 @@ impl SearchActor {
                 if !checkpoint.manual && !self.available_crawl_rooms.contains(&checkpoint.room_id) {
                     return;
                 }
+                // Completing the catch-up clears this room's failed-attempt wait.
+                // A partial page is still the same failing cycle, so keeping the
+                // wait lets repeated partial-success/failure cycles keep doubling.
+                if completed {
+                    self.catch_up_backoff.remove(&checkpoint.room_id);
+                }
                 // The permit covers page/index work, not Files cache admission.
                 drop(work_permit);
                 // A change that arrived while this scan ran is not covered by
@@ -2528,9 +2629,10 @@ impl SearchActor {
                             .await;
                     }
                 } else if completed {
+                    let completed_at_ms = self.now_ms();
                     let crawl = CompletedHistoryCrawl {
                         latest_event_id: checkpoint.latest_event_id_at_start.clone(),
-                        completed_at_ms: crate::time::current_epoch_ms(),
+                        completed_at_ms,
                         processed: checkpoint.processed,
                         indexed: checkpoint.indexed,
                         catch_up_required: checkpoint.resumed_from_durable,
@@ -2582,6 +2684,12 @@ impl SearchActor {
                 }
                 if !checkpoint.manual && !self.available_crawl_rooms.contains(&checkpoint.room_id) {
                     return;
+                }
+                if let Some(metric) = crawler_failure_metric(kind) {
+                    increment_history_metric(HistoryOrigin::Crawler, metric);
+                }
+                if self.completed_rooms.contains_key(&checkpoint.room_id) {
+                    self.note_catch_up_failure(&checkpoint.room_id);
                 }
                 // This page is gone, so nothing here serves the obligation: it
                 // stays set (and durable) until a scan that starts after the
@@ -2723,6 +2831,8 @@ impl SearchActor {
             room.resume_checkpoint = None;
         }
         self.completed_rooms.remove(room_id);
+        // A fresh reread supersedes any catch-up retry wait for this room.
+        self.catch_up_backoff.remove(room_id);
         // The re-read rebuilds the room's rows as it goes, so the on-demand
         // rebuild is no longer its owner.
         self.files_rebuild_pending.remove(room_id);
@@ -2938,6 +3048,7 @@ impl SearchActor {
         if checkpoint.manual || self.search_progress.is_none() {
             return;
         }
+        let completed_at_ms = self.now_ms();
         if let Some(progress) = self.search_progress.as_mut() {
             let room = progress.room_mut(&checkpoint.room_id);
             room.processed = checkpoint.processed;
@@ -2945,7 +3056,7 @@ impl SearchActor {
             if completed && !owes_follow_up {
                 room.backfill_complete = true;
                 room.latest_event_id = checkpoint.latest_event_id_at_start.clone();
-                room.completed_at_ms = Some(crate::time::current_epoch_ms());
+                room.completed_at_ms = Some(completed_at_ms);
                 // Written together with the cursor's removal: a crash before the
                 // catch-up runs must not lose that it is owed (#2688).
                 room.catch_up_required = checkpoint.resumed_from_durable;
@@ -3144,6 +3255,8 @@ impl SearchActor {
         }
         self.completed_rooms
             .retain(|room_id, _| self.available_crawl_rooms.contains(room_id));
+        self.catch_up_backoff
+            .retain(|room_id, _| self.available_crawl_rooms.contains(room_id));
         self.crawl_queue.retain(|checkpoint| {
             checkpoint.manual || self.available_crawl_rooms.contains(&checkpoint.room_id)
         });
@@ -3214,6 +3327,7 @@ impl SearchActor {
         self.queued_crawl_rooms.remove(room_id);
         self.pending_reread.remove(room_id);
         self.completed_rooms.remove(room_id);
+        self.catch_up_backoff.remove(room_id);
         let active_matches = self
             .active_crawl_checkpoint
             .as_ref()
@@ -3235,6 +3349,7 @@ impl SearchActor {
         self.crawl_queue.clear();
         self.queued_crawl_rooms.clear();
         self.pending_reread.clear();
+        self.catch_up_backoff.clear();
         if let Some(handle) = self.active_crawl_page.take() {
             abort_and_await_task(handle).await;
         }
