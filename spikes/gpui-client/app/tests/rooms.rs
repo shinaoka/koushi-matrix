@@ -604,3 +604,190 @@ fn saving_is_off_for_a_policy_that_cannot_be_sent() {
     assert_eq!(access_save(&invite, &confirmed, false), Some(true));
     assert_eq!(access_save(&invite, &confirmed, true), Some(false));
 }
+
+struct TallPane<V: 'static + Render>(Entity<V>);
+
+impl<V: 'static + Render> Render for TallPane<V> {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(480.)).h(px(4000.)).child(self.0.clone())
+    }
+}
+
+fn room_info_texts(state: AppState, cx: &mut TestAppContext) -> Vec<String> {
+    use gpui_kit::{base::test_support::texts, size};
+    let store = store(state, cx);
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| RoomInfoPanel::new(store.clone(), ROOM.into(), window, cx));
+        let pane = cx.new(|_| TallPane(view));
+        Root::new(pane, window, cx)
+    });
+    cx.simulate_resize(size(px(480.), px(4000.)));
+    settle(cx);
+    cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    })
+}
+
+fn has_id(shown: &[String], id: &str) -> bool {
+    let expected = koushi_gpui_client::i18n::t(id);
+    shown.iter().any(|s| s == expected.as_ref())
+}
+
+#[gpui::test]
+fn room_info_renders_access_outcome_choices_warnings_and_share_link(cx: &mut TestAppContext) {
+    use gpui_kit::{base::test_support::texts, size};
+    use koushi_gpui_bridge::state::{
+        InviteHistoryPolicy, InviteHistoryReadiness, RoomDirectoryVisibility,
+        RoomHistoryVisibility, RoomSummary,
+    };
+    let mut state = restricted_room(Some((Some(RoomJoinRule::Invite), vec![])));
+    state.rooms = vec![
+        serde_json::from_value::<RoomSummary>(serde_json::json!({
+            "room_id": ROOM,
+            "display_name": "Room",
+            "display_label": "Room",
+            "is_dm": false,
+            "is_encrypted": true,
+            "unread_count": 0,
+            "notification_count": 0,
+            "highlight_count": 0,
+            "parent_space_ids": [SPACE],
+            "recency_stamp": 1_700_000_000_000u64,
+        }))
+        .unwrap(),
+    ]
+    .into();
+    state.room_management.directory = RoomDirectoryVisibility::Public;
+    let settings = state.room_management.settings.as_mut().unwrap();
+    settings.share_link = Some("https://matrix.to/#/!room:example.invalid".into());
+    state.room_management.draft.as_mut().unwrap().history =
+        Some(RoomHistoryVisibility::WorldReadable);
+    state.invite_workflow.query.room_id = Some(ROOM.into());
+    state.invite_workflow.history_policy = Some(InviteHistoryPolicy {
+        current_visibility: RoomHistoryVisibility::Shared,
+        encrypted: true,
+        can_edit: true,
+        readiness: InviteHistoryReadiness::RecoveryRequired,
+    });
+
+    let store = store(state, cx);
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| RoomInfoPanel::new(store.clone(), ROOM.into(), window, cx));
+        let pane = cx.new(|_| TallPane(view));
+        Root::new(pane, window, cx)
+    });
+    cx.simulate_resize(size(px(480.), px(4000.)));
+    settle(cx);
+
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    for id in [
+        "room.shareUrl",
+        "room.statusHistorySharedDescription",
+        "room.accessAndHistoryHint",
+        "room.accessChoicePublicSummary",
+        "room.accessChoiceInviteSummary",
+        "room.accessChoiceKnockSummary",
+        "room.accessChoiceSpaceMembersSummary",
+        "room.historySharedDescription",
+        "room.historyInvitedDescription",
+        "room.historyJoinedDescription",
+        "room.historyWorldReadableDescription",
+        "room.historyWorldReadableWarning",
+        "room.historyRecoveryRequired",
+        "room.accessDetailsLabel",
+        "room.accessDetailsUnsaved",
+        "room.accessOutcomeDirectoryPublic",
+        "room.historySharedEncryptedHint",
+    ] {
+        assert!(has_id(&shown, id), "missing {id} in {shown:?}");
+    }
+    assert!(
+        !has_id(&shown, "room.shareLinkCopied"),
+        "not copied before click"
+    );
+
+    cx.update(|window, cx| window.click("copy-share-link", cx));
+    settle(cx);
+    let after_copy: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    assert!(
+        has_id(&after_copy, "room.shareLinkCopied"),
+        "copied confirmation missing: {after_copy:?}"
+    );
+    let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        clipboard.as_deref(),
+        Some("https://matrix.to/#/!room:example.invalid")
+    );
+}
+
+#[gpui::test]
+fn room_info_renders_confirmed_outcome_and_specific_save_errors(cx: &mut TestAppContext) {
+    use koushi_gpui_bridge::state::{
+        OperationFailureKind, RoomDirectoryVisibility, RoomHistoryVisibility,
+        RoomManagementOperationKind, RoomManagementOperationState,
+    };
+    for (failure_kind, expected_error_id, directory, expected_dir_id, history, expected_hist_id) in [
+        (
+            OperationFailureKind::Forbidden,
+            "room.settingForbidden",
+            RoomDirectoryVisibility::Private,
+            "room.accessOutcomeDirectoryPrivate",
+            RoomHistoryVisibility::Joined,
+            "room.statusHistoryLimitedDescription",
+        ),
+        (
+            OperationFailureKind::PolicyNotVerified,
+            "room.settingPolicyNotVerified",
+            RoomDirectoryVisibility::Loading,
+            "room.accessOutcomeDirectoryLoading",
+            RoomHistoryVisibility::WorldReadable,
+            "room.statusHistoryWorldReadableDescription",
+        ),
+        (
+            OperationFailureKind::UnsupportedPolicyCondition,
+            "room.settingUnsupportedPolicyCondition",
+            RoomDirectoryVisibility::Failed,
+            "room.accessOutcomeDirectoryFailed",
+            RoomHistoryVisibility::Invited,
+            "room.statusHistoryLimitedDescription",
+        ),
+    ] {
+        let mut state = restricted_room(None);
+        state.room_management.directory = directory;
+        state
+            .room_management
+            .settings
+            .as_mut()
+            .unwrap()
+            .history_visibility = history;
+        state.room_management.operation = RoomManagementOperationState::Failed {
+            request_id: 7,
+            room_id: ROOM.into(),
+            operation: RoomManagementOperationKind::Settings,
+            kind: failure_kind,
+        };
+        let shown = room_info_texts(state, cx);
+        for id in [
+            "room.accessDetailsLabel",
+            "room.accessDetailsConfirmed",
+            expected_error_id,
+            expected_dir_id,
+            expected_hist_id,
+        ] {
+            assert!(has_id(&shown, id), "missing {id} in {shown:?}");
+        }
+    }
+}
