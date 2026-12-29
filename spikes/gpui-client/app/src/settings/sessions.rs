@@ -982,6 +982,7 @@ mod tests {
     fn key_backup_value_uses_gate_when_not_operational() {
         let ready = CurrentSessionStatusDetails {
             device_display_name: None,
+            device_id: "DEV".into(),
             authentication_method: SessionAuthenticationMethod::Password,
             verification: CurrentDeviceTrustState::Verified,
             is_cross_signed_by_owner: true,
@@ -1050,7 +1051,6 @@ mod tests {
             device_id: "DEV".into(),
             authentication_method: SessionAuthenticationMethod::Password,
         });
-        state.e2ee_trust.current_device = CurrentDeviceTrustState::Verified;
         state.secure_backup_gate = SecureBackupGateState::DegradedRetrying {
             failure: koushi_gpui_bridge::state::SecureBackupGateFailureKind::Network,
             detail: None,
@@ -1061,7 +1061,9 @@ mod tests {
         state.current_session_status = CurrentSessionStatusState::Failed {
             request_id: 7,
             kind: CurrentSessionStatusFailureKind::TimedOut,
-            last_details: None,
+            checked_at_ms: 0,
+            last_known_details: None,
+            consecutive_failures: 1,
         };
 
         let alerts = runtime_alerts(&state);
@@ -1075,7 +1077,9 @@ mod tests {
         state.current_session_status = CurrentSessionStatusState::Failed {
             request_id: 8,
             kind: CurrentSessionStatusFailureKind::Server,
-            last_details: None,
+            checked_at_ms: 0,
+            last_known_details: None,
+            consecutive_failures: 1,
         };
         let alerts = runtime_alerts(&state);
         assert_eq!(alerts[2].title, t("sessionStatus.failed"));

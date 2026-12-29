@@ -789,8 +789,9 @@ fn member_panel_shows_contact_security_caveats_and_dehydrated_count(cx: &mut Tes
     use gpui_kit::base::test_support::texts;
     use koushi_gpui_bridge::state::{
         ContactDeviceCounts, ContactDeviceSignature, ContactDevicesStatus,
-        ContactIdentityVerification, ContactSecurityLoadState, ContactSecuritySummary,
-        ContactVerificationOffer, SessionAuthenticationMethod, SessionInfo, SessionState,
+        ContactIdentityVerification, ContactSecurityFailureKind, ContactSecurityLoadState,
+        ContactSecuritySummary, ContactVerificationOffer, SessionAuthenticationMethod, SessionInfo,
+        SessionState,
     };
     use koushi_gpui_client::{
         i18n::{t, tf},
@@ -838,7 +839,10 @@ fn member_panel_shows_contact_security_caveats_and_dehydrated_count(cx: &mut Tes
         authentication_method: SessionAuthenticationMethod::Password,
     });
     failed_state.contact_security.user_id = Some("@alice:example.invalid".into());
-    failed_state.contact_security.load = ContactSecurityLoadState::Failed { request_id: 1 };
+    failed_state.contact_security.load = ContactSecurityLoadState::Failed {
+        request_id: 1,
+        failure_kind: ContactSecurityFailureKind::Network,
+    };
     let shown = render_member(cx, "security-failed", failed_state);
     let unavailable_explain = t("people.security.devicesUnavailableExplain");
     assert!(

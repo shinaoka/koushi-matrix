@@ -501,9 +501,9 @@ fn the_sessions_page_renders_not_checked_server_hint_backup_not_ready_and_runtim
     cx: &mut TestAppContext,
 ) {
     use koushi_gpui_bridge::state::{
-        CurrentDeviceTrustState, CurrentSessionBackupState, CurrentSessionStatusDetails,
-        CurrentSessionStatusFailureKind, CurrentSessionStatusState, CurrentSessionSyncState,
-        OwnIdentityVerification,
+        AccountManagementUrl, CurrentDeviceTrustState, CurrentSessionBackupState,
+        CurrentSessionStatusDetails, CurrentSessionStatusFailureKind, CurrentSessionStatusState,
+        CurrentSessionSyncState, OwnIdentityVerification,
     };
 
     let mut state = AppState::default();
@@ -513,8 +513,9 @@ fn the_sessions_page_renders_not_checked_server_hint_backup_not_ready_and_runtim
         device_id: "DEVICE".into(),
         authentication_method: SessionAuthenticationMethod::OAuth,
     });
-    state.e2ee_trust.current_device = CurrentDeviceTrustState::Verified;
-    state.account_management_url = Some("https://account.example.invalid/devices".into());
+    state.account_management_url = Some(AccountManagementUrl::from_validated(
+        "https://account.example.invalid/devices".into(),
+    ));
     state.secure_backup_gate = SecureBackupGateState::BlockedFailed {
         failure: SecureBackupGateFailureKind::Timeout,
         detail: None,
@@ -522,8 +523,10 @@ fn the_sessions_page_renders_not_checked_server_hint_backup_not_ready_and_runtim
     state.current_session_status = CurrentSessionStatusState::Failed {
         request_id: 3,
         kind: CurrentSessionStatusFailureKind::TimedOut,
-        last_details: Some(CurrentSessionStatusDetails {
+        checked_at_ms: 0,
+        last_known_details: Some(CurrentSessionStatusDetails {
             device_display_name: None,
+            device_id: "DEVICE".into(),
             authentication_method: SessionAuthenticationMethod::OAuth,
             verification: CurrentDeviceTrustState::Verified,
             is_cross_signed_by_owner: true,
@@ -532,6 +535,7 @@ fn the_sessions_page_renders_not_checked_server_hint_backup_not_ready_and_runtim
             sync_state: CurrentSessionSyncState::Running,
             checked_at_ms: 0,
         }),
+        consecutive_failures: 1,
     };
 
     let (_store, cx) = open(cx, "sessions-area3", state, Page::Sessions);
@@ -609,11 +613,11 @@ fn the_sign_out_dialog_reveals_password_field_after_forbidden_on_no_password_ses
         .unwrap();
     let store = cx.new(|cx| Store::new(bridge, msgs, cx));
     let (_root, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|_| Empty);
+        let view =
+            cx.new(|cx| koushi_gpui_client::settings::SessionsPage::new(store.clone(), window, cx));
         Root::new(view, window, cx)
     });
-    let shared = store.clone();
-    cx.update(|window, cx| SettingsDialog::open_page(shared, Page::Sessions, window, cx));
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(1600.)));
     settle(cx);
 
     cx.update(|window, cx| window.click(("sign-out-session", 0usize), cx));
@@ -643,6 +647,10 @@ fn the_sign_out_dialog_reveals_password_field_after_forbidden_on_no_password_ses
         painted(&shown, "ownSessions.signOutPasswordRequired"),
         "{shown:?}"
     );
+    assert!(
+        !painted(&shown, "ownSessions.signOutWrongPassword"),
+        "{shown:?}"
+    );
 }
 
 #[gpui::test]
@@ -652,7 +660,7 @@ fn the_encryption_page_renders_backup_not_ready_gate_blocks_saved_key_and_unknow
     use koushi_gpui_bridge::state::{
         CurrentDeviceTrustState, CurrentSessionBackupState, CurrentSessionStatusDetails,
         CurrentSessionStatusState, CurrentSessionSyncState, IdentityResetAuthType,
-        IdentityResetState, OwnIdentityVerification, RecoveryKeyDeliveryState,
+        IdentityResetState, OwnIdentityVerification, RecoveryKeyDeliveryState, RecoveryKeyMaterial,
         SecureBackupSetupState,
     };
 
@@ -667,6 +675,7 @@ fn the_encryption_page_renders_backup_not_ready_gate_blocks_saved_key_and_unknow
         request_id: 1,
         details: CurrentSessionStatusDetails {
             device_display_name: None,
+            device_id: "DEVICE".into(),
             authentication_method: SessionAuthenticationMethod::Password,
             verification: CurrentDeviceTrustState::Verified,
             is_cross_signed_by_owner: true,
@@ -710,7 +719,7 @@ fn the_encryption_page_renders_backup_not_ready_gate_blocks_saved_key_and_unknow
     state.e2ee_trust.key_management.secure_backup_setup =
         SecureBackupSetupState::RecoveryKeyReady {
             request_id: 9,
-            recovery_key: AuthSecret::new("synthetic-recovery-key".into()),
+            recovery_key: RecoveryKeyMaterial::new("synthetic-recovery-key"),
             delivery: RecoveryKeyDeliveryState::Written,
             confirmation_failed: false,
         };

@@ -833,20 +833,6 @@ impl ReportDialog {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[core::prelude::v1::test]
-    fn every_area_three_contact_security_id_exists_in_all_languages() {
-        for id in [
-            "people.security.devicesDehydratedCount",
-            "people.security.devicesHowItWorks",
-            "people.security.devicesUnavailableExplain",
-        ] {
-            crate::i18n::assert_in_every_catalogue(id);
-        }
-    }
-}
-
 impl Render for ReportDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_pending) {
@@ -882,5 +868,16 @@ mod tests {
         assert_eq!(super::role_selection(&[50, 0], Some(0)), (0, 1));
         assert_eq!(super::role_selection(&[50], Some(0)), (1, 0));
         assert_eq!(super::role_selection(&[], None), (1, 0));
+    }
+
+    #[core::prelude::v1::test]
+    fn every_area_three_contact_security_id_exists_in_all_languages() {
+        for id in [
+            "people.security.devicesDehydratedCount",
+            "people.security.devicesHowItWorks",
+            "people.security.devicesUnavailableExplain",
+        ] {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
     }
 }

@@ -1012,12 +1012,12 @@ mod credential_store_tests {
         use super::secure_backup_setup_text;
         use crate::i18n::t;
         use koushi_gpui_bridge::state::{
-            AuthSecret, RecoveryKeyDeliveryState, SecureBackupSetupState,
+            RecoveryKeyDeliveryState, RecoveryKeyMaterial, SecureBackupSetupState,
         };
 
         let written = SecureBackupSetupState::RecoveryKeyReady {
             request_id: 1,
-            recovery_key: AuthSecret::new("synthetic-key".into()),
+            recovery_key: RecoveryKeyMaterial::new("synthetic-key"),
             delivery: RecoveryKeyDeliveryState::Written,
             confirmation_failed: false,
         };
@@ -1028,7 +1028,7 @@ mod credential_store_tests {
 
         let not_written = SecureBackupSetupState::RecoveryKeyReady {
             request_id: 2,
-            recovery_key: AuthSecret::new("synthetic-key".into()),
+            recovery_key: RecoveryKeyMaterial::new("synthetic-key"),
             delivery: RecoveryKeyDeliveryState::NotWritten,
             confirmation_failed: false,
         };
@@ -1053,6 +1053,7 @@ mod credential_store_tests {
             request_id: 1,
             details: CurrentSessionStatusDetails {
                 device_display_name: None,
+                device_id: "DEV".into(),
                 authentication_method: SessionAuthenticationMethod::Password,
                 verification: CurrentDeviceTrustState::Verified,
                 is_cross_signed_by_owner: true,
