@@ -21,9 +21,10 @@ use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
     protocol::{CoreEvent, CoreFailure, RequestId, RoomEvent, RoomFailureKind},
     state::{
-        AppState, OperationFailureKind, RoomListItem, RoomListReadiness, RoomListSource,
-        RoomSummary, SpaceChildLinkOutcome, SpaceChildLinkResult, SpaceSummary,
-        compose_sidebar_for_state,
+        AppState, OperationFailureKind, RoomAddressAvailability, RoomAddressAvailabilityState,
+        RoomJoinRule, RoomListItem, RoomListReadiness, RoomListSource, RoomNotificationMode,
+        RoomNotificationSettings, RoomSummary, SpaceChildLinkOutcome, SpaceChildLinkResult,
+        SpaceSummary, compose_sidebar_for_state,
     },
 };
 use koushi_gpui_client::{
@@ -32,7 +33,7 @@ use koushi_gpui_client::{
         AddressConflict, CreateRoomDialog, address_conflict_text, created_link_failed_text,
         open_create_room, open_created_link_failed,
     },
-    sidebar::{Sidebar, description_needs_toggle, list_status_text, unread_breakdown_text},
+    sidebar::{Sidebar, list_status_text, unread_breakdown_text},
     space_members::SpaceMembers,
     spaces::{AddExisting, add_room_failure_text},
     store::Store,
@@ -392,9 +393,6 @@ fn unread_breakdown_list_status_and_conflict_helpers_cover_all_variants() {
         list_status_text(&state, &model),
         Some(t("roomList.provisionalCached"))
     );
-
-    assert!(!description_needs_toggle("Short space note."));
-    assert!(description_needs_toggle("Line 1\nLine 2\nLine 3\nLine 4"));
 }
 
 #[gpui::test]
@@ -601,6 +599,354 @@ fn create_room_dialog_renders_about_link_and_post_create_link_failure_modal(
 }
 
 #[gpui::test]
+fn create_room_waits_for_link_state_after_room_created_and_reports_outcomes_after_cancel(
+    cx: &mut TestAppContext,
+) {
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = i18n::set_locale(&Default::default());
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+
+    let mut state = AppState::default();
+    state.spaces = vec![sample_space(None)];
+    state.navigation.active_space_id = Some(SPACE_ID.into());
+
+    let (bridge, mut bridge_rx) = start_bridge("create-room-races-and-cancel");
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let blank = cx.new(|_| Blank);
+        Root::new(blank, window, cx)
+    });
+    vcx.simulate_resize(size(px(720.), px(720.)));
+    settle(vcx);
+
+    // 1. Blocking 1: RoomCreated arrives BEFORE the snapshot carrying the
+    // SpaceChildLinkOutcome::Failed result. The dialog must wait rather than
+    // silently dropping the link failure.
+    vcx.update(|window, cx| open_create_room(store.clone(), window, cx));
+    settle(vcx);
+    let _ = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(200));
+
+    vcx.update(|window, cx| window.click("create", cx));
+    settle(vcx);
+    let create_req_1 = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(500))
+        .into_iter()
+        .last()
+        .expect("CreateRoom request id 1");
+
+    // Deliver RoomCreated FIRST, before any state carrying space_child_links.
+    tx.unbounded_send(BridgeMsg::Event(CoreEvent::Room(RoomEvent::RoomCreated {
+        request_id: create_req_1,
+        room_id: ROOM_ID.into(),
+    })))
+    .unwrap();
+    settle(vcx);
+    assert!(
+        vcx.update(|window, _| window.try_find("create").is_some()),
+        "dialog should stay open until the parent-Space link outcome arrives"
+    );
+
+    // Deliver the snapshot with the failed link SECOND.
+    let mut failed_state = state.clone();
+    failed_state
+        .space_child_links
+        .entries
+        .push(SpaceChildLinkResult {
+            request_id: create_req_1.sequence,
+            space_id: SPACE_ID.into(),
+            child_room_id: ROOM_ID.into(),
+            outcome: SpaceChildLinkOutcome::Failed {
+                reason: OperationFailureKind::Network,
+            },
+        });
+    tx.unbounded_send(BridgeMsg::State(Arc::new(failed_state)))
+        .unwrap();
+    settle(vcx);
+
+    let shown = painted(vcx);
+    let title = t("spaceAddRooms.createdLinkFailedTitle");
+    let net_reason = t("directory.failureNetwork");
+    let body = tf(
+        "spaceAddRooms.createdLinkFailedUnnamed",
+        &[("spaceName", SPACE_NAME), ("reason", net_reason.as_ref())],
+    );
+    assert!(
+        contains_text(&shown, title.as_ref()) && contains_text(&shown, body.as_ref()),
+        "expected post-create modal when RoomCreated preceded state; got {shown:?}"
+    );
+    vcx.update(|window, cx| window.click("created-link-failed-done", cx));
+    settle(vcx);
+
+    // Also verify RoomCreated before SpaceChildLinkOutcome::Linked closes with no modal.
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+        .unwrap();
+    settle(vcx);
+    vcx.update(|window, cx| open_create_room(store.clone(), window, cx));
+    settle(vcx);
+    let _ = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(200));
+    vcx.update(|window, cx| window.click("create", cx));
+    settle(vcx);
+    let create_req_linked = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(500))
+        .into_iter()
+        .last()
+        .expect("CreateRoom request id linked");
+    let linked_room = "!linked:example.invalid";
+    tx.unbounded_send(BridgeMsg::Event(CoreEvent::Room(RoomEvent::RoomCreated {
+        request_id: create_req_linked,
+        room_id: linked_room.into(),
+    })))
+    .unwrap();
+    settle(vcx);
+    let mut linked_state = state.clone();
+    linked_state
+        .space_child_links
+        .entries
+        .push(SpaceChildLinkResult {
+            request_id: create_req_linked.sequence,
+            space_id: SPACE_ID.into(),
+            child_room_id: linked_room.into(),
+            outcome: SpaceChildLinkOutcome::Linked,
+        });
+    tx.unbounded_send(BridgeMsg::State(Arc::new(linked_state)))
+        .unwrap();
+    settle(vcx);
+    assert!(
+        vcx.update(|window, _| window.try_find("create").is_none()
+            && window.try_find("created-link-failed-done").is_none()),
+        "linked outcome should close the dialog without opening a failure modal"
+    );
+
+    // 2. Blocking 3a: Cancel while pending, then CreateRoom fails ->
+    // failure notification is still reported.
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+        .unwrap();
+    settle(vcx);
+    vcx.update(|window, cx| open_create_room(store.clone(), window, cx));
+    settle(vcx);
+    let _ = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(200));
+    vcx.update(|window, cx| window.click("create", cx));
+    settle(vcx);
+    let create_req_fail = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(500))
+        .into_iter()
+        .last()
+        .expect("CreateRoom request id fail-after-cancel");
+
+    vcx.update(|window, cx| window.click("cancel", cx));
+    settle(vcx);
+    assert!(
+        vcx.update(|window, _| window.try_find("create").is_none()),
+        "Cancel should close the dialog while Create is pending"
+    );
+    let failure = CoreFailure::RoomOperationFailed {
+        kind: RoomFailureKind::Network,
+    };
+    tx.unbounded_send(BridgeMsg::Failed {
+        request_id: create_req_fail,
+        failure: failure.clone(),
+    })
+    .unwrap();
+    settle(vcx);
+    let expected_notice = t("auth.failureNetwork");
+    let shown = painted(vcx);
+    assert!(
+        contains_text(&shown, expected_notice.as_ref()),
+        "expected failure notification {expected_notice:?} after Cancel; got {shown:?}"
+    );
+
+    // 3. Blocking 3b: Cancel while pending inside a Space, then RoomCreated
+    // arrives before the failed link snapshot -> post-create link failure modal
+    // still opens.
+    vcx.update(|window, cx| open_create_room(store.clone(), window, cx));
+    settle(vcx);
+    let _ = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(200));
+    vcx.update(|window, cx| window.click("create", cx));
+    settle(vcx);
+    let create_req_link_cancel = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(500))
+        .into_iter()
+        .last()
+        .expect("CreateRoom request id link-fail-after-cancel");
+
+    vcx.update(|window, cx| window.click("cancel", cx));
+    settle(vcx);
+    let after_cancel_room = "!after-cancel:example.invalid";
+    tx.unbounded_send(BridgeMsg::Event(CoreEvent::Room(RoomEvent::RoomCreated {
+        request_id: create_req_link_cancel,
+        room_id: after_cancel_room.into(),
+    })))
+    .unwrap();
+    settle(vcx);
+    let mut after_cancel_state = state.clone();
+    after_cancel_state
+        .space_child_links
+        .entries
+        .push(SpaceChildLinkResult {
+            request_id: create_req_link_cancel.sequence,
+            space_id: SPACE_ID.into(),
+            child_room_id: after_cancel_room.into(),
+            outcome: SpaceChildLinkOutcome::Failed {
+                reason: OperationFailureKind::Forbidden,
+            },
+        });
+    tx.unbounded_send(BridgeMsg::State(Arc::new(after_cancel_state)))
+        .unwrap();
+    settle(vcx);
+    let expected_forbidden =
+        created_link_failed_text("", SPACE_NAME, OperationFailureKind::Forbidden);
+    let shown = painted(vcx);
+    assert!(
+        contains_text(&shown, title.as_ref()) && contains_text(&shown, expected_forbidden.as_ref()),
+        "expected post-create link failure modal after Cancel; got {shown:?}"
+    );
+    vcx.update(|window, cx| window.click("created-link-failed-done", cx));
+    settle(vcx);
+
+    // 4. Non-blocking: StoreEvent::Lagged clears a stuck pending Create button.
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+        .unwrap();
+    settle(vcx);
+    vcx.update(|window, cx| open_create_room(store.clone(), window, cx));
+    settle(vcx);
+    let _ = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(200));
+    vcx.update(|window, cx| window.click("create", cx));
+    settle(vcx);
+    let _ = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(500));
+
+    // While pending, clicking Create again must not send another command.
+    vcx.update(|window, cx| window.click("create", cx));
+    settle(vcx);
+    assert!(
+        drain_bridge_requests(&mut bridge_rx, Duration::from_millis(120)).is_empty(),
+        "Create button should stay disabled while pending"
+    );
+
+    // After StoreEvent::Lagged when basic_operation is Idle, Create becomes
+    // clickable again.
+    tx.unbounded_send(BridgeMsg::Lagged).unwrap();
+    settle(vcx);
+    vcx.update(|window, cx| window.click("create", cx));
+    settle(vcx);
+    assert!(
+        !drain_bridge_requests(&mut bridge_rx, Duration::from_millis(500)).is_empty(),
+        "StoreEvent::Lagged should re-enable the Create button when Core is idle"
+    );
+    vcx.update(|window, cx| window.click("cancel", cx));
+    settle(vcx);
+}
+
+#[gpui::test]
+fn create_room_dialog_renders_alias_in_use_named_and_unnamed_and_disables_controls_while_busy(
+    cx: &mut TestAppContext,
+) {
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = i18n::set_locale(&Default::default());
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+
+    let mut public_state = AppState::default();
+    let mut public_space = sample_space(None);
+    public_space.join_rule = Some(RoomJoinRule::Public);
+    public_state.spaces = vec![public_space];
+    public_state.navigation.active_space_id = Some(SPACE_ID.into());
+
+    let (bridge, mut bridge_rx) = start_bridge("create-room-alias-in-use");
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    tx.unbounded_send(BridgeMsg::State(Arc::new(public_state.clone())))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+
+    for (room_name, expect_named) in [("Project Room", true), ("", false)] {
+        let (_root, vcx) = cx.add_window_view(|window, cx| {
+            let dialog = cx.new(|cx| CreateRoomDialog::new(store.clone(), window, cx));
+            let frame = cx.new(|_| Frame(dialog, 520., 760.));
+            Root::new(frame, window, cx)
+        });
+        vcx.simulate_resize(size(px(520.), px(760.)));
+        settle(vcx);
+        let _ = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(200));
+
+        // Open the address editor and set a known alias so we know the exact
+        // previewed full_alias for RoomAddressAvailabilityState::Checked.
+        if !room_name.is_empty() {
+            vcx.simulate_input(room_name);
+            settle(vcx);
+        }
+        vcx.update(|window, cx| window.click("create-address-change", cx));
+        settle(vcx);
+        // Clear the default localpart and type a deterministic one.
+        let alias = "taken-room";
+        vcx.dispatch_action(gpui_kit::component::input::SelectAll);
+        vcx.simulate_input(alias);
+        settle(vcx);
+        let preview =
+            vcx.update(|_, cx| store.read(cx).bridge().preview_room_address(Some(alias), 0));
+        let full_alias = preview
+            .full_alias
+            .clone()
+            .unwrap_or_else(|| format!("#{alias}:example.invalid"));
+        let server = preview.server_name.clone().unwrap_or_default();
+
+        // Mark the address as Checked/Available so Create can submit.
+        let mut ready_state = public_state.clone();
+        ready_state.room_address_availability = RoomAddressAvailabilityState::Checked {
+            request_id: 99,
+            localpart: alias.into(),
+            full_alias: full_alias.clone(),
+            availability: RoomAddressAvailability::Available,
+            suggestion: None,
+        };
+        tx.unbounded_send(BridgeMsg::State(Arc::new(ready_state)))
+            .unwrap();
+        settle(vcx);
+        let _ = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(200));
+
+        vcx.update(|window, cx| window.click("create", cx));
+        settle(vcx);
+        let create_req = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(500))
+            .into_iter()
+            .last()
+            .expect("CreateRoom request id");
+
+        // While Create is pending, typing into the disabled address input must
+        // not overwrite the alias or dispatch extra commands.
+        vcx.simulate_input("ignored-while-busy");
+        settle(vcx);
+        assert!(
+            drain_bridge_requests(&mut bridge_rx, Duration::from_millis(120)).is_empty(),
+            "controls should stay disabled while Create is pending"
+        );
+
+        tx.unbounded_send(BridgeMsg::Failed {
+            request_id: create_req,
+            failure: CoreFailure::RoomOperationFailed {
+                kind: RoomFailureKind::AliasInUse,
+            },
+        })
+        .unwrap();
+        settle(vcx);
+
+        let expected = address_conflict_text(&AddressConflict {
+            localpart: alias.into(),
+            full_address: full_alias,
+            server,
+            room_name: room_name.into(),
+        });
+        let shown = painted(vcx);
+        assert!(
+            contains_text(&shown, expected.as_ref()),
+            "missing AliasInUse text (named={expect_named}) {expected:?} in {shown:?}"
+        );
+        // CheckRoomAddressAvailability must be re-sent after AliasInUse.
+        assert!(
+            !drain_bridge_requests(&mut bridge_rx, Duration::from_millis(500)).is_empty(),
+            "expected CheckRoomAddressAvailability to be re-sent after AliasInUse"
+        );
+    }
+}
+
+#[gpui::test]
 fn space_members_renders_invite_search_failed_inline(cx: &mut TestAppContext) {
     let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = i18n::set_locale(&Default::default());
@@ -765,4 +1111,331 @@ fn sidebar_renders_space_description_toggle_banners_and_manual_unread(cx: &mut T
         contains_text(&shown_failed, failed_text.as_ref()),
         "missing {failed_text:?} in {shown_failed:?}"
     );
+}
+
+#[gpui::test]
+fn sidebar_space_description_clamps_line_breaks_keeps_show_less_in_window_and_measures_width(
+    cx: &mut TestAppContext,
+) {
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = i18n::set_locale(&Default::default());
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+
+    const SIDEBAR_W: f32 = 318.;
+    const SIDEBAR_H: f32 = 760.;
+
+    let mut base_state = AppState::default();
+    let mut space = sample_space(None);
+    space.child_room_ids = vec![ROOM_ID.into()];
+    base_state.spaces = vec![space];
+    base_state.navigation.active_space_id = Some(SPACE_ID.into());
+    base_state.rooms = vec![sample_room(ROOM_ID, ROOM_NAME, 1, false, &[SPACE_ID])].into();
+
+    let (bridge, rx) = start_bridge("sidebar-space-desc-geometry");
+    drop(rx);
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    tx.unbounded_send(BridgeMsg::State(Arc::new(base_state.clone())))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
+        let frame = cx.new(|_| Frame(sidebar, SIDEBAR_W, SIDEBAR_H));
+        Root::new(frame, window, cx)
+    });
+    vcx.simulate_resize(size(px(SIDEBAR_W), px(SIDEBAR_H)));
+    settle(vcx);
+
+    let show_more = t("space.descriptionShowMore");
+    let show_less = t("space.descriptionShowLess");
+
+    // 1. 4 explicit lines: collapsed height must be strictly less than expanded
+    // height, and Show more must move the toggle down (then back up on Show less).
+    let mut four_lines = base_state.clone();
+    four_lines.spaces[0].topic = Some("Line 1\nLine 2\nLine 3\nLine 4".into());
+    tx.unbounded_send(BridgeMsg::State(Arc::new(four_lines)))
+        .unwrap();
+    settle(vcx);
+
+    let collapsed_text =
+        vcx.update(|window, _| window.find("sidebar-space-description-text").bounds());
+    let collapsed_toggle = vcx.update(|window, _| window.find("space-description-toggle").bounds());
+    assert!(
+        collapsed_text.size.height <= px(50.),
+        "4-line collapsed description should be clamped to 3 lines; got {:?}",
+        collapsed_text.size.height
+    );
+    vcx.update(|window, cx| window.click("space-description-toggle", cx));
+    settle(vcx);
+    let expanded_text =
+        vcx.update(|window, _| window.find("sidebar-space-description-text").bounds());
+    let expanded_toggle = vcx.update(|window, _| window.find("space-description-toggle").bounds());
+    assert!(
+        expanded_text.size.height > collapsed_text.size.height,
+        "Show more must expand a 4-line description: collapsed={:?} expanded={:?}",
+        collapsed_text.size.height,
+        expanded_text.size.height
+    );
+    assert!(
+        expanded_toggle.origin.y > collapsed_toggle.origin.y
+            && expanded_toggle.bottom() <= px(SIDEBAR_H),
+        "expanded toggle should move down and stay inside window: {expanded_toggle:?}"
+    );
+    vcx.update(|window, cx| window.click("space-description-toggle", cx));
+    settle(vcx);
+    let refolded_toggle = vcx.update(|window, _| window.find("space-description-toggle").bounds());
+    assert!(
+        (refolded_toggle.origin.y - collapsed_toggle.origin.y).abs() <= px(1.),
+        "Show less should fold the 4-line description back"
+    );
+
+    // 2. 30 explicit lines: collapsed must leave room rows visible; expanded
+    // must keep Show less and room rows inside the 318 x 760 window.
+    let thirty_lines_topic: String = (1..=30)
+        .map(|i| format!("Line {i} of the Space description"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut thirty_lines = base_state.clone();
+    thirty_lines.spaces[0].topic = Some(thirty_lines_topic);
+    tx.unbounded_send(BridgeMsg::State(Arc::new(thirty_lines)))
+        .unwrap();
+    settle(vcx);
+
+    let collapsed_30 =
+        vcx.update(|window, _| window.find("sidebar-space-description-text").bounds());
+    let room_30_collapsed =
+        vcx.update(|window, _| window.find("room-rooms-!room:example.invalid").bounds());
+    assert!(
+        collapsed_30.size.height <= px(50.),
+        "30-line description must clamp when collapsed: {:?}",
+        collapsed_30.size.height
+    );
+    assert!(
+        room_30_collapsed.bottom() <= px(SIDEBAR_H),
+        "room row must remain drawn when 30-line description is collapsed: {room_30_collapsed:?}"
+    );
+
+    vcx.update(|window, cx| window.click("space-description-toggle", cx));
+    settle(vcx);
+    let toggle_30_expanded =
+        vcx.update(|window, _| window.find("space-description-toggle").bounds());
+    let room_30_expanded =
+        vcx.update(|window, _| window.find("room-rooms-!room:example.invalid").bounds());
+    assert!(
+        toggle_30_expanded.top() >= px(0.) && toggle_30_expanded.bottom() <= px(SIDEBAR_H),
+        "Show less must stay inside the 760px window for 30 lines: {toggle_30_expanded:?}"
+    );
+    assert!(
+        room_30_expanded.bottom() <= px(SIDEBAR_H),
+        "room row must remain inside the window when 30 lines are expanded: {room_30_expanded:?}"
+    );
+    vcx.update(|window, cx| window.click("space-description-toggle", cx));
+    settle(vcx);
+    assert!(contains_text(&painted(vcx), show_more.as_ref()));
+
+    // 3. 2999-character paragraph (exact Blocking 2 reproduction): after Show
+    // more, Show less must stay inside [0, 760], room row stays visible, and
+    // clicking Show less folds it again.
+    let long_paragraph: String = "word ".repeat(600).chars().take(2999).collect();
+    assert_eq!(long_paragraph.len(), 2999);
+    let mut long_para_state = base_state.clone();
+    long_para_state.spaces[0].topic = Some(long_paragraph);
+    tx.unbounded_send(BridgeMsg::State(Arc::new(long_para_state)))
+        .unwrap();
+    settle(vcx);
+
+    let collapsed_long =
+        vcx.update(|window, _| window.find("sidebar-space-description-text").bounds());
+    let room_long_collapsed =
+        vcx.update(|window, _| window.find("room-rooms-!room:example.invalid").bounds());
+    assert!(
+        collapsed_long.size.height <= px(50.),
+        "2999-char collapsed description must clamp to 3 lines: {:?}",
+        collapsed_long.size.height
+    );
+    assert!(
+        room_long_collapsed.bottom() <= px(SIDEBAR_H),
+        "room row must stay visible when 2999-char description is collapsed: {room_long_collapsed:?}"
+    );
+
+    vcx.update(|window, cx| window.click("space-description-toggle", cx));
+    settle(vcx);
+    let shown = painted(vcx);
+    assert!(
+        contains_text(&shown, show_less.as_ref()),
+        "expected Show less after expanding 2999-char description"
+    );
+    let toggle_long = vcx.update(|window, _| window.find("space-description-toggle").bounds());
+    let room_long =
+        vcx.update(|window, _| window.find("room-rooms-!room:example.invalid").bounds());
+    assert!(
+        toggle_long.top() >= px(0.) && toggle_long.bottom() <= px(SIDEBAR_H),
+        "Show less for 2999-char description must stay inside 760px window: {toggle_long:?}"
+    );
+    assert!(
+        room_long.bottom() <= px(SIDEBAR_H),
+        "room row must stay visible under expanded 2999-char description: {room_long:?}"
+    );
+    // Clicking Show less must succeed and fold back to Show more.
+    vcx.update(|window, cx| window.click("space-description-toggle", cx));
+    settle(vcx);
+    assert!(
+        contains_text(&painted(vcx), show_more.as_ref()),
+        "Show less must fold 2999-char description back to Show more"
+    );
+
+    // 4. Non-blocking width sensitivity: a medium paragraph overflows 3 lines
+    // at 232px width (offering Show more) and fits within 3 lines at 440px
+    // width (omitting Show more).
+    let medium_topic = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi";
+    let mut medium_state = base_state.clone();
+    medium_state.spaces[0].topic = Some(medium_topic.into());
+
+    let (bridge_w, rx_w) = start_bridge("sidebar-space-desc-width");
+    drop(rx_w);
+    let (tx_w, msgs_w) = futures::channel::mpsc::unbounded();
+    tx_w.unbounded_send(BridgeMsg::State(Arc::new(medium_state)))
+        .unwrap();
+    let store_w = cx.new(|cx| Store::new(bridge_w, msgs_w, cx));
+
+    let (_root_narrow, vcx_narrow) = cx.add_window_view(|window, cx| {
+        let sidebar = cx.new(|cx| Sidebar::new(store_w.clone(), window, cx));
+        let frame = cx.new(|_| Frame(sidebar, 232., 760.));
+        Root::new(frame, window, cx)
+    });
+    vcx_narrow.simulate_resize(size(px(232.), px(760.)));
+    settle(vcx_narrow);
+    assert!(
+        vcx_narrow.update(|window, _| window.try_find("space-description-toggle").is_some()),
+        "narrow 232px sidebar should show toggle when medium description wraps past 3 lines"
+    );
+
+    let (_root_wide, vcx_wide) = cx.add_window_view(|window, cx| {
+        let sidebar = cx.new(|cx| Sidebar::new(store_w.clone(), window, cx));
+        let frame = cx.new(|_| Frame(sidebar, 440., 760.));
+        Root::new(frame, window, cx)
+    });
+    vcx_wide.simulate_resize(size(px(440.), px(760.)));
+    settle(vcx_wide);
+    assert!(
+        vcx_wide.update(|window, _| window.try_find("space-description-toggle").is_none()),
+        "wide 440px sidebar should omit toggle when medium description fits within 3 lines"
+    );
+}
+
+#[gpui::test]
+fn sidebar_renders_unread_pill_and_manual_unread_tooltips(cx: &mut TestAppContext) {
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = i18n::set_locale(&Default::default());
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+
+    let make_room = |id: &str,
+                     name: &str,
+                     main: u64,
+                     threads: u64,
+                     low_priority: bool,
+                     marked_unread: bool|
+     -> RoomSummary {
+        serde_json::from_value(serde_json::json!({
+            "room_id": id,
+            "display_name": name,
+            "display_label": name,
+            "is_dm": false,
+            "tags": {
+                "low_priority": if low_priority { Some(serde_json::json!({ "order": "0.5" })) } else { None },
+            },
+            "unread_count": main,
+            "thread_unread_count": threads,
+            "notification_count": main + threads,
+            "highlight_count": 0,
+            "marked_unread": marked_unread,
+            "parent_space_ids": [],
+            "recency_stamp": 1_700_000_000_000u64,
+        }))
+        .unwrap()
+    };
+
+    let mut state = AppState::default();
+    state.rooms = vec![
+        make_room("!normal:example.invalid", "Normal", 3, 2, false, false),
+        make_room("!muted:example.invalid", "Muted", 4, 1, false, false),
+        make_room("!low:example.invalid", "Low", 2, 5, true, false),
+        make_room("!lowmuted:example.invalid", "Low Muted", 1, 6, true, false),
+        make_room("!manual:example.invalid", "Manual", 0, 0, false, true),
+    ]
+    .into();
+    state.room_notification_settings.insert(
+        "!muted:example.invalid".into(),
+        RoomNotificationSettings {
+            mode: RoomNotificationMode::Mute,
+            is_default: false,
+        },
+    );
+    state.room_notification_settings.insert(
+        "!lowmuted:example.invalid".into(),
+        RoomNotificationSettings {
+            mode: RoomNotificationMode::Mute,
+            is_default: false,
+        },
+    );
+
+    let (bridge, rx) = start_bridge("sidebar-unread-tooltips");
+    drop(rx);
+    let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
+        let frame = cx.new(|_| Frame(sidebar, 318., 760.));
+        Root::new(frame, window, cx)
+    });
+    vcx.simulate_resize(size(px(318.), px(760.)));
+    settle(vcx);
+
+    let cases = [
+        (
+            "unread-rooms-!normal:example.invalid",
+            tf("room.unreadBreakdown", &[("main", "3"), ("threads", "2")]),
+        ),
+        (
+            "unread-rooms-!muted:example.invalid",
+            tf(
+                "room.mutedUnreadBreakdown",
+                &[("main", "4"), ("threads", "1")],
+            ),
+        ),
+        (
+            "unread-low-priority-!low:example.invalid",
+            tf(
+                "room.lowPriorityUnreadBreakdown",
+                &[("main", "2"), ("threads", "5")],
+            ),
+        ),
+        (
+            "unread-low-priority-!lowmuted:example.invalid",
+            tf(
+                "room.lowPriorityMutedUnreadBreakdown",
+                &[("main", "1"), ("threads", "6")],
+            ),
+        ),
+        (
+            "unread-dot-rooms-!manual:example.invalid",
+            t("room.manuallyMarkedUnread"),
+        ),
+    ];
+
+    for (id, expected) in cases {
+        // Move pointer off the previous target first so the next hover starts fresh.
+        vcx.simulate_mouse_move(gpui_kit::point(px(2.), px(2.)), None, Default::default());
+        settle(vcx);
+        let at = vcx.update(|window, _| window.find(id).bounds().center());
+        vcx.simulate_mouse_move(at, None, Default::default());
+        vcx.executor().advance_clock(Duration::from_millis(600));
+        settle(vcx);
+        let shown = painted(vcx);
+        assert!(
+            contains_text(&shown, expected.as_ref()),
+            "hovering {id} did not render tooltip {expected:?}; got {shown:?}"
+        );
+    }
 }

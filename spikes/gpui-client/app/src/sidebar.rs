@@ -121,19 +121,76 @@ pub fn list_status_text(state: &AppState, model: &SidebarModel) -> Option<Shared
     })
 }
 
-/// Whether a Space's description is long enough to clamp to 3 lines in the
-/// sidebar and offer Show more / Show less.
-pub fn description_needs_toggle(text: &str) -> bool {
-    const COLS_PER_LINE: usize = 36;
-    const CLAMP_LINES: usize = 3;
-    let lines: usize = text
-        .lines()
-        .map(|line| {
-            let cols: usize = line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
-            cols.div_ceil(COLS_PER_LINE).max(1)
-        })
-        .sum();
-    lines > CLAMP_LINES
+const SPACE_DESCRIPTION_CLAMP_LINES: usize = 3;
+
+struct MeasuredSpaceDescription {
+    overflows: bool,
+    collapsed: String,
+}
+
+/// Measures a Space description against `wrap_width` using the window's active
+/// text system so explicit line breaks and real word wrapping both govern the
+/// 3-line clamp and Show more / Show less toggle.
+fn measure_space_description(
+    text: &str,
+    wrap_width: Pixels,
+    font_size: Pixels,
+    window: &Window,
+    cx: &App,
+) -> MeasuredSpaceDescription {
+    let normalized = if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text.to_owned()
+    };
+    let run = TextRun {
+        len: normalized.len(),
+        font: window.text_style().font(),
+        color: cx.theme().muted_foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let Ok(lines) = window.text_system().shape_text(
+        SharedString::from(normalized.clone()),
+        font_size,
+        &[run],
+        Some(wrap_width.max(px(1.))),
+        None,
+    ) else {
+        return MeasuredSpaceDescription {
+            overflows: false,
+            collapsed: normalized,
+        };
+    };
+    let mut total_visual_lines = 0usize;
+    let mut remaining = SPACE_DESCRIPTION_CLAMP_LINES;
+    let mut collapsed_parts: Vec<&str> = Vec::new();
+    for line in &lines {
+        let visual_lines = 1 + line.wrap_boundaries.len();
+        total_visual_lines += visual_lines;
+        if remaining > 0 {
+            collapsed_parts.push(line.text.as_ref());
+            remaining = remaining.saturating_sub(visual_lines);
+        }
+    }
+    let overflows = total_visual_lines > SPACE_DESCRIPTION_CLAMP_LINES;
+    let collapsed = if overflows {
+        collapsed_parts.join("\n")
+    } else {
+        normalized
+    };
+    MeasuredSpaceDescription {
+        overflows,
+        collapsed,
+    }
+}
+
+/// Whether a Space's description overflows 3 visual lines at `wrap_width` using
+/// the window's real text shaping.
+pub fn description_needs_toggle(text: &str, wrap_width: Pixels, window: &Window, cx: &App) -> bool {
+    let font_size = rems(0.75).to_pixels(window.rem_size());
+    measure_space_description(text, wrap_width, font_size, window, cx).overflows
 }
 
 /// Submits a command and reports its failure as "Could not {action}".
@@ -242,6 +299,12 @@ pub struct Sidebar {
     description_expanded: bool,
     /// `(space_id, topic)` of the Space description currently displayed.
     last_description_key: Option<(String, String)>,
+    /// Measured inner width of the Space description block (sidebar width minus
+    /// horizontal padding), updated on layout so overflow reflects the real width.
+    description_width: Rc<std::cell::Cell<Option<Pixels>>>,
+    /// Measured height of the sidebar column, used to cap expanded descriptions
+    /// so Show less and the room list stay in view.
+    sidebar_height: Rc<std::cell::Cell<Option<Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -305,6 +368,8 @@ impl Sidebar {
             activity_open: false,
             description_expanded: false,
             last_description_key: None,
+            description_width: Rc::default(),
+            sidebar_height: Rc::default(),
             _subscriptions: vec![observe, typing],
         }
     }
@@ -1071,6 +1136,7 @@ impl Sidebar {
                         section.id(),
                         room.room_id
                     )))
+                    .test_support()
                     .flex_none()
                     .tooltip(header::tip(breakdown))
                     .child(count_pill(room.display_count, tokens, low_priority, cx)),
@@ -1086,6 +1152,7 @@ impl Sidebar {
                             section.id(),
                             room.room_id
                         )))
+                        .test_support()
                         .flex_none()
                         .size(rems(0.5))
                         .rounded_full()
@@ -1392,30 +1459,102 @@ impl Render for Sidebar {
         }
         let status = self.list_status(&state, &model);
         let muted = cx.theme().muted_foreground;
+        let desc_pad = r(28.).to_pixels(rem);
+        let desc_width = self
+            .description_width
+            .get()
+            .unwrap_or_else(|| (window.viewport_size().width - desc_pad).max(px(1.)));
+        let sidebar_h = self
+            .sidebar_height
+            .get()
+            .unwrap_or_else(|| window.viewport_size().height);
+        let desc_font_size = rems(0.75).to_pixels(rem);
+        let desc_line_height = rems(1.0).to_pixels(rem);
+        let collapsed_max_h = desc_line_height * (SPACE_DESCRIPTION_CLAMP_LINES as f32);
+        let expanded_max_h = (sidebar_h * 0.35)
+            .min(rems(16.).to_pixels(rem))
+            .max(collapsed_max_h);
+        let size_probe = {
+            let width_cell = self.description_width.clone();
+            let height_cell = self.sidebar_height.clone();
+            let weak = cx.weak_entity();
+            canvas(
+                move |bounds, window, cx| {
+                    let new_h = bounds.size.height;
+                    let new_w = (bounds.size.width - desc_pad).max(px(1.));
+                    let changed = height_cell
+                        .get()
+                        .is_none_or(|h| (h - new_h).abs() > px(0.5))
+                        || width_cell.get().is_none_or(|w| (w - new_w).abs() > px(0.5));
+                    if changed && new_h > px(0.) && bounds.size.width > desc_pad {
+                        height_cell.set(Some(new_h));
+                        width_cell.set(Some(new_w));
+                        window.defer(cx, move |_, cx| {
+                            let _ = weak.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
 
         v_flex()
+            .relative()
             .size_full()
             .min_w_0()
             .overflow_hidden()
+            .child(size_probe)
             .child(self.header(&state, &model, cx))
             .when_some(active_space_description, |this, (_, topic)| {
-                let expandable = description_needs_toggle(&topic);
+                let measured =
+                    measure_space_description(&topic, desc_width, desc_font_size, window, cx);
+                let expandable = measured.overflows;
                 let expanded = self.description_expanded;
                 this.child(
                     v_flex()
                         .id("sidebar-space-description")
+                        .test_support()
                         .flex_none()
                         .w_full()
+                        .min_w_0()
                         .px(r(14.))
                         .pt(r(8.))
                         .gap_1()
-                        .child(
+                        .child(if expanded {
                             div()
+                                .id("sidebar-space-description-text")
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .line_height(desc_line_height)
+                                        .text_color(muted)
+                                        .max_h(expanded_max_h)
+                                        .overflow_y_scrollbar()
+                                        .id("sidebar-space-description-scroll")
+                                        .child(topic),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .id("sidebar-space-description-text")
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
                                 .text_xs()
+                                .line_height(desc_line_height)
                                 .text_color(muted)
-                                .when(!expanded, |this| this.line_clamp(3))
-                                .child(topic),
-                        )
+                                .max_h(collapsed_max_h)
+                                .overflow_hidden()
+                                .child(measured.collapsed)
+                                .into_any_element()
+                        })
                         .when(expandable || expanded, |this| {
                             let label = t(if expanded {
                                 "space.descriptionShowLess"
