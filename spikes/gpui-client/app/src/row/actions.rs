@@ -440,7 +440,7 @@ impl Render for AliasDialog {
 
 // ----------------------------------------------------------------- forward
 
-pub fn open_forward(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
+pub(super) fn open_forward(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| ForwardDialog::new(env.clone(), event_id.to_owned(), window, cx));
     dialog(t("timeline.forwardMessage"), 420., view, window, cx);
 }
@@ -552,7 +552,7 @@ impl Render for ForwardDialog {
 
 // ------------------------------------------------------------------ report
 
-pub fn open_report(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
+pub(super) fn open_report(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| ReportDialog::new(env.clone(), event_id.to_owned(), window, cx));
     dialog(t("dialog.reportReasonTitle"), 440., view, window, cx);
 }
@@ -644,7 +644,7 @@ impl Render for ReportDialog {
 
 // ------------------------------------------------------------------ source
 
-pub fn open_source(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
+pub(super) fn open_source(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| SourceDialog::new(env.clone(), event_id.to_owned(), cx));
     dialog(t("timeline.messageSource"), 560., view, window, cx);
 }

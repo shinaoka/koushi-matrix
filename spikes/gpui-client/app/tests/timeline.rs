@@ -739,7 +739,9 @@ fn message_alias_dialog_renders_title_and_original_name_for_set_and_edit(cx: &mu
     assert!(vcx.update(|window, _| window.try_find("alias-done").is_some()));
     assert!(vcx.update(|window, _| window.try_find("alias-cancel").is_some()));
     vcx.update(|window, cx| window.click("alias-cancel", cx));
+    vcx.executor().advance_clock(Duration::from_secs(1));
     h.settle(vcx);
+    assert!(vcx.update(|window, _| window.try_find("alias-done").is_none()));
 
     // Aliased sender: menu says Edit alias for {name}, dialog shows Alias for {name} and original name.
     let mut state = AppState::default();
@@ -779,6 +781,7 @@ fn message_alias_dialog_renders_title_and_original_name_for_set_and_edit(cx: &mu
         "missing {original_line:?} in {shown:?}"
     );
     vcx.update(|window, cx| window.click("alias-cancel", cx));
+    vcx.executor().advance_clock(Duration::from_secs(1));
     h.settle(vcx);
     assert!(vcx.update(|window, _| window.try_find("alias-done").is_none()));
 }

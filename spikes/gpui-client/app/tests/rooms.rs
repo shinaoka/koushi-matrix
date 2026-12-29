@@ -605,6 +605,14 @@ fn saving_is_off_for_a_policy_that_cannot_be_sent() {
     assert_eq!(access_save(&invite, &confirmed, true), Some(false));
 }
 
+struct TallPane<V: 'static + Render>(Entity<V>, f32, f32);
+
+impl<V: 'static + Render> Render for TallPane<V> {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(self.1)).h(px(self.2)).child(self.0.clone())
+    }
+}
+
 #[gpui::test]
 fn room_info_renders_type_static_room_settings_and_return_to_invite(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support::texts;
@@ -632,7 +640,7 @@ fn room_info_renders_type_static_room_settings_and_return_to_invite(cx: &mut Tes
     let store = store(state, cx);
     let (_root, vcx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| RoomInfoPanel::new(store.clone(), ROOM.into(), window, cx));
-        let pane = cx.new(|_| Pane(view, 420.));
+        let pane = cx.new(|_| TallPane(view, 420., 2200.));
         Root::new(pane, window, cx)
     });
     settle(vcx);
