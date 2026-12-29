@@ -509,6 +509,12 @@ impl<K: Ord, V> SharedMap<K, V> {
         self.iter().map(|(_, value)| value)
     }
 
+    /// Constant-time snapshot identity. False can also mean equal values in
+    /// different allocations; use this for conservative invalidation.
+    pub fn shares_snapshot(&self, other: &Self) -> bool {
+        self.shares_base(other) && Arc::ptr_eq(&self.edits, &other.edits)
+    }
+
     fn shares_base(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.base, &other.base)
     }
@@ -977,6 +983,28 @@ impl RoomCollection for SharedVec<crate::state::RoomSummary> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_snapshot_identity_changes_on_peer_update() {
+        let mut state = crate::AppState::default();
+        let original = state.profile.users.clone();
+        assert!(original.shares_snapshot(&state.clone().profile.users));
+        let peer = "@peer:example.org".to_owned();
+        state.profile.users.insert(
+            peer.clone(),
+            crate::UserProfile {
+                user_id: peer.clone(),
+                display_name: None,
+                display_label: "Peer".to_owned(),
+                original_display_label: "Peer".to_owned(),
+                mention_search_terms: vec![],
+                avatar: None,
+            },
+        );
+        assert!(!original.shares_snapshot(&state.profile.users));
+        let previous = state.profile.users.clone();
+        state.profile.users.get_mut(&peer).unwrap().display_label = "New label".to_owned();
+        assert!(!previous.shares_snapshot(&state.profile.users));
+    }
     use super::{COMPACT_EDITS, SharedMap, SharedVec};
     use std::collections::{BTreeMap, BTreeSet};
 

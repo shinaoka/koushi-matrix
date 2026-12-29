@@ -20,9 +20,9 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     protocol::{
-        AccountEvent, AppCommand, CoreCommand, CoreEvent, PaginationDirection, PaginationState,
-        TimelineBottomArrival, TimelineCommand, TimelineItem, TimelineItemId, TimelineKey,
-        TimelineKind, TimelineViewportObservation,
+        AppCommand, CoreCommand, PaginationDirection, PaginationState, TimelineBottomArrival,
+        TimelineCommand, TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
+        TimelineViewportObservation,
     },
     timeline::{ListOp, TimelineModel},
 };
@@ -40,36 +40,6 @@ const PREFETCH_ROWS: usize = 15;
 /// the bar could not reach rows that were never on screen.
 const ROW_ESTIMATE: Pixels = px(48.);
 const VIEWPORT_REPORT_DELAY: Duration = Duration::from_millis(100);
-
-/// Names and pictures of everyone Core has a profile for, as one number: rows
-/// repaint only when it changes.
-fn profile_fingerprint(state: &koushi_gpui_bridge::state::AppState) -> u64 {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for (id, profile) in &state.profile.users {
-        id.hash(&mut hasher);
-        profile.display_label.hash(&mut hasher);
-        profile.display_name.hash(&mut hasher);
-        profile
-            .avatar
-            .as_ref()
-            .map(|a| &a.mxc_uri)
-            .hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-/// Only these Core events can change the cached profile labels/pictures a
-/// timeline row reads. Generic events must not hash every cached profile.
-fn core_event_can_change_profiles(event: &CoreEvent) -> bool {
-    matches!(
-        event,
-        CoreEvent::Account(AccountEvent::ProfileUpdated { .. })
-            | CoreEvent::Timeline(
-                koushi_gpui_bridge::protocol::TimelineEvent::DisplayLabelsUpdated { .. }
-            )
-    )
-}
 
 /// The parts of Core's state that change what rows show, as two numbers: the
 /// history-key request of the room, and whether its gaps are being repaired.
@@ -149,7 +119,8 @@ pub struct TimelineView {
     previews_requested: HashSet<String>,
     /// What Core's profile cache held at the last paint: a quote names its sender
     /// from that cache, so a new or changed profile repaints the rows.
-    profiles_seen: u64,
+    profiles_seen:
+        koushi_gpui_bridge::state::SharedMap<String, koushi_gpui_bridge::state::UserProfile>,
     /// What rows draw from Core's state alone: history-key requests and the
     /// repair of gaps. A change repaints and measures the rows that show it.
     chrome_seen: (u64, u64),
@@ -201,13 +172,6 @@ impl TimelineView {
                     }
                 }
                 StoreEvent::Lagged => this.replay(cx),
-                StoreEvent::Core(event) if core_event_can_change_profiles(event) => {
-                    let known = profile_fingerprint(this.store.read(cx).state());
-                    if known != this.profiles_seen {
-                        this.profiles_seen = known;
-                        cx.notify();
-                    }
-                }
                 _ => {}
             }),
             // Media arriving can only change what a row draws, not its height.
@@ -222,6 +186,7 @@ impl TimelineView {
                 })
             },
         ];
+        let profiles_seen = store.read(cx).state().profile.users.clone();
         let this = Self {
             store,
             media,
@@ -242,7 +207,7 @@ impl TimelineView {
             follows_tail: true,
             open_groups: HashSet::new(),
             previews_requested: HashSet::new(),
-            profiles_seen: 0,
+            profiles_seen,
             chrome_seen: (0, 0),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -254,7 +219,12 @@ impl TimelineView {
     /// A new snapshot of Core's state: repaint rows whose extra lines changed,
     /// and measure them again; the reader's place is kept.
     fn state_changed(&mut self, cx: &mut Context<Self>) {
-        let seen = chrome_fingerprint(self.store.read(cx).state(), self.model.key.room_id());
+        let state = self.store.read(cx).state();
+        let seen = chrome_fingerprint(state, self.model.key.room_id());
+        if !self.profiles_seen.shares_snapshot(&state.profile.users) {
+            self.profiles_seen = state.profile.users.clone();
+            cx.notify();
+        }
         if seen == self.chrome_seen {
             return;
         }
