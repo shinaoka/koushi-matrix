@@ -511,10 +511,10 @@ fn copy_button(id: &'static str, label: SharedString, text: String) -> impl Into
             .xsmall()
             .outline()
             .label(label.clone())
-            .test_text(label)
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-            }),
+            })
+            .test_text(label),
     )
 }
 

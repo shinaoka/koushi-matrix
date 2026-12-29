@@ -272,7 +272,10 @@ fn source_dialog_copies_megolm_fingerprint_and_hides_absent_fields(cx: &mut Test
         vcx,
         &store,
         &key,
-        RequestId(request_id.0 + 99),
+        RequestId {
+            connection_id: request_id.connection_id,
+            sequence: request_id.sequence + 99,
+        },
         sample_source(
             Some("IgnoredFp"),
             Some(1),
