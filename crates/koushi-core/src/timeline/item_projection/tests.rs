@@ -21,6 +21,93 @@ use super::{SendStateAuthority, carry_resolved_send_failures, retry_admission};
 use crate::event_projection::message_actions_for_timeline_item;
 use koushi_protocol::command::TimelineCommand;
 
+#[tokio::test]
+async fn empty_receipt_window_clears_only_scoped_events() {
+    use super::super::test_support::live_tail_test_manager;
+    use super::{ReceiptObservationTarget, emit_compact_receipt_summary_actions};
+    use koushi_sdk::MatrixClientSession;
+    use koushi_state::{
+        AppState, LiveEventReceiptSummary, ReceiptScope, SessionAuthenticationMethod, SessionInfo,
+        SessionState, reduce,
+    };
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let info = SessionInfo {
+        homeserver: server.server().uri(),
+        user_id: "@alice:example.invalid".into(),
+        device_id: "SYNTHETIC".into(),
+        authentication_method: SessionAuthenticationMethod::Unknown,
+    };
+    let session = MatrixClientSession::from_client_for_testing(client, info.clone());
+    let key = room_key();
+    let room_id = "!r:test";
+    let manager = live_tail_test_manager(Default::default());
+    let gate = &manager.timeline_actor_generations;
+    let generation = gate.activate_after_quiescence(&key).await.generation;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let stale = "$stale:example.invalid";
+    let unrelated = "$unrelated:example.invalid";
+    for target in [
+        ReceiptObservationTarget::Live {
+            scope: ReceiptScope::Main,
+            scoped_event_ids: vec![stale.into()],
+        },
+        ReceiptObservationTarget::Authoritative {
+            scope: ReceiptScope::Main,
+            scoped_event_ids: vec![stale.into()],
+        },
+    ] {
+        let mut state = AppState {
+            session: SessionState::Ready(info.clone()),
+            ..Default::default()
+        };
+        let receipts = &mut state
+            .live_signals
+            .rooms
+            .get_or_insert_default(&room_id.to_owned())
+            .receipts_by_event;
+        for id in [stale, unrelated] {
+            receipts.insert(
+                id.into(),
+                LiveEventReceiptSummary {
+                    total_count: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(
+            emit_compact_receipt_summary_actions(
+                &session,
+                &tx,
+                gate,
+                &key,
+                generation,
+                room_id,
+                &BTreeSet::new(),
+                Vec::new(),
+                target
+            )
+            .await
+        );
+        for action in rx
+            .try_recv()
+            .expect("empty scoped window must emit an action")
+        {
+            reduce(&mut state, action);
+        }
+        let receipts = &state
+            .live_signals
+            .rooms
+            .get(room_id)
+            .unwrap()
+            .receipts_by_event;
+        assert!(!receipts.contains_key(stale));
+        assert_eq!(receipts[unrelated].total_count, 1);
+    }
+}
+
 #[test]
 fn live_receipt_summary_compacts_large_reader_input_with_exact_total() {
     let receipts = (0..1_500)

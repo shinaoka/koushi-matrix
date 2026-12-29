@@ -2237,7 +2237,15 @@ pub(super) async fn emit_compact_receipt_summary_actions(
     summaries: Vec<LiveEventReceiptSummaryUpdate>,
     target: ReceiptObservationTarget,
 ) -> bool {
-    if summaries.is_empty() {
+    let scoped_event_ids = match &target {
+        ReceiptObservationTarget::Live {
+            scoped_event_ids, ..
+        }
+        | ReceiptObservationTarget::Authoritative {
+            scoped_event_ids, ..
+        } => scoped_event_ids,
+    };
+    if summaries.is_empty() && scoped_event_ids.is_empty() {
         return true;
     }
     let actions = match target {
