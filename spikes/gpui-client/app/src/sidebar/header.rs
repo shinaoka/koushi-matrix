@@ -3,6 +3,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -23,7 +24,11 @@ use crate::{
 };
 
 pub(crate) fn tip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+    move |window, cx| {
+        let text = text.clone();
+        Tooltip::element(move |_, _| div().child(text.clone()).test_text(text.clone()))
+            .build(window, cx)
+    }
 }
 
 /// An icon button with a count pill on its corner.

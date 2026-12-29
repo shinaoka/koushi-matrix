@@ -5,6 +5,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
@@ -17,7 +18,7 @@ use gpui_kit::{
     *,
 };
 use koushi_gpui_bridge::{
-    protocol::{AppCommand, CoreCommand, RoomCommand},
+    protocol::{AppCommand, CoreCommand, CoreEvent, IntentOutcome, RequestId, RoomCommand},
     state::{
         AppState, InviteOperationState, InviteScopeSelection, InviteTargetCandidateStatus,
         OperationFailureKind, RoomMemberRole, SpaceMemberEntry, SpaceMemberRoleOption,
@@ -29,7 +30,7 @@ use crate::{
     avatar,
     i18n::{t, tf, tn},
     sidebar::dispatch,
-    store::Store,
+    store::{Store, StoreEvent},
     ui,
 };
 
@@ -120,6 +121,8 @@ pub struct SpaceMembers {
     invite_mode: bool,
     /// A person picked in the invite search, invited once Core has selected them.
     picked: Option<String>,
+    search_request: Option<RequestId>,
+    invite_search_failed: bool,
     debounce: Option<Task<()>>,
     loaded: bool,
     focus_invite: bool,
@@ -144,6 +147,9 @@ impl SpaceMembers {
         let search = crate::ui::text_input("spaceMembers.search", window, cx);
         let invite_search = crate::ui::text_input("dialog.inviteSearch", window, cx);
         let observe = cx.observe(&store, |this, _, cx| this.absorb(cx));
+        let store_events = cx.subscribe(&store, |this, _, event, cx| {
+            this.on_store_event(event, cx);
+        });
         let typing = cx.subscribe(&search, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -151,6 +157,9 @@ impl SpaceMembers {
         });
         let inviting = cx.subscribe(&invite_search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
+                this.invite_search_failed = false;
+                this.search_request = None;
+                cx.notify();
                 this.debounce = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(DEBOUNCE).await;
                     let _ = this.update(cx, |this, cx| this.run_search(cx));
@@ -166,10 +175,12 @@ impl SpaceMembers {
             invite_search,
             invite_mode: false,
             picked: None,
+            search_request: None,
+            invite_search_failed: false,
             debounce: None,
             loaded: false,
             focus_invite: false,
-            _subscriptions: vec![observe, typing, inviting, release],
+            _subscriptions: vec![observe, store_events, typing, inviting, release],
         };
         this.absorb(cx);
         if invite_first {
@@ -212,9 +223,31 @@ impl SpaceMembers {
         cx.notify();
     }
 
+    fn on_store_event(&mut self, event: &StoreEvent, cx: &mut Context<Self>) {
+        match event {
+            StoreEvent::Failed { request_id, .. } if self.search_request == Some(*request_id) => {
+                self.search_request = None;
+                self.invite_search_failed = true;
+                cx.notify();
+            }
+            StoreEvent::Core(CoreEvent::IntentLifecycle {
+                request_id,
+                outcome,
+                ..
+            }) if self.search_request == Some(*request_id) => {
+                self.search_request = None;
+                self.invite_search_failed = !matches!(outcome, IntentOutcome::Committed);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
     fn enter_invite_mode(&mut self, cx: &mut Context<Self>) {
         self.invite_mode = true;
         self.focus_invite = true;
+        self.invite_search_failed = false;
+        self.search_request = None;
         let room_id = self.space_id.clone();
         dispatch(&self.store, cx, "open the invitation", |request_id| {
             CoreCommand::App(AppCommand::OpenInviteWorkflow {
@@ -226,6 +259,8 @@ impl SpaceMembers {
     }
 
     fn leave_invite_mode(&mut self, cx: &mut App) {
+        self.invite_search_failed = false;
+        self.search_request = None;
         if !std::mem::take(&mut self.invite_mode) {
             return;
         }
@@ -237,13 +272,17 @@ impl SpaceMembers {
     fn run_search(&mut self, cx: &mut Context<Self>) {
         let query = self.invite_search.read(cx).value().trim().to_owned();
         let room_id = self.space_id.clone();
-        dispatch(&self.store, cx, "search for people", |request_id| {
+        self.invite_search_failed = false;
+        let has_query = !query.is_empty();
+        let request_id = self.store.read(cx).bridge().send(|request_id| {
             CoreCommand::App(AppCommand::SearchInviteTargets {
                 request_id,
                 room_id,
                 query,
             })
         });
+        self.search_request = has_query.then_some(request_id);
+        cx.notify();
     }
 
     /// Selects only this person in Core's workflow; the invitation follows.
@@ -545,9 +584,14 @@ impl SpaceMembers {
             .iter()
             .map(|e| e.user_id.as_str())
             .collect();
+        let no_candidates = candidates.is_empty();
         v_flex()
             .gap_2()
             .child(ui::muted(t("dialog.inviteSearchHelp"), cx))
+            .when(self.invite_search_failed, |this| {
+                let text = t("dialog.inviteSearchFailed");
+                this.child(ui::problem(text.clone(), cx).test_text(text))
+            })
             .when(failed, |this| {
                 this.child(ui::problem(t("spaceMembers.inviteFailed"), cx))
             })
@@ -604,11 +648,19 @@ impl SpaceMembers {
                             ),
                     )
             }))
-            .when(!mine && has_query, |this| {
-                this.child(ui::note(t("dialog.inviteSearching"), cx))
-            })
             .when(
-                mine && has_query && workflow.query.candidates.is_empty(),
+                !self.invite_search_failed
+                    && (!mine || self.search_request.is_some())
+                    && has_query
+                    && no_candidates,
+                |this| this.child(ui::note(t("dialog.inviteSearching"), cx)),
+            )
+            .when(
+                !self.invite_search_failed
+                    && mine
+                    && self.search_request.is_none()
+                    && has_query
+                    && no_candidates,
                 |this| this.child(ui::note(t("dialog.inviteNoResults"), cx)),
             )
     }
