@@ -641,6 +641,32 @@ fn compact_summary_reads_only_the_requested_readers_for_one_endpoint() {
         "single endpoint must not materialize all readers"
     );
     assert_eq!(full_windows, 0);
+
+    // An ignored reader costs one more visit, and one that never read none.
+    let ignored: BTreeSet<String> = [
+        "@reader-0001:example.org".to_owned(),
+        "@reader-0900:example.org".to_owned(),
+        "@absent:example.org".to_owned(),
+    ]
+    .into();
+    let own = user_id!("@reader-0002:example.org");
+    let (readers, total) =
+        mirror.compact_row_summary(&["$single".to_owned()], Some(own), &ignored, 3);
+    assert_eq!(total, 997);
+    assert_eq!(
+        readers
+            .iter()
+            .map(|reader| reader.user_id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "@reader-0000:example.org",
+            "@reader-0003:example.org",
+            "@reader-0004:example.org"
+        ]
+    );
+    let (visits, full_windows) = take_compact_receipt_work();
+    assert_eq!(visits, 4);
+    assert_eq!(full_windows, 0);
 }
 
 #[test]

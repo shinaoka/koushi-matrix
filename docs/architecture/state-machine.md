@@ -4884,6 +4884,14 @@ thread-root/quote ledgers.
   targeted thread read reads one root's SDK cache; a scheduled recheck reads
   only outstanding roots. MCP Recent reads use the same projection and its
   own immutable pagination scope, not a second projection path.
+- **Hidden account.** `AccountVisibility` has two states. `Shown → Hidden` (the
+  tab of another account is selected) stops the actor from starting automatic
+  fetches; triggers go on being recorded. `Hidden → Shown` starts the deferred
+  live-tail refresh unless it was cancelled meanwhile, then the pending gap
+  inspection, then a held topology snapshot, and releases the waiting quote and
+  thread lookups. Selecting a third account keeps `Hidden`; clearing the
+  selection at shutdown is no transition. Which work waits is listed under
+  [Account demand](overview.md#demand-driven-timeline-projections-2795).
 - **Always-on bookkeeping.** Position publication is skipped when a batch only
   changes metadata outside the position index (same event identity, text byte
   totals, readability, redaction and thread root). Undecryptable-event evidence

@@ -3930,7 +3930,8 @@ derived preview or dependency cache is shared across accounts or persisted.
 - **Compact read receipts.** Live receipt summaries derive each represented
   display row's exact unique reader count and newest three readers directly
   from the maintained `ReceiptReaderIndex` entries. A single endpoint reads
-  only the requested newest readers; policy-hidden partners merge by user in
+  only the requested newest readers, plus at most one per ignored reader it
+  holds; policy-hidden partners merge by user in
   one pass (newest timestamp, later source on a tie), own/ignored users are
   excluded, and the full reader paging window keeps its own revision/epoch.
 - **Reducer bookkeeping.** `ComposerDraftStore` carries a unique local revision
@@ -3942,14 +3943,34 @@ derived preview or dependency cache is shared across accounts or persisted.
   one pass over `thread_unread`. An open scheduled-sends list recomposes only
   when an action can affect its store, active Space, Space membership or room
   list.
-- **Remaining for a follow-up.** Switching accounts keeps every account
-  runtime syncing and delivering correct badges, but suppressing presentation
-  work in a retained room actor that has no visible consumer is not part of
-  this change; the renderer drops the old views and re-reads the current model
-  on return without replaying hidden frames. Suggested split: (1) send
-  account-selection visibility demand to room actors and add the two-account
-  acceptance test; (2) GUI/real-device verification and CPU before/after
-  benchmark.
+- **Account demand.** The account whose tab is selected is the only one with a
+  reader. `AccountWorkScheduler` publishes the selected tab, and each timeline
+  actor and manager reads it as its `AccountVisibility`. While another account's
+  tab is shown, the fetches a timeline starts by itself wait: reply-quote
+  originals, thread roots and thread aggregates, gap inspection with the repair
+  that follows it, the live-tail refresh, the refill after a cache reset and the
+  thread delivery diagnostic. Running link-preview requests are cancelled. An
+  operation already on the network when the tab is hidden finishes its current
+  step and starts no next one.
+  Held work keeps its owner: the task, trigger or deferred start stays in the
+  slot it would run from, so a cancellation, a replacement, a room switch or an
+  unsubscribe drops it as it drops running work. When the tab returns, each held
+  item starts once; a reply quote's attempt timeout starts then too. A topology
+  snapshot is held beside the gap trigger and never replaces it.
+  These never wait: sync, sends, reads and receipts, local thread-unread counts
+  and badges, Activity rows, notifications, key recovery and automatic key
+  requests, a command of the user or of MCP, and the first opening of a restored
+  room. A hidden account's open room also goes on building its display
+  projection; it is bounded by the display window and needs no network. A
+  runtime without a tab, and every account before the first selection, counts as
+  shown. Shutdown clears the selection without showing any account.
+- **Room and viewport demand.** Within the shown account only the foreground
+  room has a room actor with demand. A room left behind retires its actor, and
+  what sync brings it is looked up when it is opened again. A pane that is not
+  drawn (covered by Activity, Invites, Explore or, in a narrow window, by the
+  thread) reports no viewport and withdraws its link-preview requests; it
+  measures and asks again when it is drawn. A row that scrolls out stops being
+  waited for, and is asked for again when it scrolls back while still pending.
 
 ## Memory-retention diagnostic sampling
 

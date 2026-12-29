@@ -568,9 +568,9 @@ impl TimelineView {
         }
     }
 
-    /// Tells Core which rows are on screen, once the list settles. Core derives
-    /// read receipts and the display window from it.
-    pub(crate) fn set_pane_drawn(&mut self, drawn: bool, cx: &mut Context<Self>) {
+    /// Whether the pane is part of the window's layout. A covered pane reports
+    /// no viewport and waits for no link preview; it asks anew when it is drawn.
+    pub fn set_pane_drawn(&mut self, drawn: bool, cx: &mut Context<Self>) {
         if self.pane_drawn == drawn {
             return;
         }
@@ -591,6 +591,25 @@ impl TimelineView {
         }
     }
 
+    /// The first and last event last reported to Core as on screen.
+    #[cfg(feature = "local-qa")]
+    pub fn reported_rows(&self) -> Option<(Option<&str>, Option<&str>)> {
+        self.last_report.as_ref().map(|report| {
+            (
+                report.first_visible_event_id.as_deref(),
+                report.last_visible_event_id.as_deref(),
+            )
+        })
+    }
+
+    /// The events whose link previews were asked for and are awaited.
+    #[cfg(feature = "local-qa")]
+    pub fn awaited_previews(&self) -> Vec<&str> {
+        self.previews_requested.iter().map(String::as_str).collect()
+    }
+
+    /// Tells Core which rows are on screen, once the list settles. Core derives
+    /// read receipts and the display window from it.
     fn schedule_report(&mut self, cx: &mut Context<Self>) {
         // Not restarted by later changes: Core moves its window by these reports,
         // so they must keep coming during a long scroll.

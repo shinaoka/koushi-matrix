@@ -610,32 +610,25 @@ impl ReceiptEndpointMirror {
         }
         if indexes.len() == 1 {
             let index = indexes[0];
-            if ignored.is_empty() {
-                let total = index.total(own) as u64;
-                let readers = index
-                    .window(0, limit, own)
-                    .map(|(user, receipt)| {
-                        #[cfg(test)]
-                        COMPACT_READER_VISITS.with(|value| value.set(value.get() + 1));
-                        to_receipt(user, receipt)
-                    })
-                    .collect();
-                return (readers, total);
-            }
-            let mut total = 0u64;
-            let mut readers = Vec::with_capacity(limit);
-            for (user, receipt) in index.window(0, index.total(own), own) {
-                #[cfg(test)]
-                COMPACT_READER_VISITS.with(|value| value.set(value.get() + 1));
-                if ignored.contains(user.as_str()) {
-                    continue;
-                }
-                total += 1;
-                if readers.len() < limit {
-                    readers.push(to_receipt(user, receipt));
-                }
-            }
-            return (readers, total);
+            // Ignored readers are looked up, not searched for: the newest rows
+            // are read only as far as they can displace a listed one.
+            let hidden = ignored
+                .iter()
+                .filter_map(|user| <&UserId>::try_from(user.as_str()).ok())
+                .filter(|user| Some(*user) != own && index.contains(user))
+                .count();
+            let total = index.total(own) - hidden;
+            let readers = index
+                .window(0, limit + hidden, own)
+                .inspect(|_| {
+                    #[cfg(test)]
+                    COMPACT_READER_VISITS.with(|value| value.set(value.get() + 1));
+                })
+                .filter(|(user, _)| !ignored.contains(user.as_str()))
+                .take(limit)
+                .map(|(user, receipt)| to_receipt(user, receipt))
+                .collect();
+            return (readers, total as u64);
         }
         let mut newest = std::collections::HashMap::<
             &matrix_sdk::ruma::OwnedUserId,
