@@ -2512,6 +2512,13 @@ impl SearchActor {
                         .remove(&checkpoint.room_id)
                         .unwrap_or(HistoryOrigin::Crawler);
                     if !self.crawler_is_paused() {
+                        if follow_up_origin == HistoryOrigin::LateDecryption {
+                            record_history_metric(
+                                HistoryOrigin::LateDecryption,
+                                HistoryMetric::LateDecryptionCrawlerReopens,
+                                1,
+                            );
+                        }
                         let follow_up = self.fresh_reread_checkpoint(
                             checkpoint.room_id.clone(),
                             checkpoint.manual,
@@ -2655,13 +2662,6 @@ impl SearchActor {
             record_changed |= self.note_reread_needed(&room_id);
             if !self.disabled_indexing_rooms.contains(&room_id) {
                 let room_origin = origin.unwrap_or(HistoryOrigin::Crawler);
-                if room_origin == HistoryOrigin::LateDecryption {
-                    record_history_metric(
-                        HistoryOrigin::LateDecryption,
-                        HistoryMetric::LateDecryptionCrawlerReopens,
-                        1,
-                    );
-                }
                 self.enqueue_reread(room_id, room_origin).await;
             }
         }
@@ -2683,13 +2683,6 @@ impl SearchActor {
         if self.available_crawl_rooms.contains(room_id)
             && !self.disabled_indexing_rooms.contains(room_id)
         {
-            if origin == HistoryOrigin::LateDecryption {
-                record_history_metric(
-                    HistoryOrigin::LateDecryption,
-                    HistoryMetric::LateDecryptionCrawlerReopens,
-                    1,
-                );
-            }
             self.enqueue_reread(room_id.to_owned(), origin).await;
             if !self.crawler_is_paused() {
                 self.start_next_history_crawl_page();
@@ -2772,6 +2765,13 @@ impl SearchActor {
                 let manual = self.crawl_queue[position].manual;
                 let replacement = self.fresh_reread_checkpoint(room_id.clone(), manual, origin);
                 self.crawl_queue[position] = replacement;
+                if origin == HistoryOrigin::LateDecryption {
+                    record_history_metric(
+                        HistoryOrigin::LateDecryption,
+                        HistoryMetric::LateDecryptionCrawlerReopens,
+                        1,
+                    );
+                }
             } else if origin != HistoryOrigin::Crawler {
                 self.crawl_queue[position].read_origin = origin;
             }
@@ -2787,6 +2787,13 @@ impl SearchActor {
         }
         self.pending_reread.remove(&room_id);
         let checkpoint = self.fresh_reread_checkpoint(room_id, false, origin);
+        if origin == HistoryOrigin::LateDecryption {
+            record_history_metric(
+                HistoryOrigin::LateDecryption,
+                HistoryMetric::LateDecryptionCrawlerReopens,
+                1,
+            );
+        }
         self.enqueue_history_crawl(checkpoint, 0, CrawlEnqueueCause::Reopen)
             .await;
     }

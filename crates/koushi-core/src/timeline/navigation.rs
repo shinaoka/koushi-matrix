@@ -1666,13 +1666,13 @@ impl TimelineActor {
                 None,
             );
             let paginate_started = Some(startup_trace::now());
-            let trace_started = Some(std::time::Instant::now());
             let read_started = std::time::Instant::now();
             let read_before = persisted_read_sample(&session).await;
             // #1239: bound the SDK await so a stalled relationship request can
             // never leave the pane in `Paginating` for the life of the timeline.
             // Diagnostic sampling stays outside this timeout so it cannot turn
             // a successful pagination into a timeout.
+            let trace_started = Some(std::time::Instant::now());
             let outcome = Box::pin(bounded_paginate_with(TIMELINE_PAGINATION_TIMEOUT, async {
                 match direction {
                     PaginationDirection::Backward => timeline.paginate_backwards(event_count).await,

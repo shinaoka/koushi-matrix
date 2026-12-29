@@ -383,7 +383,7 @@ fn reset_invalidated_persisted_cursor(checkpoint: &mut HistoryCrawlCheckpoint) {
 
 const RECENT_CURSOR_READS: usize = 64;
 
-type CursorReadKey = (u64, u64, u64);
+pub(crate) type CursorReadKey = (u64, u64, u64);
 
 static RECENT_CURSOR_READS_LEDGER: std::sync::OnceLock<std::sync::Mutex<VecDeque<CursorReadKey>>> =
     std::sync::OnceLock::new();
@@ -407,34 +407,55 @@ fn cursor_read_key(
     (room, cursor_id, hash_optional(anchor))
 }
 
-fn note_crawler_cursor_read(
+/// Record one cursor read in `recent`, returning whether it repeated a key
+/// still in the bounded ring.
+fn note_crawler_cursor_read_in(
+    recent: &mut VecDeque<CursorReadKey>,
     room_id: &str,
     cursor: Option<koushi_sdk::MatrixPersistedEventCursor>,
     anchor: Option<&str>,
-) {
+) -> bool {
     let key = cursor_read_key(room_id, cursor, anchor);
-    let ledger = RECENT_CURSOR_READS_LEDGER.get_or_init(|| std::sync::Mutex::new(VecDeque::new()));
-    let mut recent = ledger.lock().unwrap_or_else(|poison| poison.into_inner());
     if recent.contains(&key) {
-        increment_history_metric(
-            HistoryOrigin::Crawler,
-            HistoryMetric::CrawlerRepeatedCursorReads,
-        );
-        return;
+        return true;
     }
     if recent.len() >= RECENT_CURSOR_READS {
         recent.pop_front();
     }
     recent.push_back(key);
+    false
 }
 
-#[cfg(test)]
-pub(crate) fn note_crawler_cursor_read_for_test(
+fn note_crawler_cursor_read(
     room_id: &str,
     cursor: Option<koushi_sdk::MatrixPersistedEventCursor>,
     anchor: Option<&str>,
 ) {
-    note_crawler_cursor_read(room_id, cursor, anchor);
+    let ledger = RECENT_CURSOR_READS_LEDGER.get_or_init(|| std::sync::Mutex::new(VecDeque::new()));
+    let mut recent = ledger.lock().unwrap_or_else(|poison| poison.into_inner());
+    if note_crawler_cursor_read_in(&mut recent, room_id, cursor, anchor) {
+        increment_history_metric(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerRepeatedCursorReads,
+        );
+    }
+}
+
+/// Deterministic repeat-detection entry point over a local ring and ledger.
+#[cfg(test)]
+pub(crate) fn note_crawler_cursor_read_in_for_test(
+    recent: &mut VecDeque<CursorReadKey>,
+    ledger: &koushi_diagnostics::HistoryCounterLedger,
+    room_id: &str,
+    cursor: Option<koushi_sdk::MatrixPersistedEventCursor>,
+    anchor: Option<&str>,
+) {
+    if note_crawler_cursor_read_in(recent, room_id, cursor, anchor) {
+        ledger.increment(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerRepeatedCursorReads,
+        );
+    }
 }
 
 fn trace_crawler_page(

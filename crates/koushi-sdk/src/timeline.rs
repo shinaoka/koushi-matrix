@@ -631,7 +631,7 @@ impl MatrixClientSession {
             before,
             after,
             started.elapsed(),
-            u64::try_from(inspection.gaps.len()).unwrap_or(u64::MAX),
+            0,
         );
         record_history_metric(
             HistoryOrigin::GapRepair,

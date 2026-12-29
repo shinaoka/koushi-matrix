@@ -110,12 +110,10 @@ pub enum HistoryMetric {
     EventCacheBytes,
     ReceiptSnapshots,
     ReceiptResidentVisits,
-    ReceiptContentParses,
-    ReceiptStoreLookups,
 }
 
 impl HistoryMetric {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 36] = [
         Self::SqliteRows,
         Self::SqliteBytes,
         Self::DecodedBodies,
@@ -152,8 +150,6 @@ impl HistoryMetric {
         Self::EventCacheBytes,
         Self::ReceiptSnapshots,
         Self::ReceiptResidentVisits,
-        Self::ReceiptContentParses,
-        Self::ReceiptStoreLookups,
     ];
 
     pub const COUNT: usize = Self::ALL.len();
@@ -196,8 +192,6 @@ impl HistoryMetric {
             Self::EventCacheBytes => 33,
             Self::ReceiptSnapshots => 34,
             Self::ReceiptResidentVisits => 35,
-            Self::ReceiptContentParses => 36,
-            Self::ReceiptStoreLookups => 37,
         }
     }
 
@@ -239,8 +233,6 @@ impl HistoryMetric {
             Self::EventCacheBytes => "event_cache_bytes",
             Self::ReceiptSnapshots => "receipt_snapshots",
             Self::ReceiptResidentVisits => "receipt_resident_visits",
-            Self::ReceiptContentParses => "receipt_content_parses",
-            Self::ReceiptStoreLookups => "receipt_store_lookups",
         }
     }
 }
@@ -291,19 +283,24 @@ impl HistoryCounterLedger {
     }
 
     pub fn record_work(&self, origin: HistoryOrigin, sample: HistoryWorkSample) {
-        self.add(origin, HistoryMetric::SqliteRows, sample.sqlite_rows);
-        self.add(origin, HistoryMetric::SqliteBytes, sample.sqlite_bytes);
-        self.add(origin, HistoryMetric::DecodedBodies, sample.decoded_bodies);
-        self.add(origin, HistoryMetric::DecodedBytes, sample.decoded_bytes);
-        self.add(origin, HistoryMetric::StatementWork, sample.statement_work);
-        self.add(origin, HistoryMetric::MetadataRows, sample.metadata_rows);
-        self.add(origin, HistoryMetric::ChainHops, sample.chain_hops);
-        self.add(
-            origin,
-            HistoryMetric::LockWaitMicros,
-            sample.lock_wait_micros,
-        );
-        self.add(origin, HistoryMetric::ElapsedMicros, sample.elapsed_micros);
+        let mut values = lock_best_effort(&self.values);
+        let row = &mut values[origin.index()];
+        let mut add = |metric: HistoryMetric, value: u64| {
+            if value == 0 {
+                return;
+            }
+            let cell = &mut row[metric.index()];
+            *cell = cell.saturating_add(value);
+        };
+        add(HistoryMetric::SqliteRows, sample.sqlite_rows);
+        add(HistoryMetric::SqliteBytes, sample.sqlite_bytes);
+        add(HistoryMetric::DecodedBodies, sample.decoded_bodies);
+        add(HistoryMetric::DecodedBytes, sample.decoded_bytes);
+        add(HistoryMetric::StatementWork, sample.statement_work);
+        add(HistoryMetric::MetadataRows, sample.metadata_rows);
+        add(HistoryMetric::ChainHops, sample.chain_hops);
+        add(HistoryMetric::LockWaitMicros, sample.lock_wait_micros);
+        add(HistoryMetric::ElapsedMicros, sample.elapsed_micros);
     }
 
     pub fn value(&self, origin: HistoryOrigin, metric: HistoryMetric) -> u64 {

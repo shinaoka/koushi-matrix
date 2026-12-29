@@ -1,6 +1,9 @@
 use super::history_batching::setup_persisted_room;
 use super::*;
-use koushi_diagnostics::{HistoryMetric, HistoryOrigin, history_metric_value};
+use koushi_diagnostics::{
+    HistoryCounterLedger, HistoryMetric, HistoryOrigin, history_metric_value,
+};
+use std::collections::VecDeque;
 
 fn metric(origin: HistoryOrigin, metric: HistoryMetric) -> u64 {
     history_metric_value(origin, metric)
@@ -76,10 +79,6 @@ async fn crawler_counts_repeated_cursor_reads_and_writer_commits() {
     checkpoint.commit_limits.max_events = 100;
     let attempts_before = metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerAttempts);
     let commits_before = metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerCommits);
-    let repeated_before = metric(
-        HistoryOrigin::Crawler,
-        HistoryMetric::CrawlerRepeatedCursorReads,
-    );
     let writer_commits_before = metric(HistoryOrigin::Crawler, HistoryMetric::WriterCommitBatches);
 
     let HistoryCrawlPageResult::Success {
@@ -99,52 +98,51 @@ async fn crawler_counts_repeated_cursor_reads_and_writer_commits() {
     assert!(next.persisted_cursor.is_some());
 
     let cursor = next.persisted_cursor.expect("older cursor");
+
+    // Repeat detection is deterministic against a local ring and ledger, so
+    // concurrent crawler tests cannot race the exact counts.
+    let mut recent = VecDeque::new();
+    let ledger = HistoryCounterLedger::new();
+    let repeated = || {
+        ledger.value(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerRepeatedCursorReads,
+        )
+    };
     let repeat_room = "!history-repeat-unit:example.invalid";
-    note_crawler_cursor_read_for_test(repeat_room, Some(cursor), Some("$first:example.invalid"));
-    assert_eq!(
-        metric(
-            HistoryOrigin::Crawler,
-            HistoryMetric::CrawlerRepeatedCursorReads
-        ),
-        repeated_before
+    note_crawler_cursor_read_in_for_test(
+        &mut recent,
+        &ledger,
+        repeat_room,
+        Some(cursor),
+        Some("$first:example.invalid"),
     );
-    note_crawler_cursor_read_for_test(repeat_room, Some(cursor), Some("$first:example.invalid"));
-    assert_eq!(
-        metric(
-            HistoryOrigin::Crawler,
-            HistoryMetric::CrawlerRepeatedCursorReads
-        ),
-        repeated_before + 1
+    assert_eq!(repeated(), 0);
+    note_crawler_cursor_read_in_for_test(
+        &mut recent,
+        &ledger,
+        repeat_room,
+        Some(cursor),
+        Some("$first:example.invalid"),
     );
+    assert_eq!(repeated(), 1);
     // Same chunk cursor with a different anchor is a different logical read.
-    note_crawler_cursor_read_for_test(repeat_room, Some(cursor), Some("$second:example.invalid"));
-    assert_eq!(
-        metric(
-            HistoryOrigin::Crawler,
-            HistoryMetric::CrawlerRepeatedCursorReads
-        ),
-        repeated_before + 1
+    note_crawler_cursor_read_in_for_test(
+        &mut recent,
+        &ledger,
+        repeat_room,
+        Some(cursor),
+        Some("$second:example.invalid"),
     );
+    assert_eq!(repeated(), 1);
     // Repeated initial (no cursor) reads are repeated reads too.
     let none_room = "!history-none-repeat-unit:example.invalid";
-    note_crawler_cursor_read_for_test(none_room, None, None);
-    note_crawler_cursor_read_for_test(none_room, None, None);
-    assert_eq!(
-        metric(
-            HistoryOrigin::Crawler,
-            HistoryMetric::CrawlerRepeatedCursorReads
-        ),
-        repeated_before + 2
-    );
+    note_crawler_cursor_read_in_for_test(&mut recent, &ledger, none_room, None, None);
+    note_crawler_cursor_read_in_for_test(&mut recent, &ledger, none_room, None, None);
+    assert_eq!(repeated(), 2);
 
     assert!(metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerAttempts) > attempts_before);
     assert!(metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerCommits) > commits_before);
-    assert!(
-        metric(
-            HistoryOrigin::Crawler,
-            HistoryMetric::CrawlerRepeatedCursorReads
-        ) > repeated_before
-    );
     assert!(
         metric(HistoryOrigin::Crawler, HistoryMetric::WriterCommitBatches) > writer_commits_before
     );
