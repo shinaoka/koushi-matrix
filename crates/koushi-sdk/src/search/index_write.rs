@@ -44,6 +44,7 @@ use matrix_sdk::{
     search_index::{SearchIndex, SearchIndexGuard},
 };
 use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+use matrix_sdk_search::error::IndexError;
 
 mod membership;
 mod segment_sync;
@@ -89,6 +90,29 @@ fn micros(duration: std::time::Duration) -> u64 {
     duration.as_micros().min(u128::from(u64::MAX)) as u64
 }
 
+fn commit_index_failure_metric(error: &IndexError) -> HistoryMetric {
+    match error {
+        IndexError::OpenDirectoryError(_) | IndexError::IO(_) => {
+            HistoryMetric::CrawlerFailureCommitIoOpenDir
+        }
+        IndexError::TantivyError(_)
+        | IndexError::IndexWriteError(_)
+        | IndexError::IndexSchemaError(_) => HistoryMetric::CrawlerFailureCommitTantivyWriteSchema,
+        IndexError::QueryParserError(_) | IndexError::EmptyMessage => {
+            HistoryMetric::CrawlerFailureCommitQueryEmpty
+        }
+        IndexError::MessageTypeNotSupported
+        | IndexError::CannotIndexRedactedMessage
+        | IndexError::EventPreparationFailed => {
+            HistoryMetric::CrawlerFailureCommitUnsupportedRedactedPrep
+        }
+    }
+}
+
+fn record_commit_index_failure(origin: HistoryOrigin, error: &IndexError) {
+    increment_history_metric(origin, commit_index_failure_metric(error));
+}
+
 async fn lock_index(
     index: &SearchIndex,
     origin: HistoryOrigin,
@@ -132,17 +156,27 @@ async fn index_room_events_fast(
         return Ok(());
     }
 
-    let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| {
+        increment_history_metric(origin, HistoryMetric::CrawlerFailureLookupRoomCacheStore);
+        MatrixSearchError::Query
+    })?;
     let Some(room) = session.client().get_room(&room_id) else {
+        increment_history_metric(origin, HistoryMetric::CrawlerFailureLookupRoomCacheStore);
         return Err(MatrixSearchError::Query);
     };
     let (room_cache, _drop_handles) = room
         .client()
         .event_cache()
-        .ok_or(MatrixSearchError::Internal)?
+        .ok_or_else(|| {
+            increment_history_metric(origin, HistoryMetric::CrawlerFailureLookupRoomCacheStore);
+            MatrixSearchError::Internal
+        })?
         .room(room.room_id())
         .await
-        .map_err(|_| MatrixSearchError::Internal)?;
+        .map_err(|_| {
+            increment_history_metric(origin, HistoryMetric::CrawlerFailureLookupRoomCacheStore);
+            MatrixSearchError::Internal
+        })?;
     // #2780: a disabled room accepts no new searchable content. Corrections
     // (redactions; edits reduced to removals) still settle under the writer
     // lock so obsolete results do not survive.
@@ -158,6 +192,7 @@ async fn index_room_events_fast(
                 &room_cache,
                 &room_id,
                 &redaction_rules,
+                origin,
             )
             .await);
         }
@@ -178,7 +213,13 @@ async fn index_room_events_fast(
                     .event_cache_store()
                     .lock()
                     .await
-                    .map_err(|_| MatrixSearchError::Internal)?;
+                    .map_err(|_| {
+                        increment_history_metric(
+                            origin,
+                            HistoryMetric::CrawlerFailureLookupRoomCacheStore,
+                        );
+                        MatrixSearchError::Internal
+                    })?;
             store
                 .pending_search_ids(
                     &room_id,
@@ -188,7 +229,13 @@ async fn index_room_events_fast(
                         .collect(),
                 )
                 .await
-                .map_err(|_| MatrixSearchError::Internal)?
+                .map_err(|_| {
+                    increment_history_metric(
+                        origin,
+                        HistoryMetric::CrawlerFailureLookupRoomCacheStore,
+                    );
+                    MatrixSearchError::Internal
+                })?
         };
         if !pending.is_empty() {
             let pending: HashSet<_> = pending.into_iter().collect();
@@ -199,7 +246,12 @@ async fn index_room_events_fast(
         return Ok(());
     }
     let client = session.client();
-    let roots_refresh = roots_to_refresh(&room, &room_cache, &redaction_rules, &events).await?;
+    let roots_refresh = roots_to_refresh(&room, &room_cache, &redaction_rules, &events)
+        .await
+        .map_err(|error| {
+            increment_history_metric(origin, HistoryMetric::CrawlerFailureUnindexedRefresh);
+            error
+        })?;
     // After the redactions, so each root is rewritten in the same commit.
     events.extend(roots_refresh);
 
@@ -229,7 +281,11 @@ async fn index_room_events_fast(
                     &events,
                     &HashSet::new(),
                 )
-                .await?;
+                .await
+                .map_err(|error| {
+                    increment_history_metric(origin, HistoryMetric::CrawlerFailureUnindexedRefresh);
+                    error
+                })?;
                 let guard = lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await;
                 let unchanged = read_record(record).ok() == Some(None);
                 if unchanged {
@@ -259,12 +315,25 @@ async fn index_room_events_fast(
                     )
                 })
                 .await
-                .map_err(|_| MatrixSearchError::Internal)?;
+                .map_err(|_| {
+                    increment_history_metric(
+                        origin,
+                        HistoryMetric::CrawlerFailureLookupMembershipHeld,
+                    );
+                    MatrixSearchError::Internal
+                })?;
                 match optimistic {
                     membership::OptimisticLookupResult::Hit(held) => {
                         let computed =
                             unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
-                                .await?;
+                                .await
+                                .map_err(|error| {
+                                    increment_history_metric(
+                                        origin,
+                                        HistoryMetric::CrawlerFailureUnindexedRefresh,
+                                    );
+                                    error
+                                })?;
                         let guard =
                             lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await;
                         let unchanged =
@@ -303,55 +372,66 @@ async fn index_room_events_fast(
         (Some(missing), _) => missing,
         (None, None) => events,
         (None, Some(query)) => {
-            let resolved_held = if let (Some(room_dir), Some(record)) =
-                (room_dir.as_ref(), record.as_ref())
-            {
-                let current_meta = read_record(record).map_err(|_| MatrixSearchError::Internal)?;
-                match current_meta {
-                    None => {
-                        session
-                            .search_membership()
-                            .record_fast_hit(session.diagnostic_counters());
-                        Some(HashSet::new())
-                    }
-                    Some(meta_bytes) => {
-                        let runtime = session.search_membership_arc();
-                        let room_dir_owned = room_dir.clone();
-                        let room_id_str = room_id.to_string();
-                        let key = session.search_index_key().cloned();
-                        let roots_owned = roots.clone();
-                        let locked = membership_blocking(origin, move || {
-                            membership::sync_and_lookup_locked(
-                                &runtime,
-                                &room_dir_owned,
-                                &room_id_str,
-                                &meta_bytes,
-                                key.as_ref(),
-                                &roots_owned,
-                            )
-                        })
-                        .await
-                        .map_err(|_| MatrixSearchError::Internal)?;
-                        if let Some(outcome) = locked {
-                            if let Some(stats) = outcome.sync_stats {
-                                session.search_membership().record_metadata_sync(
-                                    session.diagnostic_counters(),
-                                    stats.opened_files,
-                                    stats.opened_bytes,
-                                );
-                            }
+            let resolved_held =
+                if let (Some(room_dir), Some(record)) = (room_dir.as_ref(), record.as_ref()) {
+                    let current_meta = read_record(record).map_err(|_| {
+                        increment_history_metric(
+                            origin,
+                            HistoryMetric::CrawlerFailureLookupMembershipHeld,
+                        );
+                        MatrixSearchError::Internal
+                    })?;
+                    match current_meta {
+                        None => {
                             session
                                 .search_membership()
                                 .record_fast_hit(session.diagnostic_counters());
-                            Some(outcome.held)
-                        } else {
-                            None
+                            Some(HashSet::new())
+                        }
+                        Some(meta_bytes) => {
+                            let runtime = session.search_membership_arc();
+                            let room_dir_owned = room_dir.clone();
+                            let room_id_str = room_id.to_string();
+                            let key = session.search_index_key().cloned();
+                            let roots_owned = roots.clone();
+                            let locked = membership_blocking(origin, move || {
+                                membership::sync_and_lookup_locked(
+                                    &runtime,
+                                    &room_dir_owned,
+                                    &room_id_str,
+                                    &meta_bytes,
+                                    key.as_ref(),
+                                    &roots_owned,
+                                )
+                            })
+                            .await
+                            .map_err(|_| {
+                                increment_history_metric(
+                                    origin,
+                                    HistoryMetric::CrawlerFailureLookupMembershipHeld,
+                                );
+                                MatrixSearchError::Internal
+                            })?;
+                            if let Some(outcome) = locked {
+                                if let Some(stats) = outcome.sync_stats {
+                                    session.search_membership().record_metadata_sync(
+                                        session.diagnostic_counters(),
+                                        stats.opened_files,
+                                        stats.opened_bytes,
+                                    );
+                                }
+                                session
+                                    .search_membership()
+                                    .record_fast_hit(session.diagnostic_counters());
+                                Some(outcome.held)
+                            } else {
+                                None
+                            }
                         }
                     }
-                }
-            } else {
-                None
-            };
+                } else {
+                    None
+                };
 
             let held = match resolved_held {
                 Some(held) => held,
@@ -365,11 +445,23 @@ async fn index_room_events_fast(
                     (guard, held) = search_then_lock(index, guard, record.as_deref(), || {
                         held_documents_fallback(session, &room, query)
                     })
-                    .await?;
+                    .await
+                    .map_err(|error| {
+                        increment_history_metric(
+                            origin,
+                            HistoryMetric::CrawlerFailureLookupMembershipHeld,
+                        );
+                        error
+                    })?;
                     held
                 }
             };
-            unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await?
+            unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
+                .await
+                .map_err(|error| {
+                    increment_history_metric(origin, HistoryMetric::CrawlerFailureUnindexedRefresh);
+                    error
+                })?
         }
     };
 
@@ -401,6 +493,7 @@ async fn index_room_events_fast(
             &room_cache,
             &room_id,
             &redaction_rules,
+            origin,
         )
         .await);
     }
@@ -426,7 +519,10 @@ async fn index_room_events_fast(
             .saturating_sub(commit_cpu_started)
             .saturating_div(1_000),
     );
-    commit_result.map_err(|error| matrix_search_error_from_index(&error))?;
+    commit_result.map_err(|error| {
+        record_commit_index_failure(origin, &error);
+        matrix_search_error_from_index(&error)
+    })?;
     record_history_metric(origin, HistoryMetric::WriterCommitBatches, 1);
     record_history_metric(origin, HistoryMetric::WriterCommitEvents, written_count);
     record_history_metric(origin, HistoryMetric::WriterCommitBytes, commit_bytes);
@@ -492,6 +588,7 @@ async fn reject_disabled_page(
     room_cache: &RoomEventCache,
     room_id: &RoomId,
     redaction_rules: &RedactionRules,
+    origin: HistoryOrigin,
 ) -> MatrixSearchError {
     let settled = guard
         .bulk_handle_timeline_event_with_policy(
@@ -506,7 +603,10 @@ async fn reject_disabled_page(
     session.record_rejected_crawl_page();
     match settled {
         Ok(()) => MatrixSearchError::IndexingDisabled,
-        Err(error) => matrix_search_error_from_index(&error),
+        Err(error) => {
+            record_commit_index_failure(origin, &error);
+            matrix_search_error_from_index(&error)
+        }
     }
 }
 
@@ -632,6 +732,7 @@ async fn index_events_with(
             &room_cache,
             &room_id,
             &redaction_rules,
+            HistoryOrigin::Crawler,
         )
         .await);
     }
@@ -1164,7 +1265,9 @@ mod tests {
     use matrix_sdk::{deserialized_responses::TimelineEvent, ruma::event_id, ruma::serde::Raw};
     use serde_json::{Value, json};
 
-    use super::{cached_root, lookup_then_lock};
+    use super::{cached_root, commit_index_failure_metric, lookup_then_lock};
+    use koushi_diagnostics::HistoryMetric;
+    use matrix_sdk_search::error::IndexError;
 
     /// Whether a lookup is trusted, with or without a commit landing after it.
     async fn trusted(overtaken: bool) -> bool {
@@ -1246,6 +1349,26 @@ mod tests {
         assert_eq!(
             cached_root(hit, &event).as_deref(),
             Some(event_id!("$root:example.invalid"))
+        );
+    }
+
+    #[test]
+    fn commit_index_failures_map_to_closed_categories() {
+        assert_eq!(
+            commit_index_failure_metric(&IndexError::IO(std::io::Error::other("synthetic"))),
+            HistoryMetric::CrawlerFailureCommitIoOpenDir
+        );
+        assert_eq!(
+            commit_index_failure_metric(&IndexError::EmptyMessage),
+            HistoryMetric::CrawlerFailureCommitQueryEmpty
+        );
+        assert_eq!(
+            commit_index_failure_metric(&IndexError::MessageTypeNotSupported),
+            HistoryMetric::CrawlerFailureCommitUnsupportedRedactedPrep
+        );
+        assert_eq!(
+            commit_index_failure_metric(&IndexError::EventPreparationFailed),
+            HistoryMetric::CrawlerFailureCommitUnsupportedRedactedPrep
         );
     }
 }

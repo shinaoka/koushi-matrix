@@ -136,6 +136,10 @@ async fn fail_catch_up(
     actor
         .handle_history_crawl_page_result(HistoryCrawlPageResult::Failed { checkpoint, kind })
         .await;
+    assert!(
+        actor.catch_up_timer.is_some(),
+        "a failed catch-up must arm its retry timer without another notification"
+    );
 }
 
 #[test]
@@ -148,6 +152,7 @@ fn catch_up_retry_delay_doubles_and_is_bounded() {
 
 #[tokio::test]
 async fn catch_up_failure_waits_on_both_enqueue_paths_and_success_clears_it() {
+    let _guard = koushi_diagnostics::test_support::lock_async().await;
     let (mut actor, _action_rx) = actor_fixture().await;
     let clock = install_clock(&mut actor);
     let settings = active_settings();
@@ -301,13 +306,20 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
         SearchCrawlerFailureKind::Sdk,
     )
     .await;
+    assert_eq!(
+        actor
+            .catch_up_backoff
+            .get(ROOM)
+            .map(|backoff| backoff.failures),
+        Some(1)
+    );
     clock.advance(CATCH_UP_RETRY_BASE_DELAY);
     actor
         .handle_rooms_available(notification(ROOM, "$new"))
         .await;
     assert!(actor.queued_crawl_rooms.contains(ROOM));
 
-    // A successful partial page clears the wait but does not complete the room.
+    // A successful partial page keeps the same failing cycle open.
     let mut checkpoint = actor
         .pop_crawl_checkpoint_for_test()
         .expect("queued catch-up checkpoint");
@@ -320,9 +332,13 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
             work_permit: None,
         })
         .await;
-    assert!(
-        !actor.catch_up_backoff.contains_key(ROOM),
-        "partial progress clears the failed-attempt wait"
+    assert_eq!(
+        actor
+            .catch_up_backoff
+            .get(ROOM)
+            .map(|backoff| backoff.failures),
+        Some(1),
+        "partial progress alone does not reset the failed-attempt wait"
     );
     assert!(
         actor.queued_crawl_rooms.contains(ROOM),
@@ -337,7 +353,7 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
         "a partial page must not report completion"
     );
 
-    // The continuation fails: a fresh base wait starts from this failure.
+    // The continuation fails: the wait doubles instead of restarting at base.
     let _continuation = actor
         .pop_crawl_checkpoint_for_test()
         .expect("queued continuation");
@@ -353,21 +369,74 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
             .catch_up_backoff
             .get(ROOM)
             .map(|backoff| backoff.failures),
-        Some(1),
-        "a new failure after a partial success starts at the base wait"
+        Some(2),
+        "a partial success followed by a failure doubles the wait"
     );
     actor.queue_due_catch_up().await;
     assert!(
         !actor.queued_crawl_rooms.contains(ROOM),
         "the timer path also waits after the new failure"
     );
-
     clock.advance(CATCH_UP_RETRY_BASE_DELAY);
     actor.queue_due_catch_up().await;
     assert!(
-        actor.queued_crawl_rooms.contains(ROOM),
-        "the room recovers after the wait expires"
+        !actor.queued_crawl_rooms.contains(ROOM),
+        "one base delay is not enough after two failures"
     );
+
+    // A second partial-success-then-failure cycle doubles the wait again.
+    clock.advance(CATCH_UP_RETRY_BASE_DELAY);
+    actor.queue_due_catch_up().await;
+    assert!(actor.queued_crawl_rooms.contains(ROOM));
+    let mut checkpoint = actor
+        .pop_crawl_checkpoint_for_test()
+        .expect("recovered catch-up checkpoint");
+    checkpoint.latest_event_id_at_start = Some("$new".to_owned());
+    actor
+        .handle_crawl_result_for_test(HistoryCrawlPageResult::Success {
+            checkpoint,
+            messages: Vec::new(),
+            completed: false,
+            work_permit: None,
+        })
+        .await;
+    assert_eq!(
+        actor
+            .catch_up_backoff
+            .get(ROOM)
+            .map(|backoff| backoff.failures),
+        Some(2),
+        "a second partial success still keeps the wait"
+    );
+    let _continuation = actor
+        .pop_crawl_checkpoint_for_test()
+        .expect("queued second continuation");
+    fail_catch_up(
+        &mut actor,
+        ROOM,
+        "$old-boundary",
+        SearchCrawlerFailureKind::IndexUnavailable,
+    )
+    .await;
+    assert_eq!(
+        actor
+            .catch_up_backoff
+            .get(ROOM)
+            .map(|backoff| backoff.failures),
+        Some(3),
+        "repeated partial-success/failure cycles keep doubling"
+    );
+    clock.advance(CATCH_UP_RETRY_BASE_DELAY);
+    actor.queue_due_catch_up().await;
+    assert!(
+        !actor.queued_crawl_rooms.contains(ROOM),
+        "the doubled wait still applies"
+    );
+
+    // Full completion clears the wait.
+    clock.advance(CATCH_UP_RETRY_BASE_DELAY * 3);
+    actor.queue_due_catch_up().await;
+    assert!(actor.queued_crawl_rooms.contains(ROOM));
     let mut checkpoint = actor
         .pop_crawl_checkpoint_for_test()
         .expect("recovered catch-up checkpoint");
@@ -380,6 +449,7 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
             work_permit: None,
         })
         .await;
+    assert!(!actor.catch_up_backoff.contains_key(ROOM));
     assert_eq!(
         actor
             .completed_rooms
@@ -388,7 +458,138 @@ async fn partial_catch_up_success_keeps_the_room_open_and_rearms_after_a_new_fai
         Some("$new"),
         "recovery completes the room at the new boundary"
     );
+}
+
+#[tokio::test]
+async fn catch_up_failure_backoff_doubles_to_the_cap() {
+    let (mut actor, _action_rx) = actor_fixture().await;
+    let clock = install_clock(&mut actor);
+    settle_room(&mut actor, ROOM, "$old-boundary", "$new", clock.now_ms());
+
+    let expected_secs = [30, 60, 120, 240, 480, 900, 900];
+    for (index, expected_secs) in expected_secs.into_iter().enumerate() {
+        let now = clock.now_ms();
+        fail_catch_up(
+            &mut actor,
+            ROOM,
+            "$old-boundary",
+            SearchCrawlerFailureKind::Sdk,
+        )
+        .await;
+        let backoff = actor
+            .catch_up_backoff
+            .get(ROOM)
+            .expect("backoff entry after failure");
+        assert_eq!(backoff.failures, index as u32 + 1);
+        assert_eq!(
+            backoff.retry_at_ms,
+            now + expected_secs * 1000,
+            "failure {} wait",
+            index + 1
+        );
+    }
+}
+
+#[tokio::test]
+async fn busy_room_notifications_do_not_reset_the_retry_deadline() {
+    let (mut actor, _action_rx) = actor_fixture().await;
+    let clock = install_clock(&mut actor);
+    settle_room(&mut actor, ROOM, "$old-boundary", "$new", clock.now_ms());
+
+    fail_catch_up(
+        &mut actor,
+        ROOM,
+        "$old-boundary",
+        SearchCrawlerFailureKind::Sdk,
+    )
+    .await;
+    let before = *actor
+        .catch_up_backoff
+        .get(ROOM)
+        .expect("backoff entry after failure");
+    clock.advance(Duration::from_secs(5));
+
+    actor
+        .handle_rooms_available(notification(ROOM, "$newer"))
+        .await;
+    assert!(!actor.queued_crawl_rooms.contains(ROOM));
+    assert_eq!(
+        actor.catch_up_backoff.get(ROOM),
+        Some(&before),
+        "a busy-room notification must not move the retry deadline"
+    );
+
+    actor.queue_due_catch_up().await;
+    assert!(!actor.queued_crawl_rooms.contains(ROOM));
+    assert_eq!(
+        actor.catch_up_backoff.get(ROOM),
+        Some(&before),
+        "a due-timer tick must not move the retry deadline either"
+    );
+}
+
+async fn actor_with_failed_catch_up() -> SearchActor {
+    let (mut actor, _action_rx) = actor_fixture().await;
+    let clock = install_clock(&mut actor);
+    settle_room(&mut actor, ROOM, "$old-boundary", "$new", clock.now_ms());
+    fail_catch_up(
+        &mut actor,
+        ROOM,
+        "$old-boundary",
+        SearchCrawlerFailureKind::Sdk,
+    )
+    .await;
+    assert!(actor.catch_up_backoff.contains_key(ROOM));
+    actor
+}
+
+#[tokio::test]
+async fn failed_catch_up_wait_is_pruned_on_departure() {
+    let mut actor = actor_with_failed_catch_up().await;
+    actor
+        .handle_rooms_available(CrawlerRoomsNotification {
+            room_ids: Vec::new(),
+            latest_event_ids: Default::default(),
+            disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
+            settings: active_settings(),
+        })
+        .await;
     assert!(!actor.catch_up_backoff.contains_key(ROOM));
+}
+
+#[tokio::test]
+async fn failed_catch_up_wait_is_pruned_on_policy_disable() {
+    let mut actor = actor_with_failed_catch_up().await;
+    actor
+        .handle_rooms_available(CrawlerRoomsNotification {
+            room_ids: vec![ROOM.to_owned()],
+            latest_event_ids: [(ROOM.to_owned(), "$new".to_owned())].into(),
+            disabled_room_ids: [ROOM.to_owned()].into(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
+            settings: active_settings(),
+        })
+        .await;
+    assert!(!actor.catch_up_backoff.contains_key(ROOM));
+}
+
+#[tokio::test]
+async fn failed_catch_up_wait_is_pruned_on_reread() {
+    let mut actor = actor_with_failed_catch_up().await;
+    actor.note_reread_needed(ROOM);
+    assert!(!actor.catch_up_backoff.contains_key(ROOM));
+}
+
+#[tokio::test]
+async fn failed_catch_up_wait_is_pruned_on_pause() {
+    let mut actor = actor_with_failed_catch_up().await;
+    let mut paused = notification(ROOM, "$new");
+    paused.settings.speed = SearchCrawlerSpeed::Paused;
+    actor.handle_rooms_available(paused).await;
+    assert!(!actor.catch_up_backoff.contains_key(ROOM));
+    assert!(actor.catch_up_timer.is_none());
 }
 
 #[tokio::test]
@@ -445,6 +646,8 @@ async fn catch_up_failure_kinds_are_counted_without_identifiers() {
         .join("\n");
     assert!(summary.contains("crawler_failure_sdk="));
     assert!(summary.contains("crawler_failure_index_unavailable="));
+    assert!(!summary.contains("crawler_failure_room_not_found"));
+    assert!(!summary.contains("crawler_failure_decryption"));
     for forbidden in [
         PRIVATE_ROOM,
         PRIVATE_EVENT,

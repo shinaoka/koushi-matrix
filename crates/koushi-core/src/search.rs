@@ -124,8 +124,8 @@ const SEARCH_ACTOR_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 pub const CRAWLER_STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// First wait after a failed catch-up attempt for one room (#2724 part 5).
-/// Consecutive failures double it up to `CATCH_UP_RETRY_MAX_DELAY`; a success
-/// clears it.
+/// Consecutive failures double it up to `CATCH_UP_RETRY_MAX_DELAY`; completing
+/// the catch-up clears it.
 const CATCH_UP_RETRY_BASE_DELAY: Duration = Duration::from_secs(30);
 const CATCH_UP_RETRY_MAX_DELAY: Duration = Duration::from_secs(15 * 60);
 /// Cap one armed catch-up timer so a room's retry wait is re-evaluated even
@@ -602,12 +602,16 @@ fn catch_up_retry_delay(failures: u32) -> Duration {
     Duration::from_millis(delay_ms)
 }
 
-fn crawler_failure_metric(kind: SearchCrawlerFailureKind) -> HistoryMetric {
+fn crawler_failure_metric(kind: SearchCrawlerFailureKind) -> Option<HistoryMetric> {
     match kind {
-        SearchCrawlerFailureKind::RoomNotFound => HistoryMetric::CrawlerFailureRoomNotFound,
-        SearchCrawlerFailureKind::Sdk => HistoryMetric::CrawlerFailureSdk,
-        SearchCrawlerFailureKind::Decryption => HistoryMetric::CrawlerFailureDecryption,
-        SearchCrawlerFailureKind::IndexUnavailable => HistoryMetric::CrawlerFailureIndexUnavailable,
+        // `MatrixSearchError::Query` is mapped to `RoomNotFound` before it
+        // reaches the actor, so this kind cannot identify a missing room. The
+        // indexing path records its concrete lookup stage instead.
+        SearchCrawlerFailureKind::RoomNotFound | SearchCrawlerFailureKind::Decryption => None,
+        SearchCrawlerFailureKind::Sdk => Some(HistoryMetric::CrawlerFailureSdk),
+        SearchCrawlerFailureKind::IndexUnavailable => {
+            Some(HistoryMetric::CrawlerFailureIndexUnavailable)
+        }
     }
 }
 
@@ -2327,6 +2331,10 @@ impl SearchActor {
         let delay = catch_up_retry_delay(entry.failures);
         let delay_ms = delay.as_millis().min(u128::from(u64::MAX)) as u64;
         entry.retry_at_ms = now.saturating_add(delay_ms);
+        // A quiet session has no later room notification to schedule a retry.
+        if !self.crawler_is_paused() {
+            self.arm_catch_up_timer(delay);
+        }
     }
 
     /// Catch up from a completed room's recorded history boundary (#996).
@@ -2367,11 +2375,14 @@ impl SearchActor {
         let backoff_remaining = self
             .catch_up_backoff
             .get(room_id)
-            .map(|backoff| Duration::from_millis(backoff.retry_at_ms.saturating_sub(now)))
+            .map(|backoff| {
+                Duration::from_millis(backoff.retry_at_ms.saturating_sub(now))
+                    .min(CATCH_UP_RETRY_MAX_DELAY)
+            })
             .unwrap_or_default();
         let wait = live_remaining.max(backoff_remaining);
         if !wait.is_zero() {
-            if !backoff_remaining.is_zero() {
+            if !backoff_remaining.is_zero() && backoff_remaining >= live_remaining {
                 increment_history_metric(
                     HistoryOrigin::Crawler,
                     HistoryMetric::CrawlerRetriesSuppressed,
@@ -2564,8 +2575,12 @@ impl SearchActor {
                 if !checkpoint.manual && !self.available_crawl_rooms.contains(&checkpoint.room_id) {
                     return;
                 }
-                // A committed page clears this room's failed-catch-up wait.
-                self.catch_up_backoff.remove(&checkpoint.room_id);
+                // Completing the catch-up clears this room's failed-attempt wait.
+                // A partial page is still the same failing cycle, so keeping the
+                // wait lets repeated partial-success/failure cycles keep doubling.
+                if completed {
+                    self.catch_up_backoff.remove(&checkpoint.room_id);
+                }
                 // The permit covers page/index work, not Files cache admission.
                 drop(work_permit);
                 // A change that arrived while this scan ran is not covered by
@@ -2670,10 +2685,10 @@ impl SearchActor {
                 if !checkpoint.manual && !self.available_crawl_rooms.contains(&checkpoint.room_id) {
                     return;
                 }
-                increment_history_metric(HistoryOrigin::Crawler, crawler_failure_metric(kind));
-                if checkpoint.catch_up_after.is_some()
-                    || self.completed_rooms.contains_key(&checkpoint.room_id)
-                {
+                if let Some(metric) = crawler_failure_metric(kind) {
+                    increment_history_metric(HistoryOrigin::Crawler, metric);
+                }
+                if self.completed_rooms.contains_key(&checkpoint.room_id) {
                     self.note_catch_up_failure(&checkpoint.room_id);
                 }
                 // This page is gone, so nothing here serves the obligation: it
