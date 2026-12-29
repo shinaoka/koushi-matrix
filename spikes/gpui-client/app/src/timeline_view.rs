@@ -730,70 +730,11 @@ impl TimelineView {
         let Some(item) = self.model.items.get(ix) else {
             return Empty.into_any_element();
         };
-        let previous = ix.checked_sub(1).and_then(|ix| self.model.items.get(ix));
-        let highlighted = matches!((&item.id, &self.highlighted),
-            (TimelineItemId::Event { event_id }, Some(id)) if event_id == id);
-        let first_unread = self
-            .model
-            .navigation
-            .as_ref()
-            .and_then(|n| n.first_unread_display_event_id.as_deref());
-        let unread_divider = matches!(&item.id, TimelineItemId::Event { event_id }
-            if first_unread == Some(event_id.as_str()));
-        let in_thread = matches!(self.model.key.kind, TimelineKind::Thread { .. });
-        // A reply to a thread in the room's timeline names the thread's root.
-        let root = item
-            .thread_root
-            .as_deref()
-            .filter(|_| !in_thread)
-            .and_then(|root| {
-                self.model.items.iter().find(|candidate| {
-                    matches!(&candidate.id, TimelineItemId::Event { event_id } if event_id == root)
-                })
-            })
-            .cloned();
-        let quoted_file = item
-            .reply_quote
-            .as_ref()
-            .filter(|quote| quote.media.is_some())
-            .and_then(|quote| {
-                self.model.items.iter().find_map(|candidate| {
-                    match (&candidate.id, &candidate.media) {
-                        (TimelineItemId::Event { event_id }, Some(media))
-                            if *event_id == quote.event_id =>
-                        {
-                            Some(row::QuotedFile {
-                                filename: media.filename.clone(),
-                                size: media.size,
-                                encrypted: media.source.encrypted,
-                            })
-                        }
-                        _ => None,
-                    }
-                })
-            });
-        let upload = match &item.id {
-            TimelineItemId::Transaction { transaction_id } => {
-                self.model.upload_progress.get(transaction_id).copied()
-            }
-            _ => None,
-        };
-        let on_screen = self.visible.contains(&ix);
-        let props = row::RowProps {
-            item: item.clone(),
-            previous: previous.cloned(),
-            in_thread,
-            root,
-            highlighted,
-            unread_divider,
-            group_open: self.group_is_open(item),
-            key: self.model.key.clone(),
-            view: cx.entity(),
-            store: self.store.clone(),
-            media: self.media.clone(),
-            on_screen,
-            quoted_file,
-            upload,
+        let group_open = self.group_is_open(item);
+        let content = if item.is_hidden || row::is_folded(item, group_open) {
+            Empty.into_any_element()
+        } else {
+            self.render_row_content(ix, item, group_open, window, cx)
         };
         // Missing history sits above the row that follows it, whatever that
         // row draws.
@@ -820,7 +761,7 @@ impl TimelineView {
             .relative()
             .w_full()
             .children(gap)
-            .child(row::render(props, window, cx))
+            .child(content)
             .child(
                 canvas(
                     move |bounds, _, _| painted.borrow_mut().push((ix, bounds)),
@@ -830,6 +771,72 @@ impl TimelineView {
                 .size_full(),
             )
             .into_any_element()
+    }
+
+    fn render_row_content(
+        &self,
+        ix: usize,
+        item: &TimelineItem,
+        group_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let continues_group = ix
+            .checked_sub(1)
+            .and_then(|ix| self.model.items.get(ix))
+            .is_some_and(|previous| row::continues(previous, item));
+        let highlighted = matches!((&item.id, &self.highlighted),
+            (TimelineItemId::Event { event_id }, Some(id)) if event_id == id);
+        let first_unread = self
+            .model
+            .navigation
+            .as_ref()
+            .and_then(|n| n.first_unread_display_event_id.as_deref());
+        let unread_divider = matches!(&item.id, TimelineItemId::Event { event_id }
+            if first_unread == Some(event_id.as_str()));
+        let in_thread = matches!(self.model.key.kind, TimelineKind::Thread { .. });
+        // A reply to a thread in the room's timeline names the thread's root.
+        let root = item
+            .thread_root
+            .as_deref()
+            .filter(|_| !in_thread)
+            .and_then(|root| self.model.event_item(root))
+            .cloned();
+        let quoted_file = item
+            .reply_quote
+            .as_ref()
+            .filter(|quote| quote.media.is_some())
+            .and_then(|quote| self.model.event_item(&quote.event_id))
+            .and_then(|candidate| candidate.media.as_ref())
+            .map(|media| row::QuotedFile {
+                filename: media.filename.clone(),
+                size: media.size,
+                encrypted: media.source.encrypted,
+            });
+        let upload = match &item.id {
+            TimelineItemId::Transaction { transaction_id } => {
+                self.model.upload_progress.get(transaction_id).copied()
+            }
+            _ => None,
+        };
+        let on_screen = self.visible.contains(&ix);
+        let props = row::RowProps {
+            item: item.clone(),
+            continues_group,
+            in_thread,
+            root,
+            highlighted,
+            unread_divider,
+            group_open,
+            key: self.model.key.clone(),
+            view: cx.entity(),
+            store: self.store.clone(),
+            media: self.media.clone(),
+            on_screen,
+            quoted_file,
+            upload,
+        };
+        row::render(props, window, cx)
     }
 }
 

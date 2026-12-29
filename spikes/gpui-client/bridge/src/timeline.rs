@@ -38,6 +38,7 @@ pub struct TimelineModel {
     pub gaps: Vec<TimelineGapPosition>,
     /// How far each pending media message has been uploaded, by transaction.
     pub upload_progress: HashMap<String, MediaTransferProgress>,
+    event_positions: HashMap<String, usize>,
     generation: Option<TimelineGeneration>,
     /// The projection Core names a reader list by. A replay may leave it out,
     /// so the last one stays.
@@ -57,10 +58,28 @@ impl TimelineModel {
             needs_replay: false,
             gaps: Vec::new(),
             upload_progress: HashMap::new(),
+            event_positions: HashMap::new(),
             generation: None,
             projection: None,
             gap_generation: 0,
         }
+    }
+
+    fn index_events(&mut self) {
+        self.event_positions.clear();
+        for (index, item) in self.items.iter().enumerate() {
+            if let TimelineItemId::Event { event_id } = &item.id {
+                self.event_positions
+                    .entry(event_id.clone())
+                    .or_insert(index);
+            }
+        }
+    }
+
+    pub fn event_item(&self, event_id: &str) -> Option<&TimelineItem> {
+        self.event_positions
+            .get(event_id)
+            .and_then(|&ix| self.items.get(ix))
     }
 
     /// Whether `event` targets this timeline or is a global timeline update.
@@ -124,6 +143,7 @@ impl TimelineModel {
                 self.gap_generation = 0;
                 let first = !std::mem::replace(&mut self.loaded, true);
                 let old = std::mem::replace(&mut self.items, items.clone());
+                self.index_events();
                 if first {
                     vec![ListOp::Reset(self.items.len())]
                 } else {
@@ -140,6 +160,7 @@ impl TimelineModel {
                 self.needs_replay |= !diffs
                     .iter()
                     .all(|diff| apply_diff(&mut self.items, diff, &mut before));
+                self.index_events();
                 reconcile(&before.rows(&self.items), &self.items)
             }
             TimelineEvent::PaginationStateChanged {
@@ -472,6 +493,26 @@ mod tests {
         let mut model = TimelineModel::new(key);
         model.items = rows(ids);
         model
+    }
+
+    #[test]
+    fn event_lookup_tracks_new_positions_and_removals() {
+        for size in [4, 1_000] {
+            let mut model = model(&(0..size).collect::<Vec<_>>());
+            model.index_events();
+            let target = format!("$event-{}", size - 1);
+            assert_eq!(model.event_item(&target), model.items.last());
+            model.items.rotate_right(1);
+            model.items.retain(|item| {
+                item.id
+                    != (TimelineItemId::Event {
+                        event_id: "$event-0".into(),
+                    })
+            });
+            model.index_events();
+            assert_eq!(model.event_item(&target), model.items.first());
+            assert!(model.event_item("$event-0").is_none());
+        }
     }
 
     /// The rows before a batch are the old rows, whatever the batch did.
