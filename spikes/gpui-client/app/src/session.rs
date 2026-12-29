@@ -5,11 +5,13 @@
 mod cleanup;
 mod lost_key;
 pub mod own_sessions;
+pub(crate) mod secure_backup;
 mod sign_in;
 
 use std::time::Duration;
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         alert::Alert,
@@ -662,10 +664,19 @@ impl SessionView {
                 })
             }
             SessionState::Ready(_) => match &state.secure_backup_gate {
-                SecureBackupGateState::ExistingBackupNeedsRecovery { failure: Some(_) }
-                    if self.screen == Some(Screen::Verify) =>
+                SecureBackupGateState::ExistingBackupNeedsRecovery {
+                    failure: Some(kind),
+                } if self.screen == Some(Screen::Verify) => {
+                    Some(secure_backup::failure_label(*kind))
+                }
+                SecureBackupGateState::BlockedFailed { failure, detail }
+                | SecureBackupGateState::DegradedRetrying { failure, detail }
+                    if matches!(
+                        self.screen,
+                        Some(Screen::BackupBlocked | Screen::Connecting)
+                    ) =>
                 {
-                    Some(t("gate.secureBackupFailureInvalidRecoveryKey"))
+                    Some(secure_backup::failure_presentation(*failure, detail.as_ref()).explanation)
                 }
                 _ if matches!(self.screen, Some(Screen::Setup | Screen::KeyNotKept))
                     && matches!(
@@ -743,6 +754,7 @@ fn heading(
     error: Option<SharedString>,
     muted: Hsla,
 ) -> impl IntoElement {
+    let title = title.into();
     let subtitle = subtitle.into();
     v_flex()
         .gap_3()
@@ -760,10 +772,17 @@ fn heading(
                     div()
                         .text_xl()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(title.into()),
+                        .child(title.clone())
+                        .test_text(title),
                 )
                 .when(!subtitle.is_empty(), |column| {
-                    column.child(div().text_sm().text_color(muted).child(subtitle))
+                    column.child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(subtitle.clone())
+                            .test_text(subtitle),
+                    )
                 }),
         )
         .when_some(error, |column, message| {
@@ -771,6 +790,7 @@ fn heading(
                 div()
                     .id("session-problem")
                     .test_support()
+                    .test_text(message.clone())
                     .child(Alert::error("session-error", message)),
             )
         })
@@ -814,24 +834,49 @@ impl Render for SessionView {
                     .child(self.sign_in_form(&state, busy, cx))
             }
             Screen::Connecting => {
-                let title = match &state.session {
-                    SessionState::Restoring => t("gate.preparing"),
-                    SessionState::Authenticating { .. } => t("auth.connecting"),
-                    SessionState::Verifying { .. } => t("gate.verifying"),
-                    SessionState::LoggingOut => t("settings.signOut"),
-                    SessionState::Ready(_)
-                        if state.secure_backup_gate == SecureBackupGateState::CreatingBackup =>
-                    {
-                        t("gate.secureBackupCreating")
-                    }
-                    _ => t("gate.finishing"),
-                };
-                card.child(head(title, SharedString::default())).child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(Spinner::new().small()),
-                )
+                if matches!(state.session, SessionState::Ready(_))
+                    && let Some(copy) = secure_backup::gate_status_copy(&state.secure_backup_gate)
+                {
+                    let action = copy.failure.and_then(|failure| failure.action);
+                    card.child(head(copy.heading, copy.detail.unwrap_or_default()))
+                        .when_some(action, |card, text| {
+                            card.child(
+                                div()
+                                    .id("secure-backup-action")
+                                    .test_support()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(text.clone())
+                                    .test_text(text),
+                            )
+                        })
+                        .when(copy.spinning, |card| {
+                            card.child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(Spinner::new().small()),
+                            )
+                        })
+                        .when(
+                            matches!(state.secure_backup_gate, SecureBackupGateState::Inactive),
+                            |card| card.child(self.sign_out_button(cx)),
+                        )
+                } else {
+                    let title = match &state.session {
+                        SessionState::Restoring => t("gate.preparing"),
+                        SessionState::Authenticating { .. } => t("auth.connecting"),
+                        SessionState::Verifying { .. } => t("gate.verifying"),
+                        SessionState::LoggingOut => t("settings.signOut"),
+                        _ => t("gate.finishing"),
+                    };
+                    card.child(head(title, SharedString::default())).child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(Spinner::new().small()),
+                    )
+                }
             }
             Screen::Compare => {
                 let emojis = match &state.session {
@@ -1038,13 +1083,31 @@ impl Render for SessionView {
                 ))
                 .child(self.button("bootstrap", t("gate.createRecoveryKey"), busy, cx))
                 .child(self.sign_out_button(cx)),
-            Screen::BackupBlocked => card
-                .child(head(
+            Screen::BackupBlocked => {
+                let action = match &state.secure_backup_gate {
+                    SecureBackupGateState::BlockedFailed { failure, detail } => {
+                        secure_backup::failure_presentation(*failure, detail.as_ref()).action
+                    }
+                    _ => None,
+                };
+                card.child(head(
                     t("gate.secureBackupTitle"),
                     t("gate.secureBackupRuntimeBlocked"),
                 ))
+                .when_some(action, |card, text| {
+                    card.child(
+                        div()
+                            .id("secure-backup-action")
+                            .test_support()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(text.clone())
+                            .test_text(text),
+                    )
+                })
                 .child(self.button("retry", t("gate.secureBackupRetry"), busy, cx))
-                .child(self.sign_out_button(cx)),
+                .child(self.sign_out_button(cx))
+            }
             Screen::Locked => {
                 let soft = matches!(
                     state.session_lock_reason,
