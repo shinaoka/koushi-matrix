@@ -110,10 +110,15 @@ pub enum HistoryMetric {
     EventCacheBytes,
     ReceiptSnapshots,
     ReceiptResidentVisits,
+    CrawlerFailureRoomNotFound,
+    CrawlerFailureSdk,
+    CrawlerFailureDecryption,
+    CrawlerFailureIndexUnavailable,
+    CrawlerRetriesSuppressed,
 }
 
 impl HistoryMetric {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 41] = [
         Self::SqliteRows,
         Self::SqliteBytes,
         Self::DecodedBodies,
@@ -150,6 +155,11 @@ impl HistoryMetric {
         Self::EventCacheBytes,
         Self::ReceiptSnapshots,
         Self::ReceiptResidentVisits,
+        Self::CrawlerFailureRoomNotFound,
+        Self::CrawlerFailureSdk,
+        Self::CrawlerFailureDecryption,
+        Self::CrawlerFailureIndexUnavailable,
+        Self::CrawlerRetriesSuppressed,
     ];
 
     pub const COUNT: usize = Self::ALL.len();
@@ -192,6 +202,11 @@ impl HistoryMetric {
             Self::EventCacheBytes => 33,
             Self::ReceiptSnapshots => 34,
             Self::ReceiptResidentVisits => 35,
+            Self::CrawlerFailureRoomNotFound => 36,
+            Self::CrawlerFailureSdk => 37,
+            Self::CrawlerFailureDecryption => 38,
+            Self::CrawlerFailureIndexUnavailable => 39,
+            Self::CrawlerRetriesSuppressed => 40,
         }
     }
 
@@ -233,6 +248,11 @@ impl HistoryMetric {
             Self::EventCacheBytes => "event_cache_bytes",
             Self::ReceiptSnapshots => "receipt_snapshots",
             Self::ReceiptResidentVisits => "receipt_resident_visits",
+            Self::CrawlerFailureRoomNotFound => "crawler_failure_room_not_found",
+            Self::CrawlerFailureSdk => "crawler_failure_sdk",
+            Self::CrawlerFailureDecryption => "crawler_failure_decryption",
+            Self::CrawlerFailureIndexUnavailable => "crawler_failure_index_unavailable",
+            Self::CrawlerRetriesSuppressed => "crawler_retries_suppressed",
         }
     }
 }
