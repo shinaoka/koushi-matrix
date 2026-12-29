@@ -18,7 +18,7 @@
 //! write a document again, which costs a commit and changes no search result.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     future::poll_fn,
     io,
     path::{Path, PathBuf},
@@ -83,6 +83,20 @@ pub async fn index_room_events_now_for_origin(
     events: Vec<TimelineEvent>,
     origin: HistoryOrigin,
 ) -> Result<(), MatrixSearchError> {
+    index_room_events_now_for_origin_committed(session, room_id, events, origin)
+        .await
+        .map(|_| ())
+}
+
+/// Like [`index_room_events_now_for_origin`], reporting whether an effective
+/// write was committed (false when every event was already indexed or no
+/// indexable operation remained).
+pub async fn index_room_events_now_for_origin_committed(
+    session: &MatrixClientSession,
+    room_id: &str,
+    events: Vec<TimelineEvent>,
+    origin: HistoryOrigin,
+) -> Result<bool, MatrixSearchError> {
     index_room_events_fast(session, room_id, events, origin).await
 }
 
@@ -151,9 +165,9 @@ async fn index_room_events_fast(
     room_id: &str,
     events: Vec<TimelineEvent>,
     origin: HistoryOrigin,
-) -> Result<(), MatrixSearchError> {
+) -> Result<bool, MatrixSearchError> {
     if events.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| {
@@ -243,7 +257,7 @@ async fn index_room_events_fast(
         }
     }
     if events.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let client = session.client();
     let roots_refresh = roots_to_refresh(&room, &room_cache, &redaction_rules, &events)
@@ -474,7 +488,7 @@ async fn index_room_events_fast(
                     .saturating_sub(before.decrypted_bytes_total),
             );
         }
-        return Ok(());
+        return Ok(false);
     }
 
     let meta_before_commit = record
@@ -568,7 +582,7 @@ async fn index_room_events_fast(
         );
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// Settle a page the local indexing policy refused (#2780).
@@ -1021,6 +1035,51 @@ enum IndexCheck {
     Redaction(OwnedEventId),
 }
 
+/// The cache's edit/redaction evidence for one message root.
+#[derive(Clone)]
+enum RootEvidence {
+    /// The root is missing or redacted in the cache.
+    Missing,
+    /// The root's bundle-only replacement is itself redacted.
+    RedactedBundle,
+    /// The visible version of the root (the root itself or its latest edit).
+    Current(OwnedEventId),
+}
+
+/// Resolve a message root's visible version and edit/redaction evidence once
+/// per batch snapshot.
+async fn resolve_root_evidence(
+    room: &matrix_sdk::Room,
+    room_cache: &RoomEventCache,
+    root: &OwnedEventId,
+) -> Result<RootEvidence, MatrixSearchError> {
+    let Some(resolved) = room
+        .resolve_cached_message(root)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?
+    else {
+        return Ok(RootEvidence::Missing);
+    };
+    let current = resolved.current_event_id;
+    if current.as_str() != root.as_str() {
+        persist_bundled_replacement(room, room_cache, root, &current).await?;
+        Ok(RootEvidence::Current(current))
+    } else if bundled_replacement_is_redacted(room_cache, root).await? {
+        // A root-keyed document may still hold the redacted content.
+        Ok(RootEvidence::RedactedBundle)
+    } else {
+        Ok(RootEvidence::Current(current))
+    }
+}
+
+fn message_check(event_id: OwnedEventId, root: OwnedEventId, evidence: RootEvidence) -> IndexCheck {
+    let ids = vec![event_id, root];
+    match evidence {
+        RootEvidence::Missing | RootEvidence::RedactedBundle => IndexCheck::Write { ids },
+        RootEvidence::Current(current) => IndexCheck::UnlessHolds { current, ids },
+    }
+}
+
 /// The events of `events` whose effect the committed index, holding `held` for
 /// them, does not show yet.
 async fn unindexed_events(
@@ -1031,8 +1090,18 @@ async fn unindexed_events(
     held: &HashSet<OwnedEventId>,
 ) -> Result<Vec<TimelineEvent>, MatrixSearchError> {
     let mut checks = Vec::with_capacity(events.len());
+    let mut resolved_roots = HashMap::new();
     for event in events {
-        checks.push(index_check(room, room_cache, redaction_rules, event).await?);
+        checks.push(
+            index_check(
+                room,
+                room_cache,
+                redaction_rules,
+                event,
+                &mut resolved_roots,
+            )
+            .await?,
+        );
     }
 
     // The messages whose documents a redaction would touch: every hit and the
@@ -1133,6 +1202,7 @@ async fn index_check(
     room_cache: &RoomEventCache,
     redaction_rules: &RedactionRules,
     event: &TimelineEvent,
+    resolved_roots: &mut HashMap<OwnedEventId, RootEvidence>,
 ) -> Result<IndexCheck, MatrixSearchError> {
     let write = || IndexCheck::Write {
         ids: event
@@ -1162,22 +1232,14 @@ async fn index_check(
             ids: vec![event_id],
         },
         AnySyncMessageLikeEvent::RoomMessage(_) => {
-            let ids = vec![event_id, root.clone()];
-            let Some(resolved) = room
-                .resolve_cached_message(&root)
-                .await
-                .map_err(|_| MatrixSearchError::Internal)?
-            else {
-                return Ok(IndexCheck::Write { ids });
+            let evidence = if let Some(evidence) = resolved_roots.get(&root) {
+                evidence.clone()
+            } else {
+                let evidence = resolve_root_evidence(room, room_cache, &root).await?;
+                resolved_roots.insert(root.clone(), evidence.clone());
+                evidence
             };
-            let current = resolved.current_event_id;
-            if current != root {
-                persist_bundled_replacement(room, room_cache, &root, &current).await?;
-            } else if bundled_replacement_is_redacted(room_cache, &root).await? {
-                // A root-keyed document may still hold the redacted content.
-                return Ok(IndexCheck::Write { ids });
-            }
-            IndexCheck::UnlessHolds { current, ids }
+            message_check(event_id, root, evidence)
         }
         _ => write(),
     })
@@ -1260,7 +1322,7 @@ mod tests {
     use matrix_sdk::{deserialized_responses::TimelineEvent, ruma::event_id, ruma::serde::Raw};
     use serde_json::{Value, json};
 
-    use super::{cached_root, commit_index_failure_metric, lookup_then_lock};
+    use super::{IndexCheck, cached_root, commit_index_failure_metric, lookup_then_lock};
     use koushi_diagnostics::HistoryMetric;
     use matrix_sdk_search::error::IndexError;
 
@@ -1365,5 +1427,32 @@ mod tests {
             commit_index_failure_metric(&IndexError::EventPreparationFailed),
             HistoryMetric::CrawlerFailureCommitUnsupportedRedactedPrep
         );
+    }
+
+    /// #2724 part 4: per-batch root resolution keeps edit and redaction
+    /// evidence; a missing or redacted bundle root writes, and a resolved
+    /// current version other than the root is compared with the index.
+    #[test]
+    fn message_check_uses_resolved_root_evidence() {
+        use super::{RootEvidence, message_check};
+        use matrix_sdk::ruma::OwnedEventId;
+
+        let hit: OwnedEventId = event_id!("$hit:example.invalid").to_owned();
+        let root: OwnedEventId = event_id!("$root:example.invalid").to_owned();
+        let edit: OwnedEventId = event_id!("$edit:example.invalid").to_owned();
+        let expected = vec![hit.clone(), root.clone()];
+
+        assert!(matches!(
+            message_check(hit.clone(), root.clone(), RootEvidence::Missing),
+            IndexCheck::Write { ids } if ids == expected
+        ));
+        assert!(matches!(
+            message_check(hit.clone(), root.clone(), RootEvidence::RedactedBundle),
+            IndexCheck::Write { ids } if ids == expected
+        ));
+        assert!(matches!(
+            message_check(hit.clone(), root.clone(), RootEvidence::Current(edit.clone())),
+            IndexCheck::UnlessHolds { current, ids } if current == edit && ids == expected
+        ));
     }
 }

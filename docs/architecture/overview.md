@@ -2781,7 +2781,10 @@ is unchanged: an inactive room still has no timeline actor.
   unloaded, that recount keeps the previous counts and adds only the live
   events of the batch, so unread events of earlier chunks are not forgotten.
   A resident receipt (explicit or the user's own event) makes the counts
-  exact again. Edits, redactions and other
+  exact again. The counts come from an index of the resident events that the
+  room's event cache owns (#2724): it follows the linked chunk, unloads
+  included, and the stored events that resident ones refer to, and it is
+  dropped with the payload. Edits, redactions and other
   changes persist through the same path. Background traffic never admits a
   room.
 - **Restore.** The next write access to an unloaded room (subscribe, sync,
